@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiCategoricalRecord, MultiContinuousRecord,
-    MultiResolutionConfig, MultiScanHorizonStreamer,
+    MultiResolutionConfig, MultiScanHorizonStreamer, RecordStreamer,
 };
 pub use dggs_stream_core::aggregator::output_policy::NodataPolicy;
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
@@ -610,142 +610,57 @@ pub struct PgCategoricalRow {
     pub wkb: Vec<u8>,
 }
 
-/// Stateful Set-Returning Function (SRF) iterator for `h3_raster_continuous_aggregate`.
-pub struct PgContinuousSrf {
-    streamer: MultiScanHorizonStreamer,
-    grid: GridKind,
-    policy: OutputPolicy,
-    buffer: VecDeque<MultiContinuousRecord>,
-    batch_size: usize,
-    hex_buf: [u8; 16],
-    wkb_buf: WkbBuf,
-    finished: bool,
+/// A streamer whose records can back a PostgreSQL SRF.
+#[doc(hidden)]
+pub trait PgScanStreamer: RecordStreamer {
+    fn open_scan_mosaic(mosaic: Arc<MosaicReader>, config: &MultiResolutionConfig) -> Result<Self>
+    where
+        Self: Sized;
+
+    fn transform_failures(&self) -> u64;
 }
 
-impl PgContinuousSrf {
-    /// Open an H3 scan; see [`Self::open_for`].
-    pub fn open(
-        raster_path: &str,
-        resolutions: Vec<u8>,
-        source_crs: Option<String>,
-        nodata: Option<f64>,
-        bbox: Option<[f64; 4]>,
-    ) -> Result<Self> {
-        Self::open_for(
-            GridKind::H3,
-            raster_path,
-            resolutions,
-            source_crs,
-            nodata,
-            bbox,
-        )
+impl PgScanStreamer for MultiScanHorizonStreamer {
+    fn open_scan_mosaic(mosaic: Arc<MosaicReader>, config: &MultiResolutionConfig) -> Result<Self> {
+        Self::new_mosaic(mosaic, config)
     }
 
-    /// Open a scan onto `grid`. The rows' `cell_id` / `cell_hex` fields then hold that
-    /// grid's cell id (as the signed reading of its 64 bits) and its hexadecimal form.
-    pub fn open_for(
-        grid: GridKind,
-        raster_path: &str,
-        resolutions: Vec<u8>,
-        source_crs: Option<String>,
-        nodata: Option<f64>,
-        bbox: Option<[f64; 4]>,
-    ) -> Result<Self> {
-        Self::open_with(
-            grid,
-            raster_path,
-            resolutions,
-            source_crs,
-            nodata,
-            bbox,
-            OutputPolicy::default(),
-        )
+    fn transform_failures(&self) -> u64 {
+        MultiScanHorizonStreamer::transform_failures(self)
+    }
+}
+
+impl PgScanStreamer for MultiCategoricalHorizonStreamer {
+    fn open_scan_mosaic(mosaic: Arc<MosaicReader>, config: &MultiResolutionConfig) -> Result<Self> {
+        Self::new_mosaic(mosaic, config)
     }
 
-    /// [`Self::open_for`] under an [`OutputPolicy`]: with `NodataPolicy::Emit`, cells
-    /// whose samples are all NoData are returned too (with zero count and the policy's
-    /// NoData value, or no value), and statistics are rounded to its decimals.
-    #[allow(clippy::too_many_arguments)]
-    pub fn open_with(
-        grid: GridKind,
-        raster_path: &str,
-        resolutions: Vec<u8>,
-        source_crs: Option<String>,
-        nodata: Option<f64>,
-        bbox: Option<[f64; 4]>,
-        policy: OutputPolicy,
-    ) -> Result<Self> {
-        let paths = resolve_raster_sources(raster_path)?;
-        let res = if resolutions.is_empty() {
-            vec![8]
-        } else {
-            resolutions
-        };
-        let mut config = MultiResolutionConfig::new(res).with_grid(grid);
-        config.custom_crs = source_crs.clone();
-        config.custom_nodata = nodata;
-        config.bbox = bbox;
-        config.overlap_rule = OverlapRule::Cutline;
-        config.nodata_policy = policy.nodata;
-        config.emit_nodata_value = policy.nodata_value;
-        config.decimals = policy.decimals;
+    fn transform_failures(&self) -> u64 {
+        MultiCategoricalHorizonStreamer::transform_failures(self)
+    }
+}
 
-        let mosaic = Arc::new(MosaicReader::open(
-            &paths,
-            bbox,
-            source_crs.as_deref(),
-            OverlapRule::Cutline,
-        )?);
-        let streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &config)?;
-        Ok(Self {
-            streamer,
-            grid,
-            policy,
-            buffer: VecDeque::with_capacity(2048),
-            batch_size: 2048,
-            hex_buf: [0u8; 16],
-            wkb_buf: [0u8; WKB_BUF_LEN],
-            finished: false,
-        })
+/// Conversion of one stream record into the PostgreSQL row representation.
+#[doc(hidden)]
+pub trait PgRowConversion {
+    type Row;
+
+    fn cell_id(&self) -> u64;
+
+    fn into_pg_row(self, policy: &OutputPolicy, cell_hex: String, wkb: Vec<u8>) -> Self::Row;
+}
+
+impl PgRowConversion for MultiContinuousRecord {
+    type Row = PgContinuousRow;
+
+    fn cell_id(&self) -> u64 {
+        self.cell_id
     }
 
-    /// Valid sample points dropped by failed coordinate transforms so far.
-    pub fn transform_failures(&self) -> u64 {
-        self.streamer.transform_failures()
-    }
-
-    pub fn next_row(&mut self) -> Result<Option<PgContinuousRow>> {
-        if self.buffer.is_empty() && !self.finished {
-            let mut batch = Vec::with_capacity(self.batch_size);
-            let count = self
-                .streamer
-                .drain_completed_into(self.batch_size, |_, rec| {
-                    batch.push(rec);
-                })?;
-            if count == 0 {
-                self.finished = true;
-                return Ok(None);
-            }
-            self.buffer.extend(batch);
-        }
-
-        let Some(rec) = self.buffer.pop_front() else {
-            self.finished = true;
-            return Ok(None);
-        };
-
-        let hex_bytes = fast_hex_u64(rec.cell_id, &mut self.hex_buf);
-        let cell_hex = std::str::from_utf8(hex_bytes)
-            .unwrap_or_default()
-            .to_owned();
-        let wkb = match cell_index_to_wkb(self.grid, rec.cell_id, &mut self.wkb_buf) {
-            Some(len) => self.wkb_buf[..len].to_vec(),
-            None => Vec::new(),
-        };
-        let stats = self.policy.continuous(&rec.accumulator);
-
-        Ok(Some(PgContinuousRow {
-            cell_id: rec.cell_id as i64,
+    fn into_pg_row(self, policy: &OutputPolicy, cell_hex: String, wkb: Vec<u8>) -> Self::Row {
+        let stats = policy.continuous(&self.accumulator);
+        PgContinuousRow {
+            cell_id: self.cell_id as i64,
             cell_hex,
             mean: stats.mean.unwrap_or(f64::NAN),
             stddev: stats.stddev,
@@ -753,37 +668,61 @@ impl PgContinuousSrf {
             min: stats.min.unwrap_or(f64::NAN),
             max: stats.max.unwrap_or(f64::NAN),
             sum: stats.sum,
-            resolution: rec.resolution as i16,
+            resolution: self.resolution as i16,
             wkb,
-        }))
-    }
-}
-
-impl Iterator for PgContinuousSrf {
-    type Item = Result<PgContinuousRow>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self.next_row() {
-            Ok(Some(row)) => Some(Ok(row)),
-            Ok(None) => None,
-            Err(e) => Some(Err(e)),
         }
     }
 }
 
-/// Stateful Set-Returning Function (SRF) iterator for `h3_raster_categorical_aggregate`.
-pub struct PgCategoricalSrf {
-    streamer: MultiCategoricalHorizonStreamer,
+impl PgRowConversion for MultiCategoricalRecord {
+    type Row = PgCategoricalRow;
+
+    fn cell_id(&self) -> u64 {
+        self.cell_id
+    }
+
+    fn into_pg_row(self, policy: &OutputPolicy, cell_hex: String, wkb: Vec<u8>) -> Self::Row {
+        let stats = policy.categorical(&self.accumulator);
+        PgCategoricalRow {
+            cell_id: self.cell_id as i64,
+            cell_hex,
+            majority_class: stats.majority_class.unwrap_or(0),
+            majority_is_null: stats.majority_class.is_none(),
+            majority_fraction: stats.majority_fraction,
+            majority_count: stats.majority_count,
+            unique_classes: stats.unique_classes,
+            total_count: stats.total_count,
+            histogram: self.accumulator.histogram_json(),
+            resolution: self.resolution as i16,
+            shannon_entropy: stats.shannon_entropy,
+            wkb,
+        }
+    }
+}
+
+/// Shared stateful Set-Returning Function iterator for continuous and categorical scans.
+pub struct PgSrf<S: RecordStreamer> {
+    streamer: S,
     grid: GridKind,
     policy: OutputPolicy,
-    buffer: VecDeque<MultiCategoricalRecord>,
+    buffer: VecDeque<S::Record>,
     batch_size: usize,
     hex_buf: [u8; 16],
     wkb_buf: WkbBuf,
     finished: bool,
 }
 
-impl PgCategoricalSrf {
+/// Stateful Set-Returning Function (SRF) iterator for `h3_raster_continuous_aggregate`.
+pub type PgContinuousSrf = PgSrf<MultiScanHorizonStreamer>;
+
+/// Stateful Set-Returning Function (SRF) iterator for `h3_raster_categorical_aggregate`.
+pub type PgCategoricalSrf = PgSrf<MultiCategoricalHorizonStreamer>;
+
+impl<S> PgSrf<S>
+where
+    S: PgScanStreamer,
+    S::Record: PgRowConversion,
+{
     /// Open an H3 scan; see [`Self::open_for`].
     pub fn open(
         raster_path: &str,
@@ -857,7 +796,7 @@ impl PgCategoricalSrf {
             source_crs.as_deref(),
             OverlapRule::Cutline,
         )?);
-        let streamer = MultiCategoricalHorizonStreamer::new_mosaic(mosaic, &config)?;
+        let streamer = S::open_scan_mosaic(mosaic, &config)?;
         Ok(Self {
             streamer,
             grid,
@@ -875,7 +814,7 @@ impl PgCategoricalSrf {
         self.streamer.transform_failures()
     }
 
-    pub fn next_row(&mut self) -> Result<Option<PgCategoricalRow>> {
+    pub fn next_row(&mut self) -> Result<Option<<S::Record as PgRowConversion>::Row>> {
         if self.buffer.is_empty() && !self.finished {
             let mut batch = Vec::with_capacity(self.batch_size);
             let count = self
@@ -895,35 +834,25 @@ impl PgCategoricalSrf {
             return Ok(None);
         };
 
-        let hex_bytes = fast_hex_u64(rec.cell_id, &mut self.hex_buf);
+        let cell_id = rec.cell_id();
+        let hex_bytes = fast_hex_u64(cell_id, &mut self.hex_buf);
         let cell_hex = std::str::from_utf8(hex_bytes)
             .unwrap_or_default()
             .to_owned();
-        let stats = self.policy.categorical(&rec.accumulator);
-        let wkb = match cell_index_to_wkb(self.grid, rec.cell_id, &mut self.wkb_buf) {
+        let wkb = match cell_index_to_wkb(self.grid, cell_id, &mut self.wkb_buf) {
             Some(len) => self.wkb_buf[..len].to_vec(),
             None => Vec::new(),
         };
-
-        Ok(Some(PgCategoricalRow {
-            cell_id: rec.cell_id as i64,
-            cell_hex,
-            majority_class: stats.majority_class.unwrap_or(0),
-            majority_is_null: stats.majority_class.is_none(),
-            majority_fraction: stats.majority_fraction,
-            majority_count: stats.majority_count,
-            unique_classes: stats.unique_classes,
-            total_count: stats.total_count,
-            histogram: rec.accumulator.histogram_json(),
-            resolution: rec.resolution as i16,
-            shannon_entropy: stats.shannon_entropy,
-            wkb,
-        }))
+        Ok(Some(rec.into_pg_row(&self.policy, cell_hex, wkb)))
     }
 }
 
-impl Iterator for PgCategoricalSrf {
-    type Item = Result<PgCategoricalRow>;
+impl<S> Iterator for PgSrf<S>
+where
+    S: PgScanStreamer,
+    S::Record: PgRowConversion,
+{
+    type Item = Result<<S::Record as PgRowConversion>::Row>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.next_row() {
