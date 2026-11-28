@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
+use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
 use dggs_stream_core::aggregator::{NodataPolicy, SamplingPattern};
 use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
 use dggs_stream_core::columnar::multiband::{wide_schema, MultiBandBatchReader};
@@ -171,12 +171,7 @@ impl PyRasterScanner {
     /// Open the streaming [`RecordBatch`] iterator for this scan.
     pub fn batch_iter(&self) -> Result<(Arc<ColumnSchema>, BatchIter)> {
         let paths = resolve_raster_sources(&self.config.path)?;
-        let res = if self.config.resolutions.is_empty() {
-            vec![8]
-        } else {
-            self.config.resolutions.clone()
-        };
-        let mut mr_cfg = MultiResolutionConfig::new(res);
+        let mut mr_cfg = MultiResolutionConfig::new_or_default(self.config.resolutions.clone());
         mr_cfg.custom_crs = self.config.crs.clone();
         mr_cfg.custom_nodata = self.config.nodata;
         mr_cfg.bbox = self.config.bbox;
@@ -214,16 +209,16 @@ impl PyRasterScanner {
                 )));
             }
         }
-        if let Some(bytes) = self.config.aggregation_budget_bytes {
-            mr_cfg.aggregation_budget_bytes = bytes;
+        ScanExecutionOverrides {
+            aggregation_budget_bytes: self.config.aggregation_budget_bytes,
+            decode_budget_bytes: self.config.decode_budget_bytes,
+            strict_transforms: Some(self.config.strict_transforms),
+            transform_failure_counter: self.config.transform_failure_counter.clone(),
+            profile: self.config.profile.clone(),
+            ..Default::default()
         }
-        if let Some(bytes) = self.config.decode_budget_bytes {
-            mr_cfg.decode_budget_bytes = bytes;
-        }
-        mr_cfg.profile = self.config.profile.clone();
+        .apply(&mut mr_cfg);
         self.config.apply_cell_options(&mut mr_cfg);
-        mr_cfg.strict_transforms = self.config.strict_transforms;
-        mr_cfg.transform_failure_counter = self.config.transform_failure_counter.clone();
 
         let projection = self.resolve_projection()?;
         if self.config.ground_area {

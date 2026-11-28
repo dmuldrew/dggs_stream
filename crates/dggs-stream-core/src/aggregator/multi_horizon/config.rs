@@ -233,6 +233,68 @@ impl QuantilePlan {
     }
 }
 
+/// Optional execution, memory, transform-error and telemetry overrides for a scan.
+///
+/// Every `None` leaves the corresponding [`MultiResolutionConfig`] value unchanged.
+/// This is an override patch, not a complete execution configuration, so optional
+/// settings cannot be cleared back to `None` through it. Adapters parse these options
+/// in their native form, then use this one application path so worker, budget,
+/// transform-failure and profile semantics stay aligned.
+#[derive(Debug, Clone, Default)]
+pub struct ScanExecutionOverrides {
+    /// Active aggregation budget in bytes.
+    pub aggregation_budget_bytes: Option<usize>,
+    /// Decoded chunk memory budget in bytes.
+    pub decode_budget_bytes: Option<usize>,
+    /// Pending compaction-group memory budget in bytes.
+    pub compaction_budget_bytes: Option<usize>,
+    /// Dedicated aggregation worker count.
+    pub aggregation_workers: Option<usize>,
+    /// TIFF decode worker count.
+    pub decode_workers: Option<usize>,
+    /// Concurrent remote range-request worker count.
+    pub fetch_workers: Option<usize>,
+    /// Whether the scan fails when a valid sample point cannot be transformed.
+    pub strict_transforms: Option<bool>,
+    /// Counter receiving valid samples dropped by failed transforms.
+    pub transform_failure_counter: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Runtime telemetry collected by the scan.
+    pub profile: Option<Arc<crate::run_profile::RunProfile>>,
+}
+
+impl ScanExecutionOverrides {
+    /// Apply every requested override to `config`; absent fields keep their defaults.
+    pub fn apply(&self, config: &mut MultiResolutionConfig) {
+        if let Some(bytes) = self.aggregation_budget_bytes {
+            config.aggregation_budget_bytes = bytes;
+        }
+        if let Some(bytes) = self.decode_budget_bytes {
+            config.decode_budget_bytes = bytes;
+        }
+        if let Some(bytes) = self.compaction_budget_bytes {
+            config.compaction_budget_bytes = Some(bytes);
+        }
+        if self.aggregation_workers.is_some() {
+            config.aggregation_workers = self.aggregation_workers;
+        }
+        if let Some(n) = self.decode_workers {
+            config.decode_workers = n;
+        }
+        if let Some(n) = self.fetch_workers {
+            config.fetch_workers = n;
+        }
+        if let Some(strict) = self.strict_transforms {
+            config.strict_transforms = strict;
+        }
+        if let Some(counter) = &self.transform_failure_counter {
+            config.transform_failure_counter = Some(Arc::clone(counter));
+        }
+        if let Some(profile) = &self.profile {
+            config.profile = Some(Arc::clone(profile));
+        }
+    }
+}
+
 /// Configuration for multi-resolution aggregation
 #[derive(Debug, Clone)]
 pub struct MultiResolutionConfig {
@@ -409,6 +471,16 @@ impl MultiResolutionConfig {
         }
     }
 
+    /// Create a configuration with the adapters' usual fallback resolution (8)
+    /// when `resolutions` is empty.
+    pub fn new_or_default(resolutions: Vec<u8>) -> Self {
+        Self::new(if resolutions.is_empty() {
+            vec![8]
+        } else {
+            resolutions
+        })
+    }
+
     /// Create a single-resolution configuration (convenience constructor)
     pub fn single(resolution: u8) -> Self {
         Self::new(vec![resolution])
@@ -428,6 +500,19 @@ impl MultiResolutionConfig {
             nodata_value: self.emit_nodata_value,
             decimals: self.decimals,
         }
+    }
+
+    /// Copy an output policy onto this configuration.
+    pub fn apply_output_policy(&mut self, policy: OutputPolicy) {
+        self.nodata_policy = policy.nodata;
+        self.emit_nodata_value = policy.nodata_value;
+        self.decimals = policy.decimals;
+    }
+
+    /// Builder form of [`Self::apply_output_policy`].
+    pub fn with_output_policy(mut self, policy: OutputPolicy) -> Self {
+        self.apply_output_policy(policy);
+        self
     }
 
     /// Whether hierarchical 7-cell compaction is enabled (checking both new and legacy fields)
@@ -646,6 +731,80 @@ mod tests {
         assert_eq!(cfg.resolutions, vec![8]);
         assert_eq!(cfg.quantiles.len(), 0);
         assert!(cfg.spectral_formula.is_none());
+    }
+
+    #[test]
+    fn resolution_fallback_and_output_policy_are_shared() {
+        assert_eq!(
+            MultiResolutionConfig::new_or_default(Vec::new()).resolutions,
+            vec![8]
+        );
+        assert_eq!(
+            MultiResolutionConfig::new_or_default(vec![3, 5]).resolutions,
+            vec![3, 5]
+        );
+
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(-1.0),
+            decimals: Some(2),
+        };
+        let cfg = MultiResolutionConfig::default().with_output_policy(policy);
+        assert_eq!(cfg.output_policy(), policy);
+    }
+
+    #[test]
+    fn scan_execution_overrides_leave_unset_fields_and_apply_requested_fields() {
+        let mut cfg = MultiResolutionConfig::default();
+        let defaults = (
+            cfg.aggregation_budget_bytes,
+            cfg.decode_budget_bytes,
+            cfg.compaction_budget_bytes,
+            cfg.aggregation_workers,
+            cfg.decode_workers,
+            cfg.fetch_workers,
+            cfg.strict_transforms,
+        );
+        ScanExecutionOverrides::default().apply(&mut cfg);
+        assert_eq!(
+            (
+                cfg.aggregation_budget_bytes,
+                cfg.decode_budget_bytes,
+                cfg.compaction_budget_bytes,
+                cfg.aggregation_workers,
+                cfg.decode_workers,
+                cfg.fetch_workers,
+                cfg.strict_transforms,
+            ),
+            defaults
+        );
+
+        let failures = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let profile = crate::run_profile::RunProfile::new();
+        ScanExecutionOverrides {
+            aggregation_budget_bytes: Some(1024),
+            decode_budget_bytes: Some(2048),
+            compaction_budget_bytes: Some(4096),
+            aggregation_workers: Some(3),
+            decode_workers: Some(2),
+            fetch_workers: Some(5),
+            strict_transforms: Some(true),
+            transform_failure_counter: Some(Arc::clone(&failures)),
+            profile: Some(Arc::clone(&profile)),
+        }
+        .apply(&mut cfg);
+        assert_eq!(cfg.aggregation_budget_bytes, 1024);
+        assert_eq!(cfg.decode_budget_bytes, 2048);
+        assert_eq!(cfg.compaction_budget_bytes, Some(4096));
+        assert_eq!(cfg.aggregation_workers, Some(3));
+        assert_eq!(cfg.decode_workers, 2);
+        assert_eq!(cfg.fetch_workers, 5);
+        assert!(cfg.strict_transforms);
+        assert!(Arc::ptr_eq(
+            cfg.transform_failure_counter.as_ref().unwrap(),
+            &failures
+        ));
+        assert!(Arc::ptr_eq(cfg.profile.as_ref().unwrap(), &profile));
     }
 
     #[test]

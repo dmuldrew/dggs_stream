@@ -695,14 +695,9 @@ macro_rules! impl_raster_table_provider {
         impl $provider {
             pub fn try_new(source: &str, resolutions: Vec<u8>) -> Result<Self> {
                 let paths = resolve_raster_sources(source)?;
-                let res = if resolutions.is_empty() {
-                    vec![8]
-                } else {
-                    resolutions
-                };
                 Ok(Self {
                     paths,
-                    config: MultiResolutionConfig::new(res),
+                    config: MultiResolutionConfig::new_or_default(resolutions),
                     batch_size: 2048,
                     $($extra_init)*
                 })
@@ -734,9 +729,7 @@ macro_rules! impl_raster_table_provider {
 
             /// Set the NoData output policy, emitted value, and decimal rounding.
             pub fn with_output_policy(mut self, policy: OutputPolicy) -> Self {
-                self.config.nodata_policy = policy.nodata;
-                self.config.emit_nodata_value = policy.nodata_value;
-                self.config.decimals = policy.decimals;
+                self.config.apply_output_policy(policy);
                 self
             }
 
