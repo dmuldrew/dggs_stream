@@ -687,6 +687,134 @@ impl RasterScanExec for ContinuousRasterExec {
     }
 }
 
+/// Implements the constructor and configuration-builder surface shared by continuous and
+/// categorical raster table providers. Type-specific selectors and filters stay in small
+/// inherent impl blocks beside each provider.
+macro_rules! impl_raster_table_provider {
+    ($provider:ident, { $($extra_init:tt)* }) => {
+        impl $provider {
+            pub fn try_new(source: &str, resolutions: Vec<u8>) -> Result<Self> {
+                let paths = resolve_raster_sources(source)?;
+                let res = if resolutions.is_empty() {
+                    vec![8]
+                } else {
+                    resolutions
+                };
+                Ok(Self {
+                    paths,
+                    config: MultiResolutionConfig::new(res),
+                    batch_size: 2048,
+                    $($extra_init)*
+                })
+            }
+
+            /// A scan onto `grid` at the resolutions `spec` asks for. `auto` forms are measured
+            /// on the raster (opened with `crs`, headers only), so the table's resolution is fixed
+            /// from here on, as filter pushdown and partition planning need.
+            pub fn try_new_with(
+                source: &str,
+                grid: GridKind,
+                spec: &ResolutionSpec,
+                crs: Option<&str>,
+            ) -> Result<Self> {
+                let paths = resolve_raster_sources(source)?;
+                let resolutions = spec.resolve_paths(grid, &paths, crs)?;
+                let mut provider = Self::try_new(source, resolutions)?.with_grid(grid);
+                if let Some(crs) = crs {
+                    provider = provider.with_crs(crs);
+                }
+                Ok(provider)
+            }
+
+            /// Aggregate onto `grid` instead of H3.
+            pub fn with_grid(mut self, grid: GridKind) -> Self {
+                self.config.grid = grid;
+                self
+            }
+
+            /// Set the NoData output policy, emitted value, and decimal rounding.
+            pub fn with_output_policy(mut self, policy: OutputPolicy) -> Self {
+                self.config.nodata_policy = policy.nodata;
+                self.config.emit_nodata_value = policy.nodata_value;
+                self.config.decimals = policy.decimals;
+                self
+            }
+
+            /// Set how pixels map onto cells.
+            pub fn with_transfer(mut self, transfer: TransferMode) -> Self {
+                self.config.transfer = transfer;
+                self
+            }
+
+            /// Require this fraction of valid overlapping area for each band's statistics.
+            pub fn with_valid_coverage_threshold(mut self, threshold: f64) -> Result<Self> {
+                self.config.valid_coverage_threshold = Some(threshold);
+                self.config.validate()?;
+                Ok(self)
+            }
+
+            /// Collect runtime telemetry of every scan of this table into `profile`.
+            pub fn with_profile(mut self, profile: Arc<dggs_stream_core::run_profile::RunProfile>) -> Self {
+                self.config.profile = Some(profile);
+                self
+            }
+
+            /// The grid this table aggregates onto.
+            pub fn grid(&self) -> GridKind {
+                self.config.grid
+            }
+
+            pub fn with_crs(mut self, crs: impl Into<String>) -> Self {
+                self.config.custom_crs = Some(crs.into());
+                self
+            }
+
+            pub fn with_nodata(mut self, nodata: f64) -> Self {
+                self.config.custom_nodata = Some(nodata);
+                self
+            }
+
+            pub fn with_bbox(mut self, bbox: [f64; 4]) -> Self {
+                self.config.bbox = Some(bbox);
+                self
+            }
+
+            pub fn with_min_count(mut self, min_count: f64) -> Self {
+                self.config.min_count = Some(min_count);
+                self
+            }
+
+            /// Fail the scan when a valid sample point cannot be transformed to WGS84.
+            pub fn with_strict_transforms(mut self, strict: bool) -> Self {
+                self.config.strict_transforms = strict;
+                self
+            }
+
+            /// Add dropped transform-failure samples to `counter` as plans execute.
+            pub fn with_transform_failure_counter(mut self, counter: Arc<AtomicU64>) -> Self {
+                self.config.transform_failure_counter = Some(counter);
+                self
+            }
+
+            pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+                self.batch_size = batch_size.max(1);
+                self
+            }
+
+            /// Scan only `partition` from an identically configured provider.
+            pub fn with_partition(mut self, partition: ScanPartition) -> Self {
+                self.config.partition = Some(partition);
+                self
+            }
+
+            /// Split this scan into partitions of about `target_chunks` TIFF chunks each.
+            pub fn plan_partitions(&self, target_chunks: usize) -> Result<Vec<ScanPartition>> {
+                plan_for(&self.paths, &self.config, target_chunks)
+            }
+        }
+    };
+}
+
 /// `RasterScan` for `h3_raster_continuous_aggregate`.
 #[derive(Clone)]
 pub struct ContinuousRasterTableProvider {
@@ -697,100 +825,9 @@ pub struct ContinuousRasterTableProvider {
 }
 
 impl ContinuousRasterTableProvider {
-    pub fn try_new(source: &str, resolutions: Vec<u8>) -> Result<Self> {
-        let paths = resolve_raster_sources(source)?;
-        let res = if resolutions.is_empty() {
-            vec![8]
-        } else {
-            resolutions
-        };
-        Ok(Self {
-            bands: None,
-            paths,
-            config: MultiResolutionConfig::new(res),
-            batch_size: 2048,
-        })
-    }
-
-    /// A scan onto `grid` at the resolutions `spec` asks for. `auto` forms are measured
-    /// on the raster (opened with `crs`, headers only), so the table's resolution is fixed
-    /// from here on, as filter pushdown and partition planning need.
-    pub fn try_new_with(
-        source: &str,
-        grid: GridKind,
-        spec: &ResolutionSpec,
-        crs: Option<&str>,
-    ) -> Result<Self> {
-        let paths = resolve_raster_sources(source)?;
-        let resolutions = spec.resolve_paths(grid, &paths, crs)?;
-        let mut provider = Self::try_new(source, resolutions)?.with_grid(grid);
-        if let Some(crs) = crs {
-            provider = provider.with_crs(crs);
-        }
-        Ok(provider)
-    }
-
-    /// Aggregate onto `grid` instead of H3. The cell columns are then named for it
-    /// (`a5_index`, `s2_hex`, ...), and the resolutions must be within its range.
-    pub fn with_grid(mut self, grid: GridKind) -> Self {
-        self.config.grid = grid;
-        self
-    }
-
-    /// What happens to cells whose samples are all NoData, to their values, and to the
-    /// precision of the statistics (see [`OutputPolicy`]). Under `NodataPolicy::Emit`
-    /// count filters are not pushed into the scan.
-    pub fn with_output_policy(mut self, policy: OutputPolicy) -> Self {
-        self.config.nodata_policy = policy.nodata;
-        self.config.emit_nodata_value = policy.nodata_value;
-        self.config.decimals = policy.decimals;
-        self
-    }
-
-    /// How pixels map onto cells: centre assignment (the default), interpolation at
-    /// cell centres, or an area-weighted overlay (see [`TransferMode`]).
-    pub fn with_transfer(mut self, transfer: TransferMode) -> Self {
-        self.config.transfer = transfer;
-        self
-    }
-
-    /// Require this fraction of valid overlapping area for each band's statistics.
-    pub fn with_valid_coverage_threshold(mut self, threshold: f64) -> Result<Self> {
-        self.config.valid_coverage_threshold = Some(threshold);
-        self.config.validate()?;
-        Ok(self)
-    }
-
-    /// Collect runtime telemetry of every scan of this table into `profile` (see
-    /// `dggs_stream_core::run_profile`); read `profile.report()` after a query.
-    pub fn with_profile(mut self, profile: Arc<dggs_stream_core::run_profile::RunProfile>) -> Self {
-        self.config.profile = Some(profile);
-        self
-    }
-
-    /// The grid this table aggregates onto.
-    pub fn grid(&self) -> GridKind {
-        self.config.grid
-    }
-
-    pub fn with_crs(mut self, crs: impl Into<String>) -> Self {
-        self.config.custom_crs = Some(crs.into());
-        self
-    }
-
-    pub fn with_nodata(mut self, nodata: f64) -> Self {
-        self.config.custom_nodata = Some(nodata);
-        self
-    }
-
     /// Calibrate stored values with GDAL band scale/offset (default `true`).
     pub fn with_scale_offset(mut self, apply: bool) -> Self {
         self.config.apply_scale_offset = apply;
-        self
-    }
-
-    pub fn with_bbox(mut self, bbox: [f64; 4]) -> Self {
-        self.config.bbox = Some(bbox);
         self
     }
 
@@ -824,11 +861,6 @@ impl ContinuousRasterTableProvider {
         self
     }
 
-    pub fn with_min_count(mut self, min_count: f64) -> Self {
-        self.config.min_count = Some(min_count);
-        self
-    }
-
     pub fn with_min_mean(mut self, min_mean: f64) -> Self {
         self.config.min_mean = Some(min_mean);
         self
@@ -849,40 +881,9 @@ impl ContinuousRasterTableProvider {
         self.config.overlap_rule = rule;
         self
     }
-
-    /// Fail the scan when a valid sample point cannot be transformed to WGS84,
-    /// instead of skipping it (default `false`).
-    pub fn with_strict_transforms(mut self, strict: bool) -> Self {
-        self.config.strict_transforms = strict;
-        self
-    }
-
-    /// Add the number of sample points dropped by failed coordinate transforms
-    /// to `counter` as plans built from this provider execute.
-    pub fn with_transform_failure_counter(mut self, counter: Arc<AtomicU64>) -> Self {
-        self.config.transform_failure_counter = Some(counter);
-        self
-    }
-
-    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
-        self.batch_size = batch_size.max(1);
-        self
-    }
-
-    /// Scan only `partition` (from [`Self::plan_partitions`] on an identically configured
-    /// provider). The table gains a nullable `partial_state` column; rows where it is set
-    /// must be merged across partitions (see `merge_partial_batches`). Value filters and
-    /// bboxes are then no longer pushed down, and the row limit is not applied in the scan.
-    pub fn with_partition(mut self, partition: ScanPartition) -> Self {
-        self.config.partition = Some(partition);
-        self
-    }
-
-    /// Split this scan into partitions of about `target_chunks` TIFF chunks each.
-    pub fn plan_partitions(&self, target_chunks: usize) -> Result<Vec<ScanPartition>> {
-        plan_for(&self.paths, &self.config, target_chunks)
-    }
 }
+
+impl_raster_table_provider!(ContinuousRasterTableProvider, { bands: None, });
 
 impl RasterScan for ContinuousRasterTableProvider {
     fn schema(&self) -> Arc<ColumnSchema> {
@@ -1065,86 +1066,7 @@ pub struct CategoricalRasterTableProvider {
 }
 
 impl CategoricalRasterTableProvider {
-    pub fn try_new(source: &str, resolutions: Vec<u8>) -> Result<Self> {
-        let paths = resolve_raster_sources(source)?;
-        let res = if resolutions.is_empty() {
-            vec![8]
-        } else {
-            resolutions
-        };
-        Ok(Self {
-            paths,
-            config: MultiResolutionConfig::new(res),
-            format: CategoricalFormat::Wide,
-            batch_size: 2048,
-        })
-    }
-
-    /// A scan onto `grid` at the resolutions `spec` asks for. `auto` forms are measured
-    /// on the raster (opened with `crs`, headers only), so the table's resolution is fixed
-    /// from here on, as filter pushdown and partition planning need.
-    pub fn try_new_with(
-        source: &str,
-        grid: GridKind,
-        spec: &ResolutionSpec,
-        crs: Option<&str>,
-    ) -> Result<Self> {
-        let paths = resolve_raster_sources(source)?;
-        let resolutions = spec.resolve_paths(grid, &paths, crs)?;
-        let mut provider = Self::try_new(source, resolutions)?.with_grid(grid);
-        if let Some(crs) = crs {
-            provider = provider.with_crs(crs);
-        }
-        Ok(provider)
-    }
-
-    /// Aggregate onto `grid` instead of H3. The cell columns are then named for it
-    /// (`a5_index`, `s2_hex`, ...), and the resolutions must be within its range.
-    pub fn with_grid(mut self, grid: GridKind) -> Self {
-        self.config.grid = grid;
-        self
-    }
-
-    /// What happens to cells whose samples are all NoData, to their values, and to the
-    /// precision of the statistics (see [`OutputPolicy`]). Under `NodataPolicy::Emit`
-    /// count filters are not pushed into the scan.
-    pub fn with_output_policy(mut self, policy: OutputPolicy) -> Self {
-        self.config.nodata_policy = policy.nodata;
-        self.config.emit_nodata_value = policy.nodata_value;
-        self.config.decimals = policy.decimals;
-        self
-    }
-
-    /// How pixels map onto cells: centre assignment (the default), interpolation at
-    /// cell centres, or an area-weighted overlay (see [`TransferMode`]).
-    pub fn with_transfer(mut self, transfer: TransferMode) -> Self {
-        self.config.transfer = transfer;
-        self
-    }
-
-    /// Require this fraction of valid overlapping area for each band's statistics.
-    pub fn with_valid_coverage_threshold(mut self, threshold: f64) -> Result<Self> {
-        self.config.valid_coverage_threshold = Some(threshold);
-        self.config.validate()?;
-        Ok(self)
-    }
-
-    /// Collect runtime telemetry of every scan of this table into `profile` (see
-    /// `dggs_stream_core::run_profile`); read `profile.report()` after a query.
-    pub fn with_profile(mut self, profile: Arc<dggs_stream_core::run_profile::RunProfile>) -> Self {
-        self.config.profile = Some(profile);
-        self
-    }
-
-    /// The grid this table aggregates onto.
-    pub fn grid(&self) -> GridKind {
-        self.config.grid
-    }
-
-    /// A structured per-cell histogram (see [`dggs_stream_core::histogram`]): the wide
-    /// format's `histogram` column becomes a list of structs, and with bins the class
-    /// columns hold bin indices. Area weights switch a scan on the default transfer mode
-    /// to `overlay`; inconsistent requests are refused.
+    /// A structured per-cell histogram (see [`dggs_stream_core::histogram`]).
     pub fn with_histogram(
         mut self,
         histogram: dggs_stream_core::histogram::HistogramSpec,
@@ -1158,28 +1080,8 @@ impl CategoricalRasterTableProvider {
         self
     }
 
-    pub fn with_crs(mut self, crs: impl Into<String>) -> Self {
-        self.config.custom_crs = Some(crs.into());
-        self
-    }
-
-    pub fn with_nodata(mut self, nodata: f64) -> Self {
-        self.config.custom_nodata = Some(nodata);
-        self
-    }
-
-    pub fn with_bbox(mut self, bbox: [f64; 4]) -> Self {
-        self.config.bbox = Some(bbox);
-        self
-    }
-
     pub fn with_remapper(mut self, remapper: Arc<CategoryRemapper>) -> Self {
         self.config.remapper = Some(remapper);
-        self
-    }
-
-    pub fn with_min_count(mut self, min_count: f64) -> Self {
-        self.config.min_count = Some(min_count);
         self
     }
 
@@ -1187,38 +1089,9 @@ impl CategoricalRasterTableProvider {
         self.config.min_majority_fraction = Some(frac);
         self
     }
-
-    /// Fail the scan when a valid sample point cannot be transformed to WGS84,
-    /// instead of skipping it (default `false`).
-    pub fn with_strict_transforms(mut self, strict: bool) -> Self {
-        self.config.strict_transforms = strict;
-        self
-    }
-
-    /// Add the number of sample points dropped by failed coordinate transforms
-    /// to `counter` as plans built from this provider execute.
-    pub fn with_transform_failure_counter(mut self, counter: Arc<AtomicU64>) -> Self {
-        self.config.transform_failure_counter = Some(counter);
-        self
-    }
-
-    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
-        self.batch_size = batch_size.max(1);
-        self
-    }
-
-    /// Scan only `partition`; see [`ContinuousRasterTableProvider::with_partition`].
-    /// Partitioned scans use the wide format (the long format fails at scan time).
-    pub fn with_partition(mut self, partition: ScanPartition) -> Self {
-        self.config.partition = Some(partition);
-        self
-    }
-
-    /// Split this scan into partitions of about `target_chunks` TIFF chunks each.
-    pub fn plan_partitions(&self, target_chunks: usize) -> Result<Vec<ScanPartition>> {
-        plan_for(&self.paths, &self.config, target_chunks)
-    }
 }
+
+impl_raster_table_provider!(CategoricalRasterTableProvider, { format: CategoricalFormat::Wide, });
 
 impl RasterScan for CategoricalRasterTableProvider {
     fn schema(&self) -> Arc<ColumnSchema> {
