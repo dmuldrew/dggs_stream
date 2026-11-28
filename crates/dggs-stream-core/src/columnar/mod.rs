@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::aggregator::multi_horizon::{
     CategoricalLongCursor, CategoricalLongRow, MultiCategoricalHorizonStreamer,
     MultiCategoricalRecord, MultiContinuousRecord, MultiResolutionConfig, MultiScanHorizonStreamer,
-    QuantilePlan, QuantileTarget,
+    QuantilePlan, QuantileTarget, RecordStreamer,
 };
 use crate::aggregator::output_policy::{CategoricalStats, ContinuousStats, OutputPolicy};
 use crate::encoding::{cell_index_to_wkb, fast_hex_u64, WkbBuf, WKB_BUF_LEN};
@@ -937,15 +937,101 @@ pub fn quantiles_projected(projection: Option<&[usize]>, num_quantiles: usize) -
         && projection.is_none_or(|cols| cols.iter().any(|&c| (10..10 + num_quantiles).contains(&c)))
 }
 
-/// Streaming iterator yielding [`RecordBatch`]es for continuous H3 raster aggregation.
-pub struct ContinuousBatchReader {
-    streamer: MultiScanHorizonStreamer,
-    quantiles: Vec<QuantileTarget>,
+fn open_mosaic(paths: &[PathBuf], config: &MultiResolutionConfig) -> Result<Arc<MosaicReader>> {
+    Ok(Arc::new(MosaicReader::open(
+        paths,
+        config.bbox,
+        config.custom_crs.as_deref(),
+        config.overlap_rule,
+    )?))
+}
+
+/// Streaming state shared by continuous and categorical batch readers.
+struct BatchReaderState<S: RecordStreamer> {
+    streamer: S,
     projection: Option<Vec<usize>>,
     schema: Arc<ColumnSchema>,
     batch_size: usize,
     remaining_limit: Option<usize>,
     finished: bool,
+}
+
+impl<S: RecordStreamer> BatchReaderState<S> {
+    fn new(
+        streamer: S,
+        full_schema: ColumnSchema,
+        projection: Option<Vec<usize>>,
+        batch_size: usize,
+        limit: Option<usize>,
+    ) -> Result<Self> {
+        let schema = match &projection {
+            Some(indices) => Arc::new(full_schema.project(indices)?),
+            None => Arc::new(full_schema),
+        };
+        Ok(Self {
+            streamer,
+            projection,
+            schema,
+            batch_size: batch_size.max(1),
+            remaining_limit: limit,
+            finished: false,
+        })
+    }
+
+    fn schema(&self) -> Arc<ColumnSchema> {
+        Arc::clone(&self.schema)
+    }
+
+    fn batch_target(&mut self) -> Option<usize> {
+        if self.remaining_limit == Some(0) {
+            self.finished = true;
+            return None;
+        }
+        Some(match self.remaining_limit {
+            Some(rem) => self.batch_size.min(rem),
+            None => self.batch_size,
+        })
+    }
+
+    fn account_rows(&mut self, count: usize) {
+        if let Some(rem) = &mut self.remaining_limit {
+            *rem = rem.saturating_sub(count);
+        }
+    }
+
+    /// Drain one cell-record batch and serialize it with the reader-specific conversion.
+    fn next_record_batch(
+        &mut self,
+        build: impl FnOnce(&S, &[S::Record], Option<&[usize]>) -> Result<RecordBatch>,
+    ) -> Option<Result<RecordBatch>> {
+        if self.finished {
+            return None;
+        }
+        let target = self.batch_target()?;
+        let mut records = Vec::with_capacity(target);
+        match self.streamer.drain_completed_into(target, |_, rec| {
+            records.push(rec);
+        }) {
+            Ok(0) => {
+                self.finished = true;
+                None
+            }
+            Ok(count) => {
+                self.account_rows(count);
+                Some(build(&self.streamer, &records, self.projection.as_deref()))
+            }
+            Err(e) => {
+                self.finished = true;
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// Streaming iterator yielding [`RecordBatch`]es for continuous H3 raster aggregation.
+pub struct ContinuousBatchReader {
+    core: BatchReaderState<MultiScanHorizonStreamer>,
+    quantiles: Vec<QuantileTarget>,
 }
 
 impl ContinuousBatchReader {
@@ -956,12 +1042,7 @@ impl ContinuousBatchReader {
         batch_size: usize,
         limit: Option<usize>,
     ) -> Result<Self> {
-        let mosaic = Arc::new(MosaicReader::open(
-            paths,
-            config.bbox,
-            config.custom_crs.as_deref(),
-            config.overlap_rule,
-        )?);
+        let mosaic = open_mosaic(paths, config)?;
         // A quantile sketch is a boxed, growing bin map per cell; build them
         // only when a quantile column is actually projected.
         let streamer = if quantiles_projected(projection.as_deref(), config.quantiles.len()) {
@@ -989,34 +1070,25 @@ impl ContinuousBatchReader {
     ) -> Result<Self> {
         let full_schema = ColumnSchema::continuous_for(streamer.grid(), &quantiles)
             .with_output_policy(&streamer.output_policy());
-        let schema = match &projection {
-            Some(indices) => Arc::new(full_schema.project(indices)?),
-            None => Arc::new(full_schema),
-        };
         Ok(Self {
-            streamer,
+            core: BatchReaderState::new(streamer, full_schema, projection, batch_size, limit)?,
             quantiles,
-            projection,
-            schema,
-            batch_size: batch_size.max(1),
-            remaining_limit: limit,
-            finished: false,
         })
     }
 
     pub fn schema(&self) -> Arc<ColumnSchema> {
-        Arc::clone(&self.schema)
+        self.core.schema()
     }
 
     /// Whether the underlying streamer builds per-cell quantile sketches.
     pub fn tracks_quantiles(&self) -> bool {
-        self.streamer.track_quantiles()
+        self.core.streamer.track_quantiles()
     }
 
     /// Valid sample points dropped by failed or out-of-domain coordinate
     /// transforms so far (see `transform_failures` on the streamers).
     pub fn transform_failures(&self) -> u64 {
-        self.streamer.transform_failures()
+        self.core.streamer.transform_failures()
     }
 }
 
@@ -1024,66 +1096,36 @@ impl Iterator for ContinuousBatchReader {
     type Item = Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.finished {
-            return None;
-        }
-        if let Some(0) = self.remaining_limit {
-            self.finished = true;
-            return None;
-        }
-
-        let target = match self.remaining_limit {
-            Some(rem) => self.batch_size.min(rem),
-            None => self.batch_size,
-        };
-
-        let mut records = Vec::with_capacity(target);
-        match self.streamer.drain_completed_into(target, |_, rec| {
-            records.push(rec);
-        }) {
-            Ok(0) => {
-                self.finished = true;
-                None
-            }
-            Ok(count) => {
-                if let Some(rem) = &mut self.remaining_limit {
-                    *rem = rem.saturating_sub(count);
-                }
+        self.core
+            .next_record_batch(|streamer, records, projection| {
                 let build = || {
                     RecordBatch::from_continuous_records_with(
-                        self.streamer.grid(),
-                        &self.streamer.output_policy(),
-                        &records,
+                        streamer.grid(),
+                        &streamer.output_policy(),
+                        records,
                         &self.quantiles,
-                        self.projection.as_deref(),
+                        projection,
                     )
                 };
-                Some(match self.streamer.run_profile() {
+                match streamer.run_profile() {
                     Some(profile) => {
-                        profile.count(crate::run_profile::Counter::RowsSerialized, count as u64);
+                        profile.count(
+                            crate::run_profile::Counter::RowsSerialized,
+                            records.len() as u64,
+                        );
                         profile.time(crate::run_profile::Phase::Serialize, build)
                     }
                     None => build(),
-                })
-            }
-            Err(e) => {
-                self.finished = true;
-                Some(Err(e))
-            }
-        }
+                }
+            })
     }
 }
 
 /// Streaming iterator yielding [`RecordBatch`]es for categorical H3 raster aggregation.
 pub struct CategoricalBatchReader {
-    streamer: MultiCategoricalHorizonStreamer,
+    core: BatchReaderState<MultiCategoricalHorizonStreamer>,
     format: CategoricalFormat,
-    projection: Option<Vec<usize>>,
-    schema: Arc<ColumnSchema>,
-    batch_size: usize,
-    remaining_limit: Option<usize>,
     long_cursor: CategoricalLongCursor,
-    finished: bool,
 }
 
 impl CategoricalBatchReader {
@@ -1095,12 +1137,7 @@ impl CategoricalBatchReader {
         batch_size: usize,
         limit: Option<usize>,
     ) -> Result<Self> {
-        let mosaic = Arc::new(MosaicReader::open(
-            paths,
-            config.bbox,
-            config.custom_crs.as_deref(),
-            config.overlap_rule,
-        )?);
+        let mosaic = open_mosaic(paths, config)?;
         let streamer = MultiCategoricalHorizonStreamer::new_mosaic(mosaic, config)?;
         Self::from_streamer(streamer, format, projection, batch_size, limit)
     }
@@ -1118,41 +1155,32 @@ impl CategoricalBatchReader {
         }
         .with_output_policy(&streamer.output_policy())
         .with_histogram(streamer.histogram());
-        let schema = match &projection {
-            Some(indices) => Arc::new(full_schema.project(indices)?),
-            None => Arc::new(full_schema),
-        };
         // Long-format columns 7/8 are the entropy aliases; skip the per-cell
         // log pass when neither is projected.
         let with_entropy = projection
             .as_ref()
             .is_none_or(|cols| cols.iter().any(|&c| c == 7 || c == 8));
         Ok(Self {
-            streamer,
+            core: BatchReaderState::new(streamer, full_schema, projection, batch_size, limit)?,
             format,
-            projection,
-            schema,
-            batch_size: batch_size.max(1),
-            remaining_limit: limit,
             long_cursor: CategoricalLongCursor::new(with_entropy),
-            finished: false,
         })
     }
 
     pub fn schema(&self) -> Arc<ColumnSchema> {
-        Arc::clone(&self.schema)
+        self.core.schema()
     }
 
     /// Valid sample points dropped by failed or out-of-domain coordinate
     /// transforms so far (see `transform_failures` on the streamers).
     pub fn transform_failures(&self) -> u64 {
-        self.streamer.transform_failures()
+        self.core.streamer.transform_failures()
     }
 
     fn next_long_batch(&mut self, target: usize) -> Option<Result<RecordBatch>> {
         // Expand one cell at a time and only as far as this batch needs, so a
         // high-cardinality cell never materializes more rows than requested.
-        let policy = self.streamer.output_policy();
+        let policy = self.core.streamer.output_policy();
         let mut rows: Vec<CategoricalLongRow> = Vec::with_capacity(target);
         while rows.len() < target {
             if self.long_cursor.remaining() > 0 {
@@ -1160,12 +1188,12 @@ impl CategoricalBatchReader {
                     .emit_into(target - rows.len(), |row| rows.push(row));
                 continue;
             }
-            if self.finished {
+            if self.core.finished {
                 break;
             }
             let cursor = &mut self.long_cursor;
             let mut empty_cell = None;
-            match self.streamer.drain_completed_into(1, |_, rec| {
+            match self.core.streamer.drain_completed_into(1, |_, rec| {
                 if rec.accumulator.total_count > 0.0 {
                     cursor.load(&rec);
                 } else {
@@ -1174,10 +1202,10 @@ impl CategoricalBatchReader {
                     empty_cell = Some((rec.cell_id, rec.resolution));
                 }
             }) {
-                Ok(0) => self.finished = true,
+                Ok(0) => self.core.finished = true,
                 Ok(_) => {}
                 Err(e) => {
-                    self.finished = true;
+                    self.core.finished = true;
                     return Some(Err(e));
                 }
             }
@@ -1196,19 +1224,17 @@ impl CategoricalBatchReader {
         }
 
         if rows.is_empty() {
-            self.finished = true;
+            self.core.finished = true;
             return None;
         }
 
         let n = rows.len();
-        if let Some(rem) = &mut self.remaining_limit {
-            *rem = rem.saturating_sub(n);
-        }
+        self.core.account_rows(n);
 
-        let grid = self.streamer.grid();
+        let grid = self.core.streamer.grid();
         let full_schema = ColumnSchema::categorical_long_for(grid).with_output_policy(&policy);
         let null_class = policy.nodata_class().is_none();
-        let active_indices: Vec<usize> = match &self.projection {
+        let active_indices: Vec<usize> = match &self.core.projection {
             Some(indices) => indices.clone(),
             None => (0..full_schema.fields.len()).collect(),
         };
@@ -1279,7 +1305,7 @@ impl CategoricalBatchReader {
         }
 
         Some(Ok(RecordBatch {
-            schema: Arc::clone(&self.schema),
+            schema: Arc::clone(&self.core.schema),
             columns,
             num_rows: n,
         }))
@@ -1290,47 +1316,23 @@ impl Iterator for CategoricalBatchReader {
     type Item = Result<RecordBatch>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(0) = self.remaining_limit {
-            self.finished = true;
-            return None;
-        }
-        let target = match self.remaining_limit {
-            Some(rem) => self.batch_size.min(rem),
-            None => self.batch_size,
-        };
-
         match self.format {
             CategoricalFormat::Wide => {
-                if self.finished {
-                    return None;
-                }
-                let mut records = Vec::with_capacity(target);
-                match self.streamer.drain_completed_into(target, |_, rec| {
-                    records.push(rec);
-                }) {
-                    Ok(0) => {
-                        self.finished = true;
-                        None
-                    }
-                    Ok(count) => {
-                        if let Some(rem) = &mut self.remaining_limit {
-                            *rem = rem.saturating_sub(count);
-                        }
-                        Some(RecordBatch::from_categorical_wide_records_hist(
-                            self.streamer.grid(),
-                            &self.streamer.output_policy(),
-                            self.streamer.histogram(),
-                            &records,
-                            self.projection.as_deref(),
-                        ))
-                    }
-                    Err(e) => {
-                        self.finished = true;
-                        Some(Err(e))
-                    }
-                }
+                self.core
+                    .next_record_batch(|streamer, records, projection| {
+                        RecordBatch::from_categorical_wide_records_hist(
+                            streamer.grid(),
+                            &streamer.output_policy(),
+                            streamer.histogram(),
+                            records,
+                            projection,
+                        )
+                    })
             }
-            CategoricalFormat::Long => self.next_long_batch(target),
+            CategoricalFormat::Long => {
+                let target = self.core.batch_target()?;
+                self.next_long_batch(target)
+            }
         }
     }
 }
