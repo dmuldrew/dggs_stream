@@ -89,6 +89,147 @@ impl ColumnField {
     }
 }
 
+/// Semantic source of a standard aggregation output column.
+///
+/// Adapters can use these roles instead of synchronizing hard-coded ordinals when
+/// consuming or reordering an output schema. Alias columns share one role: `entropy`
+/// and `shannon_entropy` are both [`OutputColumn::Entropy`], and `unique_classes` /
+/// `distinct_classes` are both [`OutputColumn::DistinctClassCount`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputColumn {
+    CellIndex,
+    CellHex,
+    Mean,
+    Stddev,
+    SampleCount,
+    Min,
+    Max,
+    Sum,
+    Resolution,
+    Wkb,
+    /// The zero-based index into the configured quantile targets.
+    Quantile(usize),
+    MajorityClass,
+    MajorityFraction,
+    MajorityCount,
+    DistinctClassCount,
+    TotalCount,
+    Histogram,
+    Entropy,
+    Category,
+    CategoryCount,
+    Fraction,
+}
+
+/// One canonical output-column descriptor: its semantic role plus its physical field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputColumnSpec {
+    pub role: OutputColumn,
+    pub field: ColumnField,
+}
+
+impl OutputColumnSpec {
+    fn new(
+        role: OutputColumn,
+        name: impl Into<String>,
+        data_type: ArrowDataType,
+        nullable: bool,
+    ) -> Self {
+        Self {
+            role,
+            field: ColumnField::new(name, data_type, nullable),
+        }
+    }
+}
+
+fn output_column(
+    role: OutputColumn,
+    name: impl Into<String>,
+    data_type: ArrowDataType,
+    nullable: bool,
+) -> OutputColumnSpec {
+    OutputColumnSpec::new(role, name, data_type, nullable)
+}
+
+/// Canonical descriptors for continuous raster aggregation output, in schema order.
+pub fn continuous_output_columns(
+    grid: GridKind,
+    quantiles: &[QuantileTarget],
+) -> Vec<OutputColumnSpec> {
+    use ArrowDataType::*;
+    use OutputColumn::*;
+
+    let col = output_column;
+    let mut columns = vec![
+        col(CellIndex, grid.index_column_name(), UInt64, false),
+        col(CellHex, grid.hex_column_name(), Utf8, false),
+        col(Mean, "mean", Float64, false),
+        col(Stddev, "stddev", Float64, true),
+        col(SampleCount, "count", Float64, false),
+        col(Min, "min", Float64, false),
+        col(Max, "max", Float64, false),
+        col(Sum, "sum", Float64, false),
+        col(Resolution, "resolution", UInt8, false),
+        col(Wkb, "wkb", Binary, false),
+    ];
+    columns.extend(
+        quantiles
+            .iter()
+            .enumerate()
+            .map(|(i, q)| col(Quantile(i), q.column_name(), Float64, true)),
+    );
+    columns
+}
+
+/// Canonical descriptors for wide-format categorical aggregation output, in schema order.
+pub fn categorical_wide_output_columns(grid: GridKind) -> Vec<OutputColumnSpec> {
+    use ArrowDataType::*;
+    use OutputColumn::*;
+
+    let col = output_column;
+    vec![
+        col(CellIndex, grid.index_column_name(), UInt64, false),
+        col(CellHex, grid.hex_column_name(), Utf8, false),
+        col(MajorityClass, "majority_class", Int64, false),
+        col(MajorityFraction, "majority_fraction", Float64, false),
+        col(MajorityCount, "majority_count", Float64, false),
+        col(DistinctClassCount, "unique_classes", Int64, false),
+        col(TotalCount, "total_count", Float64, false),
+        col(Histogram, "histogram", Utf8, false),
+        col(Resolution, "resolution", UInt8, false),
+        col(Entropy, "shannon_entropy", Float64, false),
+        col(Entropy, "entropy", Float64, false),
+        col(DistinctClassCount, "distinct_classes", Int64, false),
+        col(Wkb, "wkb", Binary, false),
+    ]
+}
+
+/// Canonical descriptors for long-format categorical aggregation output, in schema order.
+pub fn categorical_long_output_columns(grid: GridKind) -> Vec<OutputColumnSpec> {
+    use ArrowDataType::*;
+    use OutputColumn::*;
+
+    let col = output_column;
+    vec![
+        col(CellIndex, grid.index_column_name(), UInt64, false),
+        col(CellHex, grid.hex_column_name(), Utf8, false),
+        col(Category, "category", Int64, false),
+        col(CategoryCount, "count", Float64, false),
+        col(Fraction, "fraction", Float64, false),
+        col(TotalCount, "total_count", Float64, false),
+        col(Resolution, "resolution", UInt8, false),
+        col(Entropy, "shannon_entropy", Float64, false),
+        col(Entropy, "entropy", Float64, false),
+        col(DistinctClassCount, "distinct_classes", Int64, false),
+        col(DistinctClassCount, "unique_classes", Int64, false),
+        col(Wkb, "wkb", Binary, false),
+    ]
+}
+
+fn schema_from_output_columns(columns: &[OutputColumnSpec]) -> ColumnSchema {
+    ColumnSchema::new(columns.iter().map(|column| column.field.clone()).collect())
+}
+
 /// Schema describing the columns of a [`RecordBatch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnSchema {
@@ -107,26 +248,7 @@ impl ColumnSchema {
 
     /// Standard schema for continuous raster aggregation on `grid`.
     pub fn continuous_for(grid: GridKind, quantiles: &[QuantileTarget]) -> Self {
-        let mut fields = vec![
-            ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
-            ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
-            ColumnField::new("mean", ArrowDataType::Float64, false),
-            ColumnField::new("stddev", ArrowDataType::Float64, true),
-            ColumnField::new("count", ArrowDataType::Float64, false),
-            ColumnField::new("min", ArrowDataType::Float64, false),
-            ColumnField::new("max", ArrowDataType::Float64, false),
-            ColumnField::new("sum", ArrowDataType::Float64, false),
-            ColumnField::new("resolution", ArrowDataType::UInt8, false),
-            ColumnField::new("wkb", ArrowDataType::Binary, false),
-        ];
-        for q in quantiles {
-            fields.push(ColumnField::new(
-                q.column_name(),
-                ArrowDataType::Float64,
-                true,
-            ));
-        }
-        Self { fields }
+        schema_from_output_columns(&continuous_output_columns(grid, quantiles))
     }
 
     /// Standard wide-format schema for `h3_raster_categorical_aggregate`.
@@ -136,23 +258,7 @@ impl ColumnSchema {
 
     /// Standard wide-format schema for categorical raster aggregation on `grid`.
     pub fn categorical_wide_for(grid: GridKind) -> Self {
-        Self {
-            fields: vec![
-                ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
-                ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
-                ColumnField::new("majority_class", ArrowDataType::Int64, false),
-                ColumnField::new("majority_fraction", ArrowDataType::Float64, false),
-                ColumnField::new("majority_count", ArrowDataType::Float64, false),
-                ColumnField::new("unique_classes", ArrowDataType::Int64, false),
-                ColumnField::new("total_count", ArrowDataType::Float64, false),
-                ColumnField::new("histogram", ArrowDataType::Utf8, false),
-                ColumnField::new("resolution", ArrowDataType::UInt8, false),
-                ColumnField::new("shannon_entropy", ArrowDataType::Float64, false),
-                ColumnField::new("entropy", ArrowDataType::Float64, false),
-                ColumnField::new("distinct_classes", ArrowDataType::Int64, false),
-                ColumnField::new("wkb", ArrowDataType::Binary, false),
-            ],
-        }
+        schema_from_output_columns(&categorical_wide_output_columns(grid))
     }
 
     /// Standard long-format schema for `h3_raster_categorical_aggregate`.
@@ -162,22 +268,7 @@ impl ColumnSchema {
 
     /// Standard long-format schema for categorical raster aggregation on `grid`.
     pub fn categorical_long_for(grid: GridKind) -> Self {
-        Self {
-            fields: vec![
-                ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
-                ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
-                ColumnField::new("category", ArrowDataType::Int64, false),
-                ColumnField::new("count", ArrowDataType::Float64, false),
-                ColumnField::new("fraction", ArrowDataType::Float64, false),
-                ColumnField::new("total_count", ArrowDataType::Float64, false),
-                ColumnField::new("resolution", ArrowDataType::UInt8, false),
-                ColumnField::new("shannon_entropy", ArrowDataType::Float64, false),
-                ColumnField::new("entropy", ArrowDataType::Float64, false),
-                ColumnField::new("distinct_classes", ArrowDataType::Int64, false),
-                ColumnField::new("unique_classes", ArrowDataType::Int64, false),
-                ColumnField::new("wkb", ArrowDataType::Binary, false),
-            ],
-        }
+        schema_from_output_columns(&categorical_long_output_columns(grid))
     }
 
     /// This (wide categorical) schema with its `histogram` column structured as `spec`
@@ -607,9 +698,24 @@ impl RecordBatch {
         quantiles: &[QuantileTarget],
         projection: Option<&[usize]>,
     ) -> Result<Self> {
-        let full_schema = ColumnSchema::continuous_for(grid, quantiles).with_output_policy(policy);
-        let needs_stats =
-            projection.is_none_or(|p| p.iter().any(|i| matches!(i, 2 | 3 | 5 | 6 | 7)));
+        let output_columns = continuous_output_columns(grid, quantiles);
+        let full_schema = schema_from_output_columns(&output_columns).with_output_policy(policy);
+        let output_role = |idx: usize| output_columns[idx].role;
+        let active_indices: Vec<usize> = match projection {
+            Some(indices) => indices.to_vec(),
+            None => (0..full_schema.fields.len()).collect(),
+        };
+        let schema = Arc::new(full_schema.project(&active_indices)?);
+        let needs_stats = active_indices.iter().any(|&i| {
+            matches!(
+                output_role(i),
+                OutputColumn::Mean
+                    | OutputColumn::Stddev
+                    | OutputColumn::Min
+                    | OutputColumn::Max
+                    | OutputColumn::Sum
+            )
+        });
         let stats: Vec<ContinuousStats> = if needs_stats {
             records
                 .iter()
@@ -618,18 +724,16 @@ impl RecordBatch {
         } else {
             Vec::new()
         };
-        let active_indices: Vec<usize> = match projection {
-            Some(indices) => indices.to_vec(),
-            None => (0..full_schema.fields.len()).collect(),
-        };
-        let schema = Arc::new(full_schema.project(&active_indices)?);
         let n = records.len();
 
         // Evaluate every projected quantile column with one sketch sweep per
         // record, rather than one sweep per (record, column).
         let mut q_targets: Vec<usize> = active_indices
             .iter()
-            .filter_map(|&c| c.checked_sub(10))
+            .filter_map(|&c| match output_role(c) {
+                OutputColumn::Quantile(target) => Some(target),
+                _ => None,
+            })
             .collect();
         q_targets.sort_unstable();
         q_targets.dedup();
@@ -654,12 +758,12 @@ impl RecordBatch {
 
         let mut columns = Vec::with_capacity(active_indices.len());
         for &col_idx in &active_indices {
-            let col = match col_idx {
-                0 => ColumnArray::UInt64 {
+            let col = match output_role(col_idx) {
+                OutputColumn::CellIndex => ColumnArray::UInt64 {
                     values: records.iter().map(|r| r.cell_id).collect(),
                     validity: None,
                 },
-                1 => {
+                OutputColumn::CellHex => {
                     let mut values = Vec::with_capacity(n);
                     for r in records {
                         let bytes = fast_hex_u64(r.cell_id, &mut hex_buf);
@@ -671,23 +775,23 @@ impl RecordBatch {
                         validity: None,
                     }
                 }
-                2 => optional_f64_column(stats.iter().map(|s| s.mean)),
-                3 => optional_f64_column(stats.iter().map(|s| s.stddev)),
-                4 => ColumnArray::Float64 {
+                OutputColumn::Mean => optional_f64_column(stats.iter().map(|s| s.mean)),
+                OutputColumn::Stddev => optional_f64_column(stats.iter().map(|s| s.stddev)),
+                OutputColumn::SampleCount => ColumnArray::Float64 {
                     values: records.iter().map(|r| r.accumulator.count).collect(),
                     validity: None,
                 },
-                5 => optional_f64_column(stats.iter().map(|s| s.min)),
-                6 => optional_f64_column(stats.iter().map(|s| s.max)),
-                7 => ColumnArray::Float64 {
+                OutputColumn::Min => optional_f64_column(stats.iter().map(|s| s.min)),
+                OutputColumn::Max => optional_f64_column(stats.iter().map(|s| s.max)),
+                OutputColumn::Sum => ColumnArray::Float64 {
                     values: stats.iter().map(|s| s.sum).collect(),
                     validity: None,
                 },
-                8 => ColumnArray::UInt8 {
+                OutputColumn::Resolution => ColumnArray::UInt8 {
                     values: records.iter().map(|r| r.resolution).collect(),
                     validity: None,
                 },
-                9 => {
+                OutputColumn::Wkb => {
                     let mut values = Vec::with_capacity(n);
                     for r in records {
                         if let Some(len) = cell_index_to_wkb(grid, r.cell_id, &mut wkb_buf) {
@@ -701,12 +805,12 @@ impl RecordBatch {
                         validity: None,
                     }
                 }
-                q_col if q_col >= 10 => {
+                OutputColumn::Quantile(target) => {
                     // `project` above rejected out-of-range columns, so every
                     // projected quantile column is in `q_targets`.
-                    let slot = q_targets.binary_search(&(q_col - 10)).map_err(|_| {
+                    let slot = q_targets.binary_search(&target).map_err(|_| {
                         DggsStreamError::InvalidParameter(format!(
-                            "Quantile column {q_col} is not configured"
+                            "Quantile target {target} is not configured"
                         ))
                     })?;
                     optional_f64_column(
@@ -771,9 +875,11 @@ impl RecordBatch {
         records: &[MultiCategoricalRecord],
         projection: Option<&[usize]>,
     ) -> Result<Self> {
-        let full_schema = ColumnSchema::categorical_wide_for(grid)
+        let output_columns = categorical_wide_output_columns(grid);
+        let full_schema = schema_from_output_columns(&output_columns)
             .with_output_policy(policy)
             .with_histogram(histogram);
+        let output_role = |idx: usize| output_columns[idx].role;
         let active_indices: Vec<usize> = match projection {
             Some(indices) => indices.to_vec(),
             None => (0..full_schema.fields.len()).collect(),
@@ -785,9 +891,15 @@ impl RecordBatch {
         let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
 
         // Majority and entropy are computed once per record, and only if projected.
-        let needs_stats = active_indices
-            .iter()
-            .any(|&i| (2..=4).contains(&i) || i == 9 || i == 10);
+        let needs_stats = active_indices.iter().any(|&i| {
+            matches!(
+                output_role(i),
+                OutputColumn::MajorityClass
+                    | OutputColumn::MajorityFraction
+                    | OutputColumn::MajorityCount
+                    | OutputColumn::Entropy
+            )
+        });
         let stats: Vec<CategoricalStats> = if needs_stats {
             records
                 .iter()
@@ -799,12 +911,12 @@ impl RecordBatch {
 
         let mut columns = Vec::with_capacity(active_indices.len());
         for &col_idx in &active_indices {
-            let col = match col_idx {
-                0 => ColumnArray::UInt64 {
+            let col = match output_role(col_idx) {
+                OutputColumn::CellIndex => ColumnArray::UInt64 {
                     values: records.iter().map(|r| r.cell_id).collect(),
                     validity: None,
                 },
-                1 => {
+                OutputColumn::CellHex => {
                     let mut values = Vec::with_capacity(n);
                     for r in records {
                         let bytes = fast_hex_u64(r.cell_id, &mut hex_buf);
@@ -815,27 +927,29 @@ impl RecordBatch {
                         validity: None,
                     }
                 }
-                2 => optional_i64_column(stats.iter().map(|s| s.majority_class)),
-                3 => ColumnArray::Float64 {
+                OutputColumn::MajorityClass => {
+                    optional_i64_column(stats.iter().map(|s| s.majority_class))
+                }
+                OutputColumn::MajorityFraction => ColumnArray::Float64 {
                     values: stats.iter().map(|s| s.majority_fraction).collect(),
                     validity: None,
                 },
-                4 => ColumnArray::Float64 {
+                OutputColumn::MajorityCount => ColumnArray::Float64 {
                     values: stats.iter().map(|s| s.majority_count).collect(),
                     validity: None,
                 },
-                5 | 11 => ColumnArray::Int64 {
+                OutputColumn::DistinctClassCount => ColumnArray::Int64 {
                     values: records
                         .iter()
                         .map(|r| r.accumulator.unique_classes() as i64)
                         .collect(),
                     validity: None,
                 },
-                6 => ColumnArray::Float64 {
+                OutputColumn::TotalCount => ColumnArray::Float64 {
                     values: records.iter().map(|r| r.accumulator.total_count).collect(),
                     validity: None,
                 },
-                7 => match histogram {
+                OutputColumn::Histogram => match histogram {
                     Some(spec) => {
                         let mut column = HistogramColumn::new(spec.is_binned());
                         let mut entries = Vec::new();
@@ -860,15 +974,15 @@ impl RecordBatch {
                         validity: None,
                     },
                 },
-                8 => ColumnArray::UInt8 {
+                OutputColumn::Resolution => ColumnArray::UInt8 {
                     values: records.iter().map(|r| r.resolution).collect(),
                     validity: None,
                 },
-                9 | 10 => ColumnArray::Float64 {
+                OutputColumn::Entropy => ColumnArray::Float64 {
                     values: stats.iter().map(|s| s.shannon_entropy).collect(),
                     validity: None,
                 },
-                12 => {
+                OutputColumn::Wkb => {
                     let mut values = Vec::with_capacity(n);
                     for r in records {
                         if let Some(len) = cell_index_to_wkb(grid, r.cell_id, &mut wkb_buf) {
@@ -1232,7 +1346,9 @@ impl CategoricalBatchReader {
         self.core.account_rows(n);
 
         let grid = self.core.streamer.grid();
-        let full_schema = ColumnSchema::categorical_long_for(grid).with_output_policy(&policy);
+        let output_columns = categorical_long_output_columns(grid);
+        let full_schema = schema_from_output_columns(&output_columns).with_output_policy(&policy);
+        let output_role = |idx: usize| output_columns[idx].role;
         let null_class = policy.nodata_class().is_none();
         let active_indices: Vec<usize> = match &self.core.projection {
             Some(indices) => indices.clone(),
@@ -1243,12 +1359,12 @@ impl CategoricalBatchReader {
 
         let mut columns = Vec::with_capacity(active_indices.len());
         for &col_idx in &active_indices {
-            let col = match col_idx {
-                0 => ColumnArray::UInt64 {
+            let col = match output_role(col_idx) {
+                OutputColumn::CellIndex => ColumnArray::UInt64 {
                     values: rows.iter().map(|r| r.cell_u64).collect(),
                     validity: None,
                 },
-                1 => ColumnArray::Utf8 {
+                OutputColumn::CellHex => ColumnArray::Utf8 {
                     values: rows
                         .iter()
                         .map(|r| {
@@ -1258,35 +1374,35 @@ impl CategoricalBatchReader {
                         .collect(),
                     validity: None,
                 },
-                2 => optional_i64_column(rows.iter().map(|r| {
+                OutputColumn::Category => optional_i64_column(rows.iter().map(|r| {
                     // A row without samples carries the NoData class, or NULL.
                     (r.total_count > 0.0 || !null_class).then_some(r.category)
                 })),
-                3 => ColumnArray::Float64 {
+                OutputColumn::CategoryCount => ColumnArray::Float64 {
                     values: rows.iter().map(|r| r.count).collect(),
                     validity: None,
                 },
-                4 => ColumnArray::Float64 {
+                OutputColumn::Fraction => ColumnArray::Float64 {
                     values: rows.iter().map(|r| policy.round(r.fraction)).collect(),
                     validity: None,
                 },
-                5 => ColumnArray::Float64 {
+                OutputColumn::TotalCount => ColumnArray::Float64 {
                     values: rows.iter().map(|r| r.total_count).collect(),
                     validity: None,
                 },
-                6 => ColumnArray::UInt8 {
+                OutputColumn::Resolution => ColumnArray::UInt8 {
                     values: rows.iter().map(|r| r.resolution).collect(),
                     validity: None,
                 },
-                7 | 8 => ColumnArray::Float64 {
+                OutputColumn::Entropy => ColumnArray::Float64 {
                     values: rows.iter().map(|r| policy.round(r.entropy)).collect(),
                     validity: None,
                 },
-                9 | 10 => ColumnArray::Int64 {
+                OutputColumn::DistinctClassCount => ColumnArray::Int64 {
                     values: rows.iter().map(|r| r.distinct_classes).collect(),
                     validity: None,
                 },
-                11 => ColumnArray::Binary {
+                OutputColumn::Wkb => ColumnArray::Binary {
                     values: rows
                         .iter()
                         .map(|r| {
