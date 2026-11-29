@@ -121,7 +121,7 @@ crates/dggs-stream-core/src/
 ├── raster/                  # GeoTIFF, COG, and Mosaic streaming
 │   ├── geotiff.rs           # Streaming chunk reader with SIMD Deflate & fast LZW
 │   ├── geotransform.rs      # Affine geotransform & coordinate mapping
-│   ├── http_range.rs        # HTTP/S3 byte-range client & chunk coalescing
+│   ├── http_range/          # HTTP/S3 byte-range client & chunk coalescing
 │   ├── metadata.rs          # GeoTIFF tag & IFD parser (GeoKeys, EPSG, WKT)
 │   ├── mosaic.rs            # Multi-file mosaic reader & overlap rules
 │   ├── predictor.rs         # Horizontal & floating-point TIFF predictor decoders
