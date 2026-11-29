@@ -776,19 +776,12 @@ where
         policy: OutputPolicy,
     ) -> Result<Self> {
         let paths = resolve_raster_sources(raster_path)?;
-        let res = if resolutions.is_empty() {
-            vec![8]
-        } else {
-            resolutions
-        };
-        let mut config = MultiResolutionConfig::new(res).with_grid(grid);
+        let mut config = MultiResolutionConfig::new_or_default(resolutions).with_grid(grid);
         config.custom_crs = source_crs.clone();
         config.custom_nodata = nodata;
         config.bbox = bbox;
         config.overlap_rule = OverlapRule::Cutline;
-        config.nodata_policy = policy.nodata;
-        config.emit_nodata_value = policy.nodata_value;
-        config.decimals = policy.decimals;
+        config.apply_output_policy(policy);
 
         let mosaic = Arc::new(MosaicReader::open(
             &paths,

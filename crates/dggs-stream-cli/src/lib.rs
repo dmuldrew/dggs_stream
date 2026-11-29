@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{
     plan_partitions, ChunkBlock, MultiCategoricalHorizonStreamer, MultiResolutionConfig,
-    MultiScanHorizonStreamer, ScanPartition,
+    MultiScanHorizonStreamer, ScanExecutionOverrides, ScanPartition,
 };
 use dggs_stream_core::aggregator::output_policy::{NodataPolicy, OutputPolicy, MAX_DECIMALS};
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
@@ -164,13 +164,6 @@ fn resolve_projection_indices(
     Ok(Some(indices))
 }
 
-/// Copy the NoData policy, NoData value and decimals onto a scan configuration.
-fn apply_output_policy(config: &mut MultiResolutionConfig, policy: &OutputPolicy) {
-    config.nodata_policy = policy.nodata;
-    config.emit_nodata_value = policy.nodata_value;
-    config.decimals = policy.decimals;
-}
-
 /// Print the runtime profile of a finished scan on stderr (`--profile`).
 fn print_profile(profile: &Option<Arc<RunProfile>>) {
     if let Some(profile) = profile {
@@ -198,17 +191,17 @@ impl CliStreamOptions {
         config.apply_scale_offset = self.apply_scale_offset;
         config.bbox = self.bbox;
         config.overlap_rule = OverlapRule::Cutline;
-        apply_output_policy(&mut config, &self.output);
+        config.apply_output_policy(self.output);
         config.transfer = self.transfer;
         config.sampling = self.sampling.clone();
-        config.profile = self.profile.clone();
         config.valid_coverage_threshold = self.valid_coverage_threshold;
-        if let Some(n) = self.decode_workers {
-            config.decode_workers = n;
+        ScanExecutionOverrides {
+            aggregation_workers: self.aggregation_workers,
+            decode_workers: self.decode_workers,
+            profile: self.profile.clone(),
+            ..Default::default()
         }
-        if let Some(n) = self.aggregation_workers {
-            config.aggregation_workers = Some(n);
-        }
+        .apply(&mut config);
         config
     }
 }
@@ -867,7 +860,7 @@ impl PartitionMerge {
             // settings match them apart from the output policy; the resolutions come from
             // the partial rows.
             let mut config = MultiResolutionConfig::new(vec![8]).with_grid(spec.grid);
-            apply_output_policy(&mut config, &spec.output);
+            config.apply_output_policy(spec.output);
             let (_, merged) = merge_partial_batches(
                 &std::mem::take(&mut self.partials),
                 spec.categorical,
@@ -1083,7 +1076,7 @@ pub fn export_raster_to_parquet_with_transfer(
     config.bbox = bbox;
     config.transfer = transfer;
     config.profile = profile;
-    apply_output_policy(&mut config, policy);
+    config.apply_output_policy(*policy);
     export_raster_to_parquet_with_config(input_path, output_path, categorical, geoparquet, config)
 }
 
@@ -1271,7 +1264,7 @@ pub fn export_raster_to_pmtiles_with_transfer(
     config.custom_nodata = nodata;
     config.apply_scale_offset = apply_scale_offset;
     config.bbox = bbox;
-    apply_output_policy(&mut config, policy);
+    config.apply_output_policy(*policy);
     export_raster_to_pmtiles_with_config(input_path, output_path, categorical, config)
 }
 

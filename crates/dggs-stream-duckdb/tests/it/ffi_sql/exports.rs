@@ -403,6 +403,18 @@ fn wide_summary(path: &std::path::Path) -> (i64, parquet::basic::Compression, f6
 }
 
 #[test]
+fn parquet_export_missing_input_is_an_execution_error_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.tif");
+    let out = dir.path().join("missing.parquet");
+
+    let (status, rows) = export_parquet_with(&missing, &out, HashMap::new(), || {});
+    assert!(status.starts_with("ERROR: "), "{status}");
+    assert!(status.contains("does not exist"), "{status}");
+    assert_eq!(rows, 0);
+}
+
+#[test]
 fn wide_export_reads_the_raster_present_at_execution() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("source.tif");

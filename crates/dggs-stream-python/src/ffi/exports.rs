@@ -125,9 +125,7 @@ impl PyExportOptions {
             self.emit_nodata_value,
             self.decimals,
         )?;
-        config.nodata_policy = policy.nodata;
-        config.emit_nodata_value = policy.nodata_value;
-        config.decimals = policy.decimals;
+        config.apply_output_policy(policy);
         config.valid_coverage_threshold = self.valid_coverage_threshold;
         config.transfer = dggs_stream_core::transfer::TransferMode::from_options(
             self.transfer.as_deref(),

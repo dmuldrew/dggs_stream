@@ -89,9 +89,7 @@ impl PyScanConfig {
         mr_cfg.min_count = self.min_count;
         mr_cfg.min_mean = self.min_mean;
         mr_cfg.max_mean = self.max_mean;
-        mr_cfg.nodata_policy = self.output.nodata;
-        mr_cfg.emit_nodata_value = self.output.nodata_value;
-        mr_cfg.decimals = self.output.decimals;
+        mr_cfg.apply_output_policy(self.output);
     }
 }
 
