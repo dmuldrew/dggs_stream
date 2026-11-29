@@ -361,7 +361,7 @@ dggs-stream-cli jsonl dem.tif -r 8 | jq -c 'select(.count > 100)'
 
 ## Library API
 
-The binary is a thin wrapper over [`src/lib.rs`](../../crates/dggs-stream-cli/src/lib.rs):
+The binary is a thin wrapper over [`src/lib.rs`](../../crates/dggs-stream-cli/src/lib.rs), the public facade over implementation modules `stream.rs` (scan streaming and multiband output), `partition.rs` (plans and partition headers), `merge.rs` (partition-file merging), `export.rs` (direct Parquet/PMTiles export and transcoding), `args.rs` (subcommand parsing), and internal `ground_area.rs` (area-weighted output). Its re-exported public API is:
 
 | Item | Purpose |
 | :--- | :--- |
