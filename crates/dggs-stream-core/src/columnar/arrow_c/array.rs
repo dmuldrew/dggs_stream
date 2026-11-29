@@ -150,7 +150,7 @@ unsafe fn read_values<T: Copy>(ptr: *const T, start: usize, len: usize) -> Vec<T
 ///
 /// # Safety
 /// `list` must be a live, valid list-of-struct `ArrowArray` whose schema
-/// [`histogram_type`] accepted, with at least `start + len` rows.
+/// the schema-level histogram layout check accepted, with at least `start + len` rows.
 unsafe fn import_histogram(
     list: &ArrowArray,
     binned: bool,
