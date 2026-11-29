@@ -36,7 +36,7 @@ def scans(dggs_stream, monkeypatch):
             super().__init__(*args, **kwargs)
             calls.append({"resolutions": self.resolutions, "options": dict(self.options)})
 
-    monkeypatch.setattr(dggs_stream, "RasterArrowStream", Recording)
+    monkeypatch.setattr(dggs_stream._scan, "RasterArrowStream", Recording)
     return calls
 
 
@@ -359,7 +359,7 @@ def test_resolution_pushdown_keeps_invalid_resolutions_an_error(dggs_stream, gra
 def test_pushdown_without_native_scan_options(dggs_stream, gradient_tif, scans, monkeypatch):
     """With a native library predating the `_v2` entry points, filters are applied by Polars
     only: no options are pushed, so the scan does not fail for lack of them."""
-    monkeypatch.setattr(dggs_stream, "_native_has_scan_options", lambda: False)
+    monkeypatch.setattr(dggs_stream._scan, "_native_has_scan_options", lambda: False)
     lf = dggs_stream.scan_raster(gradient_tif, MULTI)
     expr = (pl.col("count") > 10) & (pl.col("mean") < 9) & (pl.col("resolution") == RES)
     expected = lf.collect().filter(expr)

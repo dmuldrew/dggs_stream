@@ -59,7 +59,7 @@ def write_geotiff(path: Path, width: int, height: int) -> None:
 
 
 def main() -> None:
-    lib = Path(dggs_stream._find_native_library()).resolve()
+    lib = Path(dggs_stream._native._find_native_library()).resolve()
     pkg = Path(dggs_stream.__file__).resolve().parent
     assert lib.parent == pkg, f"native library loaded from {lib}, not the installed package"
     print("native library:", lib.name)

@@ -1,7 +1,7 @@
 """Hatch build hook: compile the native pieces of the `dggs-stream` wheel with Cargo.
 
 - `dggs-stream-python` (cdylib) is placed inside the `dggs_stream` package, where
-  `dggs_stream._find_native_library` loads it with ctypes.
+  `dggs_stream._native._find_native_library` loads it with ctypes.
 - `dggs-stream-cli` (executable) goes into the
   wheel's `scripts` directory, so installers put it on PATH.
 
