@@ -961,7 +961,53 @@ fn append_column(acc: &mut ColumnArray, part: ColumnArray) {
     extend!(UInt64, Int64, UInt8, Float64, Boolean, Utf8, Binary);
 }
 
+/// Scan and aggregation-mode options shared by direct raster exporters.
+///
+/// This is the preferred input for new export calls. The widening positional
+/// `export_raster_to_*` functions remain as compatibility shims and only translate
+/// their arguments into this struct.
+#[derive(Debug, Clone)]
+pub struct RasterExportOptions {
+    /// Fully resolved scan configuration, including grid, resolutions, transfer mode,
+    /// output policy, raster overrides, workers, budgets, and optional profiling.
+    pub scan: MultiResolutionConfig,
+    /// Whether the scan aggregates categorical class fractions rather than continuous statistics.
+    pub categorical: bool,
+}
+
+impl RasterExportOptions {
+    pub fn new(scan: MultiResolutionConfig, categorical: bool) -> Self {
+        Self { scan, categorical }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compatibility_export_options(
+    grid: GridKind,
+    resolutions: Vec<u8>,
+    categorical: bool,
+    source_crs: Option<String>,
+    nodata: Option<f64>,
+    bbox: Option<[f64; 4]>,
+    apply_scale_offset: bool,
+    policy: &OutputPolicy,
+    transfer: TransferMode,
+    profile: Option<Arc<RunProfile>>,
+) -> RasterExportOptions {
+    let mut scan = MultiResolutionConfig::new(resolutions).with_grid(grid);
+    scan.custom_crs = source_crs;
+    scan.custom_nodata = nodata;
+    scan.apply_scale_offset = apply_scale_offset;
+    scan.bbox = bbox;
+    scan.transfer = transfer;
+    scan.profile = profile;
+    scan.apply_output_policy(*policy);
+    RasterExportOptions::new(scan, categorical)
+}
+
 /// Export a raster directly to a Parquet / GeoParquet file.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_parquet(
     input_path: &str,
@@ -974,21 +1020,28 @@ pub fn export_raster_to_parquet(
     geoparquet: bool,
     apply_scale_offset: bool,
 ) -> Result<usize> {
-    export_raster_to_parquet_with_grid(
-        GridKind::H3,
+    export_raster_to_parquet_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
         geoparquet,
-        apply_scale_offset,
+        compatibility_export_options(
+            GridKind::H3,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            &OutputPolicy::default(),
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// Export a raster directly to a Parquet / GeoParquet file using `grid`.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_parquet_with_grid(
     grid: GridKind,
@@ -1002,24 +1055,30 @@ pub fn export_raster_to_parquet_with_grid(
     geoparquet: bool,
     apply_scale_offset: bool,
 ) -> Result<usize> {
-    export_raster_to_parquet_with_policy(
-        grid,
+    export_raster_to_parquet_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
         geoparquet,
-        apply_scale_offset,
-        &OutputPolicy::default(),
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            &OutputPolicy::default(),
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// [`export_raster_to_parquet_with_grid`] under an [`OutputPolicy`] (NoData policy and
 /// value, decimal rounding). Parquet statistics columns are `REQUIRED`, so a statistic
 /// without a value is written as NaN.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_parquet_with_policy(
     grid: GridKind,
@@ -1034,25 +1093,29 @@ pub fn export_raster_to_parquet_with_policy(
     apply_scale_offset: bool,
     policy: &OutputPolicy,
 ) -> Result<usize> {
-    export_raster_to_parquet_with_transfer(
-        grid,
+    export_raster_to_parquet_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
         geoparquet,
-        apply_scale_offset,
-        policy,
-        TransferMode::AssignCenters,
-        None,
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            policy,
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// [`export_raster_to_parquet_with_policy`] with a [`TransferMode`] (`interpolate` or
 /// `overlay` instead of pixel-centre assignment) and an optional runtime profile.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_parquet_with_transfer(
     grid: GridKind,
@@ -1069,25 +1132,33 @@ pub fn export_raster_to_parquet_with_transfer(
     transfer: TransferMode,
     profile: Option<Arc<RunProfile>>,
 ) -> Result<usize> {
-    let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
-    config.custom_crs = source_crs.clone();
-    config.custom_nodata = nodata;
-    config.apply_scale_offset = apply_scale_offset;
-    config.bbox = bbox;
-    config.transfer = transfer;
-    config.profile = profile;
-    config.apply_output_policy(*policy);
-    export_raster_to_parquet_with_config(input_path, output_path, categorical, geoparquet, config)
+    export_raster_to_parquet_with_options(
+        input_path,
+        output_path,
+        geoparquet,
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            policy,
+            transfer,
+            profile,
+        ),
+    )
 }
 
-/// Export a raster using the supplied scan configuration.
-pub fn export_raster_to_parquet_with_config(
+/// Export a raster using shared raster-export options.
+pub fn export_raster_to_parquet_with_options(
     input_path: &str,
     output_path: &Path,
-    categorical: bool,
     geoparquet: bool,
-    config: MultiResolutionConfig,
+    options: RasterExportOptions,
 ) -> Result<usize> {
+    let RasterExportOptions { scan, categorical } = options;
     export_parquet_layout(
         input_path,
         output_path,
@@ -1096,8 +1167,26 @@ pub fn export_raster_to_parquet_with_config(
             is_categorical: categorical,
             ..Default::default()
         },
-        config,
+        scan,
         None,
+    )
+}
+
+/// Export a raster using the supplied scan configuration.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
+pub fn export_raster_to_parquet_with_config(
+    input_path: &str,
+    output_path: &Path,
+    categorical: bool,
+    geoparquet: bool,
+    config: MultiResolutionConfig,
+) -> Result<usize> {
+    export_raster_to_parquet_with_options(
+        input_path,
+        output_path,
+        geoparquet,
+        RasterExportOptions::new(config, categorical),
     )
 }
 
@@ -1159,6 +1248,8 @@ fn export_parquet_layout(
 }
 
 /// Export a raster directly to a PMTiles v3 archive.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_pmtiles_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_pmtiles(
     input_path: &str,
@@ -1170,20 +1261,27 @@ pub fn export_raster_to_pmtiles(
     bbox: Option<[f64; 4]>,
     apply_scale_offset: bool,
 ) -> Result<usize> {
-    export_raster_to_pmtiles_with_grid(
-        GridKind::H3,
+    export_raster_to_pmtiles_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
-        apply_scale_offset,
+        compatibility_export_options(
+            GridKind::H3,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            &OutputPolicy::default(),
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// Export a raster directly to a PMTiles v3 archive using `grid`.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_pmtiles_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_pmtiles_with_grid(
     grid: GridKind,
@@ -1196,22 +1294,28 @@ pub fn export_raster_to_pmtiles_with_grid(
     bbox: Option<[f64; 4]>,
     apply_scale_offset: bool,
 ) -> Result<usize> {
-    export_raster_to_pmtiles_with_policy(
-        grid,
+    export_raster_to_pmtiles_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
-        apply_scale_offset,
-        &OutputPolicy::default(),
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            &OutputPolicy::default(),
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// [`export_raster_to_pmtiles_with_grid`] under an [`OutputPolicy`]. Vector tile
 /// properties have no NULL, so a statistic without a value is written as NaN.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_pmtiles_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_pmtiles_with_policy(
     grid: GridKind,
@@ -1225,23 +1329,27 @@ pub fn export_raster_to_pmtiles_with_policy(
     apply_scale_offset: bool,
     policy: &OutputPolicy,
 ) -> Result<usize> {
-    export_raster_to_pmtiles_with_transfer(
-        grid,
+    export_raster_to_pmtiles_with_options(
         input_path,
         output_path,
-        resolutions,
-        categorical,
-        source_crs,
-        nodata,
-        bbox,
-        apply_scale_offset,
-        policy,
-        TransferMode::AssignCenters,
-        None,
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            policy,
+            TransferMode::AssignCenters,
+            None,
+        ),
     )
 }
 
 /// [`export_raster_to_pmtiles_with_policy`] with a [`TransferMode`].
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_pmtiles_with_options`].
 #[allow(clippy::too_many_arguments)]
 pub fn export_raster_to_pmtiles_with_transfer(
     grid: GridKind,
@@ -1257,24 +1365,34 @@ pub fn export_raster_to_pmtiles_with_transfer(
     transfer: TransferMode,
     profile: Option<Arc<RunProfile>>,
 ) -> Result<usize> {
-    let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
-    config.transfer = transfer;
-    config.profile = profile;
-    config.custom_crs = source_crs;
-    config.custom_nodata = nodata;
-    config.apply_scale_offset = apply_scale_offset;
-    config.bbox = bbox;
-    config.apply_output_policy(*policy);
-    export_raster_to_pmtiles_with_config(input_path, output_path, categorical, config)
+    export_raster_to_pmtiles_with_options(
+        input_path,
+        output_path,
+        compatibility_export_options(
+            grid,
+            resolutions,
+            categorical,
+            source_crs,
+            nodata,
+            bbox,
+            apply_scale_offset,
+            policy,
+            transfer,
+            profile,
+        ),
+    )
 }
 
-/// Export a raster using the supplied scan configuration.
-pub fn export_raster_to_pmtiles_with_config(
+/// Export a raster using shared raster-export options.
+pub fn export_raster_to_pmtiles_with_options(
     input_path: &str,
     output_path: &Path,
-    categorical: bool,
-    mut config: MultiResolutionConfig,
+    options: RasterExportOptions,
 ) -> Result<usize> {
+    let RasterExportOptions {
+        scan: mut config,
+        categorical,
+    } = options;
     let report_profile = config.profile.clone();
     let failures = Arc::clone(
         config
@@ -1292,6 +1410,22 @@ pub fn export_raster_to_pmtiles_with_config(
     warn_transform_failures(failures.load(Ordering::Relaxed).saturating_sub(before));
     print_profile(&report_profile);
     Ok(tiles)
+}
+
+/// Export a raster using the supplied scan configuration.
+///
+/// Compatibility wrapper; new code should use [`export_raster_to_pmtiles_with_options`].
+pub fn export_raster_to_pmtiles_with_config(
+    input_path: &str,
+    output_path: &Path,
+    categorical: bool,
+    config: MultiResolutionConfig,
+) -> Result<usize> {
+    export_raster_to_pmtiles_with_options(
+        input_path,
+        output_path,
+        RasterExportOptions::new(config, categorical),
+    )
 }
 
 /// Transcode an H3-indexed Parquet file (from `dggs-stream-cli parquet`, DuckDB, Spark, Polars,
@@ -1920,17 +2054,20 @@ mod tests {
         let mut cfg = MultiResolutionConfig::single(3);
         cfg.custom_crs = Some("EPSG:4326".into());
         cfg.transform_failure_counter = Some(Arc::clone(&failures));
-        export_raster_to_parquet_with_config(
+        export_raster_to_parquet_with_options(
             input,
             &dir.path().join("out.parquet"),
             false,
-            false,
-            cfg.clone(),
+            RasterExportOptions::new(cfg.clone(), false),
         )
         .unwrap();
         assert_eq!(failures.load(Ordering::Relaxed), 57);
-        export_raster_to_pmtiles_with_config(input, &dir.path().join("out.pmtiles"), false, cfg)
-            .unwrap();
+        export_raster_to_pmtiles_with_options(
+            input,
+            &dir.path().join("out.pmtiles"),
+            RasterExportOptions::new(cfg, false),
+        )
+        .unwrap();
         assert_eq!(failures.load(Ordering::Relaxed), 107);
     }
 
