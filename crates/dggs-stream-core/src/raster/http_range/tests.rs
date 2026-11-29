@@ -1,3 +1,5 @@
+//! Unit tests for remote HTTP range policy, transport, caching, source, and reader behavior.
+
 use super::auth::{default_headers_for, RequestHeaders};
 use super::transport::{
     redirect_target, retry_delay, HttpResponse, AGENT_INPUT_BUFFER_BYTES,
