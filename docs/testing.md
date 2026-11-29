@@ -379,7 +379,7 @@ See [PostgreSQL](engines/postgresql.md).
 | Suite | What it checks |
 | :--- | :--- |
 | [`cli/binary.rs`](../crates/dggs-stream-cli/tests/it/binary.rs) (10) | The built `dggs-stream-cli` binary against core readers and exporters: `--bbox`, `--nodata` and `--limit` change the output exactly as the core config does; stdout (no `-o`, `-o -`) equals file output; projected JSONL and categorical long format; categorical Parquet rows and a categorical PMTiles archive byte-identical to the core tiler; unknown subcommands, bad options and missing, non-TIFF or corrupt inputs exit non-zero with a stderr message. `parquet-to-pmtiles` round trips the CLI Parquet export, reads a nullable hex column under a custom name and reports skipped null/invalid rows on stderr, and rejects bad invocations. |
-| Unit: `dggs-stream-cli/src/tests.rs` (17) | Argument validation, IPC/JSONL streaming, partition merge and output policy, multi-band projections, histograms, ground-area scans, auto resolution/transfer selection, worker overrides, export remote factories, overlap rules, compression, and grid coverage. |
+| Unit: `dggs-stream-cli/src/tests.rs` (17) | Argument validation, IPC/JSONL streaming, partition merge and output policy, multi-band projections, histograms, ground-area scans, auto resolution/transfer selection, worker overrides, export remote factories, overlap rules, and grid coverage. |
 
 Also covered elsewhere: partitioned fan-outs in [§26](#26-partitioned-scans); cross-engine parity in [§24](#24-cross-engine-parity).
 
