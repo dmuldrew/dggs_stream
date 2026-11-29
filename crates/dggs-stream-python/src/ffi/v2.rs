@@ -9,16 +9,91 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{plan_partitions, QuantileTarget};
 use dggs_stream_core::columnar::{ArrowArrayStream, ArrowSchema};
-use dggs_stream_core::error::DggsStreamError;
+use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader};
 
+use crate::config::PyScanConfig;
 use crate::ffi::args::{
-    build_py_scan_config, build_py_scan_config_v2, parse_c_opt_partition,
+    build_py_scan_config, build_py_scan_config_v2, parse_c_opt_partition, parse_c_partition,
     parse_overlap_rule_strict, parse_quantiles, placeholder_partition, PyScanOptions,
 };
 use crate::ffi::{ffi_call, opt_cstr};
 use crate::scanner::{PyBatchReader, PyRasterScanner};
+
+/// Whether the C entry point accepts NULL as an unpartitioned scan.
+#[derive(Clone, Copy)]
+pub(crate) enum PartitionRequirement {
+    Optional,
+    Required,
+}
+
+/// Build the shared scan configuration and pass it to `run`.
+///
+/// # Safety
+/// Every C string argument must be null or a valid NUL-terminated string.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn with_scan_config<T>(
+    path: *const c_char,
+    resolutions: *const c_char,
+    categorical: c_int,
+    format: *const c_char,
+    crs: *const c_char,
+    has_nodata: c_int,
+    nodata: f64,
+    bbox: *const c_char,
+    columns: *const c_char,
+    limit: i64,
+    strict_transforms: c_int,
+    partition: *const c_char,
+    partition_requirement: PartitionRequirement,
+    options: *const c_char,
+    run: impl FnOnce(PyScanConfig) -> Result<T>,
+) -> Result<T> {
+    // SAFETY: every C string argument is null or NUL-terminated (caller contract).
+    let mut cfg = unsafe {
+        build_py_scan_config_v2(
+            path,
+            resolutions,
+            categorical,
+            format,
+            crs,
+            has_nodata,
+            nodata,
+            bbox,
+            columns,
+            limit,
+            options,
+        )
+    }?;
+    cfg.strict_transforms = strict_transforms != 0;
+    // SAFETY: `partition` is null or NUL-terminated (caller contract).
+    cfg.partition = match partition_requirement {
+        // SAFETY: as above.
+        PartitionRequirement::Optional => unsafe { parse_c_opt_partition(partition)? },
+        // SAFETY: as above.
+        PartitionRequirement::Required => Some(unsafe { parse_c_partition(partition)? }),
+    };
+    run(cfg)
+}
+
+/// Open the pull-based batch reader shared by the `_ex`, `_partitioned` and `_v2` ABI shapes.
+pub(crate) fn batch_reader_from_config(
+    mut cfg: PyScanConfig,
+    batch_size: i64,
+) -> Result<PyBatchReader> {
+    if batch_size > 0 {
+        cfg.batch_size = batch_size as usize;
+    }
+    let transform_failures = Arc::new(AtomicU64::new(0));
+    cfg.transform_failure_counter = Some(Arc::clone(&transform_failures));
+    let (schema, iter) = PyRasterScanner::new(cfg).batch_iter()?;
+    Ok(PyBatchReader {
+        schema,
+        iter,
+        transform_failures,
+    })
+}
 
 /// [`dggs_stream_py_create_arrow_stream_ex`](crate::dggs_stream_py_create_arrow_stream_ex) that also takes `partition` (NULL for a whole
 /// scan, else a JSON object from `dggs_stream_py_plan_partitions_v2`) and `options`, a JSON
@@ -51,7 +126,7 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_stream_v2(
     // `dggs_stream_py_free_arrow_stream`.
     unsafe {
         ffi_call("create_arrow_stream_v2", out_err, || {
-            let mut cfg = build_py_scan_config_v2(
+            let stream = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -62,11 +137,12 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_stream_v2(
                 bbox,
                 columns,
                 limit,
+                strict_transforms,
+                partition,
+                PartitionRequirement::Optional,
                 options,
+                |cfg| PyRasterScanner::new(cfg).to_arrow_c_stream(),
             )?;
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.partition = parse_c_opt_partition(partition)?;
-            let stream = PyRasterScanner::new(cfg).to_arrow_c_stream()?;
             Ok(Box::into_raw(Box::new(stream)))
         })
         .unwrap_or(ptr::null_mut())
@@ -101,7 +177,7 @@ pub unsafe extern "C" fn dggs_stream_py_open_batch_reader_v2(
     // `dggs_stream_py_free_batch_reader`.
     unsafe {
         ffi_call("open_batch_reader_v2", out_err, || {
-            let mut cfg = build_py_scan_config_v2(
+            let reader = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -112,21 +188,13 @@ pub unsafe extern "C" fn dggs_stream_py_open_batch_reader_v2(
                 bbox,
                 columns,
                 limit,
+                strict_transforms,
+                partition,
+                PartitionRequirement::Optional,
                 options,
+                |cfg| batch_reader_from_config(cfg, batch_size),
             )?;
-            if batch_size > 0 {
-                cfg.batch_size = batch_size as usize;
-            }
-            let transform_failures = Arc::new(AtomicU64::new(0));
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.transform_failure_counter = Some(Arc::clone(&transform_failures));
-            cfg.partition = parse_c_opt_partition(partition)?;
-            let (schema, iter) = PyRasterScanner::new(cfg).batch_iter()?;
-            Ok(Box::into_raw(Box::new(PyBatchReader {
-                schema,
-                iter,
-                transform_failures,
-            })))
+            Ok(Box::into_raw(Box::new(reader)))
         })
         .unwrap_or(ptr::null_mut())
     }
@@ -161,7 +229,7 @@ pub unsafe extern "C" fn dggs_stream_py_scan_json_v2(
     unsafe {
         let failures = Arc::new(AtomicU64::new(0));
         let out = ffi_call("scan_json_v2", out_err, || {
-            let mut cfg = build_py_scan_config_v2(
+            let json = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -172,11 +240,15 @@ pub unsafe extern "C" fn dggs_stream_py_scan_json_v2(
                 bbox,
                 columns,
                 limit,
+                strict_transforms,
+                ptr::null(),
+                PartitionRequirement::Optional,
                 options,
+                |mut cfg| {
+                    cfg.transform_failure_counter = Some(Arc::clone(&failures));
+                    PyRasterScanner::new(cfg).to_columnar_json()
+                },
             )?;
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.transform_failure_counter = Some(Arc::clone(&failures));
-            let json = PyRasterScanner::new(cfg).to_columnar_json()?;
             Ok(CString::new(json).unwrap_or_default().into_raw())
         });
         if !out_transform_failures.is_null() {
@@ -354,7 +426,7 @@ pub unsafe extern "C" fn dggs_stream_py_profile_scan_v2(
     // SAFETY: as for `dggs_stream_py_scan_json_v2`.
     unsafe {
         ffi_call("profile_scan_v2", out_err, || {
-            let mut cfg = build_py_scan_config_v2(
+            let json = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -365,17 +437,22 @@ pub unsafe extern "C" fn dggs_stream_py_profile_scan_v2(
                 bbox,
                 columns,
                 limit,
+                0,
+                ptr::null(),
+                PartitionRequirement::Optional,
                 options,
+                |mut cfg| {
+                    let profile = dggs_stream_core::run_profile::RunProfile::new();
+                    cfg.profile = Some(Arc::clone(&profile));
+                    let (_, batches) = PyRasterScanner::new(cfg).batch_iter()?;
+                    let mut rows = 0usize;
+                    for batch in batches {
+                        rows += batch?.num_rows;
+                    }
+                    // The iterator (and its stream) is dropped here, publishing the totals.
+                    Ok(serde_json::json!({ "rows": rows, "profile": profile.report() }))
+                },
             )?;
-            let profile = dggs_stream_core::run_profile::RunProfile::new();
-            cfg.profile = Some(Arc::clone(&profile));
-            let (_, batches) = PyRasterScanner::new(cfg).batch_iter()?;
-            let mut rows = 0usize;
-            for batch in batches {
-                rows += batch?.num_rows;
-            }
-            // The iterator (and its stream) is dropped here, publishing the totals.
-            let json = serde_json::json!({ "rows": rows, "profile": profile.report() });
             Ok(CString::new(json.to_string())
                 .unwrap_or_default()
                 .into_raw())
