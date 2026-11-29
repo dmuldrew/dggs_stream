@@ -38,7 +38,7 @@ def scans(dggs_stream, monkeypatch):
             super().__init__(*args, **kwargs)
             calls.append({"columns": self.columns, "limit": self.limit})
 
-    monkeypatch.setattr(dggs_stream, "RasterArrowStream", Recording)
+    monkeypatch.setattr(dggs_stream._scan, "RasterArrowStream", Recording)
     return calls
 
 
@@ -193,4 +193,4 @@ def test_scan_errors_raise(dggs_stream, gradient_tif, tmp_path):
     ],
 )
 def test_filter_guard_version_check(dggs_stream, version, affected):
-    assert dggs_stream._polars_drops_unpushed_predicates(version) is affected
+    assert dggs_stream._scan._polars_drops_unpushed_predicates(version) is affected

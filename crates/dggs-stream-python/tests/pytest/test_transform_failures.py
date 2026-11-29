@@ -38,7 +38,7 @@ def test_lenient_scans_warn_with_the_count(dggs_stream, past_pole_tif):
 
 
 def test_warnings_as_errors_still_free_the_result(dggs_stream, past_pole_tif, monkeypatch):
-    lib = dggs_stream._get_lib()
+    lib = dggs_stream._native._get_lib()
     freed = []
     real_free = lib.dggs_stream_py_free_string
 

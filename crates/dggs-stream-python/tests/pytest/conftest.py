@@ -138,7 +138,7 @@ def sort(df):
 def dggs_stream():
     import dggs_stream
 
-    dggs_stream._get_lib()
+    dggs_stream._native._get_lib()
     return dggs_stream
 
 
