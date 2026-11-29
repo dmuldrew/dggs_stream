@@ -132,7 +132,7 @@ crates/dggs-stream-core/src/
 │   ├── parquet_tiler.rs     # Parquet-to-PMTiles conversion with streaming horizon eviction
 │   └── mod.rs
 ├── columnar/                # RecordBatch model, Arrow C Data/Stream, RH3IPC01 & NDJSON
-│   ├── arrow_c.rs           # ArrowSchema / ArrowArray / ArrowArrayStream
+│   ├── arrow_c/             # ArrowSchema / ArrowArray / ArrowArrayStream ownership
 │   ├── ipc.rs               # RH3IPC01 binary stream + JSONEachRow writer
 │   └── mod.rs               # Schemas, ColumnArray, Continuous/CategoricalBatchReader
 ├── scalar_ops.rs            # Engine-neutral H3 helpers & parameter parsers

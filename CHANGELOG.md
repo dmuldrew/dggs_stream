@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Apache Arrow C Data/Stream implementation is split into focused `columnar::arrow_c` child modules for schema ownership, array buffer ownership/import validation, stream lifecycle, and tests; ABI behavior and public APIs are unchanged.
 - Remote HTTP range reading is split into focused `raster::http_range` child modules for authentication policy, transport/retry logic, byte caching, source orchestration, and tests; remote read behavior and public APIs are unchanged.
 - Core grid support is split into focused `grid` child modules for static indexing backends and tests; grid behavior and public APIs are unchanged.
 - Core transfer streaming is split into focused `transfer::stream` child modules for accumulators, block planning, raster/cell geometry, interpolation and overlay cell workers, ground-area overlay, edge geometry, and tests; scan behavior and public APIs are unchanged.
