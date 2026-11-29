@@ -8,10 +8,10 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use dggs_stream_cli::{
-    export_parquet, export_raster_to_pmtiles_with_config, merge_partition_files, parse_merge_args,
+    export_parquet, export_raster_to_pmtiles_with_options, merge_partition_files, parse_merge_args,
     parse_parquet_args, parse_parquet_to_pmtiles_args, parse_plan_args, parse_stream_args,
     plan_raster_partitions, stream_raster_to_writer, transcode_parquet_to_pmtiles, write_plan,
-    StreamOutputFormat,
+    RasterExportOptions, StreamOutputFormat,
 };
 use dggs_stream_core::error::Result;
 
@@ -243,7 +243,10 @@ fn main() {
                     "Missing -o / --output path for pmtiles export".into(),
                 )
             })?;
-            export_raster_to_pmtiles_with_config(&opts.input_path, Path::new(&out_path), opts.categorical, opts.scan_config()
+            export_raster_to_pmtiles_with_options(
+                &opts.input_path,
+                Path::new(&out_path),
+                RasterExportOptions::new(opts.scan_config(), opts.categorical),
             )
         }),
         "parquet-to-pmtiles" => parse_parquet_to_pmtiles_args(rest).and_then(|args| {
