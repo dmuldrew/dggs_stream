@@ -356,3 +356,64 @@ fn south_latitude_bound_is_conservative_on_all_grids() {
         }
     }
 }
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn random_unit(state: &mut u64) -> f64 {
+    (xorshift64(state) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[test]
+fn deterministic_random_edge_cases_keep_grid_hierarchy_and_south_bounds() {
+    for grid in GridKind::ALL {
+        for res in [0, 1, 3, grid.max_resolution().min(8)] {
+            let mut seed = 0x9e37_79b9_7f4a_7c15_u64 ^ (u64::from(res) << 32) ^ (grid as u64);
+            for i in 0..24 {
+                let lat = match i % 3 {
+                    0 => -89.9 + random_unit(&mut seed) * 14.9,
+                    1 => -60.0 + random_unit(&mut seed) * 120.0,
+                    _ => 75.0 + random_unit(&mut seed) * 14.9,
+                };
+                let lon = match i % 4 {
+                    0 => 179.999_999,
+                    1 => -179.999_999,
+                    _ => -180.0 + random_unit(&mut seed) * 360.0,
+                };
+                let cell = grid.cell_at(lat, lon, res).unwrap();
+
+                if res > 0 {
+                    let (parent_res, parent) = grid.immediate_parent(cell).unwrap();
+                    assert_eq!(parent_res + 1, res, "{grid} res {res} cell {cell:x}");
+                    assert_eq!(grid.resolution(parent), Some(parent_res));
+                    let mut children = Vec::new();
+                    grid.children_into(parent, res, &mut children);
+                    assert!(
+                        children.contains(&cell),
+                        "{grid} res {res}: parent {parent:x} does not enumerate child {cell:x}"
+                    );
+                    assert_eq!(
+                        children.len(),
+                        grid.expected_immediate_children(parent, parent_res),
+                        "{grid} res {res}: parent {parent:x} child count"
+                    );
+                }
+
+                let computed = compute_cell_south_lat_for(grid, cell);
+                let oracle = dense_oracle_south_lat_for(grid, cell);
+                if !oracle.is_nan() {
+                    assert!(
+                        computed <= oracle + 1e-9,
+                        "{grid} res {res} cell {cell:x} at ({lat}, {lon}): computed {computed} exceeds dense oracle {oracle}"
+                    );
+                }
+            }
+        }
+    }
+}

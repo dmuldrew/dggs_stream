@@ -18,7 +18,10 @@ const NODATA: f32 = -9999.0;
 
 /// North-up WGS84 strips with a nodata band so some sibling groups are incomplete.
 fn fixture() -> tempfile::NamedTempFile {
-    let (width, height) = (300u32, 1200u32);
+    fixture_sized(300, 1200)
+}
+
+fn fixture_sized(width: u32, height: u32) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut encoder = TiffEncoder::new(std::fs::File::create(file.path()).unwrap()).unwrap();
     let mut image = encoder
@@ -192,6 +195,40 @@ fn compaction_matches_eof_grouping_on_all_grids() {
         assert!(
             expected.len() > parents,
             "{grid}: fixture must leave incomplete groups"
+        );
+        assert_eq!(compacted.len(), expected.len(), "{grid}");
+        for (key, count) in &expected {
+            let actual = compacted
+                .get(key)
+                .unwrap_or_else(|| panic!("{grid}: missing record {key:?}"));
+            assert!((actual - count).abs() < 1e-9, "{grid}: {key:?}");
+        }
+    }
+}
+
+#[test]
+fn mixed_resolution_compaction_matches_eof_grouping_on_all_grids() {
+    let file = fixture_sized(200, 500);
+    // Non-adjacent resolutions avoid collisions with requested parent rows;
+    // compaction still forms the intermediate parent resolution.
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::A5, 12),
+        (GridKind::S2, 13),
+        (GridKind::Healpix, 13),
+    ] {
+        let resolutions = vec![res - 2, res];
+        let (plain, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early) = stream(file.path(), &grid_config(grid, &resolutions, true));
+        assert!(early, "{grid}: compaction must not defer all output to EOF");
+        let expected = expected_compaction_for(grid, &plain);
+        let intermediate = expected
+            .keys()
+            .filter(|(parent_res, _)| *parent_res == res - 1)
+            .count();
+        assert!(
+            intermediate > 0,
+            "{grid}: fixture must form intermediate-resolution parents"
         );
         assert_eq!(compacted.len(), expected.len(), "{grid}");
         for (key, count) in &expected {
