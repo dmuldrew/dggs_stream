@@ -10,7 +10,7 @@ use geo::algorithm::line_intersection::{line_intersection, LineIntersection};
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
 use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace, Relate};
-use geo_types::{Coord, Line, LineString, MultiPolygon, Polygon, Rect};
+use geo_types::{Coord, Line, LineString, MultiPolygon, Point, Polygon, Rect};
 use rustc_hash::FxHashMap;
 
 pub(crate) type LonLatBox = [f64; 4];
@@ -462,7 +462,22 @@ fn restore_union(
         let end = vertices.partition_point(|v| v.x <= east + tolerance);
         &vertices[start..end]
     };
-    let restore = |ring: &LineString<f64>| -> Option<LineString<f64>> {
+    let mut exposure = FxHashMap::default();
+    let mut is_exposed = |vertex: Coord<f64>| {
+        // A vertex strictly inside any source part is inside the union too.
+        // Nearness to an overlay edge alone is insufficient to restore it.
+        *exposure.entry(vertex_key(vertex)).or_insert_with(|| {
+            !parts.iter().any(|part| {
+                let [west, south, east, north] = part.bounds;
+                west < vertex.x
+                    && vertex.x < east
+                    && south < vertex.y
+                    && vertex.y < north
+                    && part.polygon.contains(&Point::from(vertex))
+            })
+        })
+    };
+    let mut restore = |ring: &LineString<f64>| -> Option<LineString<f64>> {
         let coords = &ring.0[..ring.0.len().saturating_sub(1)];
         let snapped: Vec<_> = coords
             .iter()
@@ -470,7 +485,7 @@ fn restore_union(
                 near(c.x, c.x)
                     .iter()
                     .map(|&v| (v, (v.x - c.x).hypot(v.y - c.y)))
-                    .filter(|&(_, distance)| distance <= tolerance)
+                    .filter(|&(v, distance)| distance <= tolerance && is_exposed(v))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map_or(c, |(v, _)| v)
             })
@@ -500,7 +515,8 @@ fn restore_union(
                     .filter_map(|&v| {
                         let t = ((v.x - a.x) * dx + (v.y - a.y) * dy) / (length * length);
                         let offset = (dx * (v.y - a.y) - dy * (v.x - a.x)).abs() / length;
-                        (t > 0.0 && t < 1.0 && offset <= tolerance).then_some((t, v))
+                        (t > 0.0 && t < 1.0 && offset <= tolerance && is_exposed(v))
+                            .then_some((t, v))
                     }),
             );
             between.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -518,7 +534,11 @@ fn restore_union(
     let mut polygons = Vec::with_capacity(union.0.len());
     for polygon in &union.0 {
         let exterior = restore(polygon.exterior())?;
-        let interiors = polygon.interiors().iter().filter_map(restore).collect();
+        let interiors = polygon
+            .interiors()
+            .iter()
+            .filter_map(&mut restore)
+            .collect();
         polygons.push(Polygon::new(exterior, interiors));
     }
     attach_holes(&mut polygons, kept_holes)?;
@@ -689,6 +709,27 @@ mod tests {
         let multi = MultiPolygon::new(vec![south.to_polygon(), north.to_polygon()]);
         assert!(brute_force(&multi).0);
         assert!(boundary_contacts(&multi, &[(0, south), (1, north)], |_, _| {}).is_none());
+    }
+
+    #[test]
+    fn overlay_restoration_keeps_covered_vertices_off_the_outline() {
+        let outer = Rect::new((130.0, -50.0), (230.0, 50.0));
+        let inner = Polygon::new(
+            LineString::from(vec![(170.0, 40.0), (180.0, 40.0), (175.0, 50.0 - 1e-6)]),
+            vec![],
+        );
+        let parts = [
+            AlignedPart {
+                polygon: outer.to_polygon(),
+                bounds: [130.0, -50.0, 230.0, 50.0],
+            },
+            AlignedPart {
+                polygon: inner,
+                bounds: [170.0, 40.0, 180.0, 50.0 - 1e-6],
+            },
+        ];
+        let result = union_parts(&parts);
+        assert!(result[0].contains(&Point::new(175.0, 50.0 - 0.5e-6)));
     }
 
     #[test]
