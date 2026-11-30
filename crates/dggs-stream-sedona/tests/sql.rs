@@ -311,8 +311,7 @@ async fn scan_defers_limits_until_residual_filters_are_applied() {
         let mut continuous = ContinuousRasterTableProvider::try_new(&src, vec![8]).unwrap();
         let mut categorical = CategoricalRasterTableProvider::try_new(&src, vec![8]).unwrap();
         for config in [&mut continuous.config, &mut categorical.config] {
-            config.compact_children = compaction == 1;
-            config.compact_children = compaction == 2;
+            config.compact_children = compaction > 0;
         }
         continuous.batch_size = 2;
         categorical.batch_size = 2;

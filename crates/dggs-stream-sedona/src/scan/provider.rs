@@ -1207,7 +1207,6 @@ impl ContinuousRasterTableProvider {
 
     pub fn with_compact(mut self, compact: bool) -> Self {
         self.config.compact_children = compact;
-        self.config.compact_children = compact;
         self
     }
 
