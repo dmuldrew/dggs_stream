@@ -185,8 +185,8 @@ pub fn process_parquet_to_pmtiles<P1: AsRef<Path>, P2: AsRef<Path>>(
 }
 
 /// [`process_parquet_to_pmtiles`] for a file whose cells belong to `grid`. `None` takes
-/// the grid from the cell column's name (`s2_index`, `healpix_hex`, ...), H3 if the name
-/// does not say; pass the grid when the column is named otherwise (`cell`, `id`, ...).
+/// the grid from the cell column's name (`s2_index`, `healpix_hex`, ...) and rejects
+/// ambiguous names (`cell`, `id`, ...); pass the grid for those columns.
 pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
     parquet_path: P1,
     pmtiles_path: P2,
@@ -235,13 +235,24 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
         })
         .unwrap_or(0)
     };
-    let grid = grid_override.unwrap_or_else(|| {
-        schema
-            .columns()
-            .get(cell_col_idx)
-            .and_then(|f| GridKind::from_cell_column_name(f.name()))
-            .unwrap_or(GridKind::H3)
-    });
+    let column_name = schema
+        .columns()
+        .get(cell_col_idx)
+        .map(|field| field.name())
+        .unwrap_or("<unknown>");
+    let grid = match grid_override.or_else(|| GridKind::from_cell_column_name(column_name)) {
+        Some(grid) => grid,
+        None => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "Cell column '{column_name}' does not identify its grid; pass the grid explicitly ({})",
+                    GridKind::EXPECTED
+                ),
+            )
+            .into())
+        }
+    };
 
     // Pre-scan row group extents to compute global bounds and row group horizons
     let mut rg_extents = Vec::with_capacity(num_rgs);

@@ -4,6 +4,7 @@
 //! selective property filtering, parent zoom aggregation, and GeoTIFF/Parquet-to-PMTiles pipelines.
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
+use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::pmtiles::mvt::{
     FeatureProperties, MercatorPoint, MvtLayer, MvtValue, PropertyFilter,
 };
@@ -226,12 +227,7 @@ fn test_export_generic_h3_features_with_validation() {
         ),
     ];
 
-    let summary = PmtilesTiler::export_features(
-        dggs_stream_core::grid::GridKind::H3,
-        features,
-        &pmtiles_path,
-    )
-    .unwrap();
+    let summary = PmtilesTiler::export_features(GridKind::H3, features, &pmtiles_path).unwrap();
 
     assert_eq!(summary.total_features, 4);
     assert_eq!(summary.valid_features, 2);
@@ -415,16 +411,69 @@ fn test_parquet_to_pmtiles_custom_col_and_hex_string() {
     let pmtiles_tmp = NamedTempFile::new().unwrap().into_temp_path();
     let pmtiles_path = pmtiles_tmp.to_str().unwrap().to_string();
 
-    let summary = PmtilesTiler::process_parquet_to_pmtiles(
+    let ambiguous = PmtilesTiler::process_parquet_to_pmtiles(
         &parquet_path,
         &pmtiles_path,
         Some("custom_hex_id"),
+    )
+    .unwrap_err();
+    assert!(
+        ambiguous.to_string().contains("does not identify its grid"),
+        "{ambiguous}"
+    );
+    let summary = PmtilesTiler::process_parquet_to_pmtiles_for(
+        &parquet_path,
+        &pmtiles_path,
+        Some("custom_hex_id"),
+        Some(GridKind::H3),
     )
     .unwrap();
     assert_eq!(summary.total_features, 2);
     assert_eq!(summary.valid_features, 2);
     assert_eq!(summary.invalid_features_dropped, 0);
     assert!(summary.total_tiles > 0);
+}
+
+#[test]
+fn explicit_grid_transcodes_a_generic_cell_column() {
+    use parquet::{
+        data_type::Int64Type, file::writer::SerializedFileWriter,
+        schema::parser::parse_message_type,
+    };
+
+    let cell = 0x1000_0000_0000_0001_i64;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cells.parquet");
+    let output = dir.path().join("cells.pmtiles");
+    let schema = parse_message_type("message cells { REQUIRED INT64 cell; }").unwrap();
+    let mut writer = SerializedFileWriter::new(
+        File::create(&input).unwrap(),
+        schema.into(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>()
+        .write_batch(&[cell], None, None)
+        .unwrap();
+    col.close().unwrap();
+    group.close().unwrap();
+    writer.close().unwrap();
+
+    let ambiguous = PmtilesTiler::process_parquet_to_pmtiles(&input, &output, None).unwrap_err();
+    assert!(
+        ambiguous.to_string().contains("does not identify its grid"),
+        "{ambiguous}"
+    );
+    let summary =
+        PmtilesTiler::process_parquet_to_pmtiles_for(&input, &output, None, Some(GridKind::S2))
+            .unwrap();
+    assert_eq!(summary.valid_features, 1);
+    assert_eq!(
+        read_pmtiles_metadata(output.to_str().unwrap())["grid"],
+        "s2"
+    );
 }
 
 #[test]
@@ -1263,7 +1312,7 @@ fn test_pmtiles_header_bounds_include_cell_vertices_and_antimeridian_center() {
     let sf_tmp = NamedTempFile::new().unwrap().into_temp_path();
     let sf_path = sf_tmp.to_str().unwrap().to_string();
     PmtilesTiler::export_features(
-        dggs_stream_core::grid::GridKind::H3,
+        GridKind::H3,
         [CellFeature::new::<&str>(sf_cell, Vec::new())],
         &sf_path,
     )
@@ -1290,7 +1339,7 @@ fn test_pmtiles_header_bounds_include_cell_vertices_and_antimeridian_center() {
     let fiji_tmp = NamedTempFile::new().unwrap().into_temp_path();
     let fiji_path = fiji_tmp.to_str().unwrap().to_string();
     PmtilesTiler::export_features(
-        dggs_stream_core::grid::GridKind::H3,
+        GridKind::H3,
         [CellFeature::new::<&str>(fiji_cell.into(), Vec::new())],
         &fiji_path,
     )

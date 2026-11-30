@@ -28,6 +28,7 @@ pub struct CliTranscodeArgs {
     pub input_path: String,
     pub output_path: String,
     pub h3_column: Option<String>,
+    pub grid: Option<GridKind>,
 }
 
 /// Parse `parquet-to-pmtiles <input.parquet> -o <out.pmtiles> [--h3-column NAME]`. The
@@ -36,6 +37,7 @@ pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs
     let mut input_path: Option<String> = None;
     let mut output_path: Option<String> = None;
     let mut h3_column: Option<String> = None;
+    let mut grid: Option<GridKind> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let flag = arg.as_str();
@@ -55,7 +57,16 @@ pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs
                 }
                 output_path = Some(v);
             }
-            "--h3-column" | "--h3-col" => h3_column = Some(value()?),
+            "--cell-column" | "--h3-column" | "--h3-col" => h3_column = Some(value()?),
+            "--grid" => {
+                let v = value()?;
+                grid = Some(GridKind::parse(&v).ok_or_else(|| {
+                    DggsStreamError::InvalidParameter(format!(
+                        "Invalid grid system '{v}': expected {}",
+                        GridKind::EXPECTED
+                    ))
+                })?);
+            }
             _ if flag.starts_with('-') && flag != "-" => {
                 return Err(DggsStreamError::InvalidParameter(format!(
                     "Unknown option '{flag}' for parquet-to-pmtiles"
@@ -82,6 +93,7 @@ pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs
         input_path,
         output_path,
         h3_column,
+        grid,
     })
 }
 

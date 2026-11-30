@@ -10,7 +10,7 @@ use std::path::Path;
 use dggs_stream_cli::{
     export_parquet, export_raster_to_pmtiles_with_options, merge_partition_files, parse_merge_args,
     parse_parquet_args, parse_parquet_to_pmtiles_args, parse_plan_args, parse_stream_args,
-    plan_raster_partitions, stream_raster_to_writer, transcode_parquet_to_pmtiles, write_plan,
+    plan_raster_partitions, stream_raster_to_writer, transcode_parquet_to_pmtiles_for, write_plan,
     RasterExportOptions, StreamOutputFormat,
 };
 use dggs_stream_core::error::Result;
@@ -213,7 +213,8 @@ fn main() {
         "jsonl" => parse_stream_args(rest, StreamOutputFormat::Jsonl).and_then(|(opts, out)| {
             with_output(out, |mut w| stream_raster_to_writer(&opts, &mut w))
         }),
-        "polyfill" => dggs_stream_cli::polyfill::parse_args(rest).and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
+        "polyfill" => dggs_stream_cli::polyfill::parse_args(rest)
+            .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
         "plan" => parse_plan_args(rest).and_then(|args| {
             let plan = plan_raster_partitions(
                 &args.input_path,
@@ -251,14 +252,15 @@ fn main() {
             )
         }),
         "parquet-to-pmtiles" => parse_parquet_to_pmtiles_args(rest).and_then(|args| {
-            let summary = transcode_parquet_to_pmtiles(
+            let summary = transcode_parquet_to_pmtiles_for(
                 Path::new(&args.input_path),
                 Path::new(&args.output_path),
                 args.h3_column.as_deref(),
+                args.grid,
             )?;
             if summary.invalid_features_dropped > 0 {
                 eprintln!(
-                    "dggs-stream-cli: skipped {} of {} rows whose H3 value was null or not a valid cell",
+                    "dggs-stream-cli: skipped {} of {} rows whose cell value was null or invalid",
                     summary.invalid_features_dropped, summary.total_features
                 );
             }
