@@ -99,14 +99,14 @@ impl<T: RecordStreamer> ParquetStreamer for T {
 }
 
 #[inline]
-pub(crate) fn compute_sort_permutation(h3_indices: &[i64]) -> Option<Vec<usize>> {
-    let n = h3_indices.len();
+pub(crate) fn compute_sort_permutation(cell_indices: &[i64]) -> Option<Vec<usize>> {
+    let n = cell_indices.len();
     if n <= 1 {
         return None;
     }
     let mut already_sorted = true;
     for i in 1..n {
-        if h3_indices[i] < h3_indices[i - 1] {
+        if cell_indices[i] < cell_indices[i - 1] {
             already_sorted = false;
             break;
         }
@@ -115,7 +115,7 @@ pub(crate) fn compute_sort_permutation(h3_indices: &[i64]) -> Option<Vec<usize>>
         return None;
     }
     let mut perm: Vec<usize> = (0..n).collect();
-    perm.sort_unstable_by_key(|&i| h3_indices[i]);
+    perm.sort_unstable_by_key(|&i| cell_indices[i]);
     Some(perm)
 }
 

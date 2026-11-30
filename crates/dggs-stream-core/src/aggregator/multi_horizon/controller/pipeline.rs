@@ -162,7 +162,7 @@ pub(crate) fn shared_aggregation_pool(threads: usize) -> Result<Arc<rayon::Threa
     let pool = Arc::new(
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
-            .thread_name(|i| format!("raster-h3-agg-{i}"))
+            .thread_name(|i| format!("dggs-stream-agg-{i}"))
             .build()
             .map_err(|e| DggsStreamError::InvalidParameter(format!("aggregation pool: {e}")))?,
     );

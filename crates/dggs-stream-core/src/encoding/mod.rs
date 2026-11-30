@@ -1,4 +1,4 @@
-//! Shared encoding and serialization utilities for H3 cell indices and geometries.
+//! Shared encoding and serialization utilities for grid cell indices and geometries.
 //!
 //! Provides zero-allocation formatting for H3 hexadecimal cell strings and stack-allocated
 //! OGC Well-Known Binary (WKB) 2D Polygon geometry serialization, plus a WKB reader for

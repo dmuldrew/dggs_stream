@@ -546,7 +546,7 @@ fn add_record(
     if !properties.iter().any(|(k, _)| k == "resolution") {
         properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(u64::from(res))));
     }
-    acc.add_hexagon_mercator_zooms(
+    acc.add_cell_mercator_zooms(
         record.cell_id,
         center_merc,
         &v_merc[..v_count],

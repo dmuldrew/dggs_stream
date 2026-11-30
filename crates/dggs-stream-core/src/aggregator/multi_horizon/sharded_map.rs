@@ -6,7 +6,7 @@ use super::eviction_space::CellKeys;
 use super::spill::table_bytes;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
-use crate::aggregator::horizon_streamer::compute_cell_south_lat;
+use crate::aggregator::horizon_streamer::compute_h3_cell_south_lat;
 use crate::aggregator::quantiles::QuantileSketch;
 
 /// Number of concurrent shards for parallel active map merging
@@ -299,10 +299,10 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
 
     /// Owned merge avoids cloning a large quantile or categorical state.
     /// Returns the merged accumulator's memory footprint.
-    /// New cells are keyed by latitude ([`compute_cell_south_lat`]).
+    /// New cells are keyed by latitude ([`compute_h3_cell_south_lat`]).
     pub fn merge_owned(&mut self, key: u64, acc: A) -> usize {
         self.merge_owned_with(key, acc, || {
-            let south = compute_cell_south_lat(key);
+            let south = compute_h3_cell_south_lat(key);
             CellKeys {
                 key: south,
                 south_lat_upper: south,

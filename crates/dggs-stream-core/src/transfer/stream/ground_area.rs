@@ -59,7 +59,7 @@ pub(crate) fn ground_area_overlay_tile(
         || config.histogram.is_some()
         || config.spectral_formula.is_some()
         || config.remapper.is_some()
-        || config.should_compact_h3_children()
+        || config.should_compact_children()
         || config.min_majority_fraction.is_some()
     {
         return Err(DggsStreamError::InvalidParameter("ground-area overlay requires weighted continuous overlay with omitted NoData and no mass normalization, supersampling, compaction, quantiles, histogram or formula".into()));

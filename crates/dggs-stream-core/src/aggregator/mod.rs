@@ -1,6 +1,6 @@
-//! Core H3 hexagonal aggregation engines for raster data.
+//! Core DGGS aggregation engines for raster data.
 //!
-//! This module implements the core H3 hexagonal aggregation engines. It uses a
+//! This module implements the core DGGS aggregation engines. It uses a
 //! "southernmost scan-line horizon eviction" architecture that maintains only
 //! active accumulators under a configurable budget, spilling to disk as needed
 //! for multi-gigabyte rasters.
@@ -24,7 +24,7 @@ pub mod accumulator;
 pub mod area_accumulator;
 /// Frequency tracking and summary metrics for categorical raster data.
 pub mod categorical;
-/// Hashing for maps keyed by raw H3 cell indices.
+/// Hashing for maps keyed by raw grid cell indices.
 pub mod cell_hash;
 /// Exact H3 indexing of a WGS84 point.
 pub mod h3_scanline;
@@ -45,12 +45,12 @@ pub mod sampling;
 /// Vectorized contiguous span accumulation using SIMD.
 pub mod simd;
 
-/// Online continuous accumulator maintaining Welford summary statistics for an H3 cell.
+/// Online continuous accumulator maintaining Welford summary statistics for a grid cell.
 pub use accumulator::ContinuousAccumulator;
-/// Categorical accumulator tracking class frequencies and uniformity metrics for an H3 cell.
+/// Categorical accumulator tracking class frequencies and uniformity metrics for a grid cell.
 pub use categorical::{CategoricalAccumulator, CategoricalUniformity};
 /// Horizon eviction tracking structures and spatial bounding box helpers.
-pub use horizon_streamer::{chunk_intersects_bbox, compute_cell_south_lat, HexEvictionEntry};
+pub use horizon_streamer::{chunk_intersects_bbox, compute_h3_cell_south_lat, CellEvictionEntry};
 /// Multi-resolution horizon streamers, output records, and configuration.
 pub use multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiCategoricalRecord, MultiContinuousRecord,

@@ -105,7 +105,7 @@ fn rounds(config: &MultiResolutionConfig) -> bool {
 /// Compaction changes both row identity and aggregate values. Scan predicates must
 /// remain residual predicates over the completed table, not filter its children.
 fn compacts(config: &MultiResolutionConfig) -> bool {
-    config.compact || config.compact_h3_children
+    config.compact_children
 }
 
 /// `transfer = 'auto'` chooses its mode from the scanned resolutions and the bbox, so
@@ -174,7 +174,7 @@ fn apply_shared_filter(config: &mut MultiResolutionConfig, filter: &FilterPredic
             }
         }
         FilterPredicate::Bbox(bbox) => {
-            if config.compact || config.compact_h3_children {
+            if config.compact_children {
                 return true;
             }
             let Some(widened) = config
@@ -435,7 +435,7 @@ mod bbox_tests {
     #[test]
     fn compaction_skips_bbox_pushdown() {
         let mut config = MultiResolutionConfig::new(vec![8]);
-        config.compact = true;
+        config.compact_children = true;
         assert!(apply_shared_filter(
             &mut config,
             &FilterPredicate::Bbox([0.0, 0.0, 1.0, 1.0])
@@ -1206,8 +1206,7 @@ impl ContinuousRasterTableProvider {
     }
 
     pub fn with_compact(mut self, compact: bool) -> Self {
-        self.config.compact = compact;
-        self.config.compact_h3_children = compact;
+        self.config.compact_children = compact;
         self
     }
 

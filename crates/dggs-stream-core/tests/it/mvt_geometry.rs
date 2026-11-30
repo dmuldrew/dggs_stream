@@ -58,7 +58,7 @@ fn tile_rings(cell: CellIndex, z: u8) -> Vec<((u32, u32), Vec<Ring>)> {
     let mut out = Vec::new();
     for_each_cell_tile_mercator(center, &verts, z, |tx, ty| {
         let mut layer = MvtLayer::new("h3");
-        layer.add_hexagon_mercator(u64::from(cell), &verts, z, tx, ty, Props::new());
+        layer.add_cell_mercator(u64::from(cell), &verts, z, tx, ty, Props::new());
         let features = mvt_support::decode(&layer.encode());
         assert_eq!(features.len(), 1);
         out.push(((tx, ty), features[0].rings.clone()));
@@ -127,12 +127,12 @@ fn pole_cells_are_caps_reaching_the_map_edge() {
 }
 
 #[test]
-fn add_hexagon_builds_the_same_polar_cap() {
+fn add_cell_builds_the_same_polar_cap() {
     let cell = LatLng::new(90.0, 0.0).unwrap().to_cell(Resolution::Zero);
     let verts: Vec<LatLng> = cell.boundary().iter().copied().collect();
     let [w, s, e, n] = tile_xy_to_bbox(0, 0, 0);
     let mut layer = MvtLayer::new("h3");
-    layer.add_hexagon(u64::from(cell), &verts, w, e, s, n, Props::new());
+    layer.add_cell(u64::from(cell), &verts, w, e, s, n, Props::new());
     let ring = &mvt_support::decode(&layer.encode())[0].rings[0];
     assert!(area2(ring) > 0 && is_simple(ring), "{ring:?}");
     assert!(

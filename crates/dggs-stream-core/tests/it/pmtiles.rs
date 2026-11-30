@@ -37,7 +37,7 @@ fn test_mvt_protobuf_encoding() {
         ("count".into(), MvtValue::Double(42.0)),
     ];
 
-    layer.add_hexagon(
+    layer.add_cell(
         cell.into(),
         &vertices,
         -123.0,
@@ -729,7 +729,7 @@ fn test_property_filter_and_mvt_encoding() {
         min: 40.0,
         max: 45.0,
     };
-    layer.add_hexagon_mercator(cell_idx, &vertices, 8, 10, 20, props);
+    layer.add_cell_mercator(cell_idx, &vertices, 8, 10, 20, props);
 
     let mvt_bytes = layer.encode();
     assert!(!mvt_bytes.is_empty());
@@ -1233,7 +1233,7 @@ fn world_tile_encodes_both_antimeridian_pieces_in_one_feature() {
             .to_cell(h3o::Resolution::Zero);
         let (vertices, count) = cell_boundary_mercator(cell);
         let mut layer = MvtLayer::new("dggs_cells");
-        layer.add_hexagon_mercator(u64::from(cell), &vertices[..count], 0, 0, 0, Vec::new());
+        layer.add_cell_mercator(u64::from(cell), &vertices[..count], 0, 0, 0, Vec::new());
         let decoded = mvt_decode::decode(&layer.encode());
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].id, u64::from(cell));
@@ -1321,7 +1321,7 @@ fn legacy_world_tile_preserves_both_antimeridian_pieces() {
             .to_cell(h3o::Resolution::Zero);
         let boundary = cell.boundary();
         let mut layer = MvtLayer::new("dggs_cells");
-        layer.add_hexagon(
+        layer.add_cell(
             cell.into(),
             &boundary,
             -180.0,

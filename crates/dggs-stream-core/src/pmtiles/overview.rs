@@ -179,7 +179,7 @@ impl<A: SpillAccumulator> Overview<A> {
                 let (vertices, len) =
                     cell_boundary_mercator_for(grid, id).expect("validated parent");
                 let cell_res = grid.resolution(id).expect("validated parent");
-                layer.add_hexagon_mercator(
+                layer.add_cell_mercator(
                     id,
                     &vertices[..len],
                     z,

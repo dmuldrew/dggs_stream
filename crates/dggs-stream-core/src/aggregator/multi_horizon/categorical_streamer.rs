@@ -1,6 +1,6 @@
 //! Multi-Resolution Scanline Horizon Streamer for Categorical Data
 //!
-//! Provides single-pass streaming aggregation across multiple H3 resolution levels simultaneously
+//! Provides single-pass streaming aggregation across multiple grid resolution levels simultaneously
 //! for discrete integer / land cover categories and classification maps.
 
 use crate::aggregator::cell_hash::CellIdBuildHasher;
@@ -126,7 +126,7 @@ impl HorizonStreamKernel for CategoricalKernel {
     }
 }
 
-/// Single-pass streaming aggregator across multiple H3 resolutions (Categorical Data)
+/// Single-pass streaming aggregator across multiple grid resolutions (Categorical Data)
 pub struct MultiCategoricalHorizonStreamer {
     inner: MultiHorizonStreamer<CategoricalKernel>,
     /// The `interpolate` / `overlay` stream, when `config.transfer` is not the default; the

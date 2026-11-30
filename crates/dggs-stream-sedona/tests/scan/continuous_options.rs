@@ -335,8 +335,8 @@ fn with_compact_matches_core_and_conserves_mass() {
             .unwrap(),
     );
     let mut c = cfg(vec![8]);
-    c.compact = true;
-    c.compact_h3_children = true;
+    c.compact_children = true;
+    c.compact_children = true;
     assert_eq!(compact, core_continuous(&paths, &c));
 
     assert!(compact.1.len() < plain.1.len());

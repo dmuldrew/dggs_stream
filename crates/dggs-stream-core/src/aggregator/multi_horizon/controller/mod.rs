@@ -341,7 +341,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             // Exact per-sample timers replace the sampled estimates.
             profile.mark_exact_kernel_split();
             profile.add(Phase::KernelCrs, m.worker.transform_ns, None);
-            profile.add(Phase::KernelIndex, m.worker.h3_ns, None);
+            profile.add(Phase::KernelIndex, m.worker.index_ns, None);
         }
     }
 

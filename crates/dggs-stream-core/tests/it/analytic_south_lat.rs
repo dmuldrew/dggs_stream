@@ -1,4 +1,4 @@
-//! Comprehensive tests for analytic southern boundary computation (`compute_cell_south_lat`).
+//! Comprehensive tests for analytic southern boundary computation (`compute_h3_cell_south_lat`).
 //!
 //! Validates the invariant: `computed_south_lat <= true minimum latitude of the cell`.
 //! Covers:
@@ -8,7 +8,7 @@
 //! - Face-crossing Class III boundary cells
 //! - Multi-resolution dense sampling regression oracle (1000 points per edge)
 
-use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat;
+use dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat;
 use h3o::{CellIndex, LatLng, Resolution};
 
 /// Independent 1000-point numerical densification oracle for geodesic boundary arcs.
@@ -55,7 +55,7 @@ fn test_southern_interior_edge_extrema() {
         let cell = LatLng::new(-45.0, 10.0)
             .unwrap()
             .to_cell(Resolution::try_from(res).unwrap());
-        let computed = compute_cell_south_lat(cell.into());
+        let computed = compute_h3_cell_south_lat(cell.into());
         let oracle = independent_dense_oracle_south_lat(cell);
 
         // Required invariant: computed_south_lat <= true minimum latitude
@@ -99,7 +99,7 @@ fn test_northern_hemisphere_vertex_extrema() {
         let cell = LatLng::new(45.0, 10.0)
             .unwrap()
             .to_cell(Resolution::try_from(res).unwrap());
-        let computed = compute_cell_south_lat(cell.into());
+        let computed = compute_h3_cell_south_lat(cell.into());
         let oracle = independent_dense_oracle_south_lat(cell);
 
         let vertex_min = cell
@@ -127,7 +127,7 @@ fn test_south_pole_containment() {
     for res in 0..=8 {
         let r = Resolution::try_from(res).unwrap();
         let pole_cell = LatLng::new(-90.0, 0.0).unwrap().to_cell(r);
-        let south_lat = compute_cell_south_lat(pole_cell.into());
+        let south_lat = compute_h3_cell_south_lat(pole_cell.into());
         assert_eq!(
             south_lat, -90.0,
             "res {res}: South pole cell must return -90.0"
@@ -144,7 +144,7 @@ fn test_all_base_pentagons() {
         // H3 pentagons at this resolution
         let pentagons = r.pentagons();
         for pentagon in pentagons {
-            let computed = compute_cell_south_lat(pentagon.into());
+            let computed = compute_h3_cell_south_lat(pentagon.into());
             let oracle = independent_dense_oracle_south_lat(pentagon);
             assert!(
                 computed <= oracle,
@@ -169,7 +169,7 @@ fn test_face_crossing_class_iii_boundaries() {
             (-26.56, 68.0),
         ] {
             let cell = LatLng::new(lat, lon).unwrap().to_cell(r);
-            let computed = compute_cell_south_lat(cell.into());
+            let computed = compute_h3_cell_south_lat(cell.into());
             let oracle = independent_dense_oracle_south_lat(cell);
             assert!(
                 computed <= oracle,
@@ -188,7 +188,7 @@ fn test_dense_sampling_regression_oracle_across_globe() {
         for lat in [-80.0, -60.0, -30.0, -10.0, 0.0, 15.0, 45.0, 75.0] {
             for lon in [-170.0, -90.0, 0.0, 45.0, 120.0, 179.0] {
                 let cell = LatLng::new(lat, lon).unwrap().to_cell(r);
-                let computed = compute_cell_south_lat(cell.into());
+                let computed = compute_h3_cell_south_lat(cell.into());
                 let oracle = independent_dense_oracle_south_lat(cell);
                 assert!(
                     computed <= oracle,
@@ -216,18 +216,18 @@ fn test_dense_sampling_regression_oracle_across_globe() {
 #[test]
 fn test_invalid_and_degenerate_cells() {
     // Invalid u64 should return conservative -90.0
-    assert_eq!(compute_cell_south_lat(0), -90.0);
-    assert_eq!(compute_cell_south_lat(u64::MAX), -90.0);
+    assert_eq!(compute_h3_cell_south_lat(0), -90.0);
+    assert_eq!(compute_h3_cell_south_lat(u64::MAX), -90.0);
 }
 
 #[test]
-fn test_compute_cell_south_lat() {
+fn test_compute_h3_cell_south_lat() {
     let lat_lng = LatLng::new(37.7749, -122.4194).unwrap();
     let cell = lat_lng.to_cell(Resolution::Eight);
     let cell_u64: u64 = cell.into();
 
     // Now returns center lat as a fast proxy (always >= true south vertex lat)
-    let south_lat = compute_cell_south_lat(cell_u64);
+    let south_lat = compute_h3_cell_south_lat(cell_u64);
     assert!(
         south_lat > 37.76,
         "Center lat should be near input: {}",

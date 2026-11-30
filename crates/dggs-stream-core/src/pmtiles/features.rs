@@ -291,10 +291,10 @@ impl TilePyramidAccumulator {
         }
     }
 
-    /// Add an H3 hexagon feature with precomputed Mercator vertices across intersecting tiles
-    pub fn add_hexagon_mercator(
+    /// Add a grid cell feature with precomputed Mercator vertices across intersecting tiles
+    pub fn add_cell_mercator(
         &mut self,
-        h3_u64: u64,
+        cell_u64: u64,
         center_merc: MercatorPoint,
         vertices_merc: &[MercatorPoint],
         zoom: u8,
@@ -305,25 +305,37 @@ impl TilePyramidAccumulator {
         let mut last_tile = None;
         if for_each_cell_tile_mercator(center_merc, vertices_merc, zoom, |tx, ty| {
             if let Some((px, py)) = last_tile.replace((tx, ty)) {
-                self.get_or_create_layer((zoom, px, py))
-                    .add_hexagon_mercator(h3_u64, vertices_merc, zoom, px, py, properties.clone());
+                self.get_or_create_layer((zoom, px, py)).add_cell_mercator(
+                    cell_u64,
+                    vertices_merc,
+                    zoom,
+                    px,
+                    py,
+                    properties.clone(),
+                );
             }
         }) == 0
         {
             self.capped_cells += 1;
         }
         if let Some((tx, ty)) = last_tile {
-            self.get_or_create_layer((zoom, tx, ty))
-                .add_hexagon_mercator(h3_u64, vertices_merc, zoom, tx, ty, properties);
+            self.get_or_create_layer((zoom, tx, ty)).add_cell_mercator(
+                cell_u64,
+                vertices_merc,
+                zoom,
+                tx,
+                ty,
+                properties,
+            );
         }
     }
 
-    /// Add an H3 hexagon to every zoom in `zooms` (inclusive `(min, max)`), as
-    /// [`Self::add_hexagon_mercator`] does for one zoom. The last zoom takes
+    /// Add a grid cell to every zoom in `zooms` (inclusive `(min, max)`), as
+    /// [`Self::add_cell_mercator`] does for one zoom. The last zoom takes
     /// ownership of `properties`, so a single-zoom band does not clone them.
-    pub fn add_hexagon_mercator_zooms(
+    pub fn add_cell_mercator_zooms(
         &mut self,
-        h3_u64: u64,
+        cell_u64: u64,
         center_merc: MercatorPoint,
         vertices_merc: &[MercatorPoint],
         zooms: (u8, u8),
@@ -331,9 +343,15 @@ impl TilePyramidAccumulator {
     ) {
         let (lo, hi) = zooms;
         for zoom in lo..hi {
-            self.add_hexagon_mercator(h3_u64, center_merc, vertices_merc, zoom, properties.clone());
+            self.add_cell_mercator(
+                cell_u64,
+                center_merc,
+                vertices_merc,
+                zoom,
+                properties.clone(),
+            );
         }
-        self.add_hexagon_mercator(h3_u64, center_merc, vertices_merc, hi.max(lo), properties);
+        self.add_cell_mercator(cell_u64, center_merc, vertices_merc, hi.max(lo), properties);
     }
 
     /// Add a prepared MVT feature operation directly into a target tile layer
@@ -489,7 +507,7 @@ pub(crate) fn indexed_metadata(
 }
 
 /// Standard fields map for H3 vector tiles containing h3_index, h3_hex, and resolution
-pub fn build_default_pmtiles_fields() -> serde_json::Value {
+pub fn build_default_h3_pmtiles_fields() -> serde_json::Value {
     build_default_pmtiles_fields_for(crate::grid::GridKind::H3)
 }
 

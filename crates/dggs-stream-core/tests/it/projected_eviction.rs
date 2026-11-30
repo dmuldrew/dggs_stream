@@ -452,7 +452,7 @@ fn albers_wide_rows_evict_by_row_soundly_and_promptly() {
         let horizon_before = strictest;
         for rec in batch {
             // Records never lie north of a latitude horizon already published.
-            let south = dggs_stream_core::aggregator::compute_cell_south_lat(rec.cell_id);
+            let south = dggs_stream_core::aggregator::compute_h3_cell_south_lat(rec.cell_id);
             assert!(
                 south <= horizon_before,
                 "cell {:x} (south {south}) emitted after the horizon reached {horizon_before}",

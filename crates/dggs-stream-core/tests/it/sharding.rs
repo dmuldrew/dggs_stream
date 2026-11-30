@@ -4,7 +4,7 @@ use std::fmt::Debug;
 
 use dggs_stream_core::aggregator::accumulator::ContinuousAccumulator;
 use dggs_stream_core::aggregator::categorical::CategoricalAccumulator;
-use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat;
+use dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat;
 use dggs_stream_core::aggregator::multi_horizon::spill::SpillAccumulator;
 use dggs_stream_core::aggregator::multi_horizon::{get_shard, ShardedResolutionMap, NUM_SHARDS};
 use h3o::{LatLng, Resolution};
@@ -114,7 +114,7 @@ fn check_merge_and_eviction<A: SpillAccumulator + PartialEq + Debug>(first: A, s
     assert!(!evicted.is_empty());
     assert!(evicted
         .iter()
-        .all(|(cell, _)| compute_cell_south_lat(*cell) > 0.0));
+        .all(|(cell, _)| compute_h3_cell_south_lat(*cell) > 0.0));
     assert_eq!(map.active_cell_count(), cells.len() - evicted.len());
     assert!(map.pop_completed(0.0).is_none());
 
@@ -122,7 +122,7 @@ fn check_merge_and_eviction<A: SpillAccumulator + PartialEq + Debug>(first: A, s
     assert!(!remaining.is_empty());
     assert!(remaining
         .iter()
-        .all(|(cell, _)| compute_cell_south_lat(*cell) <= 0.0));
+        .all(|(cell, _)| compute_h3_cell_south_lat(*cell) <= 0.0));
     assert!(remaining.windows(2).all(|w| w[0].0 < w[1].0));
     evicted.extend(remaining);
     assert_eq!(evicted.len(), cells.len(), "no missing or duplicate cells");
@@ -156,7 +156,7 @@ fn test_worker_results_merged_before_watermark_advancement() {
     // into ShardedResolutionMap before the watermark passes it.
     let res = Resolution::Seven;
     let cell: u64 = LatLng::new(45.0, -120.0).unwrap().to_cell(res).into();
-    let south_lat = compute_cell_south_lat(cell);
+    let south_lat = compute_h3_cell_south_lat(cell);
 
     let mut map: ShardedResolutionMap<ContinuousAccumulator> = ShardedResolutionMap::new();
 

@@ -1,7 +1,7 @@
 //! Parquet to PMTiles v3 Transcoding Engine
 //!
-//! Streams any H3-indexed Parquet dataset directly into an optimized,
-//! multi-zoom PMTiles v3 vector hexagon archive with streaming latitude
+//! Streams any cell-indexed Parquet dataset directly into an optimized,
+//! multi-zoom PMTiles v3 vector cell archive with streaming latitude
 //! horizon eviction to maintain a bounded memory footprint.
 
 use parquet::basic::ConvertedType;
@@ -175,7 +175,7 @@ pub fn scan_row_group_grid_extent(
     }
 }
 
-/// Convert any H3-indexed Parquet file directly into a PMTiles v3 archive with streaming horizon eviction
+/// Convert any cell-indexed Parquet file directly into a PMTiles v3 archive with streaming horizon eviction
 pub fn process_parquet_to_pmtiles<P1: AsRef<Path>, P2: AsRef<Path>>(
     parquet_path: P1,
     pmtiles_path: P2,
@@ -437,7 +437,7 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(res_u8 as u64)));
             }
 
-            accumulator.add_hexagon_mercator_zooms(
+            accumulator.add_cell_mercator_zooms(
                 cell_id,
                 center_merc,
                 vertices_merc,

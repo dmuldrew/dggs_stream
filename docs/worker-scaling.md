@@ -63,7 +63,7 @@ large merge shares in this table are partly disk spills.
    ~1,500 pixels per cell it is under 1%. When cells are about as numerous as pixels
    (resolution 11, or any multi-resolution run that includes it), it is 60–70%.
 3. **Most of the merge is one function.** Each cell inserted into a horizon map for the
-   first time gets an eviction key from `compute_cell_south_lat`, which builds the
+   first time gets an eviction key from `compute_h3_cell_south_lat`, which builds the
    cell's boundary.
    - A micro-benchmark measured this at **~584 ns per cell**, against ~98 ns for the
      hash insert itself.
@@ -84,7 +84,7 @@ large merge shares in this table are partly disk spills.
 Do not parallelise the merge yet. Remove the dominant serial cost first:
 
 1. **Take the eviction-key computation off the merging thread.** Either compute
-   `compute_cell_south_lat` in the parallel workers when a cell first enters a worker
+   `compute_h3_cell_south_lat` in the parallel workers when a cell first enters a worker
    map, or replace it with a cheap conservative bound: the cell centre's latitude
    minus a per-resolution maximum cell radius. The estimate is that this cuts the
    resolution-11 merge from ~12 s to ~3 s. The bound must stay at or south of the
@@ -98,7 +98,7 @@ Do not parallelise the merge yet. Remove the dominant serial cost first:
 
 ## Follow-up: eviction keys in the workers
 
-Decision 1 is implemented. Each parallel job now computes `compute_cell_south_lat` for
+Decision 1 is implemented. Each parallel job now computes `compute_h3_cell_south_lat` for
 its map's cells that are not yet in the horizon map, into buffers reused across waves.
 The serial merge uses those values in map order and computes a key itself only if one
 is missing; `StreamProfile::eviction_key_fallbacks` counts those, and stays 0 in

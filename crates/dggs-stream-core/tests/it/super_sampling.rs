@@ -725,7 +725,7 @@ fn fused_samples_match_reference_statistics_histograms_and_quantiles() {
                             assert!((retained..=unpruned).contains(&metrics.transform_calls));
                         }
                         assert_eq!(
-                            metrics.h3_calls,
+                            metrics.index_calls,
                             retained * 2,
                             "Every retained sample is indexed exactly once per resolution"
                         );

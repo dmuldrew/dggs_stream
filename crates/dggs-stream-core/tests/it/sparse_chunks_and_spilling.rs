@@ -270,7 +270,7 @@ const UNBOUNDED: usize = 1 << 30;
 
 fn mixed_spill_config(budget: usize) -> MultiResolutionConfig {
     let mut config = MultiResolutionConfig::new(MIXED_RES.to_vec());
-    config.compact_h3_children = true;
+    config.compact_children = true;
     config.aggregation_workers = Some(4);
     config.aggregation_budget_bytes = budget;
     config

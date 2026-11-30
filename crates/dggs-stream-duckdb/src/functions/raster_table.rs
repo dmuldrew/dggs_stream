@@ -220,8 +220,7 @@ pub(crate) unsafe extern "C" fn init<K: RasterTable>(info: duckdb_init_info) {
             let projected_columns = extract_projected_columns(info);
 
             let mut config = common.scan_config();
-            config.compact = common.compact;
-            config.compact_h3_children = common.compact;
+            config.compact_children = common.compact;
 
             match K::init(bind_data, mosaic, projected_columns, config) {
                 Ok(global) => set_table_function_init_data(info, global),

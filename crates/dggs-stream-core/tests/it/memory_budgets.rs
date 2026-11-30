@@ -129,7 +129,7 @@ fn compaction_limit_decomposes_groups_without_losing_or_duplicating_samples() {
     let plain = run(file.path(), &MultiResolutionConfig::new(vec![8])).cells;
 
     let mut config = MultiResolutionConfig::new(vec![8]);
-    config.compact_h3_children = true;
+    config.compact_children = true;
     // Pending groups grow with the number of chunks aggregated per wave, which
     // otherwise follows the host's core count. Pin it so the limit below is
     // exceeded on small CI runners too.

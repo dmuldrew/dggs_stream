@@ -434,7 +434,7 @@ fn decompose<K: HorizonStreamKernel>(
 mod tests {
     use super::*;
     use crate::aggregator::accumulator::ContinuousAccumulator;
-    use crate::aggregator::horizon_streamer::compute_cell_south_lat;
+    use crate::aggregator::horizon_streamer::compute_h3_cell_south_lat;
     use crate::aggregator::multi_horizon::continuous_streamer::ContinuousKernel;
     use h3o::{CellIndex, LatLng, Resolution};
 
@@ -488,12 +488,12 @@ mod tests {
                 u64::from(*parent),
                 children
                     .iter()
-                    .map(|c| compute_cell_south_lat((*c).into()))
+                    .map(|c| compute_h3_cell_south_lat((*c).into()))
                     .fold(f64::INFINITY, f64::min),
             );
-            emit_south = emit_south.max(compute_cell_south_lat((*parent).into()));
+            emit_south = emit_south.max(compute_h3_cell_south_lat((*parent).into()));
             for child in &children[..6] {
-                emit_south = emit_south.max(compute_cell_south_lat((*child).into()));
+                emit_south = emit_south.max(compute_h3_cell_south_lat((*child).into()));
                 compactor.push_cell(
                     &k,
                     8,

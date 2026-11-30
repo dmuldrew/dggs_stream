@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use tiff::encoder::{colortype, TiffEncoder};
 use tiff::tags::Tag;
 
-use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat;
+use dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat;
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
@@ -54,7 +54,7 @@ fn fixture() -> tempfile::NamedTempFile {
 
 fn config(resolutions: &[u8], compact: bool) -> MultiResolutionConfig {
     let mut config = MultiResolutionConfig::new(resolutions.to_vec());
-    config.compact_h3_children = compact;
+    config.compact_children = compact;
     config
 }
 
@@ -106,7 +106,7 @@ fn stream(
             emitted_before_eof = true;
         }
         for rec in batch {
-            let south = compute_cell_south_lat(rec.cell_id);
+            let south = compute_h3_cell_south_lat(rec.cell_id);
             assert!(
                 south <= strictest_horizon,
                 "record {:x} (south {south}) emitted north of published horizon {strictest_horizon}",

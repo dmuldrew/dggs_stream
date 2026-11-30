@@ -44,7 +44,7 @@ fn main() {
     // With Compaction
     let r2 = GeoTiffStreamReader::open(cfl_path).unwrap();
     let mut cfg_compact = MultiResolutionConfig::new(vec![8]);
-    cfg_compact.compact = true;
+    cfg_compact.compact_children = true;
     let t1 = Instant::now();
     let mut s2 = MultiScanHorizonStreamer::new(r2, &cfg_compact).unwrap();
     let mut hexes_compact = 0;
@@ -118,7 +118,7 @@ fn main() {
     // With Compaction
     let r_lf2 = GeoTiffStreamReader::open(lf_path).unwrap();
     let mut cfg_lf_compact = MultiResolutionConfig::new(vec![8]);
-    cfg_lf_compact.compact = true;
+    cfg_lf_compact.compact_children = true;
     let t_lf1 = Instant::now();
     let mut s_lf2 = MultiCategoricalHorizonStreamer::new(r_lf2, &cfg_lf_compact).unwrap();
     let mut hexes_lf_compact = 0;

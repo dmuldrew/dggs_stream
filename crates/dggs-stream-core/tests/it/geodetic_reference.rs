@@ -776,10 +776,10 @@ fn coverage_res2_to_4_under_reach_band_wgs84() {
         // Independent of the engine: densify each great-circle edge and take the minimum.
         let true_south = independent_true_south_lat(cell);
         let engine_south =
-            dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat(cell_u64);
+            dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat(cell_u64);
         assert!(
             engine_south <= true_south + 1e-9,
-            "res {res}: compute_cell_south_lat ({engine_south}) is north of the true extent ({true_south})"
+            "res {res}: compute_h3_cell_south_lat ({engine_south}) is north of the true extent ({true_south})"
         );
         let old_south = center.lat() - old_radius;
         let band = old_south - true_south;

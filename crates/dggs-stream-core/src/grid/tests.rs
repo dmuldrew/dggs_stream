@@ -469,7 +469,10 @@ fn spec_radius_and_zoom_models() {
     // The H3 table is the published one, entry for entry.
     assert_eq!(GridKind::H3.spec().max_cell_radius_deg(0), 13.5);
     assert_eq!(GridKind::H3.spec().max_cell_radius_deg(15), 0.00001);
-    assert_eq!(crate::pmtiles::pyramid::max_hex_radius_deg(200), 0.00001);
+    assert_eq!(
+        crate::pmtiles::pyramid::max_h3_cell_radius_deg(200),
+        0.00001
+    );
 }
 
 #[test]

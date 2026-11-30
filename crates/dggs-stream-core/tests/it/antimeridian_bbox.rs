@@ -2,7 +2,7 @@
 //! extend past 180 degrees, must keep every sample that falls inside the bbox.
 
 use crate::helpers;
-use dggs_stream_core::aggregator::compute_cell_south_lat;
+use dggs_stream_core::aggregator::compute_h3_cell_south_lat;
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
@@ -285,8 +285,8 @@ fn test_antimeridian_crossing_and_wrap() {
     let cell_east = LatLng::new(51.5, 179.99)
         .unwrap()
         .to_cell(Resolution::Eight);
-    let south_west = compute_cell_south_lat(cell_west.into());
-    let south_east = compute_cell_south_lat(cell_east.into());
+    let south_west = compute_h3_cell_south_lat(cell_west.into());
+    let south_east = compute_h3_cell_south_lat(cell_east.into());
     assert!(south_west.is_finite());
     assert!(south_east.is_finite());
 }

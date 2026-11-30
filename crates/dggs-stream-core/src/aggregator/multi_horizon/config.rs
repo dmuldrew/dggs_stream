@@ -1,6 +1,6 @@
-//! Configuration for multi-resolution H3 aggregation.
+//! Configuration for multi-resolution DGGS aggregation.
 //!
-//! Defines [`MultiResolutionConfig`] and supporting types for multi-resolution H3
+//! Defines [`MultiResolutionConfig`] and supporting types for multi-resolution DGGS
 //! raster processing, including resolution ranges, spectral indices ([`SpectralFormula`]),
 //! streaming quantile and percentile targets ([`QuantileTarget`]), and category remapping.
 
@@ -367,10 +367,8 @@ pub struct MultiResolutionConfig {
     pub max_mean: Option<f64>,
     /// Minimum majority class fraction for categorical filtering.
     pub min_majority_fraction: Option<f64>,
-    /// Whether to compact 7 child H3 cells into parent cells hierarchically.
-    pub compact_h3_children: bool,
-    /// Legacy adapter for `compact_h3_children`.
-    pub compact: bool,
+    /// Whether to compact complete sibling groups into parent cells hierarchically.
+    pub compact_children: bool,
     /// Mosaic overlap resolution strategy.
     pub overlap_rule: OverlapRule,
     /// List of quantile/percentile targets to compute.
@@ -454,8 +452,7 @@ impl MultiResolutionConfig {
             min_mean: None,
             max_mean: None,
             min_majority_fraction: None,
-            compact_h3_children: false,
-            compact: false,
+            compact_children: false,
             overlap_rule: OverlapRule::default(),
             quantiles: Vec::new(),
             remapper: None,
@@ -518,10 +515,10 @@ impl MultiResolutionConfig {
         self
     }
 
-    /// Whether hierarchical 7-cell compaction is enabled (checking both new and legacy fields)
+    /// Whether hierarchical child-to-parent compaction is enabled.
     #[inline(always)]
-    pub fn should_compact_h3_children(&self) -> bool {
-        self.compact_h3_children || self.compact
+    pub fn should_compact_children(&self) -> bool {
+        self.compact_children
     }
 
     /// Check whether streaming quantile calculations are enabled
@@ -532,8 +529,8 @@ impl MultiResolutionConfig {
 
     /// Validate configuration parameters and invariants.
     ///
-    /// Hierarchical compaction (`compact_h3_children`) merges 7 fine-resolution child cells
-    /// into their coarser parent cell. When adjacent resolutions (e.g. [7, 8]) are both requested
+    /// Hierarchical compaction (`compact_children`) merges a complete group of fine-resolution
+    /// sibling cells into their coarser parent cell. When adjacent resolutions (e.g. [7, 8]) are both requested
     /// and compaction is active, the child resolution (8) would emit parent cells (7) that collide
     /// and duplicate records from the requested parent resolution (7). Therefore, adjacent
     /// resolutions cannot be combined with hierarchical compaction.
@@ -563,7 +560,7 @@ impl MultiResolutionConfig {
             // `auto` falls back to centre assignment for these options, which cannot
             // enforce a coverage threshold: refuse instead of dropping the filter.
             if self.transfer.is_auto()
-                && (self.should_compact_h3_children()
+                && (self.should_compact_children()
                     || self.spectral_formula.is_some()
                     || !self.sampling.is_single_point())
             {
@@ -656,7 +653,7 @@ impl MultiResolutionConfig {
             ));
         }
         if self.nodata_policy == NodataPolicy::Emit {
-            if self.should_compact_h3_children() {
+            if self.should_compact_children() {
                 return Err(DggsStreamError::InvalidParameter(
                     "nodata_policy 'emit' cannot be combined with compaction: a parent of \
                      empty and non-empty children has no single NoData state"
@@ -698,13 +695,13 @@ impl MultiResolutionConfig {
                 )));
             }
         }
-        if self.partition.is_some() && self.should_compact_h3_children() {
+        if self.partition.is_some() && self.should_compact_children() {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "partitioned scans cannot compact {grid_label} children: sibling groups may span partitions; \
                  compact after merging the partials"
             )));
         }
-        if self.should_compact_h3_children() {
+        if self.should_compact_children() {
             let requested: std::collections::HashSet<u8> =
                 self.resolutions.iter().copied().collect();
             if let Some(&child) = self

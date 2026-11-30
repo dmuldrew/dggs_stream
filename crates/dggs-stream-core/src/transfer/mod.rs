@@ -221,7 +221,7 @@ impl TransferMode {
         if !self.is_auto() {
             return *self;
         }
-        if config.should_compact_h3_children() || config.spectral_formula.is_some() {
+        if config.should_compact_children() || config.spectral_formula.is_some() {
             return Self::AssignCenters;
         }
         if config.valid_coverage_threshold.is_some()

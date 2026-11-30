@@ -18,10 +18,11 @@ use crate::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer, RecordStreamer,
 };
 use crate::pmtiles::mvt::{
-    FeatureProperties, MercatorPoint, MvtFeature, PropertyFilter, PROP_CAT_COUNT,
-    PROP_CAT_DISTINCT_CLASSES, PROP_CAT_ENTROPY, PROP_CAT_H3_HEX, PROP_CAT_H3_INDEX,
-    PROP_CAT_MAJORITY, PROP_CAT_MAJORITY_FRACTION, PROP_CAT_RESOLUTION, PROP_COUNT, PROP_H3_HEX,
-    PROP_H3_INDEX, PROP_MAX, PROP_MEAN, PROP_MIN, PROP_RESOLUTION, PROP_STDDEV, PROP_SUM,
+    FeatureProperties, MercatorPoint, MvtFeature, PropertyFilter, PROP_CAT_CELL_HEX,
+    PROP_CAT_CELL_INDEX, PROP_CAT_COUNT, PROP_CAT_DISTINCT_CLASSES, PROP_CAT_ENTROPY,
+    PROP_CAT_MAJORITY, PROP_CAT_MAJORITY_FRACTION, PROP_CAT_RESOLUTION, PROP_CELL_HEX,
+    PROP_CELL_INDEX, PROP_COUNT, PROP_MAX, PROP_MEAN, PROP_MIN, PROP_RESOLUTION, PROP_STDDEV,
+    PROP_SUM,
 };
 use crate::pmtiles::overview::Overview;
 use crate::pmtiles::writer::PmtilesWriter;
@@ -31,14 +32,14 @@ use crate::raster::geotiff::GeoTiffStreamReader;
 pub use crate::pmtiles::pyramid::{
     cell_boundary_mercator, cell_boundary_mercator_for, cell_tile_range, cell_tile_range_mercator,
     for_each_cell_tile_mercator, grid_res_for_zoom, grid_res_to_zoom, h3_res_for_zoom,
-    h3_res_to_zoom, lon_lat_to_tile_xy, max_cell_radius_deg, max_hex_radius_deg,
+    h3_res_to_zoom, lon_lat_to_tile_xy, max_cell_radius_deg, max_h3_cell_radius_deg,
     mercator_to_tile_xy, tile_xy_to_bbox, zoom_to_h3_res, zooms_for_grid_res, zooms_for_h3_res,
     Wgs84BoundsAccumulator,
 };
 
 // Re-export feature definitions, metadata, accumulator, and export summaries from features module
 pub use crate::pmtiles::features::{
-    build_default_pmtiles_fields, build_pmtiles_metadata, CellFeature, PmtilesExportSummary,
+    build_default_h3_pmtiles_fields, build_pmtiles_metadata, CellFeature, PmtilesExportSummary,
     ResolutionAccumulatorStats, TilePyramidAccumulator,
 };
 
@@ -161,10 +162,10 @@ impl TileKind for ContinuousTiles {
         let hex_col = grid.hex_column_name();
         let fields_json = if filter.is_custom {
             let mut m = serde_json::Map::new();
-            if filter.has_continuous(PROP_H3_INDEX) {
+            if filter.has_continuous(PROP_CELL_INDEX) {
                 m.insert(index_col.to_string(), json!("Number"));
             }
-            if filter.has_continuous(PROP_H3_HEX) {
+            if filter.has_continuous(PROP_CELL_HEX) {
                 m.insert(hex_col.to_string(), json!("String"));
             }
             if filter.has_continuous(PROP_RESOLUTION) {
@@ -363,10 +364,10 @@ impl TileKind for CategoricalTiles {
         let hex_col = grid.hex_column_name();
         let fields_json = if filter.is_custom {
             let mut m = serde_json::Map::new();
-            if filter.has_categorical(PROP_CAT_H3_INDEX) {
+            if filter.has_categorical(PROP_CAT_CELL_INDEX) {
                 m.insert(index_col.to_string(), json!("Number"));
             }
-            if filter.has_categorical(PROP_CAT_H3_HEX) {
+            if filter.has_categorical(PROP_CAT_CELL_HEX) {
                 m.insert(hex_col.to_string(), json!("String"));
             }
             if filter.has_categorical(PROP_CAT_RESOLUTION) {
@@ -461,7 +462,7 @@ fn reject_compaction<S: RecordStreamer>(
     if streamer.compacts_children() {
         return Err(
             "PMTiles output does not support H3 child compaction; disable \
-                    compact_h3_children for tiling"
+                    compact_children for tiling"
                 .into(),
         );
     }
@@ -880,14 +881,14 @@ impl PmtilesTiler {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         Self::process_raster_source_to_pmtiles(tiff_path, pmtiles_path, config)
     }
-    /// Convert any H3-indexed Parquet file directly into a PMTiles v3 archive with streaming horizon eviction
+    /// Convert any cell-indexed Parquet file directly into a PMTiles v3 archive with streaming horizon eviction
     #[inline]
     pub fn process_parquet_to_pmtiles<P1: AsRef<Path>, P2: AsRef<Path>>(
         parquet_path: P1,
         pmtiles_path: P2,
-        h3_column_name: Option<&str>,
+        cell_column_name: Option<&str>,
     ) -> Result<PmtilesExportSummary, Box<dyn std::error::Error + Send + Sync>> {
-        crate::transcode::process_parquet_to_pmtiles(parquet_path, pmtiles_path, h3_column_name)
+        crate::transcode::process_parquet_to_pmtiles(parquet_path, pmtiles_path, cell_column_name)
     }
 
     /// [`Self::process_parquet_to_pmtiles`] with the cells' grid given rather than taken

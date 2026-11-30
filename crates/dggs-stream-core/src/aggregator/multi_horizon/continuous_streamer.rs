@@ -1,6 +1,6 @@
 //! Multi-Resolution Scanline Horizon Streamer for Continuous Data
 //!
-//! Provides single-pass streaming aggregation across multiple H3 resolution levels simultaneously
+//! Provides single-pass streaming aggregation across multiple grid resolution levels simultaneously
 //! for continuous/floating-point raster bands and spectral indices.
 
 use crate::aggregator::cell_hash::CellIdBuildHasher;
@@ -142,7 +142,7 @@ impl HorizonStreamKernel for ContinuousKernel {
     }
 }
 
-/// Single-pass streaming aggregator across multiple H3 resolutions (Continuous Data)
+/// Single-pass streaming aggregator across multiple grid resolutions (Continuous Data)
 pub struct MultiScanHorizonStreamer {
     inner: MultiHorizonStreamer<ContinuousKernel>,
     /// The `interpolate` / `overlay` stream, when `config.transfer` is not the default; the

@@ -5,20 +5,20 @@
 //! 1. Exact central meridian latitude capture on Albers strips (preventing the 2.5–3.6° underestimation defect).
 //! 2. Bounding box intersection along the interior parallel arc of conic strips.
 //! 3. Zero duplicate cell emission and complete metric conservation in multi-horizon streaming.
-//! 4. Lower-bound headroom in `max_hex_radius_deg` across high latitudes.
+//! 4. Lower-bound headroom in `max_h3_cell_radius_deg` across high latitudes.
 
 use std::collections::HashSet;
 use std::fs::File;
 use tempfile::TempDir;
 
 use dggs_stream_core::aggregator::horizon_streamer::{
-    chunk_intersects_bbox, compute_cell_south_lat,
+    chunk_intersects_bbox, compute_h3_cell_south_lat,
 };
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer,
 };
 use dggs_stream_core::crs::transformer::CrsTransformer;
-use dggs_stream_core::pmtiles::pyramid::max_hex_radius_deg;
+use dggs_stream_core::pmtiles::pyramid::max_h3_cell_radius_deg;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::geotransform::GeoTransform;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
@@ -215,33 +215,33 @@ fn test_albers_multi_horizon_streaming_no_duplicate_cells() {
 
 #[test]
 fn test_max_hex_radius_headroom_all_resolutions() {
-    // Verify that max_hex_radius_deg provides generous headroom over theoretical circumradius
+    // Verify that max_h3_cell_radius_deg provides generous headroom over theoretical circumradius
     // and geodesic bulge even at 70° latitude:
     for res in 0..=15 {
-        let r_deg = max_hex_radius_deg(res);
+        let r_deg = max_h3_cell_radius_deg(res);
         assert!(r_deg > 0.0);
         if res < 15 {
             assert!(
-                r_deg > max_hex_radius_deg(res + 1),
+                r_deg > max_h3_cell_radius_deg(res + 1),
                 "Radius must decrease with resolution"
             );
         }
     }
 
     // Res 0-5 should have ample headroom
-    assert!(max_hex_radius_deg(0) >= 13.5);
-    assert!(max_hex_radius_deg(1) >= 5.2);
-    assert!(max_hex_radius_deg(2) >= 1.95);
-    assert!(max_hex_radius_deg(3) >= 0.74);
-    assert!(max_hex_radius_deg(4) >= 0.28);
-    assert!(max_hex_radius_deg(5) >= 0.106);
+    assert!(max_h3_cell_radius_deg(0) >= 13.5);
+    assert!(max_h3_cell_radius_deg(1) >= 5.2);
+    assert!(max_h3_cell_radius_deg(2) >= 1.95);
+    assert!(max_h3_cell_radius_deg(3) >= 0.74);
+    assert!(max_h3_cell_radius_deg(4) >= 0.28);
+    assert!(max_h3_cell_radius_deg(5) >= 0.106);
 
     // Cell south latitude exact boundary check
     let cell_res0 = h3o::LatLng::new(60.0, 0.0)
         .unwrap()
         .to_cell(h3o::Resolution::Zero);
     let center_lat = h3o::LatLng::from(cell_res0).lat();
-    let south_lat0 = compute_cell_south_lat(cell_res0.into());
+    let south_lat0 = compute_h3_cell_south_lat(cell_res0.into());
     assert!(
         south_lat0 < center_lat,
         "South lat must be south of center lat"
@@ -256,34 +256,34 @@ fn test_max_hex_radius_headroom_all_resolutions() {
     // Verify worst-case cells identified in the geodetic correctness audit:
     // Res 2: 820407fffffffff (measured reach 1.8045°, old radius 1.7° under-reached by 11.6km)
     let cell_res2 = 0x820407fffffffffu64;
-    let s_lat2 = compute_cell_south_lat(cell_res2);
+    let s_lat2 = compute_h3_cell_south_lat(cell_res2);
     let c_lat2 = h3o::LatLng::from(h3o::CellIndex::try_from(cell_res2).unwrap()).lat();
     let span2 = c_lat2 - s_lat2;
     assert!(span2 > 1.7, "Empirical reach must exceed old 1.7° limit");
     assert!(
-        span2 <= max_hex_radius_deg(2),
+        span2 <= max_h3_cell_radius_deg(2),
         "Span must be safely bounded by updated radius 1.95°"
     );
 
     // Res 3: 833201fffffffff (measured reach 0.6820°, old radius 0.65° under-reached by 3.6km)
     let cell_res3 = 0x833201fffffffffu64;
-    let s_lat3 = compute_cell_south_lat(cell_res3);
+    let s_lat3 = compute_h3_cell_south_lat(cell_res3);
     let c_lat3 = h3o::LatLng::from(h3o::CellIndex::try_from(cell_res3).unwrap()).lat();
     let span3 = c_lat3 - s_lat3;
     assert!(span3 > 0.65, "Empirical reach must exceed old 0.65° limit");
     assert!(
-        span3 <= max_hex_radius_deg(3),
+        span3 <= max_h3_cell_radius_deg(3),
         "Span must be safely bounded by updated radius 0.74°"
     );
 
     // Res 4: 8404001ffffffff (measured reach 0.2579°, old radius 0.25° under-reached by 875m)
     let cell_res4 = 0x8404001ffffffffu64;
-    let s_lat4 = compute_cell_south_lat(cell_res4);
+    let s_lat4 = compute_h3_cell_south_lat(cell_res4);
     let c_lat4 = h3o::LatLng::from(h3o::CellIndex::try_from(cell_res4).unwrap()).lat();
     let span4 = c_lat4 - s_lat4;
     assert!(span4 > 0.25, "Empirical reach must exceed old 0.25° limit");
     assert!(
-        span4 <= max_hex_radius_deg(4),
+        span4 <= max_h3_cell_radius_deg(4),
         "Span must be safely bounded by updated radius 0.28°"
     );
 }

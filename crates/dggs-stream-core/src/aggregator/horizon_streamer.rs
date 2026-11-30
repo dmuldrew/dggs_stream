@@ -3,16 +3,16 @@ use crate::grid::GridKind;
 use crate::raster::geotransform::GeoTransform;
 use crate::raster::RasterChunk;
 
-/// Priority queue entry for H3 cell eviction ordered by southernmost latitude
+/// Priority queue entry for grid cell eviction ordered by southernmost latitude
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HexEvictionEntry {
+pub struct CellEvictionEntry {
     pub south_lat: f64,
     pub cell_u64: u64,
 }
 
-impl Eq for HexEvictionEntry {}
+impl Eq for CellEvictionEntry {}
 
-impl Ord for HexEvictionEntry {
+impl Ord for CellEvictionEntry {
     #[inline(always)]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // Max-heap: highest south_lat (northernmost southern boundary) is popped first
@@ -20,7 +20,7 @@ impl Ord for HexEvictionEntry {
     }
 }
 
-impl PartialOrd for HexEvictionEntry {
+impl PartialOrd for CellEvictionEntry {
     #[inline(always)]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
@@ -41,7 +41,8 @@ impl PartialOrd for HexEvictionEntry {
 /// relative to h3o's supplied spherical boundary, not a survey/datum accuracy claim.
 /// Northern edges have their minimum at an endpoint. The south pole must be
 /// checked separately because it can be in the polygon interior.
-pub fn compute_cell_south_lat(cell_u64: u64) -> f64 {
+/// H3-specialized convenience wrapper; grid-aware callers use [`compute_cell_south_lat_for`].
+pub fn compute_h3_cell_south_lat(cell_u64: u64) -> f64 {
     compute_cell_south_lat_for(GridKind::H3, cell_u64)
 }
 

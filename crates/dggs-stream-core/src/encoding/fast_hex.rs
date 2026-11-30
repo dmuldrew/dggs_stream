@@ -1,4 +1,4 @@
-//! Fast zero-allocation hexadecimal formatting and parsing for 64-bit H3 cell indices.
+//! Fast zero-allocation hexadecimal formatting and parsing for 64-bit grid cell indices.
 
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
 
