@@ -126,7 +126,7 @@ crates/dggs-stream-core/src/
 │   ├── metadata.rs          # GeoTIFF tag & IFD parser (GeoKeys, EPSG, WKT)
 │   ├── mosaic.rs            # Multi-file mosaic reader & overlap rules
 │   ├── predictor.rs         # Horizontal & floating-point TIFF predictor decoders
-│   ├── prefetch.rs          # Lock-free buffer pool (Injector) & OrderedPrefetchQueue
+│   ├── prefetch/            # Decode queue, byte budget, buffer pool, decoder cache & readers
 │   ├── remote_prefetch.rs   # Asynchronous range request prefetch queue for COGs
 │   └── mod.rs
 ├── transcode/               # Cross-format dataset transcoding pipelines
