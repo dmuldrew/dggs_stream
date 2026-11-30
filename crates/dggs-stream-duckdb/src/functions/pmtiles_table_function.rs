@@ -520,6 +520,8 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
 
 #[cfg(test)]
 mod tests {
+    //! Legacy H3 Parquet-export fallback coverage.
+
     use super::h3_column_or_legacy_first;
     use parquet::data_type::Int64Type;
     use parquet::file::writer::SerializedFileWriter;
