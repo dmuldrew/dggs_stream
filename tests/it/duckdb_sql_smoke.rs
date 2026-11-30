@@ -237,7 +237,7 @@ fn real_sql_raster_scans_and_parquet_parity() {
         SELECT count(*) > 0 AND bool_and(abs(mean - 42.0) < 1e-9)
         FROM h3_raster_continuous({tif}, resolution := 8, crs := 'EPSG:4326');
         SELECT count(*) > 0 AND bool_and(abs(mean - 42.0) < 1e-9)
-        FROM raster_h3({tif}, resolution := 8, crs := 'EPSG:4326');
+        FROM h3_raster_continuous_aggregate({tif}, resolution := 8, crs := 'EPSG:4326');
         SELECT status = 'SUCCESS' AND total_hexagons > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, workers := 2);
@@ -977,7 +977,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
         "nodata_policy := 'emit'",
     ] {
         let sql = format!(
-            "LOAD {}; SELECT * FROM raster_h3({}, ground_area := true, {options})",
+            "LOAD {}; SELECT * FROM h3_raster_continuous_aggregate({}, ground_area := true, {options})",
             quoted(&engine.extension),
             quoted(&path)
         );
