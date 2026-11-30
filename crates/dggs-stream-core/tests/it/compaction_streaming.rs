@@ -102,13 +102,14 @@ fn expected_compaction(cells: &HashMap<(u8, u64), f64>) -> HashMap<(u8, u64), f6
 fn stream(
     path: &std::path::Path,
     config: &MultiResolutionConfig,
-) -> (HashMap<(u8, u64), f64>, bool) {
+) -> (HashMap<(u8, u64), f64>, bool, bool) {
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut streamer = MultiScanHorizonStreamer::new(reader, config).unwrap();
     let total_chunks = streamer.mosaic().chunk_refs.len();
     let mut out = HashMap::new();
     let mut strictest_horizon = f64::INFINITY;
     let mut emitted_before_eof = false;
+    let mut emitted_compacted_before_eof = false;
     loop {
         // Single-row batches let the controller publish a horizon between
         // nearly every record, so held sibling groups are actually tested.
@@ -120,6 +121,12 @@ fn stream(
             emitted_before_eof = true;
         }
         for rec in batch {
+            if streamer.processed_chunk_count() < total_chunks
+                && config.compact_children
+                && !config.resolutions.contains(&rec.resolution)
+            {
+                emitted_compacted_before_eof = true;
+            }
             let south = compute_cell_south_lat_for(config.grid, rec.cell_id);
             assert!(
                 south <= strictest_horizon,
@@ -131,18 +138,22 @@ fn stream(
         }
         strictest_horizon = strictest_horizon.min(streamer.current_lat_horizon());
     }
-    (out, emitted_before_eof)
+    (out, emitted_before_eof, emitted_compacted_before_eof)
 }
 
 #[test]
 fn compaction_streams_early_and_matches_eof_grouping() {
     let file = fixture();
     for resolutions in [vec![8u8], vec![6, 8]] {
-        let (plain, _) = stream(file.path(), &config(&resolutions, false));
-        let (compacted, early) = stream(file.path(), &config(&resolutions, true));
+        let (plain, _, _) = stream(file.path(), &config(&resolutions, false));
+        let (compacted, early, early_parent) = stream(file.path(), &config(&resolutions, true));
         assert!(
             early,
             "{resolutions:?}: compaction must not defer all output to EOF"
+        );
+        assert!(
+            early_parent,
+            "{resolutions:?}: a compacted parent must emit before EOF"
         );
 
         let expected = expected_compaction(&plain);
@@ -183,9 +194,14 @@ fn compaction_matches_eof_grouping_on_all_grids() {
         (GridKind::Healpix, 13),
     ] {
         let resolutions = vec![res];
-        let (plain, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
-        let (compacted, early) = stream(file.path(), &grid_config(grid, &resolutions, true));
+        let (plain, _, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early, early_parent) =
+            stream(file.path(), &grid_config(grid, &resolutions, true));
         assert!(early, "{grid}: compaction must not defer all output to EOF");
+        assert!(
+            early_parent,
+            "{grid}: a compacted parent must emit before EOF"
+        );
         let expected = expected_compaction_for(grid, &plain);
         let parents = expected
             .keys()
@@ -218,9 +234,14 @@ fn mixed_resolution_compaction_matches_eof_grouping_on_all_grids() {
         (GridKind::Healpix, 13),
     ] {
         let resolutions = vec![res - 2, res];
-        let (plain, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
-        let (compacted, early) = stream(file.path(), &grid_config(grid, &resolutions, true));
+        let (plain, _, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early, early_parent) =
+            stream(file.path(), &grid_config(grid, &resolutions, true));
         assert!(early, "{grid}: compaction must not defer all output to EOF");
+        assert!(
+            early_parent,
+            "{grid}: a compacted parent must emit before EOF"
+        );
         let expected = expected_compaction_for(grid, &plain);
         let intermediate = expected
             .keys()
