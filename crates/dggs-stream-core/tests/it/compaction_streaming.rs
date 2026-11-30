@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use tiff::encoder::{colortype, TiffEncoder};
 use tiff::tags::Tag;
 
-use dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat;
+use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat_for;
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
+use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::pmtiles::tiler::PmtilesTiler;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
-use h3o::CellIndex;
 
 const NODATA: f32 = -9999.0;
 
@@ -53,29 +53,35 @@ fn fixture() -> tempfile::NamedTempFile {
 }
 
 fn config(resolutions: &[u8], compact: bool) -> MultiResolutionConfig {
+    grid_config(GridKind::H3, resolutions, compact)
+}
+
+fn grid_config(grid: GridKind, resolutions: &[u8], compact: bool) -> MultiResolutionConfig {
     let mut config = MultiResolutionConfig::new(resolutions.to_vec());
+    config.grid = grid;
     config.compact_children = compact;
     config
 }
 
 /// EOF grouping of uncompacted output: complete sibling groups become parents.
-fn expected_compaction(cells: &HashMap<(u8, u64), f64>) -> HashMap<(u8, u64), f64> {
+fn expected_compaction_for(
+    grid: GridKind,
+    cells: &HashMap<(u8, u64), f64>,
+) -> HashMap<(u8, u64), f64> {
     let mut groups: HashMap<u64, Vec<(u8, u64, f64)>> = HashMap::new();
     for (&(res, cell), &count) in cells {
-        let index = CellIndex::try_from(cell).unwrap();
-        let parent = index.parent(index.resolution().pred().unwrap()).unwrap();
-        groups
-            .entry(parent.into())
-            .or_default()
-            .push((res, cell, count));
+        let Some((_, parent)) = grid.immediate_parent(cell) else {
+            continue;
+        };
+        groups.entry(parent).or_default().push((res, cell, count));
     }
     let mut out = HashMap::new();
     for (parent, children) in groups {
-        let index = CellIndex::try_from(parent).unwrap();
-        let siblings = if index.is_pentagon() { 6 } else { 7 };
+        let parent_res = grid.resolution(parent).unwrap();
+        let siblings = grid.expected_immediate_children(parent, parent_res);
         if children.len() == siblings {
             let total = children.iter().map(|c| c.2).sum();
-            out.insert((u8::from(index.resolution()), parent), total);
+            out.insert((parent_res, parent), total);
         } else {
             for (res, cell, count) in children {
                 out.insert((res, cell), count);
@@ -83,6 +89,11 @@ fn expected_compaction(cells: &HashMap<(u8, u64), f64>) -> HashMap<(u8, u64), f6
         }
     }
     out
+}
+
+/// H3 EOF grouping used by the original streaming-horizon test.
+fn expected_compaction(cells: &HashMap<(u8, u64), f64>) -> HashMap<(u8, u64), f64> {
+    expected_compaction_for(GridKind::H3, cells)
 }
 
 fn stream(
@@ -106,7 +117,7 @@ fn stream(
             emitted_before_eof = true;
         }
         for rec in batch {
-            let south = compute_h3_cell_south_lat(rec.cell_id);
+            let south = compute_cell_south_lat_for(config.grid, rec.cell_id);
             assert!(
                 south <= strictest_horizon,
                 "record {:x} (south {south}) emitted north of published horizon {strictest_horizon}",
@@ -153,6 +164,41 @@ fn compaction_streams_early_and_matches_eof_grouping() {
                 )
             });
             assert!((actual - count).abs() < 1e-9, "{resolutions:?}: {key:?}");
+        }
+    }
+}
+
+#[test]
+fn compaction_matches_eof_grouping_on_all_grids() {
+    let file = fixture();
+    // Resolutions are fine enough that the raster contains complete sibling
+    // groups, while the NoData bands leave incomplete groups un-compacted.
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::A5, 12),
+        (GridKind::S2, 13),
+        (GridKind::Healpix, 13),
+    ] {
+        let resolutions = vec![res];
+        let (plain, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early) = stream(file.path(), &grid_config(grid, &resolutions, true));
+        assert!(early, "{grid}: compaction must not defer all output to EOF");
+        let expected = expected_compaction_for(grid, &plain);
+        let parents = expected
+            .keys()
+            .filter(|(res, _)| !resolutions.contains(res))
+            .count();
+        assert!(parents > 0, "{grid}: fixture must form complete groups");
+        assert!(
+            expected.len() > parents,
+            "{grid}: fixture must leave incomplete groups"
+        );
+        assert_eq!(compacted.len(), expected.len(), "{grid}");
+        for (key, count) in &expected {
+            let actual = compacted
+                .get(key)
+                .unwrap_or_else(|| panic!("{grid}: missing record {key:?}"));
+            assert!((actual - count).abs() < 1e-9, "{grid}: {key:?}");
         }
     }
 }

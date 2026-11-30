@@ -668,6 +668,129 @@ mod tests {
         assert!(checked > 100_000, "only {checked} vertices checked");
     }
 
+    fn geodesic_edge_points(p: (f64, f64), q: (f64, f64)) -> Vec<(f64, f64)> {
+        fn unit_xyz(lng_lat: (f64, f64)) -> [f64; 3] {
+            let (lng, lat) = lng_lat;
+            let (la, lo) = (lat.to_radians(), lng.to_radians());
+            [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
+        }
+        let (a, b) = (unit_xyz(p), unit_xyz(q));
+        (0..=256)
+            .map(|k| {
+                let t = k as f64 / 256.0;
+                let v: [f64; 3] = std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t);
+                let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                (
+                    v[1].atan2(v[0]).to_degrees(),
+                    (v[2] / norm).clamp(-1.0, 1.0).asin().to_degrees(),
+                )
+            })
+            .collect()
+    }
+
+    /// Dense native-edge samples of one non-polar cell, used to test that the
+    /// conservative classifier box really contains curved edges.
+    fn dense_cell_edge_points(grid: GridKind, cell: u64) -> Vec<(f64, f64)> {
+        let mut verts = [(0.0, 0.0); 10];
+        let n = grid.boundary_lng_lat(cell, &mut verts);
+        let ring = &verts[..n];
+        match grid {
+            GridKind::H3 | GridKind::S2 => (0..n)
+                .flat_map(|i| geodesic_edge_points(ring[i], ring[(i + 1) % n]))
+                .collect(),
+            GridKind::Healpix => {
+                let (depth, pixel) = crate::grid::healpix_decode(cell).unwrap();
+                let vertices = healpix::get(depth).projected_vertices(pixel);
+                if vertices.len() != n {
+                    return Vec::new();
+                }
+                (0..n)
+                    .flat_map(|i| {
+                        let (a, b) = (vertices[i], vertices[(i + 1) % n]);
+                        (0..=256).map(move |k| {
+                            let t = k as f64 / 256.0;
+                            let p = healpix::proj::unproj(
+                                (a.0 + t * (b.0 - a.0)).rem_euclid(8.0),
+                                a.1 + t * (b.1 - a.1),
+                            );
+                            (
+                                crate::grid::wrap_lon_180(p.lon.to_degrees()),
+                                p.lat.to_degrees(),
+                            )
+                        })
+                    })
+                    .collect()
+            }
+            GridKind::A5 => {
+                use a5::{
+                    coordinate_systems::Face,
+                    core::{
+                        cell::get_pentagon, coordinate_transforms::to_lon_lat,
+                        serialization::deserialize,
+                    },
+                    projections::dodecahedron::DodecahedronProjection,
+                };
+                let id = deserialize(cell).unwrap();
+                let pentagon = get_pentagon(&id).unwrap();
+                let vertices = pentagon.get_vertices_vec();
+                if vertices.len() != n {
+                    return Vec::new();
+                }
+                (0..n)
+                    .flat_map(|i| {
+                        let a = vertices[n - 1 - i];
+                        let b = vertices[n - 1 - ((i + 1) % n)];
+                        (0..=256).map(move |k| {
+                            let t = k as f64 / 256.0;
+                            let face =
+                                Face::new(a.x() + t * (b.x() - a.x()), a.y() + t * (b.y() - a.y()));
+                            let p = to_lon_lat(
+                                DodecahedronProjection::get_thread_local()
+                                    .inverse(face, id.origin_id)
+                                    .unwrap(),
+                            );
+                            (crate::grid::wrap_lon_180(p.longitude()), p.latitude())
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    #[test]
+    fn classifier_cell_box_contains_dense_edges_on_all_grids() {
+        for grid in GridKind::ALL {
+            let mut checked = 0;
+            for res in [2, 6, grid.max_resolution().min(12)] {
+                for (lat, lon) in (-70..=70).step_by(10).flat_map(|lat| {
+                    (-165..=165)
+                        .step_by(30)
+                        .map(move |lon| (lat as f64, lon as f64))
+                }) {
+                    let cell = grid.cell_at(lat, lon, res).unwrap();
+                    let points = dense_cell_edge_points(grid, cell);
+                    if points.is_empty() {
+                        continue; // pole-expanded ring, intentionally classified as boundary
+                    }
+                    let Some(rect) = cell_box_for(grid, cell, false) else {
+                        continue; // conservative boundary classification is always safe
+                    };
+                    for (lon, lat) in points {
+                        assert!(
+                            lon >= rect[0] && lon <= rect[2] && lat >= rect[1] && lat <= rect[3],
+                            "{grid} res {res} cell {cell:x}: dense edge point ({lat}, {lon}) leaves classifier box {rect:?}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(
+                checked > 1_000,
+                "{grid}: only {checked} dense points checked"
+            );
+        }
+    }
+
     #[test]
     fn foreign_bounds_are_normalized_conservatively() {
         assert_eq!(

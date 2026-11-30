@@ -8,7 +8,10 @@
 //! - Face-crossing Class III boundary cells
 //! - Multi-resolution dense sampling regression oracle (1000 points per edge)
 
-use dggs_stream_core::aggregator::horizon_streamer::compute_h3_cell_south_lat;
+use dggs_stream_core::aggregator::horizon_streamer::{
+    compute_cell_south_lat_for, compute_h3_cell_south_lat,
+};
+use dggs_stream_core::grid::{healpix_decode, GridKind};
 use h3o::{CellIndex, LatLng, Resolution};
 
 /// Independent 1000-point numerical densification oracle for geodesic boundary arcs.
@@ -238,4 +241,118 @@ fn test_compute_h3_cell_south_lat() {
         "Center lat should be near input: {}",
         south_lat
     );
+}
+
+fn geodesic_oracle_min_lat(p: (f64, f64), q: (f64, f64)) -> f64 {
+    fn unit_xyz(lng_lat: (f64, f64)) -> [f64; 3] {
+        let (lng, lat) = lng_lat;
+        let (la, lo) = (lat.to_radians(), lng.to_radians());
+        [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
+    }
+    let (a, b) = (unit_xyz(p), unit_xyz(q));
+    (0..=1000)
+        .map(|k| {
+            let t = k as f64 / 1000.0;
+            let v: [f64; 3] = std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t);
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            (v[2] / norm).clamp(-1.0, 1.0).asin().to_degrees()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn dense_oracle_south_lat_for(grid: GridKind, cell: u64) -> f64 {
+    let mut verts = [(0.0, 0.0); 10];
+    let n = grid.boundary_lng_lat(cell, &mut verts);
+    assert!(n >= 3, "{grid}: invalid test cell {cell:x}");
+    let ring = &verts[..n];
+    match grid {
+        GridKind::H3 | GridKind::S2 => (0..n)
+            .map(|i| geodesic_oracle_min_lat(ring[i], ring[(i + 1) % n]))
+            .fold(f64::INFINITY, f64::min),
+        GridKind::Healpix => {
+            let (depth, pixel) = healpix_decode(cell).unwrap();
+            let vertices = healpix::get(depth).projected_vertices(pixel);
+            if vertices.len() != n {
+                return f64::NAN;
+            }
+            (0..n)
+                .map(|i| {
+                    let (a, b) = (vertices[i], vertices[(i + 1) % n]);
+                    (0..=1000)
+                        .map(|k| {
+                            let t = k as f64 / 1000.0;
+                            let p = healpix::proj::unproj(
+                                (a.0 + t * (b.0 - a.0)).rem_euclid(8.0),
+                                a.1 + t * (b.1 - a.1),
+                            );
+                            p.lat.to_degrees()
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(f64::INFINITY, f64::min)
+        }
+        GridKind::A5 => {
+            use a5::{
+                coordinate_systems::Face,
+                core::{
+                    cell::get_pentagon, coordinate_transforms::to_lon_lat,
+                    serialization::deserialize,
+                },
+                projections::dodecahedron::DodecahedronProjection,
+            };
+            let id = deserialize(cell).unwrap();
+            let pentagon = get_pentagon(&id).unwrap();
+            let vertices = pentagon.get_vertices_vec();
+            if vertices.len() != n {
+                return f64::NAN;
+            }
+            (0..n)
+                .map(|i| {
+                    // `cell_to_boundary` reverses the face winding on output.
+                    let a = vertices[n - 1 - i];
+                    let b = vertices[n - 1 - ((i + 1) % n)];
+                    (0..=1000)
+                        .map(|k| {
+                            let t = k as f64 / 1000.0;
+                            let face =
+                                Face::new(a.x() + t * (b.x() - a.x()), a.y() + t * (b.y() - a.y()));
+                            let p = to_lon_lat(
+                                DodecahedronProjection::get_thread_local()
+                                    .inverse(face, id.origin_id)
+                                    .unwrap(),
+                            );
+                            p.latitude()
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(f64::INFINITY, f64::min)
+        }
+    }
+}
+
+#[test]
+fn south_latitude_bound_is_conservative_on_all_grids() {
+    for grid in GridKind::ALL {
+        let max_res = grid.max_resolution();
+        for res in [1, 4, max_res.min(12)] {
+            for (lat, lon) in [
+                (-62.0, -151.0),
+                (-37.0, -42.0),
+                (-8.0, 14.0),
+                (23.0, 79.0),
+                (58.0, 143.0),
+            ] {
+                let cell = grid.cell_at(lat, lon, res).unwrap();
+                let computed = compute_cell_south_lat_for(grid, cell);
+                let oracle = dense_oracle_south_lat_for(grid, cell);
+                if oracle.is_nan() {
+                    continue; // pole-expanded ring; the implementation returns -90 there
+                }
+                assert!(
+                    computed <= oracle + 1e-9,
+                    "{grid} res {res} cell {cell:x} at ({lat}, {lon}): computed {computed} exceeds dense oracle {oracle}"
+                );
+            }
+        }
+    }
 }
