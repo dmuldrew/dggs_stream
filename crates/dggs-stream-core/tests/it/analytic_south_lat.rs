@@ -406,6 +406,14 @@ fn deterministic_random_edge_cases_keep_grid_hierarchy_and_south_bounds() {
                 }
 
                 let computed = compute_cell_south_lat_for(grid, cell);
+                if let Some(south_pole_cell) = grid.cell_at(-90.0, lon, res) {
+                    if south_pole_cell == cell {
+                        assert_eq!(
+                            computed, -90.0,
+                            "{grid} res {res} south-pole cell {cell:x}: computed {computed}"
+                        );
+                    }
+                }
                 let oracle = dense_oracle_south_lat_for(grid, cell);
                 if !oracle.is_nan() {
                     assert!(
