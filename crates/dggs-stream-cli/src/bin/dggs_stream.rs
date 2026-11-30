@@ -147,7 +147,7 @@ fn print_help() {
           -o, --output <PATH|->      Output file path (default: '-' for stdout on ipc/jsonl/plan/merge)\n  \
           --compression <CODEC>      parquet: snappy (default), zstd, lz4, gzip, brotli or none\n  \
           --partition-by-parent-res <R>  parquet: write a new Hive dataset by H3 parent at resolution R\n  \
-          --h3-column <NAME>         parquet-to-pmtiles: H3 column, integer or hex (default: h3_index,\n  \
+          --cell-column <NAME>        parquet-to-pmtiles: cell column, integer or hex (default: grid-specific index,\n  \
           \x20                          h3_hex, h3, cell or hex, whichever comes first)\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
@@ -255,7 +255,7 @@ fn main() {
             let summary = transcode_parquet_to_pmtiles_for(
                 Path::new(&args.input_path),
                 Path::new(&args.output_path),
-                args.h3_column.as_deref(),
+                args.cell_column.as_deref(),
                 args.grid,
             )?;
             if summary.invalid_features_dropped > 0 {

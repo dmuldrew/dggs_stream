@@ -238,7 +238,7 @@ fn transcode_args_accept_explicit_grid_and_cell_column() {
         "s2".to_string(),
     ])
     .unwrap();
-    assert_eq!(args.h3_column.as_deref(), Some("cell"));
+    assert_eq!(args.cell_column.as_deref(), Some("cell"));
     assert_eq!(args.grid, Some(GridKind::S2));
     assert!(parse_parquet_to_pmtiles_args(&[
         "in.parquet".to_string(),

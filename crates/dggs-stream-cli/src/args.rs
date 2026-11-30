@@ -27,16 +27,16 @@ use crate::stream::{CliStreamOptions, StreamOutputFormat};
 pub struct CliTranscodeArgs {
     pub input_path: String,
     pub output_path: String,
-    pub h3_column: Option<String>,
+    pub cell_column: Option<String>,
     pub grid: Option<GridKind>,
 }
 
-/// Parse `parquet-to-pmtiles <input.parquet> -o <out.pmtiles> [--h3-column NAME]`. The
+/// Parse `parquet-to-pmtiles <input.parquet> -o <out.pmtiles> [--cell-column NAME] [--grid GRID]`. The
 /// archive needs a seekable file, so `-o` is required and cannot be stdout.
 pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs> {
     let mut input_path: Option<String> = None;
     let mut output_path: Option<String> = None;
-    let mut h3_column: Option<String> = None;
+    let mut cell_column: Option<String> = None;
     let mut grid: Option<GridKind> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -57,7 +57,7 @@ pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs
                 }
                 output_path = Some(v);
             }
-            "--cell-column" | "--h3-column" | "--h3-col" => h3_column = Some(value()?),
+            "--cell-column" | "--h3-column" | "--h3-col" => cell_column = Some(value()?),
             "--grid" => {
                 let v = value()?;
                 grid = Some(GridKind::parse(&v).ok_or_else(|| {
@@ -92,7 +92,7 @@ pub fn parse_parquet_to_pmtiles_args(args: &[String]) -> Result<CliTranscodeArgs
     Ok(CliTranscodeArgs {
         input_path,
         output_path,
-        h3_column,
+        cell_column,
         grid,
     })
 }
