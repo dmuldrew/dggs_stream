@@ -1,5 +1,6 @@
 use dggs_stream::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream::aggregator::SamplingPattern;
+use dggs_stream::core::grid::GridKind;
 use dggs_stream::pmtiles::tiler::PmtilesTiler;
 use std::path::Path;
 
@@ -173,10 +174,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         );
 
         let start = std::time::Instant::now();
-        let summary = PmtilesTiler::process_parquet_to_pmtiles(
+        let summary = PmtilesTiler::process_parquet_to_pmtiles_for(
             &input_path,
             &output_path,
             h3_column.as_deref(),
+            Some(GridKind::H3),
         )?;
         let elapsed = start.elapsed();
 

@@ -538,6 +538,8 @@ fn parquet_to_pmtiles_reads_nullable_hex_columns_and_reports_skipped_rows() {
         s(&parquet),
         "--h3-column",
         "cell_id",
+        "--grid",
+        "h3",
         "-o",
         s(&out),
     ]);

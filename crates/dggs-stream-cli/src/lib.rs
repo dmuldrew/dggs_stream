@@ -5,7 +5,7 @@
 //! - Newline-delimited JSON (`JSONEachRow` / NDJSON) streaming to `stdout` for ClickHouse
 //!   executable table functions and shell pipelines
 //! - Native Parquet / GeoParquet and PMTiles v3 exports
-//! - Transcoding any H3-indexed Parquet file to PMTiles v3 ([`transcode_parquet_to_pmtiles`])
+//! - Transcoding any cell-indexed Parquet file to PMTiles v3 ([`transcode_parquet_to_pmtiles`])
 //! - Partitioned scans for shell fan-outs: [`plan_raster_partitions`], a partition per
 //!   [`CliStreamOptions::partition`] scan, and [`merge_partition_files`]
 
@@ -32,7 +32,7 @@ pub use export::{
     export_raster_to_pmtiles, export_raster_to_pmtiles_with_config,
     export_raster_to_pmtiles_with_grid, export_raster_to_pmtiles_with_options,
     export_raster_to_pmtiles_with_policy, export_raster_to_pmtiles_with_transfer,
-    transcode_parquet_to_pmtiles, RasterExportOptions,
+    transcode_parquet_to_pmtiles, transcode_parquet_to_pmtiles_for, RasterExportOptions,
 };
 pub use merge::{merge_partition_files, CliMergeOptions};
 pub use partition::{plan_raster_partitions, read_partition_spec, write_plan};

@@ -258,9 +258,9 @@ def test_parquet_and_pmtiles_exports(dggs_stream, gradient_tif, classes_tif, tmp
     renamed = tmp_path / "renamed.parquet"
     df.select(pl.col(index).alias("id"), pl.exclude(index)).write_parquet(renamed)
     assert dggs_stream.parquet_to_pmtiles(renamed, tiles, cell_column="id", grid=grid) == written
-    if grid != "h3":
-        # Read as H3, another grid's ids are not cells.
-        assert dggs_stream.parquet_to_pmtiles(renamed, tiles, cell_column="id") == 0
+    # An ambiguous custom name is rejected unless the grid is explicit.
+    with pytest.raises(RuntimeError, match="does not identify its grid"):
+        dggs_stream.parquet_to_pmtiles(renamed, tiles, cell_column="id")
 
 
 def test_parquet_to_pmtiles_keeps_the_h3_column_alias(dggs_stream, gradient_tif, tmp_path):

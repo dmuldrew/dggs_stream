@@ -412,8 +412,9 @@ pub unsafe extern "C" fn dggs_stream_py_export_pmtiles_v2(
 /// Transcode a cell-indexed Parquet file into a PMTiles v3 archive (DuckDB's
 /// `h3_parquet_to_pmtiles`). `h3_column` names the cell column (integer or hex string,
 /// matched case-insensitively); NULL auto-detects `{h3,a5,s2,healpix}_{index,hex}`, a
-/// bare grid name, `cell` or `hex`. The grid is the one the column is named for, H3 if
-/// the name does not say. Returns the number of cell features written, or `-1` with
+/// bare grid name, `cell` or `hex`. The grid is the one the column is named for;
+/// ambiguous names are rejected without the `_v2` grid argument. Returns the number of
+/// cell features written, or `-1` with
 /// `out_err` set.
 ///
 /// # Safety

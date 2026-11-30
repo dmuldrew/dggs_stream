@@ -492,16 +492,29 @@ pub fn export_raster_to_pmtiles_with_config(
     )
 }
 
-/// Transcode an H3-indexed Parquet file (from `dggs-stream-cli parquet`, DuckDB, Spark, Polars,
-/// ...) into a PMTiles v3 archive: one hexagon feature per row, the other columns as
-/// properties. `h3_column` names the H3 column (integer or hex string, matched
-/// case-insensitively); `None` picks the first of `h3_index`, `h3_hex`, `h3`, `cell`, `hex`.
-/// Rows whose H3 value is null or not a valid cell are skipped and counted in
-/// [`PmtilesExportSummary::invalid_features_dropped`].
+/// Transcode a cell-indexed Parquet file (from `dggs-stream-cli parquet`, DuckDB, Spark, Polars,
+/// ...) into a PMTiles v3 archive: one cell feature per row, the other columns as
+/// properties. `cell_column` names the cell column (integer or hex string, matched
+/// case-insensitively); `None` picks the first recognized grid column or `cell`/`hex`.
+/// Rows whose cell value is null or invalid are skipped and counted in
+/// [`PmtilesExportSummary::invalid_features_dropped`]. The grid is inferred from
+/// a grid-specific column name; ambiguous columns require
+/// [`transcode_parquet_to_pmtiles_for`].
 pub fn transcode_parquet_to_pmtiles(
     input_path: &Path,
     output_path: &Path,
-    h3_column: Option<&str>,
+    cell_column: Option<&str>,
+) -> Result<PmtilesExportSummary> {
+    transcode_parquet_to_pmtiles_for(input_path, output_path, cell_column, None)
+}
+
+/// [`transcode_parquet_to_pmtiles`] with an explicit grid override for columns
+/// whose names do not identify one.
+pub fn transcode_parquet_to_pmtiles_for(
+    input_path: &Path,
+    output_path: &Path,
+    cell_column: Option<&str>,
+    grid: Option<GridKind>,
 ) -> Result<PmtilesExportSummary> {
     if !input_path.is_file() {
         return Err(DggsStreamError::InvalidParameter(format!(
@@ -509,6 +522,6 @@ pub fn transcode_parquet_to_pmtiles(
             input_path.display()
         )));
     }
-    PmtilesTiler::process_parquet_to_pmtiles(input_path, output_path, h3_column)
+    PmtilesTiler::process_parquet_to_pmtiles_for(input_path, output_path, cell_column, grid)
         .map_err(|e| DggsStreamError::StreamFailed(e.to_string()))
 }
