@@ -589,15 +589,19 @@ fn fill_nested_grid_area(
     mut short_circuits: Option<&mut usize>,
 ) -> Result<(), PolygonToCellsError> {
     let bounds_estimate = estimate_cells(grid, res, &area.bbox);
-    // Keep the original per-part budget for joined shapes. The output cap is
-    // enforced on the combined result, and descent uses the original boxes.
-    let part_estimate = scratch
-        .source_bounds
-        .iter()
-        .map(|bbox| estimate_cells(grid, res, bbox))
-        .max()
-        .unwrap_or(bounds_estimate);
-    let estimate = out.len().saturating_add(bounds_estimate.min(part_estimate));
+    // Descent is limited by both the joined bounding box and the union of
+    // original boxes. Budget the work across all the original parts.
+    let estimate = if scratch.source_bounds.is_empty() {
+        bounds_estimate
+    } else {
+        let part_estimate = scratch
+            .source_bounds
+            .iter()
+            .map(|bbox| estimate_cells(grid, res, bbox))
+            .fold(0usize, usize::saturating_add);
+        bounds_estimate.min(part_estimate)
+    };
+    let estimate = out.len().saturating_add(estimate);
     if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
         return Err(too_many(estimate));
     }
@@ -948,6 +952,33 @@ mod tests {
     fn rect_polygon(w: f64, s: f64, e: f64, n: f64) -> MultiPolygon<f64> {
         let exterior = LineString::from(vec![(w, s), (e, s), (e, n), (w, n), (w, s)]);
         MultiPolygon::new(vec![Polygon::new(exterior, vec![])])
+    }
+
+    #[test]
+    fn joined_fill_budgets_work_across_source_boxes() {
+        let grid = GridKind::S2;
+        let res = 13;
+        let area = Area::from_rect([130.0, -8.0, 230.0, 8.0]).unwrap().unwrap();
+        let mut scratch = FillScratch::new(grid);
+        // Isolate preflight so a rejection cannot come from the output cap.
+        scratch.base.clear();
+        scratch.source_bounds = vec![[130.0, -8.0, 180.0, 8.0], [180.0, -8.0, 230.0, 8.0]];
+        for bbox in &scratch.source_bounds {
+            assert!(estimate_cells(grid, res, bbox) < H3_POLYGON_TO_CELLS_MAX_CELLS);
+        }
+        let result = fill_nested_grid_area(
+            grid,
+            &area,
+            res,
+            ContainmentMode::ContainsBoundary,
+            &mut scratch,
+            &mut Vec::new(),
+            None,
+        );
+        assert!(matches!(
+            result,
+            Err(PolygonToCellsError::TooManyCells { .. })
+        ));
     }
 
     #[test]
