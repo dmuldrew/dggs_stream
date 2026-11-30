@@ -119,6 +119,7 @@ ureq.workspace = true
 [dev-dependencies]
 # Used directly by `tests/it` (never linked into the cdylib).
 dggs-stream-pg = { version = "0.7.0", path = "crates/dggs-stream-pg" }
+dggs-stream-test-support = { version = "0.7.0", path = "crates/dggs-stream-test-support" }
 # Used only by `examples/`.
 libdeflater.workspace = true
 tiff.workspace = true

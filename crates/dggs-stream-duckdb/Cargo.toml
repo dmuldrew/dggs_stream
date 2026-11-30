@@ -30,6 +30,7 @@ parquet.workspace = true
 crossbeam-deque.workspace = true
 
 [dev-dependencies]
+dggs-stream-test-support = { version = "0.7.0", path = "../dggs-stream-test-support" }
 dggs-stream-core = { version = "0.7.0", path = "../dggs-stream-core", features = ["test-hooks"] }
 # The CLI, for the cross-engine consistency test.
 dggs-stream-cli = { version = "0.7.0", path = "../dggs-stream-cli" }

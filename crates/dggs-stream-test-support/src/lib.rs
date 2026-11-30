@@ -1,7 +1,9 @@
 //! Shared test fixtures for `dggs_stream` engine and adapter test suites.
 //!
 //! The crate is dev-dependency-only across the workspace; nothing here is part of a runtime or
-//! public adapter API.
+//! public adapter API. Publishable `dggs-stream-core` test targets compile the same fixture
+//! module by path instead of depending on this unpublished crate, preserving core crate
+//! package verification.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -9,6 +11,10 @@ use std::io::BufWriter;
 use tempfile::NamedTempFile;
 use tiff::encoder::colortype::Gray32Float;
 use tiff::encoder::TiffEncoder;
+
+pub mod geotiff;
+
+pub use geotiff::*;
 
 /// Create a constant-value floating-point GeoTIFF at the standard SF Bay test location
 /// (`-122.45, 37.80`) with `0.001` degree pixels.

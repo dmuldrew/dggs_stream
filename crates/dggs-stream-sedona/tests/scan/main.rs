@@ -1,8 +1,7 @@
 //! Integration tests for the `scan` module (formerly the `dggs-stream-datafusion` crate),
 //! linked into a single test binary.
 
-#[path = "../../../dggs-stream-core/tests/it/helpers.rs"]
-mod helpers;
+pub use dggs_stream_test_support as helpers;
 
 mod bbox_pushdown;
 mod categorical_options;

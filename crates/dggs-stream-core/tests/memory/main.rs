@@ -20,7 +20,7 @@
 
 #[path = "alloc.rs"]
 mod alloc;
-#[path = "../it/helpers.rs"]
+#[path = "../../../dggs-stream-test-support/src/geotiff.rs"]
 mod helpers;
 mod http;
 mod scenarios;

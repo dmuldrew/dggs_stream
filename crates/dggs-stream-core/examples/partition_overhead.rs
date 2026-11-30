@@ -14,7 +14,7 @@
 //! Partitions here are small (tens to hundreds of 256 px tiles), so boundary fractions
 //! are higher than for production-sized partitions of large rasters.
 
-#[path = "../tests/it/helpers.rs"]
+#[path = "../../dggs-stream-test-support/src/geotiff.rs"]
 mod helpers;
 
 use std::fmt::Write as _;

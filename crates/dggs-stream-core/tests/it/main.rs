@@ -1,5 +1,6 @@
 //! dggs-stream-core integration tests, linked into a single test binary.
 
+#[path = "../../../dggs-stream-test-support/src/geotiff.rs"]
 mod helpers;
 
 mod accumulators;
