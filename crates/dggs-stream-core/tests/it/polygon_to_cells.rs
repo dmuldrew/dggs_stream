@@ -131,6 +131,118 @@ fn narrow_antimeridian_parts_fit_the_nested_fill_budget() {
 }
 
 #[test]
+fn split_antimeridian_full_containment_matches_unsplit() {
+    let unsplit = rectangle(130.0, -50.0, 230.0, 50.0);
+    let mut east = rectangle(-180.0, -50.0, -130.0, 50.0);
+    east.exterior_mut(|ring| ring.0.reverse());
+    let west = rectangle(130.0, -50.0, 180.0, 50.0);
+    let split = vec![east, west.clone()];
+    let gap = vec![west, rectangle(-179.0, -50.0, -130.0, 50.0)];
+    for (grid, levels) in [
+        (GridKind::S2, 0..=5),
+        (GridKind::Healpix, 0..=5),
+        (GridKind::A5, 1..=3),
+    ] {
+        let mut saw_gap = false;
+        for level in levels {
+            let expected = full_fill(grid, level, vec![unsplit.clone()]);
+            assert_eq!(
+                full_fill(grid, level, split.clone()),
+                expected,
+                "{grid:?} resolution {level}"
+            );
+            let with_gap = full_fill(grid, level, gap.clone());
+            saw_gap |= expected
+                .iter()
+                .any(|cell| with_gap.binary_search(cell).is_err());
+        }
+        assert!(saw_gap, "{grid:?}: the gap must exclude cells");
+    }
+}
+
+#[test]
+fn disjoint_antimeridian_edges_leave_a5_parts_intact() {
+    let east = Polygon::new(
+        line_string(&[
+            (-180.0, 10.0),
+            (-110.0, 10.0),
+            (-110.0, 55.0),
+            (-145.0, 55.0),
+            (-180.0, 55.0),
+        ]),
+        vec![],
+    );
+    let west = rectangle(140.0, -55.0, 180.0, -20.0);
+    let grid = GridKind::A5;
+    let mut expected = full_fill(grid, 3, vec![east.clone()]);
+    expected.extend(full_fill(grid, 3, vec![west.clone()]));
+    assert_eq!(
+        full_fill(grid, 3, vec![east, west]),
+        sorted_unique(expected)
+    );
+}
+
+#[test]
+fn rejoining_the_antimeridian_preserves_a_tiny_interior_hole() {
+    let mut west = rectangle(130.0, -50.0, 180.0, 50.0);
+    let east = rectangle(-180.0, -50.0, -130.0, 50.0);
+    let hole = rectangle(160.0, 1.0, 160.0 + 1e-9, 1.0 + 1e-9);
+    assert_eq!(
+        full_fill(GridKind::S2, 0, vec![west.clone(), east.clone()]).len(),
+        1
+    );
+    west.interiors_push(hole.exterior().clone());
+    assert!(full_fill(GridKind::S2, 0, vec![west, east]).is_empty());
+}
+
+#[test]
+fn antimeridian_notches_rejoin_into_a_hole() {
+    let shell = rectangle(130.0, -50.0, 230.0, 50.0);
+    let hole = rectangle(175.0, -5.0, 185.0, 5.0);
+    let mut unsplit = shell.clone();
+    unsplit.interiors_push(hole.exterior().clone());
+    let split = vec![
+        Polygon::new(
+            line_string(&[
+                (130.0, -50.0),
+                (180.0, -50.0),
+                (180.0, -5.0),
+                (175.0, -5.0),
+                (175.0, 5.0),
+                (180.0, 5.0),
+                (180.0, 50.0),
+                (130.0, 50.0),
+            ]),
+            vec![],
+        ),
+        Polygon::new(
+            line_string(&[
+                (-180.0, -50.0),
+                (-130.0, -50.0),
+                (-130.0, 50.0),
+                (-180.0, 50.0),
+                (-180.0, 5.0),
+                (-175.0, 5.0),
+                (-175.0, -5.0),
+                (-180.0, -5.0),
+            ]),
+            vec![],
+        ),
+    ];
+    for (grid, level) in [(GridKind::S2, 4), (GridKind::Healpix, 4), (GridKind::A5, 2)] {
+        let expected = full_fill(grid, level, vec![unsplit.clone()]);
+        let no_hole = full_fill(grid, level, vec![shell.clone()]);
+        assert!(
+            no_hole
+                .iter()
+                .any(|cell| expected.binary_search(cell).is_err()),
+            "{grid:?}: the hole must exclude cells"
+        );
+        assert_eq!(full_fill(grid, level, split.clone()), expected, "{grid:?}");
+    }
+}
+
+#[test]
 fn polygon_to_cells_matches_h3o_for_containment_modes_and_overlaps() {
     let exterior_with_hole = Polygon::new(
         line_string(&[
