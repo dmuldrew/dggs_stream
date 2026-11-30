@@ -17,6 +17,7 @@ use crate::functions::bind_utils::{
 };
 use crate::grid::GridKind;
 use crate::pmtiles::tiler::{grid_res_to_zoom, PmtilesTiler};
+use parquet::file::reader::{FileReader, SerializedFileReader};
 
 /// Bind data parsed during SQL query planning
 pub struct PmtilesBindData {
@@ -252,6 +253,27 @@ pub struct ParquetPmtilesGlobalData {
     pub executed: AtomicBool,
 }
 
+// `h3_parquet_to_pmtiles` historically defaults to column 0 when no recognized
+// cell name is present. Core auto-detection intentionally rejects that case, so
+// this H3-only compatibility entry point names the first column explicitly.
+fn h3_column_or_legacy_first(parquet_path: &str, h3_column: Option<&str>) -> Option<String> {
+    if h3_column.is_some() {
+        return h3_column.map(str::to_owned);
+    }
+    let file = File::open(parquet_path).ok()?;
+    let reader = SerializedFileReader::new(file).ok()?;
+    let fields = reader.metadata().file_metadata().schema_descr().columns();
+    let recognized = fields.iter().any(|field| {
+        GridKind::from_cell_column_name(field.name()) == Some(GridKind::H3)
+            || matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
+    });
+    if recognized {
+        None
+    } else {
+        fields.first().map(|field| field.name().to_owned())
+    }
+}
+
 /// Bind callback: parses input arguments for `h3_parquet_to_pmtiles`
 ///
 /// # Safety
@@ -364,10 +386,12 @@ pub unsafe extern "C" fn parquet_pmtiles_scan(
             }
 
             let start = Instant::now();
+            let cell_column =
+                h3_column_or_legacy_first(&bind_data.parquet_path, bind_data.h3_column.as_deref());
             let result = PmtilesTiler::process_parquet_to_pmtiles_for(
                 &bind_data.parquet_path,
                 &bind_data.output_pmtiles,
-                bind_data.h3_column.as_deref(),
+                cell_column.as_deref(),
                 Some(GridKind::H3),
             );
             let elapsed = start.elapsed();
