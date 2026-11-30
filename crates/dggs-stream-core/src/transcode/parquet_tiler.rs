@@ -251,9 +251,15 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 .join(", ");
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!(
-                    "No identifiable cell column found in Parquet file; pass the cell column explicitly (available columns: {available})"
-                ),
+                if grid_override.is_some() {
+                    format!(
+                        "No identifiable cell column found in Parquet file; pass the cell column explicitly (available columns: {available})"
+                    )
+                } else {
+                    format!(
+                        "No identifiable cell column found in Parquet file; pass the cell column and grid explicitly (available columns: {available})"
+                    )
+                },
             )
         })?
     };
