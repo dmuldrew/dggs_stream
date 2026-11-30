@@ -11,7 +11,7 @@ use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
 use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace, Relate};
 use geo_types::{Coord, Line, LineString, MultiPolygon, Polygon, Rect};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 pub(crate) type LonLatBox = [f64; 4];
 
@@ -197,81 +197,71 @@ fn merge_same_side_intersections(
     sides: &[Option<bool>],
     parents: &mut [usize],
 ) -> Vec<bool> {
-    let mut intersecting = Vec::new();
+    let mut overlay = vec![false; parents.len()];
+    let mut process = |a: usize, b: usize, boundaries_touch: bool| {
+        let u = seam_group(parents, a);
+        let v = seam_group(parents, b);
+        if u == v && overlay[u] {
+            return;
+        }
+        if !boundaries_touch && !multi.0[a].intersects(&multi.0[b]) {
+            return;
+        }
+        if u == v {
+            overlay[u] = true;
+            return;
+        }
+        let intersection = multi.0[a].relate(&multi.0[b]);
+        if intersection.get(CoordPos::Inside, CoordPos::Inside) == Dimensions::TwoDimensional
+            || intersection.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
+                == Dimensions::OneDimensional
+        {
+            parents[u.max(v)] = u.min(v);
+            // Any merge between same-side groups itself requires overlay,
+            // including when it brings earlier point contacts into the group.
+            overlay[u.min(v)] = true;
+        }
+    };
     for east in [false, true] {
-        let parts: Vec<_> = multi
+        let mut parts: Vec<_> = multi
             .0
             .iter()
             .enumerate()
             .filter(|(index, _)| sides[*index] == Some(east))
             .filter_map(|(index, polygon)| Some((index, polygon.exterior().bounding_rect()?)))
             .collect();
-        let candidates = match boundary_contacts(multi, &parts) {
-            Some(mut contacts) => {
-                // Without a boundary contact, parts meet only if one is nested
-                // inside the other.
-                contacts.extend(box_pairs(&parts, |a, b| {
-                    rect_within(a, b) || rect_within(b, a)
-                }));
-                contacts.into_iter().collect()
-            }
-            // Crossing or overlapping boundaries: test every pair whose boxes meet.
-            None => box_pairs(&parts, |_, _| true),
-        };
-        for (a, b) in candidates {
-            if !multi.0[a].intersects(&multi.0[b]) {
-                continue;
-            }
-            intersecting.push((a, b));
-            let u = seam_group(parents, a);
-            let v = seam_group(parents, b);
-            if u == v {
-                continue;
-            }
-            let intersection = multi.0[a].relate(&multi.0[b]);
-            if intersection.get(CoordPos::Inside, CoordPos::Inside) == Dimensions::TwoDimensional
-                || intersection.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
-                    == Dimensions::OneDimensional
-            {
-                parents[u.max(v)] = u.min(v);
-            }
-        }
-    }
-    // Flag groups only once merging is done, so a flag cannot be left on a
-    // root that was later merged into another group.
-    let mut overlay = vec![false; parents.len()];
-    for (a, b) in intersecting {
-        let u = seam_group(parents, a);
-        if u == seam_group(parents, b) {
-            overlay[u] = true;
+        let sweep_complete = boundary_contacts(multi, &parts, |a, b| process(a, b, true)).is_some();
+        // When the sweep completes, the remaining candidates are nested
+        // polygons. On a crossing or overlap, check every pair of boxes.
+        parts.sort_unstable_by(|a, b| a.1.min().y.total_cmp(&b.1.min().y));
+        for (a, b) in box_pairs(&parts, sweep_complete) {
+            process(a, b, false);
         }
     }
     overlay
 }
 
-/// Pairs of parts whose boxes overlap and satisfy `accept`, found with a sweep
-/// over latitude that also requires the longitude ranges to overlap.
+/// Stream overlapping pairs from parts sorted by minimum latitude.
 fn box_pairs(
     parts: &[(usize, Rect<f64>)],
-    accept: impl Fn(&Rect<f64>, &Rect<f64>) -> bool,
-) -> Vec<(usize, usize)> {
-    let mut sorted = parts.to_vec();
-    sorted.sort_unstable_by(|a, b| a.1.min().y.total_cmp(&b.1.min().y));
-    let mut pairs = Vec::new();
-    for (index, &(a, first)) in sorted.iter().enumerate() {
-        for &(b, second) in sorted[index + 1..]
-            .iter()
-            .take_while(|(_, other)| other.min().y <= first.max().y)
-        {
-            if second.min().x <= first.max().x
-                && first.min().x <= second.max().x
-                && accept(&first, &second)
-            {
-                pairs.push((a.min(b), a.max(b)));
-            }
-        }
-    }
-    pairs
+    nested_only: bool,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    parts
+        .iter()
+        .enumerate()
+        .flat_map(move |(index, &(a, first))| {
+            parts[index + 1..]
+                .iter()
+                .take_while(move |(_, other)| other.min().y <= first.max().y)
+                .filter(move |(_, second)| {
+                    second.min().x <= first.max().x
+                        && first.min().x <= second.max().x
+                        && (!nested_only
+                            || rect_within(&first, second)
+                            || rect_within(second, &first))
+                })
+                .map(move |&(b, _)| (a.min(b), a.max(b)))
+        })
 }
 
 fn rect_within(inner: &Rect<f64>, outer: &Rect<f64>) -> bool {
@@ -304,7 +294,8 @@ fn lex_cmp(a: Coord<f64>, b: Coord<f64>) -> Ordering {
 fn boundary_contacts(
     multi: &MultiPolygon<f64>,
     parts: &[(usize, Rect<f64>)],
-) -> Option<FxHashSet<(usize, usize)>> {
+    mut contact: impl FnMut(usize, usize),
+) -> Option<()> {
     let mut segments = Vec::new();
     for &(part, _) in parts {
         let polygon = &multi.0[part];
@@ -328,7 +319,6 @@ fn boundary_contacts(
         .collect();
     events.sort_unstable_by(|a, b| lex_cmp(a.0, b.0));
 
-    let mut contacts = FxHashSet::default();
     let mut test = |a: usize, b: usize| -> Option<()> {
         let (a, b) = (&segments[a], &segments[b]);
         if a.part == b.part {
@@ -344,9 +334,7 @@ fn boundary_contacts(
             {
                 return None
             }
-            Some(_) => {
-                contacts.insert((a.part.min(b.part), a.part.max(b.part)));
-            }
+            Some(_) => contact(a.part.min(b.part), a.part.max(b.part)),
         }
         Some(())
     };
@@ -400,7 +388,7 @@ fn boundary_contacts(
             test(active[last - 1], active[last])?;
         }
     }
-    Some(contacts)
+    Some(())
 }
 
 /// A planar union of the parts that keeps every original vertex left on its
@@ -657,6 +645,8 @@ fn remove_cut_vertices(ring: &[Coord<f64>]) -> LineString<f64> {
 
 #[cfg(test)]
 mod tests {
+    use rustc_hash::FxHashSet;
+
     use super::*;
 
     fn brute_force(multi: &MultiPolygon<f64>) -> (bool, FxHashSet<(usize, usize)>) {
@@ -698,7 +688,7 @@ mod tests {
         let north = Rect::new((140.0, 0.0), (180.0, 20.0));
         let multi = MultiPolygon::new(vec![south.to_polygon(), north.to_polygon()]);
         assert!(brute_force(&multi).0);
-        assert!(boundary_contacts(&multi, &[(0, south), (1, north)]).is_none());
+        assert!(boundary_contacts(&multi, &[(0, south), (1, north)], |_, _| {}).is_none());
     }
 
     #[test]
@@ -735,8 +725,12 @@ mod tests {
                 .map(|(index, polygon)| (index, polygon.bounding_rect().unwrap()))
                 .collect();
             let (crossing, expected) = brute_force(&multi);
-            match boundary_contacts(&multi, &parts) {
-                Some(contacts) => {
+            let mut contacts = FxHashSet::default();
+            let sweep = boundary_contacts(&multi, &parts, |a, b| {
+                contacts.insert((a, b));
+            });
+            match sweep {
+                Some(()) => {
                     assert!(!crossing, "missed a crossing in {multi:?}");
                     assert_eq!(contacts, expected, "{multi:?}");
                     valid_with_contacts += usize::from(!contacts.is_empty());
