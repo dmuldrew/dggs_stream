@@ -54,7 +54,7 @@ jobs:
       # cargo-llvm-cov to ignore all member crates under `crates/` by default.
       - name: Collect coverage
         run: |
-          cargo llvm-cov --locked --no-report -p dggs-stream-core -p dggs-stream-cli -p dggs-stream-python -p dggs-stream-duckdb --lib --test it
+          cargo llvm-cov --locked --no-report -p dggs-stream-core -p dggs-stream-cli -p dggs-stream-python -p dggs-stream-duckdb -p dggs-stream-test-support --lib --test it
           cargo llvm-cov --locked --no-report -p dggs-stream-pg --features pg-extension --lib --test it
           cargo llvm-cov report --workspace --lcov --output-path lcov.info
           test -s lcov.info

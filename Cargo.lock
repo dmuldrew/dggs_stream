@@ -397,6 +397,7 @@ name = "dggs-stream-cli"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "flate2",
  "geo-types",
  "geojson",
@@ -459,6 +460,7 @@ name = "dggs-stream-pg"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "h3o",
  "libc",
  "tempfile",
@@ -470,10 +472,19 @@ name = "dggs-stream-python"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "h3o",
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
+ "tiff",
+]
+
+[[package]]
+name = "dggs-stream-test-support"
+version = "0.7.0"
+dependencies = [
  "tempfile",
  "tiff",
 ]

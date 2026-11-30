@@ -7,6 +7,7 @@ members = [
     "crates/dggs-stream-duckdb",
     "crates/dggs-stream-python",
     "crates/dggs-stream-pg",
+    "crates/dggs-stream-test-support",
 ]
 exclude = ["fuzz", "crates/dggs-stream-sedona"]
 

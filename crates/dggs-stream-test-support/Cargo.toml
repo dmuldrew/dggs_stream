@@ -1,0 +1,22 @@
+[package]
+name = "dggs-stream-test-support"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Shared test fixtures and assertions for dggs_stream engine and adapter tests"
+
+[lints]
+workspace = true
+
+[lib]
+name = "dggs_stream_test_support"
+crate-type = ["rlib"]
+
+[dependencies]
+tempfile.workspace = true
+tiff.workspace = true

@@ -35,4 +35,5 @@ geo-types = "0.7"
 parquet.workspace = true
 
 [dev-dependencies]
+dggs-stream-test-support = { version = "0.7.0", path = "../dggs-stream-test-support" }
 tiff.workspace = true

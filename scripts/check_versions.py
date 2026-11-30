@@ -37,6 +37,7 @@ def check(root, metadata, ref=""):
         ("fuzz/Cargo.toml", path_dep("dggs-stream-core")),
         ("crates/dggs-stream-sedona/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
         ("crates/dggs-stream-sedona/Cargo.toml", path_dep("dggs-stream-core")),
+        ("crates/dggs-stream-sedona/Cargo.toml", path_dep("dggs-stream-test-support")),
         ("crates/dggs-stream-sedona/python/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
         ("crates/dggs-stream-sedona/python/Cargo.toml", path_dep("dggs-stream-sedona")),
         ("crates/dggs-stream-python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
