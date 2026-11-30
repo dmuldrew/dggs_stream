@@ -168,6 +168,21 @@ fn overlay_scan_in(
     bbox: Option<[f64; 4]>,
     mass_preserve: bool,
 ) -> (BTreeMap<u64, ContinuousAccumulator>, usize, usize) {
+    let (cells, stream) = overlay_scan_stream(file, grid, resolution, workers, bbox, mass_preserve);
+    (cells, stream.overlap_batches, stream.overlap_retries)
+}
+
+fn overlay_scan_stream(
+    file: &tempfile::NamedTempFile,
+    grid: GridKind,
+    resolution: u8,
+    workers: Option<usize>,
+    bbox: Option<[f64; 4]>,
+    mass_preserve: bool,
+) -> (
+    BTreeMap<u64, ContinuousAccumulator>,
+    TransferStream<ContinuousAccumulator>,
+) {
     let mosaic = Arc::new(
         MosaicReader::open(&[file.path().to_owned()], None, None, OverlapRule::First).unwrap(),
     );
@@ -187,7 +202,7 @@ fn overlay_scan_in(
         .unwrap()
         > 0
     {}
-    (cells, stream.overlap_batches, stream.overlap_retries)
+    (cells, stream)
 }
 
 #[test]
@@ -414,6 +429,26 @@ fn geographic_multi_strip_raster(
         .collect();
     image.write_data(&pixels).unwrap();
     file
+}
+
+#[test]
+fn mass_preserve_accumulation_runs_in_parallel_batches() {
+    // Conservation across workers is covered by the transfer_modes integration
+    // suite; this only checks that the second pass really used worker batches.
+    let empty_strips = [3, 11];
+    let raster = geographic_multi_strip_raster(128, 96, 4, -9999.0, &empty_strips);
+    let bbox = Some([-122.468, 37.674, -122.276, 37.834]);
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::S2, 12),
+        (GridKind::Healpix, 12),
+    ] {
+        let (serial, serial_stream) = overlay_scan_stream(&raster, grid, res, Some(1), bbox, true);
+        let (parallel, stream) = overlay_scan_stream(&raster, grid, res, Some(4), bbox, true);
+        assert_eq!(serial_stream.accumulate_batches, 0, "{grid}");
+        assert!(stream.accumulate_batches > 0, "{grid}");
+        assert_eq!(parallel, serial, "{grid}");
+    }
 }
 
 #[test]

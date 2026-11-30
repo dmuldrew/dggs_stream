@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::aggregator::multi_horizon::coordinates::is_point_in_bbox;
@@ -196,6 +196,9 @@ pub struct TransferStream<A: TransferAccumulator> {
     /// reducer, so tests can tell the parallel path from the serial one.
     #[cfg(test)]
     overlap_batches: usize,
+    /// Batches of cells accumulated in parallel by the mass-preserving second pass.
+    #[cfg(test)]
+    accumulate_batches: usize,
     #[cfg(test)]
     overlap_retries: usize,
     /// Overlay clipping passes (one per block and clipped resolution).
@@ -458,6 +461,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
             profile: config.profile.clone(),
             #[cfg(test)]
             overlap_batches: 0,
+            #[cfg(test)]
+            accumulate_batches: 0,
             #[cfg(test)]
             overlap_retries: 0,
             #[cfg(test)]
@@ -864,18 +869,22 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let histogram_bins = histogram_bins_arc.as_deref();
         let remapper = remapper_arc.as_deref();
         let emit_nodata = self.emit_nodata;
-        let mut selected = (!(!mass_preserve && !coarse && A::SUPPORTS_MERGE)
+        let selected = (!(!mass_preserve && !coarse && A::SUPPORTS_MERGE)
             && (bbox_filter.is_some() || several_tiles))
-            .then(|| vec![None; band_width * block.rows.len()]);
+            .then(|| {
+                (0..band_width * block.rows.len())
+                    .map(|_| AtomicU8::new(0))
+                    .collect::<Vec<_>>()
+            });
         // `min_mean` and `max_mean` compare the rounded mean with an inclusive bound.
         // Slice accumulation sums in a different order than per-pixel updates, so a
         // mean that is exactly on the bound could land one ulp outside it. Keep the
         // per-pixel order whenever such a filter is set.
         let mean_filtered = self.filters.min_mean.is_some() || self.filters.max_mean.is_some();
-        let mut contribute_run = |pending: &mut Pending<A>,
-                                  mut coverage: Option<&mut BandCoverage>,
-                                  run: OverlapRun,
-                                  weight: f64| {
+        let contribute_run = |pending: &mut Pending<A>,
+                              mut coverage: Option<&mut BandCoverage>,
+                              run: OverlapRun,
+                              weight: f64| {
             let start_pixel = run.pixel as usize;
             let row_off = start_pixel / band_width;
             let col0 = start_pixel % band_width;
@@ -909,8 +918,20 @@ impl<A: TransferAccumulator> TransferStream<A> {
             // The direct parallel path keeps no cache (its polygon spans select pixels
             // themselves), but this centre-assignment fallback must still filter.
             let filtered = bbox_filter.is_some() || several_tiles;
-            let mut is_selected = |offset: usize| match selected.as_mut() {
-                Some(cache) => *cache[start + offset].get_or_insert_with(|| pixel_selected(offset)),
+            let is_selected = |offset: usize| match selected.as_ref() {
+                Some(cache) => {
+                    // Each byte caches only this predicate. Concurrent misses compute the
+                    // same value, so no other memory needs synchronizing.
+                    let entry = &cache[start + offset];
+                    match entry.load(Ordering::Relaxed) {
+                        0 => {
+                            let keep = pixel_selected(offset);
+                            entry.store(if keep { 2 } else { 1 }, Ordering::Relaxed);
+                            keep
+                        }
+                        value => value == 2,
+                    }
+                }
                 None => !filtered || pixel_selected(offset),
             };
             let mut offset = 0;
@@ -1263,12 +1284,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
             }
         }
-        let mut start = 0;
-        for (cell, end) in cell_ends {
-            let pending = pending_map
-                .get_mut(&cell)
-                .expect("cell remains pending until block completion");
-            for &run in &overlaps[start..end] {
+        // Denominators are complete. Cells can now consume their normalized weights
+        // independently, preserving the order of observations in each accumulator.
+        let accumulate = |pending: &mut Pending<A>, runs: &[OverlapRun]| {
+            for &run in runs {
                 let run_start = run.pixel as usize;
                 let run_len = run.len as usize;
                 if run_len >= MIN_SIMD_RUN
@@ -1295,7 +1314,35 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     }
                 }
             }
-            start = end;
+        };
+        let mut start = 0;
+        if self
+            .overlap_parallelism
+            .should_run_parallel(cell_ends.len(), MIN_PARALLEL_DIRECT_CELLS)
+        {
+            let mut work = Vec::new();
+            for batch in cell_ends.chunks(DIRECT_BATCH_CELLS) {
+                #[cfg(test)]
+                {
+                    self.accumulate_batches += 1;
+                }
+                for &(cell, end) in batch {
+                    let pending = pending_map.remove(&cell).expect("cell remains pending");
+                    work.push((cell, pending, &overlaps[start..end]));
+                    start = end;
+                }
+                self.overlap_parallelism.install(|| {
+                    work.par_iter_mut()
+                        .for_each(|(_, pending, runs)| accumulate(pending, runs));
+                });
+                pending_map.extend(work.drain(..).map(|(cell, pending, _)| (cell, pending)));
+            }
+        } else {
+            for (cell, end) in cell_ends {
+                let pending = pending_map.get_mut(&cell).expect("cell remains pending");
+                accumulate(pending, &overlaps[start..end]);
+                start = end;
+            }
         }
         self.record_failures(failures)
     }
