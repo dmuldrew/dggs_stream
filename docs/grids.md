@@ -157,7 +157,10 @@ grid:
 
 In full-containment mode, S2, HEALPix and A5 rejoin polygon parts that share an edge at
 ±180°. The full cell must be covered by the rejoined geometry, including when it crosses
-the antimeridian. Holes and gaps remain outside the feature.
+the antimeridian. Holes and gaps remain outside the feature. Any two parts of the same
+MultiPolygon that meet along overlapping latitudes at ±180° are joined, whether or not they
+began as one cut polygon. For example, two islands that touch at the seam fill as one area,
+so cells straddling the shared edge are included.
 
 Polygon fills enforce `H3_POLYGON_TO_CELLS_MAX_CELLS` (10,000,000) and reject oversized
 requests using grid-specific estimates. S2 and HEALPix use the original part bounds to

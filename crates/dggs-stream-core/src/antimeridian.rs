@@ -209,13 +209,21 @@ fn merge_same_side_intersections(
             for &(b, _) in parts[index + 1..]
                 .iter()
                 .take_while(|(_, other)| other.min().y <= bounds.max().y)
+                // Bounding boxes must overlap in longitude too before running
+                // a polygon predicate.
+                .filter(|(_, other)| {
+                    other.min().x <= bounds.max().x && bounds.min().x <= other.max().x
+                })
             {
                 let u = seam_group(parents, a);
                 let v = seam_group(parents, b);
-                if (u == v && overlay[u]) || !multi.0[a].intersects(&multi.0[b]) {
-                    continue;
-                }
-                if u != v {
+                if u == v {
+                    if overlay[u] || !multi.0[a].intersects(&multi.0[b]) {
+                        continue;
+                    }
+                } else {
+                    // A single relate also rejects disjoint parts: neither
+                    // dimension below can be set for them.
                     let intersection = multi.0[a].relate(&multi.0[b]);
                     if intersection.get(CoordPos::Inside, CoordPos::Inside)
                         != Dimensions::TwoDimensional
