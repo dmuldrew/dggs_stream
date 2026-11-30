@@ -279,6 +279,92 @@ fn rejoining_the_antimeridian_preserves_a_tiny_interior_hole() {
 }
 
 #[test]
+fn inland_overlay_preserves_an_untouched_tiny_hole() {
+    let mut west = rectangle(130.0, -50.0, 180.0, 50.0);
+    let east = rectangle(-180.0, -50.0, -130.0, 50.0);
+    // The triangle meets the eastern part only at (180, -50) but shares the
+    // western part's southern edge, so the group goes through the overlay.
+    let triangle = Polygon::new(
+        line_string(&[(130.0, -50.0), (180.0, -51.0), (180.0, -50.0)]),
+        vec![],
+    );
+    let parts = vec![west.clone(), east.clone(), triangle.clone()];
+    assert_eq!(full_fill(GridKind::S2, 0, parts).len(), 1);
+    west.interiors_push(
+        rectangle(160.0, 1.0, 160.0 + 1e-9, 1.0 + 1e-9)
+            .exterior()
+            .clone(),
+    );
+    assert!(full_fill(GridKind::S2, 0, vec![west, east, triangle]).is_empty());
+}
+
+#[test]
+fn inland_overlay_keeps_a5_vertices_off_the_antimeridian() {
+    let west = rectangle(150.0, 10.0, 180.0, 55.0);
+    let east = Polygon::new(
+        line_string(&[
+            (-180.0, 10.0),
+            (-110.0, 10.0),
+            (-110.0, 55.0),
+            (-145.0, 55.0),
+            (-180.0, 55.0),
+        ]),
+        vec![],
+    );
+    // Shares the western part's southern edge and meets the eastern part
+    // only at (180, 10).
+    let attachment = rectangle(150.0, 0.0, 180.0, 10.0);
+    let unsplit = |top: &[(f64, f64)]| {
+        let mut points = vec![(150.0, 0.0), (180.0, 0.0), (180.0, 10.0), (250.0, 10.0)];
+        points.extend_from_slice(top);
+        Polygon::new(line_string(&points), vec![])
+    };
+    let expected = full_fill(
+        GridKind::A5,
+        3,
+        vec![unsplit(&[(250.0, 55.0), (215.0, 55.0), (150.0, 55.0)])],
+    );
+    let simplified = full_fill(
+        GridKind::A5,
+        3,
+        vec![unsplit(&[(250.0, 55.0), (150.0, 55.0)])],
+    );
+    assert_ne!(
+        expected, simplified,
+        "the off-seam vertex changes the great-circle boundary"
+    );
+    assert_eq!(
+        full_fill(GridKind::A5, 3, vec![west, east, attachment]),
+        expected
+    );
+}
+
+#[test]
+fn many_disjoint_strips_join_through_one_opposite_part() {
+    // Slanted strips whose boxes all overlap but whose boundaries never meet.
+    let count = 2000;
+    let step = 50.0 / f64::from(count);
+    let mut parts: Vec<_> = (0..count)
+        .map(|i| {
+            let y = f64::from(i) * step;
+            Polygon::new(
+                line_string(&[
+                    (130.0, -60.0 + y),
+                    (180.0, -10.0 + y),
+                    (180.0, -10.0 + y + step / 2.0),
+                    (130.0, -60.0 + y + step / 2.0),
+                ]),
+                vec![],
+            )
+        })
+        .collect();
+    parts.push(rectangle(-180.0, -10.0, -170.0, 41.0));
+    for grid in [GridKind::S2, GridKind::Healpix] {
+        assert!(full_fill(grid, 0, parts.clone()).is_empty(), "{grid:?}");
+    }
+}
+
+#[test]
 fn antimeridian_notches_rejoin_into_a_hole() {
     let shell = rectangle(130.0, -50.0, 230.0, 50.0);
     let hole = rectangle(175.0, -5.0, 185.0, 5.0);

@@ -1,14 +1,17 @@
 //! Rejoin polygon parts cut at the antimeridian before full-containment fills.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use geo::algorithm::coordinate_position::CoordPos;
 use geo::algorithm::dimensions::Dimensions;
+use geo::algorithm::kernels::{Kernel, Orientation, RobustKernel};
+use geo::algorithm::line_intersection::{line_intersection, LineIntersection};
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
 use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace, Relate};
-use geo_types::{Coord, LineString, MultiPolygon, Polygon};
-use rustc_hash::FxHashMap;
+use geo_types::{Coord, Line, LineString, MultiPolygon, Polygon, Rect};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) type LonLatBox = [f64; 4];
 
@@ -109,9 +112,7 @@ pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<Joine
         } else {
             join_seam_edges(&parts)
         };
-        other.extend(
-            joined.unwrap_or_else(|| unary_union(parts.iter().map(|part| &part.polygon)).0),
-        );
+        other.extend(joined.unwrap_or_else(|| union_parts(&parts)));
         groups.push(SeamGroup {
             end_polygon: other.len(),
             source_bounds: parts.iter().map(|part| part.bounds).collect(),
@@ -190,55 +191,369 @@ fn seam_group(parents: &mut [usize], mut index: usize) -> usize {
 
 /// A seam interval can be disjoint even when the polygons overlap inland.
 /// Keep point-only contacts between separate groups to preserve their boundaries.
+/// Any same-side intersection inside a final group marks that group for overlay.
 fn merge_same_side_intersections(
     multi: &MultiPolygon<f64>,
     sides: &[Option<bool>],
     parents: &mut [usize],
 ) -> Vec<bool> {
-    let mut overlay = vec![false; parents.len()];
+    let mut intersecting = Vec::new();
     for east in [false, true] {
-        let mut parts: Vec<_> = multi
+        let parts: Vec<_> = multi
             .0
             .iter()
             .enumerate()
             .filter(|(index, _)| sides[*index] == Some(east))
             .filter_map(|(index, polygon)| Some((index, polygon.exterior().bounding_rect()?)))
             .collect();
-        parts.sort_unstable_by(|a, b| a.1.min().y.total_cmp(&b.1.min().y));
-        for (index, &(a, bounds)) in parts.iter().enumerate() {
-            for &(b, _) in parts[index + 1..]
-                .iter()
-                .take_while(|(_, other)| other.min().y <= bounds.max().y)
-                // Bounding boxes must overlap in longitude too before running
-                // a polygon predicate.
-                .filter(|(_, other)| {
-                    other.min().x <= bounds.max().x && bounds.min().x <= other.max().x
-                })
+        let candidates = match boundary_contacts(multi, &parts) {
+            Some(mut contacts) => {
+                // Without a boundary contact, parts meet only if one is nested
+                // inside the other.
+                contacts.extend(box_pairs(&parts, |a, b| {
+                    rect_within(a, b) || rect_within(b, a)
+                }));
+                contacts.into_iter().collect()
+            }
+            // Crossing or overlapping boundaries: test every pair whose boxes meet.
+            None => box_pairs(&parts, |_, _| true),
+        };
+        for (a, b) in candidates {
+            if !multi.0[a].intersects(&multi.0[b]) {
+                continue;
+            }
+            intersecting.push((a, b));
+            let u = seam_group(parents, a);
+            let v = seam_group(parents, b);
+            if u == v {
+                continue;
+            }
+            let intersection = multi.0[a].relate(&multi.0[b]);
+            if intersection.get(CoordPos::Inside, CoordPos::Inside) == Dimensions::TwoDimensional
+                || intersection.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
+                    == Dimensions::OneDimensional
             {
-                let u = seam_group(parents, a);
-                let v = seam_group(parents, b);
-                if u == v {
-                    if overlay[u] || !multi.0[a].intersects(&multi.0[b]) {
-                        continue;
-                    }
-                } else {
-                    // A single relate also rejects disjoint parts: neither
-                    // dimension below can be set for them.
-                    let intersection = multi.0[a].relate(&multi.0[b]);
-                    if intersection.get(CoordPos::Inside, CoordPos::Inside)
-                        != Dimensions::TwoDimensional
-                        && intersection.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
-                            != Dimensions::OneDimensional
-                    {
-                        continue;
-                    }
-                    parents[u.max(v)] = u.min(v);
-                }
-                overlay[u.min(v)] = true;
+                parents[u.max(v)] = u.min(v);
             }
         }
     }
+    // Flag groups only once merging is done, so a flag cannot be left on a
+    // root that was later merged into another group.
+    let mut overlay = vec![false; parents.len()];
+    for (a, b) in intersecting {
+        let u = seam_group(parents, a);
+        if u == seam_group(parents, b) {
+            overlay[u] = true;
+        }
+    }
     overlay
+}
+
+/// Pairs of parts whose boxes overlap and satisfy `accept`, found with a sweep
+/// over latitude that also requires the longitude ranges to overlap.
+fn box_pairs(
+    parts: &[(usize, Rect<f64>)],
+    accept: impl Fn(&Rect<f64>, &Rect<f64>) -> bool,
+) -> Vec<(usize, usize)> {
+    let mut sorted = parts.to_vec();
+    sorted.sort_unstable_by(|a, b| a.1.min().y.total_cmp(&b.1.min().y));
+    let mut pairs = Vec::new();
+    for (index, &(a, first)) in sorted.iter().enumerate() {
+        for &(b, second) in sorted[index + 1..]
+            .iter()
+            .take_while(|(_, other)| other.min().y <= first.max().y)
+        {
+            if second.min().x <= first.max().x
+                && first.min().x <= second.max().x
+                && accept(&first, &second)
+            {
+                pairs.push((a.min(b), a.max(b)));
+            }
+        }
+    }
+    pairs
+}
+
+fn rect_within(inner: &Rect<f64>, outer: &Rect<f64>) -> bool {
+    outer.min().x <= inner.min().x
+        && outer.min().y <= inner.min().y
+        && inner.max().x <= outer.max().x
+        && inner.max().y <= outer.max().y
+}
+
+#[derive(Clone, Copy)]
+struct SweepSegment {
+    lower: Coord<f64>,
+    upper: Coord<f64>,
+    part: usize,
+}
+
+fn lex_cmp(a: Coord<f64>, b: Coord<f64>) -> Ordering {
+    a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+}
+
+/// Pairs of parts whose boundaries touch, found with a Shamos-Hoey sweep. Only
+/// segments that are adjacent along the sweep line are tested, so long parallel
+/// parts with overlapping boxes cost O(n log n). Returns `None` as soon as the
+/// boundaries of two parts cross or share a segment, because the sweep order is
+/// no longer valid past a crossing.
+fn boundary_contacts(
+    multi: &MultiPolygon<f64>,
+    parts: &[(usize, Rect<f64>)],
+) -> Option<FxHashSet<(usize, usize)>> {
+    let mut segments = Vec::new();
+    for &(part, _) in parts {
+        let polygon = &multi.0[part];
+        let rings = std::iter::once(polygon.exterior()).chain(polygon.interiors());
+        for edge in rings.flat_map(LineString::lines) {
+            let (lower, upper) = match lex_cmp(edge.start, edge.end) {
+                Ordering::Less => (edge.start, edge.end),
+                Ordering::Greater => (edge.end, edge.start),
+                Ordering::Equal => continue,
+            };
+            segments.push(SweepSegment { lower, upper, part });
+        }
+    }
+    let mut events: Vec<_> = (0..segments.len())
+        .flat_map(|index| {
+            [
+                (segments[index].lower, Some(index)),
+                (segments[index].upper, None),
+            ]
+        })
+        .collect();
+    events.sort_unstable_by(|a, b| lex_cmp(a.0, b.0));
+
+    let mut contacts = FxHashSet::default();
+    let mut test = |a: usize, b: usize| -> Option<()> {
+        let (a, b) = (&segments[a], &segments[b]);
+        if a.part == b.part {
+            return Some(());
+        }
+        match line_intersection(Line::new(a.lower, a.upper), Line::new(b.lower, b.upper)) {
+            None => {}
+            Some(LineIntersection::SinglePoint {
+                is_proper: true, ..
+            }) => return None,
+            Some(LineIntersection::Collinear { intersection })
+                if intersection.start != intersection.end =>
+            {
+                return None
+            }
+            Some(_) => {
+                contacts.insert((a.part.min(b.part), a.part.max(b.part)));
+            }
+        }
+        Some(())
+    };
+    let mut active: Vec<usize> = Vec::new();
+    let mut run = Vec::new();
+    let mut event = 0;
+    while event < events.len() {
+        let point = events[event].0;
+        // Every active segment through `point` forms one contiguous run.
+        let start = active.partition_point(|&s| {
+            RobustKernel::orient2d(segments[s].lower, segments[s].upper, point)
+                == Orientation::Clockwise
+        });
+        let mut end = start;
+        while end < active.len()
+            && RobustKernel::orient2d(
+                segments[active[end]].lower,
+                segments[active[end]].upper,
+                point,
+            ) == Orientation::Collinear
+        {
+            end += 1;
+        }
+        run.clear();
+        run.extend_from_slice(&active[start..end]);
+        while events.get(event).is_some_and(|e| e.0 == point) {
+            run.extend(events[event].1);
+            event += 1;
+        }
+        // All of these meet at `point`, so test them against each other once.
+        for i in 0..run.len() {
+            for j in i + 1..run.len() {
+                test(run[i], run[j])?;
+            }
+        }
+        run.retain(|&s| segments[s].upper != point);
+        // Order the segments leaving `point` from left to right.
+        run.sort_by(|&a, &b| {
+            match RobustKernel::orient2d(point, segments[a].upper, segments[b].upper) {
+                Orientation::Clockwise => Ordering::Less,
+                Orientation::CounterClockwise => Ordering::Greater,
+                Orientation::Collinear => Ordering::Equal,
+            }
+        });
+        active.splice(start..end, run.iter().copied());
+        let last = start + run.len();
+        if start > 0 && start < active.len() {
+            test(active[start - 1], active[start])?;
+        }
+        if !run.is_empty() && last < active.len() {
+            test(active[last - 1], active[last])?;
+        }
+    }
+    Some(contacts)
+}
+
+/// A planar union of the parts that keeps every original vertex left on its
+/// boundary and every hole the other parts do not reach. The overlay snaps to an
+/// integer grid and drops collinear vertices: that could erase a tiny hole or
+/// replace two A5 great-circle arcs with one.
+fn union_parts(parts: &[AlignedPart]) -> Vec<Polygon<f64>> {
+    let mut kept_holes = Vec::new();
+    let stripped: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let (exterior, interiors) = part.polygon.clone().into_inner();
+            let mut touched = Vec::new();
+            for hole in interiors {
+                let area = Polygon::new(hole, vec![]);
+                let isolated = area.bounding_rect().is_some_and(|bounds| {
+                    parts.iter().enumerate().all(|(other, part)| {
+                        other == index
+                            || !box_overlaps_rect(&part.bounds, &bounds)
+                            || !part.polygon.intersects(&area)
+                    })
+                });
+                let (hole, _) = area.into_inner();
+                if isolated {
+                    kept_holes.push(hole);
+                } else {
+                    touched.push(hole);
+                }
+            }
+            Polygon::new(exterior, touched)
+        })
+        .collect();
+    let union = unary_union(stripped.iter());
+    restore_union(parts, &stripped, union, kept_holes)
+        .unwrap_or_else(|| unary_union(parts.iter().map(|part| &part.polygon)).0)
+}
+
+fn box_overlaps_rect(bounds: &LonLatBox, rect: &Rect<f64>) -> bool {
+    bounds[0] <= rect.max().x
+        && rect.min().x <= bounds[2]
+        && bounds[1] <= rect.max().y
+        && rect.min().y <= bounds[3]
+}
+
+fn restore_union(
+    parts: &[AlignedPart],
+    stripped: &[Polygon<f64>],
+    union: MultiPolygon<f64>,
+    kept_holes: Vec<LineString<f64>>,
+) -> Option<Vec<Polygon<f64>>> {
+    let [west, south, east, north] = parts.iter().map(|part| part.bounds).reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })?;
+    // The overlay grid step is at most 2^-30 of the larger extent.
+    let tolerance = (east - west).max(north - south) * f64::powi(2.0, -24);
+    let mut vertices: Vec<_> = stripped
+        .iter()
+        .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
+        .flat_map(|ring| ring.0.iter().copied())
+        .collect();
+    vertices.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    vertices.dedup();
+    let near = |west: f64, east: f64| {
+        let start = vertices.partition_point(|v| v.x < west - tolerance);
+        let end = vertices.partition_point(|v| v.x <= east + tolerance);
+        &vertices[start..end]
+    };
+    let restore = |ring: &LineString<f64>| -> Option<LineString<f64>> {
+        let coords = &ring.0[..ring.0.len().saturating_sub(1)];
+        let snapped: Vec<_> = coords
+            .iter()
+            .map(|&c| {
+                near(c.x, c.x)
+                    .iter()
+                    .map(|&v| (v, (v.x - c.x).hypot(v.y - c.y)))
+                    .filter(|&(_, distance)| distance <= tolerance)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map_or(c, |(v, _)| v)
+            })
+            .collect();
+        let mut restored = Vec::with_capacity(snapped.len());
+        let mut between = Vec::new();
+        for (i, &a) in snapped.iter().enumerate() {
+            let b = snapped[(i + 1) % snapped.len()];
+            if restored.last() != Some(&a) {
+                restored.push(a);
+            }
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let length = dx.hypot(dy);
+            if length == 0.0 {
+                continue;
+            }
+            between.clear();
+            between.extend(
+                near(a.x.min(b.x), a.x.max(b.x))
+                    .iter()
+                    .filter(|v| {
+                        **v != a
+                            && **v != b
+                            && v.y >= a.y.min(b.y) - tolerance
+                            && v.y <= a.y.max(b.y) + tolerance
+                    })
+                    .filter_map(|&v| {
+                        let t = ((v.x - a.x) * dx + (v.y - a.y) * dy) / (length * length);
+                        let offset = (dx * (v.y - a.y) - dy * (v.x - a.x)).abs() / length;
+                        (t > 0.0 && t < 1.0 && offset <= tolerance).then_some((t, v))
+                    }),
+            );
+            between.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for &(_, v) in &between {
+                if restored.last() != Some(&v) {
+                    restored.push(v);
+                }
+            }
+        }
+        while restored.len() > 1 && restored.first() == restored.last() {
+            restored.pop();
+        }
+        (restored.len() >= 3).then(|| remove_cut_vertices(&restored))
+    };
+    let mut polygons = Vec::with_capacity(union.0.len());
+    for polygon in &union.0 {
+        let exterior = restore(polygon.exterior())?;
+        let interiors = polygon.interiors().iter().filter_map(restore).collect();
+        polygons.push(Polygon::new(exterior, interiors));
+    }
+    attach_holes(&mut polygons, kept_holes)?;
+    Some(polygons)
+}
+
+/// Give each hole to the innermost shell that contains it. A hole can also
+/// touch its shell at a point, so check for a strictly interior vertex.
+fn attach_holes(polygons: &mut [Polygon<f64>], holes: Vec<LineString<f64>>) -> Option<()> {
+    if holes.is_empty() {
+        return Some(());
+    }
+    let shells: Vec<_> = polygons
+        .iter()
+        .map(|polygon| Polygon::new(polygon.exterior().clone(), vec![]))
+        .collect();
+    let areas: Vec<_> = shells.iter().map(Area::unsigned_area).collect();
+    for hole in holes {
+        let owner = shells
+            .iter()
+            .enumerate()
+            .filter(|(_, shell)| hole.points().any(|point| shell.contains(&point)))
+            .map(|(index, _)| index)
+            .min_by(|&a, &b| areas[a].total_cmp(&areas[b]))?;
+        polygons[owner].interiors_push(hole);
+    }
+    Some(())
 }
 
 // On a common turn, valid cut parts can share boundary intervals on the cut.
@@ -307,20 +622,7 @@ fn join_seam_edges(parts: &[AlignedPart]) -> Option<Vec<Polygon<f64>>> {
             WindingOrder::Clockwise => holes.push(ring),
         }
     }
-    if !holes.is_empty() {
-        let areas: Vec<_> = exteriors.iter().map(Area::unsigned_area).collect();
-        for hole in holes {
-            // Use the innermost shell for holes in islands. A hole can also
-            // touch its shell at a point, so check for a strictly interior vertex.
-            let owner = exteriors
-                .iter()
-                .enumerate()
-                .filter(|(_, exterior)| hole.points().any(|point| exterior.contains(&point)))
-                .map(|(index, _)| index)
-                .min_by(|&a, &b| areas[a].total_cmp(&areas[b]))?;
-            exteriors[owner].interiors_push(hole);
-        }
-    }
+    attach_holes(&mut exteriors, holes)?;
     Some(exteriors)
 }
 
@@ -347,4 +649,91 @@ fn remove_cut_vertices(ring: &[Coord<f64>]) -> LineString<f64> {
     let mut ring = LineString::new(result);
     ring.close();
     ring
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brute_force(multi: &MultiPolygon<f64>) -> (bool, FxHashSet<(usize, usize)>) {
+        let segments: Vec<_> = multi
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(part, polygon)| polygon.exterior().lines().map(move |line| (part, line)))
+            .collect();
+        let mut invalid = false;
+        let mut contacts = FxHashSet::default();
+        for (i, &(a, first)) in segments.iter().enumerate() {
+            for &(b, second) in &segments[i + 1..] {
+                if a == b {
+                    continue;
+                }
+                match line_intersection(first, second) {
+                    None => {}
+                    Some(LineIntersection::SinglePoint {
+                        is_proper: true, ..
+                    }) => invalid = true,
+                    Some(LineIntersection::Collinear { intersection })
+                        if intersection.start != intersection.end =>
+                    {
+                        invalid = true
+                    }
+                    Some(_) => {
+                        contacts.insert((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
+        (invalid, contacts)
+    }
+
+    #[test]
+    fn sweep_finds_every_boundary_contact() {
+        // Small integer coordinates produce many shared vertices, vertices on
+        // edges, crossings and collinear overlaps.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |range: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % range) as f64
+        };
+        let (mut valid_with_contacts, mut invalid) = (0, 0);
+        for _ in 0..3000 {
+            let count = 2 + next(5) as usize;
+            let polygons: Vec<_> = (0..count)
+                .filter_map(|_| {
+                    let points: Vec<_> = (0..3)
+                        .map(|_| Coord {
+                            x: next(7),
+                            y: next(7),
+                        })
+                        .collect();
+                    let polygon = Polygon::new(LineString::new(points), vec![]);
+                    (polygon.unsigned_area() > 0.0).then_some(polygon)
+                })
+                .collect();
+            let multi = MultiPolygon::new(polygons);
+            let parts: Vec<_> = multi
+                .0
+                .iter()
+                .enumerate()
+                .map(|(index, polygon)| (index, polygon.bounding_rect().unwrap()))
+                .collect();
+            let (crossing, expected) = brute_force(&multi);
+            match boundary_contacts(&multi, &parts) {
+                Some(contacts) => {
+                    assert!(!crossing, "missed a crossing in {multi:?}");
+                    assert_eq!(contacts, expected, "{multi:?}");
+                    valid_with_contacts += usize::from(!contacts.is_empty());
+                }
+                None => {
+                    assert!(crossing, "false crossing in {multi:?}");
+                    invalid += 1;
+                }
+            }
+        }
+        assert!(valid_with_contacts > 100 && invalid > 100);
+    }
 }
