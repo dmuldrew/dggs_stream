@@ -59,10 +59,7 @@ pub fn find_scalar_udf(name: &str) -> Option<Arc<dyn CellScalarFn>> {
 mod tests {
     use super::*;
     use dggs_stream_core::error::{DggsStreamError, Result};
-    use std::fs::File;
-    use tempfile::NamedTempFile;
-    use tiff::encoder::colortype::Gray32Float;
-    use tiff::encoder::TiffEncoder;
+    use dggs_stream_test_support::write_test_tif;
 
     fn invoke_scalar(name: &str, args: &[ColumnArray]) -> Result<ColumnArray> {
         find_scalar_udf(name)
@@ -70,28 +67,6 @@ mod tests {
                 DggsStreamError::InvalidParameter(format!("no scalar function '{name}'"))
             })?
             .invoke(args)
-    }
-
-    fn write_test_tif(width: u32, height: u32, val: f32) -> NamedTempFile {
-        let tmp = NamedTempFile::new().unwrap();
-        let file = File::create(tmp.path()).unwrap();
-        let mut encoder = TiffEncoder::new(file).unwrap();
-        let mut img = encoder.new_image::<Gray32Float>(width, height).unwrap();
-        img.encoder()
-            .write_tag(
-                tiff::tags::Tag::Unknown(33550),
-                &[0.001f64, 0.001f64, 0.0f64][..],
-            )
-            .unwrap();
-        img.encoder()
-            .write_tag(
-                tiff::tags::Tag::Unknown(33922),
-                &[0.0f64, 0.0f64, 0.0f64, -122.45f64, 37.80f64, 0.0f64][..],
-            )
-            .unwrap();
-        let data = vec![val; (width * height) as usize];
-        img.write_data(&data).unwrap();
-        tmp
     }
 
     #[test]

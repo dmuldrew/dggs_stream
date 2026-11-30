@@ -63,6 +63,7 @@ crates/
 ├── dggs-stream-duckdb/        # DuckDB C-API extension (ffi/, functions/)
 ├── dggs-stream-python/        # C-ABI cdylib, python/dggs_stream package, hatch wheel build
 ├── dggs-stream-pg/            # PostgreSQL fmgr extension, dggs_stream.control, sql/
+├── dggs-stream-test-support/  # Dev-only shared test fixtures (not a runtime crate)
 └── dggs-stream-cli/           # dggs-stream-cli executable (ipc, jsonl, parquet, pmtiles)
 
 scripts/pg_e2e.sh            # Build + run the PostgreSQL extension in Docker

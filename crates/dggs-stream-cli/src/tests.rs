@@ -10,6 +10,7 @@ use dggs_stream_core::error::Result;
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
 use dggs_stream_core::transfer::TransferMode;
+use dggs_stream_test_support::{write_test_tif, write_test_tif_at};
 
 use super::*;
 use dggs_stream_core::columnar::ipc::read_ipc_stream;
@@ -17,36 +18,6 @@ use std::fs::File;
 use tempfile::NamedTempFile;
 use tiff::encoder::colortype::Gray32Float;
 use tiff::encoder::TiffEncoder;
-
-fn write_test_tif(width: u32, height: u32, val: f32) -> NamedTempFile {
-    write_test_tif_at(width, height, val, -122.45, 37.80, 0.001)
-}
-
-fn write_test_tif_at(
-    width: u32,
-    height: u32,
-    val: f32,
-    west: f64,
-    north: f64,
-    pixel: f64,
-) -> NamedTempFile {
-    let tmp = NamedTempFile::new().unwrap();
-    let file = File::create(tmp.path()).unwrap();
-    let mut encoder = TiffEncoder::new(file).unwrap();
-    let mut img = encoder.new_image::<Gray32Float>(width, height).unwrap();
-    img.encoder()
-        .write_tag(tiff::tags::Tag::Unknown(33550), &[pixel, pixel, 0.0][..])
-        .unwrap();
-    img.encoder()
-        .write_tag(
-            tiff::tags::Tag::Unknown(33922),
-            &[0.0f64, 0.0f64, 0.0f64, west, north, 0.0f64][..],
-        )
-        .unwrap();
-    let data = vec![val; (width * height) as usize];
-    img.write_data(&data).unwrap();
-    tmp
-}
 
 #[test]
 fn parquet_export_honors_remote_factory_and_overlap_rule() {
