@@ -2,15 +2,22 @@
 
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
-use geo::{unary_union, Contains, MapCoordsInPlace};
+use geo::{unary_union, BoundingRect, Contains, MapCoordsInPlace};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use rustc_hash::FxHashMap;
 
+pub(crate) type LonLatBox = [f64; 4];
+
+pub(crate) struct JoinedSeam {
+    pub(crate) first_polygon: usize,
+    pub(crate) source_bounds: Vec<LonLatBox>,
+}
+
 /// Rejoin RFC 7946-style cuts before full containment. An exact exterior edge on
 /// each copy of the antimeridian identifies the parts that can share that boundary.
-pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64> {
+pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<JoinedSeam> {
     if multi.0.len() < 2 {
-        return multi;
+        return None;
     }
     let [mut west, mut east] = [Vec::new(), Vec::new()];
     for (index, polygon) in multi.0.iter().enumerate() {
@@ -32,30 +39,40 @@ pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64>
         );
     }
     if west.is_empty() || east.is_empty() {
-        return multi;
+        return None;
     }
     let mut turns = vec![None; multi.0.len()];
     mark_shared_edges(&mut west, &mut east, 0.0, &mut turns);
     mark_shared_edges(&mut east, &mut west, 360.0, &mut turns);
     if turns.iter().all(Option::is_none) {
-        return multi;
+        return None;
     }
 
     let mut seam = Vec::new();
     let mut other = Vec::new();
-    for (polygon, turn) in multi.0.into_iter().zip(turns) {
+    let mut source_bounds = Vec::new();
+    for (polygon, turn) in std::mem::take(&mut multi.0).into_iter().zip(turns) {
         if let Some(turn) = turn {
             // Unary union treats holes by winding. Polygon inputs can arrive with
             // either winding, including different windings across parts.
             let mut polygon = polygon.orient(Direction::Default);
             polygon.map_coords_in_place(|Coord { x, y }| Coord { x: x + turn, y });
+            if let Some(bounds) = polygon.exterior().bounding_rect() {
+                let (min, max) = (bounds.min(), bounds.max());
+                source_bounds.push([min.x, min.y, max.x, max.y]);
+            }
             seam.push(polygon);
         } else {
             other.push(polygon);
         }
     }
+    let first_polygon = other.len();
     other.extend(join_seam_edges(&seam).unwrap_or_else(|| unary_union(&seam).0));
-    MultiPolygon::new(other)
+    multi.0 = other;
+    Some(JoinedSeam {
+        first_polygon,
+        source_bounds,
+    })
 }
 
 fn antimeridian_side(polygon: &Polygon<f64>) -> Option<f64> {

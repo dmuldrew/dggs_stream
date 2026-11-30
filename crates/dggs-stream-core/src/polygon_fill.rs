@@ -7,11 +7,9 @@
 
 use geo_types::{MultiPolygon, Polygon};
 
+use crate::antimeridian::{JoinedSeam, LonLatBox};
 use crate::grid::GridKind;
 use crate::scalar_ops::{ContainmentMode, PolygonToCellsError, H3_POLYGON_TO_CELLS_MAX_CELLS};
-
-/// `[west, south, east, north]` in degrees; `west..east` may leave `[-180, 180]`.
-type LonLatBox = [f64; 4];
 
 /// Even-odd / intersection slab index along latitude for rings with many edges.
 struct EdgeSlabIndex {
@@ -520,6 +518,7 @@ struct FillScratch {
     base: Vec<u64>,
     children: Vec<u64>,
     stack: Vec<(u64, u8)>,
+    source_bounds: Vec<LonLatBox>,
 }
 
 impl FillScratch {
@@ -530,6 +529,7 @@ impl FillScratch {
             base,
             children: Vec::with_capacity(4),
             stack: Vec::new(),
+            source_bounds: Vec::new(),
         }
     }
 }
@@ -588,9 +588,16 @@ fn fill_nested_grid_area(
     out: &mut Vec<u64>,
     mut short_circuits: Option<&mut usize>,
 ) -> Result<(), PolygonToCellsError> {
-    let estimate = out
-        .len()
-        .saturating_add(estimate_cells(grid, res, &area.bbox));
+    let bounds_estimate = estimate_cells(grid, res, &area.bbox);
+    // Keep the original per-part budget for joined shapes. The output cap is
+    // enforced on the combined result, and descent uses the original boxes.
+    let part_estimate = scratch
+        .source_bounds
+        .iter()
+        .map(|bbox| estimate_cells(grid, res, bbox))
+        .max()
+        .unwrap_or(bounds_estimate);
+    let estimate = out.len().saturating_add(bounds_estimate.min(part_estimate));
     if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
         return Err(too_many(estimate));
     }
@@ -606,9 +613,15 @@ fn fill_nested_grid_area(
             // A base cell can hold a pole or span most longitudes: always descend.
             let padded = padded_box(&ring);
             if level == 0
-                || TURNS
-                    .iter()
-                    .any(|&turn| boxes_overlap(&shifted(&padded, turn), &area.bbox))
+                || TURNS.iter().any(|&turn| {
+                    let shifted = shifted(&padded, turn);
+                    boxes_overlap(&shifted, &area.bbox)
+                        && (scratch.source_bounds.is_empty()
+                            || scratch
+                                .source_bounds
+                                .iter()
+                                .any(|bbox| boxes_overlap(&shifted, bbox)))
+                })
             {
                 if level >= 1
                     && grid.interior_pole(cell).is_none()
@@ -662,13 +675,23 @@ pub(crate) fn fill_nested_grid(
     multi: &MultiPolygon<f64>,
     res: u8,
     mode: ContainmentMode,
+    seam: Option<&JoinedSeam>,
     out: &mut Vec<u64>,
 ) -> Result<(), PolygonToCellsError> {
     let mut scratch = FillScratch::new(grid);
-    for polygon in &multi.0 {
+    for (index, polygon) in multi.0.iter().enumerate() {
         let Some(area) = Area::new(polygon)? else {
             continue;
         };
+        scratch.source_bounds.clear();
+        if let Some(seam) = seam.filter(|seam| index >= seam.first_polygon) {
+            scratch.source_bounds.extend(
+                seam.source_bounds
+                    .iter()
+                    .copied()
+                    .filter(|bbox| boxes_overlap(&area.bbox, bbox)),
+            );
+        }
         fill_nested_grid_area(grid, &area, res, mode, &mut scratch, out, None)?;
     }
     out.sort_unstable();
@@ -1118,7 +1141,7 @@ mod tests {
                 for mode in modes {
                     let expected = fill_nested_grid_naive(grid, poly, *res, mode).unwrap();
                     let mut actual = Vec::new();
-                    fill_nested_grid(grid, poly, *res, mode, &mut actual).unwrap();
+                    fill_nested_grid(grid, poly, *res, mode, None, &mut actual).unwrap();
                     assert_eq!(
                         actual, expected,
                         "mismatch for {grid:?} case={name} res={res} mode={mode:?}"

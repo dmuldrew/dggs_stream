@@ -122,6 +122,15 @@ fn rejoined_a5_polygon_keeps_vertices_off_the_antimeridian() {
 }
 
 #[test]
+fn narrow_antimeridian_parts_fit_the_nested_fill_budget() {
+    let west = rectangle(130.0, -0.00005, 180.0, 0.00005);
+    let east = rectangle(-180.0, -0.00005, -179.9999, 50.0);
+    for grid in [GridKind::S2, GridKind::Healpix] {
+        assert!(full_fill(grid, 13, vec![west.clone(), east.clone()]).is_empty());
+    }
+}
+
+#[test]
 fn polygon_to_cells_matches_h3o_for_containment_modes_and_overlaps() {
     let exterior_with_hole = Polygon::new(
         line_string(&[

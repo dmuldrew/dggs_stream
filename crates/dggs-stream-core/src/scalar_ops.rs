@@ -371,7 +371,7 @@ pub fn grid_polygon_to_cells_wkb_into(
 /// Full containment on S2, HEALPix and A5 rejoins polygon parts cut at the antimeridian.
 pub fn grid_polygon_to_cells_into(
     grid: GridKind,
-    multi: geo_types::MultiPolygon<f64>,
+    mut multi: geo_types::MultiPolygon<f64>,
     level: u8,
     mode: ContainmentMode,
     out: &mut Vec<u64>,
@@ -381,11 +381,11 @@ pub fn grid_polygon_to_cells_into(
         return Err(PolygonToCellsError::InvalidResolution(i64::from(level)));
     }
     let backend = grid.spec().polygon_fill;
-    let multi = match (backend, mode) {
+    let seam = match (backend, mode) {
         (PolygonFill::NestedDescent | PolygonFill::A5Native, ContainmentMode::ContainsBoundary) => {
-            crate::antimeridian::rejoin_antimeridian(multi)
+            crate::antimeridian::rejoin_antimeridian(&mut multi)
         }
-        _ => multi,
+        _ => None,
     };
     let result = match backend {
         PolygonFill::H3Tiler => fill_h3(
@@ -396,7 +396,7 @@ pub fn grid_polygon_to_cells_into(
         ),
         PolygonFill::A5Native => a5_fill_polygons(&multi, i64::from(level), mode, out),
         PolygonFill::NestedDescent => {
-            crate::polygon_fill::fill_nested_grid(grid, &multi, level, mode, out)
+            crate::polygon_fill::fill_nested_grid(grid, &multi, level, mode, seam.as_ref(), out)
         }
     };
     if result.is_err() {
