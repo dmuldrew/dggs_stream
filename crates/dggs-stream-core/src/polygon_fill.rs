@@ -9,7 +9,7 @@ use geo_types::{MultiPolygon, Polygon};
 
 use crate::antimeridian::{JoinedSeam, LonLatBox};
 use crate::grid::GridKind;
-use crate::scalar_ops::{ContainmentMode, PolygonToCellsError, H3_POLYGON_TO_CELLS_MAX_CELLS};
+use crate::scalar_ops::{ContainmentMode, PolygonToCellsError, POLYGON_TO_CELLS_MAX_CELLS};
 
 /// Even-odd / intersection slab index along latitude for rings with many edges.
 struct EdgeSlabIndex {
@@ -490,7 +490,7 @@ fn shifted(b: &LonLatBox, turn: f64) -> LonLatBox {
 fn too_many(estimate: usize) -> PolygonToCellsError {
     PolygonToCellsError::TooManyCells {
         estimate,
-        limit: H3_POLYGON_TO_CELLS_MAX_CELLS,
+        limit: POLYGON_TO_CELLS_MAX_CELLS,
     }
 }
 
@@ -550,7 +550,7 @@ fn emit_descendants_into(
         return Err(too_many(usize::MAX));
     };
     let new_len = out.len().saturating_add(count);
-    if new_len > H3_POLYGON_TO_CELLS_MAX_CELLS {
+    if new_len > POLYGON_TO_CELLS_MAX_CELLS {
         return Err(too_many(new_len));
     }
     out.reserve(count);
@@ -602,7 +602,7 @@ fn fill_nested_grid_area(
         bounds_estimate.min(part_estimate)
     };
     let estimate = out.len().saturating_add(estimate);
-    if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
+    if estimate > POLYGON_TO_CELLS_MAX_CELLS {
         return Err(too_many(estimate));
     }
     scratch.stack.clear();
@@ -664,7 +664,7 @@ fn fill_nested_grid_area(
             }
         }
         if matches {
-            if out.len() >= H3_POLYGON_TO_CELLS_MAX_CELLS {
+            if out.len() >= POLYGON_TO_CELLS_MAX_CELLS {
                 return Err(too_many(out.len() + 1));
             }
             out.push(cell);
@@ -848,7 +848,7 @@ mod tests {
             let estimate = out
                 .len()
                 .saturating_add(estimate_cells(grid, res, &area.bbox));
-            if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
+            if estimate > POLYGON_TO_CELLS_MAX_CELLS {
                 return Err(too_many(estimate));
             }
             stack.clear();
@@ -886,7 +886,7 @@ mod tests {
                     }
                 }
                 if matches {
-                    if out.len() >= H3_POLYGON_TO_CELLS_MAX_CELLS {
+                    if out.len() >= POLYGON_TO_CELLS_MAX_CELLS {
                         return Err(too_many(out.len() + 1));
                     }
                     out.push(cell);
@@ -964,7 +964,7 @@ mod tests {
         scratch.base.clear();
         scratch.source_bounds = vec![[130.0, -8.0, 180.0, 8.0], [180.0, -8.0, 230.0, 8.0]];
         for bbox in &scratch.source_bounds {
-            assert!(estimate_cells(grid, res, bbox) < H3_POLYGON_TO_CELLS_MAX_CELLS);
+            assert!(estimate_cells(grid, res, bbox) < POLYGON_TO_CELLS_MAX_CELLS);
         }
         let result = fill_nested_grid_area(
             grid,

@@ -162,7 +162,7 @@ MultiPolygon that meet along overlapping latitudes at ±180° are joined, whethe
 began as one cut polygon. For example, two islands that touch at the seam fill as one area,
 so cells straddling the shared edge are included.
 
-Polygon fills enforce `H3_POLYGON_TO_CELLS_MAX_CELLS` (10,000,000) and reject oversized
+Polygon fills enforce `POLYGON_TO_CELLS_MAX_CELLS` (10,000,000) and reject oversized
 requests using grid-specific estimates. S2 and HEALPix use the original part bounds to
 estimate work and prune the descent when filling a rejoined feature.
 

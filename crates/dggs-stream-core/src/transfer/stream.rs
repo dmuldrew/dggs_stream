@@ -29,7 +29,7 @@ use crate::raster::mosaic::{MosaicReader, TileDescriptor};
 use crate::raster::prefetch::PrefetchedChunkReader;
 use crate::scalar_ops::{
     grid_polygon_to_cells_wkb_into, ContainmentMode, PolygonToCellsError,
-    H3_POLYGON_TO_CELLS_MAX_CELLS,
+    POLYGON_TO_CELLS_MAX_CELLS,
 };
 use geometry::{
     cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,

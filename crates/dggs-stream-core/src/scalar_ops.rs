@@ -1,5 +1,5 @@
-//! Engine-neutral H3 scalar and utility operations shared across DuckDB, DataFusion,
-//! Polars/Python, PostgreSQL, and CLI targets.
+//! Engine-neutral scalar and utility operations for supported DGGS grids, shared across
+//! DuckDB, DataFusion, Polars/Python, PostgreSQL, and CLI targets.
 
 use std::path::PathBuf;
 
@@ -113,94 +113,223 @@ pub fn estimate_raster_cardinality_for(
     }
 }
 
-/// Convert a 64-bit H3 cell index into its canonical lowercase hexadecimal string.
-/// Returns `None` if `cell` is `0`.
-#[inline]
-pub fn h3_to_string(cell: u64) -> Option<String> {
-    if cell == 0 {
-        return None;
-    }
-    let mut buf = [0u8; 16];
-    let hex_bytes = fast_hex_u64(cell, &mut buf);
-    std::str::from_utf8(hex_bytes).ok().map(str::to_owned)
+// The H3 and A5 scalar names are a closed compatibility surface for SQL and engine
+// bindings. Generating their forwarding functions keeps that surface consistent while
+// behavior stays in the grid-generic implementation.
+macro_rules! grid_string_scalar_compat {
+    (
+        name: $grid_name:literal,
+        to_string: $to_string:ident,
+        try_string_to: $try_string_to:ident,
+        string_to: $string_to:ident
+    ) => {
+        #[doc = concat!("Convert a 64-bit ", $grid_name, " cell index into its canonical lowercase hexadecimal string.")]
+        #[doc = "Returns `None` if `cell` is `0`."]
+        #[inline]
+        pub fn $to_string(cell: u64) -> Option<String> {
+            if cell == 0 {
+                return None;
+            }
+            let mut buf = [0u8; 16];
+            let hex_bytes = fast_hex_u64(cell, &mut buf);
+            std::str::from_utf8(hex_bytes).ok().map(str::to_owned)
+        }
+
+        #[doc = concat!("Parse a hexadecimal ", $grid_name, " string into a 64-bit unsigned integer.")]
+        #[inline]
+        pub fn $try_string_to(hex: &str) -> Option<u64> {
+            parse_hex_u64(hex)
+        }
+
+        #[doc = concat!("Parse a hexadecimal ", $grid_name, " string into a 64-bit unsigned integer, returning `0` on failure.")]
+        #[inline]
+        pub fn $string_to(hex: &str) -> u64 {
+            parse_hex_u64(hex).unwrap_or(0)
+        }
+    };
 }
 
-/// Parse a hexadecimal H3 string into a 64-bit unsigned integer.
-/// Returns `0` on invalid input (matching DuckDB `string_to_h3` behavior) or `Some(u64)` via `try_string_to_h3`.
-#[inline]
-pub fn try_string_to_h3(hex: &str) -> Option<u64> {
-    parse_hex_u64(hex)
+macro_rules! grid_cell_scalar_compat {
+    (
+        grid: $grid:expr,
+        name: $grid_name:literal,
+        resolution_range: $resolution_range:literal,
+        to_string: $to_string:ident,
+        to_lat: $to_lat:ident,
+        to_lng: $to_lng:ident,
+        get_resolution: $get_resolution:ident,
+        is_valid_u64: $is_valid_u64:ident,
+        is_valid_str: $is_valid_str:ident,
+        to_wkb_u64: $to_wkb_u64:ident,
+        to_wkb_str: $to_wkb_str:ident,
+        cell_to_parent_u64: $cell_to_parent_u64:ident,
+        cell_to_parent_str: $cell_to_parent_str:ident
+    ) => {
+        #[doc = concat!("Extract the centroid latitude (in degrees, WGS84) of a ", $grid_name, " cell index.")]
+        #[doc = "Returns `f64::NAN` if `cell` is not a valid index."]
+        #[inline]
+        pub fn $to_lat(cell: u64) -> f64 {
+            grid_to_lat($grid, cell)
+        }
+
+        #[doc = concat!("Extract the centroid longitude (in degrees, WGS84) of a ", $grid_name, " cell index.")]
+        #[doc = "Returns `f64::NAN` if `cell` is not a valid index."]
+        #[inline]
+        pub fn $to_lng(cell: u64) -> f64 {
+            grid_to_lng($grid, cell)
+        }
+
+        #[doc = concat!("Extract the ", $grid_name, " resolution (`", $resolution_range, "`) of a 64-bit cell index, or `-1` if invalid.")]
+        #[inline]
+        pub fn $get_resolution(cell: u64) -> i64 {
+            grid_get_resolution($grid, cell)
+        }
+
+        #[doc = concat!("Return `true` if `cell` is a valid 64-bit ", $grid_name, " cell index.")]
+        #[inline]
+        pub fn $is_valid_u64(cell: u64) -> bool {
+            ($grid).is_valid(cell)
+        }
+
+        #[doc = concat!("Return `true` if `hex` is a valid hexadecimal ", $grid_name, " cell index string.")]
+        #[inline]
+        pub fn $is_valid_str(hex: &str) -> bool {
+            grid_is_valid_str($grid, hex)
+        }
+
+        #[doc = concat!("Serialize a 64-bit ", $grid_name, " cell index to an OGC Well-Known Binary (WKB) 2D Polygon.")]
+        #[inline]
+        pub fn $to_wkb_u64(cell: u64) -> Option<Vec<u8>> {
+            grid_to_wkb_u64($grid, cell)
+        }
+
+        #[doc = concat!("Serialize a hexadecimal ", $grid_name, " cell index string to an OGC Well-Known Binary (WKB) 2D Polygon.")]
+        #[inline]
+        pub fn $to_wkb_str(hex: &str) -> Option<Vec<u8>> {
+            let cell = parse_hex_u64(hex)?;
+            $to_wkb_u64(cell)
+        }
+
+        #[doc = concat!("Compute the parent ", $grid_name, " cell index at `parent_res` (`", $resolution_range, "`) for a 64-bit cell index.")]
+        #[inline]
+        pub fn $cell_to_parent_u64(cell: u64, parent_res: i64) -> Option<u64> {
+            grid_cell_to_parent_u64($grid, cell, parent_res)
+        }
+
+        #[doc = concat!("Compute the parent ", $grid_name, " cell hex string at `parent_res` (`", $resolution_range, "`) for a hexadecimal cell string.")]
+        #[inline]
+        pub fn $cell_to_parent_str(hex: &str, parent_res: i64) -> Option<String> {
+            let cell = parse_hex_u64(hex)?;
+            let parent = $cell_to_parent_u64(cell, parent_res)?;
+            $to_string(parent)
+        }
+    };
 }
 
-/// Parse a hexadecimal H3 string into a 64-bit unsigned integer, returning `0` on failure.
-#[inline]
-pub fn string_to_h3(hex: &str) -> u64 {
-    parse_hex_u64(hex).unwrap_or(0)
+macro_rules! grid_polygon_scalar_compat {
+    (
+        grid: $grid:expr,
+        name: $grid_name:literal,
+        resolution_range: $resolution_range:literal,
+        polygon_to_cells_wkb: $polygon_to_cells_wkb:ident,
+        polygon_to_cells_wkb_into: $polygon_to_cells_wkb_into:ident
+    ) => {
+        #[doc = concat!("Fill a WKB `POLYGON` / `MULTIPOLYGON` (WGS84 longitude/latitude degrees) with ", $grid_name, " cells")]
+        #[doc = concat!("at `res` (`", $resolution_range, "`) using the grid's polygon-fill backend and the given containment `mode`.")]
+        #[doc = "Returns the cells sorted ascending and deduplicated; an empty geometry yields an empty list. Backend-specific budgets reject oversized requests before generation."]
+        pub fn $polygon_to_cells_wkb(
+            wkb: &[u8],
+            res: i64,
+            mode: ContainmentMode,
+        ) -> Result<Vec<u64>, PolygonToCellsError> {
+            let mut cells = Vec::new();
+            $polygon_to_cells_wkb_into(wkb, res, mode, &mut cells)?;
+            Ok(cells)
+        }
+
+        #[doc = concat!("[`", stringify!($polygon_to_cells_wkb), "`] writing into a caller-supplied buffer, so callers handling many rows can reuse one allocation.")]
+        #[doc = "`out` is cleared first; on error its contents are unspecified."]
+        pub fn $polygon_to_cells_wkb_into(
+            wkb: &[u8],
+            res: i64,
+            mode: ContainmentMode,
+            out: &mut Vec<u64>,
+        ) -> Result<(), PolygonToCellsError> {
+            grid_polygon_to_cells_wkb_into($grid, wkb, res, mode, out)
+        }
+    };
 }
 
-/// Extract the centroid latitude (in degrees, WGS84) of an H3 cell index.
-/// Returns `f64::NAN` if `cell` is not a valid H3 index.
-#[inline]
-pub fn h3_to_lat(cell: u64) -> f64 {
-    grid_to_lat(GridKind::H3, cell)
+grid_string_scalar_compat! {
+    name: "H3",
+    to_string: h3_to_string,
+    try_string_to: try_string_to_h3,
+    string_to: string_to_h3
 }
 
-/// Extract the centroid longitude (in degrees, WGS84) of an H3 cell index.
-/// Returns `f64::NAN` if `cell` is not a valid H3 index.
-#[inline]
-pub fn h3_to_lng(cell: u64) -> f64 {
-    grid_to_lng(GridKind::H3, cell)
+grid_cell_scalar_compat! {
+    grid: GridKind::H3,
+    name: "H3",
+    resolution_range: "0..=15",
+    to_string: h3_to_string,
+    to_lat: h3_to_lat,
+    to_lng: h3_to_lng,
+    get_resolution: h3_get_resolution,
+    is_valid_u64: h3_is_valid_u64,
+    is_valid_str: h3_is_valid_str,
+    to_wkb_u64: h3_to_wkb_u64,
+    to_wkb_str: h3_to_wkb_str,
+    cell_to_parent_u64: h3_cell_to_parent_u64,
+    cell_to_parent_str: h3_cell_to_parent_str
 }
 
-/// Extract the H3 resolution (`0..=15`) of a 64-bit H3 cell index, or `-1` if invalid.
-#[inline]
-pub fn h3_get_resolution(cell: u64) -> i64 {
-    grid_get_resolution(GridKind::H3, cell)
+grid_polygon_scalar_compat! {
+    grid: GridKind::H3,
+    name: "H3",
+    resolution_range: "0..=15",
+    polygon_to_cells_wkb: h3_polygon_to_cells_wkb,
+    polygon_to_cells_wkb_into: h3_polygon_to_cells_wkb_into
 }
 
-/// Return `true` if `cell` is a valid 64-bit H3 cell index.
-#[inline]
-pub fn h3_is_valid_u64(cell: u64) -> bool {
-    GridKind::H3.is_valid(cell)
+grid_string_scalar_compat! {
+    name: "A5",
+    to_string: a5_to_string,
+    try_string_to: try_string_to_a5,
+    string_to: string_to_a5
 }
 
-/// Return `true` if `hex` is a valid hexadecimal H3 cell index string.
-#[inline]
-pub fn h3_is_valid_str(hex: &str) -> bool {
-    grid_is_valid_str(GridKind::H3, hex)
+grid_cell_scalar_compat! {
+    grid: GridKind::A5,
+    name: "A5",
+    resolution_range: "0..=30",
+    to_string: a5_to_string,
+    to_lat: a5_to_lat,
+    to_lng: a5_to_lng,
+    get_resolution: a5_get_resolution,
+    is_valid_u64: a5_is_valid_u64,
+    is_valid_str: a5_is_valid_str,
+    to_wkb_u64: a5_to_wkb_u64,
+    to_wkb_str: a5_to_wkb_str,
+    cell_to_parent_u64: a5_cell_to_parent_u64,
+    cell_to_parent_str: a5_cell_to_parent_str
 }
 
-/// Serialize a 64-bit H3 cell index to an OGC Well-Known Binary (WKB) 2D Polygon.
-#[inline]
-pub fn h3_to_wkb_u64(cell: u64) -> Option<Vec<u8>> {
-    grid_to_wkb_u64(GridKind::H3, cell)
+grid_polygon_scalar_compat! {
+    grid: GridKind::A5,
+    name: "A5",
+    resolution_range: "0..=30",
+    polygon_to_cells_wkb: a5_polygon_to_cells_wkb,
+    polygon_to_cells_wkb_into: a5_polygon_to_cells_wkb_into
 }
 
-/// Serialize a hexadecimal H3 cell index string to an OGC Well-Known Binary (WKB) 2D Polygon.
-#[inline]
-pub fn h3_to_wkb_str(hex: &str) -> Option<Vec<u8>> {
-    let cell = parse_hex_u64(hex)?;
-    h3_to_wkb_u64(cell)
-}
+/// Upper bound on the number of cells a polygon fill may return for any supported grid
+/// (80 MB of `u64`s). Backend-specific estimates reject a polygon far too large for the
+/// requested resolution before generation instead of exhausting memory.
+pub const POLYGON_TO_CELLS_MAX_CELLS: usize = 10_000_000;
 
-/// Compute the parent H3 cell index at `parent_res` (`0..=15`) for a 64-bit H3 cell index.
-#[inline]
-pub fn h3_cell_to_parent_u64(cell: u64, parent_res: i64) -> Option<u64> {
-    grid_cell_to_parent_u64(GridKind::H3, cell, parent_res)
-}
-
-/// Compute the parent H3 cell hex string at `parent_res` (`0..=15`) for a hexadecimal H3 cell string.
-#[inline]
-pub fn h3_cell_to_parent_str(hex: &str, parent_res: i64) -> Option<String> {
-    let cell = parse_hex_u64(hex)?;
-    let parent = h3_cell_to_parent_u64(cell, parent_res)?;
-    h3_to_string(parent)
-}
-
-/// Upper bound on the number of cells a single `h3_polygon_to_cells` call may return
-/// (80 MB of `u64`s). Checked against h3o's pre-tiling estimate, so a polygon far too large
-/// for the requested resolution fails fast instead of exhausting memory.
-pub const H3_POLYGON_TO_CELLS_MAX_CELLS: usize = 10_000_000;
+/// Backwards-compatible name for [`POLYGON_TO_CELLS_MAX_CELLS`], from when polygon fills
+/// were H3-only. New code should use the grid-neutral name.
+pub const H3_POLYGON_TO_CELLS_MAX_CELLS: usize = POLYGON_TO_CELLS_MAX_CELLS;
 
 /// Containment modes accepted by polygon fills, as `(name, mode)` pairs.
 ///
@@ -226,47 +355,21 @@ pub fn parse_containment_mode(s: &str) -> Option<ContainmentMode> {
         .map(|&(_, mode)| mode)
 }
 
-/// Why [`h3_polygon_to_cells_wkb`] produced no cell list.
+/// Why a polygon fill produced no cell list.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolygonToCellsError {
-    /// Resolution outside the grid's range (`0..=15` for H3).
+    /// Resolution outside the grid's range.
     #[error("resolution {0} is outside the grid's range")]
     InvalidResolution(i64),
     /// Input is not a valid WKB `POLYGON` / `MULTIPOLYGON` with finite coordinates.
     #[error("invalid polygon geometry: {0}")]
     InvalidGeometry(&'static str),
-    /// h3o's estimate exceeds [`H3_POLYGON_TO_CELLS_MAX_CELLS`].
+    /// The backend's estimate exceeds [`POLYGON_TO_CELLS_MAX_CELLS`].
     #[error(
         "polygon would produce up to {estimate} cells, above the limit of {limit}; \
          use a coarser resolution or split the polygon"
     )]
     TooManyCells { estimate: usize, limit: usize },
-}
-
-/// Fill a WKB `POLYGON` / `MULTIPOLYGON` (WGS84 longitude/latitude degrees) with H3 cells
-/// at `res` (`0..=15`) using h3o's polyfill and the given containment `mode`.
-///
-/// Returns the cells sorted ascending and deduplicated; an empty geometry yields an empty list.
-pub fn h3_polygon_to_cells_wkb(
-    wkb: &[u8],
-    res: i64,
-    mode: ContainmentMode,
-) -> Result<Vec<u64>, PolygonToCellsError> {
-    let mut cells = Vec::new();
-    h3_polygon_to_cells_wkb_into(wkb, res, mode, &mut cells)?;
-    Ok(cells)
-}
-
-/// [`h3_polygon_to_cells_wkb`] writing into a caller-supplied buffer, so a
-/// caller handling many rows can reuse one allocation. `out` is cleared first;
-/// on error its contents are unspecified.
-pub fn h3_polygon_to_cells_wkb_into(
-    wkb: &[u8],
-    res: i64,
-    mode: ContainmentMode,
-    out: &mut Vec<u64>,
-) -> Result<(), PolygonToCellsError> {
-    grid_polygon_to_cells_wkb_into(GridKind::H3, wkb, res, mode, out)
 }
 
 fn fill_h3(
@@ -283,10 +386,10 @@ fn fill_h3(
         .add_batch(multi)
         .map_err(|_| PolygonToCellsError::InvalidGeometry("non-finite coordinates"))?;
     let estimate = tiler.coverage_size_hint();
-    if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
+    if estimate > POLYGON_TO_CELLS_MAX_CELLS {
         return Err(PolygonToCellsError::TooManyCells {
             estimate,
-            limit: H3_POLYGON_TO_CELLS_MAX_CELLS,
+            limit: POLYGON_TO_CELLS_MAX_CELLS,
         });
     }
     out.extend(tiler.into_coverage().map(u64::from));
@@ -350,7 +453,7 @@ pub fn grid_cell_to_parent_u64(grid: GridKind, cell: u64, parent_res: i64) -> Op
 ///
 /// S2 and HEALPix cells are tested against the polygon in lon/lat degrees, the model
 /// their geometry is published in. The original polygon bounds are used to check
-/// [`H3_POLYGON_TO_CELLS_MAX_CELLS`] before descent, including for antimeridian splits.
+/// [`POLYGON_TO_CELLS_MAX_CELLS`] before descent, including for antimeridian splits.
 pub fn grid_polygon_to_cells_wkb_into(
     grid: GridKind,
     wkb: &[u8],
@@ -405,115 +508,10 @@ pub fn grid_polygon_to_cells_into(
     result
 }
 
-/// Convert a 64-bit A5 cell index into its canonical lowercase hexadecimal string.
-/// Returns `None` if `cell` is `0`.
-#[inline]
-pub fn a5_to_string(cell: u64) -> Option<String> {
-    h3_to_string(cell)
-}
-
-/// Parse a hexadecimal A5 string into a 64-bit unsigned integer.
-#[inline]
-pub fn try_string_to_a5(hex: &str) -> Option<u64> {
-    parse_hex_u64(hex)
-}
-
-/// Parse a hexadecimal A5 string into a 64-bit unsigned integer, returning `0` on failure.
-#[inline]
-pub fn string_to_a5(hex: &str) -> u64 {
-    parse_hex_u64(hex).unwrap_or(0)
-}
-
 /// Index a WGS84 `(lon, lat)` coordinate (in degrees) to an A5 cell at `res` (`0..=30`).
 #[inline]
 pub fn a5_lonlat_to_cell(lon: f64, lat: f64, res: i64) -> Option<u64> {
     grid_lonlat_to_cell(GridKind::A5, lon, lat, res)
-}
-
-/// Extract the centroid latitude (in degrees, WGS84) of an A5 cell index.
-/// Returns `f64::NAN` if `cell` is not a valid A5 index.
-#[inline]
-pub fn a5_to_lat(cell: u64) -> f64 {
-    grid_to_lat(GridKind::A5, cell)
-}
-
-/// Extract the centroid longitude (in degrees, WGS84) of an A5 cell index.
-/// Returns `f64::NAN` if `cell` is not a valid A5 index.
-#[inline]
-pub fn a5_to_lng(cell: u64) -> f64 {
-    grid_to_lng(GridKind::A5, cell)
-}
-
-/// Extract the A5 resolution (`0..=30`) of a 64-bit A5 cell index, or `-1` if invalid.
-#[inline]
-pub fn a5_get_resolution(cell: u64) -> i64 {
-    grid_get_resolution(GridKind::A5, cell)
-}
-
-/// Return `true` if `cell` is a valid 64-bit A5 cell index.
-#[inline]
-pub fn a5_is_valid_u64(cell: u64) -> bool {
-    GridKind::A5.is_valid(cell)
-}
-
-/// Return `true` if `hex` is a valid hexadecimal A5 cell index string.
-#[inline]
-pub fn a5_is_valid_str(hex: &str) -> bool {
-    grid_is_valid_str(GridKind::A5, hex)
-}
-
-/// Serialize a 64-bit A5 cell index to an OGC Well-Known Binary (WKB) 2D Polygon.
-#[inline]
-pub fn a5_to_wkb_u64(cell: u64) -> Option<Vec<u8>> {
-    grid_to_wkb_u64(GridKind::A5, cell)
-}
-
-/// Serialize a hexadecimal A5 cell index string to an OGC Well-Known Binary (WKB) 2D Polygon.
-#[inline]
-pub fn a5_to_wkb_str(hex: &str) -> Option<Vec<u8>> {
-    let cell = parse_hex_u64(hex)?;
-    a5_to_wkb_u64(cell)
-}
-
-/// Compute the parent A5 cell index at `parent_res` (`0..=30`) for a 64-bit A5 cell index.
-#[inline]
-pub fn a5_cell_to_parent_u64(cell: u64, parent_res: i64) -> Option<u64> {
-    grid_cell_to_parent_u64(GridKind::A5, cell, parent_res)
-}
-
-/// Compute the parent A5 cell hex string at `parent_res` (`0..=30`) for a hexadecimal A5 cell string.
-#[inline]
-pub fn a5_cell_to_parent_str(hex: &str, parent_res: i64) -> Option<String> {
-    let cell = parse_hex_u64(hex)?;
-    let parent = a5_cell_to_parent_u64(cell, parent_res)?;
-    a5_to_string(parent)
-}
-
-/// Fill a WKB `POLYGON` / `MULTIPOLYGON` (WGS84 longitude/latitude degrees) with A5 cells
-/// at `res` (`0..=30`) using `a5::polygon_to_cells` and the given containment `mode`.
-///
-/// Returns the cells sorted ascending and deduplicated; an empty geometry yields an empty list.
-/// A conservative bounding-cap and boundary-sampling budget rejects oversized
-/// requests before generation. Thin/concave polygons may need to be split even
-/// when their final cell count would be below the limit.
-pub fn a5_polygon_to_cells_wkb(
-    wkb: &[u8],
-    res: i64,
-    mode: ContainmentMode,
-) -> Result<Vec<u64>, PolygonToCellsError> {
-    let mut cells = Vec::new();
-    a5_polygon_to_cells_wkb_into(wkb, res, mode, &mut cells)?;
-    Ok(cells)
-}
-
-/// [`a5_polygon_to_cells_wkb`] writing into a caller-supplied buffer.
-pub fn a5_polygon_to_cells_wkb_into(
-    wkb: &[u8],
-    res: i64,
-    mode: ContainmentMode,
-    out: &mut Vec<u64>,
-) -> Result<(), PolygonToCellsError> {
-    grid_polygon_to_cells_wkb_into(GridKind::A5, wkb, res, mode, out)
 }
 
 fn a5_fill_polygons(
@@ -579,10 +577,10 @@ fn a5_fill_polygons(
             cells.retain(|&cell| a5_boundary_contained(cell, &prepared));
         }
 
-        if out.len().saturating_add(cells.len()) > H3_POLYGON_TO_CELLS_MAX_CELLS {
+        if out.len().saturating_add(cells.len()) > POLYGON_TO_CELLS_MAX_CELLS {
             return Err(PolygonToCellsError::TooManyCells {
                 estimate: out.len().saturating_add(cells.len()),
-                limit: H3_POLYGON_TO_CELLS_MAX_CELLS,
+                limit: POLYGON_TO_CELLS_MAX_CELLS,
             });
         }
         out.extend(cells);
@@ -614,10 +612,10 @@ fn prepare_a5_polygon(
 }
 
 fn check_a5_cell_limit(estimate: usize) -> Result<(), PolygonToCellsError> {
-    if estimate > H3_POLYGON_TO_CELLS_MAX_CELLS {
+    if estimate > POLYGON_TO_CELLS_MAX_CELLS {
         Err(PolygonToCellsError::TooManyCells {
             estimate,
-            limit: H3_POLYGON_TO_CELLS_MAX_CELLS,
+            limit: POLYGON_TO_CELLS_MAX_CELLS,
         })
     } else {
         Ok(())
@@ -765,6 +763,8 @@ mod tests {
 
     #[test]
     fn test_scalar_ops_roundtrip_and_validity() {
+        assert_eq!(H3_POLYGON_TO_CELLS_MAX_CELLS, POLYGON_TO_CELLS_MAX_CELLS);
+
         let valid_u64 = 0x8828308281fffffu64;
         assert!(h3_is_valid_u64(valid_u64));
         assert!(!h3_is_valid_u64(0));
@@ -1032,9 +1032,9 @@ mod tests {
     fn a5_expansion_budget_checks_descendants_without_allocating() {
         let root = GridKind::A5.cell_at(0., 0., 0).unwrap();
         let covering = [root, a5::core::compaction_marker::compaction_marker(1)];
-        assert!(check_a5_expansion_budget(&covering, 1, H3_POLYGON_TO_CELLS_MAX_CELLS - 5).is_ok());
-        assert!(check_a5_expansion_budget(&[root], 1, H3_POLYGON_TO_CELLS_MAX_CELLS - 5).is_ok());
-        assert!(check_a5_expansion_budget(&[root], 1, H3_POLYGON_TO_CELLS_MAX_CELLS - 4).is_err());
+        assert!(check_a5_expansion_budget(&covering, 1, POLYGON_TO_CELLS_MAX_CELLS - 5).is_ok());
+        assert!(check_a5_expansion_budget(&[root], 1, POLYGON_TO_CELLS_MAX_CELLS - 5).is_ok());
+        assert!(check_a5_expansion_budget(&[root], 1, POLYGON_TO_CELLS_MAX_CELLS - 4).is_err());
         assert!(matches!(
             check_a5_expansion_budget(&[root], 30, 0),
             Err(PolygonToCellsError::TooManyCells { .. })
@@ -1049,12 +1049,8 @@ mod tests {
         assert!(compacted
             .iter()
             .any(|&cell| a5::core::compaction_marker::is_compaction_marker(cell)));
-        check_a5_expansion_budget(
-            &compacted,
-            5,
-            H3_POLYGON_TO_CELLS_MAX_CELLS - children.len(),
-        )
-        .unwrap();
+        check_a5_expansion_budget(&compacted, 5, POLYGON_TO_CELLS_MAX_CELLS - children.len())
+            .unwrap();
         let mut expanded = a5::uncompact(&compacted).unwrap();
         let mut expected = children;
         expanded.sort_unstable();

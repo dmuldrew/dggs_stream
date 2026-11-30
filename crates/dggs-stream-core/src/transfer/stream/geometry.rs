@@ -30,7 +30,7 @@ fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolution: u8) -> f
 /// Diameter (metres) of the largest spherical cap whose cell estimate stays inside the
 /// A5 fill budget, with a safety factor.
 fn a5_max_cap_diameter_m(grid: GridKind, resolution: u8) -> f64 {
-    let budget_cells = (H3_POLYGON_TO_CELLS_MAX_CELLS / 4) as f64;
+    let budget_cells = (POLYGON_TO_CELLS_MAX_CELLS / 4) as f64;
     let max_cap_area_m2 = budget_cells * grid.area_m2(resolution);
     2.0 * (max_cap_area_m2 / std::f64::consts::PI).sqrt() * 0.7
 }
