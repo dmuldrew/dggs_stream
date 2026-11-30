@@ -289,7 +289,11 @@ struct SweepSegment {
 }
 
 fn lex_cmp(a: Coord<f64>, b: Coord<f64>) -> Ordering {
-    a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+    // Inputs have finite coordinates. Use geometric equality for event order,
+    // so signed zero cannot separate two endpoints on the same sweep line.
+    a.y.partial_cmp(&b.y)
+        .unwrap()
+        .then_with(|| a.x.partial_cmp(&b.x).unwrap())
 }
 
 /// Pairs of parts whose boundaries touch, found with a Shamos-Hoey sweep. Only
@@ -686,6 +690,15 @@ mod tests {
             }
         }
         (invalid, contacts)
+    }
+
+    #[test]
+    fn sweep_finds_shared_edges_with_signed_zero_latitudes() {
+        let south = Rect::new((150.0, -20.0), (180.0, -0.0));
+        let north = Rect::new((140.0, 0.0), (180.0, 20.0));
+        let multi = MultiPolygon::new(vec![south.to_polygon(), north.to_polygon()]);
+        assert!(brute_force(&multi).0);
+        assert!(boundary_contacts(&multi, &[(0, south), (1, north)]).is_none());
     }
 
     #[test]
