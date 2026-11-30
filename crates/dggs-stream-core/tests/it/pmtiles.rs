@@ -528,7 +528,7 @@ fn explicit_grid_skips_a_foreign_named_cell_column() {
     let input = dir.path().join("cells.parquet");
     let output = dir.path().join("cells.pmtiles");
     let schema =
-        parse_message_type("message cells { REQUIRED INT64 h3_index; REQUIRED INT64 cell; }")
+        parse_message_type("message cells { REQUIRED INT64 cell; REQUIRED INT64 h3_index; }")
             .unwrap();
     let mut writer = SerializedFileWriter::new(
         File::create(&input).unwrap(),
@@ -539,12 +539,12 @@ fn explicit_grid_skips_a_foreign_named_cell_column() {
     let mut group = writer.next_row_group().unwrap();
     let mut col = group.next_column().unwrap().unwrap();
     col.typed::<Int64Type>()
-        .write_batch(&[h3_cell as i64], None, None)
+        .write_batch(&[s2_cell], None, None)
         .unwrap();
     col.close().unwrap();
     let mut col = group.next_column().unwrap().unwrap();
     col.typed::<Int64Type>()
-        .write_batch(&[s2_cell], None, None)
+        .write_batch(&[h3_cell as i64], None, None)
         .unwrap();
     col.close().unwrap();
     group.close().unwrap();
@@ -563,7 +563,7 @@ fn explicit_grid_skips_a_foreign_named_cell_column() {
         .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{h3_cell:x}")))));
 
     // Without an override, the grid-specific column still wins over the
-    // ambiguous generic column even when the generic one is later in the schema.
+    // ambiguous generic column even when the generic one appears first.
     let inferred_output = dir.path().join("inferred.pmtiles");
     PmtilesTiler::process_parquet_to_pmtiles(&input, &inferred_output, None).unwrap();
     assert_eq!(
