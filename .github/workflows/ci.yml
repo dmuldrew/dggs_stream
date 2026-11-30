@@ -548,7 +548,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run tests
-        run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-cli -p dggs-stream-python -p dggs-stream-pg --lib --tests
+        run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-cli -p dggs-stream-python -p dggs-stream-pg -p dggs-stream-test-support --lib --tests
 
       - name: Run pg-extension tests
         run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-pg --features pg-extension --lib --tests
