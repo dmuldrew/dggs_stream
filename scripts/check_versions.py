@@ -45,7 +45,7 @@ def check(root, metadata, ref=""):
         # The extension under its former name, kept for existing installs.
         ("crates/dggs-stream-pg/raster_h3.control", r"^default_version\s*=\s*'([^']+)'"),
         ("packaging/duckdb-community/description.yml", r"^  version:\s*(\S+)"),
-        ("crates/dggs-stream-pg/src/fmgr.rs", r'version: c"([^"]+)"\.as_ptr\(\)'),
+        ("crates/dggs-stream-pg/src/fmgr/magic.rs", r'version: c"([^"]+)"\.as_ptr\(\)'),
     ]
     for path, pattern in fields:
         try:

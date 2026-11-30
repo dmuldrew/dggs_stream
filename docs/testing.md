@@ -374,7 +374,7 @@ See [Python & Polars](engines/python-polars.md).
 | :--- | :--- |
 | [`pg/srf.rs`](../crates/dggs-stream-pg/tests/it/srf.rs) (4) | `PgCategoricalSrf` with resolution, CRS, NoData and bbox options against `CategoricalBatchReader`; the `pg_srf_continuous_*` C-ABI lifecycle with options, WKB (including the full 189-byte boundary of an odd-resolution pentagon) and hex columns, NULL handles and errors. |
 | [`pg/fmgr.rs`](../crates/dggs-stream-pg/tests/it/fmgr.rs) (8, `pg-extension` only) | The V1 `fmgr` entry points in process, against server stand-ins in [`pg/fmgr/server.rs`](../crates/dggs-stream-pg/tests/it/fmgr/server.rs) (`palloc`, `funcapi` multi-call helpers, reset callbacks): `pg_h3_to_string`, `pg_string_to_h3` (1- and 4-byte varlena headers), `pg_h3_is_valid_text`, `pg_h3_to_wkb`, the finfo records and magic block, and the categorical and continuous value-per-call SRFs against core output, including state release on early termination. Error reporting (`ereport` longjmps) is left to `root/pg_extension_e2e.rs`. The SRFs raise a `WARNING` when failed transforms drop samples. |
-| Unit: `dggs-stream-pg` (4 + 3 in `fmgr.rs`) | SRF iterators. The `fmgr.rs` tests only compile with `--features pg-extension`. |
+| Unit: `dggs-stream-pg` (4 + 3 in `fmgr/magic.rs` / `fmgr/srf.rs`) | SRF iterators. The `fmgr` tests only compile with `--features pg-extension`. |
 | [`root/pg_extension_e2e.rs`](../tests/it/pg_extension_e2e.rs) (1, ignored) | Builds the PostgreSQL module in Docker, loads it into `postgres:<major>` for each `DGGS_STREAM_PG_VERSIONS`, compares `psql` output with in-process SRFs and checks that bad `bbox`/`h3_res` raise SQL errors without breaking the session. |
 
 Also covered elsewhere: cross-engine parity in [§24](#24-cross-engine-parity).
@@ -624,7 +624,7 @@ Use `--release` for anything that streams real data; debug builds are much slowe
 | `pg_extension_e2e::pg_extension_in_real_server` (root) | `#[ignore]`; needs Docker | `cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture` (`DGGS_STREAM_PG_VERSIONS=14,16,18`, `DGGS_STREAM_PG_E2E_KEEP=1`) |
 | 4 × `codecs` LZW Hawaii parity, 2 × `horizon_streaming` Hawaii aggregation (core) | `#[ignore]`; need `data/CFL_HI.tif` / `data/LF2024_FBFM40_HI.tif` | Download the datasets into the workspace-root `data/`, then `-- --ignored`. They fail explicitly if the files are missing. |
 | `super_sampling::benchmark_supersampling` (core) | `#[ignore]` | `cargo test --release -p dggs-stream-core --test it benchmark_supersampling -- --ignored --nocapture` |
-| `pg/fmgr.rs` (8) and the `fmgr.rs` unit tests | `--features pg-extension`; needs `DGGS_STREAM_PG_MAJOR` or `pg_config` on `PATH` | `DGGS_STREAM_PG_MAJOR=16 cargo test -p dggs-stream-pg --features pg-extension` |
+| `pg/fmgr.rs` (8) and the unit tests in `fmgr/magic.rs` / `fmgr/srf.rs` | `--features pg-extension`; needs `DGGS_STREAM_PG_MAJOR` or `pg_config` on `PATH` | `DGGS_STREAM_PG_MAJOR=16 cargo test -p dggs-stream-pg --features pg-extension` |
 | `sedona/sedona.rs` (5) | `--features sedona-e2e`; compiles SedonaDB from git | `cargo test --features sedona-e2e` in `crates/dggs-stream-sedona` |
 | `examples/sedona_spark/tests` | Skipped unless PySpark, Apache Sedona (Python package and jars), `dggs_stream` and NumPy are importable, so they run only in the `sedona` image | See [Running the Tests](#running-the-tests); the demo alone: `docker compose up --build sedona`, then `docker compose exec sedona python3 /opt/dggs_stream/examples/dggs_stream_spark_demo.py --verify` |
 | DuckDB part of `multi_engine_e2e` | Skipped when `duckdb --version` fails | Put the DuckDB CLI on `PATH` |
@@ -672,7 +672,7 @@ name any branch, even one without the file.
 - CI runs the Spark tests in local mode (`local[2]`). They also pass (23/23) on the local
   multi-container standalone cluster of the `spark-cluster` Compose profile, with executors
   in separate containers, but that is run by hand, and no test runs on separate machines.
-- The `fmgr.rs` unit tests and `pg/fmgr.rs` only build with `--features pg-extension`.
+- The `fmgr` unit tests and `pg/fmgr.rs` only build with `--features pg-extension`.
 - EPSG:6933 and EPSG:7856 have no coverage tests.
 
 
