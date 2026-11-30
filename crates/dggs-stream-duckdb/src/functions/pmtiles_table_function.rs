@@ -517,3 +517,37 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::h3_column_or_legacy_first;
+    use parquet::data_type::Int64Type;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+
+    #[test]
+    fn legacy_fallback_names_a_custom_first_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom.parquet");
+        let schema = parse_message_type("message cells { REQUIRED INT64 id; }").unwrap();
+        let mut writer = SerializedFileWriter::new(
+            std::fs::File::create(&path).unwrap(),
+            schema.into(),
+            Default::default(),
+        )
+        .unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<Int64Type>()
+            .write_batch(&[42], None, None)
+            .unwrap();
+        col.close().unwrap();
+        group.close().unwrap();
+        writer.close().unwrap();
+
+        assert_eq!(
+            h3_column_or_legacy_first(path.to_str().unwrap(), None),
+            Some("id".to_string())
+        );
+    }
+}
