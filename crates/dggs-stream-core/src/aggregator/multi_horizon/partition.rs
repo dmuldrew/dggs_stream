@@ -533,12 +533,6 @@ pub(crate) struct BoundaryClassifier {
 }
 
 impl BoundaryClassifier {
-    /// Index the chunks of `mosaic` (the full, unrestricted mosaic) outside `partition`.
-    #[allow(dead_code)]
-    pub(crate) fn new(mosaic: &MosaicReader, partition: &ScanPartition) -> Self {
-        Self::with_grid(mosaic, partition, GridKind::H3)
-    }
-
     /// Index the chunks of `mosaic` outside `partition` for `grid`.
     pub(crate) fn with_grid(
         mosaic: &MosaicReader,
@@ -775,10 +769,16 @@ mod tests {
                     let Some(rect) = cell_box_for(grid, cell, false) else {
                         continue; // conservative boundary classification is always safe
                     };
+                    let center_lat = grid.center_lat_lng(cell).unwrap().0;
+                    let radius = crate::pmtiles::max_cell_radius_deg(grid, res);
                     for (lon, lat) in points {
                         assert!(
                             lon >= rect[0] && lon <= rect[2] && lat >= rect[1] && lat <= rect[3],
                             "{grid} res {res} cell {cell:x}: dense edge point ({lat}, {lon}) leaves classifier box {rect:?}"
+                        );
+                        assert!(
+                            (lat - center_lat).abs() <= radius * (1.0 + 1e-12),
+                            "{grid} res {res} cell {cell:x}: dense edge latitude {lat} is farther than radius {radius} from center {center_lat}"
                         );
                         checked += 1;
                     }

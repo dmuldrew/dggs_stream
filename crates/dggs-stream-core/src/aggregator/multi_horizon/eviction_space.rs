@@ -137,9 +137,10 @@ impl EvictionSpace {
         matches!(self, Self::Rows(_))
     }
 
-    /// Keys of `cell_u64` (H3). Never larger than the value of any point of the
+    /// H3 keys of `cell_u64`. Never larger than the value of any point of the
     /// cell; non-finite geometry yields `-inf`, so the cell stays until the end.
-    pub fn cell_keys(&self, cell_u64: u64) -> CellKeys {
+    /// Grid-aware callers use [`Self::cell_keys_for`].
+    pub fn h3_cell_keys(&self, cell_u64: u64) -> CellKeys {
         self.cell_keys_for(GridKind::H3, cell_u64)
     }
 

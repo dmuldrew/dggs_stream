@@ -191,12 +191,6 @@ macro_rules! impl_horizon_streamer_facade {
                 }
             }
 
-            /// Target grid resolutions.
-            #[inline(always)]
-            pub fn resolutions(&self) -> &[h3o::Resolution] {
-                self.inner.resolutions()
-            }
-
             /// Target grid resolution integer levels.
             #[inline(always)]
             pub fn resolution_u8s(&self) -> &[u8] {

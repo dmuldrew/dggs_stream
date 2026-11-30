@@ -1,4 +1,4 @@
-//! One-level logical H3 child-to-parent compaction.
+//! One-level logical child-to-parent compaction.
 //!
 //! Final cells are grouped by logical parent. A group emits its parent record
 //! once all six (pentagon) or seven children have arrived. Otherwise it is
@@ -98,14 +98,15 @@ pub struct HierarchicalCompactor<K: HorizonStreamKernel> {
 }
 
 impl<K: HorizonStreamKernel> HierarchicalCompactor<K> {
-    /// Initialize a new hierarchical compactor without a byte limit.
-    pub fn new(enabled: bool) -> Self {
-        Self::with_byte_limit(enabled, usize::MAX)
+    /// Initialize an H3 hierarchical compactor without a byte limit. Grid-aware
+    /// callers use [`Self::with_grid_and_byte_limit`].
+    pub fn new_h3(enabled: bool) -> Self {
+        Self::with_grid_and_byte_limit(GridKind::H3, enabled, usize::MAX)
     }
 
-    /// Initialize a compactor that decomposes groups early once its estimated
-    /// pending state exceeds `byte_limit`.
-    pub fn with_byte_limit(enabled: bool, byte_limit: usize) -> Self {
+    /// Initialize an H3 compactor that decomposes groups early once its
+    /// estimated pending state exceeds `byte_limit`.
+    pub fn with_h3_byte_limit(enabled: bool, byte_limit: usize) -> Self {
         Self::with_grid_and_byte_limit(GridKind::H3, enabled, byte_limit)
     }
 
@@ -124,7 +125,7 @@ impl<K: HorizonStreamKernel> HierarchicalCompactor<K> {
         }
     }
 
-    /// Whether hierarchical 7-cell compaction is active.
+    /// Whether hierarchical child-to-parent compaction is active.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
@@ -476,7 +477,7 @@ mod tests {
     #[test]
     fn heap_completion_matches_scan_semantics() {
         let k = kernel();
-        let mut compactor = HierarchicalCompactor::<ContinuousKernel>::new(true);
+        let mut compactor = HierarchicalCompactor::<ContinuousKernel>::new_h3(true);
         let mut output = OutputBuffer::with_capacity(16);
         let groups = parents(40);
         let mut south = HashMap::new();
@@ -545,7 +546,8 @@ mod tests {
     fn byte_limit_decomposes_groups_and_preserves_every_cell() {
         let k = kernel();
         let limit = 16 * 1024;
-        let mut compactor = HierarchicalCompactor::<ContinuousKernel>::with_byte_limit(true, limit);
+        let mut compactor =
+            HierarchicalCompactor::<ContinuousKernel>::with_h3_byte_limit(true, limit);
         let mut output = OutputBuffer::with_capacity(16);
         let groups = parents(400);
         let mut pushed = 0;

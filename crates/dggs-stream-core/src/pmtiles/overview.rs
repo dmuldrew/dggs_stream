@@ -38,7 +38,7 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
     }
 
     fn push(&mut self, key: u64, value: A) -> io::Result<()> {
-        self.map.merge_owned(key, value);
+        self.map.merge_owned_without_eviction(key, value);
         if self.map.estimated_bytes() >= self.budget {
             self.runs.push_sorted(self.map.take_sorted())?;
         }

@@ -135,7 +135,7 @@ pub trait RecordStreamer {
     /// Check if the stream has finished processing all raster chunks and drained all records
     fn is_finished(&self) -> bool;
 
-    /// Target H3 resolution levels
+    /// Target grid resolution levels
     fn resolution_u8s(&self) -> &[u8];
 
     /// Optional spatial bounding box in WGS84 [min_lon, min_lat, max_lon, max_lat]
@@ -257,11 +257,6 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         }
     }
 
-    /// Target H3 resolutions
-    pub fn resolutions(&self) -> &[Resolution] {
-        &self.resolutions
-    }
-
     /// Spatial grid system used by this streamer
     pub fn grid(&self) -> GridKind {
         self.grid
@@ -272,7 +267,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         self.output_policy
     }
 
-    /// Target resolution integer levels
+    /// Target grid resolution integer levels
     pub fn resolution_u8s(&self) -> &[u8] {
         &self.resolution_u8s
     }
