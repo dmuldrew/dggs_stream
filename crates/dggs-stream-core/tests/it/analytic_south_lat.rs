@@ -374,6 +374,12 @@ fn random_unit(state: &mut u64) -> f64 {
 fn deterministic_random_edge_cases_keep_grid_hierarchy_and_south_bounds() {
     for grid in GridKind::ALL {
         for res in [0, 1, 3, grid.max_resolution().min(8)] {
+            let south_pole = grid.cell_at(-90.0, 0.0, res).unwrap();
+            assert_eq!(
+                compute_cell_south_lat_for(grid, south_pole),
+                -90.0,
+                "{grid} res {res}: exact south-pole cell"
+            );
             let mut seed = 0x9e37_79b9_7f4a_7c15_u64 ^ (u64::from(res) << 32) ^ (grid as u64);
             for i in 0..24 {
                 let lat = match i % 3 {
