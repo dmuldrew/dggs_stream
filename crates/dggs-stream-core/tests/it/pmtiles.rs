@@ -481,6 +481,41 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
 }
 
 #[test]
+fn explicit_grid_does_not_read_an_unrelated_property_as_cells() {
+    use parquet::{
+        data_type::Int64Type, file::writer::SerializedFileWriter,
+        schema::parser::parse_message_type,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("properties.parquet");
+    let output = dir.path().join("properties.pmtiles");
+    let schema = parse_message_type("message cells { REQUIRED INT64 value; }").unwrap();
+    let mut writer = SerializedFileWriter::new(
+        File::create(&input).unwrap(),
+        schema.into(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>()
+        .write_batch(&[42], None, None)
+        .unwrap();
+    col.close().unwrap();
+    group.close().unwrap();
+    writer.close().unwrap();
+
+    let error =
+        PmtilesTiler::process_parquet_to_pmtiles_for(&input, &output, None, Some(GridKind::S2))
+            .unwrap_err();
+    assert!(
+        error.to_string().contains("No identifiable cell column"),
+        "{error}"
+    );
+}
+
+#[test]
 fn explicit_grid_skips_a_foreign_named_cell_column() {
     use parquet::{
         data_type::Int64Type, file::writer::SerializedFileWriter,

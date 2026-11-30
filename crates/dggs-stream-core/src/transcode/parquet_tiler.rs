@@ -225,22 +225,14 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
             })
         };
-        let unknown = || {
-            schema
-                .columns()
-                .iter()
-                .position(|field| GridKind::from_cell_column_name(field.name()).is_none())
-        };
-        if let Some(g) = grid_override {
-            // With a grid given, prefer its own columns, then generic/unknown
-            // columns; never choose another grid's named column.
+        let selected = if let Some(g) = grid_override {
+            // With a grid given, prefer its own columns, then generic columns;
+            // never choose another grid's named column or an unrelated property.
             schema
                 .columns()
                 .iter()
                 .position(|field| GridKind::from_cell_column_name(field.name()) == Some(g))
                 .or_else(generic)
-                .or_else(unknown)
-                .unwrap_or(0)
         } else {
             // Without one, a grid-specific name anywhere is unambiguous evidence;
             // use it before generic names, which will fail below without an override.
@@ -249,9 +241,21 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 .iter()
                 .position(|field| GridKind::from_cell_column_name(field.name()).is_some())
                 .or_else(generic)
-                .or_else(unknown)
-                .unwrap_or(0)
-        }
+        };
+        selected.ok_or_else(|| {
+            let available = schema
+                .columns()
+                .iter()
+                .map(|field| field.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "No identifiable cell column found in Parquet file; pass the cell column explicitly (available columns: {available})"
+                ),
+            )
+        })?
     };
     let column_name = schema
         .columns()
