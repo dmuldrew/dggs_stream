@@ -192,6 +192,56 @@ pub(super) fn interpolate_margins(
     (reach.rows, reach.cols)
 }
 
+/// Columns an `Interpolate` block's window reads.
+pub(super) struct WindowCols {
+    /// The window's column range.
+    pub(super) cols: Range<u32>,
+    /// Columns inside `cols` that no stencil or tap of the block reaches, left unread.
+    pub(super) gap: Option<Range<u32>>,
+    /// Samples and taps wrap across the raster's west/east edge.
+    pub(super) wraps: bool,
+}
+
+/// Columns of the window an `Interpolate` block reads: its own columns plus
+/// `col_margin` on each side, clamped to the raster. On a tile spanning 360° of
+/// longitude ([`wraps_longitude`]), a block whose margin crosses the west or east edge
+/// reads the margin's columns at the other edge too, so stencils and kernel taps can
+/// wrap across the seam: the window spans the full row width and leaves the columns
+/// between the two edges unread. Window loading and prefetch planning must agree, so
+/// both use this.
+pub(super) fn interpolate_window_cols(
+    tile: &TileDescriptor,
+    cols: &Range<u32>,
+    col_margin: u32,
+) -> WindowCols {
+    let width = tile.reader.metadata.width;
+    let end = cols.end.saturating_add(col_margin);
+    let west_overhang = col_margin.saturating_sub(cols.start);
+    let east_overhang = end.saturating_sub(width);
+    if (west_overhang > 0 || east_overhang > 0) && wraps_longitude(tile) {
+        // Needed: the block plus margins, and each overhang wrapped to the other edge.
+        let needed_lo = cols.start.saturating_sub(col_margin);
+        let needed_hi = end.min(width);
+        let gap = if west_overhang > 0 && east_overhang > 0 {
+            None
+        } else if west_overhang > 0 {
+            Some(needed_hi..width.saturating_sub(west_overhang))
+        } else {
+            Some(east_overhang..needed_lo)
+        };
+        return WindowCols {
+            cols: 0..width,
+            gap: gap.filter(|g| g.start < g.end),
+            wraps: true,
+        };
+    }
+    WindowCols {
+        cols: cols.start.saturating_sub(col_margin)..end.min(width),
+        gap: None,
+        wraps: false,
+    }
+}
+
 /// The row and column margins of an `Interpolate` block, and the row margin the sub-cell
 /// stencil needs before the window budget caps it.
 pub(super) struct InterpolateReach {
@@ -412,14 +462,17 @@ pub(super) fn plan_run_chunk_misses(
             blocks_covered += 1;
             continue;
         }
-        let (raw_rows, raw_cols) = match mode {
-            TransferMode::Interpolate(_) => (
-                block.rows.start.saturating_sub(row_margin)
-                    ..block.rows.end.saturating_add(row_margin),
-                block.cols.start.saturating_sub(col_margin)
-                    ..block.cols.end.saturating_add(col_margin),
-            ),
-            TransferMode::Overlay { .. } => (block.rows.clone(), block.cols.clone()),
+        let (raw_rows, raw_cols, gap) = match mode {
+            TransferMode::Interpolate(_) => {
+                let window = interpolate_window_cols(tile, &block.cols, col_margin);
+                (
+                    block.rows.start.saturating_sub(row_margin)
+                        ..block.rows.end.saturating_add(row_margin),
+                    window.cols,
+                    window.gap,
+                )
+            }
+            TransferMode::Overlay { .. } => (block.rows.clone(), block.cols.clone(), None),
             TransferMode::AssignCenters | TransferMode::Auto => unreachable!(),
         };
         let rows = raw_rows.start.min(height)..raw_rows.end.min(height);
@@ -436,6 +489,10 @@ pub(super) fn plan_run_chunk_misses(
         let mut collision = false;
         for chunk_row in chunk_rows.clone() {
             for chunk_col in chunk_cols.clone() {
+                // Skipped exactly as `RowWindow::load_bands_skipping` skips them.
+                if chunk_col_in_gap(chunk_col, layout.chunk_width, width, gap.as_ref()) {
+                    continue;
+                }
                 let index = chunk_row * layout.chunks_across + chunk_col;
                 let bounds = layout.get_chunk_bounds(index, width, height);
                 if bounds.width == 0 || bounds.height == 0 {

@@ -93,11 +93,48 @@ fn lanczos_weights(t: f64) -> [f64; 6] {
 /// NoData taps and renormalises; the wider kernels fall back to bilinear when any of
 /// their taps is NoData, and bilinear to nothing when all four are.
 pub fn interpolate(window: &RowWindow, method: Interpolation, col: f64, row: f64) -> Option<f64> {
+    interpolate_wrapping(window, method, col, row, false)
+}
+
+/// `col` wrapped into `[0, width)`. `rem_euclid` alone can round a tiny negative
+/// column up to exactly `width`.
+pub(crate) fn wrap_col(col: f64, width: f64) -> f64 {
+    let wrapped = col.rem_euclid(width);
+    if wrapped >= width {
+        0.0
+    } else {
+        wrapped
+    }
+}
+
+/// [`interpolate`], optionally treating columns as periodic: with `wrap_cols`, the
+/// point's column and every kernel tap wrap modulo the raster width instead of the taps
+/// repeating the edge pixel. Use it only for a raster spanning exactly 360° of longitude
+/// whose window holds the full row width. Rows still repeat the edge pixel.
+pub(crate) fn interpolate_wrapping(
+    window: &RowWindow,
+    method: Interpolation,
+    col: f64,
+    row: f64,
+    wrap_cols: bool,
+) -> Option<f64> {
     let (width, height) = (i64::from(window.width()), i64::from(window.raster_height()));
+    let col = if wrap_cols {
+        wrap_col(col, width as f64)
+    } else {
+        col
+    };
     if !(col >= 0.0 && row >= 0.0 && col < width as f64 && row < height as f64) {
         return None;
     }
-    let tap = |i: i64, j: i64| window.get(i.clamp(0, width - 1), j.clamp(0, height - 1));
+    let tap = |i: i64, j: i64| {
+        let i = if wrap_cols {
+            i.rem_euclid(width)
+        } else {
+            i.clamp(0, width - 1)
+        };
+        window.get(i, j.clamp(0, height - 1))
+    };
     if method == Interpolation::Nearest {
         return tap(col.floor() as i64, row.floor() as i64);
     }
@@ -146,6 +183,33 @@ mod tests {
             .map(|(c, r)| value(c, r))
             .collect();
         RowWindow::from_values(width, height, 0, values)
+    }
+
+    #[test]
+    fn wrapping_taps_reach_across_the_west_east_edge() {
+        // Columns 0..8 hold 10 * c, so the last and first columns differ by 70.
+        let w = window(8, 3, |c, _| 10.0 * f64::from(c));
+        // Halfway between the centres of the last and the first column.
+        for col in [0.0, 8.0, -8.0, 16.0] {
+            let wrapped = interpolate_wrapping(&w, Interpolation::Bilinear, col, 1.5, true);
+            assert!((wrapped.unwrap() - 35.0).abs() < 1e-12, "{col}");
+        }
+        // Without wrapping the taps repeat the edge pixel, and points off the raster
+        // have no value.
+        assert_eq!(
+            interpolate(&w, Interpolation::Bilinear, 0.0, 1.5),
+            Some(0.0)
+        );
+        assert_eq!(interpolate(&w, Interpolation::Bilinear, 8.0, 1.5), None);
+        // A wrapped cubic matches the unwrapped one at a point whose taps all lie
+        // inside the raster, and differs where they cross the edge.
+        let inside = interpolate_wrapping(&w, Interpolation::Bicubic, 4.2, 1.5, true);
+        assert_eq!(inside, interpolate(&w, Interpolation::Bicubic, 4.2, 1.5));
+        let edge = interpolate_wrapping(&w, Interpolation::Bicubic, 7.8, 1.5, true);
+        assert_ne!(edge, interpolate(&w, Interpolation::Bicubic, 7.8, 1.5));
+        // A tiny negative column wraps into the raster rather than onto its width.
+        assert_eq!(wrap_col(-1e-300, 8.0), 0.0);
+        assert!(interpolate_wrapping(&w, Interpolation::Nearest, -1e-300, 1.5, true).is_some());
     }
 
     #[test]

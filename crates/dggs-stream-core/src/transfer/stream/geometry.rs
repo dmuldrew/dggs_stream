@@ -253,6 +253,24 @@ pub(super) fn periodic_longitude_bounds(tile: &TileDescriptor) -> Option<(f64, f
     }
 }
 
+/// Whether a north-up tile's columns span exactly one turn of longitude, so column
+/// `c` and column `c ± width` are the same place. Only these tiles can wrap samples and
+/// kernel taps across their west/east edge; [`periodic_longitude_bounds`] is `Some` for
+/// every lon/lat or Web Mercator tile, global or not.
+pub(super) fn wraps_longitude(tile: &TileDescriptor) -> bool {
+    let meta = &tile.reader.metadata;
+    let gt = &meta.geotransform;
+    if meta.width == 0 || gt.b != 0.0 || gt.d != 0.0 {
+        return false;
+    }
+    let Some((west, east)) = periodic_longitude_bounds(tile) else {
+        return false;
+    };
+    // Within a thousandth of a pixel, so rounded geotransforms still qualify.
+    let pixel = (east - west) / f64::from(meta.width);
+    ((east - west) - 360.0).abs() <= pixel * 1e-3
+}
+
 pub(super) enum ProjectedCell {
     Polygons { count: usize },
     Pole,

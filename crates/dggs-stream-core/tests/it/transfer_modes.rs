@@ -3150,6 +3150,92 @@ fn interpolate_subcell_sampling_keeps_full_counts_across_a_global_seam() {
 }
 
 #[test]
+fn interpolate_wraps_samples_and_taps_across_a_global_seam() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+
+    // The same smooth field on two 360° rasters whose seams are half a turn apart.
+    // Every cell lies away from the seam of at least one raster, so seam cells must
+    // match the other raster's interior result: full counts and the same spread, from
+    // samples and kernel taps that wrap rather than a centre-sample fallback.
+    let field = |west: f64| {
+        move |col: u32, row: u32| {
+            let lon = (west + (f64::from(col) + 0.5) * 0.5).to_radians();
+            let lat = 90.0 - (f64::from(row) + 0.5) * 0.5;
+            (100.0 + 30.0 * (3.0 * lon).sin() * lat.to_radians().cos() + 0.1 * lat) as f32
+        }
+    };
+    // 64 px tiles, so a seam window needs chunks from the far edge of the raster.
+    let dir = tempfile::tempdir().unwrap();
+    let raster = |west: f64| {
+        let path = dir.path().join(format!("global{west}.tif"));
+        let crs = crate::helpers::Crs::Geographic {
+            lon: west,
+            lat: 90.0,
+            pixel_deg: 0.5,
+        };
+        crate::helpers::write_tiled(&path, (720, 360), (64, 64), crs, "-9999", field(west));
+        path
+    };
+    let dateline = raster(-180.0);
+    let greenwich = raster(0.0);
+    let near_seam = |west: f64, lng: f64| {
+        let edge = if west == 0.0 { lng } else { 180.0 - lng.abs() };
+        edge.abs() < 2.0
+    };
+    for grid in [GridKind::H3, GridKind::Healpix] {
+        let res = if grid == GridKind::H3 { 3 } else { 6 };
+        for (method, sampling) in [
+            (Interpolation::Bilinear, SamplingPattern::sixteen_point()),
+            (Interpolation::Bicubic, SamplingPattern::rgss()),
+            (Interpolation::Bicubic, SamplingPattern::center()),
+        ] {
+            let mut cfg = config(grid, res, TransferMode::Interpolate(method));
+            cfg.sampling = sampling.clone();
+            for workers in [1, 4] {
+                // Several decode workers prefetch the far-edge chunks of seam windows.
+                cfg.decode_workers = workers;
+                let a = scan(&dateline, &cfg);
+                let b = scan(&greenwich, &cfg);
+                let what = format!(
+                    "{grid} {method:?} {} workers {workers}",
+                    sampling.points.len()
+                );
+                assert!(a.keys().eq(b.keys()), "{what}: cell sets differ");
+                let mut seam = [0, 0];
+                for (cell, x) in &a {
+                    let y = &b[cell];
+                    let close = |p: f64, q: f64, stat: &str| {
+                        assert!(
+                            (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0),
+                            "{what}: {stat} of {cell:x} differs: {p} vs {q}"
+                        );
+                    };
+                    close(x.count, y.count, "count");
+                    close(x.mean(), y.mean(), "mean");
+                    close(x.min, y.min, "min");
+                    close(x.max, y.max, "max");
+                    close(x.variance(), y.variance(), "variance");
+                    let (lat, lng) = grid.center_lat_lng(*cell).unwrap();
+                    if lat.abs() > 80.0 {
+                        continue;
+                    }
+                    for (n, west) in seam.iter_mut().zip([-180.0, 0.0]) {
+                        if near_seam(west, lng) {
+                            *n += 1;
+                            assert_eq!(x.count, 1.0, "{what}: {cell:x}");
+                            if sampling.points.len() > 1 {
+                                assert!(x.variance() > 0.0, "{what}: {cell:x} lost its spread");
+                            }
+                        }
+                    }
+                }
+                assert!(seam.iter().all(|&n| n > 0), "{what}: no seam cells");
+            }
+        }
+    }
+}
+
+#[test]
 fn interpolate_subcell_sampling_matches_a_single_raster_across_mosaic_tiles() {
     use dggs_stream_core::aggregator::SamplingPattern;
 

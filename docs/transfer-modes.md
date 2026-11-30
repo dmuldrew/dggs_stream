@@ -197,7 +197,7 @@ be passed directly as the transfer (`transfer := 'bicubic'` is `interpolate` wit
 
 Edges and NoData:
 
-- Taps past the raster's edge repeat the edge pixel.
+- Taps past the raster's edge repeat the edge pixel, except across the west/east seam of a north-up raster spanning exactly 360° of longitude, where they wrap to the other edge.
 - `bilinear` leaves out NoData taps and renormalises the remaining weights. It returns no value
   when valid taps have zero total weight, including at the exact centre of a NoData pixel.
 - `bicubic` and `lanczos` fall back to `bilinear` when any of their taps is NoData, so NoData never

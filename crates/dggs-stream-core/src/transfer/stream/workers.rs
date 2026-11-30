@@ -76,6 +76,9 @@ pub(super) struct InterpBlockCtx<'a> {
     pub(super) method: Interpolation,
     pub(super) sampling: &'a SamplingPattern,
     pub(super) periodic_lon: bool,
+    /// The window holds the full row width of a tile spanning 360° of longitude:
+    /// sample columns and kernel taps wrap across its west/east edge.
+    pub(super) wrap_cols: bool,
     pub(super) rows: Range<u32>,
     pub(super) cols: Range<u32>,
     pub(super) track_quantiles: bool,
@@ -111,13 +114,19 @@ fn build_cell_sampler(
 
 /// Whether a sample of the cell's stencil lies outside the pixels of the tile holding the
 /// cell's centre, yet on raster data: the same tile one longitude period away (a 360°
-/// raster's seam) or another tile of the mosaic. Samples outside every tile are simply
-/// off the data, as on a single raster, and still lower the count.
+/// raster's seam, unless the window wraps across it) or another tile of the mosaic.
+/// Samples outside every tile are simply off the data, as on a single raster, and still
+/// lower the count.
 fn stencil_reaches_unread_data(ctx: &InterpBlockCtx<'_>, sampler: &CellPolygonSampler) -> bool {
     let meta = &ctx.tile.reader.metadata;
     let (width, height) = (f64::from(meta.width), f64::from(meta.height));
     ctx.sampling.points.iter().any(|sp| {
         let (sc, sr) = sampler.sample(sp.dx, sp.dy);
+        let sc = if ctx.wrap_cols {
+            crate::transfer::interp::wrap_col(sc, width)
+        } else {
+            sc
+        };
         if sc >= 0.0 && sr >= 0.0 && sc < width && sr < height {
             return false;
         }
@@ -151,10 +160,11 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
         return InterpOutcome::Skip;
     }
     let mut acc = A::empty(ctx.track_quantiles);
-    // Sub-cell samples come from the tile holding the cell's centre. A stencil reaching
-    // data this window cannot read (across a 360° raster's seam, or into another tile of
-    // the mosaic) falls back to the centre sample, as pole cells do, rather than dropping
-    // those samples and reporting a partial count.
+    // Sub-cell samples come from the tile holding the cell's centre. A window of a 360°
+    // raster that holds the full row width wraps them across the seam. A stencil
+    // reaching data this window cannot read (into another tile of the mosaic, or across
+    // the seam of a window that does not wrap) falls back to the centre sample, as pole
+    // cells do, rather than dropping those samples and reporting a partial count.
     let sampler = (!ctx.sampling.is_single_point())
         .then(|| build_cell_sampler(ctx, cell, lng, (col, row), turn))
         .flatten()
@@ -162,14 +172,15 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     if let Some(sampler) = sampler {
         for sp in &ctx.sampling.points {
             let (sc, sr) = sampler.sample(sp.dx, sp.dy);
-            if let Some(value) = interpolate(ctx.window, ctx.method, sc, sr)
+            if let Some(value) = interpolate_wrapping(ctx.window, ctx.method, sc, sr, ctx.wrap_cols)
                 .and_then(|v| TransferStream::<A>::mapped(ctx.histogram_bins, ctx.remapper, v))
             {
                 acc.add(value, sp.weight);
             }
         }
-    } else if let Some(value) = interpolate(ctx.window, ctx.method, col, row)
-        .and_then(|v| TransferStream::<A>::mapped(ctx.histogram_bins, ctx.remapper, v))
+    } else if let Some(value) =
+        interpolate_wrapping(ctx.window, ctx.method, col, row, ctx.wrap_cols)
+            .and_then(|v| TransferStream::<A>::mapped(ctx.histogram_bins, ctx.remapper, v))
     {
         acc.add(value, 1.0);
     }
