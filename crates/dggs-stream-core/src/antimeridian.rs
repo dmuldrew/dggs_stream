@@ -2,7 +2,7 @@
 
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
-use geo::{unary_union, BoundingRect, Contains, MapCoordsInPlace};
+use geo::{unary_union, Area, BoundingRect, Contains, MapCoordsInPlace};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use rustc_hash::FxHashMap;
 
@@ -187,13 +187,19 @@ fn join_seam_edges(parts: &[Polygon<f64>]) -> Option<Vec<Polygon<f64>>> {
             WindingOrder::Clockwise => holes.push(ring),
         }
     }
-    for hole in holes {
-        // A valid hole may touch its exterior at a point. Choose an interior
-        // vertex so a shared point never selects an adjacent polygon.
-        let exterior = exteriors
-            .iter_mut()
-            .find(|exterior| hole.points().any(|point| exterior.contains(&point)))?;
-        exterior.interiors_push(hole);
+    if !holes.is_empty() {
+        let areas: Vec<_> = exteriors.iter().map(Area::unsigned_area).collect();
+        for hole in holes {
+            // Use the innermost shell for holes in islands. A hole can also
+            // touch its shell at a point, so check for a strictly interior vertex.
+            let owner = exteriors
+                .iter()
+                .enumerate()
+                .filter(|(_, exterior)| hole.points().any(|point| exterior.contains(&point)))
+                .map(|(index, _)| index)
+                .min_by(|&a, &b| areas[a].total_cmp(&areas[b]))?;
+            exteriors[owner].interiors_push(hole);
+        }
     }
     Some(exteriors)
 }
