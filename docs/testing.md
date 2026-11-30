@@ -8,7 +8,7 @@ explains how to run each group and what CI runs. The counts below are the number
 
 | Location | Suites | Tests |
 | :--- | ---: | ---: |
-| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 44 modules, 1 binary | 581 |
+| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 47 modules, 1 binary | 581 |
 | [`crates/dggs-stream-core/tests/memory/`](../crates/dggs-stream-core/tests/memory) (`memory`, one child process per scenario variant) | 7 scenarios, 1 binary | 38 checks |
 | [`crates/dggs-stream-duckdb/tests/it/`](../crates/dggs-stream-duckdb/tests/it) (`duckdb/…`) | 5 modules, 1 binary | 35 |
 | [`crates/dggs-stream-cli/tests/it/`](../crates/dggs-stream-cli/tests/it) (`cli/…`, runs the crate's `dggs-stream-cli` bin) | 2 modules, 1 binary | 14 |
@@ -113,10 +113,10 @@ southern-boundary bounds and eviction certificates never under-reach.
 
 | Suite | What it checks |
 | :--- | :--- |
-| [`core/analytic_south_lat.rs`](../crates/dggs-stream-core/tests/it/analytic_south_lat.rs) (10) | `compute_h3_cell_south_lat` ≤ the true minimum latitude: southern interior-edge extrema, northern vertex extrema, south-pole containment, all 12 base pentagons, face-crossing Class III cells, a dense sampling oracle across the globe, invalid/degenerate cells, all-grid curved-edge conservatism, and deterministic pseudo-random polar/antimeridian hierarchy cases. |
+| [`core/analytic_south_lat.rs`](../crates/dggs-stream-core/tests/it/analytic_south_lat.rs) (10) | `compute_h3_cell_south_lat` ≤ the true minimum latitude: southern interior-edge extrema, northern vertex extrema, south-pole containment, all 12 base pentagons, face-crossing Class III cells, a dense sampling oracle across the globe, invalid/degenerate cells, all-grid curved-edge conservatism, deterministic pseudo-random polar/antimeridian hierarchy cases, and exact south-pole bounds when a sample cell contains the pole. |
 | [`core/conic_horizon_soundness.rs`](../crates/dggs-stream-core/tests/it/conic_horizon_soundness.rs) (5) | Albers strip northern bounds capture the central meridian (regression for a 2.5–3.6° underestimate); bbox intersection along the interior parallel arc; no duplicate cells in multi-horizon streaming; `max_h3_cell_radius_deg` headroom at every resolution; apex and southern-hemisphere bounds. |
 | [`core/projected_eviction.rs`](../crates/dggs-stream-core/tests/it/projected_eviction.rs) (6) | UTM rasters without a certificate retain cells to EOF; Albers rasters evict early and soundly; `eviction_north_bound` holds over curvature; off-grid poles and large polar chunks cannot produce a finite certificate; an Albers apex inside a chunk disables the boundary certificate. |
-| [`core/compaction_streaming.rs`](../crates/dggs-stream-core/tests/it/compaction_streaming.rs) (4) | Compacted streams evict early yet match EOF grouping on H3 and all grids, including mixed non-adjacent resolutions; they never emit north of a published horizon, and PMTiles rejects compacting streamers before writing. |
+| [`core/compaction_streaming.rs`](../crates/dggs-stream-core/tests/it/compaction_streaming.rs) (4) | Compacted streams evict early yet match EOF grouping on H3 and all grids, including mixed non-adjacent resolutions; compacted parents must appear before EOF, rows never emit north of a published horizon, and PMTiles rejects compacting streamers before writing. |
 | [`core/analytic_south_lat.rs`](../crates/dggs-stream-core/tests/it/analytic_south_lat.rs), [`core/horizon_streaming.rs`](../crates/dggs-stream-core/tests/it/horizon_streaming.rs) | `test_compute_h3_cell_south_lat`, `test_scan_horizon_streamer_with_prefetch_and_coherence`, `test_web_mercator_streaming`. |
 
 ## 4. Super-sampling
