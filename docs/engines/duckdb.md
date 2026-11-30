@@ -47,7 +47,7 @@ SET allow_unsigned_extensions = true;
 INSTALL 'https://github.com/dmuldrew/dggs_stream/releases/latest/download/dggs_stream-<platform>.duckdb_extension.gz';
 LOAD 'dggs_stream';
 
-SELECT raster_h3_version();
+SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name = 'dggs_stream';
 ```
 
 #### Option B: Install via custom repository
@@ -58,14 +58,14 @@ When hosting the signed `duckdb-extension-repository-v1.2.0.zip` bundle (which i
 
 ```sql
 SET allow_extension_repositories = 'allowed';
-CREATE EXTENSION REPOSITORY IF NOT EXISTS raster_h3_repo
+CREATE EXTENSION REPOSITORY IF NOT EXISTS dggs_stream_repo
     WITH PREFIX 'https://your-extension-host.example.org/duckdb-repository';
 
-INSTALL dggs_stream FROM raster_h3_repo;
-LOAD dggs_stream FROM raster_h3_repo;
+INSTALL dggs_stream FROM dggs_stream_repo;
+LOAD dggs_stream FROM dggs_stream_repo;
 ```
 
-Later sessions only need `LOAD dggs_stream FROM raster_h3_repo;` (no opt-in). A plain `LOAD dggs_stream;` does not find extensions installed from a custom repository.
+Later sessions only need `LOAD dggs_stream FROM dggs_stream_repo;` (no opt-in). A plain `LOAD dggs_stream;` does not find extensions installed from a custom repository.
 
 **DuckDB 1.2–1.5 (Legacy `custom_extension_repository`):**
 
@@ -204,7 +204,7 @@ Use one-based band numbers to aggregate several bands of an interleaved or band-
 
 ```sql
 SELECT h3_hex, band_3_mean, band_1_count
-FROM raster_h3('imagery.tif', resolution := 8, bands := '3,1');
+FROM h3_raster_continuous_aggregate('imagery.tif', resolution := 8, bands := '3,1');
 ```
 
 With the default NoData policy, a cell appears if any selected band has a valid sample. A band with no valid samples in that cell has a count and sum of zero and a NULL mean.
@@ -263,7 +263,7 @@ FROM h3_raster_continuous_aggregate('population.tif', resolution := 7,
                                     transfer := 'overlay', mass_preserve := true);
 
 -- Keep cells with valid values across at least half of their selected raster overlap
-SELECT h3_index, mean FROM raster_h3('elevation.tif', resolution := 10,
+SELECT h3_index, mean FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 10,
     transfer := 'overlay', valid_coverage_threshold := 0.5);
 
 -- A binned histogram per cell (the histogram column holds it as JSON text)
@@ -650,7 +650,7 @@ CI builds it into a separate `target-v156/` directory so both builds come from o
 | :--- | :--- | :--- |
 | `dggs_stream_init_c_api(info, access)` | DuckDB ≥ 1.2 (C-API extensions) | Fetches the database handle from the access table and calls `dggs_stream_init`. A panic is reported through `access->set_error`. |
 | `dggs_stream_init(db)` | Older loaders, and `dggs_stream_init_c_api` | Opens a connection (closed by an RAII guard on every path) and registers all functions; the DuckDB 2.0 build also registers its session options and the `pmtiles` COPY format there. Returns `false` if any function registration fails. A session option that DuckDB refuses (because an option of that name already exists) is reported on stderr and does not stop loading. |
-| `dggs_stream_version()` (alias `raster_h3_version()`) | DuckDB | Returns the C-API version string `v0.0.1`. |
+| `dggs_stream_version()` | DuckDB | Returns the C-API version string `v0.0.1`. |
 
 The root crate keeps these symbols in the shared library through
 `dggs_stream::_keep_duckdb_c_api_symbols`.
@@ -782,7 +782,7 @@ For one north-up, single-band EPSG:4326 raster, `ground_area := true` assigns ea
 
 ```sql
 SELECT h3_hex, pixel_count, retained_area_m2, area_weighted_mean
-FROM raster_h3('temperature.tif', resolution := 8, ground_area := true);
+FROM h3_raster_continuous_aggregate('temperature.tif', resolution := 8, ground_area := true);
 ```
 
 Add `transfer := 'overlay'` to integrate partial pixels. The overlay reports the
@@ -793,7 +793,7 @@ per km², divide the area-weighted sum by one million to obtain population:
 
 ```sql
 SELECT h3_index, area_weighted_sum / 1000000 AS population
-FROM raster_h3('population_per_km2.tif', resolution := 8,
+FROM h3_raster_continuous_aggregate('population_per_km2.tif', resolution := 8,
                ground_area := true, transfer := 'overlay');
 ```
 

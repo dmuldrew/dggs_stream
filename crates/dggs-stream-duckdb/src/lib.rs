@@ -84,7 +84,7 @@ pub unsafe extern "C" fn dggs_stream_init(db: duckdb_database) -> bool {
                 return false;
             }
 
-            // 7. v1.5.6 API only: `SET raster_h3_*` session options and the
+            // 7. v1.5.6 API only: `SET dggs_stream_*` session options and the
             //    `COPY ... (FORMAT pmtiles)` function.
             #[cfg(feature = "duckdb-api-v1_5_6")]
             {
@@ -200,37 +200,4 @@ pub unsafe extern "C" fn dggs_stream_init_c_api(
 #[no_mangle]
 pub extern "C" fn dggs_stream_version() -> *const c_char {
     c"v0.0.1".as_ptr()
-}
-
-// Entry points under the project's former name, so a copy of the library named
-// `raster_h3.duckdb_extension` still loads with `LOAD raster_h3`. DuckDB looks up
-// `<file name>_init_c_api` (and `_init` / `_version` for older loaders).
-
-/// Former-name alias of [`dggs_stream_init`].
-///
-/// # Safety
-/// As [`dggs_stream_init`].
-#[no_mangle]
-pub unsafe extern "C" fn raster_h3_init(db: duckdb_database) -> bool {
-    // SAFETY: same contract as `dggs_stream_init`, which the caller upholds.
-    unsafe { dggs_stream_init(db) }
-}
-
-/// Former-name alias of [`dggs_stream_init_c_api`].
-///
-/// # Safety
-/// As [`dggs_stream_init_c_api`].
-#[no_mangle]
-pub unsafe extern "C" fn raster_h3_init_c_api(
-    info: duckdb_extension_info,
-    access: *const duckdb_extension_access,
-) -> bool {
-    // SAFETY: same contract as `dggs_stream_init_c_api`, which the caller upholds.
-    unsafe { dggs_stream_init_c_api(info, access) }
-}
-
-/// Former-name alias of [`dggs_stream_version`].
-#[no_mangle]
-pub extern "C" fn raster_h3_version() -> *const c_char {
-    dggs_stream_version()
 }

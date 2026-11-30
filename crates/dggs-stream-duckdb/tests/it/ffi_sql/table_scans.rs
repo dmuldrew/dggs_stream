@@ -10,7 +10,7 @@ use dggs_stream_duckdb::functions::categorical_table_function::{
     raster_h3_categorical_scan,
 };
 use dggs_stream_duckdb::functions::table_function::{
-    raster_h3_bind, raster_h3_init, raster_h3_init_local, raster_h3_scan,
+    h3_continuous_bind, h3_continuous_init, h3_continuous_init_local, h3_continuous_scan,
     ContinuousRasterGlobalData,
 };
 
@@ -40,7 +40,7 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
     // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
     // treats as the bind info.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(
         bind_ctx.error.is_none(),
@@ -59,8 +59,8 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
     // SAFETY: the contexts are live `MockInitContext`s that carry the bind data installed
     // by the bind callback, which is still owned by its bind context.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     assert!(init_ctx.error.is_none());
 
@@ -79,7 +79,7 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
         // owned by their live contexts), and the chunk has one 2048-row mock vector per
         // projected column.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -112,7 +112,7 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
     // SAFETY: the contexts are live `MockInitContext`s that carry the bind data installed
     // by the bind callback, which is still owned by its bind context.
     unsafe {
-        raster_h3_init(&mut init_zero as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_zero as *mut MockInitContext as duckdb_init_info);
     }
     let mut func_zero = MockFuncContext {
         bind_data: bind_ctx.bind_data,
@@ -127,7 +127,7 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
         // owned by their live contexts), and the chunk has one 2048-row mock vector per
         // projected column.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_zero as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -163,7 +163,7 @@ fn test_continuous_quantile_pushdown_and_batched_columns() {
     // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
     // treats as the bind info.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(
         bind_ctx.error.is_none(),
@@ -179,7 +179,7 @@ fn test_continuous_quantile_pushdown_and_batched_columns() {
         // SAFETY: the context is a live `MockInitContext` carrying the bind data installed
         // by the bind callback, which is still owned by its bind context.
         unsafe {
-            raster_h3_init(&mut init as *mut MockInitContext as duckdb_init_info);
+            h3_continuous_init(&mut init as *mut MockInitContext as duckdb_init_info);
         }
         assert!(init.error.is_none(), "Init failed: {:?}", init.error);
         // SAFETY: init installed a `ContinuousRasterGlobalData` as `init_data`; it stays alive
@@ -209,8 +209,8 @@ fn test_continuous_quantile_pushdown_and_batched_columns() {
         // SAFETY: the contexts are live `MockInitContext`s that carry the bind data
         // installed by the bind callback, which is still owned by its bind context.
         unsafe {
-            raster_h3_init(&mut init as *mut MockInitContext as duckdb_init_info);
-            raster_h3_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
+            h3_continuous_init(&mut init as *mut MockInitContext as duckdb_init_info);
+            h3_continuous_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
         }
         assert!(init.error.is_none(), "Init failed: {:?}", init.error);
         let mut func = MockFuncContext {
@@ -226,7 +226,7 @@ fn test_continuous_quantile_pushdown_and_batched_columns() {
             // (still owned by their live contexts), and the chunk has one 2048-row mock
             // vector per projected column.
             unsafe {
-                raster_h3_scan(
+                h3_continuous_scan(
                     &mut func as *mut MockFuncContext as duckdb_function_info,
                     &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
                 );
@@ -486,7 +486,7 @@ fn test_a5_continuous_table_scan() {
     );
     // SAFETY: live `MockBindContext` for the installed mock C API.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(
         bind_ctx.error.is_none(),
@@ -502,8 +502,8 @@ fn test_a5_continuous_table_scan() {
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     assert!(init_ctx.error.is_none());
 
@@ -520,7 +520,7 @@ fn test_a5_continuous_table_scan() {
         let mut chunk = MockDataChunk::new(11, 2048);
         // SAFETY: live `MockFuncContext` and `MockDataChunk`.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -530,7 +530,7 @@ fn test_a5_continuous_table_scan() {
             break;
         }
         total_rows += chunk.size;
-        // SAFETY: columns populated by `raster_h3_scan`.
+        // SAFETY: columns populated by `h3_continuous_scan`.
         unsafe {
             let cells = chunk.vectors[0].data.as_ptr();
             let counts = chunk.vectors[4].data.as_ptr() as *const f64;
@@ -567,7 +567,7 @@ fn scan_nested_grid(
     );
     // SAFETY: live `MockBindContext` for the installed mock C API.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(
         bind_ctx.error.is_none(),
@@ -582,8 +582,8 @@ fn scan_nested_grid(
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     assert!(init_ctx.error.is_none());
 
@@ -598,7 +598,7 @@ fn scan_nested_grid(
         let mut chunk = MockDataChunk::new(11, 2048);
         // SAFETY: live `MockFuncContext` and `MockDataChunk`.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -607,7 +607,7 @@ fn scan_nested_grid(
         if chunk.size == 0 {
             break;
         }
-        // SAFETY: columns populated by `raster_h3_scan`.
+        // SAFETY: columns populated by `h3_continuous_scan`.
         unsafe {
             let cells = chunk.vectors[0].data.as_ptr();
             let counts = chunk.vectors[4].data.as_ptr() as *const f64;
@@ -670,7 +670,7 @@ fn test_s2_and_healpix_continuous_table_scans_and_cell_filters() {
     }
 }
 
-/// Binds and scans `raster_h3_bind` with `grid :=` and `resolutions :=`, returning the
+/// Binds and scans `h3_continuous_bind` with `grid :=` and `resolutions :=`, returning the
 /// distinct resolutions of the cells it emits, or the bind error.
 fn scan_resolutions(
     path: &std::path::Path,
@@ -690,7 +690,7 @@ fn scan_resolutions(
     );
     // SAFETY: live `MockBindContext` for the installed mock C API.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     if let Some(error) = bind_ctx.error.take() {
         return Err(error);
@@ -700,8 +700,8 @@ fn scan_resolutions(
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     assert!(init_ctx.error.is_none());
     let mut func_ctx = MockFuncContext {
@@ -715,7 +715,7 @@ fn scan_resolutions(
         let mut chunk = MockDataChunk::new(columns, 2048);
         // SAFETY: live `MockFuncContext` and `MockDataChunk`.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -724,7 +724,7 @@ fn scan_resolutions(
         if chunk.size == 0 {
             break;
         }
-        // SAFETY: column 0 holds `chunk.size` 64-bit cell ids written by `raster_h3_scan`.
+        // SAFETY: column 0 holds `chunk.size` 64-bit cell ids written by `h3_continuous_scan`.
         let cells =
             unsafe { std::slice::from_raw_parts(chunk.vectors[0].data.as_ptr(), chunk.size) };
         for &cell in cells {
@@ -774,7 +774,7 @@ fn test_auto_resolution_on_every_grid() {
 /// One row of a continuous scan: `(cell, mean or NULL, count, min or NULL)`.
 type StatRow = (u64, Option<f64>, f64, Option<f64>);
 
-/// Binds and scans `raster_h3_bind` with the given named parameters.
+/// Binds and scans `h3_continuous_bind` with the given named parameters.
 fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec<StatRow>, String> {
     let mut named = HashMap::new();
     named.insert("geom".to_string(), MockVal::Bool(true));
@@ -787,7 +787,7 @@ fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec
     );
     // SAFETY: live `MockBindContext` for the installed mock C API.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     if let Some(error) = bind_ctx.error.take() {
         return Err(error);
@@ -797,8 +797,8 @@ fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     if let Some(error) = init_ctx.error.take() {
         return Err(error);
@@ -814,7 +814,7 @@ fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec
         let mut chunk = MockDataChunk::new(columns, 2048);
         // SAFETY: live `MockFuncContext` and `MockDataChunk`.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -825,7 +825,7 @@ fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec
         }
         for i in 0..chunk.size {
             // SAFETY: columns 0 (cell), 2 (mean), 4 (count) and 5 (min) hold `chunk.size`
-            // 8-byte values written by `raster_h3_scan`.
+            // 8-byte values written by `h3_continuous_scan`.
             let f =
                 |col: usize| unsafe { *(chunk.vectors[col].data.as_ptr() as *const f64).add(i) };
             let cell = chunk.vectors[0].data[i];
@@ -1429,7 +1429,7 @@ fn scan_row_count(
     // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
     // treats as the bind info.
     unsafe {
-        raster_h3_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(bind_ctx.error.is_none(), "{:?}", bind_ctx.error);
     let width = projection.len().max(1);
@@ -1438,8 +1438,8 @@ fn scan_row_count(
     // SAFETY: the contexts are live `MockInitContext`s carrying the bind data installed
     // by the bind callback, which is still owned by its bind context.
     unsafe {
-        raster_h3_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_continuous_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     if let Some(error) = init_ctx.error.take() {
         return Err(error);
@@ -1457,7 +1457,7 @@ fn scan_row_count(
         // (still owned by their live contexts), and the chunk has one 2048-row mock
         // vector per projected column.
         unsafe {
-            raster_h3_scan(
+            h3_continuous_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );

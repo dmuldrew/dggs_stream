@@ -505,7 +505,7 @@ impl BindHelper {
             compaction_budget_mb: positive(&["compaction_budget_mb"]).ok()?,
             strict_transforms: self.get_named_bool("strict_transforms").unwrap_or(false),
         };
-        // Fill unset values from `SET raster_h3_*` session options (v1.5.6
+        // Fill unset values from `SET dggs_stream_*` session options (v1.5.6
         // build) or `DGGS_STREAM_*` environment fallbacks.
         // SAFETY: `self.info` is the live bind handle (struct invariant).
         unsafe { crate::functions::config::apply_duckdb_config_options(self.info, &mut execution) };

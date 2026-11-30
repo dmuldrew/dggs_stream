@@ -8,14 +8,10 @@ use std::process::Command;
 
 /// The exact set of non-underscore-prefixed dynamic symbols the extension defines.
 /// Sorted, as the test compares against the sorted `nm` output.
-const DUCKDB_ENTRY_POINTS: [&str; 6] = [
+const DUCKDB_ENTRY_POINTS: [&str; 3] = [
     "dggs_stream_init",
     "dggs_stream_init_c_api",
     "dggs_stream_version",
-    // Former-name aliases, so `raster_h3.duckdb_extension` still loads.
-    "raster_h3_init",
-    "raster_h3_init_c_api",
-    "raster_h3_version",
 ];
 
 fn cdylib_path() -> PathBuf {
