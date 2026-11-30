@@ -157,7 +157,7 @@ fn partitioned_continuous(
             merger.push_encoded(res, h3, &state, STATE_LIMIT).unwrap();
         }
     }
-    for r in merger.finish() {
+    for r in merger.finish().unwrap() {
         insert_unique(
             &mut cells,
             (r.resolution, r.cell_id),
@@ -238,7 +238,7 @@ fn partitioned_categorical(
             merger.push_encoded(res, h3, &state, STATE_LIMIT).unwrap();
         }
     }
-    for r in merger.finish() {
+    for r in merger.finish().unwrap() {
         insert_unique(
             &mut cells,
             (r.resolution, r.cell_id),
@@ -657,7 +657,7 @@ fn partitioned_ground_area(
             merger.push_encoded(res, id, &state, STATE_LIMIT).unwrap();
         }
     }
-    for r in merger.try_finish().unwrap() {
+    for r in merger.finish().unwrap() {
         insert_unique(
             &mut cells,
             (r.resolution, r.cell_id),
@@ -759,7 +759,7 @@ fn ground_area_merger_fails_on_overflowing_merged_state() {
             )
             .unwrap();
     }
-    let error = merger.try_finish().err().unwrap();
+    let error = merger.finish().err().unwrap();
     assert!(error.to_string().contains("overflow"), "{error}");
 }
 
