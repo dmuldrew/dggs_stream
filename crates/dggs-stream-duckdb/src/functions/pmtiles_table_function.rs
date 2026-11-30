@@ -8,37 +8,22 @@ use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::aggregator::multi_horizon::MultiResolutionConfig;
-use crate::aggregator::sampling::SamplingPattern;
 use crate::ffi::duckdb_c::*;
 use crate::ffi::{ffi_bind_guard, ffi_init_guard, ffi_scan_guard, to_c_string};
 use crate::functions::bind_utils::lifecycle::set_table_function_init_data;
 use crate::functions::bind_utils::{
     add_named_parameter, add_positional_parameter, delete_boxed,
-    register_common_raster_named_parameters, BindHelper, ChunkWriter, ExecutionParams,
+    register_common_raster_named_parameters, BindHelper, ChunkWriter, CommonRasterParams,
 };
 use crate::grid::GridKind;
 use crate::pmtiles::tiler::{grid_res_to_zoom, PmtilesTiler};
-use crate::raster::mosaic::OverlapRule;
 
 /// Bind data parsed during SQL query planning
 pub struct PmtilesBindData {
-    pub file_path: String,
+    pub common: CommonRasterParams,
     pub output_pmtiles: String,
-    pub grid: GridKind,
-    pub resolutions: Vec<u8>,
-    pub band: usize,
-    pub source_crs: Option<String>,
-    pub custom_nodata: Option<f64>,
-    pub scale_offset: bool,
-    pub sampling: SamplingPattern,
-    pub overlap_rule: OverlapRule,
-    pub bbox: Option<[f64; 4]>,
     pub is_categorical: bool,
     pub properties: Option<String>,
-    pub execution: ExecutionParams,
-    /// Routes raster reads through the DuckDB file system (v1.5.6 build).
-    pub remote_source_factory: Option<dggs_stream_core::raster::http_range::RemoteSourceFactory>,
 }
 
 /// Global execution state for the single-row generator
@@ -110,13 +95,10 @@ unsafe fn pmtiles_bind_for<const GRID: u8>(info: duckdb_bind_info) {
             }
 
             // 0: file_path (VARCHAR)
-            let file_path = match bind.get_string_param(0) {
-                Some(s) => s,
-                None => {
-                    bind.set_error("Invalid file_path parameter");
-                    return;
-                }
-            };
+            if bind.get_string_param(0).is_none() {
+                bind.set_error("Invalid file_path parameter");
+                return;
+            }
 
             // 1: output_pmtiles (VARCHAR)
             let output_pmtiles = match bind.get_string_param(1) {
@@ -127,50 +109,21 @@ unsafe fn pmtiles_bind_for<const GRID: u8>(info: duckdb_bind_info) {
                 }
             };
 
-            let Some(grid) = bind.parse_grid(default_grid) else {
-                return;
-            };
-            let band = bind.get_named_int("band").unwrap_or(1).max(1) as usize;
-            let source_crs = bind.parse_source_crs();
-            let Some(resolutions) =
-                bind.resolve_resolutions_for(grid, 8, None, &file_path, source_crs.as_deref())
+            let Some(common) =
+                bind.parse_common_raster_params_for(&func_name, default_grid, None, false)
             else {
                 return;
             };
-            let custom_nodata = bind.get_named_double("nodata");
-            let scale_offset = bind.parse_scale_offset();
-            let Some(sampling) = bind.parse_sampling() else {
-                return;
-            };
-            let overlap_rule = bind.parse_overlap_rule();
-            let bbox = bind.parse_bbox();
             let is_categorical = bind.get_named_bool("categorical").unwrap_or(false);
             let properties = bind.get_named_string("properties");
-            let Some(execution) = bind.parse_execution() else {
-                return;
-            };
-            // SAFETY: `info` is the live bind handle (callback contract).
-            let remote_source_factory =
-                crate::functions::config::raster_source_factory_for_bind(info);
 
             add_pmtiles_summary_columns(&bind);
 
             let bind_data = Box::new(PmtilesBindData {
-                file_path,
+                common,
                 output_pmtiles,
-                grid,
-                resolutions,
-                band,
-                source_crs,
-                custom_nodata,
-                scale_offset,
-                sampling,
-                overlap_rule,
-                bbox,
                 is_categorical,
                 properties,
-                execution,
-                remote_source_factory,
             });
             duckdb_bind_set_bind_data(
                 info,
@@ -228,31 +181,21 @@ pub unsafe extern "C" fn pmtiles_scan(info: duckdb_function_info, output: duckdb
                 return;
             }
 
-            let mut config =
-                MultiResolutionConfig::new(bind_data.resolutions.clone()).with_grid(bind_data.grid);
-            config.band = bind_data.band;
-            config.custom_crs = bind_data.source_crs.clone();
-            config.custom_nodata = bind_data.custom_nodata;
-            config.apply_scale_offset = bind_data.scale_offset;
-            config.sampling = bind_data.sampling.clone();
-            config.overlap_rule = bind_data.overlap_rule;
-            config.bbox = bind_data.bbox;
+            let mut config = bind_data.common.scan_config();
             config.properties = bind_data.properties.clone();
-            bind_data.execution.apply(&mut config);
-            config.remote_source_factory = bind_data.remote_source_factory.clone();
             let failures = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             config.transform_failure_counter = Some(std::sync::Arc::clone(&failures));
 
             let start = Instant::now();
             let result = if bind_data.is_categorical {
                 PmtilesTiler::process_categorical_geotiff_to_pmtiles(
-                    &bind_data.file_path,
+                    &bind_data.common.file_path,
                     &bind_data.output_pmtiles,
                     config,
                 )
             } else {
                 PmtilesTiler::process_geotiff_to_pmtiles(
-                    &bind_data.file_path,
+                    &bind_data.common.file_path,
                     &bind_data.output_pmtiles,
                     config,
                 )
@@ -272,8 +215,8 @@ pub unsafe extern "C" fn pmtiles_scan(info: duckdb_function_info, output: duckdb
 
             let mut min_z = 255u8;
             let mut max_z = 0u8;
-            for &r in &bind_data.resolutions {
-                let z = grid_res_to_zoom(bind_data.grid, r);
+            for &r in &bind_data.common.resolutions {
+                let z = grid_res_to_zoom(bind_data.common.grid, r);
                 if z < min_z {
                     min_z = z;
                 }

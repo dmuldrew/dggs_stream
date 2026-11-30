@@ -406,6 +406,32 @@ fn partitioned_scans_reject_unsupported_options() {
     assert!(scan_partition(&Scan::of(&path), "{}").is_err());
     assert!(plan(&path, 0).is_err());
 
+    // Unlike the `_v2` API, the legacy partitioned ABI requires a partition.
+    let args = Scan::of(&path).c_args();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: valid C strings owned by `args`, a NULL partition, and a writable error pointer.
+    let stream = unsafe {
+        dggs_stream_py_create_arrow_stream_partitioned(
+            args.ptr(0),
+            args.ptr(1),
+            0,
+            args.ptr(2),
+            args.ptr(3),
+            0,
+            0.0,
+            args.ptr(4),
+            args.ptr(5),
+            -1,
+            0,
+            ptr::null(),
+            &mut err,
+        )
+    };
+    assert!(stream.is_null());
+    // SAFETY: `err` was set by the library or left NULL.
+    let msg = unsafe { take_err(err) }.expect("NULL partition must fail");
+    assert!(msg.contains("Missing scan partition"), "{msg}");
+
     // Schema of a partitioned scan.
     let mut err: *mut c_char = ptr::null_mut();
     // SAFETY: NULL strings and a writable error pointer.

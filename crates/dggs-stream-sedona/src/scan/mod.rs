@@ -30,24 +30,12 @@ pub use provider::{
     ContinuousRasterTableProvider, FilterPredicate, FilterPushdownStatus, PartitionedRasterExec,
     RasterScan, RasterScanExec, TableStatistics,
 };
-pub use scalar::{
-    CellScalarFn, GridScalarFn, GridScalarOp, H3CellToParentUdf, H3GetResolutionUdf, H3IsValidUdf,
-    H3ToLatUdf, H3ToLngUdf, H3ToStringUdf, H3ToWkbUdf, StringToH3Udf,
-};
+pub use scalar::{CellScalarFn, GridScalarFn, GridScalarOp};
 
-/// Return all standard `dggs_stream` vectorized scalar UDFs: the H3 functions, then the
-/// same set for A5, S2 and HEALPix (`a5_to_string`, `string_to_s2`, `healpix_to_wkb`, ...).
+/// Return all standard `dggs_stream` vectorized scalar UDFs for H3, A5, S2 and HEALPix
+/// (`h3_to_string`, `a5_to_string`, `string_to_s2`, `healpix_to_wkb`, ...).
 pub fn default_scalar_udfs() -> Vec<Arc<dyn CellScalarFn>> {
-    let mut udfs: Vec<Arc<dyn CellScalarFn>> = vec![
-        Arc::new(H3ToStringUdf),
-        Arc::new(StringToH3Udf),
-        Arc::new(H3ToLatUdf),
-        Arc::new(H3ToLngUdf),
-        Arc::new(H3GetResolutionUdf),
-        Arc::new(H3IsValidUdf),
-        Arc::new(H3ToWkbUdf),
-        Arc::new(H3CellToParentUdf),
-    ];
+    let mut udfs: Vec<Arc<dyn CellScalarFn>> = Vec::new();
     for grid in GridKind::ALL {
         for udf in GridScalarFn::all_for(grid) {
             udfs.push(Arc::new(udf));
@@ -71,10 +59,7 @@ pub fn find_scalar_udf(name: &str) -> Option<Arc<dyn CellScalarFn>> {
 mod tests {
     use super::*;
     use dggs_stream_core::error::{DggsStreamError, Result};
-    use std::fs::File;
-    use tempfile::NamedTempFile;
-    use tiff::encoder::colortype::Gray32Float;
-    use tiff::encoder::TiffEncoder;
+    use dggs_stream_test_support::write_test_tif;
 
     fn invoke_scalar(name: &str, args: &[ColumnArray]) -> Result<ColumnArray> {
         find_scalar_udf(name)
@@ -82,28 +67,6 @@ mod tests {
                 DggsStreamError::InvalidParameter(format!("no scalar function '{name}'"))
             })?
             .invoke(args)
-    }
-
-    fn write_test_tif(width: u32, height: u32, val: f32) -> NamedTempFile {
-        let tmp = NamedTempFile::new().unwrap();
-        let file = File::create(tmp.path()).unwrap();
-        let mut encoder = TiffEncoder::new(file).unwrap();
-        let mut img = encoder.new_image::<Gray32Float>(width, height).unwrap();
-        img.encoder()
-            .write_tag(
-                tiff::tags::Tag::Unknown(33550),
-                &[0.001f64, 0.001f64, 0.0f64][..],
-            )
-            .unwrap();
-        img.encoder()
-            .write_tag(
-                tiff::tags::Tag::Unknown(33922),
-                &[0.0f64, 0.0f64, 0.0f64, -122.45f64, 37.80f64, 0.0f64][..],
-            )
-            .unwrap();
-        let data = vec![val; (width * height) as usize];
-        img.write_data(&data).unwrap();
-        tmp
     }
 
     #[test]

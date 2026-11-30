@@ -25,7 +25,7 @@
 //! Worker counts above the machine's cores oversubscribe it; the report
 //! prints the available parallelism so results can be read accordingly.
 
-#[path = "../tests/it/helpers.rs"]
+#[path = "../tests/fixtures/geotiff.rs"]
 mod helpers;
 
 use std::fmt::Write as _;

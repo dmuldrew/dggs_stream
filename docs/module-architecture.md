@@ -46,7 +46,7 @@ Defines `DggsStreamError` via `thiserror`, unifying all recoverable error types 
 | File | Responsibility |
 | :--- | :--- |
 | [`mod.rs`](../crates/dggs-stream-core/src/columnar/mod.rs) | Arrow-shaped columnar model (`ArrowDataType`, `ColumnField`, `ColumnSchema`, `ColumnArray`, `RecordBatch`) with canonical continuous / categorical wide / categorical long schemas, projection, and streaming `ContinuousBatchReader` / `CategoricalBatchReader` iterators with row limits. |
-| [`arrow_c.rs`](../crates/dggs-stream-core/src/columnar/arrow_c.rs) | Apache Arrow C Data (`ArrowSchema`, `ArrowArray`) and C Stream (`ArrowArrayStream`) interface: export from `RecordBatch` iterators with `release` callbacks, and import back via `collect_batches`. |
+| [`arrow_c/`](../crates/dggs-stream-core/src/columnar/arrow_c) | Apache Arrow C Data (`ArrowSchema`, `ArrowArray`) and C Stream (`ArrowArrayStream`) interface: schema ownership in `schema.rs`, array buffers/import validation in `array.rs`, stream lifecycle in `stream.rs`, export from `RecordBatch` iterators with `release` callbacks, and import back via `collect_batches`. |
 | [`ipc.rs`](../crates/dggs-stream-core/src/columnar/ipc.rs) | `RH3IPC01` binary columnar stream writer/reader and NDJSON (`JSONEachRow`) writer used by the CLI. |
 
 ### [`dggs-stream-core/src/scalar_ops.rs`](../crates/dggs-stream-core/src/scalar_ops.rs) — Engine-Neutral Cell Helpers

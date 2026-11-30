@@ -14,6 +14,7 @@ explains how to run each group and what CI runs. The counts below are the number
 | [`crates/dggs-stream-cli/tests/it/`](../crates/dggs-stream-cli/tests/it) (`cli/…`, runs the crate's `dggs-stream-cli` bin) | 2 modules, 1 binary | 14 |
 | [`crates/dggs-stream-python/tests/it/`](../crates/dggs-stream-python/tests/it) (`python/…`) | 8 modules, 1 binary | 29 |
 | [`crates/dggs-stream-pg/tests/it/`](../crates/dggs-stream-pg/tests/it) (`pg/…`) | 3 modules, 1 binary | 22 (14 need `pg-extension`) |
+| [`crates/dggs-stream-test-support/tests/it/`](../crates/dggs-stream-test-support/tests/it) (`test-support/…`) | 1 module, 1 binary | 4 |
 | [`tests/it/`](../tests/it) (`root/…`, needs the root cdylib or bins) | 6 modules, 1 binary | 20 |
 | [`crates/dggs-stream-sedona/tests/`](../crates/dggs-stream-sedona/tests) (`sedona/…`, standalone workspace; one binary per module, plus the [`tests/scan/`](../crates/dggs-stream-sedona/tests/scan) binary (`scan/…`) for the `scan` layer, formerly `dggs-stream-datafusion`) | 8 modules + `scan` (8 modules plus shared `rows.rs`) | 77 (5 need `sedona-e2e`) |
 | Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 386 (3 need `pg-extension`) |
@@ -24,12 +25,18 @@ explains how to run each group and what CI runs. The counts below are the number
 | [`crates/dggs-stream-python/tests/wheel_smoke.py`](../crates/dggs-stream-python/tests/wheel_smoke.py) | 1 script | — |
 
 Each crate links one integration test binary, `tests/it/main.rs`, with one module per
-suite. Shared fixtures live in [`core/helpers.rs`](../crates/dggs-stream-core/tests/it/helpers.rs), which every
-other crate's binary includes by path (and an MVT decoder in [`core/support/mvt.rs`](../crates/dggs-stream-core/tests/it/support/mvt.rs)): `TestGeoTiffBuilder`
+suite. Shared GeoTIFF fixtures are exposed by the dev-only
+[`dggs-stream-test-support`](../crates/dggs-stream-test-support) crate: `TestGeoTiffBuilder`
 writes small synthetic GeoTIFFs (any sample type, strips or tiles, compression,
-predictors, GeoKeys, NoData), plus wave and gradient generators. Almost every test builds
-its own raster, so the suites need no downloaded data. The few exceptions are listed in
-[Gated tests](#gated-tests).
+predictors, GeoKeys, NoData), plus wave and gradient generators. Adapter and root test
+binaries use that crate as a dev dependency. Their implementation lives in
+[`core/tests/fixtures/geotiff.rs`](../crates/dggs-stream-core/tests/fixtures/geotiff.rs), which
+core test/example targets compile directly, because the publishable core crate cannot
+dev-depend on the unpublished fixture crate and its source archive must remain
+self-contained. An MVT decoder remains in
+[`core/support/mvt.rs`](../crates/dggs-stream-core/tests/it/support/mvt.rs). Almost every test
+builds its own raster, so the suites need no downloaded data. The few exceptions are
+listed in [Gated tests](#gated-tests).
 
 ## Contents
 
@@ -245,7 +252,7 @@ A failure after a valid header must reach the consumer as an error, never as a s
 | Suite | What it checks |
 | :--- | :--- |
 | [`core/remote_cog/`](../crates/dggs-stream-core/tests/it/remote_cog/mod.rs) (57) | Against a local mock HTTP server: redirects are followed by the transport with `Range` and the pinned `If-Match` on every hop, five hops succeed and a sixth or a missing `Location` fails clearly, and neither the bearer nor the session token follows a redirect to another host while a redirect to the scoped host carries it; a 6 KiB bearer token and a 12 KiB response head fit the HTTP agent's fixed buffers, and a 20 KiB response head fails as "response header is too big"; URL normalisation and S3 regional/custom endpoints; remote-path detection (cloud schemes, case, `file://`, Windows drive letters, malformed schemes); header read budget; numerical equality with local reads; ROI-selective streaming; 404 handling; transient retry and recovery; header injection; the bearer token sent only to hosts listed in `DGGS_STREAM_AUTH_HOSTS`, not following a retargeted transport, and named in the error of a refused request it was withheld from; strong ETag pinning across cached/direct/concurrent reads and transport clones; URL-scoped validators for retargeted transports, divergent concurrent clones, and unversioned sources; same-size replacement and HTTP 412 without retry; rejection of changed/missing/weak response validators despite ignored preconditions; compatibility without strong initial tags; conditional transient retries; range coalescing; rejection of truncated, ignored or wrong ranges; retry of truncated range, probe and full-body responses; full-body responses served from cache and capped by `DGGS_STREAM_MAX_FULL_BODY_BYTES`; reads across cache blocks; in-flight prefetch completion, final fetch errors and cancellation waking all consumers; the prefetch byte budget bounding held bytes under a slow consumer with no duplicate requests, coalesced responses shared by their chunks and charged until the last slice drops, oversized ranges fetched one at a time, and cancellation waking workers blocked on the budget; out-of-order and concurrent demand, coalesced sibling refetch, full count capacity, caller-clone retention and payload validity after queue drop; remote mosaics and the multi-resolution streamer; remote COG → Parquet. A remote PackBits raster streams its strips exactly once, with output identical to the local file, although the generic TIFF decoder decodes them. |
-| Unit: `raster/http_range.rs` (19), `raster/remote_prefetch.rs` (7) | Range validation, the HTTP agent keeping ureq 2's defaults (proxy environment variables ignored, redirects returned to dggs_stream to follow, a 60 s per-read timeout with no whole-body timeout, 128/32 idle connections, status codes returned as responses so `Retry-After` is readable, 16 KiB input and 8 KiB output buffers), a request head too large for the output buffer rejected before sending without the header value in the error, redirect targets (every 3xx but 304, resolved against the current URL, http(s) only, a missing `Location` rejected), the read overlay (staged bytes served from memory, a read running into them stopped at their start, cleared bytes read from the source again), caching (the block cache drops its least recently used block past its limit, and reading 100 blocks through a source capped at 8 keeps at most 8), coalescing, backoff, which URLs receive the bearer and session tokens (listed hosts, S3 endpoints, https or loopback only, look-alike hosts rejected) and the private terminal-update locking invariant. |
+| Unit: `raster/http_range/tests.rs` (19), `raster/remote_prefetch.rs` (7) | Range validation, the HTTP agent keeping ureq 2's defaults (proxy environment variables ignored, redirects returned to dggs_stream to follow, a 60 s per-read timeout with no whole-body timeout, 128/32 idle connections, status codes returned as responses so `Retry-After` is readable, 16 KiB input and 8 KiB output buffers), a request head too large for the output buffer rejected before sending without the header value in the error, redirect targets (every 3xx but 304, resolved against the current URL, http(s) only, a missing `Location` rejected), the read overlay (staged bytes served from memory, a read running into them stopped at their start, cleared bytes read from the source again), caching (the block cache drops its least recently used block past its limit, and reading 100 blocks through a source capped at 8 keeps at most 8), coalescing, backoff, which URLs receive the bearer and session tokens (listed hosts, S3 endpoints, https or loopback only, look-alike hosts rejected) and the private terminal-update locking invariant. |
 
 ## 14. Mosaics & overlap rules
 
@@ -367,7 +374,7 @@ See [Python & Polars](engines/python-polars.md).
 | :--- | :--- |
 | [`pg/srf.rs`](../crates/dggs-stream-pg/tests/it/srf.rs) (4) | `PgCategoricalSrf` with resolution, CRS, NoData and bbox options against `CategoricalBatchReader`; the `pg_srf_continuous_*` C-ABI lifecycle with options, WKB (including the full 189-byte boundary of an odd-resolution pentagon) and hex columns, NULL handles and errors. |
 | [`pg/fmgr.rs`](../crates/dggs-stream-pg/tests/it/fmgr.rs) (8, `pg-extension` only) | The V1 `fmgr` entry points in process, against server stand-ins in [`pg/fmgr/server.rs`](../crates/dggs-stream-pg/tests/it/fmgr/server.rs) (`palloc`, `funcapi` multi-call helpers, reset callbacks): `pg_h3_to_string`, `pg_string_to_h3` (1- and 4-byte varlena headers), `pg_h3_is_valid_text`, `pg_h3_to_wkb`, the finfo records and magic block, and the categorical and continuous value-per-call SRFs against core output, including state release on early termination. Error reporting (`ereport` longjmps) is left to `root/pg_extension_e2e.rs`. The SRFs raise a `WARNING` when failed transforms drop samples. |
-| Unit: `dggs-stream-pg` (4 + 3 in `fmgr.rs`) | SRF iterators. The `fmgr.rs` tests only compile with `--features pg-extension`. |
+| Unit: `dggs-stream-pg` (4 + 3 in `fmgr/magic.rs` / `fmgr/srf.rs`) | SRF iterators. The `fmgr` tests only compile with `--features pg-extension`. |
 | [`root/pg_extension_e2e.rs`](../tests/it/pg_extension_e2e.rs) (1, ignored) | Builds the PostgreSQL module in Docker, loads it into `postgres:<major>` for each `DGGS_STREAM_PG_VERSIONS`, compares `psql` output with in-process SRFs and checks that bad `bbox`/`h3_res` raise SQL errors without breaking the session. |
 
 Also covered elsewhere: cross-engine parity in [§24](#24-cross-engine-parity).
@@ -379,7 +386,7 @@ See [PostgreSQL](engines/postgresql.md).
 | Suite | What it checks |
 | :--- | :--- |
 | [`cli/binary.rs`](../crates/dggs-stream-cli/tests/it/binary.rs) (10) | The built `dggs-stream-cli` binary against core readers and exporters: `--bbox`, `--nodata` and `--limit` change the output exactly as the core config does; stdout (no `-o`, `-o -`) equals file output; projected JSONL and categorical long format; categorical Parquet rows and a categorical PMTiles archive byte-identical to the core tiler; unknown subcommands, bad options and missing, non-TIFF or corrupt inputs exit non-zero with a stderr message. `parquet-to-pmtiles` round trips the CLI Parquet export, reads a nullable hex column under a custom name and reports skipped null/invalid rows on stderr, and rejects bad invocations. |
-| Unit: `dggs-stream-cli` (2) | Argument validation, IPC and JSONL output. |
+| Unit: `dggs-stream-cli/src/tests.rs` (17) | Argument validation, IPC/JSONL streaming, partition merge and output policy, multi-band projections, histograms, ground-area scans, auto resolution/transfer selection, worker overrides, export remote factories, overlap rules, and grid coverage. |
 
 Also covered elsewhere: partitioned fan-outs in [§26](#26-partitioned-scans); cross-engine parity in [§24](#24-cross-engine-parity).
 
@@ -394,7 +401,7 @@ One raster, every engine: per-cell results must agree.
 | [`root/multi_engine_e2e.rs`](../tests/it/multi_engine_e2e.rs) (4) | Continuous and categorical per-cell parity across core batch readers, the Arrow C stream, the CLI binary (`ipc`, `jsonl`, `parquet`, `pmtiles`), Python (a `python3` subprocess loading the cdylib), the PostgreSQL SRFs and fmgr scalars in process, and DuckDB when `duckdb` is on `PATH`; continuous parity also covers EPSG:5070 and EPSG:27700 rasters, and polygon results are compared exactly across core, Python and DuckDB. |
 | [`sedona/cross_engine.rs`](../crates/dggs-stream-sedona/tests/cross_engine.rs) (1) | `engines_agree_on_every_grid_and_transfer_mode`: the same raster and options through the CLI binary, the Python scanner (through `dggs-stream-python`'s Rust API) and DataFusion SQL, on all four grids, return the same cells and statistics for centre assignment, `emit` with `decimals`, mass-preserving `overlay` and bilinear / bicubic `interpolate`. It also checks the shared result: centre-kernel counts and sums against the pixels, the raster's total conserved under `mass_preserve`, and a linear field reproduced at cell centres by interpolation. |
 | [`duckdb/ffi_sql/table_scans.rs`](../crates/dggs-stream-duckdb/tests/it/ffi_sql/table_scans.rs) `test_cross_engine_consistency_with_the_cli` | DuckDB's table function against the CLI binary for the same cases on every grid. The CLI is the hub: DuckDB is compared with it here, the Python scanner and SQL in `sedona/cross_engine.rs`. |
-| Unit: `dggs-stream-core` columnar (6), `scalar_ops.rs` (6) | Arrow C stream round trip, release callback null-safety/idempotence, cross-thread owned export release, `RH3IPC01` round trip, scalar helpers. |
+| Unit: `columnar/arrow_c/tests.rs` (9), `columnar/ipc.rs` (5), `scalar_ops.rs` (6) | Arrow C stream round trip, histogram round trips and offsets, malformed foreign variable-length buffers, release callback null-safety/idempotence, cross-thread owned export release, `RH3IPC01` round trip, scalar helpers. |
 
 See the [engine deep dives](engines/README.md).
 
@@ -617,7 +624,7 @@ Use `--release` for anything that streams real data; debug builds are much slowe
 | `pg_extension_e2e::pg_extension_in_real_server` (root) | `#[ignore]`; needs Docker | `cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture` (`DGGS_STREAM_PG_VERSIONS=14,16,18`, `DGGS_STREAM_PG_E2E_KEEP=1`) |
 | 4 × `codecs` LZW Hawaii parity, 2 × `horizon_streaming` Hawaii aggregation (core) | `#[ignore]`; need `data/CFL_HI.tif` / `data/LF2024_FBFM40_HI.tif` | Download the datasets into the workspace-root `data/`, then `-- --ignored`. They fail explicitly if the files are missing. |
 | `super_sampling::benchmark_supersampling` (core) | `#[ignore]` | `cargo test --release -p dggs-stream-core --test it benchmark_supersampling -- --ignored --nocapture` |
-| `pg/fmgr.rs` (8) and the `fmgr.rs` unit tests | `--features pg-extension`; needs `DGGS_STREAM_PG_MAJOR` or `pg_config` on `PATH` | `DGGS_STREAM_PG_MAJOR=16 cargo test -p dggs-stream-pg --features pg-extension` |
+| `pg/fmgr.rs` (8) and the unit tests in `fmgr/magic.rs` / `fmgr/srf.rs` | `--features pg-extension`; needs `DGGS_STREAM_PG_MAJOR` or `pg_config` on `PATH` | `DGGS_STREAM_PG_MAJOR=16 cargo test -p dggs-stream-pg --features pg-extension` |
 | `sedona/sedona.rs` (5) | `--features sedona-e2e`; compiles SedonaDB from git | `cargo test --features sedona-e2e` in `crates/dggs-stream-sedona` |
 | `examples/sedona_spark/tests` | Skipped unless PySpark, Apache Sedona (Python package and jars), `dggs_stream` and NumPy are importable, so they run only in the `sedona` image | See [Running the Tests](#running-the-tests); the demo alone: `docker compose up --build sedona`, then `docker compose exec sedona python3 /opt/dggs_stream/examples/dggs_stream_spark_demo.py --verify` |
 | DuckDB part of `multi_engine_e2e` | Skipped when `duckdb --version` fails | Put the DuckDB CLI on `PATH` |
@@ -665,7 +672,7 @@ name any branch, even one without the file.
 - CI runs the Spark tests in local mode (`local[2]`). They also pass (23/23) on the local
   multi-container standalone cluster of the `spark-cluster` Compose profile, with executors
   in separate containers, but that is run by hand, and no test runs on separate machines.
-- The `fmgr.rs` unit tests and `pg/fmgr.rs` only build with `--features pg-extension`.
+- The `fmgr` unit tests and `pg/fmgr.rs` only build with `--features pg-extension`.
 - EPSG:6933 and EPSG:7856 have no coverage tests.
 
 

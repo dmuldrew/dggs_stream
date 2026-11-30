@@ -20,7 +20,9 @@ use dggs_stream_core::aggregator::output_policy::{ContinuousStats, OutputPolicy}
 
 use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
 use dggs_stream_core::columnar::multiband::{resolve_bands, wide_schema, MultiBandBatchReader};
-use dggs_stream_core::columnar::{ArrowDataType, ColumnArray};
+use dggs_stream_core::columnar::{
+    continuous_output_columns, ArrowDataType, ColumnArray, OutputColumn,
+};
 
 /// User-data bound during table function query compilation
 pub struct ContinuousRasterBindData {
@@ -431,6 +433,25 @@ impl RasterTable for ContinuousTable {
 
             let batch_len = batch.len();
             let q_start_col = quantile_start_column(global.emit_geom);
+            let output_columns = continuous_output_columns(global.grid, &global.quantiles);
+            let base_columns = output_columns.len() - global.quantiles.len();
+            let geom_column = base_columns;
+            let role_at = |col: usize| {
+                if col < base_columns {
+                    output_columns.get(col).map(|column| column.role)
+                } else if col >= q_start_col {
+                    let target = col - q_start_col;
+                    if target < global.quantiles.len() {
+                        output_columns
+                            .get(base_columns + target)
+                            .map(|column| column.role)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
             let mut out_idx_wkb: Option<usize> = None;
             let mut out_idx_geom: Option<usize> = None;
             let mut out_idx_state: Option<usize> = None;
@@ -439,8 +460,10 @@ impl RasterTable for ContinuousTable {
             // per cell, rather than one sweep per (cell, column).
             let mut q_targets: Vec<usize> = proj_cols
                 .iter()
-                .filter_map(|&c| c.checked_sub(q_start_col))
-                .filter(|&q| q < global.quantiles.len())
+                .filter_map(|&c| match role_at(c) {
+                    Some(OutputColumn::Quantile(target)) => Some(target),
+                    _ => None,
+                })
                 .collect();
             q_targets.sort_unstable();
             q_targets.dedup();
@@ -461,54 +484,58 @@ impl RasterTable for ContinuousTable {
                 columns
             };
 
-            // Schema column mapping:
-            // 0: h3_index UBIGINT
-            // 1: h3_hex VARCHAR
-            // 2: mean DOUBLE
-            // 3: stddev DOUBLE
-            // 4: count DOUBLE
-            // 5: min DOUBLE
-            // 6: max DOUBLE
-            // 7: sum DOUBLE
-            // 8: resolution UTINYINT
-            // 9: wkb BLOB
-            // 10: geom GEOMETRY (if emit_geom)
-            // 10/11+: quantiles DOUBLE
-            // then partial_state BLOB (partitioned scans)
             let policy = global.policy;
             let stats: Vec<ContinuousStats> = batch
                 .iter()
                 .map(|r| policy.continuous(&r.accumulator))
                 .collect();
             for (out_idx, &orig_col) in proj_cols.iter().enumerate() {
-                match orig_col {
-                    0 => writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.cell_id)),
-                    1 => writer.write_hex_column(
+                if Some(orig_col) == global.partial_state_column {
+                    out_idx_state = Some(out_idx);
+                    continue;
+                }
+                if global.emit_geom && orig_col == geom_column {
+                    out_idx_geom = Some(out_idx);
+                    continue;
+                }
+                match role_at(orig_col) {
+                    Some(OutputColumn::CellIndex) => {
+                        writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.cell_id))
+                    }
+                    Some(OutputColumn::CellHex) => writer.write_hex_column(
                         out_idx,
                         batch.iter().map(|r| &r.cell_id),
                         ctx.hex_buf,
                     ),
-                    2 => fill_optional(&mut writer, out_idx, &stats, |s| s.mean),
+                    Some(OutputColumn::Mean) => {
+                        fill_optional(&mut writer, out_idx, &stats, |s| s.mean)
+                    }
                     // As before this policy existed: no standard deviation is NaN.
-                    3 => writer.fill_column(
+                    Some(OutputColumn::Stddev) => writer.fill_column(
                         out_idx,
                         batch_len,
                         stats.iter().map(|s| s.stddev.unwrap_or(f64::NAN)),
                     ),
-                    4 => writer.fill_column(
+                    Some(OutputColumn::SampleCount) => writer.fill_column(
                         out_idx,
                         batch_len,
                         batch.iter().map(|r| r.accumulator.count),
                     ),
-                    5 => fill_optional(&mut writer, out_idx, &stats, |s| s.min),
-                    6 => fill_optional(&mut writer, out_idx, &stats, |s| s.max),
-                    7 => writer.fill_column(out_idx, batch_len, stats.iter().map(|s| s.sum)),
-                    8 => writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.resolution)),
-                    9 => out_idx_wkb = Some(out_idx),
-                    10 if global.emit_geom => out_idx_geom = Some(out_idx),
-                    c if Some(c) == global.partial_state_column => out_idx_state = Some(out_idx),
-                    c if c >= q_start_col => {
-                        if let Ok(slot) = q_targets.binary_search(&(c - q_start_col)) {
+                    Some(OutputColumn::Min) => {
+                        fill_optional(&mut writer, out_idx, &stats, |s| s.min)
+                    }
+                    Some(OutputColumn::Max) => {
+                        fill_optional(&mut writer, out_idx, &stats, |s| s.max)
+                    }
+                    Some(OutputColumn::Sum) => {
+                        writer.fill_column(out_idx, batch_len, stats.iter().map(|s| s.sum))
+                    }
+                    Some(OutputColumn::Resolution) => {
+                        writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.resolution))
+                    }
+                    Some(OutputColumn::Wkb) => out_idx_wkb = Some(out_idx),
+                    Some(OutputColumn::Quantile(target)) => {
+                        if let Ok(slot) = q_targets.binary_search(&target) {
                             // A quantile without a value stays NaN, as before.
                             writer.fill_column(
                                 out_idx,

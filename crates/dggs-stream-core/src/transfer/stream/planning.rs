@@ -1,0 +1,585 @@
+//! Block planning for transfer streams.
+
+use super::*;
+
+/// Intersect serial windows with this worker's owned chunks. Group adjacent columns
+/// so each row band is decoded once for the common strip and rectangular partitions.
+pub(super) fn partition_blocks(
+    mosaic: &MosaicReader,
+    partition: &crate::aggregator::multi_horizon::ScanPartition,
+    blocks: Vec<Block>,
+) -> Vec<Block> {
+    use std::collections::BTreeMap;
+    let mut owned = vec![BTreeMap::<u32, Vec<u32>>::new(); mosaic.tiles.len()];
+    for chunk in &mosaic.chunk_refs {
+        if partition.contains_chunk(mosaic, chunk) {
+            let across = mosaic.tiles[chunk.tile_idx]
+                .reader
+                .chunk_layout
+                .chunks_across;
+            owned[chunk.tile_idx]
+                .entry(chunk.chunk_idx / across)
+                .or_default()
+                .push(chunk.chunk_idx % across);
+        }
+    }
+    for tile in &mut owned {
+        for cols in tile.values_mut() {
+            cols.sort_unstable();
+        }
+    }
+    filter_blocks_by_chunks(mosaic, &owned, blocks, false)
+}
+
+/// Prune planned blocks to the chunks intersecting `bbox` and trim each block's columns
+/// to contiguous intersecting chunk runs.
+pub(super) fn prune_blocks_to_bbox(
+    mosaic: &MosaicReader,
+    bbox: [f64; 4],
+    blocks: Vec<Block>,
+) -> Vec<Block> {
+    let mut owned = vec![std::collections::BTreeMap::<u32, Vec<u32>>::new(); mosaic.tiles.len()];
+    if mosaic.bbox == Some(bbox) {
+        for chunk in &mosaic.chunk_refs {
+            let across = mosaic.tiles[chunk.tile_idx]
+                .reader
+                .chunk_layout
+                .chunks_across;
+            owned[chunk.tile_idx]
+                .entry(chunk.chunk_idx / across)
+                .or_default()
+                .push(chunk.chunk_idx % across);
+        }
+    } else {
+        for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
+            let layout = tile.reader.chunk_layout;
+            let (width, height) = (tile.reader.metadata.width, tile.reader.metadata.height);
+            let gt = &tile.reader.metadata.geotransform;
+            let crs = &tile.crs_transformer;
+            for chunk_idx in 0..layout.total_chunks {
+                let bounds = layout.get_chunk_bounds(chunk_idx, width, height);
+                if bounds.width == 0 || bounds.height == 0 {
+                    continue;
+                }
+                let rect = crs.transform_rect_bounds(
+                    gt,
+                    f64::from(bounds.col_offset),
+                    f64::from(bounds.row_offset),
+                    f64::from(bounds.width),
+                    f64::from(bounds.height),
+                );
+                if crate::aggregator::horizon_streamer::bounds_intersect_bbox(crs, rect, &bbox) {
+                    owned[tile_idx]
+                        .entry(chunk_idx / layout.chunks_across)
+                        .or_default()
+                        .push(chunk_idx % layout.chunks_across);
+                }
+            }
+        }
+    }
+    for tile in &mut owned {
+        for cols in tile.values_mut() {
+            cols.sort_unstable();
+            cols.dedup();
+        }
+    }
+    filter_blocks_by_chunks(mosaic, &owned, blocks, true)
+}
+
+fn filter_blocks_by_chunks(
+    mosaic: &MosaicReader,
+    owned: &[std::collections::BTreeMap<u32, Vec<u32>>],
+    blocks: Vec<Block>,
+    coalesce_rows: bool,
+) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut row_runs: Vec<Range<u32>> = Vec::new();
+    // How many planned blocks touch each chunk row of each tile.
+    let mut bands_per_chunk_row = HashMap::<(usize, u32), usize>::new();
+    if coalesce_rows {
+        for block in &blocks {
+            let layout = mosaic.tiles[block.tile].reader.chunk_layout;
+            let first = block.rows.start / layout.chunk_height;
+            let last = block.rows.end.div_ceil(layout.chunk_height);
+            for row in first..last {
+                *bands_per_chunk_row.entry((block.tile, row)).or_default() += 1;
+            }
+        }
+    }
+    for block in blocks {
+        let tile = &mosaic.tiles[block.tile];
+        let layout = tile.reader.chunk_layout;
+        let width = tile.reader.metadata.width;
+        let mut can_coalesce = false;
+        for (&row, cols) in owned[block.tile].range(
+            block.rows.start / layout.chunk_height..block.rows.end.div_ceil(layout.chunk_height),
+        ) {
+            let rows = block.rows.start.max(row * layout.chunk_height)
+                ..block
+                    .rows
+                    .end
+                    .min((row + 1).saturating_mul(layout.chunk_height));
+            if rows.is_empty() {
+                continue;
+            }
+            row_runs.clear();
+            for run in cols.chunk_by(|a, b| *b == *a + 1) {
+                let c0 = (run[0] * layout.chunk_width).max(block.cols.start);
+                let c1 = width
+                    .min((run[run.len() - 1] + 1).saturating_mul(layout.chunk_width))
+                    .min(block.cols.end);
+                if c0 < c1 {
+                    row_runs.push(c0..c1);
+                }
+            }
+            // A box across the antimeridian selects chunks at both raster edges. Separate
+            // windows would evict one edge each time the other is loaded and decode both
+            // again for every band of the chunk row. One window over the gap decodes each
+            // chunk of the row once.
+            if coalesce_rows && row_runs.len() > 1 {
+                let chunk_cols = |range: &Range<u32>| {
+                    (range.end.div_ceil(layout.chunk_width) - range.start / layout.chunk_width)
+                        as usize
+                };
+                let selected: usize = row_runs.iter().map(chunk_cols).sum();
+                let span = row_runs[0].start..row_runs[row_runs.len() - 1].end;
+                // Reloading the selected chunks for every band of the row costs
+                // `selected * bands`; one window over the gap costs its width once.
+                let bands = bands_per_chunk_row
+                    .get(&(block.tile, row))
+                    .copied()
+                    .unwrap_or(1);
+                if chunk_cols(&span) < selected.saturating_mul(bands) {
+                    row_runs.clear();
+                    row_runs.push(span);
+                }
+            }
+            if coalesce_rows && can_coalesce && row_runs.len() == 1 {
+                let prev = out
+                    .last_mut()
+                    .expect("can_coalesce guarantees previous block");
+                if prev.rows.end == rows.start && prev.cols == row_runs[0] {
+                    prev.rows.end = rows.end;
+                    continue;
+                }
+            }
+            for cols in row_runs.drain(..) {
+                out.push(Block {
+                    extent: None,
+                    rows: rows.clone(),
+                    cols,
+                    last_of_tile: false,
+                    ..block
+                });
+            }
+            can_coalesce = coalesce_rows && out.last().is_some_and(|b| b.rows == rows);
+        }
+    }
+    out
+}
+
+/// Extra `(row_margin, col_margin)` pixels needed around an `Interpolate` block to
+/// cover both the interpolation kernel taps and sub-cell `sampling` offsets within a cell.
+pub(super) fn interpolate_margins(
+    tile: &TileDescriptor,
+    grid: GridKind,
+    coarsest_res: u8,
+    method: Interpolation,
+    sampling: &SamplingPattern,
+    band_count: usize,
+) -> (u32, u32) {
+    let reach = interpolate_reach(tile, grid, coarsest_res, method, sampling, band_count);
+    (reach.rows, reach.cols)
+}
+
+/// The row and column margins of an `Interpolate` block, and the row margin the sub-cell
+/// stencil needs before the window budget caps it.
+pub(super) struct InterpolateReach {
+    pub(super) rows: u32,
+    pub(super) cols: u32,
+    pub(super) needed_rows: u32,
+}
+
+pub(super) fn interpolate_reach(
+    tile: &TileDescriptor,
+    grid: GridKind,
+    coarsest_res: u8,
+    method: Interpolation,
+    sampling: &SamplingPattern,
+    band_count: usize,
+) -> InterpolateReach {
+    let base = method.margin();
+    let uniform = |m: u32| InterpolateReach {
+        rows: m,
+        cols: m,
+        needed_rows: m,
+    };
+    if sampling.is_single_point() {
+        return uniform(base);
+    }
+    let meta = &tile.reader.metadata;
+    let (width, height) = (meta.width, meta.height);
+    if width == 0 || height == 0 {
+        return uniform(base);
+    }
+    let gt = &meta.geotransform;
+    let (col, row) = (f64::from(width / 2), f64::from(height / 2));
+    let step_sizes = || -> Option<(f64, f64)> {
+        let (x0, y0) = gt.pixel_to_coord(col, row);
+        let (x1, y1) = gt.pixel_to_coord(col + 1.0, row);
+        let (x2, y2) = gt.pixel_to_coord(col, row + 1.0);
+        let (lon0, lat0) = tile.crs_transformer.transform_point(x0, y0).ok()?;
+        let p1 = tile.crs_transformer.transform_point(x1, y1).ok()?;
+        let p2 = tile.crs_transformer.transform_point(x2, y2).ok()?;
+        let mean_lat = lat0.clamp(-89.9, 89.9);
+        let (sin, cos) = mean_lat.to_radians().sin_cos();
+        const WGS84_A: f64 = 6_378_137.0;
+        const WGS84_E2: f64 = 0.006_694_379_990_141_316;
+        let w = 1.0 - WGS84_E2 * sin * sin;
+        let meridian = WGS84_A * (1.0 - WGS84_E2) / (w * w.sqrt());
+        let parallel = WGS84_A / w.sqrt() * cos;
+        let step_m = |(lon, lat): (f64, f64)| -> f64 {
+            let dlon = (lon - lon0 + 540.0).rem_euclid(360.0) - 180.0;
+            let dx = dlon.to_radians() * parallel;
+            let dy = (lat - lat0).to_radians() * meridian;
+            dx.hypot(dy)
+        };
+        let mut col_step_m = step_m(p1);
+        let row_step_m = step_m(p2);
+        if matches!(
+            tile.crs_transformer,
+            CrsTransformer::Wgs84Identity | CrsTransformer::WebMercatorFast
+        ) {
+            let [_, south, _, north] = tile.bounds_wgs84;
+            let max_abs_lat = south.abs().max(north.abs()).clamp(0.0, 89.5);
+            let mid_cos = mean_lat.abs().min(89.5).to_radians().cos().max(1e-6);
+            let edge_cos = max_abs_lat.to_radians().cos();
+            col_step_m *= edge_cos / mid_cos;
+        }
+        (col_step_m.is_finite() && col_step_m > 0.0 && row_step_m.is_finite() && row_step_m > 0.0)
+            .then_some((col_step_m, row_step_m))
+    };
+    let (col_step_m, row_step_m) = match step_sizes() {
+        Some(steps) => steps,
+        None => {
+            let rows = base.saturating_add(16).min(height);
+            return InterpolateReach {
+                rows,
+                cols: base.saturating_add(16).min(width),
+                needed_rows: rows,
+            };
+        }
+    };
+    let cell_radius_m =
+        0.5 * grid.spec().max_cell_diameter_km(coarsest_res) * 1000.0 * sampling.max_radius();
+    let extra_cols = ((1.5 * cell_radius_m / col_step_m.max(1e-6)).ceil() as u32).min(width);
+    let max_extra_rows =
+        ((MAX_WINDOW_VALUES / band_count.max(1) / (width as usize)) / 4).max(16) as u32;
+    let needed_extra_rows =
+        ((1.5 * cell_radius_m / row_step_m.max(1e-6)).ceil() as u32).min(height);
+    let extra_rows = needed_extra_rows.min(max_extra_rows);
+    InterpolateReach {
+        rows: base.saturating_add(extra_rows),
+        cols: base.saturating_add(extra_cols),
+        needed_rows: base.saturating_add(needed_extra_rows),
+    }
+}
+
+/// Cut one tile into blocks for `mode` sized by `resolution`, with `any_coarse` controlling
+/// chunk-row expansion across all resolutions.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_tile(
+    grid: GridKind,
+    mode: TransferMode,
+    resolution: u8,
+    coarsest_res: u8,
+    sampling: &SamplingPattern,
+    any_coarse: bool,
+    tile_idx: usize,
+    tile: &TileDescriptor,
+    band_count: usize,
+    allow_chunk_row_window: bool,
+    blocks: &mut Vec<Block>,
+) {
+    let (width, height) = (tile.reader.metadata.width, tile.reader.metadata.height);
+    if width == 0 || height == 0 {
+        return;
+    }
+    // Cells per pixel, to size blocks by the cells they will list.
+    let cells_per_pixel = crate::resolution::pixel_ground_area_m2(tile)
+        .map(|area| area / grid.area_m2(resolution))
+        .unwrap_or(1.0)
+        .max(1e-9);
+    let block_pixels = (TARGET_BLOCK_CELLS / cells_per_pixel).max(1.0);
+    let margin = match mode {
+        TransferMode::Interpolate(method) => {
+            2 * interpolate_margins(tile, grid, coarsest_res, method, sampling, band_count).0
+        }
+        _ => 0,
+    };
+    let base_window_rows = ((MAX_WINDOW_VALUES / band_count / width as usize) as u32)
+        .saturating_sub(margin)
+        .max(1);
+    // Whole chunk rows where the budgets allow, so chunks are not decoded twice.
+    let chunk_height = tile.reader.chunk_layout.chunk_height.max(1);
+    let window_rows = if allow_chunk_row_window
+        && !any_coarse
+        && super::super::window::supports_native_tiled_window(tile, band_count)
+    {
+        base_window_rows.max(chunk_height.min(MAX_NATIVE_CHUNK_ROW_WINDOW))
+    } else {
+        base_window_rows
+    };
+    let mut rows = ((block_pixels / f64::from(width)).floor() as u32).clamp(1, window_rows);
+    if rows > chunk_height {
+        rows -= rows % chunk_height;
+    }
+    let overlay = matches!(mode, TransferMode::Overlay { .. });
+    // An interpolation block may also be narrower than the raster; an overlay band is not, as
+    // every pixel's weights are totalled within its band.
+    let cols = if overlay || rows > 1 {
+        width
+    } else {
+        (block_pixels.floor() as u32).clamp(1, width)
+    };
+    let first = blocks.len();
+    let mut row = 0;
+    while row < height {
+        let row_end = if overlay && rows < chunk_height {
+            let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
+            (row + rows).min(next_chunk_row).min(height)
+        } else {
+            (row + rows).min(height)
+        };
+        let mut col = 0;
+        while col < width {
+            let col_end = (col + cols).min(width);
+            let block_rows = row..row_end;
+            let block_cols = col..col_end;
+            blocks.push(Block {
+                tile: tile_idx,
+                rows: block_rows,
+                cols: block_cols,
+                extent: None,
+                last_of_tile: false,
+            });
+            col = col_end;
+        }
+        row = row_end;
+    }
+    if let Some(last) = blocks[first..].last_mut() {
+        last.last_of_tile = true;
+    }
+}
+
+/// Simulate chunk cache retention across `run_blocks` and return `(misses, blocks_covered)`
+/// in exact `RowWindow::load_bands` iteration order, stopping early if a later block would
+/// re-miss an already scheduled chunk.
+pub(super) fn plan_run_chunk_misses(
+    tile: &TileDescriptor,
+    run_blocks: &[Block],
+    bands: &[usize],
+    mode: TransferMode,
+    grid: GridKind,
+    coarsest_res: u8,
+    sampling: &SamplingPattern,
+) -> (Vec<u32>, usize) {
+    let meta = &tile.reader.metadata;
+    let (width, height) = (meta.width, meta.height);
+    let layout = tile.reader.chunk_layout;
+    let spp = usize::from(meta.samples_per_pixel.max(1));
+    let alpha_index = meta.alpha_sample.map(usize::from).filter(|&a| a < spp);
+    let band_indices: Vec<_> = bands
+        .iter()
+        .map(|&band| band.saturating_sub(1).min(spp - 1))
+        .collect();
+    let (row_margin, col_margin) = match mode {
+        TransferMode::Interpolate(method) => {
+            interpolate_margins(tile, grid, coarsest_res, method, sampling, bands.len())
+        }
+        _ => (0, 0),
+    };
+
+    let mut misses = Vec::new();
+    let mut cached: FxHashSet<u32> = FxHashSet::default();
+    let mut seen_misses: FxHashSet<u32> = FxHashSet::default();
+    let mut blocks_covered = 0;
+
+    for block in run_blocks {
+        if block.extent.is_none()
+            || matches!(mode, TransferMode::AssignCenters | TransferMode::Auto)
+        {
+            blocks_covered += 1;
+            continue;
+        }
+        let (raw_rows, raw_cols) = match mode {
+            TransferMode::Interpolate(_) => (
+                block.rows.start.saturating_sub(row_margin)
+                    ..block.rows.end.saturating_add(row_margin),
+                block.cols.start.saturating_sub(col_margin)
+                    ..block.cols.end.saturating_add(col_margin),
+            ),
+            TransferMode::Overlay { .. } => (block.rows.clone(), block.cols.clone()),
+            TransferMode::AssignCenters | TransferMode::Auto => unreachable!(),
+        };
+        let rows = raw_rows.start.min(height)..raw_rows.end.min(height);
+        let cols = raw_cols.start.min(width)..raw_cols.end.min(width);
+        if rows.is_empty() || cols.is_empty() || width == 0 {
+            blocks_covered += 1;
+            continue;
+        }
+
+        let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
+        let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
+
+        let mut block_misses = Vec::new();
+        let mut collision = false;
+        for chunk_row in chunk_rows.clone() {
+            for chunk_col in chunk_cols.clone() {
+                let index = chunk_row * layout.chunks_across + chunk_col;
+                let bounds = layout.get_chunk_bounds(index, width, height);
+                if bounds.width == 0 || bounds.height == 0 {
+                    continue;
+                }
+                if chunk_is_absent(&tile.reader, index, &band_indices, alpha_index) {
+                    continue;
+                }
+                if cached.contains(&index) {
+                    continue;
+                }
+                if seen_misses.contains(&index) {
+                    collision = true;
+                    break;
+                }
+                block_misses.push(index);
+            }
+            if collision {
+                break;
+            }
+        }
+        if collision && blocks_covered > 0 {
+            break;
+        }
+        cached.retain(|&index| {
+            let chunk_row = index / layout.chunks_across;
+            let chunk_col = index % layout.chunks_across;
+            chunk_rows.contains(&chunk_row) && chunk_cols.contains(&chunk_col)
+        });
+        for &index in &block_misses {
+            cached.insert(index);
+            seen_misses.insert(index);
+        }
+        misses.extend_from_slice(&block_misses);
+        blocks_covered += 1;
+    }
+
+    (misses, blocks_covered.max(1))
+}
+
+/// Unpadded WGS84 extent of a pixel block, transformed once across its boundary and centre.
+pub(super) fn raw_block_extent(
+    tile: &TileDescriptor,
+    rows: &Range<u32>,
+    cols: &Range<u32>,
+) -> Option<RawBlockExtent> {
+    const STEPS: u32 = 8;
+    let gt = &tile.reader.metadata.geotransform;
+    let (c0, c1) = (f64::from(cols.start), f64::from(cols.end));
+    let (r0, r1) = (f64::from(rows.start), f64::from(rows.end));
+    let mut points = Vec::with_capacity(4 * STEPS as usize + 1);
+    let mut locate = |col: f64, row: f64| {
+        let (x, y) = gt.pixel_to_coord(col, row);
+        if let Ok((lon, lat)) = tile.crs_transformer.transform_point(x, y) {
+            if lon.is_finite() && (-90.0..=90.0).contains(&lat) {
+                points.push((lon, lat));
+            }
+        }
+    };
+    locate((c0 + c1) / 2.0, (r0 + r1) / 2.0);
+    for step in 0..STEPS {
+        let t = f64::from(step) / f64::from(STEPS);
+        locate(c0 + t * (c1 - c0), r0);
+        locate(c1, r0 + t * (r1 - r0));
+        locate(c1 - t * (c1 - c0), r1);
+        locate(c0, r1 - t * (r1 - r0));
+    }
+    let &(centre_lon, _) = points.first()?;
+    let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut west, mut east) = (0.0f64, 0.0f64);
+    // These transforms return continuous, unwrapped longitudes. Taking the
+    // short way around would alias both edges of a full turn to the same meridian.
+    let affine_longitude = matches!(
+        tile.crs_transformer,
+        CrsTransformer::Wgs84Identity | CrsTransformer::WebMercatorFast
+    );
+    for &(lon, lat) in &points {
+        south = south.min(lat);
+        north = north.max(lat);
+        let offset = lon - centre_lon;
+        let offset = if affine_longitude {
+            offset
+        } else {
+            (offset + 540.0).rem_euclid(360.0) - 180.0
+        };
+        west = west.min(offset);
+        east = east.max(offset);
+    }
+    // A pole inside the block: every longitude, up to the pole.
+    let mut full_lon = east - west >= 359.0;
+    for pole in [90.0, -90.0] {
+        let inside = to_pixel_raw(tile, 0.0, pole).is_some_and(|(col, row)| {
+            col >= c0 - 0.5 && col <= c1 + 0.5 && row >= r0 - 0.5 && row <= r1 + 0.5
+        });
+        if inside {
+            full_lon = true;
+            if pole > 0.0 {
+                north = 90.0;
+            } else {
+                south = -90.0;
+            }
+        }
+    }
+    Some(RawBlockExtent {
+        centre_lon,
+        west,
+        east,
+        south,
+        north,
+        full_lon,
+    })
+}
+
+/// Pad `ext` for `grid` at `resolution` so it holds every cell whose centre is on the block
+/// (and, for an `overlay`, every cell that touches the block).
+pub(super) fn pad_block_extent(
+    ext: &RawBlockExtent,
+    grid: GridKind,
+    resolution: u8,
+    overlay: bool,
+) -> [f64; 4] {
+    // Edges curve between the sampled points, and an overlay needs the cells that only
+    // touch the block.
+    let reach = if overlay {
+        grid.spec().max_cell_radius_deg(resolution)
+    } else {
+        0.0
+    };
+    let pad_lat = 0.05 * (ext.north - ext.south) + 1e-7 + reach;
+    let south = (ext.south - pad_lat).max(-90.0);
+    let north = (ext.north + pad_lat).min(90.0);
+    let cos = south.abs().max(north.abs()).min(89.9).to_radians().cos();
+    let pad_lon = 0.05 * (ext.east - ext.west) + 1e-7 + 2.0 * reach / cos;
+    if ext.full_lon
+        || (ext.east - ext.west) + 2.0 * pad_lon >= 360.0
+        || north >= 90.0
+        || south <= -90.0
+    {
+        return [-180.0, south, 180.0, north];
+    }
+    [
+        wrap_lon_180(ext.centre_lon + ext.west - pad_lon),
+        south,
+        wrap_lon_180(ext.centre_lon + ext.east + pad_lon),
+        north,
+    ]
+}

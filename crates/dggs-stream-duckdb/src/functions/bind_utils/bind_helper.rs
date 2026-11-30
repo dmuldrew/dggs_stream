@@ -1,3 +1,4 @@
+use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
 use dggs_stream_core::aggregator::output_policy::{NodataPolicy, OutputPolicy};
 use dggs_stream_core::transfer::TransferMode;
 use std::ffi::CString;
@@ -513,7 +514,7 @@ impl BindHelper {
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
     pub fn parse_common_raster_params(&self, func_name: &str) -> Option<CommonRasterParams> {
-        self.parse_common_raster_params_for(func_name, GridKind::H3)
+        self.parse_common_raster_params_for(func_name, GridKind::H3, Some(1), true)
     }
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
@@ -522,6 +523,8 @@ impl BindHelper {
         &self,
         func_name: &str,
         default_grid: GridKind,
+        resolution_positional_idx: Option<usize>,
+        resolve_sources: bool,
     ) -> Option<CommonRasterParams> {
         if self.parameter_count() < 1 {
             self.set_error(&format!(
@@ -541,15 +544,20 @@ impl BindHelper {
 
         let grid = self.parse_grid(default_grid)?;
         let source_crs = self.parse_source_crs();
-        let resolutions =
-            self.resolve_resolutions_for(grid, 8, Some(1), &file_path, source_crs.as_deref())?;
+        let resolutions = self.resolve_resolutions_for(
+            grid,
+            8,
+            resolution_positional_idx,
+            &file_path,
+            source_crs.as_deref(),
+        )?;
         let nodata = self.get_named_double("nodata");
         let scale_offset = self.parse_scale_offset();
         let chunk_size = self
             .get_named_int("chunk_size")
             .filter(|&cs| cs > 0)
             .unwrap_or(512) as u32;
-        let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as u32;
+        let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
         let sampling = self.parse_sampling()?;
         let bbox = self.parse_bbox();
         let compact = self.get_named_bool("compact").unwrap_or(false);
@@ -559,12 +567,18 @@ impl BindHelper {
             .unwrap_or_else(crate::ffi::is_geometry_available);
         let execution = self.parse_execution()?;
 
-        let resolved_paths = match crate::raster::mosaic::resolve_raster_sources(&file_path) {
-            Ok(paths) => paths,
-            Err(e) => {
-                self.set_error(&format!("Failed to resolve raster source(s): {}", e));
-                return None;
+        let resolved_paths = if resolve_sources {
+            match crate::raster::mosaic::resolve_raster_sources(&file_path) {
+                Ok(paths) => paths,
+                Err(e) => {
+                    self.set_error(&format!("Failed to resolve raster source(s): {}", e));
+                    return None;
+                }
             }
+        } else {
+            // Export functions report unreadable inputs in their summary row at execution
+            // time rather than failing binding; they resolve the source again there.
+            Vec::new()
         };
 
         Some(CommonRasterParams {
@@ -599,6 +613,8 @@ impl BindHelper {
 #[derive(Debug, Clone)]
 pub struct CommonRasterParams {
     pub file_path: String,
+    /// Resolved source paths for scans that open their mosaic at bind time; empty
+    /// for export functions, which deliberately resolve the source at execution.
     pub resolved_paths: Vec<PathBuf>,
     pub grid: GridKind,
     pub resolutions: Vec<u8>,
@@ -607,7 +623,7 @@ pub struct CommonRasterParams {
     /// `scale_offset`: calibrate stored values with GDAL band scale/offset.
     pub scale_offset: bool,
     pub chunk_size: u32,
-    pub band: u32,
+    pub band: usize,
     pub sampling: SamplingPattern,
     pub bbox: Option<[f64; 4]>,
     pub compact: bool,
@@ -650,26 +666,22 @@ pub struct ExecutionParams {
 
 impl ExecutionParams {
     /// Apply the requested limits to a streamer configuration.
-    pub fn apply(&self, config: &mut crate::aggregator::multi_horizon::MultiResolutionConfig) {
-        if self.aggregation_workers.is_some() {
-            config.aggregation_workers = self.aggregation_workers;
+    pub fn apply(&self, config: &mut MultiResolutionConfig) {
+        ScanExecutionOverrides {
+            decode_budget_bytes: self
+                .decode_budget_mb
+                .map(|mb| mb.saturating_mul(1024 * 1024)),
+            compaction_budget_bytes: self
+                .compaction_budget_mb
+                .map(|mb| mb.saturating_mul(1024 * 1024)),
+            aggregation_workers: self.aggregation_workers,
+            decode_workers: self.decode_workers,
+            fetch_workers: self.fetch_workers,
+            strict_transforms: Some(self.strict_transforms),
+            ..Default::default()
         }
-        if let Some(n) = self.decode_workers {
-            config.decode_workers = n;
-        }
-        if let Some(n) = self.fetch_workers {
-            config.fetch_workers = n;
-        }
-        if let Some(mb) = self.decode_budget_mb {
-            config.decode_budget_bytes = mb.saturating_mul(1024 * 1024);
-        }
-        if let Some(mb) = self.compaction_budget_mb {
-            config.compaction_budget_bytes = Some(mb.saturating_mul(1024 * 1024));
-        }
-        config.strict_transforms = self.strict_transforms;
-        config.nodata_policy = self.output.nodata;
-        config.emit_nodata_value = self.output.nodata_value;
-        config.decimals = self.output.decimals;
+        .apply(config);
+        config.apply_output_policy(self.output);
         config.transfer = self.transfer;
         config.valid_coverage_threshold = self.valid_coverage_threshold;
         if self.profile {
@@ -681,6 +693,24 @@ impl ExecutionParams {
 pub type CommonRasterBindParams = CommonRasterParams;
 
 impl CommonRasterParams {
+    /// Build the core scan configuration described by these common parameters.
+    ///
+    /// Table scans add their scan-specific compaction flags afterwards; exporters use
+    /// the configuration as built here.
+    pub fn scan_config(&self) -> MultiResolutionConfig {
+        let mut config = MultiResolutionConfig::new(self.resolutions.clone()).with_grid(self.grid);
+        config.overlap_rule = self.overlap_rule;
+        config.custom_crs = self.source_crs.clone();
+        config.custom_nodata = self.nodata;
+        config.apply_scale_offset = self.scale_offset;
+        config.bbox = self.bbox;
+        config.sampling = self.sampling.clone();
+        config.band = self.band;
+        self.execution.apply(&mut config);
+        config.remote_source_factory = self.remote_source_factory.clone();
+        config
+    }
+
     /// Extract all common raster parameters from bind context
     pub fn extract(bind: &BindHelper, func_name: &str, default_compact: bool) -> Option<Self> {
         let mut params = bind.parse_common_raster_params(func_name)?;
@@ -700,6 +730,43 @@ mod tests {
         let val = OwnedValue(std::ptr::null_mut());
         // Dropping null value must not panic or segfault
         drop(val);
+    }
+
+    #[test]
+    fn common_params_build_scan_config() {
+        let common = CommonRasterParams {
+            file_path: "input.tif".into(),
+            resolved_paths: Vec::new(),
+            grid: GridKind::A5,
+            resolutions: vec![4, 5],
+            source_crs: Some("EPSG:4326".into()),
+            nodata: Some(-1.0),
+            scale_offset: false,
+            chunk_size: 512,
+            band: 2,
+            sampling: SamplingPattern::nine_point(),
+            bbox: Some([-1.0, -2.0, 3.0, 4.0]),
+            compact: false,
+            overlap_rule: OverlapRule::First,
+            emit_geom: false,
+            execution: ExecutionParams {
+                decode_workers: Some(2),
+                ..Default::default()
+            },
+            remote_source_factory: None,
+        };
+
+        let config = common.scan_config();
+        assert_eq!(config.grid, GridKind::A5);
+        assert_eq!(config.resolutions, vec![4, 5]);
+        assert_eq!(config.custom_crs.as_deref(), Some("EPSG:4326"));
+        assert_eq!(config.custom_nodata, Some(-1.0));
+        assert!(!config.apply_scale_offset);
+        assert_eq!(config.band, 2);
+        assert_eq!(config.sampling, SamplingPattern::nine_point());
+        assert_eq!(config.bbox, Some([-1.0, -2.0, 3.0, 4.0]));
+        assert_eq!(config.overlap_rule, OverlapRule::First);
+        assert_eq!(config.decode_workers, 2);
     }
 
     #[test]

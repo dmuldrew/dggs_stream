@@ -1,8 +1,17 @@
 //! Stream the core's area-weighted records through the CLI's IPC and JSONL writers.
-use super::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
+use dggs_stream_core::columnar::ipc::{write_ipc_stream, write_jsonl_stream};
+use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::MosaicReader;
+
+use crate::stream::{resolve_projection_indices, CliStreamOptions, StreamOutputFormat};
+use crate::warn_transform_failures;
 
 pub(super) fn stream<W: Write>(
     opts: &CliStreamOptions,

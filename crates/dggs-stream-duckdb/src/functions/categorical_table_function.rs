@@ -19,6 +19,9 @@ use crate::functions::raster_table::{self, add_geom_column, RasterTable, ScanCon
 use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
+use dggs_stream_core::columnar::{
+    categorical_long_output_columns, categorical_wide_output_columns, OutputColumn,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CategoricalOutputFormat {
@@ -273,45 +276,33 @@ unsafe fn scan_wide(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<
         let mut out_maj_cls: Option<usize> = None;
         let mut out_maj_frac: Option<usize> = None;
         let mut out_maj_cnt: Option<usize> = None;
-        let mut out_uniq: Option<usize> = None;
-        let mut out_distinct: Option<usize> = None;
-        let mut out_shannon: Option<usize> = None;
-        let mut out_entropy: Option<usize> = None;
         let mut out_idx_wkb: Option<usize> = None;
         let mut out_idx_geom: Option<usize> = None;
         let mut out_idx_state: Option<usize> = None;
 
-        // Schema column mapping (Wide):
-        // 0: h3_index UBIGINT
-        // 1: h3_hex VARCHAR
-        // 2: majority_class BIGINT
-        // 3: majority_fraction DOUBLE
-        // 4: majority_count DOUBLE
-        // 5: unique_classes BIGINT
-        // 6: total_count DOUBLE
-        // 7: histogram VARCHAR
-        // 8: resolution UTINYINT
-        // 9: shannon_entropy DOUBLE
-        // 10: entropy DOUBLE
-        // 11: distinct_classes BIGINT
-        // 12: wkb BLOB
-        // 13: geom GEOMETRY (if emit_geom)
+        let output_columns = categorical_wide_output_columns(global.grid);
+        let geom_column = output_columns.len();
+        let mut distinct_cols = Vec::new();
+        let mut entropy_cols = Vec::new();
         for (out_idx, &orig_col) in proj_cols.iter().enumerate() {
-            match orig_col {
-                0 => writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.cell_id)),
-                1 => {
+            let role = output_columns.get(orig_col).map(|column| column.role);
+            match role {
+                Some(OutputColumn::CellIndex) => {
+                    writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.cell_id))
+                }
+                Some(OutputColumn::CellHex) => {
                     writer.write_hex_column(out_idx, batch.iter().map(|r| &r.cell_id), ctx.hex_buf)
                 }
-                2 => out_maj_cls = Some(out_idx),
-                3 => out_maj_frac = Some(out_idx),
-                4 => out_maj_cnt = Some(out_idx),
-                5 => out_uniq = Some(out_idx),
-                6 => writer.fill_column(
+                Some(OutputColumn::MajorityClass) => out_maj_cls = Some(out_idx),
+                Some(OutputColumn::MajorityFraction) => out_maj_frac = Some(out_idx),
+                Some(OutputColumn::MajorityCount) => out_maj_cnt = Some(out_idx),
+                Some(OutputColumn::DistinctClassCount) => distinct_cols.push(out_idx),
+                Some(OutputColumn::TotalCount) => writer.fill_column(
                     out_idx,
                     batch_len,
                     batch.iter().map(|r| r.accumulator.total_count),
                 ),
-                7 => {
+                Some(OutputColumn::Histogram) => {
                     let mut hist_buf = String::with_capacity(256);
                     let mut entries = Vec::new();
                     for (i, rec) in batch.iter().enumerate() {
@@ -324,13 +315,15 @@ unsafe fn scan_wide(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<
                         writer.set_string_bytes(out_idx, i, hist_buf.as_bytes());
                     }
                 }
-                8 => writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.resolution)),
-                9 => out_shannon = Some(out_idx),
-                10 => out_entropy = Some(out_idx),
-                11 => out_distinct = Some(out_idx),
-                12 => out_idx_wkb = Some(out_idx),
-                c if Some(c) == global.partial_state_column => out_idx_state = Some(out_idx),
-                13 if global.emit_geom => out_idx_geom = Some(out_idx),
+                Some(OutputColumn::Resolution) => {
+                    writer.fill_column(out_idx, batch_len, batch.iter().map(|r| r.resolution))
+                }
+                Some(OutputColumn::Entropy) => entropy_cols.push(out_idx),
+                Some(OutputColumn::Wkb) => out_idx_wkb = Some(out_idx),
+                None if Some(orig_col) == global.partial_state_column => {
+                    out_idx_state = Some(out_idx)
+                }
+                None if global.emit_geom && orig_col == geom_column => out_idx_geom = Some(out_idx),
                 _ => {}
             }
         }
@@ -357,26 +350,20 @@ unsafe fn scan_wide(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<
             }
         }
 
-        if out_uniq.is_some() || out_distinct.is_some() {
+        if !distinct_cols.is_empty() {
             for (i, rec) in batch.iter().enumerate() {
                 let distinct = rec.accumulator.unique_classes() as i64;
-                if let Some(col) = out_uniq {
-                    writer.set_int64(col, i, distinct);
-                }
-                if let Some(col) = out_distinct {
+                for &col in &distinct_cols {
                     writer.set_int64(col, i, distinct);
                 }
             }
         }
 
-        if out_shannon.is_some() || out_entropy.is_some() {
+        if !entropy_cols.is_empty() {
             for (i, rec) in batch.iter().enumerate() {
-                let ent = global.policy.round(rec.accumulator.shannon_entropy());
-                if let Some(col) = out_shannon {
-                    writer.set_double(col, i, ent);
-                }
-                if let Some(col) = out_entropy {
-                    writer.set_double(col, i, ent);
+                let entropy = global.policy.round(rec.accumulator.shannon_entropy());
+                for &col in &entropy_cols {
+                    writer.set_double(col, i, entropy);
                 }
             }
         }
@@ -459,45 +446,43 @@ unsafe fn scan_long(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<
         let mut out_idx_wkb: Option<usize> = None;
         let mut out_idx_geom: Option<usize> = None;
 
-        // Schema column mapping (Long):
-        // 0: h3_index UBIGINT
-        // 1: h3_hex VARCHAR
-        // 2: category BIGINT
-        // 3: count DOUBLE
-        // 4: fraction DOUBLE
-        // 5: total_count DOUBLE
-        // 6: resolution UTINYINT
-        // 7: shannon_entropy DOUBLE
-        // 8: entropy DOUBLE
-        // 9: distinct_classes BIGINT
-        // 10: unique_classes BIGINT
-        // 11: wkb BLOB
-        // 12: geom GEOMETRY (if emit_geom)
+        let output_columns = categorical_long_output_columns(global.grid);
+        let geom_column = output_columns.len();
         for (out_idx, &orig_col) in proj_cols.iter().enumerate() {
-            match orig_col {
-                0 => writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.cell_u64)),
-                1 => {
+            match output_columns.get(orig_col).map(|column| column.role) {
+                Some(OutputColumn::CellIndex) => {
+                    writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.cell_u64))
+                }
+                Some(OutputColumn::CellHex) => {
                     writer.write_hex_column(out_idx, rows.iter().map(|r| &r.cell_u64), ctx.hex_buf)
                 }
-                2 => writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.category)),
-                3 => writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.count)),
-                4 => writer.fill_column(
+                Some(OutputColumn::Category) => {
+                    writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.category))
+                }
+                Some(OutputColumn::CategoryCount) => {
+                    writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.count))
+                }
+                Some(OutputColumn::Fraction) => writer.fill_column(
                     out_idx,
                     num_taken,
                     rows.iter().map(|r| global.policy.round(r.fraction)),
                 ),
-                5 => writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.total_count)),
-                6 => writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.resolution)),
-                7 | 8 => writer.fill_column(
+                Some(OutputColumn::TotalCount) => {
+                    writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.total_count))
+                }
+                Some(OutputColumn::Resolution) => {
+                    writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.resolution))
+                }
+                Some(OutputColumn::Entropy) => writer.fill_column(
                     out_idx,
                     num_taken,
                     rows.iter().map(|r| global.policy.round(r.entropy)),
                 ),
-                9 | 10 => {
+                Some(OutputColumn::DistinctClassCount) => {
                     writer.fill_column(out_idx, num_taken, rows.iter().map(|r| r.distinct_classes))
                 }
-                11 => out_idx_wkb = Some(out_idx),
-                12 if global.emit_geom => out_idx_geom = Some(out_idx),
+                Some(OutputColumn::Wkb) => out_idx_wkb = Some(out_idx),
+                None if global.emit_geom && orig_col == geom_column => out_idx_geom = Some(out_idx),
                 _ => {}
             }
         }

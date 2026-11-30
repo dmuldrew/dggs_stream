@@ -4,18 +4,16 @@
 
 use std::ffi::{c_char, c_int};
 use std::ptr;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::{merge_partial_batches, ArrowArrayStream, ArrowSchema};
-use dggs_stream_core::grid::GridKind;
 
 use crate::config::PyScanConfig;
-use crate::ffi::args::{
-    build_py_scan_config, build_py_scan_config_v2, parse_c_partition, placeholder_partition,
+use crate::ffi::args::{build_py_scan_config_v2, placeholder_partition};
+use crate::ffi::v2::{
+    batch_reader_from_config, dggs_stream_py_create_arrow_schema_v2,
+    dggs_stream_py_plan_partitions_v2, with_scan_config, PartitionRequirement,
 };
-use crate::ffi::v2::dggs_stream_py_plan_partitions_v2;
 use crate::ffi::{ffi_call, set_c_err};
 use crate::scanner::{PyBatchReader, PyRasterScanner};
 
@@ -52,33 +50,10 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_schema_partitioned(
     columns: *const c_char,
     out_err: *mut *mut c_char,
 ) -> *mut ArrowSchema {
-    // SAFETY: as for `dggs_stream_py_create_arrow_schema`; the returned box is freed by
-    // `dggs_stream_py_free_arrow_schema`.
+    // SAFETY: forwards the caller's arguments, which meet the `_v2` contract, with a
+    // partitioned schema and no options.
     unsafe {
-        ffi_call("create_arrow_schema_partitioned", out_err, || {
-            let cfg = build_py_scan_config(
-                GridKind::H3,
-                c"schema".as_ptr(),
-                ptr::null(),
-                categorical,
-                format,
-                ptr::null(),
-                0,
-                0.0,
-                ptr::null(),
-                columns,
-                -1,
-            )?;
-            // The schema does not depend on which partition is scanned.
-            let scanner = PyRasterScanner::new(PyScanConfig {
-                partition: Some(placeholder_partition()),
-                ..cfg
-            });
-            Ok(Box::into_raw(Box::new(ArrowSchema::from_column_schema(
-                &*scanner.schema()?,
-            ))))
-        })
-        .unwrap_or(ptr::null_mut())
+        dggs_stream_py_create_arrow_schema_v2(categorical, format, columns, 1, ptr::null(), out_err)
     }
 }
 
@@ -103,12 +78,11 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_stream_partitioned(
     partition: *const c_char,
     out_err: *mut *mut c_char,
 ) -> *mut ArrowArrayStream {
-    // SAFETY: as for `dggs_stream_py_create_arrow_stream_ex`; the returned box is freed by
-    // `dggs_stream_py_free_arrow_stream`.
+    // SAFETY: as for `dggs_stream_py_create_arrow_stream_v2`, except that this legacy ABI
+    // requires a partition. The returned box is freed by `dggs_stream_py_free_arrow_stream`.
     unsafe {
         ffi_call("create_arrow_stream_partitioned", out_err, || {
-            let mut cfg = build_py_scan_config(
-                GridKind::H3,
+            let stream = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -119,10 +93,12 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_stream_partitioned(
                 bbox,
                 columns,
                 limit,
+                strict_transforms,
+                partition,
+                PartitionRequirement::Required,
+                ptr::null(),
+                |cfg| PyRasterScanner::new(cfg).to_arrow_c_stream(),
             )?;
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.partition = Some(parse_c_partition(partition)?);
-            let stream = PyRasterScanner::new(cfg).to_arrow_c_stream()?;
             Ok(Box::into_raw(Box::new(stream)))
         })
         .unwrap_or(ptr::null_mut())
@@ -151,12 +127,11 @@ pub unsafe extern "C" fn dggs_stream_py_open_batch_reader_partitioned(
     partition: *const c_char,
     out_err: *mut *mut c_char,
 ) -> *mut PyBatchReader {
-    // SAFETY: as for `dggs_stream_py_open_batch_reader_ex`; the returned box is freed by
-    // `dggs_stream_py_free_batch_reader`.
+    // SAFETY: as for `dggs_stream_py_open_batch_reader_v2`, except that this legacy ABI
+    // requires a partition. The returned box is freed by `dggs_stream_py_free_batch_reader`.
     unsafe {
         ffi_call("open_batch_reader_partitioned", out_err, || {
-            let mut cfg = build_py_scan_config(
-                GridKind::H3,
+            let reader = with_scan_config(
                 path,
                 resolutions,
                 categorical,
@@ -167,20 +142,13 @@ pub unsafe extern "C" fn dggs_stream_py_open_batch_reader_partitioned(
                 bbox,
                 columns,
                 limit,
+                strict_transforms,
+                partition,
+                PartitionRequirement::Required,
+                ptr::null(),
+                |cfg| batch_reader_from_config(cfg, batch_size),
             )?;
-            if batch_size > 0 {
-                cfg.batch_size = batch_size as usize;
-            }
-            let transform_failures = Arc::new(AtomicU64::new(0));
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.transform_failure_counter = Some(Arc::clone(&transform_failures));
-            cfg.partition = Some(parse_c_partition(partition)?);
-            let (schema, iter) = PyRasterScanner::new(cfg).batch_iter()?;
-            Ok(Box::into_raw(Box::new(PyBatchReader {
-                schema,
-                iter,
-                transform_failures,
-            })))
+            Ok(Box::into_raw(Box::new(reader)))
         })
         .unwrap_or(ptr::null_mut())
     }
