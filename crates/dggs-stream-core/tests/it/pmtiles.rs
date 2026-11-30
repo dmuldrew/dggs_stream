@@ -445,9 +445,7 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("cells.parquet");
     let output = dir.path().join("cells.pmtiles");
-    let schema =
-        parse_message_type("message cells { REQUIRED INT64 h3_index; REQUIRED INT64 cell; }")
-            .unwrap();
+    let schema = parse_message_type("message cells { REQUIRED INT64 cell; }").unwrap();
     let mut writer = SerializedFileWriter::new(
         File::create(&input).unwrap(),
         schema.into(),
@@ -455,12 +453,6 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
     )
     .unwrap();
     let mut group = writer.next_row_group().unwrap();
-    let h3_cell = 0x8828_3082_81ff_ffff_u64;
-    let mut col = group.next_column().unwrap().unwrap();
-    col.typed::<Int64Type>()
-        .write_batch(&[h3_cell as i64], None, None)
-        .unwrap();
-    col.close().unwrap();
     let mut col = group.next_column().unwrap().unwrap();
     col.typed::<Int64Type>()
         .write_batch(&[cell], None, None)
@@ -486,9 +478,63 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
     assert!(features
         .iter()
         .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{cell:x}")))));
+}
+
+#[test]
+fn explicit_grid_skips_a_foreign_named_cell_column() {
+    use parquet::{
+        data_type::Int64Type, file::writer::SerializedFileWriter,
+        schema::parser::parse_message_type,
+    };
+
+    let h3_cell = 0x8828_3082_81ff_ffff_u64;
+    let s2_cell = 0x1000_0000_0000_0001_i64;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cells.parquet");
+    let output = dir.path().join("cells.pmtiles");
+    let schema =
+        parse_message_type("message cells { REQUIRED INT64 h3_index; REQUIRED INT64 cell; }")
+            .unwrap();
+    let mut writer = SerializedFileWriter::new(
+        File::create(&input).unwrap(),
+        schema.into(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>()
+        .write_batch(&[h3_cell as i64], None, None)
+        .unwrap();
+    col.close().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>()
+        .write_batch(&[s2_cell], None, None)
+        .unwrap();
+    col.close().unwrap();
+    group.close().unwrap();
+    writer.close().unwrap();
+
+    let summary =
+        PmtilesTiler::process_parquet_to_pmtiles_for(&input, &output, None, Some(GridKind::S2))
+            .unwrap();
+    assert_eq!(summary.valid_features, 1);
+    let features = archive_features(&std::fs::read(&output).unwrap());
+    assert!(features
+        .iter()
+        .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{s2_cell:x}")))));
     assert!(!features
         .iter()
         .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{h3_cell:x}")))));
+
+    // Without an override, the grid-specific column still wins over the
+    // ambiguous generic column even when the generic one is later in the schema.
+    let inferred_output = dir.path().join("inferred.pmtiles");
+    PmtilesTiler::process_parquet_to_pmtiles(&input, &inferred_output, None).unwrap();
+    assert_eq!(
+        read_pmtiles_metadata(inferred_output.to_str().unwrap())["grid"],
+        "h3"
+    );
 }
 
 #[test]

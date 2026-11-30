@@ -220,25 +220,38 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 )
             })?
     } else {
-        // With a grid given, prefer its own columns, then generic/unknown columns; never choose another grid's named column.
-        let own = grid_override.and_then(|g| {
-            schema
-                .columns()
-                .iter()
-                .position(|field| GridKind::from_cell_column_name(field.name()) == Some(g))
-        });
-        own.or_else(|| {
+        let generic = || {
             schema.columns().iter().position(|field| {
                 matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
             })
-        })
-        .or_else(|| {
+        };
+        let unknown = || {
             schema
                 .columns()
                 .iter()
                 .position(|field| GridKind::from_cell_column_name(field.name()).is_none())
-        })
-        .unwrap_or(0)
+        };
+        if let Some(g) = grid_override {
+            // With a grid given, prefer its own columns, then generic/unknown
+            // columns; never choose another grid's named column.
+            schema
+                .columns()
+                .iter()
+                .position(|field| GridKind::from_cell_column_name(field.name()) == Some(g))
+                .or_else(generic)
+                .or_else(unknown)
+                .unwrap_or(0)
+        } else {
+            // Without one, a grid-specific name anywhere is unambiguous evidence;
+            // use it before generic names, which will fail below without an override.
+            schema
+                .columns()
+                .iter()
+                .position(|field| GridKind::from_cell_column_name(field.name()).is_some())
+                .or_else(generic)
+                .or_else(unknown)
+                .unwrap_or(0)
+        }
     };
     let column_name = schema
         .columns()
