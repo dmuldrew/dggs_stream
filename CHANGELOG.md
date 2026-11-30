@@ -159,6 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Full-containment polygon fills on S2, HEALPix and A5 include cells covered jointly by parts of a feature split at the antimeridian. Holes and gaps still exclude cells.
 - Remote HTTP reads share one retry budget between transient-status/transport retries and truncated-body retries, so a single probe or range fetch sends at most five requests (plus redirect hops) instead of up to 25.
 - Remap specifications with deeply nested comma-free brackets (`[[[…7…]]]`) now parse in linear time instead of quadratic.
 - The Docker image documents that the extension footer records the compiled C API version (v1.2.0, loadable by DuckDB 1.2 through 1.5), not the runtime release: `DUCKDB_VERSION` selects the runtime and the platform tag, and a DuckDB 2.0 runtime, which needs the `duckdb-api-v1_5_6` build, now fails the image build with an explanation instead of producing an extension that cannot load.

@@ -30,7 +30,8 @@ healpix.workspace = true
 s2.workspace = true
 # `geo` enables h3o's polygon-to-cells tiling (`h3o::geom`).
 h3o = { workspace = true, features = ["geo"] }
-geo-types = "0.7"
+geo.workspace = true
+geo-types.workspace = true
 rayon.workspace = true
 tiff.workspace = true
 proj4rs.workspace = true

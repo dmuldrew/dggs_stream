@@ -6,6 +6,8 @@
 
 /// Scanline accumulation and statistical aggregation of raster pixels into H3 hexagonal cells.
 pub mod aggregator;
+/// Rejoin polygon parts cut at the antimeridian before full-containment fills.
+mod antimeridian;
 /// Columnar `RecordBatch` representation, streaming readers, Arrow C Data/Stream interface, and IPC.
 pub mod columnar;
 /// Coordinate reference system (CRS) detection, parsing, and reprojection.
