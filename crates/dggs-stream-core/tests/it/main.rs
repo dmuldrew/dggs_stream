@@ -1,5 +1,6 @@
 //! dggs-stream-core integration tests, linked into a single test binary.
 
+#[path = "../fixtures/geotiff.rs"]
 mod helpers;
 
 mod accumulators;

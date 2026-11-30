@@ -164,7 +164,6 @@ crates/dggs-stream-duckdb/src/
 
 crates/dggs-stream-core/tests/it/      # Core engine suites (no DuckDB/DataFusion/pg)
 ├── main.rs                  # One test binary per crate: declares every module below
-├── helpers.rs               # TestGeoTiffBuilder & shared fixtures (also used by duckdb and root)
 ├── support/mvt.rs           # MVT protobuf decoder for PMTiles assertions
 ├── accumulators.rs          # Welford/SIMD span and categorical accumulators
 ├── analytic_south_lat.rs    # Cell south-latitude bounds for eviction

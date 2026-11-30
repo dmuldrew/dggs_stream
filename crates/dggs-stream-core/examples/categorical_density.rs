@@ -20,7 +20,7 @@
 //! between similar classes, ~12 classes per res-8 cell). Compare two builds by diffing
 //! their dumps.
 
-#[path = "../tests/it/helpers.rs"]
+#[path = "../tests/fixtures/geotiff.rs"]
 mod helpers;
 
 use dggs_stream_core::aggregator::multi_horizon::{

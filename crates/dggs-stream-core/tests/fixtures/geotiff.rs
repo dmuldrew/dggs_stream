@@ -470,10 +470,10 @@ pub fn corrupt_strip_geotiff() -> NamedTempFile {
         image.write_data(&vec![42.0; 32 * 32]).unwrap();
     }
     let (offset, length) = {
-        let reader =
-            dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open(file.path()).unwrap();
-        let info = reader.chunk_info.as_ref().unwrap();
-        (info.chunk_offsets[2], info.chunk_bytes[2])
+        let mut decoder = tiff::decoder::Decoder::new(File::open(file.path()).unwrap()).unwrap();
+        let offsets = decoder.get_tag_u64_vec(Tag::StripOffsets).unwrap();
+        let lengths = decoder.get_tag_u64_vec(Tag::StripByteCounts).unwrap();
+        (offsets[2], lengths[2])
     };
     let mut writer = std::fs::OpenOptions::new()
         .write(true)
@@ -482,10 +482,9 @@ pub fn corrupt_strip_geotiff() -> NamedTempFile {
     std::io::Seek::seek(&mut writer, std::io::SeekFrom::Start(offset)).unwrap();
     std::io::Write::write_all(&mut writer, &vec![0xff; length as usize]).unwrap();
     // Metadata remains readable; only a later strip has a broken compressed payload.
-    let reader = dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open(file.path()).unwrap();
-    let mut decoder = reader.open_decoder().unwrap();
-    assert!(decoder.read_chunk_with_payload(0, None, None).is_ok());
-    assert!(decoder.read_chunk_with_payload(2, None, None).is_err());
+    let mut decoder = tiff::decoder::Decoder::new(File::open(file.path()).unwrap()).unwrap();
+    assert!(decoder.read_chunk(0).is_ok());
+    assert!(decoder.read_chunk(2).is_err());
     file
 }
 
