@@ -121,7 +121,7 @@ Mercator's ±85.05° limit flatten onto that edge.
 
 ```sql
 SELECT h3_index, band_3_mean, band_1_count
-FROM raster_h3('imagery.tif', resolution := 8, bands := '3,1');
+FROM h3_raster_continuous_aggregate('imagery.tif', resolution := 8, bands := '3,1');
 ```
 
 The grid index, hex ID, resolution and WKB appear once per cell. Each selected band adds mean, stddev, count, min, max, sum and any requested quantiles in selection order. Under the default NoData policy a cell appears when at least one selected band has data. A band with no valid samples has zero count and sum, with NULL mean, extrema and standard deviation. Use SQL predicates on the prefixed columns to filter individual bands.
@@ -435,7 +435,7 @@ They apply to `h3_raster_continuous_aggregate`, `h3_raster_categorical_aggregate
 | `h3_cell_to_geometry` | `(UBIGINT)` / `(VARCHAR)` | `GEOMETRY` | Standard DuckDB spatial compatibility alias for `h3_to_geometry`. |
 | `h3_cell_to_parent` | `(UBIGINT, BIGINT)` / `(VARCHAR, BIGINT)` | `UBIGINT` / `VARCHAR` | Truncates H3 cell to coarser parent resolution level. Returns null if requested resolution is finer. |
 | `h3_polygon_to_cells` | `(BLOB, BIGINT)` / `(BLOB, BIGINT, VARCHAR)`; also `GEOMETRY` on DuckDB ≥ 1.5 | `UBIGINT[]` | Fills a polygon or multipolygon with H3 cells using h3o's polyfill. See [below](#h3_polygon_to_cells). |
-| `raster_h3_version` | `()` | `VARCHAR` | Returns the compiled extension version string (e.g. `'0.2.0'`). |
+| `dggs_stream_version` | `()` | `VARCHAR` | Returns the compiled extension version string (e.g. `'0.2.0'`). |
 
 ### `h3_polygon_to_cells`
 
