@@ -383,7 +383,7 @@ pub fn grid_polygon_to_cells_into(
     let backend = grid.spec().polygon_fill;
     let multi = match (backend, mode) {
         (PolygonFill::NestedDescent | PolygonFill::A5Native, ContainmentMode::ContainsBoundary) => {
-            crate::polygon_fill::rejoin_antimeridian(multi)
+            crate::antimeridian::rejoin_antimeridian(multi)
         }
         _ => multi,
     };

@@ -5,114 +5,13 @@
 //! target resolution against the polygon. Tests are planar in lon/lat degrees, the
 //! same model the cell geometry is published in (WKB, GeoParquet, vector tiles).
 
-use geo::algorithm::orient::{Direction, Orient};
-use geo::{unary_union, MapCoordsInPlace};
-use geo_types::{Coord, MultiPolygon, Polygon};
+use geo_types::{MultiPolygon, Polygon};
 
 use crate::grid::GridKind;
 use crate::scalar_ops::{ContainmentMode, PolygonToCellsError, H3_POLYGON_TO_CELLS_MAX_CELLS};
 
 /// `[west, south, east, north]` in degrees; `west..east` may leave `[-180, 180]`.
 type LonLatBox = [f64; 4];
-
-/// Rejoin RFC 7946-style cuts before full containment. An exact exterior edge on
-/// each copy of the antimeridian identifies the parts that can share that boundary.
-pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64> {
-    if multi.0.len() < 2 {
-        return multi;
-    }
-    let [mut west, mut east] = [Vec::new(), Vec::new()];
-    for (index, polygon) in multi.0.iter().enumerate() {
-        let Some(seam) = antimeridian_side(polygon) else {
-            continue;
-        };
-        let edges = if seam > 0.0 { &mut west } else { &mut east };
-        edges.extend(
-            polygon
-                .exterior()
-                .lines()
-                .filter(|edge| edge.start.x == seam && edge.end.x == seam)
-                .map(|edge| SeamEdge {
-                    south: edge.start.y.min(edge.end.y),
-                    north: edge.start.y.max(edge.end.y),
-                    polygon: index,
-                })
-                .filter(|edge| edge.south < edge.north),
-        );
-    }
-    if west.is_empty() || east.is_empty() {
-        return multi;
-    }
-    let mut turns = vec![None; multi.0.len()];
-    mark_shared_edges(&mut west, &mut east, 0.0, &mut turns);
-    mark_shared_edges(&mut east, &mut west, 360.0, &mut turns);
-    if turns.iter().all(Option::is_none) {
-        return multi;
-    }
-
-    let mut seam = Vec::new();
-    let mut other = Vec::new();
-    for (polygon, turn) in multi.0.into_iter().zip(turns) {
-        if let Some(turn) = turn {
-            // Unary union treats holes by winding. Polygon inputs can arrive with
-            // either winding, including different windings across parts.
-            let mut polygon = polygon.orient(Direction::Default);
-            polygon.map_coords_in_place(|Coord { x, y }| Coord { x: x + turn, y });
-            seam.push(polygon);
-        } else {
-            other.push(polygon);
-        }
-    }
-    other.extend(unary_union(&seam).0);
-    MultiPolygon::new(other)
-}
-
-fn antimeridian_side(polygon: &Polygon<f64>) -> Option<f64> {
-    let exterior = polygon.exterior();
-    let edge = exterior.lines().find(|edge| {
-        edge.start.x.abs() == 180.0 && edge.start.x == edge.end.x && edge.start.y != edge.end.y
-    })?;
-    let seam = edge.start.x;
-    // A part must be on a single side of the cut. Leave out-of-turn or invalid
-    // rings for the backend to handle with its existing validation.
-    if !std::iter::once(exterior)
-        .chain(polygon.interiors())
-        .flat_map(|ring| ring.coords())
-        .all(|c| (-180.0..=180.0).contains(&c.x) && c.x != -seam && (-90.0..=90.0).contains(&c.y))
-    {
-        return None;
-    }
-    Some(seam)
-}
-
-struct SeamEdge {
-    south: f64,
-    north: f64,
-    polygon: usize,
-}
-
-/// Mark parts only where opposite seam edges have a positive latitude overlap.
-/// The sweep keeps the farthest end of all opposite edges starting below this
-/// edge's north end. Sorting avoids comparing every pair of edges.
-fn mark_shared_edges(
-    edges: &mut [SeamEdge],
-    opposite: &mut [SeamEdge],
-    turn: f64,
-    turns: &mut [Option<f64>],
-) {
-    edges.sort_unstable_by(|a, b| a.north.total_cmp(&b.north));
-    opposite.sort_unstable_by(|a, b| a.south.total_cmp(&b.south));
-    let mut opposite = opposite.iter().peekable();
-    let mut north = f64::NEG_INFINITY;
-    for edge in edges {
-        while let Some(other) = opposite.next_if(|other| other.south < edge.north) {
-            north = north.max(other.north);
-        }
-        if north > edge.south {
-            turns[edge.polygon] = Some(turn);
-        }
-    }
-}
 
 /// Even-odd / intersection slab index along latitude for rings with many edges.
 struct EdgeSlabIndex {
@@ -1101,6 +1000,32 @@ mod tests {
         expected.extend(fill(vec![west.clone()]));
         expected.sort_unstable();
         assert_eq!(fill(vec![east, west]), expected);
+    }
+
+    #[test]
+    fn small_antimeridian_hole() {
+        let mut west = rect_polygon(130.0, -50.0, 180.0, 50.0).0.remove(0);
+        let hole = rect_polygon(160.0, 1.0, 160.0 + 1e-9, 1.0 + 1e-9)
+            .0
+            .remove(0);
+        west.interiors_push(hole.exterior().clone());
+        let east = rect_polygon(-180.0, -50.0, -130.0, 50.0).0.remove(0);
+        let mut shell = rect_polygon(130.0, -50.0, 230.0, 50.0).0.remove(0);
+        shell.interiors_push(hole.exterior().clone());
+        let fill = |polygons: Vec<_>| {
+            let mut out = Vec::new();
+            crate::scalar_ops::grid_polygon_to_cells_into(
+                GridKind::S2,
+                MultiPolygon::new(polygons),
+                0,
+                ContainmentMode::ContainsBoundary,
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        assert!(fill(vec![shell]).is_empty());
+        assert!(fill(vec![west, east]).is_empty());
     }
 
     #[test]

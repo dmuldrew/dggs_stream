@@ -1,4 +1,5 @@
-use dggs_stream_core::scalar_ops::h3_polygon_to_cells_wkb;
+use dggs_stream_core::grid::GridKind;
+use dggs_stream_core::scalar_ops::{grid_polygon_to_cells_wkb_into, h3_polygon_to_cells_wkb};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use h3o::geom::{ContainmentMode, TilerBuilder};
 use h3o::Resolution;
@@ -72,6 +73,52 @@ fn polygon_wkb(polygon: &Polygon<f64>) -> Vec<u8> {
         }
     }
     wkb
+}
+
+fn full_fill(grid: GridKind, level: i64, parts: Vec<Polygon<f64>>) -> Vec<u64> {
+    let wkb = TestGeometry::MultiPolygon(MultiPolygon::new(parts)).wkb();
+    let mut out = Vec::new();
+    grid_polygon_to_cells_wkb_into(
+        grid,
+        &wkb,
+        level,
+        ContainmentMode::ContainsBoundary,
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn rejoined_a5_polygon_keeps_vertices_off_the_antimeridian() {
+    let west = rectangle(150.0, 10.0, 180.0, 55.0);
+    let east = Polygon::new(
+        line_string(&[
+            (-180.0, 10.0),
+            (-110.0, 10.0),
+            (-110.0, 55.0),
+            (-145.0, 55.0),
+            (-180.0, 55.0),
+        ]),
+        vec![],
+    );
+    let unsplit = Polygon::new(
+        line_string(&[
+            (150.0, 10.0),
+            (250.0, 10.0),
+            (250.0, 55.0),
+            (215.0, 55.0),
+            (150.0, 55.0),
+        ]),
+        vec![],
+    );
+    let expected = full_fill(GridKind::A5, 3, vec![unsplit]);
+    let simplified = full_fill(GridKind::A5, 3, vec![rectangle(150.0, 10.0, 250.0, 55.0)]);
+    assert_ne!(
+        expected, simplified,
+        "the off-seam vertex changes the great-circle boundary"
+    );
+    assert_eq!(full_fill(GridKind::A5, 3, vec![west, east]), expected);
 }
 
 #[test]

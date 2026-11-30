@@ -6,6 +6,8 @@
 
 /// Scanline accumulation and statistical aggregation of raster pixels into H3 hexagonal cells.
 pub mod aggregator;
+/// Polygon fill for the nested grids (S2, HEALPix).
+mod antimeridian;
 /// Columnar `RecordBatch` representation, streaming readers, Arrow C Data/Stream interface, and IPC.
 pub mod columnar;
 /// Coordinate reference system (CRS) detection, parsing, and reprojection.
@@ -23,7 +25,6 @@ pub mod histogram;
 pub mod parquet;
 /// Direct PMTiles v3 vector tile export with MVT encoding.
 pub mod pmtiles;
-/// Polygon fill for the nested grids (S2, HEALPix).
 mod polygon_fill;
 /// GeoTIFF file decoding, metadata extraction, and chunked raster I/O.
 pub mod raster;
