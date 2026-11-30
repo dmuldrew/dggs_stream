@@ -14,6 +14,7 @@ use crate::raster::ground_area::wgs84_pixel_area;
 use crate::raster::metadata::BandScaling;
 
 use super::borrowed::BorrowedSamples;
+use super::partial::PartialMerger;
 use super::{HorizonStreamKernel, MultiHorizonStreamer, MultiResolutionConfig};
 use crate::raster::geotiff::GeoTiffStreamReader;
 
@@ -328,7 +329,12 @@ impl GroundAreaKernel {
 
 /// Stream continuous statistics weighted by the ellipsoidal area of each valid
 /// source pixel. Supports center assignment on one north-up EPSG:4326 band.
-/// Partitioned scans are rejected: there is no merger for their boundary cells.
+///
+/// With [`MultiResolutionConfig::partition`] set, drain the stream with
+/// `drain_partitioned_into`: interior cells arrive as filtered records and boundary
+/// cells as unfiltered partial states. Merge every partition's partials with
+/// [`GroundAreaKernel::partial_merger`] and finish it with
+/// [`PartialMerger::try_finish`](super::partial::PartialMerger::try_finish).
 pub fn scan_ground_area(
     reader: GeoTiffStreamReader,
     config: &MultiResolutionConfig,
@@ -362,12 +368,27 @@ impl GroundAreaKernel {
         {
             return Err(DggsStreamError::InvalidParameter("ground-area scans require center assignment and omitted NoData, with no spectral formula, quantiles or histogram".into()));
         }
-        Ok(Self {
+        Ok(Self::filters_from(config))
+    }
+
+    fn filters_from(config: &MultiResolutionConfig) -> Self {
+        Self {
             min_count: config.min_count,
             min_mean: config.min_mean,
             max_mean: config.max_mean,
             error: Default::default(),
-        })
+        }
+    }
+
+    /// A merger turning every partition's boundary cells of a partitioned
+    /// [`scan_ground_area`] into final records. `config` must carry the scan's
+    /// filters: `min_count` (on pixel count) and the area-weighted mean bounds
+    /// apply to merged states only. Feed it [`AreaAccumulator`] states, directly or
+    /// encoded with [`encode_partial_state`](super::partial::encode_partial_state),
+    /// and call [`PartialMerger::try_finish`](super::partial::PartialMerger::try_finish),
+    /// which fails if a merged cell's statistics overflow `f64`.
+    pub fn partial_merger(config: &MultiResolutionConfig) -> PartialMerger<Self> {
+        PartialMerger::new(Self::filters_from(config))
     }
 }
 
@@ -382,11 +403,6 @@ pub(crate) fn validate_ground_area_raster(
         Some(crs) => crate::crs::transformer::parse_epsg_code(crs) == Some(4326),
         None => metadata.epsg == Some(4326),
     };
-    if config.partition.is_some() {
-        return Err(DggsStreamError::InvalidParameter(
-            "ground-area scans do not support partitioned scans".into(),
-        ));
-    }
     if !wgs84
         || metadata.samples_per_pixel != 1
         || metadata.alpha_sample.is_some()

@@ -52,6 +52,11 @@ pub(crate) fn ground_area_overlay_tile(
 ) -> Result<impl Iterator<Item = Result<(u8, u64, AreaAccumulator)>> + Send + 'static> {
     config.validate()?;
     validate_ground_area_raster(&tile.reader, config)?;
+    if config.partition.is_some() {
+        return Err(DggsStreamError::InvalidParameter(
+            "ground-area overlay does not support partitioned scans; use center assignment".into(),
+        ));
+    }
     if config.transfer != TransferMode::OVERLAY
         || config.nodata_policy != NodataPolicy::Omit
         || config.sampling != SamplingPattern::center()
