@@ -706,36 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn sweep_finds_shared_edges_with_signed_zero_latitudes() {
-        let south = Rect::new((150.0, -20.0), (180.0, -0.0));
-        let north = Rect::new((140.0, 0.0), (180.0, 20.0));
-        let multi = MultiPolygon::new(vec![south.to_polygon(), north.to_polygon()]);
-        assert!(brute_force(&multi).0);
-        assert!(boundary_contacts(&multi, &[(0, south), (1, north)], |_, _| {}).is_none());
-    }
-
-    #[test]
-    fn overlay_restoration_keeps_covered_vertices_off_the_outline() {
-        let outer = Rect::new((130.0, -50.0), (230.0, 50.0));
-        let inner = Polygon::new(
-            LineString::from(vec![(170.0, 40.0), (180.0, 40.0), (175.0, 50.0 - 1e-6)]),
-            vec![],
-        );
-        let parts = [
-            AlignedPart {
-                polygon: outer.to_polygon(),
-                bounds: [130.0, -50.0, 230.0, 50.0],
-            },
-            AlignedPart {
-                polygon: inner,
-                bounds: [170.0, 40.0, 180.0, 50.0 - 1e-6],
-            },
-        ];
-        let result = union_parts(&parts);
-        assert!(result[0].contains(&Point::new(175.0, 50.0 - 0.5e-6)));
-    }
-
-    #[test]
     fn sweep_finds_every_boundary_contact() {
         // Small integer coordinates produce many shared vertices, vertices on
         // edges, crossings and collinear overlaps.

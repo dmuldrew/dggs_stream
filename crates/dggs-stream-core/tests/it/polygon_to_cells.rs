@@ -155,6 +155,56 @@ fn overlapping_parts_use_the_union_for_full_containment() {
 }
 
 #[test]
+fn covered_vertices_near_the_outline_do_not_exclude_a_cell() {
+    let grid = GridKind::S2;
+    let cell = grid.cell_at(10.0, 154.0, 2).unwrap();
+    let mut vertices = [(0.0, 0.0); 10];
+    let len = grid.boundary_lng_lat(cell, &mut vertices);
+    let &(lon, lat) = vertices[..len]
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let north = lat + 1e-6;
+    let mut split = vec![
+        rectangle(125.0, -50.0, 180.0, north),
+        rectangle(-180.0, -50.0, -130.0, north),
+    ];
+    assert!(full_fill(grid, 2, split.clone()).contains(&cell));
+    // The triangle is already covered. Its northern tip is close enough to
+    // the outline that putting it there would exclude the cell's vertex.
+    split.push(Polygon::new(
+        line_string(&[(lon, lat - 1e-6), (180.0, lat - 10.0), (180.0, lat - 5.0)]),
+        vec![],
+    ));
+    assert!(full_fill(grid, 2, split).contains(&cell));
+}
+
+#[test]
+fn signed_zero_at_the_equator_keeps_shared_edges_joined() {
+    let split = vec![
+        rectangle(130.0, -49.0, 180.0, -0.0),
+        rectangle(130.0, 0.0, 180.0, 49.0),
+        rectangle(-180.0, 0.0, -130.0, 49.0),
+    ];
+    let unsplit = Polygon::new(
+        line_string(&[
+            (130.0, -49.0),
+            (180.0, -49.0),
+            (180.0, 0.0),
+            (230.0, 0.0),
+            (230.0, 49.0),
+            (130.0, 49.0),
+        ]),
+        vec![],
+    );
+    let grid = GridKind::Healpix;
+    let cell = grid.cell_at(0.0, 150.0, 3).unwrap();
+    let expected = full_fill(grid, 3, vec![unsplit]);
+    assert!(expected.contains(&cell));
+    assert_eq!(full_fill(grid, 3, split), expected);
+}
+
+#[test]
 fn seam_groups_can_overlap_away_from_the_cut() {
     let west_south = Polygon::new(
         line_string(&[
