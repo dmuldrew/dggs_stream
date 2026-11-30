@@ -155,6 +155,56 @@ fn overlapping_parts_use_the_union_for_full_containment() {
 }
 
 #[test]
+fn seam_groups_can_overlap_away_from_the_cut() {
+    let west_south = Polygon::new(
+        line_string(&[
+            (130.0, -45.0),
+            (180.0, -45.0),
+            (180.0, -3.0),
+            (165.0, -3.0),
+            (165.0, 1.0),
+            (130.0, 1.0),
+        ]),
+        vec![],
+    );
+    let west_north = Polygon::new(
+        line_string(&[
+            (130.0, -1.0),
+            (165.0, -1.0),
+            (165.0, 3.0),
+            (180.0, 3.0),
+            (180.0, 45.0),
+            (130.0, 45.0),
+        ]),
+        vec![],
+    );
+    let split = vec![
+        west_south,
+        west_north,
+        rectangle(-180.0, -45.0, -150.0, -3.0),
+        rectangle(-180.0, 3.0, -150.0, 45.0),
+    ];
+    let unsplit = Polygon::new(
+        line_string(&[
+            (130.0, -45.0),
+            (210.0, -45.0),
+            (210.0, -3.0),
+            (165.0, -3.0),
+            (165.0, 3.0),
+            (210.0, 3.0),
+            (210.0, 45.0),
+            (130.0, 45.0),
+        ]),
+        vec![],
+    );
+    for grid in [GridKind::S2, GridKind::Healpix, GridKind::A5] {
+        let expected = full_fill(grid, 3, vec![unsplit.clone()]);
+        assert!(!expected.is_empty());
+        assert_eq!(full_fill(grid, 3, split.clone()), expected, "{grid:?}");
+    }
+}
+
+#[test]
 fn narrow_antimeridian_parts_fit_the_nested_fill_budget() {
     let west = rectangle(130.0, -0.00005, 180.0, 0.00005);
     let east = rectangle(-180.0, -0.00005, -179.9999, 50.0);

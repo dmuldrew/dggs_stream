@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use geo::algorithm::coordinate_position::CoordPos;
+use geo::algorithm::dimensions::Dimensions;
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
-use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace};
+use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace, Relate};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use rustc_hash::FxHashMap;
 
@@ -37,7 +39,6 @@ impl JoinedSeam {
 struct AlignedPart {
     polygon: Polygon<f64>,
     bounds: LonLatBox,
-    east: bool,
 }
 
 /// Rejoin RFC 7946-style cuts before full containment. An exact exterior edge on
@@ -70,10 +71,12 @@ pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<Joine
     if !sides.contains(&Some(false)) || !sides.contains(&Some(true)) {
         return None;
     }
-    let (parents, group_sides) = group_seam_edges(&mut edges, &sides);
-    if !group_sides.contains(&3) {
+    let mut parents = group_seam_edges(&mut edges, sides.len());
+    if !group_sides(&mut parents, &sides).contains(&3) {
         return None;
     }
+    let overlay = merge_same_side_intersections(multi, &sides, &mut parents);
+    let group_sides = group_sides(&mut parents, &sides);
 
     let mut connected: BTreeMap<_, Vec<AlignedPart>> = BTreeMap::new();
     let mut other = Vec::new();
@@ -95,14 +98,13 @@ pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<Joine
         connected.entry(parent).or_default().push(AlignedPart {
             polygon,
             bounds: [min.x, min.y, max.x, max.y],
-            east,
         });
     }
 
     let first_polygon = other.len();
     let mut groups = Vec::new();
-    for (_, mut parts) in connected {
-        let joined = if same_side_intersections(&mut parts) {
+    for (parent, parts) in connected {
+        let joined = if overlay[parent] {
             None
         } else {
             join_seam_edges(&parts)
@@ -149,9 +151,9 @@ struct SeamEdge {
 /// Every earlier edge that overlaps the current interval is already connected
 /// to the one reaching farthest north. A polygon with several seam edges can
 /// connect otherwise disjoint latitude bands. Touches at a point do not join.
-fn group_seam_edges(edges: &mut [SeamEdge], sides: &[Option<bool>]) -> (Vec<usize>, Vec<u8>) {
+fn group_seam_edges(edges: &mut [SeamEdge], polygon_count: usize) -> Vec<usize> {
     edges.sort_unstable_by(|a, b| a.south.total_cmp(&b.south));
-    let mut parents: Vec<_> = (0..sides.len()).collect();
+    let mut parents: Vec<_> = (0..polygon_count).collect();
     let mut farthest: Option<&SeamEdge> = None;
     for edge in edges {
         if let Some(previous) = farthest.filter(|previous| edge.south < previous.north) {
@@ -163,15 +165,19 @@ fn group_seam_edges(edges: &mut [SeamEdge], sides: &[Option<bool>]) -> (Vec<usiz
             farthest = Some(edge);
         }
     }
+    parents
+}
+
+fn group_sides(parents: &mut [usize], sides: &[Option<bool>]) -> Vec<u8> {
     let mut group_sides = vec![0; parents.len()];
     for (index, side) in sides.iter().enumerate() {
         if let Some(east) = side {
-            let parent = seam_group(&mut parents, index);
+            let parent = seam_group(parents, index);
             parents[index] = parent;
             group_sides[parent] |= if *east { 2 } else { 1 };
         }
     }
-    (parents, group_sides)
+    group_sides
 }
 
 fn seam_group(parents: &mut [usize], mut index: usize) -> usize {
@@ -182,14 +188,49 @@ fn seam_group(parents: &mut [usize], mut index: usize) -> usize {
     index
 }
 
-fn same_side_intersections(parts: &mut [AlignedPart]) -> bool {
-    parts.sort_unstable_by(|a, b| a.bounds[1].total_cmp(&b.bounds[1]));
-    parts.iter().enumerate().any(|(index, part)| {
-        parts[index + 1..]
+/// A seam interval can be disjoint even when the polygons overlap inland.
+/// Keep point-only contacts between separate groups to preserve their boundaries.
+fn merge_same_side_intersections(
+    multi: &MultiPolygon<f64>,
+    sides: &[Option<bool>],
+    parents: &mut [usize],
+) -> Vec<bool> {
+    let mut overlay = vec![false; parents.len()];
+    for east in [false, true] {
+        let mut parts: Vec<_> = multi
+            .0
             .iter()
-            .take_while(|other| other.bounds[1] <= part.bounds[3])
-            .any(|other| part.east == other.east && part.polygon.intersects(&other.polygon))
-    })
+            .enumerate()
+            .filter(|(index, _)| sides[*index] == Some(east))
+            .filter_map(|(index, polygon)| Some((index, polygon.exterior().bounding_rect()?)))
+            .collect();
+        parts.sort_unstable_by(|a, b| a.1.min().y.total_cmp(&b.1.min().y));
+        for (index, &(a, bounds)) in parts.iter().enumerate() {
+            for &(b, _) in parts[index + 1..]
+                .iter()
+                .take_while(|(_, other)| other.min().y <= bounds.max().y)
+            {
+                let u = seam_group(parents, a);
+                let v = seam_group(parents, b);
+                if (u == v && overlay[u]) || !multi.0[a].intersects(&multi.0[b]) {
+                    continue;
+                }
+                if u != v {
+                    let intersection = multi.0[a].relate(&multi.0[b]);
+                    if intersection.get(CoordPos::Inside, CoordPos::Inside)
+                        != Dimensions::TwoDimensional
+                        && intersection.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
+                            != Dimensions::OneDimensional
+                    {
+                        continue;
+                    }
+                    parents[u.max(v)] = u.min(v);
+                }
+                overlay[u.min(v)] = true;
+            }
+        }
+    }
+    overlay
 }
 
 // On a common turn, valid cut parts can share boundary intervals on the cut.
