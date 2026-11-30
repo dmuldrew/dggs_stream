@@ -22,7 +22,7 @@ fn test_extension_init_and_registration_completeness() {
     let db_ptr = &mut dummy_db as *mut usize as duckdb_database;
     // SAFETY: the mock C API is installed, and the mock `duckdb_connect` only needs a non-
     // null database handle.
-    assert!(unsafe { dggs_stream_duckdb::raster_h3_init(db_ptr) });
+    assert!(unsafe { dggs_stream_duckdb::dggs_stream_init(db_ptr) });
 
     // Also test C API entrypoint
     unsafe extern "C" fn get_db(info: duckdb_extension_info) -> *mut duckdb_database {
@@ -170,10 +170,11 @@ fn test_extension_init_and_registration_completeness() {
         .iter()
         .map(|f| f.name.as_str())
         .collect();
+    // The former-name alias of the continuous H3 scan was removed.
+    assert!(!tf_names.contains(&"raster_h3"));
     for expected in [
         "h3_raster_continuous_aggregate",
         "h3_raster_continuous",
-        "raster_h3",
         "a5_raster_continuous_aggregate",
         "a5_raster_continuous",
         "raster_a5",
@@ -212,7 +213,7 @@ fn test_extension_init_and_registration_completeness() {
             .unwrap_or_else(|| panic!("Missing table function {expected}"));
         assert!(!tf.positional_params.is_empty());
         if expected.contains("aggregate")
-            || ["raster_h3", "raster_a5", "raster_s2", "raster_healpix"].contains(&expected)
+            || ["raster_a5", "raster_s2", "raster_healpix"].contains(&expected)
         {
             assert!(tf.projection_pushdown);
         }

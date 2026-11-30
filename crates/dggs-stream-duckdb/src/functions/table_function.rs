@@ -127,10 +127,8 @@ impl RasterTable for ContinuousTable {
     type Bind = ContinuousRasterBindData;
     type Global = ContinuousRasterGlobalData;
 
-    const NAMES: &'static [&'static str] = &[
-        "h3_raster_continuous_aggregate",
-        "h3_raster_continuous",
-    ];
+    const NAMES: &'static [&'static str] =
+        &["h3_raster_continuous_aggregate", "h3_raster_continuous"];
     const FUNCTION: &'static str = "h3_raster_continuous_aggregate";
     const MISSING_BIND_DATA: &'static str = "Missing bind data in init";
 
