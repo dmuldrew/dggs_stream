@@ -421,19 +421,19 @@ all resolutions.
 parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None, h3_column=None) -> int
 ```
 
-Transcodes an H3-indexed Parquet file (for example the output of
+Transcodes a cell-indexed Parquet file (for example the output of
 [`raster_to_parquet`](#raster_to_parquet) or Polars' `write_parquet`) into a PMTiles v3
-archive with one hexagon feature per row and the other columns as properties, as DuckDB's
+archive with one cell feature per row and the other columns as properties, as DuckDB's
 [`h3_parquet_to_pmtiles`](sql-api-reference.md#parquet-pmtiles-v3-export-h3_parquet_to_pmtilesparquet_path-output_pmtiles-)
-does. Returns the number of hexagon features written; rows whose H3 value is null or not a
-valid cell are skipped.
+does. Returns the number of cell features written; rows whose cell value is null or invalid
+for the selected grid are skipped.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `parquet_path` | `str \| Path` | — | Input Parquet file. |
 | `output_path` | `str \| Path` | — | Destination `.pmtiles` file. |
 | `cell_column` | `str \| None` | `None` (auto) | Cell column, integer or hex string, matched case-insensitively. By default the first `{grid}_index` / `{grid}_hex` column, else `h3`, `cell` or `hex`. A named column that does not exist raises `RuntimeError` listing the available columns. |
-| `grid` | `str \| None` | `None` (from the column name) | The grid of the cells; by default read from the column's name (`s2_index`, `healpix_hex`, ...), H3 otherwise. |
+| `grid` | `str \| None` | `None` (from the column name) | The grid of the cells; by default read from the column's name (`s2_index`, `healpix_hex`, ...). Ambiguous custom columns require this argument. |
 | `h3_column` | `str \| None` | `None` | Older name of `cell_column`. |
 
 ```python
