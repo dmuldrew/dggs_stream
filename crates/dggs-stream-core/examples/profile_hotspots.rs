@@ -23,7 +23,7 @@
 
 #[path = "../tests/memory/alloc.rs"]
 mod alloc;
-#[path = "../../dggs-stream-test-support/src/geotiff.rs"]
+#[path = "../tests/fixtures/geotiff.rs"]
 mod helpers;
 
 use std::fmt::Write as _;

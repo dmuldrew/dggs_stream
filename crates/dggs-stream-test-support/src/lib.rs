@@ -1,9 +1,9 @@
 //! Shared test fixtures for `dggs_stream` engine and adapter test suites.
 //!
 //! The crate is dev-dependency-only across the workspace; nothing here is part of a runtime or
-//! public adapter API. Publishable `dggs-stream-core` test targets compile the same fixture
-//! module by path instead of depending on this unpublished crate, preserving core crate
-//! package verification.
+//! public adapter API. The GeoTIFF fixture implementation is owned by `dggs-stream-core`'s
+//! test fixtures so the publishable core source archive stays self-contained; this crate
+//! reuses that module as the adapter-facing fixture API.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -12,6 +12,7 @@ use tempfile::NamedTempFile;
 use tiff::encoder::colortype::Gray32Float;
 use tiff::encoder::TiffEncoder;
 
+#[path = "../../dggs-stream-core/tests/fixtures/geotiff.rs"]
 pub mod geotiff;
 
 pub use geotiff::*;

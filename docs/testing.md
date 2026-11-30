@@ -25,16 +25,18 @@ explains how to run each group and what CI runs. The counts below are the number
 | [`crates/dggs-stream-python/tests/wheel_smoke.py`](../crates/dggs-stream-python/tests/wheel_smoke.py) | 1 script | — |
 
 Each crate links one integration test binary, `tests/it/main.rs`, with one module per
-suite. Shared GeoTIFF fixtures live in the dev-only
+suite. Shared GeoTIFF fixtures are exposed by the dev-only
 [`dggs-stream-test-support`](../crates/dggs-stream-test-support) crate: `TestGeoTiffBuilder`
 writes small synthetic GeoTIFFs (any sample type, strips or tiles, compression,
 predictors, GeoKeys, NoData), plus wave and gradient generators. Adapter and root test
-binaries use that crate as a dev dependency. Core test/example targets compile the same
-`geotiff.rs` fixture module by path because the publishable core crate cannot dev-depend
-on the unpublished fixture crate without breaking crates.io package verification. An MVT
-decoder remains in [`core/support/mvt.rs`](../crates/dggs-stream-core/tests/it/support/mvt.rs).
-Almost every test builds its own raster, so the suites need no downloaded data. The few
-exceptions are listed in [Gated tests](#gated-tests).
+binaries use that crate as a dev dependency. Their implementation lives in
+[`core/tests/fixtures/geotiff.rs`](../crates/dggs-stream-core/tests/fixtures/geotiff.rs), which
+core test/example targets compile directly, because the publishable core crate cannot
+dev-depend on the unpublished fixture crate and its source archive must remain
+self-contained. An MVT decoder remains in
+[`core/support/mvt.rs`](../crates/dggs-stream-core/tests/it/support/mvt.rs). Almost every test
+builds its own raster, so the suites need no downloaded data. The few exceptions are
+listed in [Gated tests](#gated-tests).
 
 ## Contents
 
