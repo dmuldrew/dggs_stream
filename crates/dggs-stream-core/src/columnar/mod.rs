@@ -5,6 +5,7 @@
 pub mod arrow_c;
 pub mod ground_area;
 pub mod ipc;
+#[doc(hidden)]
 pub mod json;
 pub mod multiband;
 pub mod partitioned;

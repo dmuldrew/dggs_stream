@@ -57,6 +57,9 @@ pub fn row_json_object(batch: &RecordBatch, row: usize) -> serde_json::Value {
 
 /// Serialize batches as a column-oriented JSON object:
 /// `{"column_name": [row0, row1, ...], ...}`.
+///
+/// `schema` must match every batch's field order and column count; it is the schema
+/// returned with the batches by the scan or stream being serialized.
 pub fn batches_to_columnar_json(schema: &ColumnSchema, batches: &[RecordBatch]) -> Result<String> {
     let total_rows: usize = batches.iter().map(|batch| batch.num_rows).sum();
     let mut map = serde_json::Map::with_capacity(schema.fields.len());
