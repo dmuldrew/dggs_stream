@@ -76,7 +76,8 @@ pub fn decode_partial_state<A: PartialState>(bytes: &[u8], limit: usize) -> Resu
 ///
 /// Feed it every partial cell (any order, any partition) with [`Self::push`] or
 /// [`Self::push_encoded`], then call [`Self::finish`]. Filters (`min_count`, `min_mean`,
-/// `max_mean`, `min_majority_fraction`) are applied to merged states only. The merger
+/// `max_mean`, `min_majority_fraction`) are applied to merged states only, including
+/// ground-area mean filters on the area-weighted mean. The merger
 /// holds every boundary cell in memory, typically a small fraction of the output.
 pub struct PartialMerger<K: HorizonStreamKernel> {
     kernel: K,
@@ -138,8 +139,19 @@ where
 
     /// Final records for every merged cell passing the filters, sorted by
     /// `(resolution, cell_id)`.
-    pub fn finish(self) -> Vec<K::Record> {
-        let mut cells: Vec<_> = self.cells.into_iter().collect();
+    ///
+    /// Fails with any error the kernel recorded while finalizing merged cells, as a
+    /// single scan would. A ground-area merger
+    /// ([`GroundAreaKernel::partial_merger`](super::area_continuous::GroundAreaKernel::partial_merger))
+    /// fails here when merged statistics overflow `f64`.
+    pub fn finish(mut self) -> Result<Vec<K::Record>> {
+        let records = self.finish_records();
+        self.kernel.finish_batch()?;
+        Ok(records)
+    }
+
+    fn finish_records(&mut self) -> Vec<K::Record> {
+        let mut cells: Vec<_> = std::mem::take(&mut self.cells).into_iter().collect();
         cells.sort_unstable_by_key(|&(key, _)| key);
         cells
             .into_iter()

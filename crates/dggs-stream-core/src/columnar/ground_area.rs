@@ -148,6 +148,15 @@ impl GroundAreaBatchReader {
         batch_size: usize,
         limit: Option<usize>,
     ) -> Result<Self> {
+        if config.partition.is_some() {
+            // Batches carry no partial-state column for boundary cells.
+            return Err(DggsStreamError::InvalidParameter(
+                "ground-area batch readers do not support partitioned scans; drain \
+                 scan_ground_area with drain_partitioned_into and merge boundary cells with \
+                 GroundAreaKernel::partial_merger"
+                    .into(),
+            ));
+        }
         let schema = Arc::new(ground_area_schema(config.grid, true).project(&projection)?);
         Ok(Self {
             scan: open_scan()?,
