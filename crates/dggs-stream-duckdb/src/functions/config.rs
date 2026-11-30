@@ -1,7 +1,7 @@
 //! DuckDB session configuration options and the DuckDB file-system source
 //! factory.
 //!
-//! The v1.5.6 API build registers `raster_h3_*` extension options on the
+//! The v1.5.6 API build registers `dggs_stream_*` extension options on the
 //! loading connection so sessions can `SET` them, with the `DGGS_STREAM_*`
 //! environment variables as fallbacks. On the default v1.2.0 build the
 //! bind-time entry points are no-ops.
@@ -47,7 +47,7 @@ fn env_truthy(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Register the `raster_h3_*` extension options on the loading connection
+/// Register the `dggs_stream_*` extension options on the loading connection
 /// (v1.5.6 API build only). Returns the names of options DuckDB refused to
 /// register, which happens when an option of that name already exists.
 ///
