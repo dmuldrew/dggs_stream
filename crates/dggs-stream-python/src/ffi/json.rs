@@ -1,16 +1,12 @@
 //! Columnar JSON scan entry points.
+//!
+//! The legacy ABI shape is a compatibility shim over the canonical options-driven
+//! implementation in [`crate::ffi::v2`].
 
-use std::ffi::{c_char, c_int, CString};
+use std::ffi::{c_char, c_int};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
-use dggs_stream_core::error::safe_panic_payload_to_string;
-use dggs_stream_core::grid::GridKind;
-
-use crate::ffi::args::build_py_scan_config;
-use crate::ffi::set_c_err;
-use crate::scanner::PyRasterScanner;
+use crate::ffi::v2::dggs_stream_py_scan_json_v2;
 
 /// Execute a scan and return a NUL-terminated JSON string containing columnar arrays.
 /// Free the returned string with `dggs_stream_py_free_string`.
@@ -74,46 +70,24 @@ pub unsafe extern "C" fn dggs_stream_py_scan_json_ex(
     out_transform_failures: *mut u64,
     out_err: *mut *mut c_char,
 ) -> *mut c_char {
-    // SAFETY: every C string argument is null or NUL-terminated (caller contract), as
-    // `opt_cstr` requires; `out_transform_failures` is null or a writable `u64`; `out_err`
-    // is null or a writable `char **` (as `set_c_err` requires), and error strings are
-    // freed by the caller with `dggs_stream_py_free_string`. The returned JSON string is
-    // freed with `dggs_stream_py_free_string`.
+    // SAFETY: forwards the caller's arguments, which meet the `_v2` contract, with no
+    // options.
     unsafe {
-        let failures = Arc::new(AtomicU64::new(0));
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut cfg = build_py_scan_config(
-                GridKind::H3,
-                path,
-                resolutions,
-                categorical,
-                format,
-                crs,
-                has_nodata,
-                nodata,
-                bbox,
-                columns,
-                limit,
-            )?;
-            cfg.strict_transforms = strict_transforms != 0;
-            cfg.transform_failure_counter = Some(Arc::clone(&failures));
-            PyRasterScanner::new(cfg).to_columnar_json()
-        }));
-        if !out_transform_failures.is_null() {
-            *out_transform_failures = failures.load(Ordering::Relaxed);
-        }
-
-        match res {
-            Ok(Ok(json_str)) => CString::new(json_str).unwrap_or_default().into_raw(),
-            Ok(Err(e)) => {
-                set_c_err(out_err, &e.to_string());
-                ptr::null_mut()
-            }
-            Err(payload) => {
-                let msg = safe_panic_payload_to_string(payload);
-                set_c_err(out_err, &format!("Panic in scan_json: {msg}"));
-                ptr::null_mut()
-            }
-        }
+        dggs_stream_py_scan_json_v2(
+            path,
+            resolutions,
+            categorical,
+            format,
+            crs,
+            has_nodata,
+            nodata,
+            bbox,
+            columns,
+            limit,
+            strict_transforms,
+            ptr::null(),
+            out_transform_failures,
+            out_err,
+        )
     }
 }

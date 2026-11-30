@@ -1,17 +1,19 @@
 //! Pull-based batch reader entry points.
+//!
+//! Opening a reader is consolidated in the canonical `v2` entry point; the legacy
+//! functions below preserve the older ABI shapes as thin compatibility shims.
 
 use std::ffi::{c_char, c_int};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use dggs_stream_core::columnar::ArrowArrayStream;
-use dggs_stream_core::error::{catch_unwind_or, safe_panic_payload_to_string, Result};
-use dggs_stream_core::grid::GridKind;
+use dggs_stream_core::error::{catch_unwind_or, safe_panic_payload_to_string};
 
-use crate::ffi::args::build_py_scan_config;
 use crate::ffi::set_c_err;
-use crate::scanner::{PyBatchReader, PyRasterScanner};
+use crate::ffi::v2::dggs_stream_py_open_batch_reader_v2;
+use crate::scanner::PyBatchReader;
 
 /// Open a [`PyBatchReader`] for incremental consumption (`batch_size` <= 0 uses the default).
 /// Free with `dggs_stream_py_free_batch_reader`.
@@ -74,52 +76,26 @@ pub unsafe extern "C" fn dggs_stream_py_open_batch_reader_ex(
     strict_transforms: c_int,
     out_err: *mut *mut c_char,
 ) -> *mut PyBatchReader {
-    // SAFETY: every C string argument is null or NUL-terminated (caller contract), as
-    // `opt_cstr` requires; `out_err` is null or a writable `char **` (as `set_c_err`
-    // requires), and error strings are freed by the caller with `dggs_stream_py_free_string`.
-    // The returned box is freed by `dggs_stream_py_free_batch_reader`.
+    // SAFETY: forwards the caller's arguments, which meet the `_v2` contract, with no
+    // partition or options.
     unsafe {
-        let res =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<PyBatchReader> {
-                let mut cfg = build_py_scan_config(
-                    GridKind::H3,
-                    path,
-                    resolutions,
-                    categorical,
-                    format,
-                    crs,
-                    has_nodata,
-                    nodata,
-                    bbox,
-                    columns,
-                    limit,
-                )?;
-                if batch_size > 0 {
-                    cfg.batch_size = batch_size as usize;
-                }
-                let transform_failures = Arc::new(AtomicU64::new(0));
-                cfg.strict_transforms = strict_transforms != 0;
-                cfg.transform_failure_counter = Some(Arc::clone(&transform_failures));
-                let (schema, iter) = PyRasterScanner::new(cfg).batch_iter()?;
-                Ok(PyBatchReader {
-                    schema,
-                    iter,
-                    transform_failures,
-                })
-            }));
-
-        match res {
-            Ok(Ok(reader)) => Box::into_raw(Box::new(reader)),
-            Ok(Err(e)) => {
-                set_c_err(out_err, &e.to_string());
-                ptr::null_mut()
-            }
-            Err(payload) => {
-                let msg = safe_panic_payload_to_string(payload);
-                set_c_err(out_err, &format!("Panic in open_batch_reader: {msg}"));
-                ptr::null_mut()
-            }
-        }
+        dggs_stream_py_open_batch_reader_v2(
+            path,
+            resolutions,
+            categorical,
+            format,
+            crs,
+            has_nodata,
+            nodata,
+            bbox,
+            columns,
+            limit,
+            batch_size,
+            strict_transforms,
+            ptr::null(),
+            ptr::null(),
+            out_err,
+        )
     }
 }
 

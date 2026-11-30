@@ -397,6 +397,7 @@ name = "dggs-stream-cli"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "flate2",
  "geo-types",
  "geojson",
@@ -416,6 +417,7 @@ dependencies = [
  "criterion",
  "crossbeam-deque",
  "flate2",
+ "geo",
  "geo-types",
  "h3o",
  "healpix",
@@ -446,6 +448,7 @@ dependencies = [
  "crossbeam-deque",
  "dggs-stream-cli",
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "h3o",
  "libc",
  "parquet",
@@ -459,6 +462,7 @@ name = "dggs-stream-pg"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "h3o",
  "libc",
  "tempfile",
@@ -470,10 +474,19 @@ name = "dggs-stream-python"
 version = "0.7.0"
 dependencies = [
  "dggs-stream-core",
+ "dggs-stream-test-support",
  "h3o",
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
+ "tiff",
+]
+
+[[package]]
+name = "dggs-stream-test-support"
+version = "0.7.0"
+dependencies = [
  "tempfile",
  "tiff",
 ]
@@ -487,6 +500,7 @@ dependencies = [
  "dggs-stream-duckdb",
  "dggs-stream-pg",
  "dggs-stream-python",
+ "dggs-stream-test-support",
  "flate2",
  "h3o",
  "libc",

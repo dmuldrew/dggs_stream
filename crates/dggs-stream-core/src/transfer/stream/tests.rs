@@ -1,0 +1,888 @@
+use super::*;
+use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::categorical::CategoricalAccumulator;
+use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
+use crate::raster::metadata::BandScaling;
+
+/// Native samples reduced as a span and then calibrated must agree with
+/// calibrating each sample first, even when the offset cancels the raw
+/// magnitude: the raw sum of these four values cannot represent the +2.
+#[test]
+fn native_span_calibration_keeps_differences_the_offset_exposes() {
+    let samples = tiff::decoder::DecodingResult::F64(vec![1e16, 1e16, 1e16, 1e16 + 2.0]);
+    let scaling = BandScaling {
+        scale: 1.0,
+        offset: -1e16,
+    };
+    let mut native = ContinuousAccumulator::empty(false);
+    let valid =
+        native.add_band_native_unit_slice(0, BorrowedSamples::from(&samples), None, scaling);
+    let mut per_sample = ContinuousAccumulator::empty(false);
+    for raw in [1e16, 1e16, 1e16, 1e16 + 2.0] {
+        per_sample.update(scaling.apply(raw));
+    }
+    assert_eq!(valid, 4);
+    assert_eq!(per_sample.sum, 2.0, "the per-sample reference is exact");
+    assert_eq!(native.count, per_sample.count);
+    assert_eq!(native.sum, per_sample.sum);
+    assert_eq!((native.min, native.max), (per_sample.min, per_sample.max));
+    assert!((native.m2 - per_sample.m2).abs() <= 1e-12 * per_sample.m2.max(1.0));
+}
+use crate::raster::mosaic::OverlapRule;
+use crate::raster::GeoTiffStreamReader;
+use std::collections::BTreeMap;
+
+#[test]
+fn projected_final_tile_finishes_cells_at_their_last_row() {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+    let make_tile = |start: u32| {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+        let mut image = encoder.new_image::<colortype::Gray32Float>(16, 64).unwrap();
+        let tags = image.encoder();
+        tags.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 0, 1, 3072, 0, 1, 2154][..],
+        )
+        .unwrap();
+        tags.write_tag(Tag::ModelPixelScaleTag, &[100.0f64, 100.0, 0.0][..])
+            .unwrap();
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[
+                0.0f64,
+                0.0,
+                0.0,
+                700_000.0 + 100.0 * f64::from(start),
+                6_600_000.0,
+                0.0,
+            ][..],
+        )
+        .unwrap();
+        let pixels: Vec<_> = (0..64)
+            .flat_map(|r| (0..16).map(move |c| (start + c + r) as f32))
+            .collect();
+        image.write_data(&pixels).unwrap();
+        file
+    };
+    let left = make_tile(0);
+    let right = make_tile(16);
+    let paths = [left.path().to_owned(), right.path().to_owned()];
+    let mosaic = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
+    let mut config = MultiResolutionConfig::single(9);
+    config.transfer = TransferMode::OVERLAY;
+    let scan = || TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &config).unwrap();
+    let drain = |mut s: TransferStream<ContinuousAccumulator>| {
+        let mut cells = BTreeMap::new();
+        while s
+            .drain_into(128, |_, _, id, a| {
+                assert!(cells.insert(id, a).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        cells
+    };
+    let reference = drain(scan());
+    let mut split = scan();
+    let last = split.blocks.pop().unwrap();
+    assert_eq!((last.tile, last.rows.clone()), (1, 0..64));
+    // Split the final tile explicitly so this small regression is independent
+    // of the production planner's target block size.
+    for rows in [0..32, 32..64] {
+        split.blocks.push(Block {
+            extent: raw_block_extent(&mosaic.tiles[1], &rows, &last.cols),
+            last_of_tile: rows.end == 64,
+            rows,
+            ..last.clone()
+        });
+    }
+    split.advance_until_completed(1).unwrap();
+    assert_eq!(split.next_block, 2);
+    assert!(!split.output.is_empty());
+    assert!(split.pending[0]
+        .values()
+        .any(|p| p.end_row.is_some_and(|r| r > 32) && p.touched));
+    let actual = drain(split);
+    assert!(reference.keys().eq(actual.keys()));
+    for (id, a) in actual {
+        let want = &reference[&id];
+        assert!((a.count - want.count).abs() < 1e-8);
+        assert!((a.sum - want.sum).abs() < 1e-7);
+    }
+}
+
+/// A geographic (EPSG:4326) float raster with square-or-not pixels.
+fn geographic_raster(
+    width: u32,
+    height: u32,
+    origin: (f64, f64),
+    pixel: (f64, f64),
+    value: impl Fn(u32, u32) -> f32,
+) -> tempfile::NamedTempFile {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::Gray32Float>(width, height)
+        .unwrap();
+    let tags = image.encoder();
+    tags.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[pixel.0, pixel.1, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, origin.0, origin.1, 0.0][..],
+    )
+    .unwrap();
+    let pixels: Vec<_> = (0..height)
+        .flat_map(|r| (0..width).map(move |c| (r, c)))
+        .map(|(r, c)| value(c, r))
+        .collect();
+    image.write_data(&pixels).unwrap();
+    file
+}
+
+/// Cells, plus the worker batches run and cells retried serially.
+fn overlay_scan(
+    file: &tempfile::NamedTempFile,
+    grid: GridKind,
+    resolution: u8,
+    workers: Option<usize>,
+    mass_preserve: bool,
+) -> (BTreeMap<u64, ContinuousAccumulator>, usize, usize) {
+    overlay_scan_in(file, grid, resolution, workers, None, mass_preserve)
+}
+
+fn overlay_scan_in(
+    file: &tempfile::NamedTempFile,
+    grid: GridKind,
+    resolution: u8,
+    workers: Option<usize>,
+    bbox: Option<[f64; 4]>,
+    mass_preserve: bool,
+) -> (BTreeMap<u64, ContinuousAccumulator>, usize, usize) {
+    let (cells, stream) = overlay_scan_stream(file, grid, resolution, workers, bbox, mass_preserve);
+    (cells, stream.overlap_batches, stream.overlap_retries)
+}
+
+fn overlay_scan_stream(
+    file: &tempfile::NamedTempFile,
+    grid: GridKind,
+    resolution: u8,
+    workers: Option<usize>,
+    bbox: Option<[f64; 4]>,
+    mass_preserve: bool,
+) -> (
+    BTreeMap<u64, ContinuousAccumulator>,
+    TransferStream<ContinuousAccumulator>,
+) {
+    let mosaic = Arc::new(
+        MosaicReader::open(&[file.path().to_owned()], None, None, OverlapRule::First).unwrap(),
+    );
+    let mut config = MultiResolutionConfig::single(resolution).with_grid(grid);
+    config.bbox = bbox;
+    config.transfer = TransferMode::Overlay {
+        weighted: mass_preserve,
+        mass_preserve,
+    };
+    config.aggregation_workers = workers;
+    let mut stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &config).unwrap();
+    let mut cells = BTreeMap::new();
+    while stream
+        .drain_into(128, |_, _, id, a| {
+            assert!(cells.insert(id, a).is_none());
+        })
+        .unwrap()
+        > 0
+    {}
+    (cells, stream)
+}
+
+#[test]
+fn overlay_workers_clip_cell_batches_and_hand_oversized_cells_back() {
+    // Fine cells: pixels a few times smaller than a cell, so every batch
+    // of cells is handled in parallel with zero retries.
+    let fine = geographic_raster(60, 48, (-122.45, 37.80), (0.001, 0.001), |c, r| {
+        (1 + (3 * c + r) % 23) as f32
+    });
+    let (serial, serial_batches, _) = overlay_scan(&fine, GridKind::H3, 10, Some(1), false);
+    let (parallel, batches, retries) = overlay_scan(&fine, GridKind::H3, 10, Some(4), false);
+    let (ambient, ambient_batches, _) = overlay_scan(&fine, GridKind::H3, 10, None, false);
+    assert!(serial.len() > 128);
+    assert_eq!(serial_batches, 0, "one worker must run serially");
+    assert!(batches > 0, "four workers never ran a direct batch");
+    assert!(ambient_batches > 0, "ambient default never ran in parallel");
+    assert_eq!(retries, 0);
+    assert_eq!(parallel, serial);
+    assert_eq!(ambient, serial);
+
+    // Narrow columns and tall rows: direct parallel overlay handles oversized cells
+    // natively with zero retries, while mass_preserve prepared overlaps still retry.
+    let narrow = geographic_raster(2048, 8, (-122.45, 37.80), (0.000002, 0.25), |c, r| {
+        (1 + (c + 3 * r) % 31) as f32
+    });
+    let (serial_direct, _, _) = overlay_scan(&narrow, GridKind::H3, 8, Some(1), false);
+    let (par_direct, batches_direct, retries_direct) =
+        overlay_scan(&narrow, GridKind::H3, 8, Some(4), false);
+    assert!(serial_direct
+        .values()
+        .any(|a| a.count > MAX_PREPARED_OVERLAPS as f64));
+    assert!(batches_direct > 0);
+    assert_eq!(retries_direct, 0);
+    assert_eq!(par_direct, serial_direct);
+
+    let (serial_mp, _, _) = overlay_scan(&narrow, GridKind::H3, 8, Some(1), true);
+    let (par_mp, batches_mp, retries_mp) = overlay_scan(&narrow, GridKind::H3, 8, Some(4), true);
+    assert!(batches_mp > 0, "four workers never prepared a batch");
+    assert!(retries_mp > 0, "no oversized cell was handed back");
+    assert_eq!(par_mp, serial_mp);
+}
+
+#[test]
+fn parallel_direct_overlay_matches_serial_with_large_cells_and_all_nodata_tiles() {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+
+    // Strips: strips 0..4 are all NoData, strips 4..12 mix valid and NoData, at res 6
+    // where each H3 cell covers > 512 pixels (previously excluded from parallel overlay).
+    let (w, h, rps) = (128u32, 96u32, 8u32);
+    let nodata = -9999.0f32;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+    let mut image = encoder.new_image::<colortype::Gray32Float>(w, h).unwrap();
+    image.rows_per_strip(rps).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -122.5, 37.9, 0.0][..],
+    )
+    .unwrap();
+    tags.write_tag(Tag::Unknown(42113), "-9999").unwrap();
+    let pixels: Vec<f32> = (0..h)
+        .flat_map(|r| {
+            (0..w).map(move |c| {
+                if r < 32 || (r + c) % 7 == 0 {
+                    nodata
+                } else {
+                    ((r * 5 + c) % 13 + 1) as f32
+                }
+            })
+        })
+        .collect();
+    image.write_data(&pixels).unwrap();
+
+    let mosaic = Arc::new(
+        MosaicReader::open(&[file.path().to_owned()], None, None, OverlapRule::First).unwrap(),
+    );
+
+    let drain_cont = |workers: Option<usize>, emit: bool, cov: Option<f64>, quantiles: bool| {
+        let mut cfg = MultiResolutionConfig::new(vec![6, 7]);
+        cfg.transfer = TransferMode::OVERLAY;
+        cfg.aggregation_workers = workers;
+        cfg.valid_coverage_threshold = cov;
+        if emit {
+            cfg.nodata_policy = NodataPolicy::Emit;
+        }
+        if quantiles {
+            cfg.quantiles = vec![
+                crate::aggregator::multi_horizon::QuantileTarget::Percentile(0.5, "p50".into()),
+            ];
+        }
+        let mut stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        let mut out = BTreeMap::new();
+        while stream
+            .drain_into(128, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        (out, stream.overlap_batches, stream.overlap_retries)
+    };
+
+    for (emit, cov, quantiles) in [
+        (false, None, false),
+        (false, Some(0.5), false),
+        (true, None, false),
+        (false, None, true),
+    ] {
+        let (s1, b1, _) = drain_cont(Some(1), emit, cov, quantiles);
+        let (s4, b4, r4) = drain_cont(Some(4), emit, cov, quantiles);
+        let (sa, ba, _) = drain_cont(None, emit, cov, quantiles);
+        assert!(!s1.is_empty());
+        assert_eq!(b1, 0);
+        assert!(b4 > 0, "emit={emit} cov={cov:?} quantiles={quantiles}");
+        assert!(ba > 0);
+        assert_eq!(r4, 0);
+        assert_eq!(s4, s1, "emit={emit} cov={cov:?} quantiles={quantiles}");
+        assert_eq!(sa, s1, "emit={emit} cov={cov:?} quantiles={quantiles}");
+    }
+
+    // Categorical + OverlayPartial (checks NEEDS_COVER retains cover over AllNoData strips).
+    let drain_part = |workers: Option<usize>| {
+        let mut cfg = MultiResolutionConfig::new(vec![6, 7]);
+        cfg.transfer = TransferMode::OVERLAY;
+        cfg.aggregation_workers = workers;
+        let mut stream =
+            TransferStream::<super::super::OverlayPartial>::new(mosaic.clone(), &cfg).unwrap();
+        let mut out = BTreeMap::new();
+        while stream
+            .drain_into(128, |_, res, id, part| {
+                assert!(out.insert((res, id), (part.covered, part.stats)).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        (out, stream.overlap_batches)
+    };
+    let (p1, pb1) = drain_part(Some(1));
+    let (p4, pb4) = drain_part(Some(4));
+    assert_eq!(pb1, 0);
+    assert!(pb4 > 0);
+    assert!(p1.values().any(|(cov, st)| *cov > 0.0 && st.count == 0.0));
+    assert_eq!(p4, p1);
+
+    let drain_cat = |workers: Option<usize>| {
+        let mut cfg = MultiResolutionConfig::new(vec![6, 7]);
+        cfg.transfer = TransferMode::Overlay {
+            weighted: false,
+            mass_preserve: false,
+        };
+        cfg.aggregation_workers = workers;
+        let mut stream =
+            TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        let mut out = BTreeMap::new();
+        while stream
+            .drain_into(128, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        (out, stream.overlap_batches)
+    };
+    let (c1, cb1) = drain_cat(Some(1));
+    let (c4, cb4) = drain_cat(Some(4));
+    assert_eq!(cb1, 0);
+    assert!(cb4 > 0);
+    assert_eq!(c4, c1);
+}
+
+fn geographic_multi_strip_raster(
+    width: u32,
+    height: u32,
+    rows_per_strip: u32,
+    nodata: f32,
+    sparse_strips: &[usize],
+) -> tempfile::NamedTempFile {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::Gray32Float>(width, height)
+        .unwrap();
+    image.rows_per_strip(rows_per_strip).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -122.5, 37.85, 0.0][..],
+    )
+    .unwrap();
+    tags.write_tag(Tag::Unknown(42113), &format!("{nodata}")[..])
+        .unwrap();
+    let pixels: Vec<f32> = (0..height)
+        .flat_map(|r| {
+            let strip = (r / rows_per_strip) as usize;
+            let is_sparse = sparse_strips.contains(&strip);
+            (0..width).map(move |c| {
+                if is_sparse || (r + c) % 19 == 0 {
+                    nodata
+                } else {
+                    ((r * 3 + c) % 17 + 1) as f32
+                }
+            })
+        })
+        .collect();
+    image.write_data(&pixels).unwrap();
+    file
+}
+
+#[test]
+fn mass_preserve_accumulation_runs_in_parallel_batches() {
+    // Conservation across workers is covered by the transfer_modes integration
+    // suite; this only checks that the second pass really used worker batches.
+    let empty_strips = [3, 11];
+    let raster = geographic_multi_strip_raster(128, 96, 4, -9999.0, &empty_strips);
+    let bbox = Some([-122.468, 37.674, -122.276, 37.834]);
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::S2, 12),
+        (GridKind::Healpix, 12),
+    ] {
+        let (serial, serial_stream) = overlay_scan_stream(&raster, grid, res, Some(1), bbox, true);
+        let (parallel, stream) = overlay_scan_stream(&raster, grid, res, Some(4), bbox, true);
+        assert_eq!(serial_stream.accumulate_batches, 0, "{grid}");
+        assert!(stream.accumulate_batches > 0, "{grid}");
+        assert_eq!(parallel, serial, "{grid}");
+    }
+}
+
+#[test]
+fn plan_run_chunk_misses_skips_sparse_and_deduplicates_overlaps() {
+    let file = geographic_multi_strip_raster(16, 24, 2, -9999.0, &[1, 4]);
+    let mut reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    let info = Arc::make_mut(reader.chunk_info.as_mut().unwrap());
+    for s in [1usize, 4] {
+        Arc::make_mut(&mut info.chunk_offsets)[s] = 0;
+        Arc::make_mut(&mut info.chunk_bytes)[s] = 0;
+    }
+    let tile = TileDescriptor::new(0, reader, None).unwrap();
+    let extent = Some(RawBlockExtent {
+        centre_lon: -122.45,
+        west: -0.05,
+        east: 0.05,
+        south: 37.8,
+        north: 37.85,
+        full_lon: false,
+    });
+
+    // Adjacent overlay blocks within strip 0 (0..1, 1..2) followed by strip 1 (sparse),
+    // strip 2 (4..6), plus None extent block.
+    let blocks = vec![
+        Block {
+            tile: 0,
+            rows: 0..1,
+            cols: 0..16,
+            extent: extent.clone(),
+            last_of_tile: false,
+        },
+        Block {
+            tile: 0,
+            rows: 1..2,
+            cols: 0..16,
+            extent: extent.clone(),
+            last_of_tile: false,
+        },
+        Block {
+            tile: 0,
+            rows: 2..4,
+            cols: 0..16,
+            extent: extent.clone(),
+            last_of_tile: false,
+        },
+        Block {
+            tile: 0,
+            rows: 4..6,
+            cols: 0..16,
+            extent: None,
+            last_of_tile: false,
+        },
+        Block {
+            tile: 0,
+            rows: 6..10,
+            cols: 0..16,
+            extent,
+            last_of_tile: true,
+        },
+    ];
+    let (misses, covered) = plan_run_chunk_misses(
+        &tile,
+        &blocks,
+        &[1],
+        TransferMode::OVERLAY,
+        GridKind::H3,
+        8,
+        &SamplingPattern::center(),
+    );
+    assert_eq!(covered, 5);
+    // Strip 0 missed once on block 0, hit on block 1; strip 1 sparse; strip 2 skipped (bbox None);
+    // strips 3 and 4 missed on block 4, with strip 4 sparse -> [0, 3].
+    assert_eq!(misses, vec![0, 3]);
+}
+
+#[test]
+fn prefetched_overlay_and_interpolate_match_single_worker() {
+    let file = geographic_multi_strip_raster(48, 64, 2, -9999.0, &[3, 11]);
+    let mut reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    let info = Arc::make_mut(reader.chunk_info.as_mut().unwrap());
+    for s in [3usize, 11] {
+        Arc::make_mut(&mut info.chunk_offsets)[s] = 0;
+        Arc::make_mut(&mut info.chunk_bytes)[s] = 0;
+    }
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+
+    for mode in [
+        TransferMode::OVERLAY,
+        TransferMode::Overlay {
+            weighted: true,
+            mass_preserve: true,
+        },
+        TransferMode::Interpolate(Interpolation::Bilinear),
+    ] {
+        let mut single_cfg = MultiResolutionConfig::new(vec![6, 7]);
+        single_cfg.transfer = mode;
+        single_cfg.decode_workers = 1;
+
+        let mut multi_cfg = single_cfg.clone();
+        multi_cfg.decode_workers = 4;
+
+        let drain_cont = |cfg: &MultiResolutionConfig| {
+            let mut stream =
+                TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
+            let mut out = BTreeMap::new();
+            while stream
+                .drain_into(128, |_, res, id, acc| {
+                    assert!(out.insert((res, id), acc).is_none());
+                })
+                .unwrap()
+                > 0
+            {}
+            out
+        };
+        let single = drain_cont(&single_cfg);
+        let multi = drain_cont(&multi_cfg);
+        assert!(!single.is_empty());
+        assert_eq!(
+            single.keys().collect::<Vec<_>>(),
+            multi.keys().collect::<Vec<_>>()
+        );
+        for (k, a) in single {
+            let b = &multi[&k];
+            assert!((a.count - b.count).abs() < 1e-12, "{mode:?} {k:?}");
+            assert!((a.sum - b.sum).abs() < 1e-12, "{mode:?} {k:?}");
+            assert!((a.m2 - b.m2).abs() < 1e-12, "{mode:?} {k:?}");
+        }
+    }
+
+    // Categorical overlay across multiple chunks and resolutions.
+    let mut cat_single = MultiResolutionConfig::new(vec![6, 7]);
+    cat_single.transfer = TransferMode::Overlay {
+        weighted: false,
+        mass_preserve: false,
+    };
+    cat_single.decode_workers = 1;
+    let mut cat_multi = cat_single.clone();
+    cat_multi.decode_workers = 4;
+    let drain_cat = |cfg: &MultiResolutionConfig| {
+        let mut stream =
+            TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), cfg).unwrap();
+        let mut out = BTreeMap::new();
+        while stream
+            .drain_into(128, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        out
+    };
+    let cat1 = drain_cat(&cat_single);
+    let cat4 = drain_cat(&cat_multi);
+    assert!(!cat1.is_empty());
+    assert_eq!(cat1, cat4);
+}
+
+#[test]
+fn parallel_interpolate_matches_serial() {
+    let file = geographic_multi_strip_raster(64, 64, 16, -9999.0, &[]);
+    let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+
+    for method in [Interpolation::Bilinear, Interpolation::Bicubic] {
+        let drain_cont = |workers: Option<usize>| {
+            let mut cfg = MultiResolutionConfig::new(vec![9]);
+            cfg.transfer = TransferMode::Interpolate(method);
+            cfg.aggregation_workers = workers;
+            let mut stream =
+                TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+            let mut out = BTreeMap::new();
+            while stream
+                .drain_into(256, |_, res, id, acc| {
+                    assert!(out.insert((res, id), acc).is_none());
+                })
+                .unwrap()
+                > 0
+            {}
+            (out, stream.overlap_batches)
+        };
+        let (s1, b1) = drain_cont(Some(1));
+        let (s4, b4) = drain_cont(Some(4));
+        let (s_amb, b_amb) = drain_cont(None);
+        assert_eq!(b1, 0);
+        assert!(b4 > 0, "{method:?}");
+        assert!(b_amb > 0, "{method:?}");
+        assert!(!s1.is_empty());
+        assert_eq!(s4, s1, "{method:?} dedicated parallel != serial");
+        assert_eq!(s_amb, s1, "{method:?} ambient parallel != serial");
+    }
+
+    let drain_cat = |workers: Option<usize>| {
+        let mut cfg = MultiResolutionConfig::new(vec![9]);
+        cfg.transfer = TransferMode::Interpolate(Interpolation::Nearest);
+        cfg.aggregation_workers = workers;
+        let mut stream =
+            TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        let mut out = BTreeMap::new();
+        while stream
+            .drain_into(256, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        (out, stream.overlap_batches)
+    };
+    let (c1, cb1) = drain_cat(Some(1));
+    let (c4, cb4) = drain_cat(Some(4));
+    let (camb, cb_amb) = drain_cat(None);
+    assert_eq!(cb1, 0);
+    assert!(cb4 > 0);
+    assert!(cb_amb > 0);
+    assert!(!c1.is_empty());
+    assert_eq!(c4, c1);
+    assert_eq!(camb, c1);
+}
+
+#[test]
+fn a5_cells_in_bbox_handles_metre_scale_strips_at_fine_resolutions() {
+    // About 4 km wide and 5 m tall at the equator. The fill guard's spherical cap
+    // is far larger than the strip, so the slices must be narrower than 0.05 degrees.
+    let res = 24;
+    let bbox = [0.0, 0.0, 0.036, 0.000_045];
+    let cells = cells_in_bbox(GridKind::A5, bbox, res, ContainmentMode::ContainsCentroid)
+        .expect("a strip that fits the cell budget must not be rejected");
+    let area_m2 = 0.036_f64.to_radians() * 6_371_007.2 * 0.000_045_f64.to_radians() * 6_371_007.2;
+    let expected = area_m2 / GridKind::A5.area_m2(res);
+    let ratio = cells.len() as f64 / expected;
+    assert!(
+        (0.8..1.2).contains(&ratio),
+        "{} cells, expected about {expected:.0}",
+        cells.len()
+    );
+}
+
+#[test]
+fn a5_cells_in_bbox_covers_wide_thin_strip() {
+    let res = 10;
+    for bbox in [
+        [-125.0, 39.8, -67.0, 40.0],
+        [-125.0, -40.0, -67.0, -39.8],
+        [175.0, 39.8, -175.0, 40.0],
+    ] {
+        let covered = cells_in_bbox(GridKind::A5, bbox, res, ContainmentMode::Covers).unwrap();
+        let set: FxHashSet<u64> = covered.iter().copied().collect();
+        assert!(!set.is_empty(), "empty cover for {bbox:?}");
+
+        let [west, south, east, north] = bbox;
+        let spans = if west <= east {
+            vec![(west, east)]
+        } else {
+            vec![(west, 180.0), (-180.0, east)]
+        };
+        let mut sampled = 0usize;
+        for (sw, se) in spans {
+            for i in 0..=200 {
+                let lon = sw + (se - sw) * f64::from(i) / 200.0;
+                for j in 0..=10 {
+                    let lat = south + (north - south) * f64::from(j) / 10.0;
+                    let cell = GridKind::A5.cell_at(lat, lon, res).unwrap();
+                    assert!(
+                        set.contains(&cell),
+                        "missing A5 cell {cell:#x} at ({lon}, {lat}) for bbox {bbox:?}"
+                    );
+                    sampled += 1;
+                }
+            }
+        }
+        assert!(sampled > 2000);
+    }
+
+    // ContainsCentroid must also retain cells along the full width of a thin strip,
+    // without bowing past the strip's southern chord.
+    let wide_strip = [-125.0, 39.8, -67.0, 40.0];
+    let centered = cells_in_bbox(
+        GridKind::A5,
+        wide_strip,
+        res,
+        ContainmentMode::ContainsCentroid,
+    )
+    .unwrap();
+    let center_set: FxHashSet<u64> = centered.iter().copied().collect();
+    let cover_all = cells_in_bbox(GridKind::A5, wide_strip, res, ContainmentMode::Covers).unwrap();
+    let mut checked_in = 0usize;
+    for cell in cover_all {
+        if let Some((lat, lon)) = GridKind::A5.center_lat_lng(cell) {
+            let lon = wrap_lon_180(lon);
+            if (wide_strip[0]..=wide_strip[2]).contains(&lon)
+                && (wide_strip[1]..=wide_strip[3]).contains(&lat)
+            {
+                assert!(
+                    center_set.contains(&cell),
+                    "ContainsCentroid missed interior cell {cell:#x} at ({lon}, {lat})"
+                );
+                checked_in += 1;
+            }
+        }
+    }
+    assert!(
+        checked_in > 50,
+        "expected >50 interior CONUS cells, got {checked_in}"
+    );
+}
+
+#[test]
+fn polar_cells_honour_the_bbox_in_direct_overlay() {
+    // The cell holding the pole is assigned whole pixels by centre. A bbox must
+    // still drop the pixels outside it, as it does for every other cell.
+    let (west, north, step) = (-10.0, 90.0, 0.05);
+    let value = |c: u32, r: u32| (1 + (7 * c + 3 * r) % 41) as f32;
+    let raster = geographic_raster(400, 300, (west, north), (step, step), value);
+    let cut = [west - 1.0, 70.0, 0.0, 90.0];
+    let (clipped, _, _) = overlay_scan_in(&raster, GridKind::H3, 3, None, Some(cut), false);
+    let masked = geographic_raster(400, 300, (west, north), (step, step), |c, r| {
+        if c < 200 {
+            value(c, r)
+        } else {
+            f32::NAN
+        }
+    });
+    let (expected, _, _) = overlay_scan(&masked, GridKind::H3, 3, None, false);
+    let pole = GridKind::H3.cell_at(89.99, -5.0, 3).unwrap();
+    assert!(GridKind::H3.interior_pole(pole).is_some(), "pole cell");
+    let (got, want) = (&clipped[&pole], &expected[&pole]);
+    assert_eq!(got.count, want.count);
+    assert_eq!(got.sum, want.sum);
+}
+
+#[test]
+fn nested_rollup_clips_once_for_categorical_and_per_resolution_for_continuous() {
+    // Class codes stored as floats: the categorical scan rolls the finest S2 level up
+    // into the coarser one, while variance-carrying continuous scans clip each level.
+    let raster = geographic_raster(64, 48, (-122.45, 37.80), (0.002, 0.002), |c, r| {
+        (1 + (3 * c + r) % 5) as f32
+    });
+    let mosaic = || {
+        Arc::new(
+            MosaicReader::open(&[raster.path().to_owned()], None, None, OverlapRule::First)
+                .unwrap(),
+        )
+    };
+    let config = |resolutions: Vec<u8>| {
+        let mut config = MultiResolutionConfig::new(resolutions).with_grid(GridKind::S2);
+        config.transfer = TransferMode::OVERLAY;
+        config.aggregation_workers = Some(1);
+        config
+    };
+
+    let mut categorical =
+        TransferStream::<CategoricalAccumulator>::new(mosaic(), &config(vec![12, 14])).unwrap();
+    while categorical.drain_into(256, |_, _, _, _| {}).unwrap() > 0 {}
+    assert_eq!(categorical.overlay_passes, categorical.blocks.len());
+
+    let drain = |resolutions: Vec<u8>| {
+        let mut stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic(), &config(resolutions)).unwrap();
+        let mut cells = BTreeMap::new();
+        while stream
+            .drain_into(256, |_, res, id, acc| {
+                cells.insert((res, id), acc);
+            })
+            .unwrap()
+            > 0
+        {}
+        (cells, stream.overlay_passes, stream.blocks.len())
+    };
+    let (multi, passes, blocks) = drain(vec![12, 14]);
+    assert_eq!(passes, 2 * blocks, "continuous scans clip every resolution");
+    let (coarse, _, _) = drain(vec![12]);
+    let multi_coarse: BTreeMap<_, _> = multi
+        .into_iter()
+        .filter(|((res, _), _)| *res == 12)
+        .collect();
+    assert!(!coarse.is_empty());
+    assert_eq!(multi_coarse.len(), coarse.len());
+    for (key, acc) in &coarse {
+        let got = &multi_coarse[key];
+        assert_eq!(
+            got.variance().to_bits(),
+            acc.variance().to_bits(),
+            "{key:?}"
+        );
+        assert_eq!(got.sum.to_bits(), acc.sum.to_bits(), "{key:?}");
+    }
+}
+
+#[test]
+fn bbox_selection_keeps_interior_runs_on_the_slice_path() {
+    // About 50 pixels across an H3 res-8 cell, so interiors form long runs.
+    let (west, north, step) = (-122.45, 37.80, 0.0002);
+    let value = |c: u32, r: u32| (1 + (7 * c + 3 * r) % 41) as f32;
+    let raster = geographic_raster(240, 160, (west, north), (step, step), value);
+    let (unbounded, _, _) = overlay_scan(&raster, GridKind::H3, 8, Some(1), false);
+    assert!(!unbounded.is_empty());
+
+    // A bbox enclosing the raster selects every pixel: identical results.
+    let all = [west - 1.0, north - 1.0, west + 1.0, north + 1.0];
+    let (enclosed, _, _) = overlay_scan_in(&raster, GridKind::H3, 8, Some(1), Some(all), false);
+    assert_eq!(enclosed, unbounded);
+
+    // A bbox cutting through cells must match NoData outside it.
+    let cut_col = 101;
+    let cut = [
+        west - 1.0,
+        north - 1.0,
+        west + cut_col as f64 * step,
+        north + 1.0,
+    ];
+    let (clipped, _, _) = overlay_scan_in(&raster, GridKind::H3, 8, Some(1), Some(cut), false);
+    let masked = geographic_raster(240, 160, (west, north), (step, step), |c, r| {
+        if c < cut_col {
+            value(c, r)
+        } else {
+            f32::NAN
+        }
+    });
+    let (expected, _, _) = overlay_scan(&masked, GridKind::H3, 8, Some(1), false);
+    let mut compared = 0;
+    for (id, got) in &clipped {
+        let Some(want) = expected.get(id) else {
+            continue;
+        };
+        compared += 1;
+        assert_eq!(got.count, want.count, "cell {id:x}");
+        assert_eq!((got.min, got.max), (want.min, want.max), "cell {id:x}");
+        assert!(
+            (got.sum - want.sum).abs() <= 1e-9 * want.sum.abs(),
+            "cell {id:x}"
+        );
+        assert!(
+            (got.m2 - want.m2).abs() <= 1e-9 * want.m2.abs().max(1.0),
+            "cell {id:x}"
+        );
+    }
+    assert!(compared > 10, "only {compared} cells compared");
+}

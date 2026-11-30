@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
+use crate::columnar::json::row_json_object;
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 
@@ -392,43 +393,7 @@ where
     for batch_res in batches {
         let batch = batch_res?;
         for row in 0..batch.num_rows {
-            let mut map = serde_json::Map::with_capacity(batch.columns.len());
-            for (col_idx, field) in batch.schema.fields.iter().enumerate() {
-                let col = &batch.columns[col_idx];
-                if let Some(val) = col.validity() {
-                    if !val[row] {
-                        map.insert(field.name.clone(), serde_json::Value::Null);
-                        continue;
-                    }
-                }
-                let json_val = match col {
-                    ColumnArray::UInt64 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Int64 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::UInt8 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Float64 { values, .. } => {
-                        let v = values[row];
-                        if v.is_finite() {
-                            serde_json::json!(v)
-                        } else {
-                            serde_json::Value::Null
-                        }
-                    }
-                    ColumnArray::Boolean { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Utf8 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Binary { values, .. } => {
-                        let mut hex = String::with_capacity(values[row].len() * 2);
-                        for &b in &values[row] {
-                            use std::fmt::Write as _;
-                            let _ = write!(&mut hex, "{:02x}", b);
-                        }
-                        serde_json::Value::String(hex)
-                    }
-                    ColumnArray::Histogram(column) => serde_json::from_str(&column.row_json(row))
-                        .unwrap_or(serde_json::Value::Null),
-                };
-                map.insert(field.name.clone(), json_val);
-            }
-            let line = serde_json::to_string(&serde_json::Value::Object(map))
+            let line = serde_json::to_string(&row_json_object(&batch, row))
                 .map_err(|e| DggsStreamError::StreamFailed(e.to_string()))?;
             writer.write_all(line.as_bytes())?;
             writer.write_all(b"\n")?;

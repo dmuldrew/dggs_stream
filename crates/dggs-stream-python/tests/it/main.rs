@@ -1,7 +1,6 @@
 //! dggs-stream-python integration tests, linked into a single test binary.
 
-#[path = "../../../dggs-stream-core/tests/it/helpers.rs"]
-mod helpers;
+pub use dggs_stream_test_support as helpers;
 
 mod batch_reader;
 mod c_abi;

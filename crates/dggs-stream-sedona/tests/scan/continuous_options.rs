@@ -156,6 +156,24 @@ fn with_band_selects_the_band_like_core() {
 }
 
 #[test]
+fn band_value_filters_and_limits_stay_residual() {
+    let tif = rgba_tif(32, 32);
+    let path = tif.path().to_path_buf();
+    let scan = provider(&path, vec![8]).with_bands("1").unwrap();
+
+    let unlimited = plan_table(scan.scan(None, &[], None).unwrap());
+    let deferred = plan_table(
+        scan.scan(None, &[FilterPredicate::MinMean(f64::MAX)], Some(1))
+            .unwrap(),
+    );
+
+    // The multiband reader cannot apply the predicate, so the scan must neither drop rows nor
+    // spend the caller's limit before the residual filter runs.
+    assert!(unlimited.1.len() > 1);
+    assert_eq!(deferred, unlimited);
+}
+
+#[test]
 fn with_spectral_formula_matches_core() {
     let tif = rgba_tif(32, 32);
     let path = tif.path().to_path_buf();

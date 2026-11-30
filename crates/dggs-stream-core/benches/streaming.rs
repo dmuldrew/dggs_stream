@@ -1,6 +1,6 @@
 //! End-to-end streaming baselines; fixture generation is outside the measured loop.
 
-#[path = "../tests/it/helpers.rs"]
+#[path = "../tests/fixtures/geotiff.rs"]
 mod helpers;
 #[path = "streaming_support/mod.rs"]
 mod support;

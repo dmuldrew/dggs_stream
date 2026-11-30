@@ -41,6 +41,7 @@ sedona = { git = "https://github.com/apache/sedona-db", rev = "55da508d9f5297bc0
 sedona-e2e = ["dep:sedona"]
 
 [dev-dependencies]
+dggs-stream-test-support = { version = "0.7.0", path = "../dggs-stream-test-support" }
 # Reads the gzipped JSON metadata of PMTiles archives in the `pmtiles` tests.
 flate2 = "1"
 # SedonaDB's extension ABI, for the `extension_abi` round-trip tests (same revision as `sedona`).

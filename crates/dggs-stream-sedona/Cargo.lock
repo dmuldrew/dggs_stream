@@ -1515,6 +1515,7 @@ dependencies = [
  "a5",
  "crossbeam-deque",
  "flate2",
+ "geo",
  "geo-types",
  "h3o",
  "healpix",
@@ -1558,6 +1559,7 @@ dependencies = [
  "dggs-stream-cli",
  "dggs-stream-core",
  "dggs-stream-python",
+ "dggs-stream-test-support",
  "flate2",
  "futures",
  "h3o",
@@ -1581,6 +1583,14 @@ dependencies = [
  "sedona-extension",
  "sedona-schema",
  "tokio",
+]
+
+[[package]]
+name = "dggs-stream-test-support"
+version = "0.7.0"
+dependencies = [
+ "tempfile",
+ "tiff",
 ]
 
 [[package]]

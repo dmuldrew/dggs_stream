@@ -63,6 +63,7 @@ crates/
 ├── dggs-stream-duckdb/        # DuckDB C-API extension (ffi/, functions/)
 ├── dggs-stream-python/        # C-ABI cdylib, python/dggs_stream package, hatch wheel build
 ├── dggs-stream-pg/            # PostgreSQL fmgr extension, dggs_stream.control, sql/
+├── dggs-stream-test-support/  # Dev-only shared test fixtures (not a runtime crate)
 └── dggs-stream-cli/           # dggs-stream-cli executable (ipc, jsonl, parquet, pmtiles)
 
 scripts/pg_e2e.sh            # Build + run the PostgreSQL extension in Docker
@@ -121,18 +122,18 @@ crates/dggs-stream-core/src/
 ├── raster/                  # GeoTIFF, COG, and Mosaic streaming
 │   ├── geotiff.rs           # Streaming chunk reader with SIMD Deflate & fast LZW
 │   ├── geotransform.rs      # Affine geotransform & coordinate mapping
-│   ├── http_range.rs        # HTTP/S3 byte-range client & chunk coalescing
+│   ├── http_range/          # HTTP/S3 byte-range client & chunk coalescing
 │   ├── metadata.rs          # GeoTIFF tag & IFD parser (GeoKeys, EPSG, WKT)
 │   ├── mosaic.rs            # Multi-file mosaic reader & overlap rules
 │   ├── predictor.rs         # Horizontal & floating-point TIFF predictor decoders
-│   ├── prefetch.rs          # Lock-free buffer pool (Injector) & OrderedPrefetchQueue
+│   ├── prefetch/            # Decode queue, byte budget, buffer pool, decoder cache & readers
 │   ├── remote_prefetch.rs   # Asynchronous range request prefetch queue for COGs
 │   └── mod.rs
 ├── transcode/               # Cross-format dataset transcoding pipelines
 │   ├── parquet_tiler.rs     # Parquet-to-PMTiles conversion with streaming horizon eviction
 │   └── mod.rs
 ├── columnar/                # RecordBatch model, Arrow C Data/Stream, RH3IPC01 & NDJSON
-│   ├── arrow_c.rs           # ArrowSchema / ArrowArray / ArrowArrayStream
+│   ├── arrow_c/             # ArrowSchema / ArrowArray / ArrowArrayStream ownership
 │   ├── ipc.rs               # RH3IPC01 binary stream + JSONEachRow writer
 │   └── mod.rs               # Schemas, ColumnArray, Continuous/CategoricalBatchReader
 ├── scalar_ops.rs            # Engine-neutral H3 helpers & parameter parsers
@@ -163,7 +164,6 @@ crates/dggs-stream-duckdb/src/
 
 crates/dggs-stream-core/tests/it/      # Core engine suites (no DuckDB/DataFusion/pg)
 ├── main.rs                  # One test binary per crate: declares every module below
-├── helpers.rs               # TestGeoTiffBuilder & shared fixtures (also used by duckdb and root)
 ├── support/mvt.rs           # MVT protobuf decoder for PMTiles assertions
 ├── accumulators.rs          # Welford/SIMD span and categorical accumulators
 ├── analytic_south_lat.rs    # Cell south-latitude bounds for eviction

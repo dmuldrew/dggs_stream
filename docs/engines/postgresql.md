@@ -12,7 +12,7 @@ The crate has two layers:
 | Layer | Built when | Contents |
 | :--- | :--- | :--- |
 | [`src/lib.rs`](../../crates/dggs-stream-pg/src/lib.rs) | always | fmgr ABI structs (`Datum`, `NullableDatum`, `FunctionCallInfoBaseData`, `Pg_finfo_record`), the pure-Rust SRF iterators `PgContinuousSrf` / `PgCategoricalSrf`, the integer/float scalar entry points, and a C SRF API (`pg_srf_continuous_open/next/close`). Testable without a server. |
-| [`src/fmgr.rs`](../../crates/dggs-stream-pg/src/fmgr.rs) | `--features pg-extension` | `PG_MODULE_MAGIC`, the `text`/`bytea` functions, and the value-per-call SRF glue that calls server symbols (`palloc`, `ereport`, `funcapi`). Only links inside a PostgreSQL backend. |
+| [`src/fmgr.rs`](../../crates/dggs-stream-pg/src/fmgr.rs) | `--features pg-extension` | `PG_MODULE_MAGIC`, the `text`/`bytea` functions, and the value-per-call SRF glue that calls server symbols (`palloc`, `ereport`, `funcapi`). Only links inside a PostgreSQL backend. Split into `fmgr/magic.rs` (ABI version block), `fmgr/abi.rs` (raw server declarations and memory/error/call primitives), `fmgr/scalars.rs` (scalar entry points), and `fmgr/srf.rs` (scan arguments, row conversion, and the SRF driver). |
 
 ## Build & Install
 

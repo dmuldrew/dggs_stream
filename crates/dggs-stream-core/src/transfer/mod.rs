@@ -48,7 +48,7 @@ use crate::raster::mosaic::MosaicReader;
 /// `Overlay`.
 ///
 /// Centre assignment is never chosen by ratio. Measured with
-/// `scripts/benchmark_transfer_modes.py` (see `docs/transfer-modes.md`), it was 2.2-3.9x
+/// `benchmarks/benchmark_transfer_modes.py` (see `docs/transfer-modes.md`), it was 2.2-3.9x
 /// faster than overlay at about 1:1, where it left 9-26% of the cells empty and put their
 /// areas 16-35% off, and still 1.7-2.7x faster at 16:1 on S2 and HEALPix; on H3 and A5
 /// overlay was also faster from about 12:1.
@@ -303,7 +303,7 @@ fn cells_finer_than_pixels(grid: GridKind, resolutions: &[u8], pixel_area_m2: f6
 ///   sub-cell samples or closer for classes at every ratio from 1:1 measured, and closer
 ///   for continuous scans at 2:1.
 ///
-/// Measured with `scripts/benchmark_transfer_modes.py` (see `docs/transfer-modes.md`).
+/// Measured with `benchmarks/benchmark_transfer_modes.py` (see `docs/transfer-modes.md`).
 pub fn resolve_auto_transfer_sampled(
     grid: GridKind,
     resolutions: &[u8],

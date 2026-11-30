@@ -161,7 +161,8 @@ pub(crate) unsafe extern "C" fn bind<K: RasterTable>(info: duckdb_bind_info) {
     unsafe {
         ffi_bind_guard(info, || {
             let helper = BindHelper::new(info);
-            let Some(common) = helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID)
+            let Some(common) =
+                helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID, Some(1), true)
             else {
                 return;
             };
@@ -218,17 +219,9 @@ pub(crate) unsafe extern "C" fn init<K: RasterTable>(info: duckdb_init_info) {
 
             let projected_columns = extract_projected_columns(info);
 
-            let mut config =
-                MultiResolutionConfig::new(common.resolutions.clone()).with_grid(common.grid);
-            config.overlap_rule = common.overlap_rule;
-            config.custom_crs = common.source_crs.clone();
-            config.custom_nodata = common.nodata;
-            config.bbox = common.bbox;
-            config.sampling = common.sampling.clone();
-            config.band = common.band as usize;
+            let mut config = common.scan_config();
             config.compact = common.compact;
             config.compact_h3_children = common.compact;
-            common.execution.apply(&mut config);
 
             match K::init(bind_data, mosaic, projected_columns, config) {
                 Ok(global) => set_table_function_init_data(info, global),

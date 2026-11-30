@@ -2,8 +2,7 @@
 //! aggregate table functions, and the `h3_merge_partials` aggregates, compared with an
 //! unpartitioned query.
 
-#[path = "../../dggs-stream-core/tests/it/helpers.rs"]
-mod helpers;
+pub use dggs_stream_test_support as helpers;
 
 use std::collections::BTreeMap;
 use std::path::Path;

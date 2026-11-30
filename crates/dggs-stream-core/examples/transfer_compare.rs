@@ -16,7 +16,7 @@
 //! With CELLS_CSV it also writes one line per cell for accuracy comparisons:
 //! `cell_id,count,mean` (continuous) or `cell_id,total,class:weight;class:weight...`
 //! (categorical). Time separate runs without it.
-//! `scripts/benchmark_transfer_modes.py` drives it.
+//! `benchmarks/benchmark_transfer_modes.py` drives it.
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;

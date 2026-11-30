@@ -1,7 +1,6 @@
 //! dggs-stream-duckdb integration tests, linked into a single test binary.
 
-#[path = "../../../dggs-stream-core/tests/it/helpers.rs"]
-mod helpers;
+pub use dggs_stream_test_support as helpers;
 
 mod cell_bbox_pushdown;
 // The ffi_sql harness emulates a v1.2.0-shaped API table; the v1.5.6 build

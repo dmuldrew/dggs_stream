@@ -436,6 +436,8 @@ SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
 
 See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes
 (also available in Python as `dggs_stream.h3_polygon_to_cells`).
+On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
+jointly covered by parts of a feature split at the antimeridian.
 
 **Python / Polars**
 
@@ -468,6 +470,7 @@ dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 5
 dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet --compression zstd   # snappy by default
 dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl     # feature-to-cell rows
 dggs-stream-cli jsonl dem.tif --grid healpix -r auto --transfer auto   # choices reported on stderr
+dggs-stream-cli jsonl dem_cog.tif -r 8 --overview auto   # approximate: read a COG overview (default is native pixels)
 ```
 
 **Raster scans without a `SessionContext`** (`dggs_stream_sedona::scan`)

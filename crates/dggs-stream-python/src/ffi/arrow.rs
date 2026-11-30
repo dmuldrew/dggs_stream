@@ -1,16 +1,16 @@
 //! Arrow C Data Interface schema and stream entry points.
+//!
+//! The pre-`v2` and `_ex` functions are compatibility shims over the canonical
+//! options-driven entry points in [`crate::ffi::v2`].
 
 use std::ffi::{c_char, c_int};
 use std::ptr;
 
 use dggs_stream_core::columnar::{ArrowArrayStream, ArrowSchema};
-use dggs_stream_core::error::safe_panic_payload_to_string;
-use dggs_stream_core::grid::GridKind;
 
-use crate::config::PyScanConfig;
-use crate::ffi::args::{build_py_scan_config, parse_c_format};
-use crate::ffi::{opt_cstr, set_c_err};
-use crate::scanner::PyRasterScanner;
+use crate::ffi::v2::{
+    dggs_stream_py_create_arrow_schema_v2, dggs_stream_py_create_arrow_stream_v2,
+};
 
 /// Allocate a heap-boxed `ArrowSchema` for Python `__arrow_c_schema__`.
 ///
@@ -23,40 +23,10 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_schema(
     columns: *const c_char,
     out_err: *mut *mut c_char,
 ) -> *mut ArrowSchema {
-    // SAFETY: every C string argument is null or NUL-terminated (caller contract), as
-    // `opt_cstr` requires; `out_err` is null or a writable `char **` (as `set_c_err`
-    // requires), and error strings are freed by the caller with `dggs_stream_py_free_string`.
-    // The returned box is freed by `dggs_stream_py_free_arrow_schema`.
+    // SAFETY: forwards the caller's arguments, which meet the `_v2` contract, with no
+    // partition or options.
     unsafe {
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let fmt = parse_c_format(format)?;
-            let cols_opt = opt_cstr(columns).map(|s| {
-                s.split(',')
-                    .map(|c| c.trim().to_string())
-                    .filter(|c| !c.is_empty())
-                    .collect::<Vec<_>>()
-            });
-            let scanner = PyRasterScanner::new(PyScanConfig {
-                categorical: categorical != 0,
-                format: fmt,
-                columns: cols_opt,
-                ..Default::default()
-            });
-            scanner.to_arrow_c_schema()
-        }));
-
-        match res {
-            Ok(Ok(schema)) => Box::into_raw(Box::new(schema)),
-            Ok(Err(e)) => {
-                set_c_err(out_err, &e.to_string());
-                ptr::null_mut()
-            }
-            Err(payload) => {
-                let msg = safe_panic_payload_to_string(payload);
-                set_c_err(out_err, &format!("Panic in create_arrow_schema: {msg}"));
-                ptr::null_mut()
-            }
-        }
+        dggs_stream_py_create_arrow_schema_v2(categorical, format, columns, 0, ptr::null(), out_err)
     }
 }
 
@@ -133,41 +103,25 @@ pub unsafe extern "C" fn dggs_stream_py_create_arrow_stream_ex(
     strict_transforms: c_int,
     out_err: *mut *mut c_char,
 ) -> *mut ArrowArrayStream {
-    // SAFETY: every C string argument is null or NUL-terminated (caller contract), as
-    // `opt_cstr` requires; `out_err` is null or a writable `char **` (as `set_c_err`
-    // requires), and error strings are freed by the caller with `dggs_stream_py_free_string`.
-    // The returned box is freed by `dggs_stream_py_free_arrow_stream`.
+    // SAFETY: forwards the caller's arguments, which meet the `_v2` contract, with no
+    // partition or options.
     unsafe {
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut cfg = build_py_scan_config(
-                GridKind::H3,
-                path,
-                resolutions,
-                categorical,
-                format,
-                crs,
-                has_nodata,
-                nodata,
-                bbox,
-                columns,
-                limit,
-            )?;
-            cfg.strict_transforms = strict_transforms != 0;
-            PyRasterScanner::new(cfg).to_arrow_c_stream()
-        }));
-
-        match res {
-            Ok(Ok(stream)) => Box::into_raw(Box::new(stream)),
-            Ok(Err(e)) => {
-                set_c_err(out_err, &e.to_string());
-                ptr::null_mut()
-            }
-            Err(payload) => {
-                let msg = safe_panic_payload_to_string(payload);
-                set_c_err(out_err, &format!("Panic in create_arrow_stream: {msg}"));
-                ptr::null_mut()
-            }
-        }
+        dggs_stream_py_create_arrow_stream_v2(
+            path,
+            resolutions,
+            categorical,
+            format,
+            crs,
+            has_nodata,
+            nodata,
+            bbox,
+            columns,
+            limit,
+            strict_transforms,
+            ptr::null(),
+            ptr::null(),
+            out_err,
+        )
     }
 }
 

@@ -64,6 +64,8 @@ import pyarrow as pa
 
 import dggs_stream
 
+from ._options import _normalize_grid
+
 SHORT_NAME = "dggs_stream"
 
 # Spark option name -> parser of its string value. Spark lower-cases option keys.
@@ -91,7 +93,7 @@ def _str_list(value: str) -> List[str]:
 
 _SCAN_OPTIONS = {
     "resolutions": _int_list,
-    "grid": dggs_stream._normalize_grid,
+    "grid": _normalize_grid,
     "categorical": _bool,
     "crs": _STR,
     "nodata": _FLOAT,
