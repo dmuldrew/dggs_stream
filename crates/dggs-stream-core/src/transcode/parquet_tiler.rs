@@ -38,7 +38,7 @@ pub struct RowGroupExtent {
 }
 
 /// Pre-scanned geographical and resolution extent of a Parquet row group
-pub fn scan_row_group_cell_extent(
+pub fn scan_row_group_h3_extent(
     rg: &dyn RowGroupReader,
     cell_col_idx: usize,
     rg_idx: usize,

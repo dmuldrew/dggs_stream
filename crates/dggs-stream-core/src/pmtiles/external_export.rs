@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use crate::grid::GridKind;
 use crate::pmtiles::features::{
-    build_default_h3_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
+    build_default_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
     TilePyramidAccumulator,
 };
 use crate::pmtiles::mvt::{MercatorPoint, MvtValue};
@@ -406,7 +406,7 @@ impl ExternalFeatureExport {
 
     /// The default fields plus [`Self::with_layer_fields`]'s, the caller's types winning.
     fn fields_metadata(&self) -> serde_json::Value {
-        let mut fields = match build_default_h3_pmtiles_fields_for(self.grid) {
+        let mut fields = match build_default_pmtiles_fields_for(self.grid) {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };

@@ -508,12 +508,12 @@ pub(crate) fn indexed_metadata(
 
 /// Standard fields map for H3 vector tiles containing h3_index, h3_hex, and resolution
 pub fn build_default_h3_pmtiles_fields() -> serde_json::Value {
-    build_default_h3_pmtiles_fields_for(crate::grid::GridKind::H3)
+    build_default_pmtiles_fields_for(crate::grid::GridKind::H3)
 }
 
 /// The `vector_layers` fields every cell feature of `grid` carries: its index, its
 /// hexadecimal id and its resolution.
-pub fn build_default_h3_pmtiles_fields_for(grid: crate::grid::GridKind) -> serde_json::Value {
+pub fn build_default_pmtiles_fields_for(grid: crate::grid::GridKind) -> serde_json::Value {
     let spec = grid.spec();
     json!({
         (spec.index_column): "Number",
