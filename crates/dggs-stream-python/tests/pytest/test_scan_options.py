@@ -275,7 +275,7 @@ def test_parquet_to_pmtiles_named_hex_column(dggs_stream, gradient_tif, tmp_path
     df = dggs_stream.read_raster(gradient_tif, RES, columns=["h3_hex", "mean"])
     df.rename({"h3_hex": "Cell_ID"}).write_parquet(parquet)
     out = tmp_path / "hex.pmtiles"
-    assert dggs_stream.parquet_to_pmtiles(parquet, out, h3_column="cell_id") == df.height
+    assert dggs_stream.parquet_to_pmtiles(parquet, out, h3_column="cell_id", grid="h3") == df.height
 
 
 def test_parquet_to_pmtiles_missing_column(dggs_stream, gradient_tif, tmp_path):

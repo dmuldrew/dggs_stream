@@ -364,10 +364,11 @@ pub unsafe extern "C" fn parquet_pmtiles_scan(
             }
 
             let start = Instant::now();
-            let result = PmtilesTiler::process_parquet_to_pmtiles(
+            let result = PmtilesTiler::process_parquet_to_pmtiles_for(
                 &bind_data.parquet_path,
                 &bind_data.output_pmtiles,
                 bind_data.h3_column.as_deref(),
+                Some(GridKind::H3),
             );
             let elapsed = start.elapsed();
 

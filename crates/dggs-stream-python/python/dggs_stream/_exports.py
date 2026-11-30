@@ -152,8 +152,8 @@ def parquet_to_pmtiles(
 
     `cell_column` names the cell column (integer or hex string, matched
     case-insensitively); by default the first of `{h3,a5,s2,healpix}_{index,hex}`, a bare
-    grid name, `cell` or `hex` is used. The grid is the one the column is named for (H3
-    if the name does not say); pass `grid` for a column named otherwise. `h3_column` is
+    grid name, `cell` or `hex` is used. The grid is the one the column is named for;
+    ambiguous names are rejected unless `grid` is passed. `h3_column` is
     the earlier name of `cell_column`. Returns the number of cell features written.
     """
     if h3_column is not None:
