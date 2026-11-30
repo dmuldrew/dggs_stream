@@ -21,8 +21,32 @@ pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64>
     if multi.0.len() < 2 {
         return multi;
     }
-    let turns: Vec<_> = multi.0.iter().map(antimeridian_turn).collect();
-    if !turns.contains(&Some(0.0)) || !turns.contains(&Some(360.0)) {
+    let [mut west, mut east] = [Vec::new(), Vec::new()];
+    for (index, polygon) in multi.0.iter().enumerate() {
+        let Some(seam) = antimeridian_side(polygon) else {
+            continue;
+        };
+        let edges = if seam > 0.0 { &mut west } else { &mut east };
+        edges.extend(
+            polygon
+                .exterior()
+                .lines()
+                .filter(|edge| edge.start.x == seam && edge.end.x == seam)
+                .map(|edge| SeamEdge {
+                    south: edge.start.y.min(edge.end.y),
+                    north: edge.start.y.max(edge.end.y),
+                    polygon: index,
+                })
+                .filter(|edge| edge.south < edge.north),
+        );
+    }
+    if west.is_empty() || east.is_empty() {
+        return multi;
+    }
+    let mut turns = vec![None; multi.0.len()];
+    mark_shared_edges(&mut west, &mut east, 0.0, &mut turns);
+    mark_shared_edges(&mut east, &mut west, 360.0, &mut turns);
+    if turns.iter().all(Option::is_none) {
         return multi;
     }
 
@@ -43,7 +67,7 @@ pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64>
     MultiPolygon::new(other)
 }
 
-fn antimeridian_turn(polygon: &Polygon<f64>) -> Option<f64> {
+fn antimeridian_side(polygon: &Polygon<f64>) -> Option<f64> {
     let exterior = polygon.exterior();
     let edge = exterior.lines().find(|edge| {
         edge.start.x.abs() == 180.0 && edge.start.x == edge.end.x && edge.start.y != edge.end.y
@@ -58,7 +82,36 @@ fn antimeridian_turn(polygon: &Polygon<f64>) -> Option<f64> {
     {
         return None;
     }
-    Some(if seam < 0.0 { 360.0 } else { 0.0 })
+    Some(seam)
+}
+
+struct SeamEdge {
+    south: f64,
+    north: f64,
+    polygon: usize,
+}
+
+/// Mark parts only where opposite seam edges have a positive latitude overlap.
+/// The sweep keeps the farthest end of all opposite edges starting below this
+/// edge's north end. Sorting avoids comparing every pair of edges.
+fn mark_shared_edges(
+    edges: &mut [SeamEdge],
+    opposite: &mut [SeamEdge],
+    turn: f64,
+    turns: &mut [Option<f64>],
+) {
+    edges.sort_unstable_by(|a, b| a.north.total_cmp(&b.north));
+    opposite.sort_unstable_by(|a, b| a.south.total_cmp(&b.south));
+    let mut opposite = opposite.iter().peekable();
+    let mut north = f64::NEG_INFINITY;
+    for edge in edges {
+        while let Some(other) = opposite.next_if(|other| other.south < edge.north) {
+            north = north.max(other.north);
+        }
+        if north > edge.south {
+            turns[edge.polygon] = Some(turn);
+        }
+    }
 }
 
 /// Even-odd / intersection slab index along latitude for rings with many edges.
@@ -1016,6 +1069,38 @@ mod tests {
             }
             assert!(saw_gap, "{grid:?}: the gap must exclude cells");
         }
+    }
+
+    #[test]
+    fn disjoint_antimeridian_edges_leave_a5_parts_intact() {
+        let east = Polygon::new(
+            LineString::from(vec![
+                (-180.0, 10.0),
+                (-110.0, 10.0),
+                (-110.0, 55.0),
+                (-145.0, 55.0),
+                (-180.0, 55.0),
+            ]),
+            vec![],
+        );
+        let west = rect_polygon(140.0, -55.0, 180.0, -20.0).0.remove(0);
+        let grid = GridKind::A5;
+        let fill = |polygons: Vec<_>| {
+            let mut out = Vec::new();
+            crate::scalar_ops::grid_polygon_to_cells_into(
+                grid,
+                MultiPolygon::new(polygons),
+                3,
+                ContainmentMode::ContainsBoundary,
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        let mut expected = fill(vec![east.clone()]);
+        expected.extend(fill(vec![west.clone()]));
+        expected.sort_unstable();
+        assert_eq!(fill(vec![east, west]), expected);
     }
 
     #[test]
