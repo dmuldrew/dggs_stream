@@ -378,7 +378,7 @@ fn normalized_foreign_bounds(b: [f64; 4]) -> Rect {
 ///
 /// H3 edges are great-circle arcs, which can bulge past their end points; each edge is
 /// padded by half its lat + lon extent, the same bound the eviction horizon uses
-/// (`compute_cell_south_lat`). With `descendants`, the box is grown by a further full span
+/// (`compute_h3_cell_south_lat`). With `descendants`, the box is grown by a further full span
 /// in every direction so it encloses every descendant of the cell at any finer resolution
 /// (H3 children are not nested inside their parent but stay within a fraction of its
 /// radius of it).

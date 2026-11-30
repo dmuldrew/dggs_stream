@@ -353,7 +353,7 @@ fn compact_adjacent_resolutions_are_rejected() {
         .pixel_size(0.001)
         .create_f32_tempfile(|_, _| 1.0);
     let mut config = MultiResolutionConfig::new(vec![7, 8]);
-    config.compact = true;
+    config.compact_children = true;
 
     let err =
         match MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &config) {

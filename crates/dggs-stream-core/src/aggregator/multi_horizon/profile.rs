@@ -8,8 +8,8 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Default, Debug, Serialize)]
 pub struct WorkerProfile {
-    pub h3_calls: u64,
-    pub h3_ns: u64,
+    pub index_calls: u64,
+    pub index_ns: u64,
     pub transform_calls: u64,
     pub transform_ns: u64,
     pub copied_bytes: u64,
@@ -20,8 +20,8 @@ pub struct WorkerProfile {
 }
 impl WorkerProfile {
     pub fn merge(&mut self, other: Self) {
-        self.h3_calls += other.h3_calls;
-        self.h3_ns += other.h3_ns;
+        self.index_calls += other.index_calls;
+        self.index_ns += other.index_ns;
         self.transform_calls += other.transform_calls;
         self.transform_ns += other.transform_ns;
         self.copied_bytes += other.copied_bytes;
@@ -80,8 +80,8 @@ pub fn index(ll: LatLng, res: Resolution) -> CellIndex {
     #[cfg(feature = "stream-profile")]
     PROFILE.with(|v| {
         let mut p = v.get();
-        p.h3_calls += 1;
-        p.h3_ns += start.elapsed().as_nanos() as u64;
+        p.index_calls += 1;
+        p.index_ns += start.elapsed().as_nanos() as u64;
         v.set(p);
     });
     result
@@ -106,8 +106,8 @@ pub fn index_all(
     #[cfg(feature = "stream-profile")]
     PROFILE.with(|v| {
         let mut p = v.get();
-        p.h3_calls += resolutions.len() as u64;
-        p.h3_ns += start.elapsed().as_nanos() as u64;
+        p.index_calls += resolutions.len() as u64;
+        p.index_ns += start.elapsed().as_nanos() as u64;
         v.set(p);
     });
 }
@@ -119,8 +119,8 @@ pub fn index_a5(spherical: a5::coordinate_systems::Spherical, res: u8) -> Option
     #[cfg(feature = "stream-profile")]
     PROFILE.with(|v| {
         let mut p = v.get();
-        p.h3_calls += 1;
-        p.h3_ns += start.elapsed().as_nanos() as u64;
+        p.index_calls += 1;
+        p.index_ns += start.elapsed().as_nanos() as u64;
         v.set(p);
     });
     result
@@ -154,8 +154,8 @@ pub fn index_all_a5(
     #[cfg(feature = "stream-profile")]
     PROFILE.with(|v| {
         let mut p = v.get();
-        p.h3_calls += resolutions.len() as u64;
-        p.h3_ns += start.elapsed().as_nanos() as u64;
+        p.index_calls += resolutions.len() as u64;
+        p.index_ns += start.elapsed().as_nanos() as u64;
         v.set(p);
     });
 }

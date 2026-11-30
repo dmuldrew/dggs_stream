@@ -1,6 +1,6 @@
 //! Mapbox Vector Tile (MVT v2) Protobuf Encoder
 //!
-//! Encodes H3 hexagonal geometries and statistical properties directly into
+//! Encodes DGGS cell geometries and statistical properties directly into
 //! standard MVT protocol buffer byte streams without intermediate GIS allocations.
 
 use crate::aggregator::cell_hash::CellIdBuildHasher;
@@ -145,7 +145,7 @@ impl std::hash::Hash for MvtValue {
 }
 
 impl MvtValue {
-    /// Construct a zero-allocation hex string MvtValue directly from an H3 cell integer
+    /// Construct a zero-allocation hex string MvtValue directly from a grid cell integer
     #[inline(always)]
     pub fn from_hex_u64(cell_id: u64) -> Self {
         let mut buf = [0u8; 16];
@@ -190,8 +190,8 @@ impl MvtValue {
 }
 
 /// Bitmask flags for continuous raster properties
-pub const PROP_H3_INDEX: u16 = 1 << 0;
-pub const PROP_H3_HEX: u16 = 1 << 1;
+pub const PROP_CELL_INDEX: u16 = 1 << 0;
+pub const PROP_CELL_HEX: u16 = 1 << 1;
 pub const PROP_RESOLUTION: u16 = 1 << 2;
 pub const PROP_MEAN: u16 = 1 << 3;
 pub const PROP_SUM: u16 = 1 << 4;
@@ -202,8 +202,8 @@ pub const PROP_MAX: u16 = 1 << 8;
 pub const PROP_ALL_CONTINUOUS: u16 = (1 << 9) - 1;
 
 /// Bitmask flags for categorical raster properties
-pub const PROP_CAT_H3_INDEX: u16 = 1 << 0;
-pub const PROP_CAT_H3_HEX: u16 = 1 << 1;
+pub const PROP_CAT_CELL_INDEX: u16 = 1 << 0;
+pub const PROP_CAT_CELL_HEX: u16 = 1 << 1;
 pub const PROP_CAT_RESOLUTION: u16 = 1 << 2;
 pub const PROP_CAT_MAJORITY: u16 = 1 << 3;
 pub const PROP_CAT_MAJORITY_FRACTION: u16 = 1 << 4;
@@ -267,12 +267,12 @@ impl PropertyFilter {
             match token.as_str() {
                 "h3_index" | "a5_index" | "s2_index" | "healpix_index" | "index" | "h3" | "a5"
                 | "s2" | "healpix" => {
-                    cont_mask |= PROP_H3_INDEX;
-                    cat_mask |= PROP_CAT_H3_INDEX;
+                    cont_mask |= PROP_CELL_INDEX;
+                    cat_mask |= PROP_CAT_CELL_INDEX;
                 }
                 "h3_hex" | "a5_hex" | "s2_hex" | "healpix_hex" | "hex" => {
-                    cont_mask |= PROP_H3_HEX;
-                    cat_mask |= PROP_CAT_H3_HEX;
+                    cont_mask |= PROP_CELL_HEX;
+                    cat_mask |= PROP_CAT_CELL_HEX;
                 }
                 "resolution" | "res" => {
                     cont_mask |= PROP_RESOLUTION;
@@ -395,10 +395,10 @@ impl FeatureProperties {
                 min,
                 max,
             } => {
-                if filter.has_continuous(PROP_H3_INDEX) {
+                if filter.has_continuous(PROP_CELL_INDEX) {
                     f(filter.grid.index_column_name(), &MvtValue::UInt(*cell_id));
                 }
-                if filter.has_continuous(PROP_H3_HEX) {
+                if filter.has_continuous(PROP_CELL_HEX) {
                     f(
                         filter.grid.hex_column_name(),
                         &MvtValue::from_hex_u64(*cell_id),
@@ -435,10 +435,10 @@ impl FeatureProperties {
                 entropy,
                 count,
             } => {
-                if filter.has_categorical(PROP_CAT_H3_INDEX) {
+                if filter.has_categorical(PROP_CAT_CELL_INDEX) {
                     f(filter.grid.index_column_name(), &MvtValue::UInt(*cell_id));
                 }
-                if filter.has_categorical(PROP_CAT_H3_HEX) {
+                if filter.has_categorical(PROP_CAT_CELL_HEX) {
                     f(
                         filter.grid.hex_column_name(),
                         &MvtValue::from_hex_u64(*cell_id),
@@ -762,8 +762,8 @@ impl MvtLayer {
         self.features.push(feature);
     }
 
-    /// Add an H3 hexagon feature with precalculated normalized Mercator coordinates
-    pub fn add_hexagon_mercator<P: Into<FeatureProperties>>(
+    /// Add a grid cell feature with precalculated normalized Mercator coordinates
+    pub fn add_cell_mercator<P: Into<FeatureProperties>>(
         &mut self,
         id: u64,
         vertices: &[MercatorPoint],
@@ -788,8 +788,8 @@ impl MvtLayer {
         ));
     }
 
-    /// Add an H3 parent hexagon feature in the layer if not already present, avoiding duplicate polygons
-    pub fn add_or_merge_hexagon_mercator<P: Into<FeatureProperties>>(
+    /// Add a parent grid cell feature in the layer if not already present, avoiding duplicate polygons
+    pub fn add_or_merge_cell_mercator<P: Into<FeatureProperties>>(
         &mut self,
         id: u64,
         vertices: &[MercatorPoint],
@@ -815,9 +815,9 @@ impl MvtLayer {
         ));
     }
 
-    /// Add an H3 hexagon feature with its boundary vertices converted to tile [0, 4096] coordinates
+    /// Add a grid cell feature with its boundary vertices converted to tile [0, 4096] coordinates
     #[allow(clippy::too_many_arguments)]
-    pub fn add_hexagon(
+    pub fn add_cell(
         &mut self,
         id: u64,
         vertices: &[LatLng],

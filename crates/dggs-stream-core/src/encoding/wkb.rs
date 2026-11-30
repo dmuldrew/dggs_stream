@@ -1,4 +1,4 @@
-//! Well-Known Binary (WKB) geometry serialization for H3 cells.
+//! Well-Known Binary (WKB) geometry serialization for grid cells.
 
 use crate::grid::GridKind;
 use h3o::CellIndex;

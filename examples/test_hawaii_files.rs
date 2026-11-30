@@ -126,7 +126,7 @@ fn main() {
         .unwrap()
         .to_cell(h3o::Resolution::Eight);
     let ll: h3o::LatLng = target_cell.into();
-    let r = dggs_stream::pmtiles::tiler::max_hex_radius_deg(target_cell.resolution().into());
+    let r = dggs_stream::pmtiles::tiler::max_h3_cell_radius_deg(target_cell.resolution().into());
     let mut config_cfl_cell = MultiResolutionConfig::new(vec![8]);
     config_cfl_cell.bbox = Some([ll.lng() - r, ll.lat() - r, ll.lng() + r, ll.lat() + r]);
 

@@ -91,7 +91,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
     ) -> Result<Self> {
         config.validate()?;
         check_bands_exist(&mosaic, config)?;
-        let should_compact = config.should_compact_h3_children();
+        let should_compact = config.should_compact_children();
         // A partition streams only its own chunks; cells that chunks outside it may also
         // reach are classified against the full mosaic's chunk list.
         let (mosaic, partition) = match &config.partition {

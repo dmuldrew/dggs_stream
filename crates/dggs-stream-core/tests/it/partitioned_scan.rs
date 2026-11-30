@@ -722,7 +722,7 @@ fn partitions_refuse_other_mosaics_and_misuse() {
 
     // Compaction would need sibling groups that span partitions.
     let mut compact = config.clone();
-    compact.compact_h3_children = true;
+    compact.compact_children = true;
     let mosaic = Arc::new(open(std::slice::from_ref(&a), OverlapRule::Cutline));
     assert!(MultiScanHorizonStreamer::new_mosaic(Arc::clone(&mosaic), &compact).is_err());
 

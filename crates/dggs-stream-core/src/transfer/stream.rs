@@ -259,7 +259,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         if config.partition.is_some() && !partial_overlay {
             return invalid("cannot be combined with a partitioned scan");
         }
-        if config.should_compact_h3_children() {
+        if config.should_compact_children() {
             return invalid("cannot be combined with compaction");
         }
         if config.spectral_formula.is_some() {

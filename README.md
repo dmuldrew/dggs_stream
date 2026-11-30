@@ -439,6 +439,7 @@ See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for t
 On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
 jointly covered by parts of a feature split at the antimeridian.
 Rust callers can use `POLYGON_TO_CELLS_MAX_CELLS` for the polygon-fill output budget;
+Rust APIs are grid-neutral where behavior spans grids; H3-specific convenience APIs use explicit `h3` names.
 `H3_POLYGON_TO_CELLS_MAX_CELLS` remains a compatibility alias.
 
 **Python / Polars**

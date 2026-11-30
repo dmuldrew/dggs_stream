@@ -1,10 +1,10 @@
 //! # `dggs-stream-core`
 //!
 //! Pure-Rust core engine for aggregating geospatial raster data (GeoTIFF, Cloud-Optimized GeoTIFFs)
-//! into Uber H3 hexagonal grid cells, emitting Arrow C Data/Stream (`ArrowArrayStream`),
+//! into Discrete Global Grid System cells, emitting Arrow C Data/Stream (`ArrowArrayStream`),
 //! columnar `RecordBatch`es, Parquet/GeoParquet, and PMTiles v3 vector tile pyramids.
 
-/// Scanline accumulation and statistical aggregation of raster pixels into H3 hexagonal cells.
+/// Scanline accumulation and statistical aggregation of raster pixels into DGGS cells.
 pub mod aggregator;
 /// Rejoin polygon parts cut at the antimeridian before full-containment fills.
 mod antimeridian;

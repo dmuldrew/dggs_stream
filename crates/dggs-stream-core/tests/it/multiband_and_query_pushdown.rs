@@ -361,7 +361,7 @@ fn test_hierarchical_compaction_continuous_conservation() {
     let reader_raw = GeoTiffStreamReader::open(raster_path).unwrap();
     let config_raw = MultiResolutionConfig {
         resolutions: vec![8],
-        compact: false,
+        compact_children: false,
         ..Default::default()
     };
     let mut streamer_raw = MultiScanHorizonStreamer::new(reader_raw, &config_raw).unwrap();
@@ -384,7 +384,7 @@ fn test_hierarchical_compaction_continuous_conservation() {
     let reader_comp = GeoTiffStreamReader::open(raster_path).unwrap();
     let config_comp = MultiResolutionConfig {
         resolutions: vec![8],
-        compact: true,
+        compact_children: true,
         ..Default::default()
     };
     let mut streamer_comp = MultiScanHorizonStreamer::new(reader_comp, &config_comp).unwrap();
@@ -433,7 +433,7 @@ fn test_hierarchical_compaction_categorical_conservation() {
     let reader_raw = GeoTiffStreamReader::open(raster_path).unwrap();
     let config_raw = MultiResolutionConfig {
         resolutions: vec![8],
-        compact: false,
+        compact_children: false,
         ..Default::default()
     };
     let mut streamer_raw = MultiCategoricalHorizonStreamer::new(reader_raw, &config_raw).unwrap();
@@ -452,7 +452,7 @@ fn test_hierarchical_compaction_categorical_conservation() {
     let reader_comp = GeoTiffStreamReader::open(raster_path).unwrap();
     let config_comp = MultiResolutionConfig {
         resolutions: vec![8],
-        compact: true,
+        compact_children: true,
         ..Default::default()
     };
     let mut streamer_comp =

@@ -74,8 +74,8 @@ fn continuous_compaction_defers_resolution_and_aggregate_filters() {
     for (compact, children) in [(true, false), (false, true), (true, true)] {
         let mut provider =
             ContinuousRasterTableProvider::try_new(path.to_str().unwrap(), vec![8]).unwrap();
-        provider.config.compact = compact;
-        provider.config.compact_h3_children = children;
+        provider.config.compact_children = compact;
+        provider.config.compact_children = children;
         provider = provider.with_batch_size(3);
         let full = plan_table(provider.scan(Some(&projection), &[], None).unwrap());
         assert!(column_f64(&full, "resolution").contains(&7.0));
@@ -127,8 +127,8 @@ fn categorical_compaction_defers_filters_in_both_formats() {
                     .unwrap()
                     .with_format(format)
                     .with_batch_size(3);
-            provider.config.compact = compact;
-            provider.config.compact_h3_children = children;
+            provider.config.compact_children = compact;
+            provider.config.compact_children = children;
             let schema = provider.schema();
             let projection: Vec<_> = schema
                 .fields

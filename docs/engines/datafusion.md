@@ -109,7 +109,7 @@ part of the table definition and clips individual pixels, so cells straddling it
 aggregated from only their pixels inside the box. `supports_filters_pushdown(&filters)` returns the
 classification above so a planner knows which predicates it still has to evaluate.
 
-When compaction is enabled (`with_compact` or `compact_h3_children`), that classification does not
+When compaction is enabled (`with_compact` or `compact_children`), that classification does not
 apply: `supports_filters_pushdown` reports every predicate as `Unsupported`, and `scan` leaves all
 of them to the caller as residual filters. Compaction changes both row identity and aggregate
 values, so a `Resolution` or value filter applied inside the scan would drop compacted parent rows

@@ -720,7 +720,7 @@ fn transfer_modes_refuse_options_of_the_centre_kernel() {
     let base = config(GridKind::H3, 9, TransferMode::OVERLAY);
     assert!(open(&base).is_ok());
     let mut compact = base.clone();
-    compact.compact_h3_children = true;
+    compact.compact_children = true;
     assert!(open(&compact)
         .unwrap_err()
         .to_string()
@@ -1419,7 +1419,7 @@ fn auto_transfer_resolves_across_scales_and_constraints() {
         // Compaction forces AssignCenters at any ratio.
         if grid == GridKind::H3 {
             let mut cmp_cfg = config(grid, overlay_res, TransferMode::Auto);
-            cmp_cfg.compact_h3_children = true;
+            cmp_cfg.compact_children = true;
             let s_cmp = MultiScanHorizonStreamer::new(
                 GeoTiffStreamReader::open(&cont_path).unwrap(),
                 &cmp_cfg,

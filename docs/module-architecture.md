@@ -124,7 +124,7 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 | [`simd.rs`](../crates/dggs-stream-core/src/aggregator/simd.rs) | Trait `SimdSpanAccumulate` and vectorized multi-lane scanline span accumulation for high-throughput pixel aggregation across native data types (`f32`, `f64`, `u8`–`u64`, `i8`–`i64`). |
 | [`h3_scanline.rs`](../crates/dggs-stream-core/src/aggregator/h3_scanline.rs) | Exact H3 indexing of a WGS84 point (`cell_at`), rejecting latitudes outside [-90, 90]. |
 | [`output_policy.rs`](../crates/dggs-stream-core/src/aggregator/output_policy.rs) | `OutputPolicy`: the NoData policy (`omit` / `emit`), the value of an all-NoData cell's statistics, and `decimals` rounding, applied wherever statistics are written (`continuous`, `categorical`, `derived`). |
-| [`horizon_streamer.rs`](../crates/dggs-stream-core/src/aggregator/horizon_streamer.rs) | Priority queue entry (`HexEvictionEntry`) for streaming scanline horizon eviction, ordered by southernmost latitude. Provides `compute_cell_south_lat` for cell boundary calculation and `chunk_intersects_bbox` for spatial pruning. |
+| [`horizon_streamer.rs`](../crates/dggs-stream-core/src/aggregator/horizon_streamer.rs) | Priority queue entry (`CellEvictionEntry`) for streaming scanline horizon eviction, ordered by southernmost latitude. Provides `compute_h3_cell_south_lat` for cell boundary calculation and `chunk_intersects_bbox` for spatial pruning. |
 
 #### [`multi_horizon/`](../crates/dggs-stream-core/src/aggregator/multi_horizon) — Multi-Resolution Streaming Engine
 
@@ -235,5 +235,5 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 
 | File | Responsibility |
 | :--- | :--- |
-| [`mod.rs`](../crates/dggs-stream-core/src/transcode/mod.rs) | Module declarations and public re-exports (`process_parquet_to_pmtiles`, `RowGroupExtent`, `scan_row_group_h3_extent`). |
+| [`mod.rs`](../crates/dggs-stream-core/src/transcode/mod.rs) | Module declarations and public re-exports (`process_parquet_to_pmtiles`, `RowGroupExtent`, `scan_row_group_cell_extent`). |
 | [`parquet_tiler.rs`](../crates/dggs-stream-core/src/transcode/parquet_tiler.rs) | Parquet-to-PMTiles v3 transcoding engine (`process_parquet_to_pmtiles`). Reads pre-aggregated H3 records from Parquet files, pre-scans row group extents, and transcodes them into multi-zoom PMTiles archives using streaming latitude eviction to bound memory. |

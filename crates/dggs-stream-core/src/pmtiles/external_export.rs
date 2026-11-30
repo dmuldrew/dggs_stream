@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use crate::grid::GridKind;
 use crate::pmtiles::features::{
-    build_default_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
+    build_default_h3_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
     TilePyramidAccumulator,
 };
 use crate::pmtiles::mvt::{MercatorPoint, MvtValue};
@@ -406,7 +406,7 @@ impl ExternalFeatureExport {
 
     /// The default fields plus [`Self::with_layer_fields`]'s, the caller's types winning.
     fn fields_metadata(&self) -> serde_json::Value {
-        let mut fields = match build_default_pmtiles_fields_for(self.grid) {
+        let mut fields = match build_default_h3_pmtiles_fields_for(self.grid) {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
@@ -546,7 +546,7 @@ fn add_record(
     if !properties.iter().any(|(k, _)| k == "resolution") {
         properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(u64::from(res))));
     }
-    acc.add_hexagon_mercator_zooms(
+    acc.add_cell_mercator_zooms(
         record.cell_id,
         center_merc,
         &v_merc[..v_count],

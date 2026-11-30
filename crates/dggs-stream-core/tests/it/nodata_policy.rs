@@ -173,13 +173,13 @@ fn emit_refuses_options_that_need_samples() {
         .to_string()
         .contains("min_count"));
     config.min_count = None;
-    config.compact_h3_children = true;
+    config.compact_children = true;
     assert!(config
         .validate()
         .unwrap_err()
         .to_string()
         .contains("compaction"));
-    config.compact_h3_children = false;
+    config.compact_children = false;
     config.emit_nodata_value = Some(f64::NAN);
     assert!(config.validate().is_err());
     config.emit_nodata_value = Some(-1.0);

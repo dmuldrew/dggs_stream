@@ -535,7 +535,7 @@ pub fn zoom_band_extent(bands: &[Option<(u8, u8)>]) -> Option<(u8, u8)> {
 
 /// Estimate maximum radius (in WGS84 degrees) of an H3 hexagon at resolution res.
 /// Provides >= 8% headroom over empirical max(center_lat - true_south_lat) for h3o.
-pub fn max_hex_radius_deg(res: u8) -> f64 {
+pub fn max_h3_cell_radius_deg(res: u8) -> f64 {
     max_cell_radius_deg(GridKind::H3, res.min(GridKind::H3.max_resolution()))
 }
 

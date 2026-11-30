@@ -253,7 +253,7 @@ async fn compacted_tables_filter_completed_rows() {
         .unwrap()
         .with_compact(true);
     let mut categorical = CategoricalRasterTableProvider::try_new(&src, vec![8]).unwrap();
-    categorical.config.compact_h3_children = true;
+    categorical.config.compact_children = true;
     let tables = [
         ("count", RasterTable::continuous(continuous)),
         ("total_count", RasterTable::categorical(categorical)),
@@ -311,8 +311,8 @@ async fn scan_defers_limits_until_residual_filters_are_applied() {
         let mut continuous = ContinuousRasterTableProvider::try_new(&src, vec![8]).unwrap();
         let mut categorical = CategoricalRasterTableProvider::try_new(&src, vec![8]).unwrap();
         for config in [&mut continuous.config, &mut categorical.config] {
-            config.compact = compaction == 1;
-            config.compact_h3_children = compaction == 2;
+            config.compact_children = compaction == 1;
+            config.compact_children = compaction == 2;
         }
         continuous.batch_size = 2;
         categorical.batch_size = 2;
