@@ -236,7 +236,7 @@ macro_rules! grid_polygon_scalar_compat {
     ) => {
         #[doc = concat!("Fill a WKB `POLYGON` / `MULTIPOLYGON` (WGS84 longitude/latitude degrees) with ", $grid_name, " cells")]
         #[doc = concat!("at `res` (`", $resolution_range, "`) using the grid's polygon-fill backend and the given containment `mode`.")]
-        #[doc = "Returns the cells sorted ascending and deduplicated; an empty geometry yields an empty list. Backend-specific budgets reject oversized requests before generation."]
+        #[doc = "Returns the cells sorted ascending and deduplicated; an empty geometry yields an empty list. Backend-specific budgets reject oversized requests before generation, and can reject thin or concave polygons even when their final cell count would fit."]
         pub fn $polygon_to_cells_wkb(
             wkb: &[u8],
             res: i64,
