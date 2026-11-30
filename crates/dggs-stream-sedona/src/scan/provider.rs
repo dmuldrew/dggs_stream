@@ -469,6 +469,194 @@ fn open_or_empty<R>(bbox_pushed: bool, open: impl FnOnce() -> Result<R>) -> Resu
     }
 }
 
+/// The narrowed scan configuration, projected schema, and pushdown state shared by
+/// continuous and categorical scans.
+struct ScanPushdown {
+    config: MultiResolutionConfig,
+    schema: Arc<ColumnSchema>,
+    limit: Option<usize>,
+    empty: bool,
+    bbox_pushed: bool,
+}
+
+/// Apply the common scan narrowing/assembly pipeline, including the value filters unique
+/// to each raster flavor and shared filters delegated to [`apply_shared_filter`].
+fn scan_pushdown(
+    base_schema: Arc<ColumnSchema>,
+    original_config: &MultiResolutionConfig,
+    projection: Option<&[usize]>,
+    filters: &[FilterPredicate],
+    limit: Option<usize>,
+    kind: &BatchReaderKind,
+) -> Result<ScanPushdown> {
+    let mut config = original_config.clone();
+    let mut limit = reader_limit(original_config, filters, limit);
+    let rolls = rolls_up_nested(original_config);
+    let mut empty = false;
+    // Unsupported predicates must not alter child aggregation or resolution selection.
+    let pushed_filters = if compacts(&config) { &[][..] } else { filters };
+    for f in pushed_filters {
+        if matches!(kind, BatchReaderKind::Continuous { bands: Some(_) })
+            && !matches!(f, FilterPredicate::Bbox(_) | FilterPredicate::Resolution(_))
+        {
+            limit = None;
+            continue;
+        }
+        if !kind.apply_value_filter(&mut config, f, rolls) {
+            empty |= !apply_shared_filter(&mut config, f);
+        }
+    }
+
+    let bbox_pushed = bbox_pushed(original_config, &config, filters);
+    let schema = match projection {
+        Some(indices) => Arc::new(base_schema.project(indices)?),
+        None => base_schema,
+    };
+    Ok(ScanPushdown {
+        config,
+        schema,
+        limit,
+        empty,
+        bbox_pushed,
+    })
+}
+
+/// Classify filter pushdown support for either raster flavor.
+fn filter_pushdown_statuses(
+    config: &MultiResolutionConfig,
+    filters: &[FilterPredicate],
+    kind: &BatchReaderKind,
+) -> Vec<FilterPushdownStatus> {
+    if compacts(config) {
+        return vec![FilterPushdownStatus::Unsupported; filters.len()];
+    }
+    if config.partition.is_some() {
+        return filters.iter().map(partitioned_pushdown).collect();
+    }
+    let statuses: Vec<_> = filters
+        .iter()
+        .map(|f| {
+            if kind.unsupported_filter(f)
+                || matches!(f, FilterPredicate::MinCount(_)) && emits_nodata(config)
+                || kind.rounding_blocks(f) && rounds(config)
+            {
+                FilterPushdownStatus::Unsupported
+            } else if kind.exact_filter(f) {
+                FilterPushdownStatus::Exact
+            } else if matches!(f, FilterPredicate::Bbox(_)) {
+                FilterPushdownStatus::Inexact
+            } else {
+                FilterPushdownStatus::Unsupported
+            }
+        })
+        .collect();
+    let mut statuses = demote_for_auto(config, filters, statuses);
+    if matches!(kind, BatchReaderKind::Categorical { .. }) && rolls_up_nested(config) {
+        for (status, filter) in statuses.iter_mut().zip(filters) {
+            if matches!(filter, FilterPredicate::Resolution(_)) {
+                *status = FilterPushdownStatus::Unsupported;
+            }
+        }
+    }
+    statuses
+}
+
+#[cfg(test)]
+mod pushdown_tests {
+    use super::*;
+
+    #[test]
+    fn multi_band_scans_do_not_claim_value_filter_pushdown() {
+        let provider = ContinuousRasterTableProvider {
+            paths: Vec::new(),
+            config: MultiResolutionConfig::new(vec![8]),
+            bands: Some(vec![1]),
+            batch_size: 2048,
+        };
+        let statuses = provider.supports_filters_pushdown(&[
+            FilterPredicate::MinCount(1.0),
+            FilterPredicate::MinMean(0.0),
+            FilterPredicate::MaxMean(1.0),
+            FilterPredicate::Resolution(8),
+            FilterPredicate::Bbox([0.0, 0.0, 1.0, 1.0]),
+        ]);
+        assert_eq!(
+            statuses,
+            vec![
+                FilterPushdownStatus::Unsupported,
+                FilterPushdownStatus::Unsupported,
+                FilterPushdownStatus::Unsupported,
+                FilterPushdownStatus::Exact,
+                FilterPushdownStatus::Inexact,
+            ]
+        );
+    }
+}
+
+/// Build a partitioned or direct raster scan for either batch-reader flavor.
+#[allow(clippy::too_many_arguments)]
+fn scan_exec(
+    paths: &[PathBuf],
+    config: &MultiResolutionConfig,
+    projection: Option<&[usize]>,
+    filters: &[FilterPredicate],
+    limit: Option<usize>,
+    batch_size: usize,
+    schema: Arc<ColumnSchema>,
+    kind: BatchReaderKind,
+) -> Result<Box<dyn RasterScanExec>> {
+    if config.partition.is_some() {
+        match &kind {
+            BatchReaderKind::Continuous { bands: Some(_) } => {
+                return Err(DggsStreamError::InvalidParameter(
+                    "bands cannot be combined with partition".into(),
+                ));
+            }
+            BatchReaderKind::Categorical {
+                format: CategoricalFormat::Long,
+            } => {
+                return Err(DggsStreamError::InvalidParameter(
+                    "partitioned scans support the wide categorical format only".into(),
+                ));
+            }
+            _ => {}
+        }
+        let categorical = matches!(kind, BatchReaderKind::Categorical { .. });
+        let base = match &kind {
+            BatchReaderKind::Continuous { .. } => {
+                ColumnSchema::continuous_for(config.grid, &config.quantiles)
+            }
+            BatchReaderKind::Categorical { .. } => ColumnSchema::categorical_wide_for(config.grid),
+        }
+        .with_output_policy(&config.output_policy());
+        return partitioned_scan(
+            paths,
+            config,
+            categorical,
+            &base,
+            schema,
+            projection,
+            filters,
+            batch_size,
+        );
+    }
+
+    let pushdown = scan_pushdown(schema, config, projection, filters, limit, &kind)?;
+    let categorical = matches!(kind, BatchReaderKind::Categorical { .. });
+    let exec = BatchReaderRasterExec::new(
+        kind,
+        paths.to_vec(),
+        projection.map(|p| p.to_vec()),
+        batch_size,
+        pushdown,
+    );
+    if categorical {
+        Ok(Box::new(CategoricalRasterExec(exec)))
+    } else {
+        Ok(Box::new(ContinuousRasterExec(exec)))
+    }
+}
+
 // -----------------------------------------------------------------------------------------
 // Partitioned scans
 // -----------------------------------------------------------------------------------------
@@ -631,9 +819,91 @@ fn partitioned_scan(
     }))
 }
 
-/// Physical execution plan for continuous H3 raster aggregation.
-pub struct ContinuousRasterExec {
-    bands: Option<Vec<usize>>,
+/// Which core batch reader a shared raster execution plan opens.
+enum BatchReaderKind {
+    Continuous { bands: Option<Vec<usize>> },
+    Categorical { format: CategoricalFormat },
+}
+
+impl BatchReaderKind {
+    /// Apply this reader's value filter to `config`, returning whether the filter was handled.
+    fn apply_value_filter(
+        &self,
+        config: &mut MultiResolutionConfig,
+        f: &FilterPredicate,
+        categorical_rolls: bool,
+    ) -> bool {
+        match (self, f) {
+            (Self::Continuous { .. }, FilterPredicate::MinMean(v)) => {
+                let v = *v;
+                config.min_mean = Some(config.min_mean.map_or(v, |c| c.max(v)));
+                true
+            }
+            (Self::Continuous { .. }, FilterPredicate::MaxMean(v)) => {
+                let v = *v;
+                config.max_mean = Some(config.max_mean.map_or(v, |c| c.min(v)));
+                true
+            }
+            (Self::Categorical { .. }, FilterPredicate::MinMajorityFraction(v)) => {
+                let v = *v;
+                config.min_majority_fraction =
+                    Some(config.min_majority_fraction.map_or(v, |c| c.max(v)));
+                true
+            }
+            (Self::Categorical { .. }, FilterPredicate::Resolution(_)) => categorical_rolls,
+            _ => false,
+        }
+    }
+
+    /// Whether multi-band scans cannot apply this filter in the core reader.
+    fn unsupported_filter(&self, f: &FilterPredicate) -> bool {
+        matches!(
+            (self, f),
+            (
+                Self::Continuous { bands: Some(_) },
+                FilterPredicate::MinCount(_)
+                    | FilterPredicate::MinMean(_)
+                    | FilterPredicate::MaxMean(_),
+            )
+        )
+    }
+
+    /// Whether this reader can push the filter exactly into the scan.
+    fn exact_filter(&self, f: &FilterPredicate) -> bool {
+        matches!(
+            (self, f),
+            (_, FilterPredicate::MinCount(_))
+                | (
+                    Self::Continuous { .. },
+                    FilterPredicate::MinMean(_)
+                        | FilterPredicate::MaxMean(_)
+                        | FilterPredicate::Resolution(_),
+                )
+                | (
+                    Self::Categorical { .. },
+                    FilterPredicate::MinMajorityFraction(_) | FilterPredicate::Resolution(_),
+                )
+        )
+    }
+
+    /// Whether rounded output makes this value filter unsafe to push down.
+    fn rounding_blocks(&self, f: &FilterPredicate) -> bool {
+        matches!(
+            (self, f),
+            (
+                Self::Continuous { .. },
+                FilterPredicate::MinMean(_) | FilterPredicate::MaxMean(_),
+            ) | (
+                Self::Categorical { .. },
+                FilterPredicate::MinMajorityFraction(_)
+            )
+        )
+    }
+}
+
+/// Shared physical execution plan backing continuous and categorical batch-reader scans.
+struct BatchReaderRasterExec {
+    kind: BatchReaderKind,
     paths: Vec<PathBuf>,
     config: MultiResolutionConfig,
     projection: Option<Vec<usize>>,
@@ -646,7 +916,27 @@ pub struct ContinuousRasterExec {
     bbox_pushed: bool,
 }
 
-impl RasterScanExec for ContinuousRasterExec {
+impl BatchReaderRasterExec {
+    fn new(
+        kind: BatchReaderKind,
+        paths: Vec<PathBuf>,
+        projection: Option<Vec<usize>>,
+        batch_size: usize,
+        pushdown: ScanPushdown,
+    ) -> Self {
+        Self {
+            kind,
+            paths,
+            config: pushdown.config,
+            projection,
+            schema: pushdown.schema,
+            batch_size,
+            limit: pushdown.limit,
+            empty: pushdown.empty,
+            bbox_pushed: pushdown.bbox_pushed,
+        }
+    }
+
     fn schema(&self) -> Arc<ColumnSchema> {
         Arc::clone(&self.schema)
     }
@@ -655,37 +945,88 @@ impl RasterScanExec for ContinuousRasterExec {
         if self.empty {
             return Ok(Box::new(std::iter::empty()));
         }
-        if let Some(bands) = &self.bands {
-            let [path] = self.paths.as_slice() else {
-                return Err(DggsStreamError::InvalidParameter(
-                    "bands requires one input raster".into(),
-                ));
-            };
-            let raster = dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open_with_remote_source_factory(path,self.config.remote_source_factory.as_ref())?;
-            return Ok(Box::new(MultiBandBatchReader::open(
-                raster,
-                &self.config,
-                bands,
-                self.projection.as_deref(),
-                self.batch_size,
-                self.limit,
-            )?));
+        match &self.kind {
+            BatchReaderKind::Continuous { bands: Some(bands) } => {
+                let [path] = self.paths.as_slice() else {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "bands requires one input raster".into(),
+                    ));
+                };
+                let raster = dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open_with_remote_source_factory(path,self.config.remote_source_factory.as_ref())?;
+                Ok(Box::new(MultiBandBatchReader::open(
+                    raster,
+                    &self.config,
+                    bands,
+                    self.projection.as_deref(),
+                    self.batch_size,
+                    self.limit,
+                )?))
+            }
+            BatchReaderKind::Continuous { bands: None } => {
+                let reader = open_or_empty(self.bbox_pushed, || {
+                    ContinuousBatchReader::open(
+                        &self.paths,
+                        &self.config,
+                        self.projection.clone(),
+                        self.batch_size,
+                        self.limit,
+                    )
+                })?;
+                Ok(boxed_reader_or_empty(reader))
+            }
+            BatchReaderKind::Categorical { format } => {
+                let format = *format;
+                let reader = open_or_empty(self.bbox_pushed, || {
+                    CategoricalBatchReader::open(
+                        &self.paths,
+                        &self.config,
+                        format,
+                        self.projection.clone(),
+                        self.batch_size,
+                        self.limit,
+                    )
+                })?;
+                Ok(boxed_reader_or_empty(reader))
+            }
         }
-        let reader = open_or_empty(self.bbox_pushed, || {
-            ContinuousBatchReader::open(
-                &self.paths,
-                &self.config,
-                self.projection.clone(),
-                self.batch_size,
-                self.limit,
-            )
-        })?;
-        Ok(match reader {
-            Some(reader) => Box::new(reader),
-            None => Box::new(std::iter::empty()),
-        })
     }
 }
+
+/// Box an opened batch reader, or an empty stream when a pushed bbox missed every tile.
+fn boxed_reader_or_empty<R>(
+    reader: Option<R>,
+) -> Box<dyn Iterator<Item = Result<RecordBatch>> + Send>
+where
+    R: Iterator<Item = Result<RecordBatch>> + Send + 'static,
+{
+    match reader {
+        Some(reader) => Box::new(reader),
+        None => Box::new(std::iter::empty()),
+    }
+}
+
+/// Implement the engine-neutral scan trait for a public batch-reader exec wrapper.
+macro_rules! impl_batch_reader_exec_wrapper {
+    ($exec:ident) => {
+        impl RasterScanExec for $exec {
+            fn schema(&self) -> Arc<ColumnSchema> {
+                self.0.schema()
+            }
+
+            fn execute(&self) -> Result<Box<dyn Iterator<Item = Result<RecordBatch>> + Send>> {
+                self.0.execute()
+            }
+        }
+    };
+}
+
+/// Physical execution plan for continuous raster aggregation.
+pub struct ContinuousRasterExec(BatchReaderRasterExec);
+impl_batch_reader_exec_wrapper!(ContinuousRasterExec);
+
+/// Physical execution plan for categorical raster aggregation.
+pub struct CategoricalRasterExec(BatchReaderRasterExec);
+impl_batch_reader_exec_wrapper!(CategoricalRasterExec);
 
 /// Implements the constructor and configuration-builder surface shared by continuous and
 /// categorical raster table providers. Type-specific selectors and filters stay in small
@@ -904,39 +1245,13 @@ impl RasterScan for ContinuousRasterTableProvider {
     }
 
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
-        if compacts(&self.config) {
-            return vec![FilterPushdownStatus::Unsupported; filters.len()];
-        }
-        if self.config.partition.is_some() {
-            return filters.iter().map(partitioned_pushdown).collect();
-        }
-        let statuses: Vec<_> = filters
-            .iter()
-            .map(|f| match f {
-                FilterPredicate::MinCount(_)
-                | FilterPredicate::MaxMean(_)
-                | FilterPredicate::MinMean(_)
-                    if self.bands.is_some() =>
-                {
-                    FilterPushdownStatus::Unsupported
-                }
-                FilterPredicate::MinCount(_) if emits_nodata(&self.config) => {
-                    FilterPushdownStatus::Unsupported
-                }
-                FilterPredicate::MinMean(_) | FilterPredicate::MaxMean(_)
-                    if rounds(&self.config) =>
-                {
-                    FilterPushdownStatus::Unsupported
-                }
-                FilterPredicate::MinCount(_)
-                | FilterPredicate::MinMean(_)
-                | FilterPredicate::MaxMean(_)
-                | FilterPredicate::Resolution(_) => FilterPushdownStatus::Exact,
-                FilterPredicate::Bbox(_) => FilterPushdownStatus::Inexact,
-                _ => FilterPushdownStatus::Unsupported,
-            })
-            .collect();
-        demote_for_auto(&self.config, filters, statuses)
+        filter_pushdown_statuses(
+            &self.config,
+            filters,
+            &BatchReaderKind::Continuous {
+                bands: self.bands.clone(),
+            },
+        )
     }
 
     fn scan(
@@ -945,107 +1260,18 @@ impl RasterScan for ContinuousRasterTableProvider {
         filters: &[FilterPredicate],
         limit: Option<usize>,
     ) -> Result<Box<dyn RasterScanExec>> {
-        if self.bands.is_some() && self.config.partition.is_some() {
-            return Err(DggsStreamError::InvalidParameter(
-                "bands cannot be combined with partition".into(),
-            ));
-        }
-        if self.config.partition.is_some() {
-            let base = ColumnSchema::continuous_for(self.config.grid, &self.config.quantiles)
-                .with_output_policy(&self.config.output_policy());
-            return partitioned_scan(
-                &self.paths,
-                &self.config,
-                false,
-                &base,
-                self.schema(),
-                projection,
-                filters,
-                self.batch_size,
-            );
-        }
-        let mut config = self.config.clone();
-        let mut empty = false;
-        // Unsupported predicates must not alter child aggregation or resolution selection.
-        let pushed_filters = if compacts(&config) { &[][..] } else { filters };
-        let mut limit = reader_limit(&self.config, filters, limit);
-        for f in pushed_filters {
-            if self.bands.is_some()
-                && !matches!(f, FilterPredicate::Bbox(_) | FilterPredicate::Resolution(_))
-            {
-                limit = None;
-                continue;
-            }
-            match *f {
-                FilterPredicate::MinMean(v) => {
-                    config.min_mean = Some(config.min_mean.map_or(v, |c| c.max(v)));
-                }
-                FilterPredicate::MaxMean(v) => {
-                    config.max_mean = Some(config.max_mean.map_or(v, |c| c.min(v)));
-                }
-                _ => empty |= !apply_shared_filter(&mut config, f),
-            }
-        }
-
-        let bbox_pushed = bbox_pushed(&self.config, &config, filters);
-        let base_schema = self.schema();
-        let schema = match projection {
-            Some(indices) => Arc::new(base_schema.project(indices)?),
-            None => base_schema,
-        };
-
-        Ok(Box::new(ContinuousRasterExec {
-            bands: self.bands.clone(),
-            paths: self.paths.clone(),
-            config,
-            projection: projection.map(|p| p.to_vec()),
-            schema,
-            batch_size: self.batch_size,
+        scan_exec(
+            &self.paths,
+            &self.config,
+            projection,
+            filters,
             limit,
-            empty,
-            bbox_pushed,
-        }))
-    }
-}
-
-/// Physical execution plan for categorical H3 raster aggregation.
-pub struct CategoricalRasterExec {
-    paths: Vec<PathBuf>,
-    config: MultiResolutionConfig,
-    format: CategoricalFormat,
-    projection: Option<Vec<usize>>,
-    schema: Arc<ColumnSchema>,
-    batch_size: usize,
-    limit: Option<usize>,
-    /// Pushed-down filters exclude every row (e.g. an unconfigured resolution).
-    empty: bool,
-    /// The bbox was narrowed by a pushed `Bbox` filter (see [`bbox_pushed`]).
-    bbox_pushed: bool,
-}
-
-impl RasterScanExec for CategoricalRasterExec {
-    fn schema(&self) -> Arc<ColumnSchema> {
-        Arc::clone(&self.schema)
-    }
-
-    fn execute(&self) -> Result<Box<dyn Iterator<Item = Result<RecordBatch>> + Send>> {
-        if self.empty {
-            return Ok(Box::new(std::iter::empty()));
-        }
-        let reader = open_or_empty(self.bbox_pushed, || {
-            CategoricalBatchReader::open(
-                &self.paths,
-                &self.config,
-                self.format,
-                self.projection.clone(),
-                self.batch_size,
-                self.limit,
-            )
-        })?;
-        Ok(match reader {
-            Some(reader) => Box::new(reader),
-            None => Box::new(std::iter::empty()),
-        })
+            self.batch_size,
+            self.schema(),
+            BatchReaderKind::Continuous {
+                bands: self.bands.clone(),
+            },
+        )
     }
 }
 
@@ -1113,37 +1339,13 @@ impl RasterScan for CategoricalRasterTableProvider {
     }
 
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
-        if compacts(&self.config) {
-            return vec![FilterPushdownStatus::Unsupported; filters.len()];
-        }
-        if self.config.partition.is_some() {
-            return filters.iter().map(partitioned_pushdown).collect();
-        }
-        let statuses: Vec<_> = filters
-            .iter()
-            .map(|f| match f {
-                FilterPredicate::MinCount(_) if emits_nodata(&self.config) => {
-                    FilterPushdownStatus::Unsupported
-                }
-                FilterPredicate::MinMajorityFraction(_) if rounds(&self.config) => {
-                    FilterPushdownStatus::Unsupported
-                }
-                FilterPredicate::MinCount(_)
-                | FilterPredicate::MinMajorityFraction(_)
-                | FilterPredicate::Resolution(_) => FilterPushdownStatus::Exact,
-                FilterPredicate::Bbox(_) => FilterPushdownStatus::Inexact,
-                _ => FilterPushdownStatus::Unsupported,
-            })
-            .collect();
-        let mut statuses = demote_for_auto(&self.config, filters, statuses);
-        if rolls_up_nested(&self.config) {
-            for (status, filter) in statuses.iter_mut().zip(filters) {
-                if matches!(filter, FilterPredicate::Resolution(_)) {
-                    *status = FilterPushdownStatus::Unsupported;
-                }
-            }
-        }
-        statuses
+        filter_pushdown_statuses(
+            &self.config,
+            filters,
+            &BatchReaderKind::Categorical {
+                format: self.format,
+            },
+        )
     }
 
     fn scan(
@@ -1152,56 +1354,17 @@ impl RasterScan for CategoricalRasterTableProvider {
         filters: &[FilterPredicate],
         limit: Option<usize>,
     ) -> Result<Box<dyn RasterScanExec>> {
-        if self.config.partition.is_some() {
-            if self.format == CategoricalFormat::Long {
-                return Err(DggsStreamError::InvalidParameter(
-                    "partitioned scans support the wide categorical format only".into(),
-                ));
-            }
-            return partitioned_scan(
-                &self.paths,
-                &self.config,
-                true,
-                &ColumnSchema::categorical_wide_for(self.config.grid)
-                    .with_output_policy(&self.config.output_policy()),
-                self.schema(),
-                projection,
-                filters,
-                self.batch_size,
-            );
-        }
-        let mut config = self.config.clone();
-        let mut empty = false;
-        // Unsupported predicates must not alter child aggregation or resolution selection.
-        let pushed_filters = if compacts(&config) { &[][..] } else { filters };
-        for f in pushed_filters {
-            match *f {
-                FilterPredicate::MinMajorityFraction(v) => {
-                    config.min_majority_fraction =
-                        Some(config.min_majority_fraction.map_or(v, |c| c.max(v)));
-                }
-                FilterPredicate::Resolution(_) if rolls_up_nested(&self.config) => {}
-                _ => empty |= !apply_shared_filter(&mut config, f),
-            }
-        }
-
-        let bbox_pushed = bbox_pushed(&self.config, &config, filters);
-        let base_schema = self.schema();
-        let schema = match projection {
-            Some(indices) => Arc::new(base_schema.project(indices)?),
-            None => base_schema,
-        };
-
-        Ok(Box::new(CategoricalRasterExec {
-            paths: self.paths.clone(),
-            config,
-            format: self.format,
-            projection: projection.map(|p| p.to_vec()),
-            schema,
-            batch_size: self.batch_size,
-            limit: reader_limit(&self.config, filters, limit),
-            empty,
-            bbox_pushed,
-        }))
+        scan_exec(
+            &self.paths,
+            &self.config,
+            projection,
+            filters,
+            limit,
+            self.batch_size,
+            self.schema(),
+            BatchReaderKind::Categorical {
+                format: self.format,
+            },
+        )
     }
 }
