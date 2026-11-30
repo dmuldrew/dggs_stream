@@ -54,6 +54,7 @@ macro_rules! impl_horizon_streamer_facade {
                     config
                         .transfer
                         .resolve_for_mosaic(mosaic.as_ref(), config, $categorical);
+                let mosaic = mosaic.for_overview_scan(config, resolved)?;
                 let (inner, transfer) = if resolved.is_assign_centers() {
                     (
                         super::controller::MultiHorizonStreamer::new_mosaic(

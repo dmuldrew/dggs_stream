@@ -4,8 +4,8 @@ cell-to-pixel area ratios: wall time, peak memory and accuracy against overlay.
 Needs only the Python standard library and the release example:
 
     cargo build --release -p dggs-stream-core --example transfer_compare
-    python3 scripts/benchmark_transfer_modes.py --runs 5 --markdown
-    python3 scripts/benchmark_transfer_modes.py --sweep ratio --kind categorical --markdown
+    python3 benchmarks/benchmark_transfer_modes.py --runs 5 --markdown
+    python3 benchmarks/benchmark_transfer_modes.py --sweep ratio --kind categorical --markdown
 
 The script writes tiled, Deflate-compressed Float32 GeoTIFFs in EPSG:4326 near 37.5 N.
 Continuous rasters hold a smooth west-east gradient (0-100) plus a 50-unit, 0.01 degree

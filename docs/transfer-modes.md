@@ -531,7 +531,7 @@ pixel, so cells spanning many pixels cost less than centre assignment.
 
 ### Comparing the modes
 
-`scripts/benchmark_transfer_modes.py` times every mode in a fresh process and scores it against
+`benchmarks/benchmark_transfer_modes.py` times every mode in a fresh process and scores it against
 weighted overlay, which clips every cell against every pixel exactly. It needs only Python's
 standard library and one release example, and writes its own tiled, Deflate-compressed Float32
 GeoTIFFs in EPSG:4326 near 37.5° N. Continuous rasters hold a 0–100 west–east gradient plus a
@@ -540,9 +540,9 @@ hold eight classes, the checkerboard's two colours in four west–east bands.
 
 ```sh
 cargo build --release -p dggs-stream-core --example transfer_compare
-python3 scripts/benchmark_transfer_modes.py --runs 5 --markdown                       # fixed pixel size, H3
-python3 scripts/benchmark_transfer_modes.py --sweep ratio --grid s2 --resolution 13 --markdown
-python3 scripts/benchmark_transfer_modes.py --sweep ratio --grid a5 --resolution 12 --kind categorical --markdown
+python3 benchmarks/benchmark_transfer_modes.py --runs 5 --markdown                       # fixed pixel size, H3
+python3 benchmarks/benchmark_transfer_modes.py --sweep ratio --grid s2 --resolution 13 --markdown
+python3 benchmarks/benchmark_transfer_modes.py --sweep ratio --grid a5 --resolution 12 --kind categorical --markdown
 ```
 
 The columns:
@@ -1012,7 +1012,7 @@ are point samples of a smooth field, such as model output or an interpolated sur
 when the field has sharp edges or the pixels are area averages, keep `overlay`.
 
 ```sh
-python3 scripts/benchmark_transfer_modes.py --sweep ratio --grid h3 --resolution 11 --field smooth \
+python3 benchmarks/benchmark_transfer_modes.py --sweep ratio --grid h3 --resolution 11 --field smooth \
     --feature-cells 4 --field-reference 8 --cells 20000 --runs 3 --ratios 0.25,0.5,1,2,4,8 \
     --modes overlay,bilinear,bicubic,bilinear+16point,bicubic+16point,16point --markdown
 ```
@@ -1040,7 +1040,7 @@ run the overlay benchmark from the repository root on macOS or Linux; the baseli
 a separately saved release binary.
 
 ```sh
-python3 scripts/benchmark_overlay.py --baseline-cli /path/to/baseline-cli --runs 9
+python3 benchmarks/benchmark_overlay.py --baseline-cli /path/to/baseline-cli --runs 9
 ```
 
 Each run scanned a local, tiled, Deflate-compressed Float32 raster covering the same one-degree

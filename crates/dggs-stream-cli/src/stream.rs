@@ -74,6 +74,10 @@ pub struct CliStreamOptions {
     /// pixels map onto cells (default: each pixel into the cell holding its centre;
     /// `auto` chooses from the cell-to-pixel area ratio and scan options).
     pub transfer: TransferMode,
+    /// `--overview auto`: approximate `assign_centers` and `interpolate` scans from the
+    /// coarsest compatible COG overview whose pixels fit the smallest requested cell area.
+    /// Native pixels are used by default, when no overview qualifies, and for overlay.
+    pub auto_overview: bool,
     /// `--sampling`: quadrature pattern for `assign_centers` (sub-pixel) and `interpolate`
     /// (sub-cell polygon quadrature), defaulting to single-center sampling.
     pub sampling: SamplingPattern,
@@ -114,6 +118,7 @@ impl Default for CliStreamOptions {
             partition: None,
             output: OutputPolicy::default(),
             transfer: TransferMode::AssignCenters,
+            auto_overview: false,
             sampling: SamplingPattern::default(),
             valid_coverage_threshold: None,
             histogram: None,
@@ -158,6 +163,7 @@ impl CliStreamOptions {
         config.overlap_rule = OverlapRule::Cutline;
         config.apply_output_policy(self.output);
         config.transfer = self.transfer;
+        config.auto_overview = self.auto_overview;
         config.sampling = self.sampling.clone();
         config.valid_coverage_threshold = self.valid_coverage_threshold;
         ScanExecutionOverrides {

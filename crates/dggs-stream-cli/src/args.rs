@@ -138,6 +138,13 @@ fn parse_export_args(
                 let v = value()?;
                 output_file = (v != "-").then(|| v.to_string());
             }
+            "--overview" => {
+                opts.auto_overview = match value()? {
+                    "native" => false,
+                    "auto" => true,
+                    other => return Err(invalid(flag, other, "native or auto")),
+                };
+            }
             "--grid" => {
                 let v = value()?;
                 opts.grid =
