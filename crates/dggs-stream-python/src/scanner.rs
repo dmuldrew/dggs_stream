@@ -7,11 +7,12 @@ use std::sync::Arc;
 use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
 use dggs_stream_core::aggregator::{NodataPolicy, SamplingPattern};
 use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
+use dggs_stream_core::columnar::json::batches_to_columnar_json;
 use dggs_stream_core::columnar::multiband::{wide_schema, MultiBandBatchReader};
 use dggs_stream_core::columnar::{
     partitioned_output_schema, ArrowArrayStream, ArrowSchema, CategoricalBatchReader,
-    CategoricalFormat, ColumnArray, ColumnSchema, ContinuousBatchReader, PartitionedBatchReader,
-    RecordBatch, PARTIAL_STATE_COLUMN,
+    CategoricalFormat, ColumnSchema, ContinuousBatchReader, PartitionedBatchReader, RecordBatch,
+    PARTIAL_STATE_COLUMN,
 };
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
@@ -343,55 +344,4 @@ impl PyRasterScanner {
         let (schema, batches) = unsafe { stream.collect_batches()? };
         batches_to_columnar_json(&schema, &batches)
     }
-}
-
-fn batches_to_columnar_json(schema: &ColumnSchema, batches: &[RecordBatch]) -> Result<String> {
-    let total_rows: usize = batches.iter().map(|b| b.num_rows).sum();
-    let mut map = serde_json::Map::with_capacity(schema.fields.len());
-
-    for (col_idx, field) in schema.fields.iter().enumerate() {
-        let mut arr = Vec::with_capacity(total_rows);
-        for batch in batches {
-            let col = &batch.columns[col_idx];
-            let validity = col.validity();
-            for row in 0..batch.num_rows {
-                if let Some(v) = validity {
-                    if !v[row] {
-                        arr.push(serde_json::Value::Null);
-                        continue;
-                    }
-                }
-                let val = match col {
-                    ColumnArray::UInt64 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Int64 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::UInt8 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Float64 { values, .. } => {
-                        let f = values[row];
-                        if f.is_finite() {
-                            serde_json::json!(f)
-                        } else {
-                            serde_json::Value::Null
-                        }
-                    }
-                    ColumnArray::Boolean { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Utf8 { values, .. } => serde_json::json!(values[row]),
-                    ColumnArray::Binary { values, .. } => {
-                        let mut hex = String::with_capacity(values[row].len() * 2);
-                        for &b in &values[row] {
-                            use std::fmt::Write as _;
-                            let _ = write!(&mut hex, "{:02x}", b);
-                        }
-                        serde_json::Value::String(hex)
-                    }
-                    ColumnArray::Histogram(column) => serde_json::from_str(&column.row_json(row))
-                        .unwrap_or(serde_json::Value::Null),
-                };
-                arr.push(val);
-            }
-        }
-        map.insert(field.name.clone(), serde_json::Value::Array(arr));
-    }
-
-    serde_json::to_string(&serde_json::Value::Object(map))
-        .map_err(|e| DggsStreamError::StreamFailed(e.to_string()))
 }
