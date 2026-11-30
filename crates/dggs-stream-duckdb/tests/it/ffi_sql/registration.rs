@@ -82,7 +82,11 @@ fn test_extension_init_and_registration_completeness() {
         .collect();
     assert_eq!(
         merges,
-        ["h3_merge_partials", "h3_merge_categorical_partials"]
+        [
+            "h3_merge_partials",
+            "h3_merge_categorical_partials",
+            "h3_merge_ground_area_partials"
+        ]
     );
     for f in &con.aggregate_functions {
         assert_eq!(f.params, [DuckDBType::Blob]);
