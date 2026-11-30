@@ -1,5 +1,8 @@
 use dggs_stream_core::grid::GridKind;
-use dggs_stream_core::scalar_ops::{grid_polygon_to_cells_wkb_into, h3_polygon_to_cells_wkb};
+use dggs_stream_core::scalar_ops::{
+    grid_polygon_to_cells_wkb_into, h3_polygon_to_cells_wkb, H3_POLYGON_TO_CELLS_MAX_CELLS,
+    POLYGON_TO_CELLS_MAX_CELLS,
+};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use h3o::geom::{ContainmentMode, TilerBuilder};
 use h3o::Resolution;
@@ -59,6 +62,12 @@ fn rectangle(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Polygon<f64> {
         ]),
         Vec::new(),
     )
+}
+
+#[test]
+fn polygon_fill_budget_alias_matches_grid_neutral_constant() {
+    assert_eq!(H3_POLYGON_TO_CELLS_MAX_CELLS, POLYGON_TO_CELLS_MAX_CELLS);
+    assert_eq!(POLYGON_TO_CELLS_MAX_CELLS, 10_000_000);
 }
 
 fn polygon_wkb(polygon: &Polygon<f64>) -> Vec<u8> {
