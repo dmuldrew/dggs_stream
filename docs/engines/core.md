@@ -30,9 +30,16 @@ pixel contributes its ellipsoidal footprint to the grid cell containing its cent
 The scan supports H3, A5, S2 and HEALPix. It uses the configured aggregation and
 decode budgets. Stored NoData is omitted before calibration, and `min_count`
 counts valid pixels. The mean filters apply to the area-weighted mean. A CRS
-override must name EPSG:4326 itself. Partitioned scans are rejected, and
-weighted statistics that overflow f64, within a window or once cells merge,
-fail the stream.
+override must name EPSG:4326 itself. Weighted statistics that overflow f64,
+within a window or once cells merge, fail the stream.
+
+Partitioned center scans work as described in [Partitioned scans](#partitioned-scans):
+set `config.partition`, drain with `drain_partitioned_into`, and merge boundary
+cells with `GroundAreaKernel::partial_merger(&config)`. Finish it with
+`try_finish()`, which applies `min_count` and the area-weighted mean filters to
+merged states and fails if a merged cell overflows. Ground-area overlay,
+`GroundAreaBatchReader` and the CLI, SQL and Python adapters still reject
+partitions.
 
 For projected, column-batched output, `columnar::ground_area::GroundAreaBatchReader`
 wraps the scan. `open` takes an opened reader. `open_mosaic` takes a single-raster
@@ -625,8 +632,10 @@ floating-point summation order:
    *interior* and is emitted as a normal record. Any other cell is *boundary* and is
    emitted as an unfiltered `PartialCell`. Ship partials with `encode_partial_state` (the
    lossless spill format with a versioned `RH3P` header; version 2 adds the continuous sum of squared weights, and states from older releases are rejected, so every worker must run the same release), merge them with
-   `PartialMerger::push_encoded` (built by the streamer's `partial_merger(&config)`), and
-   `finish()` applies the filters to the merged states.
+   `PartialMerger::push_encoded` (built by the streamer's `partial_merger(&config)`, or
+   `GroundAreaKernel::partial_merger(&config)` for `scan_ground_area`), and
+   `finish()` applies the filters to the merged states. `try_finish()` does the same and
+   also returns errors the kernel recorded, such as a ground-area cell overflowing.
 
 Classification is conservative: a cell is interior only when its padded lat/lon box misses
 the certified bounds of every outside chunk (`rejection_bounds`). Uncertified CRS bounds

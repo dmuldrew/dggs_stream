@@ -7,11 +7,15 @@
 //! categorical data, filters and spilling.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::accumulator::ContinuousAccumulator;
+use dggs_stream_core::aggregator::area_accumulator::AreaAccumulator;
 use dggs_stream_core::aggregator::categorical::CategoricalAccumulator;
+use dggs_stream_core::aggregator::multi_horizon::area_continuous::{
+    scan_ground_area, GroundAreaKernel,
+};
 use dggs_stream_core::aggregator::multi_horizon::{
     decode_partial_state, encode_partial_state, plan_partitions, MultiCategoricalHorizonStreamer,
     MultiResolutionConfig, MultiScanHorizonStreamer, QuantileTarget, ScanPartition,
@@ -20,6 +24,8 @@ use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::columnar::{
     merge_partial_batches, ColumnArray, PartitionedBatchReader, RecordBatch, PARTIAL_STATE_COLUMN,
 };
+use dggs_stream_core::grid::GridKind;
+use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
 use dggs_stream_core::transfer::TransferMode;
 
@@ -559,6 +565,179 @@ fn fractional_sampling_variance_survives_spills_and_partitions() {
         boundary += usize::from(a.sum_w2 < a.count);
     }
     assert!(boundary > 0, "some pixels straddle cells");
+}
+
+// -----------------------------------------------------------------------------------------
+// Ground-area-weighted scans
+// -----------------------------------------------------------------------------------------
+
+fn single_ground_area(path: &Path, config: &MultiResolutionConfig) -> Cells<AreaAccumulator> {
+    let mut s = scan_ground_area(GeoTiffStreamReader::open(path).unwrap(), config).unwrap();
+    let mut cells = Cells::new();
+    while !s.is_finished() {
+        for r in s.fetch_next_batch(1024).unwrap() {
+            insert_unique(
+                &mut cells,
+                (r.resolution, r.cell_id),
+                r.accumulator,
+                "single scan",
+            );
+        }
+    }
+    cells
+}
+
+/// Partition one raster, ship partial states as bytes and merge them with the
+/// ground-area merger.
+fn partitioned_ground_area(
+    path: &Path,
+    config: &MultiResolutionConfig,
+    target_chunks: usize,
+) -> (Run<AreaAccumulator>, u64) {
+    let paths = [path.to_path_buf()];
+    let plan = plan_partitions(&open(&paths, OverlapRule::Cutline), target_chunks).unwrap();
+    let mut merger = GroundAreaKernel::partial_merger(config);
+    let mut cells = Cells::new();
+    let (mut interior, mut boundary, mut spills) = (0, 0, 0);
+    for partition in &plan {
+        let mut cfg = config.clone();
+        cfg.partition = Some(ScanPartition::from_json(&partition.to_json()).unwrap());
+        let mut s = scan_ground_area(GeoTiffStreamReader::open(path).unwrap(), &cfg).unwrap();
+        let mut partials = Vec::new();
+        while s
+            .drain_partitioned_into(
+                512,
+                |_, r| {
+                    insert_unique(
+                        &mut cells,
+                        (r.resolution, r.cell_id),
+                        r.accumulator,
+                        "interior",
+                    )
+                },
+                |p| {
+                    partials.push((
+                        p.resolution,
+                        p.cell_id,
+                        encode_partial_state(&p.accumulator),
+                    ))
+                },
+            )
+            .unwrap()
+            > 0
+        {}
+        let (i, b) = s.partition_cell_counts().unwrap();
+        assert_eq!(b as usize, partials.len());
+        (interior, boundary) = (interior + i, boundary + b);
+        spills += s.spill_run_count() as u64;
+        for (res, id, state) in partials {
+            merger.push_encoded(res, id, &state, STATE_LIMIT).unwrap();
+        }
+    }
+    for r in merger.try_finish().unwrap() {
+        insert_unique(
+            &mut cells,
+            (r.resolution, r.cell_id),
+            r.accumulator,
+            "interior and merged",
+        );
+    }
+    let run = Run {
+        cells,
+        partitions: plan.len(),
+        interior,
+        boundary,
+    };
+    (run, spills)
+}
+
+fn assert_same_ground_area(single: &Cells<AreaAccumulator>, run: &Run<AreaAccumulator>) {
+    assert!(!single.is_empty());
+    assert_eq!(
+        single.keys().collect::<Vec<_>>(),
+        run.cells.keys().collect::<Vec<_>>(),
+        "cell sets differ"
+    );
+    for (key, a) in single {
+        let b = &run.cells[key];
+        close(a.pixel_count(), b.pixel_count(), "pixel_count", *key);
+        close(a.retained_area_m2(), b.retained_area_m2(), "area", *key);
+        close(a.area_weighted_sum(), b.area_weighted_sum(), "sum", *key);
+        let (sa, sb) = (a.area_stats(), b.area_stats());
+        close(sa.mean(), sb.mean(), "mean", *key);
+        close(sa.min, sb.min, "min", *key);
+        close(sa.max, sb.max, "max", *key);
+        close(sa.sum_w2, sb.sum_w2, "sum_w2", *key);
+        close(sa.variance(), sb.variance(), "variance", *key);
+    }
+}
+
+#[test]
+fn ground_area_partitions_match_single_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    for grid in [GridKind::H3, GridKind::S2, GridKind::Healpix, GridKind::A5] {
+        let resolutions = match grid {
+            GridKind::H3 => vec![7, 8, 9],
+            GridKind::S2 => vec![13, 14],
+            _ => vec![12, 13],
+        };
+        let config = MultiResolutionConfig::new(resolutions).with_grid(grid);
+        let single = single_ground_area(&path, &config);
+        for target in [10_000, 7, 1] {
+            let (run, _) = partitioned_ground_area(&path, &config, target);
+            assert_same_ground_area(&single, &run);
+            if run.partitions == 1 {
+                assert_eq!(run.boundary, 0, "{grid:?}: single partition");
+            } else {
+                assert!(run.boundary > 0, "{grid:?} target {target}: no boundary");
+            }
+        }
+    }
+}
+
+#[test]
+fn ground_area_partitions_filter_merged_states_and_spill() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    let spill = tempfile::tempdir().unwrap();
+    let mut config = MultiResolutionConfig::new(vec![8, 10]);
+    config.aggregation_budget_bytes = 2 * 64 * 1024;
+    config.spill_directory = Some(spill.path().to_path_buf());
+    let unfiltered = single_ground_area(&path, &config);
+    // Thresholds a boundary cell's share alone could fail or pass.
+    config.min_count = Some(4.0);
+    config.min_mean = Some(110.0);
+    config.max_mean = Some(150.0);
+    let single = single_ground_area(&path, &config);
+    assert!(!single.is_empty() && single.len() < unfiltered.len());
+    let (run, spills) = partitioned_ground_area(&path, &config, 12);
+    assert!(run.partitions > 1 && run.boundary > 0);
+    assert!(spills > 0, "no partition spilled");
+    assert_same_ground_area(&single, &run);
+}
+
+#[test]
+fn ground_area_merger_fails_on_overflowing_merged_state() {
+    // Each share is valid on its own; their merged sum overflows f64.
+    let mut big = AreaAccumulator::default();
+    big.update_pixel(f64::MAX / 4.0, 1.0, 3.0).unwrap();
+    let config = MultiResolutionConfig::single(5);
+    let mut merger = GroundAreaKernel::partial_merger(&config);
+    for _ in 0..2 {
+        merger
+            .push_encoded(
+                5,
+                0x85283473fffffff,
+                &encode_partial_state(&big),
+                STATE_LIMIT,
+            )
+            .unwrap();
+    }
+    let error = merger.try_finish().err().unwrap();
+    assert!(error.to_string().contains("overflow"), "{error}");
 }
 
 // -----------------------------------------------------------------------------------------
