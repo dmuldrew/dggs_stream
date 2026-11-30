@@ -7,7 +7,6 @@ on:
   pull_request:
     paths:
       - 'crates/dggs-stream-core/**'
-      - 'crates/dggs-stream-test-support/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/benchmarks.yml'
