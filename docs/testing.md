@@ -14,9 +14,10 @@ explains how to run each group and what CI runs. The counts below are the number
 | [`crates/dggs-stream-cli/tests/it/`](../crates/dggs-stream-cli/tests/it) (`cli/…`, runs the crate's `dggs-stream-cli` bin) | 2 modules, 1 binary | 14 |
 | [`crates/dggs-stream-python/tests/it/`](../crates/dggs-stream-python/tests/it) (`python/…`) | 8 modules, 1 binary | 29 |
 | [`crates/dggs-stream-pg/tests/it/`](../crates/dggs-stream-pg/tests/it) (`pg/…`) | 3 modules, 1 binary | 22 (14 need `pg-extension`) |
+| [`crates/dggs-stream-test-support/tests/it/`](../crates/dggs-stream-test-support/tests/it) (`test-support/…`) | 1 module, 1 binary | 1 |
 | [`tests/it/`](../tests/it) (`root/…`, needs the root cdylib or bins) | 6 modules, 1 binary | 20 |
 | [`crates/dggs-stream-sedona/tests/`](../crates/dggs-stream-sedona/tests) (`sedona/…`, standalone workspace; one binary per module, plus the [`tests/scan/`](../crates/dggs-stream-sedona/tests/scan) binary (`scan/…`) for the `scan` layer, formerly `dggs-stream-datafusion`) | 8 modules + `scan` (8 modules plus shared `rows.rs`) | 77 (5 need `sedona-e2e`) |
-| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 7 crates | 387 (3 need `pg-extension`) |
+| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 386 (3 need `pg-extension`) |
 | [`crates/dggs-stream-python/tests/pytest/`](../crates/dggs-stream-python/tests/pytest) (`pytest/…`, needs `polars`, `pyarrow`, `h3`) | 8 modules | 114 |
 | [`crates/dggs-stream-sedona/python/tests/`](../crates/dggs-stream-sedona/python/tests) (`sedona-pytest/…`, needs the `sedonadb` 0.5.0 wheel) | 1 module | 14 |
 | [`examples/sedona_spark/tests/`](../examples/sedona_spark/tests) (`spark/…`, needs PySpark, Apache Sedona and `dggs_stream`, as in the `sedona` image) | 2 modules | 17 (23 cases) |
