@@ -349,8 +349,8 @@ pub fn grid_cell_to_parent_u64(grid: GridKind, cell: u64, parent_res: i64) -> Op
 /// of `grid` at `res`, writing them sorted and deduplicated into `out`.
 ///
 /// S2 and HEALPix cells are tested against the polygon in lon/lat degrees, the model
-/// their geometry is published in; a request whose bounding box holds more than
-/// [`H3_POLYGON_TO_CELLS_MAX_CELLS`] cells is rejected before generation.
+/// their geometry is published in. The original polygon bounds are used to check
+/// [`H3_POLYGON_TO_CELLS_MAX_CELLS`] before descent, including for antimeridian splits.
 pub fn grid_polygon_to_cells_wkb_into(
     grid: GridKind,
     wkb: &[u8],
@@ -368,9 +368,10 @@ pub fn grid_polygon_to_cells_wkb_into(
 }
 
 /// Fill a WGS84 longitude/latitude multipolygon, replacing the output with sorted, unique cells.
+/// Full containment on S2, HEALPix and A5 rejoins polygon parts cut at the antimeridian.
 pub fn grid_polygon_to_cells_into(
     grid: GridKind,
-    multi: geo_types::MultiPolygon<f64>,
+    mut multi: geo_types::MultiPolygon<f64>,
     level: u8,
     mode: ContainmentMode,
     out: &mut Vec<u64>,
@@ -379,7 +380,14 @@ pub fn grid_polygon_to_cells_into(
     if level > grid.max_resolution() {
         return Err(PolygonToCellsError::InvalidResolution(i64::from(level)));
     }
-    let result = match grid.spec().polygon_fill {
+    let backend = grid.spec().polygon_fill;
+    let seam = match (backend, mode) {
+        (PolygonFill::NestedDescent | PolygonFill::A5Native, ContainmentMode::ContainsBoundary) => {
+            crate::antimeridian::rejoin_antimeridian(&mut multi)
+        }
+        _ => None,
+    };
+    let result = match backend {
         PolygonFill::H3Tiler => fill_h3(
             multi,
             Resolution::try_from(level).expect("validated H3 resolution"),
@@ -388,7 +396,7 @@ pub fn grid_polygon_to_cells_into(
         ),
         PolygonFill::A5Native => a5_fill_polygons(&multi, i64::from(level), mode, out),
         PolygonFill::NestedDescent => {
-            crate::polygon_fill::fill_nested_grid(grid, &multi, level, mode, out)
+            crate::polygon_fill::fill_nested_grid(grid, &multi, level, mode, seam.as_ref(), out)
         }
     };
     if result.is_err() {

@@ -41,6 +41,8 @@ a5 = "1.0.0"
 healpix = "0.3.3"
 s2 = { version = "0.2.0", default-features = false }
 h3o = "0.11.1"
+geo = { version = "0.33.1", default-features = false }
+geo-types = "0.7"
 rayon = "1.10"
 tiff = "0.11"
 proj4rs = { version = "0.1", features = ["esri"] }
