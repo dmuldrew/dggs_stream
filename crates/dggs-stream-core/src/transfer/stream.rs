@@ -39,6 +39,7 @@ use geometry::{
 use planning::{
     interpolate_margins, interpolate_reach, interpolate_window_cols, pad_block_extent,
     partition_blocks, plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent,
+    WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, CellOutcome, CellWorkerScratch, InterpBlockCtx,
@@ -669,15 +670,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         let rows = block.rows.start.saturating_sub(row_margin)
                             ..block.rows.end.saturating_add(row_margin);
                         let cols = interpolate_window_cols(tile, &block.cols, col_margin);
-                        // A seam window of a 360° tile wraps samples and taps across
-                        // its west/east edge.
-                        let wrap_cols = cols.wraps;
-                        let window = self.load_window(tile, rows, cols.cols, cols.gap.as_ref())?;
+                        let window =
+                            self.load_window(tile, rows, cols.cols.clone(), cols.gap.as_ref())?;
                         for res_idx in 0..self.resolutions.len() {
                             let res = self.resolutions[res_idx];
                             let bbox = pad_block_extent(extent, self.grid, res, false);
                             self.interpolate_block_for_res(
-                                res, block, bbox, &window, method, wrap_cols,
+                                res, block, bbox, &window, method, &cols,
                             )?;
                         }
                     }
@@ -745,7 +744,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         bbox: [f64; 4],
         window: &RowWindow,
         method: Interpolation,
-        wrap_cols: bool,
+        window_cols: &WindowCols,
     ) -> Result<()> {
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
@@ -767,7 +766,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
             method,
             sampling: &self.sampling,
             periodic_lon,
-            wrap_cols,
+            // A seam window of a 360° tile wraps samples and taps across its
+            // west/east edge.
+            wrap_cols: window_cols.wraps,
+            gap: window_cols.gap.clone(),
             rows: block.rows.clone(),
             cols: block.cols.clone(),
             track_quantiles: self.track_quantiles,

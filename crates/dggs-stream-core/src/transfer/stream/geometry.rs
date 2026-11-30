@@ -253,10 +253,11 @@ pub(super) fn periodic_longitude_bounds(tile: &TileDescriptor) -> Option<(f64, f
     }
 }
 
-/// Whether a north-up tile's columns span exactly one turn of longitude, so column
-/// `c` and column `c ± width` are the same place. Only these tiles can wrap samples and
-/// kernel taps across their west/east edge; [`periodic_longitude_bounds`] is `Some` for
-/// every lon/lat or Web Mercator tile, global or not.
+/// Whether a north-up lon/lat or Web Mercator tile's columns span exactly one turn of
+/// longitude, so column `c` and column `c ± width` are the same place. Only these tiles
+/// wrap samples and kernel taps across their west/east edge; other global projections
+/// (such as EPSG:6933) still clamp. [`periodic_longitude_bounds`] is `Some` for every
+/// lon/lat or Web Mercator tile, global or not.
 pub(super) fn wraps_longitude(tile: &TileDescriptor) -> bool {
     let meta = &tile.reader.metadata;
     let gt = &meta.geotransform;

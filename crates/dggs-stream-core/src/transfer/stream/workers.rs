@@ -79,6 +79,8 @@ pub(super) struct InterpBlockCtx<'a> {
     /// The window holds the full row width of a tile spanning 360° of longitude:
     /// sample columns and kernel taps wrap across its west/east edge.
     pub(super) wrap_cols: bool,
+    /// Columns of a wrapping window left unread between its two edges.
+    pub(super) gap: Option<Range<u32>>,
     pub(super) rows: Range<u32>,
     pub(super) cols: Range<u32>,
     pub(super) track_quantiles: bool,
@@ -128,7 +130,12 @@ fn stencil_reaches_unread_data(ctx: &InterpBlockCtx<'_>, sampler: &CellPolygonSa
             sc
         };
         if sc >= 0.0 && sr >= 0.0 && sc < width && sr < height {
-            return false;
+            // The column margin is an estimate, so near a pole a wrapped stencil can
+            // reach columns the window left unread. Treat taps touching them as unread.
+            return ctx.gap.as_ref().is_some_and(|gap| {
+                let reach = f64::from(ctx.method.margin()) + 1.0;
+                sc + reach > f64::from(gap.start) && sc - reach < f64::from(gap.end)
+            });
         }
         let (x, y) = meta.geotransform.pixel_to_coord(sc, sr);
         let Ok((lon, lat)) = ctx.tile.crs_transformer.transform_point(x, y) else {

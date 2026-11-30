@@ -3236,6 +3236,41 @@ fn interpolate_wraps_samples_and_taps_across_a_global_seam() {
 }
 
 #[test]
+fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+
+    // Near the pole a stencil spans more longitude than the column margin, which is
+    // estimated at 89.5°, allows: each HEALPix cell touching the pole spans 90°. A narrow
+    // bbox keeps a seam block whose window skips the middle of the row. Samples wrapping
+    // into the skipped chunks must not be lost: on a fully valid raster every cell keeps
+    // a full count. With 1° pixels the margin is a few columns, so the cell's far
+    // samples wrap into skipped chunks.
+    let dir = tempfile::tempdir().unwrap();
+    for (pixel_deg, width) in [(0.1, 3600), (1.0, 360)] {
+        let path = dir.path().join(format!("polar{width}.tif"));
+        let crs = crate::helpers::Crs::Geographic {
+            lon: 44.0,
+            lat: 90.0,
+            pixel_deg,
+        };
+        crate::helpers::write_tiled(&path, (width, 4), (32, 32), crs, "-9999", |_, _| 42.0f32);
+        let mut cfg = config(
+            GridKind::Healpix,
+            12,
+            TransferMode::Interpolate(Interpolation::Nearest),
+        );
+        cfg.sampling = SamplingPattern::sixteen_point();
+        cfg.bbox = Some([44.9, 89.98, 45.1, 89.995]);
+        let cells = scan(&path, &cfg);
+        assert!(!cells.is_empty(), "{pixel_deg}°");
+        for (cell, acc) in &cells {
+            assert_eq!(acc.count, 1.0, "{pixel_deg}°: {cell:x} lost samples");
+            assert_eq!(acc.mean(), 42.0);
+        }
+    }
+}
+
+#[test]
 fn interpolate_subcell_sampling_matches_a_single_raster_across_mosaic_tiles() {
     use dggs_stream_core::aggregator::SamplingPattern;
 
