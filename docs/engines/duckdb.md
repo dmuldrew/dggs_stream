@@ -47,7 +47,7 @@ SET allow_unsigned_extensions = true;
 INSTALL 'https://github.com/dmuldrew/dggs_stream/releases/latest/download/dggs_stream-<platform>.duckdb_extension.gz';
 LOAD 'dggs_stream';
 
-SELECT dggs_stream_version();
+SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name = 'dggs_stream';
 ```
 
 #### Option B: Install via custom repository

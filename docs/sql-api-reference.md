@@ -435,7 +435,6 @@ They apply to `h3_raster_continuous_aggregate`, `h3_raster_categorical_aggregate
 | `h3_cell_to_geometry` | `(UBIGINT)` / `(VARCHAR)` | `GEOMETRY` | Standard DuckDB spatial compatibility alias for `h3_to_geometry`. |
 | `h3_cell_to_parent` | `(UBIGINT, BIGINT)` / `(VARCHAR, BIGINT)` | `UBIGINT` / `VARCHAR` | Truncates H3 cell to coarser parent resolution level. Returns null if requested resolution is finer. |
 | `h3_polygon_to_cells` | `(BLOB, BIGINT)` / `(BLOB, BIGINT, VARCHAR)`; also `GEOMETRY` on DuckDB ≥ 1.5 | `UBIGINT[]` | Fills a polygon or multipolygon with H3 cells using h3o's polyfill. See [below](#h3_polygon_to_cells). |
-| `dggs_stream_version` | `()` | `VARCHAR` | Returns the compiled extension version string (e.g. `'0.2.0'`). |
 
 ### `h3_polygon_to_cells`
 
