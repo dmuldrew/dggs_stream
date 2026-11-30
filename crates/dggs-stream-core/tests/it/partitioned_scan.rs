@@ -21,8 +21,10 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer, QuantileTarget, ScanPartition,
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
+use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
 use dggs_stream_core::columnar::{
-    merge_partial_batches, ColumnArray, PartitionedBatchReader, RecordBatch, PARTIAL_STATE_COLUMN,
+    merge_partial_batches, merge_partial_batches_for, ColumnArray, PartialScanKind,
+    PartitionedBatchReader, RecordBatch, PARTIAL_STATE_COLUMN,
 };
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
@@ -940,6 +942,289 @@ fn partitions_refuse_other_mosaics_and_misuse() {
     let mosaic = Arc::new(open(&[a], OverlapRule::Cutline));
     assert!(MultiScanHorizonStreamer::new_mosaic(mosaic, &cfg).is_err());
     assert!(ScanPartition::from_json("{").is_err());
+}
+
+/// `(resolution, cell) -> [pixel_count, retained_area_m2, area_weighted_sum,
+/// area_weighted_mean]` of ground-area batches' rows.
+fn ground_area_rows(grid: GridKind, batches: &[RecordBatch]) -> BTreeMap<(u8, u64), [f64; 4]> {
+    let mut rows = BTreeMap::new();
+    for batch in batches {
+        let at = |name: &str| batch.schema.index_of(name).unwrap();
+        let ColumnArray::UInt64 { values: ids, .. } = &batch.columns[at(grid.index_column_name())]
+        else {
+            panic!("cell ids");
+        };
+        let ColumnArray::UInt8 {
+            values: resolutions,
+            ..
+        } = &batch.columns[at("resolution")]
+        else {
+            panic!("resolutions");
+        };
+        let float = |name: &str| match &batch.columns[at(name)] {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            _ => panic!("statistic"),
+        };
+        let stats = [
+            "pixel_count",
+            "retained_area_m2",
+            "area_weighted_sum",
+            "area_weighted_mean",
+        ]
+        .map(float);
+        for row in 0..batch.num_rows {
+            let key = (resolutions[row], ids[row]);
+            let values = stats.each_ref().map(|column| column[row]);
+            assert!(rows.insert(key, values).is_none(), "cell {key:?} twice");
+        }
+    }
+    rows
+}
+
+/// Split partitioned batches into their final rows (without `partial_state`) and
+/// partial rows.
+fn split_partial_rows(batches: impl IntoIterator<Item = RecordBatch>) -> [Vec<RecordBatch>; 2] {
+    let (mut finals, mut partials) = (Vec::new(), Vec::new());
+    for batch in batches {
+        let state = batch.schema.index_of(PARTIAL_STATE_COLUMN).unwrap();
+        let ColumnArray::Binary { validity, .. } = &batch.columns[state] else {
+            panic!("partial states");
+        };
+        let partial = validity
+            .clone()
+            .unwrap_or_else(|| vec![true; batch.num_rows]);
+        for (row, &is_partial) in partial.iter().enumerate() {
+            let one = batch.slice(row, 1);
+            if is_partial {
+                partials.push(one);
+            } else {
+                let keep: Vec<usize> = (0..one.columns.len()).filter(|&i| i != state).collect();
+                finals.push(one.project(&keep).unwrap());
+            }
+        }
+    }
+    [finals, partials]
+}
+
+#[test]
+fn ground_area_batch_readers_partition_and_merge_like_a_single_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    let paths = vec![path.clone()];
+    for (grid, resolutions) in [(GridKind::H3, vec![8, 9]), (GridKind::S2, vec![13])] {
+        let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
+        config.min_count = Some(3.0);
+        config.min_mean = Some(105.0);
+        config.apply_output_policy(dggs_stream_core::aggregator::output_policy::OutputPolicy {
+            decimals: Some(3),
+            ..Default::default()
+        });
+        // Index, resolution, statistics and WKB, in another order than the schema.
+        let projection = vec![6, 0, 2, 3, 7, 4, 5];
+        let single: Vec<_> = GroundAreaBatchReader::open(
+            GeoTiffStreamReader::open(&path).unwrap(),
+            &config,
+            projection.clone(),
+            97,
+            None,
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+        let expected = ground_area_rows(grid, &single);
+        assert!(expected.len() > 20, "{} cells", expected.len());
+        for target in [10_000, 7, 2] {
+            let plan = plan_partitions(&open(&paths, OverlapRule::Cutline), target).unwrap();
+            let (mut finals, mut partials) = (Vec::new(), Vec::new());
+            for partition in &plan {
+                let mut cfg = config.clone();
+                cfg.partition = Some(ScanPartition::from_json(&partition.to_json()).unwrap());
+                let reader = GroundAreaBatchReader::open(
+                    GeoTiffStreamReader::open(&path).unwrap(),
+                    &cfg,
+                    projection.clone(),
+                    61,
+                    None,
+                )
+                .unwrap();
+                let schema = reader.schema();
+                assert_eq!(schema.fields.last().unwrap().name, PARTIAL_STATE_COLUMN);
+                let [f, p] = split_partial_rows(reader.map(Result::unwrap));
+                finals.extend(f);
+                partials.extend(p);
+            }
+            if plan.len() > 1 {
+                assert!(
+                    !partials.is_empty(),
+                    "{grid:?} target {target}: no boundary"
+                );
+            }
+            let (schema, merged) = merge_partial_batches_for(
+                PartialScanKind::GroundArea,
+                &partials,
+                &config,
+                Some(&projection),
+                53,
+            )
+            .unwrap();
+            assert_eq!(*schema, *single[0].schema, "merged schema");
+            assert!(merged.iter().all(|b| b.num_rows <= 53));
+            let mut cells = ground_area_rows(grid, &finals);
+            for (key, values) in ground_area_rows(grid, &merged) {
+                assert!(
+                    cells.insert(key, values).is_none(),
+                    "{key:?} final and merged"
+                );
+            }
+            assert!(
+                cells.keys().eq(expected.keys()),
+                "{grid:?} target {target}: cell sets"
+            );
+            for (key, values) in &cells {
+                for (a, b) in expected[key].iter().zip(values) {
+                    close(*a, *b, "ground-area statistic", *key);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ground_area_partial_merges_keep_their_schema_and_reject_misuse() {
+    let config = MultiResolutionConfig::single(8);
+    // Empty input still yields the ground-area schema, projected.
+    let (schema, merged) = merge_partial_batches_for(
+        PartialScanKind::GroundArea,
+        &[],
+        &config,
+        Some(&[0, 2, 6]),
+        8,
+    )
+    .unwrap();
+    assert!(merged.is_empty());
+    assert_eq!(
+        *schema,
+        ground_area_schema(GridKind::H3, true)
+            .project(&[0, 2, 6])
+            .unwrap()
+    );
+    let (schema, _) =
+        merge_partial_batches_for(PartialScanKind::GroundArea, &[], &config, None, 8).unwrap();
+    assert_eq!(*schema, ground_area_schema(GridKind::H3, true));
+
+    // A continuous state is not a ground-area state, and vice versa.
+    let mut acc = ContinuousAccumulator::default();
+    acc.update(1.0);
+    let rows = |state: Vec<u8>| {
+        let schema = Arc::new(dggs_stream_core::columnar::ColumnSchema::new(vec![
+            dggs_stream_core::columnar::ColumnField::new(
+                "resolution",
+                dggs_stream_core::columnar::ArrowDataType::UInt8,
+                false,
+            ),
+            dggs_stream_core::columnar::ColumnField::new(
+                "h3_index",
+                dggs_stream_core::columnar::ArrowDataType::UInt64,
+                false,
+            ),
+            dggs_stream_core::columnar::ColumnField::new(
+                PARTIAL_STATE_COLUMN,
+                dggs_stream_core::columnar::ArrowDataType::Binary,
+                true,
+            ),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![8],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![0x8828308281fffff],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: vec![state],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let continuous = rows(encode_partial_state(&acc));
+    assert!(merge_partial_batches_for(
+        PartialScanKind::GroundArea,
+        std::slice::from_ref(&continuous),
+        &config,
+        None,
+        8
+    )
+    .is_err());
+    let mut area = AreaAccumulator::default();
+    area.update_pixel(2.0, 1.0, 10.0).unwrap();
+    let ground = rows(encode_partial_state(&area));
+    assert!(merge_partial_batches(std::slice::from_ref(&ground), false, &config, None, 8).is_err());
+    let (_, merged) = merge_partial_batches_for(
+        PartialScanKind::GroundArea,
+        std::slice::from_ref(&ground),
+        &config,
+        None,
+        8,
+    )
+    .unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].num_rows, 1);
+}
+
+#[test]
+fn partitioned_ground_area_batch_readers_reject_misuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    let plan =
+        plan_partitions(&open(std::slice::from_ref(&path), OverlapRule::Cutline), 7).unwrap();
+    let mut config = MultiResolutionConfig::single(8);
+    config.partition = Some(plan[0].clone());
+    let reader = || GeoTiffStreamReader::open(&path).unwrap();
+    let message = |r: dggs_stream_core::error::Result<GroundAreaBatchReader>| {
+        r.err().expect("rejected").to_string()
+    };
+    // Partial rows are merged by cell index and resolution.
+    let e = message(GroundAreaBatchReader::open(
+        reader(),
+        &config,
+        vec![0, 3],
+        64,
+        None,
+    ));
+    assert!(e.contains("resolution"), "{e}");
+    let e = message(GroundAreaBatchReader::open(
+        reader(),
+        &config,
+        vec![0, 2],
+        64,
+        Some(5),
+    ));
+    assert!(e.contains("limit"), "{e}");
+    config.transfer = TransferMode::OVERLAY;
+    let mosaic = Arc::new(open(std::slice::from_ref(&path), OverlapRule::Cutline));
+    let e = message(GroundAreaBatchReader::open_mosaic(
+        mosaic,
+        &config,
+        vec![0, 2],
+        64,
+        None,
+    ));
+    assert!(e.contains("partitioned"), "{e}");
+    // `auto` resolves to center assignment for a partitioned scan.
+    config.transfer = TransferMode::Auto;
+    let batches: Vec<_> = GroundAreaBatchReader::open(reader(), &config, vec![0, 2], 64, None)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(batches.iter().any(|b| b.num_rows > 0));
 }
 
 // -----------------------------------------------------------------------------------------

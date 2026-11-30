@@ -31,6 +31,7 @@ pub(crate) fn scan_identity(opts: &CliStreamOptions) -> serde_json::Value {
         "grid": opts.grid.as_str(),
         "resolutions": opts.resolutions,
         "categorical": opts.categorical,
+        "ground_area": opts.ground_area,
         "crs": opts.source_crs,
         "nodata": opts.nodata,
         "apply_scale_offset": opts.apply_scale_offset,

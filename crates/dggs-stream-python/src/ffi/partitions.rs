@@ -6,7 +6,9 @@ use std::ffi::{c_char, c_int};
 use std::ptr;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
-use dggs_stream_core::columnar::{merge_partial_batches, ArrowArrayStream, ArrowSchema};
+use dggs_stream_core::columnar::{
+    merge_partial_batches_for, ArrowArrayStream, ArrowSchema, PartialScanKind,
+};
 
 use crate::config::PyScanConfig;
 use crate::ffi::args::{build_py_scan_config_v2, placeholder_partition};
@@ -177,8 +179,10 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials(
 
 /// [`dggs_stream_py_merge_partials`] with the scans' `options` JSON object (NULL for none), so
 /// merged cells get the same filters (`min_count`, `min_mean`, `max_mean`,
-/// `min_majority_fraction`) and quantile columns as the scans' final rows. Options that only
-/// affect reading pixels are validated and otherwise ignored.
+/// `min_majority_fraction`) and quantile columns as the scans' final rows. With
+/// `"ground_area": true`, the partials come from ground-area center scans and merge into
+/// their columns. Options that only affect reading pixels are validated and otherwise
+/// ignored.
 ///
 /// # Safety
 /// As for [`dggs_stream_py_merge_partials`]; `options` must be NULL or NUL-terminated.
@@ -226,9 +230,18 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             .resolve_projection()?;
             let mut config = MultiResolutionConfig::new(cfg.resolutions.clone());
             cfg.apply_cell_options(&mut config);
-            let (schema, merged) = merge_partial_batches(
+            // `ground_area` in `options` selects ground-area partials (rejected with
+            // `categorical` by `resolve_projection`).
+            let kind = if cfg.ground_area {
+                PartialScanKind::GroundArea
+            } else if cfg.categorical {
+                PartialScanKind::Categorical
+            } else {
+                PartialScanKind::Continuous
+            };
+            let (schema, merged) = merge_partial_batches_for(
+                kind,
                 &batches,
-                cfg.categorical,
                 &config,
                 projection.as_deref(),
                 cfg.batch_size,

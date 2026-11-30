@@ -339,21 +339,13 @@ fn plan_partitions_rejects_options_a_partitioned_scan_cannot_honour() {
     };
     assert!(plan_with(None).unwrap() > 1);
     assert!(plan_with(Some("{}")).unwrap() > 1);
-    // Area-weighted and multi-band scans have no partial-state merge.
-    for (options, message) in [
-        (
-            r#"{"ground_area":true}"#,
-            "ground_area cannot be combined with partitions",
-        ),
-        (
-            r#"{"bands":[1]}"#,
-            "bands cannot be combined with partitions",
-        ),
-    ] {
-        let error = plan_with(Some(options)).unwrap_err();
-        assert!(error.contains(message), "{options}: {error}");
-    }
-    // `ground_area: false` is the default, not a request.
+    // Multi-band scans have no partial-state merge; ground-area center scans do.
+    let error = plan_with(Some(r#"{"bands":[1]}"#)).unwrap_err();
+    assert!(
+        error.contains("bands cannot be combined with partitions"),
+        "{error}"
+    );
+    assert!(plan_with(Some(r#"{"ground_area":true}"#)).unwrap() > 1);
     assert!(plan_with(Some(r#"{"ground_area":false}"#)).unwrap() > 1);
 }
 

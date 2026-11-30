@@ -381,6 +381,12 @@ dggs-stream-cli merge parts/*.rh3 -o dem_r8.rh3          # or --jsonl
   only shared columns (`h3_index`, `h3_hex`, `resolution`, `wkb`). The output's columns
   are the scan's, without `partial_state`, so it can be used as an unpartitioned `ipc`
   result (rows in a different order).
+- `--ground-area` center scans partition the same way (`ipc --ground-area --partition ...`).
+  Their header records `ground_area`, so `merge` combines the partial rows of boundary cells
+  into the ground-area columns (`pixel_count`, `retained_area_m2`, `area_weighted_sum`,
+  `area_weighted_mean`) and refuses to mix them with ordinary partitions. `--columns` must
+  keep the index column and `resolution`; `--transfer overlay` is refused with
+  `--partition`.
 
 ### Shell pipelines
 

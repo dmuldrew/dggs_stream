@@ -21,8 +21,9 @@ use std::sync::Arc;
 
 pub use dggs_stream_core::aggregator::multi_horizon::ScanPartition;
 pub use dggs_stream_core::columnar::{
-    merge_partial_batches, ArrowArray, ArrowArrayStream, ArrowDataType, ArrowSchema,
-    CategoricalFormat, ColumnArray, ColumnField, ColumnSchema, RecordBatch, PARTIAL_STATE_COLUMN,
+    merge_partial_batches, merge_partial_batches_for, ArrowArray, ArrowArrayStream,
+    ArrowDataType, ArrowSchema, CategoricalFormat, ColumnArray, ColumnField, ColumnSchema,
+    PartialScanKind, RecordBatch, PARTIAL_STATE_COLUMN,
 };
 pub use dggs_stream_core::grid::GridKind;
 pub use provider::{

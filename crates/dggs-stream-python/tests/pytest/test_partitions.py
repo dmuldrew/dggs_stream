@@ -14,7 +14,15 @@ pc = pytest.importorskip("pyarrow.compute")
 from conftest import class_value, gradient_value, write_geotiff  # noqa: E402
 
 RESOLUTIONS = [8, 9]
-MERGE_OPTIONS = ("quantiles", "min_count", "min_mean", "max_mean", "min_majority_fraction")
+MERGE_OPTIONS = (
+    "quantiles",
+    "min_count",
+    "min_mean",
+    "max_mean",
+    "min_majority_fraction",
+    "ground_area",
+    "decimals",
+)
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +178,55 @@ def test_misuse_raises(dggs_stream, striped_gradient, striped_classes, tmp_path)
         dggs_stream.merge_partials(table)  # includes final rows
     with pytest.raises(ValueError, match="missing"):
         dggs_stream.merge_partials(table.drop(["partial_state"]))
+
+
+@pytest.mark.parametrize("target_chunks", [1, 4, 1000])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"min_count": 30.0, "min_mean": 6.0, "max_mean": 12.0, "decimals": 3},
+        {"columns": ["area_weighted_mean", "h3_index", "resolution", "pixel_count", "wkb"]},
+    ],
+    ids=["plain", "filters-decimals", "projection"],
+)
+def test_ground_area_partitions_match_single_scan(
+    dggs_stream, striped_gradient, target_chunks, options
+):
+    options = dict(options, ground_area=True)
+    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS, **options)))
+    assert "pixel_count" in single.column_names
+    combined, partitions, partials = run_partitioned(
+        dggs_stream, striped_gradient, target_chunks, **options
+    )
+    assert single.num_rows > 20
+    assert_tables_match(single, combined)
+    assert (partials > 0) == (partitions > 1)
+
+
+def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
+    spec = dggs_stream.plan_partitions(striped_gradient, target_chunks=4)[0]
+    stream = dggs_stream.RasterArrowStream
+    with pytest.raises(RuntimeError, match="center assignment"):
+        pa.table(stream(striped_gradient, 9, partition=spec, ground_area=True, transfer="overlay"))
+    with pytest.raises(RuntimeError, match="limit"):
+        pa.table(stream(striped_gradient, 9, partition=spec, ground_area=True, limit=3))
+    with pytest.raises(RuntimeError, match="resolution"):
+        pa.table(stream(striped_gradient, 9, partition=spec, ground_area=True, columns=["h3_index"]))
+    plan = dggs_stream.plan_partitions(striped_gradient, target_chunks=1)
+    tables = [pa.table(stream(striped_gradient, 9, partition=s, ground_area=True)) for s in plan]
+    partials = pa.concat_tables(t.filter(pc.is_valid(t.column("partial_state"))) for t in tables)
+    assert partials.num_rows > 0
+    # Ground-area states are not continuous states.
+    with pytest.raises(RuntimeError):
+        dggs_stream.merge_partials(partials)
+    with pytest.raises(RuntimeError):
+        dggs_stream.merge_partials(partials, ground_area=True, categorical=True)
+    merged = dggs_stream.merge_partials(partials, ground_area=True)
+    assert "area_weighted_mean" in merged.column_names
+    empty = dggs_stream.merge_partials([], ground_area=True, columns=["h3_index", "pixel_count"])
+    assert empty.num_rows == 0
+    assert empty.column_names == ["h3_index", "pixel_count"]
 
 
 @pytest.mark.parametrize(

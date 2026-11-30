@@ -98,6 +98,7 @@ def merge_partials(
     partials: Any,
     *,
     categorical: bool = False,
+    ground_area: bool = False,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
     min_count: Optional[float] = None,
@@ -118,10 +119,14 @@ def merge_partials(
     DataFrame); only `resolution`, the selected grid's index column and `partial_state`
     are read. Signed 64-bit cell IDs from Spark are interpreted as unsigned bit patterns.
 
-    `categorical`, `columns`, `quantiles` and the filters (`min_count`, `min_mean`,
-    `max_mean`, `min_majority_fraction`) must match the scans'. Returns a PyArrow Table with the
-    scan's output columns (without `partial_state`), sorted by resolution and cell ID.
-    Requires pyarrow.
+    `categorical`, `ground_area`, `columns`, `quantiles` and the filters (`min_count`,
+    `min_mean`, `max_mean`, `min_majority_fraction`) must match the scans'. Returns a PyArrow
+    Table with the scan's output columns (without `partial_state`), sorted by resolution and
+    cell ID. Requires pyarrow.
+
+    Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
+    rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
+    `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow.
 
     With Spark, for example::
 
@@ -140,6 +145,7 @@ def merge_partials(
     options = _encode_scan_options(
         dict(
             grid=grid,
+            ground_area=True if ground_area else None,
             quantiles=quantiles,
             min_count=min_count,
             min_mean=min_mean,
@@ -152,7 +158,8 @@ def merge_partials(
     )
     if options is not None and not hasattr(lib, "dggs_stream_py_merge_partials_v2"):
         raise RuntimeError(
-            "grid, quantiles and filters in merge_partials require a newer dggs_stream native library"
+            "grid, ground_area, quantiles and filters in merge_partials require a newer "
+            "dggs_stream native library"
         )
     table = _as_pyarrow_table(partials)
     keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}

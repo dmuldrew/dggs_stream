@@ -514,6 +514,21 @@ merged rows for the same result. `partition` cannot be combined with `quantiles`
 categorical format, and table function arguments are constants, so the fan-out over specs
 runs in the client or orchestrator. See [Partitioned scans](core.md#partitioned-scans).
 
+Ground-area center scans (`ground_area := true`, center assignment or `transfer := 'auto'`,
+which resolves to center assignment with a partition) partition too. Merge their partial rows
+with `h3_merge_ground_area_partials(partial_state)`, which returns `pixel_count`,
+`retained_area_m2`, `area_weighted_sum` and `area_weighted_mean` and fails if a merged cell's
+statistics overflow. As above, apply `min_count`, `min_mean` and `max_mean` to merged rows
+yourself; the mean filters compare the area-weighted mean. Ground-area overlay has no partial
+states and refuses `partition`.
+
+```sql
+SELECT h3_index, resolution, cell.pixel_count, cell.retained_area_m2,
+       cell.area_weighted_sum, cell.area_weighted_mean
+FROM (SELECT h3_index, resolution, h3_merge_ground_area_partials(partial_state) AS cell
+      FROM 'out/*.parquet' WHERE partial_state IS NOT NULL GROUP BY ALL);
+```
+
 ## Client Languages (Python, Node.js, R)
 
 These examples load the extension from each language's DuckDB client. For the native

@@ -11,8 +11,11 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{ChunkBlock, MultiResolutionConfig};
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
+use dggs_stream_core::columnar::ground_area::ground_area_schema;
 use dggs_stream_core::columnar::ipc::{write_ipc_stream, write_jsonl_stream, IpcStreamReader};
-use dggs_stream_core::columnar::partitioned::{merge_partial_batches, PARTIAL_STATE_COLUMN};
+use dggs_stream_core::columnar::partitioned::{
+    merge_partial_batches_for, PartialScanKind, PARTIAL_STATE_COLUMN,
+};
 use dggs_stream_core::columnar::{ColumnArray, ColumnSchema, RecordBatch};
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
@@ -26,7 +29,8 @@ pub struct CliMergeOptions {
     /// Partition files written by `ipc --partition`: every partition of one plan, once,
     /// scanned from the same input with the same options and columns.
     pub inputs: Vec<PathBuf>,
-    /// Categorical partitions (also inferred from categorical-only columns).
+    /// Categorical partitions (also inferred from categorical-only columns). Ground-area
+    /// partitions (`--ground-area --partition`) are recognized from their headers.
     pub categorical: bool,
     pub output_format: StreamOutputFormat,
     pub batch_size: usize,
@@ -97,22 +101,39 @@ pub fn merge_partition_files<W: Write>(opts: &CliMergeOptions, writer: &mut W) -
             })
         })
         .unwrap_or(GridKind::H3);
+    let ground_area = headers[0]
+        .scan
+        .get("ground_area")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let continuous = ColumnSchema::continuous_for(grid, &[]);
-    let wide = ColumnSchema::categorical_wide_for(grid);
     let categorical_only = names.iter().any(|n| continuous.index_of(n).is_none());
-    let categorical = opts.categorical || categorical_only;
-    let base = if categorical { &wide } else { &continuous };
+    let (kind, base, what) = if ground_area {
+        if opts.categorical {
+            return Err(DggsStreamError::InvalidParameter(
+                "--categorical cannot merge ground-area partitions".into(),
+            ));
+        }
+        (
+            PartialScanKind::GroundArea,
+            ground_area_schema(grid, false),
+            "ground-area",
+        )
+    } else if opts.categorical || categorical_only {
+        (
+            PartialScanKind::Categorical,
+            ColumnSchema::categorical_wide_for(grid),
+            "categorical",
+        )
+    } else {
+        (PartialScanKind::Continuous, continuous, "continuous")
+    };
     let projection = names
         .iter()
         .map(|n| {
             base.index_of(n).ok_or_else(|| {
                 DggsStreamError::InvalidParameter(format!(
-                    "column '{n}' is not a {} scan column",
-                    if categorical {
-                        "categorical"
-                    } else {
-                        "continuous"
-                    }
+                    "column '{n}' is not a {what} scan column"
                 ))
             })
         })
@@ -129,7 +150,7 @@ pub fn merge_partition_files<W: Write>(opts: &CliMergeOptions, writer: &mut W) -
         merged: VecDeque::new(),
         merge: Some(MergeSpec {
             grid,
-            categorical,
+            kind,
             projection,
             batch_size: opts.batch_size,
             output: header_output_policy(&headers[0].scan),
@@ -247,7 +268,7 @@ fn check_partition_set(paths: &[PathBuf], headers: &[PartitionHeader]) -> Result
 
 struct MergeSpec {
     grid: GridKind,
-    categorical: bool,
+    kind: PartialScanKind,
     projection: Vec<usize>,
     batch_size: usize,
     /// NoData policy, NoData value and decimals of the scan, so merged boundary cells
@@ -308,9 +329,9 @@ impl PartitionMerge {
             // the partial rows.
             let mut config = MultiResolutionConfig::new(vec![8]).with_grid(spec.grid);
             config.apply_output_policy(spec.output);
-            let (_, merged) = merge_partial_batches(
+            let (_, merged) = merge_partial_batches_for(
+                spec.kind,
                 &std::mem::take(&mut self.partials),
-                spec.categorical,
                 &config,
                 Some(&spec.projection),
                 spec.batch_size,

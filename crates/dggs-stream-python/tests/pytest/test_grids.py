@@ -903,8 +903,12 @@ def test_ground_area_scan_raster_validates_when_called(dggs_stream, gradient_tif
         dggs_stream.scan_raster(gradient_tif, ground_area=True, **options)
 
 
-def test_ground_area_rejects_partition(dggs_stream, gradient_tif):
+def test_ground_area_partitions_need_center_assignment(dggs_stream, gradient_tif):
     partition = dggs_stream.plan_partitions(gradient_tif)[0]
     stream = dggs_stream.RasterArrowStream(gradient_tif, ground_area=True, partition=partition)
-    with pytest.raises(RuntimeError, match="ground_area cannot be combined with partitions"):
-        stream.__arrow_c_schema__()
+    assert stream.__arrow_c_schema__() is not None
+    overlay = dggs_stream.RasterArrowStream(
+        gradient_tif, ground_area=True, transfer="overlay", partition=partition
+    )
+    with pytest.raises(RuntimeError, match="center assignment"):
+        overlay.__arrow_c_schema__()
