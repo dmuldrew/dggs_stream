@@ -130,8 +130,6 @@ impl RasterTable for ContinuousTable {
     const NAMES: &'static [&'static str] = &[
         "h3_raster_continuous_aggregate",
         "h3_raster_continuous",
-        // `raster_{grid}` for H3, like `raster_a5`; not the project name.
-        "raster_h3",
     ];
     const FUNCTION: &'static str = "h3_raster_continuous_aggregate";
     const MISSING_BIND_DATA: &'static str = "Missing bind data in init";
@@ -759,7 +757,7 @@ grid_continuous_table!(
 ///
 /// # Safety
 /// `info` must be the valid bind info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_bind(info: duckdb_bind_info) {
+pub unsafe extern "C" fn h3_continuous_bind(info: duckdb_bind_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::bind::<ContinuousTable>(info) }
 }
@@ -768,7 +766,7 @@ pub unsafe extern "C" fn raster_h3_bind(info: duckdb_bind_info) {
 ///
 /// # Safety
 /// `info` must be the valid init info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_init(info: duckdb_init_info) {
+pub unsafe extern "C" fn h3_continuous_init(info: duckdb_init_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::init::<ContinuousTable>(info) }
 }
@@ -777,7 +775,7 @@ pub unsafe extern "C" fn raster_h3_init(info: duckdb_init_info) {
 ///
 /// # Safety
 /// `info` must be the valid init info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_init_local(info: duckdb_init_info) {
+pub unsafe extern "C" fn h3_continuous_init_local(info: duckdb_init_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::init_local(info) }
 }
@@ -787,7 +785,7 @@ pub unsafe extern "C" fn raster_h3_init_local(info: duckdb_init_info) {
 /// # Safety
 /// `info` and `output` must be the handles DuckDB passes to this scan
 /// callback, with `output` laid out as the columns declared at bind time.
-pub unsafe extern "C" fn raster_h3_scan(info: duckdb_function_info, output: duckdb_data_chunk) {
+pub unsafe extern "C" fn h3_continuous_scan(info: duckdb_function_info, output: duckdb_data_chunk) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::scan::<ContinuousTable>(info, output) }
 }
