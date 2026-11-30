@@ -98,6 +98,8 @@ within each feature. Overlapping features retain their separate rows.
 
 Select one integer resolution (default 8) and one of the four [containment modes](../grids.md#polygon-fill)
 with `--containment` (default `center`). The default grid is H3.
+With `--containment full`, S2, HEALPix and A5 can return cells covered jointly by parts
+of one feature that share an edge at ±180°. Holes and gaps still exclude cells.
 
 ## Output Formats
 

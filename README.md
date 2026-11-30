@@ -436,6 +436,8 @@ SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
 
 See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes
 (also available in Python as `dggs_stream.h3_polygon_to_cells`).
+On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
+jointly covered by parts of a feature split at the antimeridian.
 
 **Python / Polars**
 

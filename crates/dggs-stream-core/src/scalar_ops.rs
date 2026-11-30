@@ -349,8 +349,8 @@ pub fn grid_cell_to_parent_u64(grid: GridKind, cell: u64, parent_res: i64) -> Op
 /// of `grid` at `res`, writing them sorted and deduplicated into `out`.
 ///
 /// S2 and HEALPix cells are tested against the polygon in lon/lat degrees, the model
-/// their geometry is published in; a request whose bounding box holds more than
-/// [`H3_POLYGON_TO_CELLS_MAX_CELLS`] cells is rejected before generation.
+/// their geometry is published in. The original polygon bounds are used to check
+/// [`H3_POLYGON_TO_CELLS_MAX_CELLS`] before descent, including for antimeridian splits.
 pub fn grid_polygon_to_cells_wkb_into(
     grid: GridKind,
     wkb: &[u8],
