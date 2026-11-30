@@ -153,7 +153,7 @@ pub unsafe extern "C" fn dggs_stream_py_h3_to_wkb(
 /// On success (`0`) writes a heap array of `*out_len` cells to `*out_cells`; release it with
 /// [`dggs_stream_py_free_cells`]. A NULL `containment` means `contains_centroid`. Other return
 /// codes leave the outputs untouched: `1` invalid geometry or resolution (or an internal
-/// panic), `2` unknown containment mode, `3` more cells than `H3_POLYGON_TO_CELLS_MAX_CELLS`,
+/// panic), `2` unknown containment mode, `3` more cells than `POLYGON_TO_CELLS_MAX_CELLS`,
 /// `-1` NULL pointers.
 ///
 /// # Safety
