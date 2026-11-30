@@ -7,6 +7,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
+use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use h3o::{LatLng, Resolution};
 use helpers::TestGeoTiffBuilder;
@@ -59,12 +60,21 @@ impl Grid {
     }
 }
 
-fn config(bbox: [f64; 4], sampling: SamplingPattern) -> MultiResolutionConfig {
+fn grid_config(
+    grid_kind: GridKind,
+    bbox: [f64; 4],
+    sampling: SamplingPattern,
+) -> MultiResolutionConfig {
     let mut config = MultiResolutionConfig::single(5);
+    config.grid = grid_kind;
     config.resolutions = vec![4, 6];
     config.bbox = Some(bbox);
     config.sampling = sampling;
     config
+}
+
+fn config(bbox: [f64; 4], sampling: SamplingPattern) -> MultiResolutionConfig {
+    grid_config(GridKind::H3, bbox, sampling)
 }
 
 fn continuous_weights(path: &std::path::Path, config: &MultiResolutionConfig) -> Vec<f64> {
@@ -119,7 +129,7 @@ fn assert_weights(actual: &[f64], expected: f64, label: &str) {
     }
 }
 
-fn check_grid(grid: &Grid, bbox: [f64; 4], label: &str) {
+fn check_grid_for(grid: &Grid, bbox: [f64; 4], label: &str, grid_kind: GridKind) {
     let tmp = NamedTempFile::new().unwrap();
     grid.builder()
         .write_f32_fn(tmp.path(), |c, r| (c + r) as f32)
@@ -134,7 +144,7 @@ fn check_grid(grid: &Grid, bbox: [f64; 4], label: &str) {
         ("9point", SamplingPattern::nine_point()),
     ] {
         let expected = grid.expected_weight(&sampling, bbox);
-        let config = config(bbox, sampling);
+        let config = grid_config(grid_kind, bbox, sampling);
         assert_weights(
             &continuous_weights(tmp.path(), &config),
             expected,
@@ -146,6 +156,10 @@ fn check_grid(grid: &Grid, bbox: [f64; 4], label: &str) {
             &format!("{label}/categorical/{name}"),
         );
     }
+}
+
+fn check_grid(grid: &Grid, bbox: [f64; 4], label: &str) {
+    check_grid_for(grid, bbox, label, GridKind::H3);
 }
 
 #[test]
@@ -316,4 +330,18 @@ fn test_extreme_polar_latitudes_clamping() {
     assert!(merc_south.y >= 0.0 && merc_south.y <= 1.0);
     assert!(!merc_north.y.is_nan() && !merc_north.y.is_infinite());
     assert!(!merc_south.y.is_nan() && !merc_south.y.is_infinite());
+}
+
+#[test]
+fn antimeridian_bbox_preserves_weight_on_all_grids() {
+    let grid = Grid {
+        width: 200,
+        height: 20,
+        origin_lon: 170.0,
+        origin_lat: -16.0,
+        pixel: 0.1,
+    };
+    for grid_kind in GridKind::ALL {
+        check_grid_for(&grid, FIJI, &format!("all-grids/{grid_kind}"), grid_kind);
+    }
 }
