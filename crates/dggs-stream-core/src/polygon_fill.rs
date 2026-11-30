@@ -5,13 +5,61 @@
 //! target resolution against the polygon. Tests are planar in lon/lat degrees, the
 //! same model the cell geometry is published in (WKB, GeoParquet, vector tiles).
 
-use geo_types::{MultiPolygon, Polygon};
+use geo::algorithm::orient::{Direction, Orient};
+use geo::{unary_union, MapCoordsInPlace};
+use geo_types::{Coord, MultiPolygon, Polygon};
 
 use crate::grid::GridKind;
 use crate::scalar_ops::{ContainmentMode, PolygonToCellsError, H3_POLYGON_TO_CELLS_MAX_CELLS};
 
 /// `[west, south, east, north]` in degrees; `west..east` may leave `[-180, 180]`.
 type LonLatBox = [f64; 4];
+
+/// Rejoin RFC 7946-style cuts before full containment. An exact exterior edge on
+/// each copy of the antimeridian identifies the parts that can share that boundary.
+pub(crate) fn rejoin_antimeridian(multi: MultiPolygon<f64>) -> MultiPolygon<f64> {
+    if multi.0.len() < 2 {
+        return multi;
+    }
+    let turns: Vec<_> = multi.0.iter().map(antimeridian_turn).collect();
+    if !turns.contains(&Some(0.0)) || !turns.contains(&Some(360.0)) {
+        return multi;
+    }
+
+    let mut seam = Vec::new();
+    let mut other = Vec::new();
+    for (polygon, turn) in multi.0.into_iter().zip(turns) {
+        if let Some(turn) = turn {
+            // Unary union treats holes by winding. Polygon inputs can arrive with
+            // either winding, including different windings across parts.
+            let mut polygon = polygon.orient(Direction::Default);
+            polygon.map_coords_in_place(|Coord { x, y }| Coord { x: x + turn, y });
+            seam.push(polygon);
+        } else {
+            other.push(polygon);
+        }
+    }
+    other.extend(unary_union(&seam).0);
+    MultiPolygon::new(other)
+}
+
+fn antimeridian_turn(polygon: &Polygon<f64>) -> Option<f64> {
+    let exterior = polygon.exterior();
+    let edge = exterior.lines().find(|edge| {
+        edge.start.x.abs() == 180.0 && edge.start.x == edge.end.x && edge.start.y != edge.end.y
+    })?;
+    let seam = edge.start.x;
+    // A part must be on a single side of the cut. Leave out-of-turn or invalid
+    // rings for the backend to handle with its existing validation.
+    if !std::iter::once(exterior)
+        .chain(polygon.interiors())
+        .flat_map(|ring| ring.coords())
+        .all(|c| (-180.0..=180.0).contains(&c.x) && c.x != -seam && (-90.0..=90.0).contains(&c.y))
+    {
+        return None;
+    }
+    Some(if seam < 0.0 { 360.0 } else { 0.0 })
+}
 
 /// Even-odd / intersection slab index along latitude for rings with many edges.
 struct EdgeSlabIndex {
@@ -925,6 +973,110 @@ mod tests {
     fn rect_polygon(w: f64, s: f64, e: f64, n: f64) -> MultiPolygon<f64> {
         let exterior = LineString::from(vec![(w, s), (e, s), (e, n), (w, n), (w, s)]);
         MultiPolygon::new(vec![Polygon::new(exterior, vec![])])
+    }
+
+    #[test]
+    fn split_antimeridian_full_containment_matches_unsplit() {
+        use crate::scalar_ops::grid_polygon_to_cells_wkb_into;
+
+        let unsplit = rect_polygon(130.0, -50.0, 230.0, 50.0);
+        let mut east = rect_polygon(-180.0, -50.0, -130.0, 50.0).0.remove(0);
+        east.exterior_mut(|ring| ring.0.reverse());
+        let west = rect_polygon(130.0, -50.0, 180.0, 50.0).0.remove(0);
+        let split = MultiPolygon::new(vec![east, west.clone()]);
+        // Parts separated by a real longitudinal gap, despite crossing the antimeridian.
+        let gap = MultiPolygon::new(vec![
+            west,
+            rect_polygon(-179.0, -50.0, -130.0, 50.0).0.remove(0),
+        ]);
+        let fill = |grid, res, polygons: &MultiPolygon<f64>| {
+            let mut out = Vec::new();
+            grid_polygon_to_cells_wkb_into(
+                grid,
+                &to_wkb(polygons, true),
+                res,
+                ContainmentMode::ContainsBoundary,
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        for (grid, levels) in [
+            (GridKind::S2, 0..=5),
+            (GridKind::Healpix, 0..=5),
+            (GridKind::A5, 1..=3),
+        ] {
+            let mut saw_gap = false;
+            for level in levels {
+                let expected = fill(grid, level, &unsplit);
+                let actual = fill(grid, level, &split);
+                assert_eq!(actual, expected, "{grid:?} resolution {level}");
+                let with_gap = fill(grid, level, &gap);
+                saw_gap |= expected.iter().any(|cell| !with_gap.contains(cell));
+            }
+            assert!(saw_gap, "{grid:?}: the gap must exclude cells");
+        }
+    }
+
+    #[test]
+    fn antimeridian_notches_rejoin_into_a_hole() {
+        let shell = rect_polygon(130.0, -50.0, 230.0, 50.0).0.remove(0);
+        let hole = rect_polygon(175.0, -5.0, 185.0, 5.0).0.remove(0);
+        let unsplit = MultiPolygon::new(vec![Polygon::new(
+            shell.exterior().clone(),
+            vec![hole.exterior().clone()],
+        )]);
+        let split = MultiPolygon::new(vec![
+            Polygon::new(
+                LineString::from(vec![
+                    (130.0, -50.0),
+                    (180.0, -50.0),
+                    (180.0, -5.0),
+                    (175.0, -5.0),
+                    (175.0, 5.0),
+                    (180.0, 5.0),
+                    (180.0, 50.0),
+                    (130.0, 50.0),
+                ]),
+                vec![],
+            ),
+            Polygon::new(
+                LineString::from(vec![
+                    (-180.0, -50.0),
+                    (-130.0, -50.0),
+                    (-130.0, 50.0),
+                    (-180.0, 50.0),
+                    (-180.0, 5.0),
+                    (-175.0, 5.0),
+                    (-175.0, -5.0),
+                    (-180.0, -5.0),
+                ]),
+                vec![],
+            ),
+        ]);
+        for (grid, level) in [(GridKind::S2, 4), (GridKind::Healpix, 4), (GridKind::A5, 2)] {
+            let fill = |polygons| {
+                let mut out = Vec::new();
+                crate::scalar_ops::grid_polygon_to_cells_into(
+                    grid,
+                    polygons,
+                    level,
+                    ContainmentMode::ContainsBoundary,
+                    &mut out,
+                )
+                .unwrap();
+                out
+            };
+            let expected = fill(unsplit.clone());
+            let no_hole = fill(MultiPolygon::new(vec![shell.clone()]));
+            assert!(
+                no_hole
+                    .iter()
+                    .any(|cell| expected.binary_search(cell).is_err()),
+                "{grid:?}: the hole must exclude cells"
+            );
+            assert_eq!(fill(split.clone()), expected, "{grid:?}");
+        }
     }
 
     #[test]

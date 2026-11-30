@@ -368,6 +368,7 @@ pub fn grid_polygon_to_cells_wkb_into(
 }
 
 /// Fill a WGS84 longitude/latitude multipolygon, replacing the output with sorted, unique cells.
+/// Full containment on S2, HEALPix and A5 rejoins polygon parts cut at the antimeridian.
 pub fn grid_polygon_to_cells_into(
     grid: GridKind,
     multi: geo_types::MultiPolygon<f64>,
@@ -379,7 +380,14 @@ pub fn grid_polygon_to_cells_into(
     if level > grid.max_resolution() {
         return Err(PolygonToCellsError::InvalidResolution(i64::from(level)));
     }
-    let result = match grid.spec().polygon_fill {
+    let backend = grid.spec().polygon_fill;
+    let multi = match (backend, mode) {
+        (PolygonFill::NestedDescent | PolygonFill::A5Native, ContainmentMode::ContainsBoundary) => {
+            crate::polygon_fill::rejoin_antimeridian(multi)
+        }
+        _ => multi,
+    };
+    let result = match backend {
         PolygonFill::H3Tiler => fill_h3(
             multi,
             Resolution::try_from(level).expect("validated H3 resolution"),

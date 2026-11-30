@@ -1128,3 +1128,35 @@ fn polyfill_preserves_feature_ids_and_calls_each_grid() {
     run_err(&["polyfill", s(&input), "-o", s(&dest)], "Polygon");
     assert_eq!(std::fs::read_to_string(dest).unwrap(), "previous output");
 }
+
+#[test]
+fn polyfill_fully_contains_a_cell_across_the_antimeridian() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("antimeridian.geojson");
+    std::fs::write(
+        &input,
+        r#"{"type":"MultiPolygon","coordinates":[
+            [[[130,-50],[180,-50],[180,50],[130,50],[130,-50]]],
+            [[[-180,-50],[-130,-50],[-130,50],[-180,50],[-180,-50]]]
+        ]}"#,
+    )
+    .unwrap();
+    let out = run_ok(&[
+        "polyfill",
+        s(&input),
+        "--grid",
+        "s2",
+        "-r",
+        "0",
+        "--containment",
+        "full",
+    ]);
+    let rows: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let grid = dggs_stream_core::grid::GridKind::S2;
+    let cell = grid.cell_at(0.0, 180.0, 0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][grid.index_column_name()], cell);
+}

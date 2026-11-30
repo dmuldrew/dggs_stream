@@ -417,6 +417,7 @@ dependencies = [
  "criterion",
  "crossbeam-deque",
  "flate2",
+ "geo",
  "geo-types",
  "h3o",
  "healpix",
