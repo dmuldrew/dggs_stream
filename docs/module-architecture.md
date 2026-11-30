@@ -235,5 +235,5 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 
 | File | Responsibility |
 | :--- | :--- |
-| [`mod.rs`](../crates/dggs-stream-core/src/transcode/mod.rs) | Module declarations and public re-exports (`process_parquet_to_pmtiles`, `RowGroupExtent`, `scan_row_group_cell_extent`). |
-| [`parquet_tiler.rs`](../crates/dggs-stream-core/src/transcode/parquet_tiler.rs) | Parquet-to-PMTiles v3 transcoding engine (`process_parquet_to_pmtiles`). Reads pre-aggregated H3 records from Parquet files, pre-scans row group extents, and transcodes them into multi-zoom PMTiles archives using streaming latitude eviction to bound memory. |
+| [`mod.rs`](../crates/dggs-stream-core/src/transcode/mod.rs) | Module declarations and public re-exports (`process_parquet_to_pmtiles`, `RowGroupExtent`, `scan_row_group_h3_extent`). |
+| [`parquet_tiler.rs`](../crates/dggs-stream-core/src/transcode/parquet_tiler.rs) | Parquet-to-PMTiles v3 transcoding engine (`process_parquet_to_pmtiles`). Reads pre-aggregated DGGS records from Parquet files, pre-scans row group extents, and transcodes them into multi-zoom PMTiles archives using streaming latitude eviction to bound memory. |
