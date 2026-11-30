@@ -231,7 +231,7 @@ fn fill_and_spill<A: SpillAccumulator>(make: impl Fn(u64) -> A) -> Metrics {
     let cells = spill_cells();
     let mut map = ShardedResolutionMap::<A>::new();
     for &cell in &cells {
-        map.merge_owned(cell, make(cell));
+        map.merge_owned_h3(cell, make(cell));
     }
     // As in the controller, a resolution that spills stops tracking eviction.
     map.set_eviction_enabled(false);

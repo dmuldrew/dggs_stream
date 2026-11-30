@@ -486,7 +486,7 @@ impl MultiResolutionConfig {
         Self::new(vec![resolution])
     }
 
-    /// Builder helper to select the Discrete Global Grid System (`GridKind::H3` or `GridKind::A5`).
+    /// Builder helper to select the Discrete Global Grid System (H3, A5, S2 or HEALPix).
     pub fn with_grid(mut self, grid: GridKind) -> Self {
         self.grid = grid;
         self

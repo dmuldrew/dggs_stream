@@ -461,7 +461,7 @@ fn reject_compaction<S: RecordStreamer>(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if streamer.compacts_children() {
         return Err(
-            "PMTiles output does not support H3 child compaction; disable \
+            "PMTiles output does not support child-to-parent compaction; disable \
                     compact_children for tiling"
                 .into(),
         );

@@ -227,6 +227,30 @@ fn test_cli_rejects_invalid_arguments() {
 }
 
 #[test]
+fn transcode_args_accept_explicit_grid_and_cell_column() {
+    let args = parse_parquet_to_pmtiles_args(&[
+        "in.parquet".to_string(),
+        "-o".to_string(),
+        "out.pmtiles".to_string(),
+        "--cell-column".to_string(),
+        "cell".to_string(),
+        "--grid".to_string(),
+        "s2".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(args.cell_column.as_deref(), Some("cell"));
+    assert_eq!(args.grid, Some(GridKind::S2));
+    assert!(parse_parquet_to_pmtiles_args(&[
+        "in.parquet".to_string(),
+        "-o".to_string(),
+        "out.pmtiles".to_string(),
+        "--grid".to_string(),
+        "s9".to_string(),
+    ])
+    .is_err());
+}
+
+#[test]
 fn test_cli_a5_ipc_and_jsonl_streaming() {
     let tif = write_test_tif(16, 16, 42.0);
     let args = vec![

@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Parquet-to-PMTiles transcoding no longer treats ambiguous cell columns (`cell`, `hex`, or custom names) as H3 by default. Grid-specific column names still infer their grid; otherwise pass the grid explicitly (`parquet-to-pmtiles --grid`, Python `grid=`, or Rust `process_parquet_to_pmtiles_for`). The CLI option is now `--cell-column` (`--h3-column` remains an alias), and the H3-only DuckDB/legacy converter paths pass H3 explicitly.
 - The CLI library is split into focused modules for streaming orchestration, partition planning/headers, merge, direct exports, argument parsing, and tests; command behavior and public APIs are unchanged.
 - The Apache Arrow C Data/Stream implementation is split into focused `columnar::arrow_c` child modules for schema ownership, array buffer ownership/import validation, stream lifecycle, and tests; ABI behavior and public APIs are unchanged.
 - Remote HTTP range reading is split into focused `raster::http_range` child modules for authentication policy, transport/retry logic, byte caching, source orchestration, and tests; remote read behavior and public APIs are unchanged.

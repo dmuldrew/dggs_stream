@@ -20,6 +20,7 @@ use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::columnar::{
     merge_partial_batches, ColumnArray, PartitionedBatchReader, RecordBatch, PARTIAL_STATE_COLUMN,
 };
+use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
 use dggs_stream_core::transfer::TransferMode;
 
@@ -363,6 +364,29 @@ fn tiled_geographic_continuous_matches_single_scan() {
         } else {
             assert!(run.boundary > 0, "target {target}: no boundary cells");
         }
+    }
+}
+
+#[test]
+fn tiled_geographic_continuous_matches_single_scan_on_all_grids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    let paths = vec![path];
+    // Resolutions are chosen so every grid has several cells inside each raster
+    // partition while still crossing partition boundaries.
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::A5, 11),
+        (GridKind::S2, 13),
+        (GridKind::Healpix, 12),
+    ] {
+        let mut config = MultiResolutionConfig::new(vec![res]);
+        config.grid = grid;
+        let single = single_continuous(&paths, OverlapRule::Cutline, &config);
+        let run = partitioned_continuous(&paths, OverlapRule::Cutline, &config, 3);
+        assert!(run.partitions > 1, "{grid:?} used one partition");
+        assert_same_continuous(&single, &run, &[]);
     }
 }
 

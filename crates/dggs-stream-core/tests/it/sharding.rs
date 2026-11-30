@@ -98,7 +98,7 @@ fn check_merge_and_eviction<A: SpillAccumulator + PartialEq + Debug>(first: A, s
     let mut map = ShardedResolutionMap::new();
     for value in [first, second] {
         for &cell in &cells {
-            map.merge_owned(cell, value.clone());
+            map.merge_owned_h3(cell, value.clone());
         }
     }
     assert_eq!(map.active_cell_count(), cells.len());
@@ -165,7 +165,7 @@ fn test_worker_results_merged_before_watermark_advancement() {
 
     // Merge four worker partials for the same cell.
     for w in 1..=4 {
-        map.merge_owned(cell, ContinuousAccumulator::new(w as f64));
+        map.merge_owned_h3(cell, ContinuousAccumulator::new(w as f64));
     }
     assert_eq!(map.active_cell_count(), 1);
     let acc = map.get(cell).unwrap();

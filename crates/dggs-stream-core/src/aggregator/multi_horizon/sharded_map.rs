@@ -156,7 +156,7 @@ impl LatHistogram {
     }
 }
 
-/// A 32-way hash-partitioned active map and eviction heap for a single H3 resolution.
+/// A 32-way hash-partitioned active map and eviction heap for a single cell-index resolution.
 ///
 /// The controller joins bounded worker waves, merges owned states with budget
 /// checks, and pops completed cells incrementally. Merging and eviction both
@@ -297,10 +297,11 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
         }
     }
 
-    /// Owned merge avoids cloning a large quantile or categorical state.
-    /// Returns the merged accumulator's memory footprint.
-    /// New cells are keyed by latitude ([`compute_h3_cell_south_lat`]).
-    pub fn merge_owned(&mut self, key: u64, acc: A) -> usize {
+    /// H3-only owned merge that computes eviction keys from the cell id.
+    /// Grid-aware callers use [`Self::merge_owned_deferred`] and resolve keys
+    /// with [`crate::grid::GridKind`]; eviction-free callers use
+    /// [`Self::merge_owned_without_eviction`].
+    pub fn merge_owned_h3(&mut self, key: u64, acc: A) -> usize {
         self.merge_owned_with(key, acc, || {
             let south = compute_h3_cell_south_lat(key);
             CellKeys {
@@ -310,8 +311,18 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
         })
     }
 
-    /// [`Self::merge_owned`] taking the cell's eviction keys from `keys`,
-    /// which must return the stream's [`super::eviction_space::EvictionSpace::cell_keys`]
+    /// Owned merge for a map whose eviction tracking has been disabled, so no
+    /// cell geometry or grid-specific key is needed.
+    pub fn merge_owned_without_eviction(&mut self, key: u64, acc: A) -> usize {
+        assert!(
+            !self.track_eviction,
+            "merge_owned_without_eviction requires eviction tracking to be disabled"
+        );
+        self.merge_owned_with(key, acc, || unreachable!("eviction tracking is disabled"))
+    }
+
+    /// Owned merge taking the cell's eviction keys from `keys`, which must
+    /// return the stream's [`super::eviction_space::EvictionSpace::cell_keys_for`]
     /// of `key`. It is called only when the cell is new and eviction is
     /// tracked, so callers can compute the keys ahead of time, off the
     /// merging thread.
@@ -634,7 +645,7 @@ mod tests {
                 ContinuousAccumulator::default()
             };
             acc.update(i as f64);
-            map.merge_owned(cell, acc);
+            map.merge_owned_h3(cell, acc);
             assert_eq!(map.estimated_bytes(), recounted(&map));
         }
         // Pop until shards empty out and are replaced.
@@ -643,7 +654,7 @@ mod tests {
         }
         assert_eq!(map.estimated_bytes(), 0);
         for &cell in &cells[..500] {
-            map.merge_owned(cell, ContinuousAccumulator::new(1.0));
+            map.merge_owned_h3(cell, ContinuousAccumulator::new(1.0));
         }
         map.set_eviction_enabled(false);
         assert_eq!(map.estimated_bytes(), recounted(&map));

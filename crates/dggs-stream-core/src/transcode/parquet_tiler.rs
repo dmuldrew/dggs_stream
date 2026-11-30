@@ -185,8 +185,8 @@ pub fn process_parquet_to_pmtiles<P1: AsRef<Path>, P2: AsRef<Path>>(
 }
 
 /// [`process_parquet_to_pmtiles`] for a file whose cells belong to `grid`. `None` takes
-/// the grid from the cell column's name (`s2_index`, `healpix_hex`, ...), H3 if the name
-/// does not say; pass the grid when the column is named otherwise (`cell`, `id`, ...).
+/// the grid from the cell column's name (`s2_index`, `healpix_hex`, ...) and rejects
+/// ambiguous names (`cell`, `id`, ...); pass the grid for those columns.
 pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
     parquet_path: P1,
     pmtiles_path: P2,
@@ -220,28 +220,67 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 )
             })?
     } else {
-        // With a grid given, prefer its own columns over another grid's.
-        let own = grid_override.and_then(|g| {
+        let generic = || {
+            schema.columns().iter().position(|field| {
+                matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
+            })
+        };
+        let selected = if let Some(g) = grid_override {
+            // With a grid given, prefer its own columns, then generic columns;
+            // never choose another grid's named column or an unrelated property.
             schema
                 .columns()
                 .iter()
                 .position(|field| GridKind::from_cell_column_name(field.name()) == Some(g))
-        });
-        own.or_else(|| {
-            schema.columns().iter().position(|field| {
-                GridKind::from_cell_column_name(field.name()).is_some()
-                    || matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
-            })
-        })
-        .unwrap_or(0)
+                .or_else(generic)
+        } else {
+            // Without one, a grid-specific name anywhere is unambiguous evidence;
+            // use it before generic names, which will fail below without an override.
+            schema
+                .columns()
+                .iter()
+                .position(|field| GridKind::from_cell_column_name(field.name()).is_some())
+                .or_else(generic)
+        };
+        selected.ok_or_else(|| {
+            let available = schema
+                .columns()
+                .iter()
+                .map(|field| field.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                if grid_override.is_some() {
+                    format!(
+                        "No identifiable cell column found in Parquet file; pass the cell column explicitly (available columns: {available})"
+                    )
+                } else {
+                    format!(
+                        "No identifiable cell column found in Parquet file; pass the cell column and grid explicitly (available columns: {available})"
+                    )
+                },
+            )
+        })?
     };
-    let grid = grid_override.unwrap_or_else(|| {
-        schema
-            .columns()
-            .get(cell_col_idx)
-            .and_then(|f| GridKind::from_cell_column_name(f.name()))
-            .unwrap_or(GridKind::H3)
-    });
+    let column_name = schema
+        .columns()
+        .get(cell_col_idx)
+        .map(|field| field.name())
+        .unwrap_or("<unknown>");
+    let grid = match grid_override.or_else(|| GridKind::from_cell_column_name(column_name)) {
+        Some(grid) => grid,
+        None => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "Cell column '{column_name}' does not identify its grid; pass the grid explicitly ({})",
+                    GridKind::EXPECTED
+                ),
+            )
+            .into())
+        }
+    };
 
     // Pre-scan row group extents to compute global bounds and row group horizons
     let mut rg_extents = Vec::with_capacity(num_rgs);

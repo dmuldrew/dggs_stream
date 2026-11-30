@@ -23,8 +23,8 @@ dggs-stream-cli jsonl   <input> [options]        Stream JSONEachRow (NDJSON) to 
 dggs-stream-cli polyfill <input.geojson|-> [options]  Write feature-to-cell rows as JSON Lines
 dggs-stream-cli parquet <input> -o <out> [opts]  Write GeoParquet
 dggs-stream-cli pmtiles <input> -o <out> [opts]  Write a PMTiles v3 archive
-dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out> [--h3-column NAME]
-                                               Transcode any H3-indexed Parquet file to PMTiles v3
+dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out> [--cell-column NAME] [--grid GRID]
+                                               Transcode any cell-indexed Parquet file to PMTiles v3
 dggs-stream-cli plan    <input> [options]        Print partition specs (JSON Lines), see Partitioned scans
 dggs-stream-cli merge   <part>... [options]      Combine partitioned `ipc` outputs into final cells
 ```
@@ -70,7 +70,7 @@ means the raster commands.
 | `--partition <SPEC\|@FILE>` | `ipc` | Scan one partition (see [Partitioned scans](#partitioned-scans)) |
 | `--partition-index <K>` | `ipc` | Line `K` of the plan file given as `--partition @FILE` |
 | `-o, --output <PATH\|->` | all | Output file; `-` or omitted means stdout (required for `parquet`, `pmtiles` and `parquet-to-pmtiles`, which cannot write to stdout) |
-| `--h3-column <NAME>` (alias `--h3-col`) | `parquet-to-pmtiles` | Cell column, integer or hex string, matched case-insensitively (default: the first `{grid}_index` / `{grid}_hex` column, else `h3`, `cell` or `hex`). The grid is read from the column's name (`s2_index`, `healpix_hex`, ...), H3 otherwise |
+| `--cell-column <NAME>` (aliases `--h3-column`, `--h3-col`) | `parquet-to-pmtiles` | Cell column, integer or hex string, matched case-insensitively (default: the first `{grid}_index` / `{grid}_hex` column, else `cell` or `hex`). The grid is read from the column's name (`s2_index`, `healpix_hex`, ...); ambiguous names require `--grid` |
 | `-h, --help` | | Help |
 
 Arguments are validated strictly: unknown flags, missing values, resolutions outside
@@ -189,7 +189,7 @@ the same layout.
 
 ### `parquet-to-pmtiles`
 
-Turns any Parquet file with an H3 column into a PMTiles v3 archive, one hexagon feature per
+Turns any Parquet file with a DGGS cell column into a PMTiles v3 archive, one cell feature per
 row with the other columns as properties, the same transcoder as DuckDB's
 [`h3_parquet_to_pmtiles`](../sql-api-reference.md#parquet-pmtiles-v3-export-h3_parquet_to_pmtilesparquet_path-output_pmtiles-)
 and Python's `parquet_to_pmtiles`. The input can come from `dggs-stream-cli parquet`, or from
@@ -198,11 +198,11 @@ joined or aggregated there before tiling. Zoom levels follow the cells' resoluti
 [PMTiles & Multi-Resolution](../pmtiles.md)). Raster options (`-r`, `--crs`, ...) do not
 apply and are rejected.
 
-Rows whose H3 value is null or not a valid cell are skipped, and their count is reported
+Rows whose cell value is null or invalid for the selected grid are skipped, and their count is reported
 on stderr; nothing is written to stdout.
 
 ```bash
-dggs-stream-cli parquet-to-pmtiles census_h3.parquet -o census_h3.pmtiles --h3-column cell_id
+dggs-stream-cli parquet-to-pmtiles census_h3.parquet -o census_h3.pmtiles --cell-column cell_id --grid h3
 ```
 
 ## Recipes
