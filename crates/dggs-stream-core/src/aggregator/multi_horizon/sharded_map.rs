@@ -321,8 +321,8 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
         self.merge_owned_with(key, acc, || unreachable!("eviction tracking is disabled"))
     }
 
-    /// [`Self::merge_owned`] taking the cell's eviction keys from `keys`,
-    /// which must return the stream's [`super::eviction_space::EvictionSpace::cell_keys`]
+    /// Owned merge taking the cell's eviction keys from `keys`, which must
+    /// return the stream's [`super::eviction_space::EvictionSpace::cell_keys_for`]
     /// of `key`. It is called only when the cell is new and eviction is
     /// tracked, so callers can compute the keys ahead of time, off the
     /// merging thread.
