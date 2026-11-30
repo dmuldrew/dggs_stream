@@ -220,7 +220,7 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 )
             })?
     } else {
-        // With a grid given, prefer its own columns over another grid's.
+        // With a grid given, prefer its own columns, then generic/unknown columns; never choose another grid's named column.
         let own = grid_override.and_then(|g| {
             schema
                 .columns()
@@ -229,9 +229,14 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
         });
         own.or_else(|| {
             schema.columns().iter().position(|field| {
-                GridKind::from_cell_column_name(field.name()).is_some()
-                    || matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
+                matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
             })
+        })
+        .or_else(|| {
+            schema
+                .columns()
+                .iter()
+                .position(|field| GridKind::from_cell_column_name(field.name()).is_none())
         })
         .unwrap_or(0)
     };

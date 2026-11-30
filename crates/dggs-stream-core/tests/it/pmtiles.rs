@@ -445,7 +445,9 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("cells.parquet");
     let output = dir.path().join("cells.pmtiles");
-    let schema = parse_message_type("message cells { REQUIRED INT64 cell; }").unwrap();
+    let schema =
+        parse_message_type("message cells { REQUIRED INT64 h3_index; REQUIRED INT64 cell; }")
+            .unwrap();
     let mut writer = SerializedFileWriter::new(
         File::create(&input).unwrap(),
         schema.into(),
@@ -453,6 +455,12 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
     )
     .unwrap();
     let mut group = writer.next_row_group().unwrap();
+    let h3_cell = 0x8828_3082_81ff_ffff_u64;
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>()
+        .write_batch(&[h3_cell as i64], None, None)
+        .unwrap();
+    col.close().unwrap();
     let mut col = group.next_column().unwrap().unwrap();
     col.typed::<Int64Type>()
         .write_batch(&[cell], None, None)
@@ -474,6 +482,13 @@ fn explicit_grid_transcodes_a_generic_cell_column() {
         read_pmtiles_metadata(output.to_str().unwrap())["grid"],
         "s2"
     );
+    let features = archive_features(&std::fs::read(&output).unwrap());
+    assert!(features
+        .iter()
+        .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{cell:x}")))));
+    assert!(!features
+        .iter()
+        .any(|f| f.properties.get("s2_hex") == Some(&MvtValue::String(format!("{h3_cell:x}")))));
 }
 
 #[test]
