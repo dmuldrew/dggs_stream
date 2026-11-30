@@ -109,7 +109,7 @@ To compare HTTP response bytes, wall time, cell counts, and mean differences on 
 pyramid, run the loopback benchmark with a release build:
 
 ```sh
-python3 scripts/benchmark_cog_overview.py target/release/dggs-stream-cli imagery.tif --resolution 8
+python3 benchmarks/benchmark_cog_overview.py target/release/dggs-stream-cli imagery.tif --resolution 8
 ```
 
 ## Vector polygon fill
