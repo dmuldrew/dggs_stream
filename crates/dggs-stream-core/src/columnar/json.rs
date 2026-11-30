@@ -133,27 +133,33 @@ mod tests {
             ColumnField::new("histogram", ArrowDataType::ValueHistogram, false),
         ]);
         let arc_schema = Arc::new(schema.clone());
-        let mut histogram = HistogramColumn::new(false);
-        histogram.push(&[HistogramEntry {
-            class: 7,
-            lower: 7.0,
-            upper: 7.0,
-            weight: 2.5,
-        }]);
-        histogram.push(&[]);
-        let batch = RecordBatch::try_new(
-            arc_schema,
-            vec![
-                ColumnArray::Int64 {
-                    values: vec![1, 2],
-                    validity: None,
-                },
-                ColumnArray::Histogram(histogram),
-            ],
-        )
-        .unwrap();
+        let batch = |class, entries: &[HistogramEntry]| {
+            let mut histogram = HistogramColumn::new(false);
+            histogram.push(entries);
+            RecordBatch::try_new(
+                Arc::clone(&arc_schema),
+                vec![
+                    ColumnArray::Int64 {
+                        values: vec![class],
+                        validity: None,
+                    },
+                    ColumnArray::Histogram(histogram),
+                ],
+            )
+            .unwrap()
+        };
+        let first = batch(
+            1,
+            &[HistogramEntry {
+                class: 7,
+                lower: 7.0,
+                upper: 7.0,
+                weight: 2.5,
+            }],
+        );
+        let second = batch(2, &[]);
 
-        let json = batches_to_columnar_json(&schema, &[batch]).unwrap();
+        let json = batches_to_columnar_json(&schema, &[first, second]).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             serde_json::json!({
