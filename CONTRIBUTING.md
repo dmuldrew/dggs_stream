@@ -127,7 +127,7 @@ crates/dggs-stream-core/src/
 │   ├── mosaic.rs            # Multi-file mosaic reader & overlap rules
 │   ├── predictor.rs         # Horizontal & floating-point TIFF predictor decoders
 │   ├── prefetch/            # Decode queue, byte budget, buffer pool, decoder cache & readers
-│   ├── remote_prefetch.rs   # Asynchronous range request prefetch queue for COGs
+│   ├── remote_prefetch/     # COG range coalescing, byte budget, workers & prefetch queue
 │   └── mod.rs
 ├── transcode/               # Cross-format dataset transcoding pipelines
 │   ├── parquet_tiler.rs     # Parquet-to-PMTiles conversion with streaming horizon eviction
