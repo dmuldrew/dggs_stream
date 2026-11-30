@@ -1,16 +1,43 @@
 //! Rejoin polygon parts cut at the antimeridian before full-containment fills.
 
+use std::collections::BTreeMap;
+
 use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
-use geo::{unary_union, Area, BoundingRect, Contains, MapCoordsInPlace};
+use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace};
 use geo_types::{Coord, LineString, MultiPolygon, Polygon};
 use rustc_hash::FxHashMap;
 
 pub(crate) type LonLatBox = [f64; 4];
 
 pub(crate) struct JoinedSeam {
-    pub(crate) first_polygon: usize,
-    pub(crate) source_bounds: Vec<LonLatBox>,
+    first_polygon: usize,
+    groups: Vec<SeamGroup>,
+}
+
+struct SeamGroup {
+    end_polygon: usize,
+    source_bounds: Vec<LonLatBox>,
+}
+
+impl JoinedSeam {
+    pub(crate) fn source_bounds_for(&self, polygon: usize) -> Option<&[LonLatBox]> {
+        if polygon < self.first_polygon {
+            return None;
+        }
+        let index = self
+            .groups
+            .partition_point(|group| group.end_polygon <= polygon);
+        self.groups
+            .get(index)
+            .map(|group| group.source_bounds.as_slice())
+    }
+}
+
+struct AlignedPart {
+    polygon: Polygon<f64>,
+    bounds: LonLatBox,
+    east: bool,
 }
 
 /// Rejoin RFC 7946-style cuts before full containment. An exact exterior edge on
@@ -19,59 +46,79 @@ pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<Joine
     if multi.0.len() < 2 {
         return None;
     }
-    let [mut west, mut east] = [Vec::new(), Vec::new()];
+    let mut edges = Vec::new();
+    let mut sides = vec![None; multi.0.len()];
     for (index, polygon) in multi.0.iter().enumerate() {
         let Some(seam) = antimeridian_side(polygon) else {
             continue;
         };
-        let edges = if seam > 0.0 { &mut west } else { &mut east };
+        sides[index] = Some(seam < 0.0);
         edges.extend(
             polygon
                 .exterior()
                 .lines()
-                .filter(|edge| edge.start.x == seam && edge.end.x == seam)
+                .filter(|edge| {
+                    edge.start.x == seam && edge.end.x == seam && edge.start.y != edge.end.y
+                })
                 .map(|edge| SeamEdge {
                     south: edge.start.y.min(edge.end.y),
                     north: edge.start.y.max(edge.end.y),
                     polygon: index,
-                })
-                .filter(|edge| edge.south < edge.north),
+                }),
         );
     }
-    if west.is_empty() || east.is_empty() {
+    if !sides.contains(&Some(false)) || !sides.contains(&Some(true)) {
         return None;
     }
-    let mut turns = vec![None; multi.0.len()];
-    mark_shared_edges(&mut west, &mut east, 0.0, &mut turns);
-    mark_shared_edges(&mut east, &mut west, 360.0, &mut turns);
-    if turns.iter().all(Option::is_none) {
+    let (parents, group_sides) = group_seam_edges(&mut edges, &sides);
+    if !group_sides.contains(&3) {
         return None;
     }
 
-    let mut seam = Vec::new();
+    let mut connected: BTreeMap<_, Vec<AlignedPart>> = BTreeMap::new();
     let mut other = Vec::new();
-    let mut source_bounds = Vec::new();
-    for (polygon, turn) in std::mem::take(&mut multi.0).into_iter().zip(turns) {
-        if let Some(turn) = turn {
-            // Unary union treats holes by winding. Polygon inputs can arrive with
-            // either winding, including different windings across parts.
-            let mut polygon = polygon.orient(Direction::Default);
-            polygon.map_coords_in_place(|Coord { x, y }| Coord { x: x + turn, y });
-            if let Some(bounds) = polygon.exterior().bounding_rect() {
-                let (min, max) = (bounds.min(), bounds.max());
-                source_bounds.push([min.x, min.y, max.x, max.y]);
-            }
-            seam.push(polygon);
-        } else {
+    for (index, polygon) in std::mem::take(&mut multi.0).into_iter().enumerate() {
+        let parent = parents[index];
+        let Some(east) = sides[index].filter(|_| group_sides[parent] == 3) else {
             other.push(polygon);
+            continue;
+        };
+        let mut polygon = polygon.orient(Direction::Default);
+        if east {
+            polygon.map_coords_in_place(|Coord { x, y }| Coord { x: x + 360.0, y });
         }
+        let Some(bounds) = polygon.exterior().bounding_rect() else {
+            other.push(polygon);
+            continue;
+        };
+        let (min, max) = (bounds.min(), bounds.max());
+        connected.entry(parent).or_default().push(AlignedPart {
+            polygon,
+            bounds: [min.x, min.y, max.x, max.y],
+            east,
+        });
     }
+
     let first_polygon = other.len();
-    other.extend(join_seam_edges(&seam).unwrap_or_else(|| unary_union(&seam).0));
+    let mut groups = Vec::new();
+    for (_, mut parts) in connected {
+        let joined = if same_side_intersections(&mut parts) {
+            None
+        } else {
+            join_seam_edges(&parts)
+        };
+        other.extend(
+            joined.unwrap_or_else(|| unary_union(parts.iter().map(|part| &part.polygon)).0),
+        );
+        groups.push(SeamGroup {
+            end_polygon: other.len(),
+            source_bounds: parts.iter().map(|part| part.bounds).collect(),
+        });
+    }
     multi.0 = other;
     Some(JoinedSeam {
         first_polygon,
-        source_bounds,
+        groups,
     })
 }
 
@@ -99,36 +146,60 @@ struct SeamEdge {
     polygon: usize,
 }
 
-/// Mark parts only where opposite seam edges have a positive latitude overlap.
-/// The sweep keeps the farthest end of all opposite edges starting below this
-/// edge's north end. Sorting avoids comparing every pair of edges.
-fn mark_shared_edges(
-    edges: &mut [SeamEdge],
-    opposite: &mut [SeamEdge],
-    turn: f64,
-    turns: &mut [Option<f64>],
-) {
-    edges.sort_unstable_by(|a, b| a.north.total_cmp(&b.north));
-    opposite.sort_unstable_by(|a, b| a.south.total_cmp(&b.south));
-    let mut opposite = opposite.iter().peekable();
-    let mut north = f64::NEG_INFINITY;
+/// Every earlier edge that overlaps the current interval is already connected
+/// to the one reaching farthest north. A polygon with several seam edges can
+/// connect otherwise disjoint latitude bands. Touches at a point do not join.
+fn group_seam_edges(edges: &mut [SeamEdge], sides: &[Option<bool>]) -> (Vec<usize>, Vec<u8>) {
+    edges.sort_unstable_by(|a, b| a.south.total_cmp(&b.south));
+    let mut parents: Vec<_> = (0..sides.len()).collect();
+    let mut farthest: Option<&SeamEdge> = None;
     for edge in edges {
-        while let Some(other) = opposite.next_if(|other| other.south < edge.north) {
-            north = north.max(other.north);
+        if let Some(previous) = farthest.filter(|previous| edge.south < previous.north) {
+            let a = seam_group(&mut parents, previous.polygon);
+            let b = seam_group(&mut parents, edge.polygon);
+            parents[a.max(b)] = a.min(b);
         }
-        if north > edge.south {
-            turns[edge.polygon] = Some(turn);
+        if farthest.is_none_or(|previous| edge.north > previous.north) {
+            farthest = Some(edge);
         }
     }
+    let mut group_sides = vec![0; parents.len()];
+    for (index, side) in sides.iter().enumerate() {
+        if let Some(east) = side {
+            let parent = seam_group(&mut parents, index);
+            parents[index] = parent;
+            group_sides[parent] |= if *east { 2 } else { 1 };
+        }
+    }
+    (parents, group_sides)
+}
+
+fn seam_group(parents: &mut [usize], mut index: usize) -> usize {
+    while parents[index] != index {
+        parents[index] = parents[parents[index]];
+        index = parents[index];
+    }
+    index
+}
+
+fn same_side_intersections(parts: &mut [AlignedPart]) -> bool {
+    parts.sort_unstable_by(|a, b| a.bounds[1].total_cmp(&b.bounds[1]));
+    parts.iter().enumerate().any(|(index, part)| {
+        parts[index + 1..]
+            .iter()
+            .take_while(|other| other.bounds[1] <= part.bounds[3])
+            .any(|other| part.east == other.east && part.polygon.intersects(&other.polygon))
+    })
 }
 
 // On a common turn, valid cut parts can share boundary intervals on the cut.
 // Cancel those intervals and trace the remaining rings using original vertices.
-fn join_seam_edges(parts: &[Polygon<f64>]) -> Option<Vec<Polygon<f64>>> {
+fn join_seam_edges(parts: &[AlignedPart]) -> Option<Vec<Polygon<f64>>> {
     let mut next = FxHashMap::default();
     let mut seam = Vec::new();
     let rings = parts
         .iter()
+        .map(|part| &part.polygon)
         .flat_map(|part| std::iter::once(part.exterior()).chain(part.interiors()));
     for edge in rings.flat_map(LineString::lines) {
         if edge.start == edge.end {

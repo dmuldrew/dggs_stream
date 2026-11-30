@@ -688,9 +688,9 @@ pub(crate) fn fill_nested_grid(
             continue;
         };
         scratch.source_bounds.clear();
-        if let Some(seam) = seam.filter(|seam| index >= seam.first_polygon) {
+        if let Some(bounds) = seam.and_then(|seam| seam.source_bounds_for(index)) {
             scratch.source_bounds.extend(
-                seam.source_bounds
+                bounds
                     .iter()
                     .copied()
                     .filter(|bbox| boxes_overlap(&area.bbox, bbox)),

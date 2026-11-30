@@ -118,7 +118,40 @@ fn rejoined_a5_polygon_keeps_vertices_off_the_antimeridian() {
         expected, simplified,
         "the off-seam vertex changes the great-circle boundary"
     );
-    assert_eq!(full_fill(GridKind::A5, 3, vec![west, east]), expected);
+    let mut split = vec![west, east];
+    assert_eq!(full_fill(GridKind::A5, 3, split.clone()), expected);
+
+    // The southern component touches the first only at (180, 10). It
+    // must not simplify the northern component's densified boundary.
+    let south = vec![
+        Polygon::new(
+            line_string(&[(130.0, -35.0), (180.0, -35.0), (180.0, 10.0)]),
+            vec![],
+        ),
+        Polygon::new(
+            line_string(&[(-180.0, -35.0), (-130.0, -35.0), (-180.0, 10.0)]),
+            vec![],
+        ),
+    ];
+    let mut expected = expected;
+    expected.extend(full_fill(GridKind::A5, 3, south.clone()));
+    split.extend(south);
+    assert_eq!(full_fill(GridKind::A5, 3, split), sorted_unique(expected));
+}
+
+#[test]
+fn overlapping_parts_use_the_union_for_full_containment() {
+    let split = vec![
+        rectangle(130.0, -49.0, 180.0, 7.0),
+        rectangle(130.0, -7.0, 180.0, 49.0),
+        rectangle(-180.0, -49.0, -130.0, 49.0),
+    ];
+    let unsplit = rectangle(130.0, -49.0, 230.0, 49.0);
+    for grid in [GridKind::S2, GridKind::Healpix, GridKind::A5] {
+        let expected = full_fill(grid, 2, vec![unsplit.clone()]);
+        assert!(!expected.is_empty());
+        assert_eq!(full_fill(grid, 2, split.clone()), expected, "{grid:?}");
+    }
 }
 
 #[test]
