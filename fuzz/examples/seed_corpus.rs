@@ -1,4 +1,4 @@
-#[path = "../../crates/dggs-stream-core/tests/it/helpers.rs"]
+#[path = "../../crates/dggs-stream-test-support/src/geotiff.rs"]
 mod helpers;
 
 use std::fs;
