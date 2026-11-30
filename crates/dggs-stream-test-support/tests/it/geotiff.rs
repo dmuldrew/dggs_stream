@@ -1,3 +1,5 @@
+//! Constant GeoTIFF fixture validation.
+
 use std::fs::File;
 
 use dggs_stream_test_support::write_test_tif_at;
