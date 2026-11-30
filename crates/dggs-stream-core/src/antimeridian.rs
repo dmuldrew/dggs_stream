@@ -11,7 +11,7 @@ use geo::algorithm::orient::{Direction, Orient};
 use geo::algorithm::winding_order::{Winding, WindingOrder};
 use geo::{unary_union, Area, BoundingRect, Contains, Intersects, MapCoordsInPlace, Relate};
 use geo_types::{Coord, Line, LineString, MultiPolygon, Point, Polygon, Rect};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) type LonLatBox = [f64; 4];
 
@@ -450,11 +450,14 @@ fn restore_union(
     })?;
     // The overlay grid step is at most 2^-30 of the larger extent.
     let tolerance = (east - west).max(north - south) * f64::powi(2.0, -24);
-    let mut vertices: Vec<_> = stripped
-        .iter()
-        .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-        .flat_map(|ring| ring.0.iter().copied())
-        .collect();
+    let mut vertices = Vec::new();
+    let mut vertex_sources = FxHashSet::default();
+    for (source, polygon) in stripped.iter().enumerate() {
+        for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+            vertices.extend(ring.0.iter().copied());
+            vertex_sources.extend(ring.0.iter().map(|&vertex| (vertex_key(vertex), source)));
+        }
+    }
     vertices.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     vertices.dedup();
     let near = |west: f64, east: f64| {
@@ -464,15 +467,17 @@ fn restore_union(
     };
     let mut exposure = FxHashMap::default();
     let mut is_exposed = |vertex: Coord<f64>| {
-        // A vertex strictly inside any source part is inside the union too.
-        // Nearness to an overlay edge alone is insufficient to restore it.
-        *exposure.entry(vertex_key(vertex)).or_insert_with(|| {
-            !parts.iter().any(|part| {
+        // A vertex strictly inside another part is inside the union too. Skip
+        // its source rings, where its boundary position is already known.
+        let key = vertex_key(vertex);
+        *exposure.entry(key).or_insert_with(|| {
+            !parts.iter().enumerate().any(|(source, part)| {
                 let [west, south, east, north] = part.bounds;
                 west < vertex.x
                     && vertex.x < east
                     && south < vertex.y
                     && vertex.y < north
+                    && !vertex_sources.contains(&(key, source))
                     && part.polygon.contains(&Point::from(vertex))
             })
         })
@@ -665,8 +670,6 @@ fn remove_cut_vertices(ring: &[Coord<f64>]) -> LineString<f64> {
 
 #[cfg(test)]
 mod tests {
-    use rustc_hash::FxHashSet;
-
     use super::*;
 
     fn brute_force(multi: &MultiPolygon<f64>) -> (bool, FxHashSet<(usize, usize)>) {
