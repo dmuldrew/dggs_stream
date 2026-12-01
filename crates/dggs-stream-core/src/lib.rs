@@ -14,7 +14,7 @@ pub mod columnar;
 pub mod crs;
 /// Shared zero-allocation hexadecimal formatting and WKB geometry encoding utilities.
 pub mod encoding;
-/// Environment variables under the `DGGS_STREAM_` prefix, with `RASTER_H3_` as a fallback.
+/// Environment variables under the `DGGS_STREAM_` prefix.
 pub mod env;
 /// Crate-wide error handling types and result alias.
 pub mod error;
