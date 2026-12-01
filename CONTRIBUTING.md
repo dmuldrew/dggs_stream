@@ -327,3 +327,7 @@ All engines use certified horizon eviction where available and a configurable ag
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+
+### Retired project name guard
+
+Run `python3 scripts/check_renames.py` before submitting changes. CI checks tracked UTF-8 text and paths, including documentation-only changes. The changelog is historical; migration notices and negative regression tests use exact-line exceptions in `scripts/rename_allowlist.json`. Temporary exceptions for pending rename PRs must be removed after those PRs merge. Do not add exceptions for new production aliases. Genuine grid-specific H3 APIs are not restricted.
