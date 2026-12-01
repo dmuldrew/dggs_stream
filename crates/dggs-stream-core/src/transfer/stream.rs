@@ -41,9 +41,9 @@ use planning::{
     plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, WindowCols,
 };
 use workers::{
-    clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, CellOutcome,
-    CellWorkerScratch, InterpBlockCtx, InterpOutcome, OnDemandWindows, OverlapRun, OverlayBlockCtx,
-    OverlayGeometry,
+    clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
+    CellOutcome, CellWorkerScratch, InterpBlockCtx, InterpOutcome, OnDemandWindows, OverlapRun,
+    OverlayBlockCtx, OverlayGeometry,
 };
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
@@ -123,43 +123,34 @@ fn shared_bounds_in_pixels(tile: &TileDescriptor, bounds: &[[f64; 4]]) -> Option
     Some(rects)
 }
 
-/// Rejection bounds of the other tiles whose footprint may meet a window of tile
-/// `tile_idx`, so points in the window may belong to them. Each tile's rejection bounds
-/// contain every point it [contains](TileDescriptor::contains). Conservative: when the
-/// window's extent wraps, spans every longitude or cannot be computed, or a tile's bounds
-/// are not ordered, every other tile's bounds are returned (whole-globe for the latter).
-fn other_tiles_meeting_window(
+/// The rejection bounds among `bounds` that may meet a window of tile `tile_idx`, so
+/// points in the window may belong to their tiles. Each tile's rejection bounds contain
+/// every point it [contains](TileDescriptor::contains). Conservative: when the window's
+/// extent wraps, spans every longitude or cannot be computed, every bound is returned,
+/// and unordered bounds become the whole globe.
+fn bounds_meeting_window(
     mosaic: &MosaicReader,
     tile_idx: usize,
     rows: &Range<u32>,
     cols: &Range<u32>,
+    bounds: impl Iterator<Item = [f64; 4]>,
 ) -> Vec<[f64; 4]> {
     const WORLD: [f64; 4] = [-540.0, -90.0, 540.0, 90.0];
     // False for NaN as well as reversed bounds.
     let ordered = |lo: f64, hi: f64| lo <= hi;
-    let bounds = |tile: &TileDescriptor| {
-        let b = tile.crs_transformer.rejection_bounds(tile.bounds_wgs84);
+    let bounds = bounds.map(|b| {
         if ordered(b[0], b[2]) && ordered(b[1], b[3]) {
             b
         } else {
             WORLD
         }
-    };
-    let others = || {
-        mosaic
-            .tiles
-            .iter()
-            .enumerate()
-            .filter(move |&(idx, _)| idx != tile_idx)
-            .map(|(_, tile)| tile)
-    };
+    });
     let extent = raw_block_extent(&mosaic.tiles[tile_idx], rows, cols)
         .filter(|e| !e.full_lon && ordered(e.west, e.east) && ordered(e.south, e.north));
     let Some(e) = extent else {
-        return others().map(bounds).collect();
+        return bounds.collect();
     };
-    others()
-        .map(bounds)
+    bounds
         .filter(|&[w, s, east, n]| {
             // The extent's longitudes are offsets from its centre. Either extent may sit on
             // another longitude branch.
@@ -821,13 +812,34 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let periodic_lon = periodic_longitude_bounds(tile).is_some();
         let histogram_bins_arc = self.histogram_bins.clone();
         let remapper_arc = self.remapper.clone();
-        let shared_bounds = if mosaic.tiles.len() > 1 && mosaic.overlap_rule != OverlapRule::Average
-        {
-            other_tiles_meeting_window(&mosaic, block.tile, &window.rows(), &window_cols.cols)
+        // Other retained tiles, and files outside the bbox, whose bounds meet the window.
+        let (shared_bounds, context_bounds) = if single_owner_mosaic(&mosaic) {
+            let rows = window.rows();
+            let retained = mosaic
+                .tiles
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| idx != block.tile)
+                .map(|(_, t)| t.crs_transformer.rejection_bounds(t.bounds_wgs84));
+            (
+                bounds_meeting_window(&mosaic, block.tile, &rows, &window_cols.cols, retained),
+                bounds_meeting_window(
+                    &mosaic,
+                    block.tile,
+                    &rows,
+                    &window_cols.cols,
+                    mosaic.context_bounds().map(|(_, b)| b),
+                ),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let shared_pixels = shared_bounds_in_pixels(tile, &shared_bounds);
+        let all_bounds: Vec<[f64; 4]> = shared_bounds
+            .iter()
+            .chain(&context_bounds)
+            .copied()
+            .collect();
+        let shared_pixels = shared_bounds_in_pixels(tile, &all_bounds);
         let ctx = InterpBlockCtx {
             grid: self.grid,
             mosaic: &mosaic,
@@ -844,6 +856,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             loaded_cols: window_cols.cols.clone(),
             tile_wraps: wraps_longitude(tile),
             shared_bounds: &shared_bounds,
+            context_bounds: &context_bounds,
             shared_pixels: shared_pixels.as_deref(),
             rows: block.rows.clone(),
             cols: block.cols.clone(),

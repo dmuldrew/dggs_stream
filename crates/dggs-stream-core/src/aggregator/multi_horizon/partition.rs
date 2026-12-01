@@ -335,6 +335,7 @@ pub(crate) fn restrict_mosaic(
             .collect(),
         max_samples_per_pixel: mosaic.max_samples_per_pixel,
         bbox: mosaic.bbox,
+        context: std::sync::Arc::clone(&mosaic.context),
     })
 }
 
