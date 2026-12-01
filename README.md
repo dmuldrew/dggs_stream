@@ -583,7 +583,8 @@ To round merged cells as a scan with `decimals` rounds its other rows, give the 
 same value: `merge_partials(..., decimals=2)` in Python, or the second argument of DuckDB's
 merge aggregates (`h3_merge_partials(partial_state, 2)`); the CLI `merge` reads it from the
 partition files. Without it, Python and DuckDB return unrounded statistics. DuckDB's
-aggregates apply no value filters, so filter merged rows there yourself.
+aggregates apply no value filters, so filter merged rows there yourself, on the unrounded
+statistics, as the scans do.
 
 In Rust the same steps are `plan_partitions`, `MultiResolutionConfig::partition` and
 `PartialMerger` (DataFusion providers: `plan_partitions` / `with_partition`). See

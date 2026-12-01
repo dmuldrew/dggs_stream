@@ -409,13 +409,18 @@ impl<S: MergeState> Merged<S> {
     }
 }
 
+/// The `decimals` two parts of one cell share. A NULL `decimals` (no rounding) differs
+/// from every number, so a cell cannot mix rounded and unrounded rows.
 fn same_decimals(a: Option<u8>, b: Option<u8>) -> Result<Option<u8>> {
-    match (a, b) {
-        (Some(x), Some(y)) if x != y => Err(crate::error::DggsStreamError::InvalidParameter(
-            format!("decimals must be the same for every row of a cell, got {x} and {y}"),
-        )),
-        (a, b) => Ok(a.or(b)),
+    if a == b {
+        return Ok(a);
     }
+    let show = |d: Option<u8>| d.map_or_else(|| "NULL".to_owned(), |d| d.to_string());
+    Err(crate::error::DggsStreamError::InvalidParameter(format!(
+        "decimals must be the same for every row of a cell, got {} and {}",
+        show(a),
+        show(b)
+    )))
 }
 
 /// # Safety
@@ -463,7 +468,8 @@ impl MergeState for ContinuousAccumulator {
             }
             let s = policy.continuous(self);
             put_opt(c[0], row, s.mean);
-            put_opt(c[1], row, s.stddev);
+            // As the scan writes it: no standard deviation is NaN, not NULL.
+            put(c[1], row, s.stddev.unwrap_or(f64::NAN));
             put(c[2], row, s.count);
             put_opt(c[3], row, s.min);
             put_opt(c[4], row, s.max);

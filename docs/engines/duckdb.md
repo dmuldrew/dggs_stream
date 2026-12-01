@@ -520,7 +520,9 @@ FROM (SELECT h3_index, resolution, h3_merge_partials(partial_state) AS cell
 other rows (means, spreads, extremes, sums, fractions, entropies and areas, but not counts).
 Without it the aggregates return unrounded statistics. Value filters
 (`min_count`, `min_mean`, ...) on a partitioned scan apply to final rows only; filter the
-merged rows for the same result. `partition` cannot be combined with `quantiles` or the long
+merged rows for the same result. The scans filter before rounding, so test the bounds on the
+one-argument form (e.g. `HAVING h3_merge_partials(partial_state).mean >= 20`) and take the
+values from the rounded one: a rounded mean of 20 can come from 19.6. `partition` cannot be combined with `quantiles` or the long
 categorical format, and table function arguments are constants, so the fan-out over specs
 runs in the client or orchestrator. See [Partitioned scans](core.md#partitioned-scans).
 

@@ -698,18 +698,23 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
         "true",
         "merged rows are not rounded as the single scan with decimals := 0"
     );
-    // Rows of one cell must agree on `decimals`.
-    let err = try_query_cli(
-        &duckdb.cli,
-        &format!(
-            "LOAD {ext}; SELECT h3_merge_ground_area_partials(partial_state, d) FROM \
-             (SELECT partial_state, row_number() OVER () % 2 AS d FROM ({parts}) \
-              WHERE partial_state IS NOT NULL)",
-            ext = quoted(&duckdb.extension),
-        ),
-    )
-    .unwrap_err();
-    assert!(err.contains("decimals must be the same"), "{err}");
+    // Rows of one cell must agree on `decimals`; NULL (no rounding) differs from a number.
+    for d in [
+        "row_number() OVER () % 2",
+        "CASE WHEN row_number() OVER () % 2 = 0 THEN 0 END",
+    ] {
+        let err = try_query_cli(
+            &duckdb.cli,
+            &format!(
+                "LOAD {ext}; SELECT h3_merge_ground_area_partials(partial_state, d) FROM \
+                 (SELECT partial_state, {d} AS d FROM ({parts}) \
+                  WHERE partial_state IS NOT NULL)",
+                ext = quoted(&duckdb.extension),
+            ),
+        )
+        .unwrap_err();
+        assert!(err.contains("decimals must be the same"), "{d}: {err}");
+    }
     // Only the selected columns (and COUNT(*)) still work on a partitioned scan.
     let spec = &specs[0];
     let total: usize = duckdb
