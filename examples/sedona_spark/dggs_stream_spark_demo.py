@@ -256,7 +256,7 @@ def main() -> None:
 
     paths = sorted({p for pattern in args.paths for p in (glob.glob(pattern) or [pattern])})
     if not paths:
-        sample = os.path.join(tempfile.gettempdir(), "raster_h3_demo_terrain.tif")
+        sample = os.path.join(tempfile.gettempdir(), "dggs_stream_demo_terrain.tif")
         if not os.path.exists(sample):
             write_sample(sample)
         paths = [sample]
