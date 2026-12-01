@@ -3353,6 +3353,50 @@ fn interpolate_subcell_sampling_matches_a_single_raster_across_mosaic_tiles() {
 }
 
 #[test]
+fn interpolate_subcell_samples_cross_the_antimeridian_between_mercator_files() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+
+    // Two Web Mercator files meeting at the antimeridian, neither spanning 360°. A cell
+    // centred next to it on either side reads its samples across it from the other file
+    // at the longitude one turn away, so it keeps every sample.
+    const HALF: f64 = 20_037_508.342_789_244;
+    let file = |x0: f64, value: f32| {
+        TestGeoTiffBuilder::new(64, 32)
+            .origin(x0, 16_000.0)
+            .pixel_size(1_000.0)
+            .epsg(3857)
+            .create_f32_tempfile(move |_, _| value)
+    };
+    let (_w, west) = file(HALF - 64_000.0, 10.0);
+    let (_e, east) = file(-HALF, 50.0);
+    for rule in [OverlapRule::First, OverlapRule::Cutline] {
+        let mut cfg = config(
+            GridKind::H3,
+            6,
+            TransferMode::Interpolate(Interpolation::Nearest),
+        );
+        cfg.sampling = SamplingPattern::sixteen_point();
+        let mosaic = MosaicReader::open(&[west.clone(), east.clone()], None, None, rule).unwrap();
+        let cells =
+            collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
+        let mut seam = 0;
+        let mut mixed = 0;
+        for (cell, acc) in &cells {
+            let (lat, lng) = GridKind::H3.center_lat_lng(*cell).unwrap();
+            // Away from the files' north, south and outer edges.
+            if lat.abs() > 0.06 || 180.0 - lng.abs() > 0.25 {
+                continue;
+            }
+            seam += 1;
+            assert_eq!(acc.count, 1.0, "{rule:?} {cell:x} at ({lng}, {lat})");
+            mixed += usize::from(acc.min == 10.0 && acc.max == 50.0);
+        }
+        assert!(seam > 0, "{rule:?}: no cells by the antimeridian");
+        assert!(mixed > 0, "{rule:?}: no cell drew from both files");
+    }
+}
+
+#[test]
 fn interpolate_subcell_samples_follow_the_overlap_rule() {
     use dggs_stream_core::aggregator::SamplingPattern;
 

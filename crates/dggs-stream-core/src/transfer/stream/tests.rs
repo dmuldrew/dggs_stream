@@ -1,3 +1,4 @@
+use super::workers::{row_bands, sample_owner};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
@@ -952,4 +953,57 @@ fn seam_windows_of_global_rasters_read_both_edges_and_skip_the_middle() {
     assert!(chunk_col_in_gap(8, 10, 100, gap.as_ref()));
     assert!(!chunk_col_in_gap(9, 10, 100, gap.as_ref()));
     assert!(!chunk_col_in_gap(5, 10, 100, None));
+}
+
+#[test]
+fn deferred_samples_at_a_shared_file_edge_come_from_the_file_with_a_pixel_there() {
+    // Two 4-column files meeting at 1°E. Footprints include their east edge, pixels do
+    // not: under `First` the west file wins the edge point but has no pixel there.
+    let west = geographic_raster(4, 4, (0.0, 1.0), (0.25, 0.25), |_, _| 10.0);
+    let east = geographic_raster(4, 4, (1.0, 1.0), (0.25, 0.25), |_, _| 50.0);
+    for rule in [OverlapRule::First, OverlapRule::Cutline] {
+        let mosaic = MosaicReader::open(
+            &[west.path().to_owned(), east.path().to_owned()],
+            None,
+            None,
+            rule,
+        )
+        .unwrap();
+        // The edge point is column 0 of the east file, from either centre tile.
+        let (idx, col, row) = sample_owner(&mosaic, 0, None, 1.0, 0.5).unwrap();
+        assert_eq!((idx, col), (1, 0.0), "{rule:?}");
+        assert!((row - 2.0).abs() < 1e-9);
+        assert_eq!(
+            sample_owner(&mosaic, 1, Some((0.0, 2.0)), 1.0, 0.5),
+            Some((1, 0.0, 2.0)),
+            "{rule:?}"
+        );
+        // Inside a file, the file itself; off both, nothing.
+        assert_eq!(
+            sample_owner(&mosaic, 1, None, 0.5, 0.5).map(|s| s.0),
+            Some(0)
+        );
+        assert_eq!(sample_owner(&mosaic, 0, None, 3.0, 0.5), None);
+    }
+}
+
+#[test]
+fn row_bands_keep_each_on_demand_window_within_the_row_budget() {
+    let rows = [0.5, 3.2, 40.0, 41.7, 300.1, 300.9, 301.4];
+    for (method, cap) in [(Interpolation::Nearest, 8), (Interpolation::Lanczos, 16)] {
+        let bands = row_bands(&rows, method, cap);
+        // Distant samples never share a window.
+        assert_eq!(bands, vec![0..2, 2..4, 4..7], "{method:?}");
+        for band in bands {
+            let lo = rows[band.start].floor() as i64 - i64::from(method.margin()) - 1;
+            let hi = rows[band.end - 1].floor() as i64 + i64::from(method.margin()) + 1;
+            assert!(hi - lo < cap, "{method:?}: {band:?}");
+        }
+    }
+    // A cap narrower than one sample's taps still reads each sample once.
+    assert_eq!(
+        row_bands(&rows[..2], Interpolation::Lanczos, 1),
+        vec![0..1, 1..2]
+    );
+    assert!(row_bands(&[], Interpolation::Nearest, 8).is_empty());
 }

@@ -313,22 +313,34 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     }
 }
 
-/// Windows and chunk caches, per tile, for samples read outside a block's window.
+/// Windows and chunk caches for samples read outside a block's window, for the two
+/// tiles used most recently: a cell straddling a file edge alternates between two.
 #[derive(Default)]
 pub(super) struct OnDemandWindows {
+    /// Least recently used first.
     tiles: Vec<OnDemandTile>,
+    profile: Option<Arc<crate::run_profile::RunProfile>>,
 }
 
-#[derive(Default)]
 struct OnDemandTile {
+    tile_idx: usize,
     cache: ChunkCache,
-    /// The last window read, reused while it covers the next cell's samples.
+    /// The last window read, reused while it covers the next request.
     window: Option<(Range<u32>, Range<u32>, RowWindow)>,
 }
 
 impl OnDemandWindows {
-    /// A window of tile `tile_idx` covering `rows` and `cols`. Reads whole chunks, so
-    /// neighbouring deferred cells usually reuse it.
+    const TILES: usize = 2;
+
+    pub(super) fn new(profile: Option<Arc<crate::run_profile::RunProfile>>) -> Self {
+        Self {
+            tiles: Vec::new(),
+            profile,
+        }
+    }
+
+    /// A window of tile `tile_idx` covering `rows` and `cols`. Reads whole chunks where
+    /// that stays within the row budget, so neighbouring deferred cells usually reuse it.
     fn window(
         &mut self,
         mosaic: &MosaicReader,
@@ -338,11 +350,24 @@ impl OnDemandWindows {
         rows: Range<u32>,
         cols: Range<u32>,
     ) -> Result<&RowWindow> {
-        if self.tiles.len() < mosaic.tiles.len() {
-            self.tiles
-                .resize_with(mosaic.tiles.len(), OnDemandTile::default);
-        }
-        let slot = &mut self.tiles[tile_idx];
+        let slot = match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
+            Some(pos) => {
+                let entry = self.tiles.remove(pos);
+                self.tiles.push(entry);
+                self.tiles.last_mut().expect("just pushed")
+            }
+            None => {
+                if self.tiles.len() == Self::TILES {
+                    self.tiles.remove(0);
+                }
+                self.tiles.push(OnDemandTile {
+                    tile_idx,
+                    cache: ChunkCache::default(),
+                    window: None,
+                });
+                self.tiles.last_mut().expect("just pushed")
+            }
+        };
         let covers = |(r, c, _): &(Range<u32>, Range<u32>, RowWindow)| {
             r.start <= rows.start && rows.end <= r.end && c.start <= cols.start && cols.end <= c.end
         };
@@ -354,7 +379,13 @@ impl OnDemandWindows {
                 let size = size.max(1);
                 (r.start / size * size)..r.end.div_ceil(size).saturating_mul(size).min(limit)
             };
-            let rows = snap(&rows, layout.chunk_height, meta.height);
+            let snapped_rows = snap(&rows, layout.chunk_height, meta.height);
+            let cap = on_demand_row_cap(meta.width, bands.len()) as usize;
+            let rows = if snapped_rows.len() <= cap.max(rows.len()) {
+                snapped_rows
+            } else {
+                rows
+            };
             let cols = snap(&cols, layout.chunk_width, meta.width);
             slot.window = None;
             let window = RowWindow::load_bands(
@@ -365,12 +396,68 @@ impl OnDemandWindows {
                 cols.clone(),
                 &mut slot.cache,
                 None,
-                None,
+                self.profile.as_deref(),
             )?;
             slot.window = Some((rows, cols, window));
         }
         Ok(&slot.window.as_ref().expect("loaded above").2)
     }
+}
+
+/// The tile a sample at `(lon, lat)` is read from, and its pixel position there, under a
+/// `First` or `Cutline` mosaic. Only tiles with a pixel at the point are candidates:
+/// footprints include their right and bottom edges, pixels do not, so the tile the
+/// overlap rule picks may hold no pixel at an exact shared edge, and the next candidate
+/// takes the sample. `centre_px` is the sample's position in tile `centre`, if it is on
+/// that tile's pixels, and is used as is.
+pub(super) fn sample_owner(
+    mosaic: &MosaicReader,
+    centre: usize,
+    centre_px: Option<(f64, f64)>,
+    lon: f64,
+    lat: f64,
+) -> Option<(usize, f64, f64)> {
+    let candidates: Vec<(usize, f64, f64)> = (0..mosaic.tiles.len())
+        .filter_map(|idx| {
+            if idx == centre {
+                return centre_px.map(|(c, r)| (idx, c, r));
+            }
+            let tile = &mosaic.tiles[idx];
+            if !tile.contains(lon, lat) {
+                return None;
+            }
+            to_pixel_in_tile(tile, lon, lat).map(|(c, r)| (idx, c, r))
+        })
+        .collect();
+    candidates
+        .iter()
+        .find(|&&(idx, _, _)| mosaic.is_point_owned_by(idx, lon, lat))
+        .or(candidates.first())
+        .copied()
+}
+
+/// Split samples sorted by row into runs whose kernel taps span fewer than `cap` rows,
+/// so each run fits one on-demand window. A single sample always forms a run.
+pub(super) fn row_bands(rows: &[f64], method: Interpolation, cap: i64) -> Vec<Range<usize>> {
+    let mut bands = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        let (r0, _) = tap_span(rows[start], method);
+        let mut end = start + 1;
+        while end < rows.len() && tap_span(rows[end], method).1 - r0 < cap {
+            end += 1;
+        }
+        bands.push(start..end);
+        start = end;
+    }
+    bands
+}
+
+/// Most rows an on-demand window holds: the row budget of an ordinary block window
+/// (see `interpolate_reach`), so deferred cells never need more memory than blocks do.
+fn on_demand_row_cap(width: u32, band_count: usize) -> i64 {
+    let rows = MAX_WINDOW_VALUES / band_count.max(1) / (width.max(1) as usize) / 4;
+    rows.max(16) as i64
 }
 
 /// Evaluate a cell [`interpolate_cell`] deferred: each sample is read from the tile that
@@ -409,28 +496,20 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
                 sc
             };
             let on_tile = sc >= 0.0 && sr >= 0.0 && sc < width && sr < height;
-            if ctx.mosaic.tiles.len() == 1 || !(single_owner || !on_tile) {
+            // Under `average` a cell is deferred only for its own tile's data.
+            if ctx.mosaic.tiles.len() == 1 || !single_owner {
                 return on_tile.then_some((ctx.tile_idx, sc, sr));
             }
             let Some((lon, lat)) = pixel_lon_lat(ctx.tile, sc, sr) else {
                 return on_tile.then_some((ctx.tile_idx, sc, sr));
             };
-            if on_tile && ctx.mosaic.is_point_owned_by(ctx.tile_idx, lon, lat) {
-                return Some((ctx.tile_idx, sc, sr));
-            }
-            let owner = (0..ctx.mosaic.tiles.len()).find(|&idx| {
-                idx != ctx.tile_idx
-                    && ctx.mosaic.tiles[idx].contains(lon, lat)
-                    && ctx.mosaic.is_point_owned_by(idx, lon, lat)
-            })?;
-            let tile = &ctx.mosaic.tiles[owner];
-            let ((c, r), _) = to_pixel_with_turn(tile, lon, lat)?;
-            let c = if wraps_longitude(tile) {
-                crate::transfer::interp::wrap_col(c, f64::from(tile.reader.metadata.width))
-            } else {
-                c
-            };
-            Some((owner, c, r))
+            sample_owner(
+                ctx.mosaic,
+                ctx.tile_idx,
+                on_tile.then_some((sc, sr)),
+                lon,
+                lat,
+            )
         })
         .collect();
     let mut values = vec![None; sources.len()];
@@ -439,30 +518,41 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
     tiles.dedup();
     for tile_idx in tiles {
         let tile = &ctx.mosaic.tiles[tile_idx];
-        let (tw, th) = (
-            i64::from(tile.reader.metadata.width),
-            i64::from(tile.reader.metadata.height),
-        );
-        let (mut r0, mut r1, mut c0, mut c1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
-        for &(_, c, r) in sources.iter().flatten().filter(|s| s.0 == tile_idx) {
-            let (a, b) = tap_span(r, ctx.method);
-            (r0, r1) = (r0.min(a), r1.max(b));
-            let (a, b) = tap_span(c, ctx.method);
-            (c0, c1) = (c0.min(a), c1.max(b));
-        }
-        let wrap = wraps_longitude(tile) && (c0 < 0 || c1 >= tw);
-        let cols = if wrap {
-            0..tw as u32
-        } else {
-            c0.clamp(0, tw - 1) as u32..(c1.clamp(0, tw - 1) + 1) as u32
-        };
-        let rows = r0.clamp(0, th - 1) as u32..(r1.clamp(0, th - 1) + 1) as u32;
-        let window = on_demand.window(ctx.mosaic, tile_idx, bands, selection, rows, cols)?;
-        for (value, source) in values.iter_mut().zip(&sources) {
-            if let Some((idx, c, r)) = *source {
-                if idx == tile_idx {
-                    *value = interpolate_wrapping(window, ctx.method, c, r, wrap);
-                }
+        let meta = &tile.reader.metadata;
+        let (tw, th) = (i64::from(meta.width), i64::from(meta.height));
+        // This tile's samples by row, read in bands of at most `cap` rows, so a sparse
+        // stencil never loads the rows between its distant samples.
+        let mut here: Vec<(usize, f64, f64)> = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.filter(|s| s.0 == tile_idx).map(|(_, c, r)| (i, c, r)))
+            .collect();
+        here.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let cap = on_demand_row_cap(meta.width, bands.len());
+        let sample_rows: Vec<f64> = here.iter().map(|s| s.2).collect();
+        for range in row_bands(&sample_rows, ctx.method, cap) {
+            let band = &here[range];
+            let r0 = tap_span(band[0].2, ctx.method).0;
+            let r1 = band
+                .iter()
+                .map(|s| tap_span(s.2, ctx.method).1)
+                .max()
+                .unwrap_or(r0);
+            let (mut c0, mut c1) = (i64::MAX, i64::MIN);
+            for &(_, c, _) in band {
+                let (a, b) = tap_span(c, ctx.method);
+                (c0, c1) = (c0.min(a), c1.max(b));
+            }
+            let wrap = wraps_longitude(tile) && (c0 < 0 || c1 >= tw);
+            let cols = if wrap {
+                0..tw as u32
+            } else {
+                c0.clamp(0, tw - 1) as u32..(c1.clamp(0, tw - 1) + 1) as u32
+            };
+            let rows = r0.clamp(0, th - 1) as u32..(r1.clamp(0, th - 1) + 1) as u32;
+            let window = on_demand.window(ctx.mosaic, tile_idx, bands, selection, rows, cols)?;
+            for &(i, c, r) in band {
+                values[i] = interpolate_wrapping(window, ctx.method, c, r, wrap);
             }
         }
     }

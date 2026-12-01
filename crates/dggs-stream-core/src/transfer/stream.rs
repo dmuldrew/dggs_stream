@@ -33,8 +33,8 @@ use crate::scalar_ops::{
 };
 use geometry::{
     cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,
-    project_cell_polygons, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
-    ProjectedCell, ProjectedRings,
+    project_cell_polygons, to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons,
+    wraps_longitude, ProjectedCell, ProjectedRings,
 };
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
@@ -516,7 +516,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             prefetch_run_end: 0,
             cache: ChunkCache::default(),
             cache_tile: usize::MAX,
-            on_demand: OnDemandWindows::default(),
+            on_demand: OnDemandWindows::new(config.profile.clone()),
             pending: (0..res_count).map(|_| HashMap::new()).collect(),
             output: VecDeque::new(),
             transform_failures: 0,

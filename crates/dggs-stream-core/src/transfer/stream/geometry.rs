@@ -235,6 +235,25 @@ pub(super) fn to_pixel_with_turn(
     Some((first, 0.0))
 }
 
+/// The pixel position of a WGS84 point inside `tile`, on whichever longitude branch puts
+/// it in the tile's half-open pixel range, or `None` if no branch does. A tile can store
+/// longitudes a turn away (`0..360`), and a point found by [`TileDescriptor::contains`]
+/// across the antimeridian sits on another branch, for Web Mercator as for lon/lat.
+pub(super) fn to_pixel_in_tile(tile: &TileDescriptor, lon: f64, lat: f64) -> Option<(f64, f64)> {
+    let meta = &tile.reader.metadata;
+    let (width, height) = (f64::from(meta.width), f64::from(meta.height));
+    let wraps = wraps_longitude(tile);
+    [0.0, 360.0, -360.0].into_iter().find_map(|turn| {
+        let (col, row) = to_pixel_raw(tile, lon + turn, lat)?;
+        let col = if wraps {
+            crate::transfer::interp::wrap_col(col, width)
+        } else {
+            col
+        };
+        ((0.0..width).contains(&col) && (0.0..height).contains(&row)).then_some((col, row))
+    })
+}
+
 /// The continuous longitude extent of a tile whose longitude is affine in pixel space.
 pub(super) fn periodic_longitude_bounds(tile: &TileDescriptor) -> Option<(f64, f64)> {
     let meta = &tile.reader.metadata;
