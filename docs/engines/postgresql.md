@@ -44,21 +44,13 @@ the suffix your server expects). Then:
 CREATE EXTENSION dggs_stream;
 ```
 
-**Databases with the extension under its former name, `raster_h3`.** The `raster_h3.control`
-file and its `raster_h3--*.sql` install and upgrade scripts still ship, so `CREATE EXTENSION
-raster_h3` and `ALTER EXTENSION raster_h3 UPDATE` keep working (from 0.4.0 or later; the SQL
-definitions are unchanged since then). Functions created by those versions record the library
-as `$libdir/raster_h3_pg`, and an upgrade does not rewrite them, so also install the library
-under that name:
-
-```bash
-cp target/release/libdggs_stream_pg.so  "$(pg_config --pkglibdir)/raster_h3_pg.so"
-cp crates/dggs-stream-pg/raster_h3.control       "$(pg_config --sharedir)/extension/"
-cp crates/dggs-stream-pg/sql/raster_h3--*.sql   "$(pg_config --sharedir)/extension/"
-```
-
-Install either `raster_h3` or `dggs_stream` in a given database, not both: they define the same
-functions.
+**Breaking change for former `raster_h3` installations:** the old control file,
+SQL scripts and library alias are no longer shipped or supported. New databases
+must use `CREATE EXTENSION dggs_stream`. Existing databases require a planned
+migration before removing old binaries: back up the database, inventory dependent
+objects and grants, and recreate the extension and affected objects under the
+canonical name. Do not use `DROP EXTENSION ... CASCADE` as an automatic migration.
+There is no supported in-place upgrade from the former extension name.
 
 [`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.7.0`,
 `module_pathname = '$libdir/dggs_stream_pg'`, `relocatable = true` and `superuser = true`.
