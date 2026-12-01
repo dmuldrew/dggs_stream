@@ -70,7 +70,7 @@ keep working. `cargo build --release` at the root still produces
 | Runtime profile | ✅ (`profile := true`) | ✅ (`with_profile`) | ✅ (`profile_raster`) | — | ✅ (`--profile`) |
 | Cell scalar helpers (every grid) | ✅ | ✅ (vectorized) | ✅ | ✅ | — |
 | Polygon fill (`{grid}_polygon_to_cells`) | ✅ | ✅ | ✅ | — | — |
-| Output transport | DuckDB `DataChunk` | `RecordBatch` / `ArrowArrayStream` | Arrow PyCapsule | heap tuples (value-per-call SRF) | `RH3IPC01` / NDJSON / files |
+| Output transport | DuckDB `DataChunk` | `RecordBatch` / `ArrowArrayStream` | Arrow PyCapsule | heap tuples (value-per-call SRF) | `DGGSIPC1` / NDJSON / files |
 
 ## Same Task, Every Engine
 
