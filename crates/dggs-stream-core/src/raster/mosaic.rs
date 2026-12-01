@@ -523,6 +523,34 @@ fn source_overlap_mode(tile: &TileDescriptor, other: &TileDescriptor) -> SourceO
     )
 }
 
+fn period_repeats_in_forward_projection(
+    crs: &CrsTransformer,
+    vector: (f64, f64),
+    lat: f64,
+) -> bool {
+    for probe_lon in [0.0, 37.0, -73.0] {
+        for probe_lat in [
+            lat,
+            (lat - 10.0).clamp(-60.0, 60.0),
+            (lat + 10.0).clamp(-60.0, 60.0),
+        ] {
+            let Ok(p) = crs.wgs84_to_source(probe_lon, probe_lat) else {
+                return false;
+            };
+            let Ok(unshifted) = crs.transform_point(p.0, p.1) else {
+                return false;
+            };
+            let Ok(shifted_wgs) = crs.transform_point(p.0 + vector.0, p.1 + vector.1) else {
+                return false;
+            };
+            if chord_sq(unit_vector(unshifted), unit_vector(shifted_wgs)) > 1e-20 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The source-coordinate offset of 360 degrees of longitude when the CRS is
 /// cylindrical. Local inverse probes estimate which source axis represents
 /// longitude and the period's magnitude; a bounded minimization then refines
@@ -611,22 +639,33 @@ fn source_longitude_period(crs: &CrsTransformer, (_lon, lat): (f64, f64)) -> Opt
     // A minimum at the probe point is necessary but not sufficient: with a
     // nonlinear datum shift a wrong period can accidentally repeat there.
     // Verify the same vector at several longitudes and nearby latitudes.
-    for probe_lon in [0.0, 37.0, -73.0] {
-        for probe_lat in [
-            lat,
-            (lat - 10.0).clamp(-60.0, 60.0),
-            (lat + 10.0).clamp(-60.0, 60.0),
+    if !period_repeats_in_forward_projection(crs, vector, lat) {
+        return None;
+    }
+
+    // Every whole number of turns also repeats, but ownership needs the
+    // fundamental period: using 2P would miss tiles stored an odd number of
+    // branches away. Reduce accidental multiples introduced at a projection
+    // seam. The divisor loop is bounded so a degenerate projection cannot
+    // halve forever.
+    let mut fundamental = vector;
+    'reduce: for _ in 0..8 {
+        // Prime divisors cover every integer turn multiple that a 10-degree
+        // inverse probe can produce near a seam (at most about 37 turns).
+        for divisor in [
+            2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0, 23.0, 29.0, 31.0, 37.0,
         ] {
-            let p = crs.wgs84_to_source(probe_lon, probe_lat).ok()?;
-            let unshifted = crs.transform_point(p.0, p.1).ok()?;
-            let q = shifted(p, period);
-            let shifted_wgs = crs.transform_point(q.0, q.1).ok()?;
-            if chord_sq(unit_vector(unshifted), unit_vector(shifted_wgs)) > 1e-20 {
-                return None;
+            let reduced = (fundamental.0 / divisor, fundamental.1 / divisor);
+            if reduced.0.hypot(reduced.1) > 0.0
+                && period_repeats_in_forward_projection(crs, reduced, lat)
+            {
+                fundamental = reduced;
+                continue 'reduce;
             }
         }
+        break;
     }
-    Some(vector)
+    Some(fundamental)
 }
 
 /// Squared chord length between two WGS84 points on the unit sphere; a
@@ -1079,6 +1118,18 @@ mod tests {
         let period = source_longitude_period(&swapped, (0.0, 0.0)).unwrap();
         assert_eq!(period.0, 0.0);
         assert!((period.1 - 360.0).abs() < 1e-6);
+
+        // lon_0=-175 puts the projection seam near input longitude 5, between
+        // the two inverse probes. The estimate must still reduce to one turn,
+        // not a whole multiple accepted by repeatability alone.
+        let seamed = CrsTransformer::from_proj_string(
+            "+proj=eqc +lon_0=-175 +ellps=WGS84 +units=m +no_defs",
+        )
+        .unwrap();
+        let period = source_longitude_period(&seamed, (0.0, 0.0)).unwrap();
+        let expected = 2.0 * std::f64::consts::PI * 6_378_137.0;
+        assert!((period.0 - expected).abs() < 1e-3);
+        assert_eq!(period.1, 0.0);
     }
 
     #[test]

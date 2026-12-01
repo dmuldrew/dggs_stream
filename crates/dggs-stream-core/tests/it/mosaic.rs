@@ -223,8 +223,8 @@ fn cylindrical_datum_shift_period_preserves_branch_overlap() {
         config.overlap_rule = OverlapRule::First;
         let count = total_count(MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap());
         assert!(
-            count < 64.0 * 64.0 * 2.0,
-            "overlapping branch pixels must not be counted twice (count={count})"
+            (64.0 * 64.0) < count && count < (64.0 * 64.0 * 2.0),
+            "branch overlap must neither drop a tile nor count overlap twice (count={count})"
         );
     }
 }
