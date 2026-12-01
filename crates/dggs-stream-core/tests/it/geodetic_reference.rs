@@ -1544,8 +1544,8 @@ fn ground_area_scan_reads_crs_overrides_like_the_resolver() {
     }
 
     // Partitioned center scans open (boundary cells merge with
-    // `GroundAreaKernel::partial_merger`). Overlay and the batch reader have no
-    // partial-state output and refuse partitions.
+    // `GroundAreaKernel::partial_merger`), also through the batch reader, which then
+    // needs the merge keys. Overlay has no partial-state output and refuses partitions.
     let mut config = MultiResolutionConfig::single(3);
     config.custom_crs = Some("EPSG:4326".into());
     let mosaic = MosaicReader::open(
@@ -1557,16 +1557,18 @@ fn ground_area_scan_reads_crs_overrides_like_the_resolver() {
     .unwrap();
     config.partition = Some(plan_partitions(&mosaic, 1).unwrap()[0].clone());
     assert!(scan_ground_area(open(), &config).is_ok());
-    let error = dggs_stream_core::columnar::ground_area::GroundAreaBatchReader::open(
-        open(),
-        &config,
-        vec![0],
-        64,
-        None,
-    )
-    .err()
-    .unwrap();
-    assert!(error.to_string().contains("partitioned"), "{error}");
+    let batch_reader = |projection| {
+        dggs_stream_core::columnar::ground_area::GroundAreaBatchReader::open(
+            open(),
+            &config,
+            projection,
+            64,
+            None,
+        )
+    };
+    assert!(batch_reader(vec![0, 2]).is_ok());
+    let error = batch_reader(vec![0]).err().unwrap();
+    assert!(error.to_string().contains("'resolution'"), "{error}");
     config.transfer = dggs_stream_core::transfer::TransferMode::OVERLAY;
     let error = dggs_stream_core::transfer::scan_ground_area_overlay(open(), &config)
         .err()

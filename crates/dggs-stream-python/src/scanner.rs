@@ -91,9 +91,17 @@ impl PyRasterScanner {
         {
             return Err(DggsStreamError::InvalidParameter("ground_area valid_coverage_threshold requires weighted overlay and a fraction in [0, 1]".into()));
         }
-        if self.config.ground_area && self.config.partition.is_some() {
+        if cfg.ground_area
+            && cfg.partition.is_some()
+            && !matches!(
+                cfg.transfer,
+                TransferMode::AssignCenters | TransferMode::Auto
+            )
+        {
             return Err(DggsStreamError::InvalidParameter(
-                "ground_area cannot be combined with partitions".into(),
+                "ground_area partitions require center assignment: ground-area overlay has no \
+                 partial states"
+                    .into(),
             ));
         }
         if self.config.bands.is_some() && self.config.partition.is_some() {
@@ -236,6 +244,10 @@ impl PyRasterScanner {
                 mr_cfg.custom_crs.as_deref(),
                 mr_cfg.overlap_rule,
             )?);
+            if self.config.partition.is_some() {
+                self.check_partitionable()?;
+                mr_cfg.partition = self.config.partition.clone();
+            }
             let reader = GroundAreaBatchReader::open_mosaic(
                 mosaic,
                 &mr_cfg,

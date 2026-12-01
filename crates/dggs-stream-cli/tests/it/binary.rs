@@ -257,6 +257,19 @@ fn worker_flags_and_ground_area_overlay_match_the_default_scan() {
     assert!(rows
         .iter()
         .all(|row| row["retained_area_m2"].as_f64().unwrap() > 0.0));
+
+    // Without --partition there is no partial_state column: asking for it is an error,
+    // not a silently dropped column (which, alone, would select every column).
+    run_err(
+        &[
+            "jsonl",
+            s(&path),
+            "--ground-area",
+            "--columns",
+            "partial_state",
+        ],
+        "partial_state",
+    );
 }
 
 #[test]

@@ -11,12 +11,20 @@
 //!   `h3_merge_categorical_partials(partial_state)` merge every partition's rows of a cell
 //!   (`GROUP BY h3_index, resolution`) into a STRUCT of the scan's statistics columns,
 //!   computed exactly as the scans compute them. NULL states are skipped.
+//! - `partition := spec` also works on `ground_area := true` center scans; merge their rows
+//!   with `h3_merge_ground_area_partials(partial_state)`, a STRUCT of `pixel_count`,
+//!   `retained_area_m2`, `area_weighted_sum` and `area_weighted_mean`. It fails if a merged
+//!   cell's statistics overflow, as the single scan does.
+//!
+//! The merge aggregates apply no filters: apply the scan's `min_count`, `min_mean` and
+//! `max_mean` to the merged STRUCT (e.g. in `HAVING`).
 
 use std::ffi::{c_char, c_void, CString};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::area_accumulator::AreaAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
 use crate::aggregator::multi_horizon::{
     decode_partial_state, encode_partial_state, plan_partitions, MultiCategoricalHorizonStreamer,
@@ -357,11 +365,22 @@ const CATEGORICAL_FIELDS: &[(&str, DuckDBType)] = &[
     ("distinct_classes", DuckDBType::BigInt),
 ];
 
+const GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
+    ("pixel_count", DuckDBType::Double),
+    ("retained_area_m2", DuckDBType::Double),
+    ("area_weighted_sum", DuckDBType::Double),
+    ("area_weighted_mean", DuckDBType::Double),
+];
+
 /// A merged cell, boxed behind the pointer stored in DuckDB's aggregate state.
 trait MergeState: Sized {
     const FIELDS: &'static [(&'static str, DuckDBType)];
     fn decode(bytes: &[u8]) -> Result<Self>;
     fn merge(&mut self, other: &Self);
+    /// Fail for a merged cell the scan would have rejected.
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
     /// Write this cell's statistics into row `row` of the struct's child vectors.
     ///
     /// # Safety
@@ -437,6 +456,38 @@ impl MergeState for CategoricalAccumulator {
             put(c[6], row, entropy);
             put(c[7], row, entropy);
             put(c[8], row, distinct);
+        }
+    }
+}
+
+impl MergeState for AreaAccumulator {
+    const FIELDS: &'static [(&'static str, DuckDBType)] = GROUND_AREA_FIELDS;
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        decode_partial_state(bytes, STATE_LIMIT)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        AreaAccumulator::merge(self, other);
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_finite() {
+            return Ok(());
+        }
+        Err(crate::error::DggsStreamError::InvalidParameter(
+            "overflowing area-weighted statistics after merging cell contributions".into(),
+        ))
+    }
+
+    unsafe fn write(&self, c: &[duckdb_vector], row: usize) {
+        // SAFETY: the children are DOUBLE vectors (`GROUND_AREA_FIELDS`) with capacity above
+        // `row` (caller contract). Values match the ground-area scan's columns.
+        unsafe {
+            put(c[0], row, self.pixel_count());
+            put(c[1], row, self.retained_area_m2());
+            put(c[2], row, self.area_weighted_sum());
+            put(c[3], row, self.area_stats().mean());
         }
     }
 }
@@ -567,7 +618,10 @@ unsafe extern "C" fn state_finalize<S: MergeState>(
                 let row = offset as usize + i;
                 let slot = *source.add(i) as Slot<S>;
                 match (*slot).as_ref() {
-                    Some(acc) => acc.write(&children, row),
+                    Some(acc) => {
+                        acc.check()?;
+                        acc.write(&children, row)
+                    }
                     None => {
                         duckdb_vector_set_row_invalid(result, row as idx_t);
                         for &child in &children {
@@ -635,7 +689,8 @@ unsafe fn register_merge<S: MergeState>(
     }
 }
 
-/// Register `h3_merge_partials` and `h3_merge_categorical_partials`.
+/// Register `h3_merge_partials`, `h3_merge_categorical_partials` and
+/// `h3_merge_ground_area_partials`.
 ///
 /// # Safety
 /// `con` must be a valid, open DuckDB connection.
@@ -643,6 +698,7 @@ pub unsafe fn register_merge_functions(con: duckdb_connection) -> std::result::R
     // SAFETY: forwards the caller's live connection.
     unsafe {
         register_merge::<ContinuousAccumulator>(con, "h3_merge_partials")?;
-        register_merge::<CategoricalAccumulator>(con, "h3_merge_categorical_partials")
+        register_merge::<CategoricalAccumulator>(con, "h3_merge_categorical_partials")?;
+        register_merge::<AreaAccumulator>(con, "h3_merge_ground_area_partials")
     }
 }

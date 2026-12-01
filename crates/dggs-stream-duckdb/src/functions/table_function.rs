@@ -42,7 +42,14 @@ pub struct ContinuousRasterBindData {
 pub enum ContinuousRasterGlobalData {
     Single(Box<SingleBandGlobal>),
     Wide(Box<Mutex<MultiBandBatchReader>>),
-    GroundArea(Box<Mutex<GroundAreaBatchReader>>),
+    GroundArea(Box<GroundAreaGlobal>),
+}
+
+/// A ground-area scan and, for a partitioned one, the reader's batch column behind each
+/// output column (the reader also outputs the merge keys and appends `partial_state`).
+pub struct GroundAreaGlobal {
+    pub reader: Mutex<GroundAreaBatchReader>,
+    pub columns: Option<Vec<usize>>,
 }
 
 pub struct SingleBandGlobal {
@@ -220,10 +227,18 @@ impl RasterTable for ContinuousTable {
             if common.resolved_paths.len() != 1
                 || bind.get_named_string("bands").is_some()
                 || bind.get_named_string("formula").is_some()
-                || partition.is_some()
                 || !quantiles.is_empty()
             {
-                bind.set_error("ground_area requires one unpartitioned single-band raster without bands, formulas or quantiles");
+                bind.set_error("ground_area requires one single-band raster without bands, formulas or quantiles");
+                return None;
+            }
+            if partition.is_some()
+                && !matches!(
+                    common.execution.transfer,
+                    TransferMode::AssignCenters | TransferMode::Auto
+                )
+            {
+                bind.set_error("ground_area partitions require center assignment: ground-area overlay has no partial states");
                 return None;
             }
             add_batch_columns(
@@ -231,6 +246,9 @@ impl RasterTable for ContinuousTable {
                 ground_area_schema(common.grid, true),
                 common.emit_geom,
             );
+            if partition.is_some() {
+                bind.add_result_column(PARTIAL_STATE_COLUMN, DuckDBType::Blob);
+            }
             None
         } else if let Some(selector) = bind.get_named_string("bands") {
             if bind.get_named_int("band").is_some()
@@ -318,12 +336,43 @@ impl RasterTable for ContinuousTable {
         config.max_mean = bind.max_mean;
         if bind.ground_area {
             let mut projection = without_row_id(projected_columns);
-            if bind.common.emit_geom {
-                // The optional DuckDB geometry column uses the same bytes as WKB.
-                for col in &mut projection {
-                    if *col == 8 {
-                        *col = 7;
+            // The bound columns: the ground-area schema with WKB at 7, then the optional
+            // DuckDB geometry, which uses the same bytes as WKB, then `partial_state`.
+            let geom = bind.common.emit_geom.then_some(8);
+            let state = bind
+                .partition
+                .as_ref()
+                .map(|_| if bind.common.emit_geom { 9 } else { 8 });
+            let mut columns = None;
+            if state.is_some() {
+                config.partition = bind.partition.clone();
+                // The reader needs the merge keys and appends `partial_state` itself.
+                let mut order = Vec::with_capacity(projection.len());
+                let mut read = Vec::with_capacity(projection.len() + 2);
+                let mut state_outputs = Vec::new();
+                for (out, &col) in projection.iter().enumerate() {
+                    if Some(col) == state {
+                        state_outputs.push(out);
+                        order.push(usize::MAX);
+                    } else {
+                        order.push(read.len());
+                        read.push(col);
                     }
+                }
+                for key in [0, 2] {
+                    if !read.contains(&key) {
+                        read.push(key);
+                    }
+                }
+                for out in state_outputs {
+                    order[out] = read.len();
+                }
+                projection = read;
+                columns = Some(order);
+            }
+            for col in &mut projection {
+                if Some(*col) == geom {
+                    *col = 7;
                 }
             }
             let reader = GroundAreaBatchReader::open_mosaic(
@@ -335,7 +384,10 @@ impl RasterTable for ContinuousTable {
             )
             .map_err(|e| e.to_string())?;
             return Ok(ContinuousRasterGlobalData::GroundArea(Box::new(
-                Mutex::new(reader),
+                GroundAreaGlobal {
+                    reader: Mutex::new(reader),
+                    columns,
+                },
             )));
         }
         if let Some(bands) = &bind.bands {
@@ -406,11 +458,11 @@ impl RasterTable for ContinuousTable {
         unsafe {
             let global = match global {
                 ContinuousRasterGlobalData::Wide(reader) => {
-                    scan_columns(reader, ctx);
+                    scan_columns(reader, None, ctx);
                     return;
                 }
-                ContinuousRasterGlobalData::GroundArea(reader) => {
-                    scan_columns(reader, ctx);
+                ContinuousRasterGlobalData::GroundArea(global) => {
+                    scan_columns(&global.reader, global.columns.as_deref(), ctx);
                     return;
                 }
                 ContinuousRasterGlobalData::Single(single) => single,
@@ -577,7 +629,9 @@ fn without_row_id(projected_columns: Vec<usize>) -> Vec<usize> {
         .collect()
 }
 
-unsafe fn scan_columns<I>(reader: &Mutex<I>, ctx: &ScanContext<'_>)
+/// Output column `i` is batch column `columns[i]` when `columns` is set, else batch
+/// column `i`.
+unsafe fn scan_columns<I>(reader: &Mutex<I>, columns: Option<&[usize]>, ctx: &ScanContext<'_>)
 where
     I: Iterator<Item = crate::error::Result<dggs_stream_core::columnar::RecordBatch>>,
 {
@@ -595,7 +649,17 @@ where
             Some(Ok(batch)) => batch,
         };
         let mut writer = crate::functions::ChunkWriter::new(ctx.output);
-        for (i, col) in batch.columns.into_iter().enumerate() {
+        let batch_columns = match columns {
+            None => batch.columns,
+            Some(order) => {
+                let mut taken: Vec<_> = batch.columns.into_iter().map(Some).collect();
+                order
+                    .iter()
+                    .map(|&c| taken[c].take().expect("each batch column is output once"))
+                    .collect()
+            }
+        };
+        for (i, col) in batch_columns.into_iter().enumerate() {
             match col {
                 ColumnArray::Float64 { values, validity } => {
                     writer.fill_column(i, batch.num_rows, values);
