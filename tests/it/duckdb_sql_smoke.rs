@@ -615,7 +615,7 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
             .iter()
             .map(|s| {
                 format!(
-                    "SELECT * FROM raster_h3({path}, resolutions := '8,9', ground_area := true, \
+                    "SELECT * FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true, \
                      partition := '{s}'{filters}{geom})"
                 )
             })
@@ -640,7 +640,7 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
                 UNION ALL
                 SELECT resolution, h3_index, {fields} FROM merged),
             s AS (SELECT resolution, h3_index, {cols}
-                  FROM raster_h3({path}, resolutions := '8,9', ground_area := true{filters}))
+                  FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true{filters}))
             SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
                AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
                AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
@@ -658,14 +658,14 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
     let spec = &specs[0];
     let total: usize = duckdb
         .query(&format!(
-            "SELECT count(*) FROM raster_h3({path}, resolutions := '8', ground_area := true, \
+            "SELECT count(*) FROM h3_raster_continuous({path}, resolutions := '8', ground_area := true, \
              partition := '{spec}')"
         ))
         .trim()
         .parse()
         .unwrap();
     let selected = duckdb.query(&format!(
-        "SELECT count(*), count(partial_state), count(pixel_count) FROM raster_h3({path}, \
+        "SELECT count(*), count(partial_state), count(pixel_count) FROM h3_raster_continuous({path}, \
          resolutions := '8', ground_area := true, partition := '{spec}')"
     ));
     let counts: Vec<usize> = selected
@@ -681,7 +681,7 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
     let err = try_query_cli(
         &duckdb.cli,
         &format!(
-            "LOAD {ext}; SELECT * FROM raster_h3({path}, ground_area := true, \
+            "LOAD {ext}; SELECT * FROM h3_raster_continuous({path}, ground_area := true, \
              transfer := 'overlay', partition := '{spec}')"
         ),
     )
