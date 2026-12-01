@@ -1,7 +1,7 @@
 //! # `dggs-stream-cli`
 //!
 //! Command-line pipeline utilities for [`dggs_stream_core`], supporting:
-//! - Binary Columnar IPC (`RH3IPC01`) streaming to `stdout` or file
+//! - Binary Columnar IPC (`DGGSIPC1`) streaming to `stdout` or file
 //! - Newline-delimited JSON (`JSONEachRow` / NDJSON) streaming to `stdout` for ClickHouse
 //!   executable table functions and shell pipelines
 //! - Native Parquet / GeoParquet and PMTiles v3 exports
