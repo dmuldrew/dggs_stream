@@ -308,7 +308,7 @@ fn plan_partitions_rejects_options_a_partitioned_scan_cannot_honour() {
     use dggs_stream_python::dggs_stream_py_plan_partitions_v2;
     let dir = tempfile::tempdir().unwrap();
     let path = CString::new(gradient(dir.path()).to_str().unwrap()).unwrap();
-    let plan_with = |options: Option<&str>| -> Result<usize, String> {
+    let plan_with = |options: Option<&str>| -> Result<Vec<serde_json::Value>, String> {
         let options = options.map(|o| CString::new(o).unwrap());
         let mut err: *mut c_char = ptr::null_mut();
         // SAFETY: valid C strings or NULL, and a writable error pointer.
@@ -333,20 +333,22 @@ fn plan_partitions_rejects_options_a_partitioned_scan_cannot_honour() {
             .to_owned();
         // SAFETY: `json` came from this library and is freed exactly once.
         unsafe { dggs_stream_py_free_string(json) };
-        Ok(serde_json::from_str::<Vec<serde_json::Value>>(&text)
-            .unwrap()
-            .len())
+        Ok(serde_json::from_str::<Vec<serde_json::Value>>(&text).unwrap())
     };
-    assert!(plan_with(None).unwrap() > 1);
-    assert!(plan_with(Some("{}")).unwrap() > 1);
+    let plain = plan_with(None).unwrap();
+    assert!(plain.len() > 1);
+    assert_eq!(plan_with(Some("{}")).unwrap(), plain);
     // Multi-band scans have no partial-state merge; ground-area center scans do.
     let error = plan_with(Some(r#"{"bands":[1]}"#)).unwrap_err();
     assert!(
         error.contains("bands cannot be combined with partitions"),
         "{error}"
     );
-    assert!(plan_with(Some(r#"{"ground_area":true}"#)).unwrap() > 1);
-    assert!(plan_with(Some(r#"{"ground_area":false}"#)).unwrap() > 1);
+    // A plan depends on the files, bbox, CRS and overlap rule only: `ground_area` (like
+    // the value options) is accepted and leaves it unchanged, so one plan serves
+    // continuous, categorical and ground-area scans alike.
+    assert_eq!(plan_with(Some(r#"{"ground_area":true}"#)).unwrap(), plain);
+    assert_eq!(plan_with(Some(r#"{"ground_area":false}"#)).unwrap(), plain);
 }
 
 #[test]

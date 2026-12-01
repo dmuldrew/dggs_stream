@@ -337,8 +337,9 @@ pub type duckdb_scalar_function_t = unsafe extern "C" fn(
 );
 pub type duckdb_delete_callback_t = unsafe extern "C" fn(data: *mut c_void);
 
-// Aggregate functions (stable C API v1.2.0, `duckdb_ext_api_v1` slots 226-237).
+// Aggregate functions (stable C API v1.2.0, `duckdb_ext_api_v1` slots 226-241).
 pub type duckdb_aggregate_function = *mut c_void;
+pub type duckdb_aggregate_function_set = *mut c_void;
 /// Points at `state_size` bytes of aggregate state owned by DuckDB.
 pub type duckdb_aggregate_state = *mut c_void;
 pub type duckdb_aggregate_state_size = unsafe extern "C" fn(info: duckdb_function_info) -> idx_t;
@@ -635,6 +636,16 @@ duckdb_api! {
         aggregate_function: duckdb_aggregate_function,
     ) -> DuckDBState;
     [237] pub fn duckdb_aggregate_function_set_error(info: duckdb_function_info, error: *const c_char);
+    [238] pub fn duckdb_create_aggregate_function_set(name: *const c_char) -> duckdb_aggregate_function_set;
+    [239] pub fn duckdb_destroy_aggregate_function_set(aggregate_function_set: *mut duckdb_aggregate_function_set);
+    [240] pub fn duckdb_add_aggregate_function_to_set(
+        set: duckdb_aggregate_function_set,
+        function: duckdb_aggregate_function,
+    ) -> DuckDBState;
+    [241] pub fn duckdb_register_aggregate_function_set(
+        con: duckdb_connection,
+        set: duckdb_aggregate_function_set,
+    ) -> DuckDBState;
 
     [7] pub fn duckdb_library_version() -> *const c_char;
 

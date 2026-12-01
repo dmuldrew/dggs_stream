@@ -45,6 +45,11 @@ def plan_partitions(
 
     Larger partitions mean less per-task overhead and fewer partial rows; a few hundred
     chunks per partition is a good start.
+
+    A plan depends only on the files, `crs`, `bbox` and `overlap_rule`, so the same plan
+    serves continuous, categorical and `ground_area=True` center scans; there is no
+    `ground_area` keyword here. Choose the kind when scanning and when merging
+    (`merge_partials(..., ground_area=True)`).
     """
     lib = _get_lib()
     if not hasattr(lib, "dggs_stream_py_plan_partitions"):

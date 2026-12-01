@@ -654,6 +654,62 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
             "filters {filters:?}: partitioned ground-area result differs from the single scan"
         );
     }
+    // With the scan's `decimals` as the merge's second argument, boundary cells are
+    // rounded as the scan rounds interior ones, so every row matches the single scan.
+    let parts = specs
+        .iter()
+        .map(|s| {
+            format!(
+                "SELECT * FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true, \
+                 partition := '{s}', decimals := 0)"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let merged = |args: &str| {
+        format!(
+            "SELECT resolution, h3_index, h3_merge_ground_area_partials({args}) AS cell \
+             FROM parts WHERE partial_state IS NOT NULL GROUP BY ALL"
+        )
+    };
+    let out = duckdb.query(&format!(
+        r#"
+        WITH parts AS ({parts}),
+        p AS (
+            SELECT resolution, h3_index, {cols} FROM parts WHERE partial_state IS NULL
+            UNION ALL
+            SELECT resolution, h3_index, {fields} FROM ({rounded})),
+        raw AS (SELECT cell.area_weighted_mean AS m FROM ({unrounded})),
+        s AS (SELECT resolution, h3_index, {cols}
+              FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true,
+                                        decimals := 0))
+        SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
+           AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
+               = (SELECT count(*) FROM s)
+           AND (SELECT count(*) FROM p WHERE area_weighted_mean <> round(area_weighted_mean)
+                                          OR retained_area_m2 <> round(retained_area_m2)) = 0
+           AND (SELECT count(*) FROM raw WHERE m <> round(m)) > 0;
+        "#,
+        rounded = merged("partial_state, 0"),
+        unrounded = merged("partial_state"),
+    ));
+    assert_eq!(
+        out.trim(),
+        "true",
+        "merged rows are not rounded as the single scan with decimals := 0"
+    );
+    // Rows of one cell must agree on `decimals`.
+    let err = try_query_cli(
+        &duckdb.cli,
+        &format!(
+            "LOAD {ext}; SELECT h3_merge_ground_area_partials(partial_state, d) FROM \
+             (SELECT partial_state, row_number() OVER () % 2 AS d FROM ({parts}) \
+              WHERE partial_state IS NOT NULL)",
+            ext = quoted(&duckdb.extension),
+        ),
+    )
+    .unwrap_err();
+    assert!(err.contains("decimals must be the same"), "{err}");
     // Only the selected columns (and COUNT(*)) still work on a partitioned scan.
     let spec = &specs[0];
     let total: usize = duckdb

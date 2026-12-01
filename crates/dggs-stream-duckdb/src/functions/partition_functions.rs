@@ -17,7 +17,9 @@
 //!   cell's statistics overflow, as the single scan does.
 //!
 //! The merge aggregates apply no filters: apply the scan's `min_count`, `min_mean` and
-//! `max_mean` to the merged STRUCT (e.g. in `HAVING`).
+//! `max_mean` to the merged STRUCT (e.g. in `HAVING`). Each takes an optional second
+//! argument, the scan's `decimals`, and then rounds the statistics the scan rounds, so
+//! merged cells match the scan's interior rows; without it they are returned unrounded.
 
 use std::ffi::{c_char, c_void, CString};
 use std::ops::Deref;
@@ -30,6 +32,7 @@ use crate::aggregator::multi_horizon::{
     decode_partial_state, encode_partial_state, plan_partitions, MultiCategoricalHorizonStreamer,
     MultiCategoricalRecord, MultiContinuousRecord, MultiScanHorizonStreamer, ScanPartition,
 };
+use crate::aggregator::output_policy::{OutputPolicy, MAX_DECIMALS};
 use crate::error::Result;
 use crate::ffi::duckdb_c::*;
 use crate::ffi::{ffi_bind_guard, ffi_init_guard, ffi_scan_guard, to_c_string};
@@ -381,12 +384,50 @@ trait MergeState: Sized {
     fn check(&self) -> Result<()> {
         Ok(())
     }
-    /// Write this cell's statistics into row `row` of the struct's child vectors.
+    /// Write this cell's statistics into row `row` of the struct's child vectors, rounded
+    /// as a scan with `policy` rounds them.
     ///
     /// # Safety
     /// `children` are the live child vectors of the result struct, typed as `FIELDS`, with
     /// capacity above `row`.
-    unsafe fn write(&self, children: &[duckdb_vector], row: usize);
+    unsafe fn write(&self, children: &[duckdb_vector], row: usize, policy: &OutputPolicy);
+}
+
+/// A merged cell and the `decimals` its rows asked for, boxed behind the pointer stored
+/// in DuckDB's aggregate state.
+struct Merged<S> {
+    cell: S,
+    decimals: Option<u8>,
+}
+
+impl<S: MergeState> Merged<S> {
+    /// Merge `other` in. Every row of a cell must ask for the same `decimals`.
+    fn absorb(&mut self, other: &Self) -> Result<()> {
+        self.cell.merge(&other.cell);
+        self.decimals = same_decimals(self.decimals, other.decimals)?;
+        Ok(())
+    }
+}
+
+fn same_decimals(a: Option<u8>, b: Option<u8>) -> Result<Option<u8>> {
+    match (a, b) {
+        (Some(x), Some(y)) if x != y => Err(crate::error::DggsStreamError::InvalidParameter(
+            format!("decimals must be the same for every row of a cell, got {x} and {y}"),
+        )),
+        (a, b) => Ok(a.or(b)),
+    }
+}
+
+/// # Safety
+/// `v` must be a live, writable DOUBLE vector with capacity above `row`.
+unsafe fn put_opt(v: duckdb_vector, row: usize, value: Option<f64>) {
+    // SAFETY: caller contract.
+    unsafe {
+        match value {
+            Some(value) => put(v, row, value),
+            None => duckdb_vector_set_row_invalid(v, row as idx_t),
+        }
+    }
 }
 
 /// # Safety
@@ -407,16 +448,26 @@ impl MergeState for ContinuousAccumulator {
         ContinuousAccumulator::merge(self, other);
     }
 
-    unsafe fn write(&self, c: &[duckdb_vector], row: usize) {
+    unsafe fn write(&self, c: &[duckdb_vector], row: usize, policy: &OutputPolicy) {
         // SAFETY: the children are DOUBLE vectors (`CONTINUOUS_FIELDS`) with capacity above
         // `row` (caller contract). Values match the continuous scan's columns.
         unsafe {
-            put(c[0], row, self.mean());
-            put(c[1], row, self.stddev());
-            put(c[2], row, self.count);
-            put(c[3], row, self.min);
-            put(c[4], row, self.max);
-            put(c[5], row, self.sum);
+            if policy.decimals.is_none() {
+                put(c[0], row, self.mean());
+                put(c[1], row, self.stddev());
+                put(c[2], row, self.count);
+                put(c[3], row, self.min);
+                put(c[4], row, self.max);
+                put(c[5], row, self.sum);
+                return;
+            }
+            let s = policy.continuous(self);
+            put_opt(c[0], row, s.mean);
+            put_opt(c[1], row, s.stddev);
+            put(c[2], row, s.count);
+            put_opt(c[3], row, s.min);
+            put_opt(c[4], row, s.max);
+            put(c[5], row, s.sum);
         }
     }
 }
@@ -432,10 +483,11 @@ impl MergeState for CategoricalAccumulator {
         CategoricalAccumulator::merge(self, other);
     }
 
-    unsafe fn write(&self, c: &[duckdb_vector], row: usize) {
+    unsafe fn write(&self, c: &[duckdb_vector], row: usize, policy: &OutputPolicy) {
         let (class, count, fraction) = self.majority();
         let distinct = self.unique_classes() as i64;
-        let entropy = self.shannon_entropy();
+        let entropy = policy.round(self.shannon_entropy());
+        let fraction = policy.round(fraction);
         let mut histogram = String::with_capacity(64);
         self.histogram_json_into(&mut histogram);
         // SAFETY: the children have the `CATEGORICAL_FIELDS` types and capacity above `row`
@@ -480,20 +532,21 @@ impl MergeState for AreaAccumulator {
         ))
     }
 
-    unsafe fn write(&self, c: &[duckdb_vector], row: usize) {
+    unsafe fn write(&self, c: &[duckdb_vector], row: usize, policy: &OutputPolicy) {
         // SAFETY: the children are DOUBLE vectors (`GROUND_AREA_FIELDS`) with capacity above
-        // `row` (caller contract). Values match the ground-area scan's columns.
+        // `row` (caller contract). Values match the ground-area scan's columns, which round
+        // all but the pixel count.
         unsafe {
             put(c[0], row, self.pixel_count());
-            put(c[1], row, self.retained_area_m2());
-            put(c[2], row, self.area_weighted_sum());
-            put(c[3], row, self.area_stats().mean());
+            put(c[1], row, policy.round(self.retained_area_m2()));
+            put(c[2], row, policy.round(self.area_weighted_sum()));
+            put(c[3], row, policy.round(self.area_stats().mean()));
         }
     }
 }
 
 /// The pointer slot DuckDB allocates for each group's state.
-type Slot<S> = *mut *mut S;
+type Slot<S> = *mut *mut Merged<S>;
 
 /// Report a failure from an aggregate callback (errors and panics).
 ///
@@ -541,28 +594,53 @@ unsafe extern "C" fn state_destroy<S: MergeState>(
     }));
 }
 
-unsafe extern "C" fn state_update<S: MergeState>(
+/// `ROUNDED`: the overload with a second, `decimals` argument (BIGINT).
+unsafe extern "C" fn state_update<S: MergeState, const ROUNDED: bool>(
     info: duckdb_function_info,
     input: duckdb_data_chunk,
     states: *mut duckdb_aggregate_state,
 ) {
-    // SAFETY: DuckDB passes a live input chunk with one BLOB column and one state slot per
-    // row; BLOB values are `duckdb_string_t`s valid for the duration of the call.
+    // SAFETY: DuckDB passes a live input chunk with one BLOB column (plus a BIGINT column
+    // for the `ROUNDED` overload) and one state slot per row; BLOB values are
+    // `duckdb_string_t`s valid for the duration of the call.
     unsafe {
         agg_guard(info, || {
             let rows = duckdb_data_chunk_get_size(input) as usize;
             let vector = duckdb_data_chunk_get_vector(input, 0);
             let data = duckdb_vector_get_data(vector) as *const duckdb_string_t;
             let validity = duckdb_vector_get_validity(vector);
+            let decimals_column = ROUNDED.then(|| {
+                let v = duckdb_data_chunk_get_vector(input, 1);
+                (
+                    duckdb_vector_get_data(v) as *const i64,
+                    duckdb_vector_get_validity(v),
+                )
+            });
             for row in 0..rows {
                 if !duckdb_validity_is_valid(validity, row as idx_t) {
                     continue;
                 }
-                let cell = S::decode((*data.add(row)).as_bytes())?;
+                let decimals = match decimals_column {
+                    Some((values, valid)) if duckdb_validity_is_valid(valid, row as idx_t) => {
+                        let d = *values.add(row);
+                        let max = i64::from(MAX_DECIMALS);
+                        if !(0..=max).contains(&d) {
+                            return Err(crate::error::DggsStreamError::InvalidParameter(format!(
+                                "decimals must be between 0 and {max}, got {d}"
+                            )));
+                        }
+                        Some(d as u8)
+                    }
+                    _ => None,
+                };
+                let merged = Merged {
+                    cell: S::decode((*data.add(row)).as_bytes())?,
+                    decimals,
+                };
                 let slot = *states.add(row) as Slot<S>;
                 match (*slot).as_mut() {
-                    Some(acc) => acc.merge(&cell),
-                    None => *slot = Box::into_raw(Box::new(cell)),
+                    Some(acc) => acc.absorb(&merged)?,
+                    None => *slot = Box::into_raw(Box::new(merged)),
                 }
             }
             Ok(())
@@ -590,7 +668,7 @@ unsafe extern "C" fn state_combine<S: MergeState>(
                 match (*tgt).as_mut() {
                     Some(acc) => {
                         let other = Box::from_raw(moved);
-                        acc.merge(&other);
+                        acc.absorb(&other)?;
                     }
                     None => *tgt = moved,
                 }
@@ -619,8 +697,12 @@ unsafe extern "C" fn state_finalize<S: MergeState>(
                 let slot = *source.add(i) as Slot<S>;
                 match (*slot).as_ref() {
                     Some(acc) => {
-                        acc.check()?;
-                        acc.write(&children, row)
+                        acc.cell.check()?;
+                        let policy = OutputPolicy {
+                            decimals: acc.decimals,
+                            ..OutputPolicy::default()
+                        };
+                        acc.cell.write(&children, row, &policy)
                     }
                     None => {
                         duckdb_vector_set_row_invalid(result, row as idx_t);
@@ -635,6 +717,9 @@ unsafe extern "C" fn state_finalize<S: MergeState>(
     }
 }
 
+/// Register `name` as a set of two overloads: `name(partial_state BLOB)` and
+/// `name(partial_state BLOB, decimals BIGINT)`.
+///
 /// # Safety
 /// `con` must be a valid, open DuckDB connection.
 unsafe fn register_merge<S: MergeState>(
@@ -642,8 +727,8 @@ unsafe fn register_merge<S: MergeState>(
     name: &str,
 ) -> std::result::Result<(), String> {
     // SAFETY: `con` is live (caller contract). Logical types are destroyed after DuckDB
-    // copied them; names are NUL-terminated and outlive the calls; the aggregate is
-    // destroyed once after registration copied it.
+    // copied them; names are NUL-terminated and outlive the calls; the aggregates and the
+    // set are destroyed once after registration copied them.
     unsafe {
         let mut member_types: Vec<duckdb_logical_type> = S::FIELDS
             .iter()
@@ -658,26 +743,43 @@ unsafe fn register_merge<S: MergeState>(
             member_types.len() as idx_t,
         );
         let mut blob = duckdb_create_logical_type(DuckDBType::Blob);
+        let mut bigint = duckdb_create_logical_type(DuckDBType::BigInt);
 
         let fn_name = to_c_string(name);
-        let agg = duckdb_create_aggregate_function();
-        duckdb_aggregate_function_set_name(agg, fn_name.as_ptr());
-        duckdb_aggregate_function_add_parameter(agg, blob);
-        duckdb_aggregate_function_set_return_type(agg, return_type);
-        duckdb_aggregate_function_set_functions(
-            agg,
-            state_size,
-            state_init::<S>,
-            state_update::<S>,
-            state_combine::<S>,
-            state_finalize::<S>,
-        );
-        duckdb_aggregate_function_set_destructor(agg, state_destroy::<S>);
-        let state = duckdb_register_aggregate_function(con, agg);
+        let mut set = duckdb_create_aggregate_function_set(fn_name.as_ptr());
+        let mut added = true;
+        for rounded in [false, true] {
+            let mut agg = duckdb_create_aggregate_function();
+            duckdb_aggregate_function_set_name(agg, fn_name.as_ptr());
+            duckdb_aggregate_function_add_parameter(agg, blob);
+            let update: duckdb_aggregate_update_t = if rounded {
+                duckdb_aggregate_function_add_parameter(agg, bigint);
+                state_update::<S, true>
+            } else {
+                state_update::<S, false>
+            };
+            duckdb_aggregate_function_set_return_type(agg, return_type);
+            duckdb_aggregate_function_set_functions(
+                agg,
+                state_size,
+                state_init::<S>,
+                update,
+                state_combine::<S>,
+                state_finalize::<S>,
+            );
+            duckdb_aggregate_function_set_destructor(agg, state_destroy::<S>);
+            added &= duckdb_add_aggregate_function_to_set(set, agg) == DuckDBState::Success;
+            duckdb_destroy_aggregate_function(&mut agg);
+        }
+        let state = if added {
+            duckdb_register_aggregate_function_set(con, set)
+        } else {
+            DuckDBState::Error
+        };
 
-        let mut agg = agg;
-        duckdb_destroy_aggregate_function(&mut agg);
+        duckdb_destroy_aggregate_function_set(&mut set);
         duckdb_destroy_logical_type(&mut blob);
+        duckdb_destroy_logical_type(&mut bigint);
         duckdb_destroy_logical_type(&mut return_type);
         for t in &mut member_types {
             duckdb_destroy_logical_type(t);
