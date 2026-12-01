@@ -26,12 +26,11 @@ pub(crate) struct PartitionHeader {
 }
 
 pub(crate) fn scan_identity(opts: &CliStreamOptions) -> serde_json::Value {
-    serde_json::json!({
+    let mut scan = serde_json::json!({
         "input": opts.input_path,
         "grid": opts.grid.as_str(),
         "resolutions": opts.resolutions,
         "categorical": opts.categorical,
-        "ground_area": opts.ground_area,
         "crs": opts.source_crs,
         "nodata": opts.nodata,
         "apply_scale_offset": opts.apply_scale_offset,
@@ -39,7 +38,13 @@ pub(crate) fn scan_identity(opts: &CliStreamOptions) -> serde_json::Value {
         "nodata_policy": opts.output.nodata.as_str(),
         "emit_nodata_value": opts.output.nodata_value,
         "decimals": opts.output.decimals,
-    })
+    });
+    // Recorded only when set, so ordinary partitions match headers written before the
+    // field existed and a mixed-version partition set still validates.
+    if opts.ground_area {
+        scan["ground_area"] = serde_json::Value::Bool(true);
+    }
+    scan
 }
 
 /// The output policy a partition file's header records (the default for files written

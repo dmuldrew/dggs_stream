@@ -42,7 +42,16 @@ pub(super) fn stream<W: Write>(
         check_partition_output(opts, &config)?;
     }
     let schema = ground_area_schema(config.grid, false);
-    let projection = resolve_projection_indices(&schema, &columns_without_partial_state(opts))?
+    // Only a partition scan appends `partial_state`; elsewhere asking for it is an error
+    // rather than a silently dropped (or, if alone, everything-selecting) column.
+    let partition_columns;
+    let columns = if config.partition.is_some() {
+        partition_columns = columns_without_partial_state(opts);
+        &partition_columns
+    } else {
+        &opts.columns
+    };
+    let projection = resolve_projection_indices(&schema, columns)?
         .unwrap_or_else(|| (0..schema.fields.len()).collect());
     let mosaic = Arc::new(MosaicReader::from_single_reader(
         GeoTiffStreamReader::open(path)?,
