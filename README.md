@@ -48,6 +48,9 @@ A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explic
 
 **Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.
 
+
+**PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md)).
+
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
