@@ -1,0 +1,68 @@
+{
+  "crates/dggs-stream-core/src/env.rs": [
+    "\"RASTER_H3_X\" => Some(\"old\".to_owned()),",
+    "let legacy_only = |n: &str| (n == \"RASTER_H3_X\").then(|| \"old\".to_owned());"
+  ],
+  "docs/engines/postgresql.md": [
+    "**Breaking change for former `raster_h3` installations:** the old control file,",
+    "A `pg_dump` of a database that still has `raster_h3` installed records",
+    "`CREATE EXTENSION raster_h3`, so restoring it needs the retired `raster_h3`",
+    "control file, SQL scripts and `raster_h3_pg` library from a release that shipped"
+  ],
+  "README.md": [
+    "> **Formerly raster_h3.** See the [changelog](CHANGELOG.md#unreleased) for the new names and migration details.",
+    "**Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.",
+    "**Binary stream migration:** regenerate old `RH3IPC01` streams and `RH3PART1` partition files using the current release. New files use `DGGSIPC1` and `DGGSPRT1` respectively; old headers are rejected. Use `.dggs` for new example filenames (the extension is not the format discriminator). Update producers and consumers together.",
+    "**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.",
+    "**PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md))."
+  ],
+  "docs/testing.md": [
+    "The former catch-all `tests/test_raster_h3.rs` (58 tests) was split by topic; rows that"
+  ],
+  "docs/engines/core.md": [
+    "**Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored."
+  ],
+  "docs/engines/cli.md": [
+    "**Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.",
+    "**Binary stream migration:** regenerate old `RH3IPC01` streams and `RH3PART1` partition files using the current release. New files use `DGGSIPC1` and `DGGSPRT1` respectively; old headers are rejected. Use `.dggs` for new example filenames (the extension is not the format discriminator). Update producers and consumers together."
+  ],
+  "docs/engines/duckdb.md": [
+    "**Environment migration:** replace the `RASTER_H3_` prefix with `DGGS_STREAM_` for `WORKERS`, `FETCH_WORKERS`, `DECODE_BUDGET_MB`, `USE_DUCKDB_FS` and shared core settings (see [core guide](core.md)). Preserve values and restart the process after updating its environment. The old names are ignored; SQL session settings are unchanged by this environment cleanup.",
+    "**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid."
+  ],
+  "docs/engines/python-polars.md": [
+    "**Environment migration:** replace `RASTER_H3_PYTHON_LIB` with `DGGS_STREAM_PYTHON_LIB` in development and deployment environments, preserving the library path. The old override is ignored. Rename shared core settings as described in the [core guide](core.md) before starting Python."
+  ],
+  "test/sql/dggs_stream.test": [
+    "SELECT * FROM raster_h3('unused.tif', resolution := 8);"
+  ],
+  "crates/dggs-stream-core/tests/it/environment.rs": [
+    "\"RASTER_H3_X\" => Some(\"old\".to_owned()),",
+    "let legacy_only = |n: &str| (n == \"RASTER_H3_X\").then(|| \"old\".to_owned());"
+  ],
+  "tests/it/pg_extension_e2e.rs": [
+    "server.query(\"SELECT name FROM pg_available_extensions WHERE name IN ('dggs_stream', 'raster_h3') ORDER BY name;\"),",
+    "let legacy = server.psql(\"CREATE EXTENSION raster_h3;\", true);",
+    "String::from_utf8_lossy(&legacy.stderr).contains(\"raster_h3\"),"
+  ],
+  "crates/dggs-stream-python/tests/pytest/test_native_environment.py": [
+    "monkeypatch.setenv(\"RASTER_H3_PYTHON_LIB\", str(old))"
+  ],
+  "crates/dggs-stream-duckdb/tests/it/ffi_sql/registration.rs": [
+    "assert!(!tf_names.contains(&\"raster_h3\"));"
+  ],
+  "crates/dggs-stream-core/src/columnar/ipc.rs": [
+    "assert!(IpcStreamReader::new(&b\"RH3IPC00\"[..]).is_err());",
+    "assert!(IpcStreamReader::new(&b\"RH3IPC01\"[..]).is_err());"
+  ],
+  "crates/dggs-stream-core/tests/it/properties.rs": [
+    "legacy[..8].copy_from_slice(b\"RH3IPC01\");"
+  ],
+  "crates/dggs-stream-cli/tests/it/partitions.rs": [
+    "// of ordinary scans unchanged. Legacy `RH3PART1` files are not compatible:",
+    "std::fs::write(&old, b\"RH3PART1\").unwrap();"
+  ],
+  "crates/dggs-stream-core/src/aggregator/multi_horizon/partial.rs": [
+    "bytes[..4].copy_from_slice(b\"RH3P\");"
+  ]
+}
