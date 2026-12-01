@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** replace `RASTER_H3_PYTHON_LIB` with `DGGS_STREAM_PYTHON_LIB` in development and deployment environments, preserving the library path. The old override is ignored. Rename shared core settings as described in the [core guide](core.md) before starting Python.
+
+
 `dggs-stream-python` ([`crates/dggs-stream-python`](../../crates/dggs-stream-python)) ships the
 `dggs-stream` Python package: a native library with a C ABI, a pure-Python wrapper
 ([`python/dggs_stream/__init__.py`](../../crates/dggs-stream-python/python/dggs_stream/__init__.py))
