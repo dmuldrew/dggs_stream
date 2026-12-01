@@ -576,9 +576,11 @@ With `OverlapRule::Cutline`, each sample in an overlapping chunk is compared
 against every other tile's centre. Centre unit vectors are cached on each
 `TileDescriptor`, so a comparison costs a few multiplies (about 1 ns), and the
 exact containment test, which may inverse-project, runs only for tiles whose
-centre is nearer. `First` checks containment against lower-index tiles. Both
-remain linear in tile count per overlapping sample; only chunks flagged
-`has_overlap` pay it. The `profile_hotspots` example measures this scaling.
+centre is nearer. Consecutive tiles built from the same CRS definition share one inverse
+projection of the sample within an ownership check. `First` checks containment
+against lower-index tiles. Both remain linear in tile count per overlapping
+sample; only chunks flagged `has_overlap` pay it. The `profile_hotspots`
+example measures this scaling.
 
 ### Calling from a Rayon pool
 
