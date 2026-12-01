@@ -137,11 +137,11 @@ fn test_geotiff_to_pmtiles_end_to_end() {
     let pmtiles_path = pmtiles_tmp.to_str().unwrap().to_string();
 
     let config = MultiResolutionConfig::new(vec![7, 8]);
-    let total_hexagons =
+    let total_cells =
         PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &pmtiles_path, config).unwrap();
 
     assert!(
-        total_hexagons > 0,
+        total_cells > 0,
         "Should have generated H3 hexagons across resolutions 7 and 8"
     );
 
@@ -698,10 +698,10 @@ fn test_pmtiles_coarse_zoom_parent_aggregation_content() {
 
     // Export fine resolutions 7 and 8
     let config = MultiResolutionConfig::new(vec![7, 8]);
-    let total_hexagons =
+    let total_cells =
         PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &pmtiles_path, config).unwrap();
 
-    assert!(total_hexagons > 0);
+    assert!(total_cells > 0);
 
     // Read header and inspect tile count and archive structure
     let mut file = File::open(&pmtiles_path).unwrap();
@@ -781,11 +781,11 @@ fn test_all_nodata_geotiff_to_pmtiles_export() {
     let pmtiles_path = pmtiles_tmp.to_str().unwrap().to_string();
 
     let config = MultiResolutionConfig::new(vec![7, 8]);
-    let total_hexagons =
+    let total_cells =
         PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &pmtiles_path, config).unwrap();
 
     // Should complete cleanly with 0 hexagons emitted
-    assert_eq!(total_hexagons, 0);
+    assert_eq!(total_cells, 0);
 
     // Archive should be a valid PMTiles v3 archive with 0 addressed tiles
     let mut file = File::open(&pmtiles_path).unwrap();

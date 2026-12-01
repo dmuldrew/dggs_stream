@@ -285,10 +285,10 @@ SELECT * FROM h3_raster_to_parquet(
 ### Output Schema (1 Summary Row)
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
-| `total_hexagons` | `BIGINT` | Total H3 hexagons written to the Parquet file. |
+| `total_cells` | `BIGINT` | Total grid cells written to the Parquet file. |
 | `parquet_size_bytes` | `BIGINT` | File size of the generated `.parquet` file in bytes. |
 | `elapsed_ms` | `DOUBLE` | Total end-to-end execution time in milliseconds. |
-| `hexagons_per_sec` | `DOUBLE` | Throughput rate in hexagons processed per second. |
+| `cells_per_sec` | `DOUBLE` | Throughput rate in cells processed per second. |
 | `output_path` | `VARCHAR` | Path to the created `.parquet` file. |
 | `status` | `VARCHAR` | Execution status (`'SUCCESS'` or error message). |
 | `transform_failures` | `BIGINT` | Valid sample points dropped because their coordinate transform failed or fell outside the valid latitude/longitude range (0 when the CRS is right); see [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
@@ -320,7 +320,7 @@ SELECT * FROM h3_raster_to_parquet(
 ### Output Schema (1 Summary Row)
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
-| `total_hexagons` | `BIGINT` | Total H3 hexagons aggregated and packaged across all zoom levels. |
+| `total_cells` | `BIGINT` | Total grid cells aggregated and packaged across all zoom levels. |
 | `pmtiles_size_bytes` | `BIGINT` | Total file size of the generated `.pmtiles` archive in bytes. |
 | `min_zoom` | `BIGINT` | Minimum Web Mercator tile zoom level in the archive. |
 | `max_zoom` | `BIGINT` | Maximum Web Mercator tile zoom level in the archive. |
@@ -355,7 +355,7 @@ SELECT * FROM h3_parquet_to_pmtiles(
 | `h3_column` | `VARCHAR` | `None` (auto-detect) | Name of the H3 index column (supports BIGINT/UBIGINT integer or hex VARCHAR; matching is case-insensitive). An explicitly named column that is not found is an error listing available columns. Alias: `h3_col`. |
 
 ### Output Schema (1 Summary Row)
-Returns the same 8-column summary schema as `h3_raster_to_pmtiles` (`total_hexagons`, `pmtiles_size_bytes`, `min_zoom`, `max_zoom`, `elapsed_ms`, `output_path`, `status`, `transform_failures`); `transform_failures` is always 0 because Parquet input is already indexed.
+Returns the same 8-column summary schema as `h3_raster_to_pmtiles` (`total_cells`, `pmtiles_size_bytes`, `min_zoom`, `max_zoom`, `elapsed_ms`, `output_path`, `status`, `transform_failures`); `transform_failures` is always 0 because Parquet input is already indexed.
 
 ---
 

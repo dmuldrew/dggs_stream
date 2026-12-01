@@ -34,7 +34,7 @@ pub struct PmtilesGlobalData {
 
 /// Declare output columns matching the PMTiles summary schema
 fn add_pmtiles_summary_columns(bind: &BindHelper) {
-    bind.add_result_column("total_hexagons", DuckDBType::BigInt);
+    bind.add_result_column("total_cells", DuckDBType::BigInt);
     bind.add_result_column("pmtiles_size_bytes", DuckDBType::BigInt);
     bind.add_result_column("min_zoom", DuckDBType::BigInt);
     bind.add_result_column("max_zoom", DuckDBType::BigInt);
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn pmtiles_scan(info: duckdb_function_info, output: duckdb
             };
             let elapsed = start.elapsed();
 
-            let (total_hexagons, size_bytes, status) = match result {
+            let (total_cells, size_bytes, status) = match result {
                 Ok(count) => {
                     let sz = File::open(&bind_data.output_pmtiles)
                         .and_then(|f| f.metadata())
@@ -228,7 +228,7 @@ pub unsafe extern "C" fn pmtiles_scan(info: duckdb_function_info, output: duckdb
 
             // Populate the 1 output summary row
             let writer = ChunkWriter::new(output);
-            writer.set_int64(0, 0, total_hexagons);
+            writer.set_int64(0, 0, total_cells);
             writer.set_int64(1, 0, size_bytes);
             writer.set_int64(2, 0, min_z as i64);
             writer.set_int64(3, 0, max_z as i64);
@@ -396,7 +396,7 @@ pub unsafe extern "C" fn parquet_pmtiles_scan(
             );
             let elapsed = start.elapsed();
 
-            let (total_hexagons, min_z, max_z, size_bytes, status) = match result {
+            let (total_cells, min_z, max_z, size_bytes, status) = match result {
                 Ok(summary) => {
                     let sz = File::open(&bind_data.output_pmtiles)
                         .and_then(|f| f.metadata())
@@ -415,7 +415,7 @@ pub unsafe extern "C" fn parquet_pmtiles_scan(
 
             // Populate the 1 output summary row
             let writer = ChunkWriter::new(output);
-            writer.set_int64(0, 0, total_hexagons);
+            writer.set_int64(0, 0, total_cells);
             writer.set_int64(1, 0, size_bytes);
             writer.set_int64(2, 0, min_z);
             writer.set_int64(3, 0, max_z);

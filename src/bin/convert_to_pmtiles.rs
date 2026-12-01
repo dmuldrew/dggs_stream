@@ -231,7 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.bbox = bbox;
 
         let start = std::time::Instant::now();
-        let total_hexagons = if is_categorical {
+        let total_cells = if is_categorical {
             PmtilesTiler::process_categorical_source_to_pmtiles(&input_path, &output_path, config)?
         } else {
             PmtilesTiler::process_raster_source_to_pmtiles(&input_path, &output_path, config)?
@@ -240,7 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         println!(
             "Success! Generated {} hexagons in {:.2?}",
-            total_hexagons, elapsed
+            total_cells, elapsed
         );
     }
 

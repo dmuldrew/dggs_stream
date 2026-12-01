@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - **Breaking (binary IPC and partition files):** the eight-byte headers are now `DGGSIPC1` and `DGGSPRT1`, replacing `RH3IPC01` and `RH3PART1`. Regenerate old files and update readers and writers together. Payload layouts are unchanged; legacy headers are rejected.
+- **Breaking (DuckDB export summaries):** `total_hexagons` is now `total_cells` and `hexagons_per_sec` is now `cells_per_sec` for all grids. Update SQL projections and clients consuming these summaries.
+- **Breaking (Rust, DuckDB crate):** the categorical table-function callbacks in `dggs_stream_duckdb::functions::categorical_table_function` (also reachable through the `dggs_stream` facade) were renamed: `raster_h3_categorical_bind` → `h3_categorical_bind`, `raster_h3_categorical_init` → `h3_categorical_init`, `raster_h3_categorical_init_local` → `h3_categorical_init_local` and `raster_h3_categorical_scan` → `h3_categorical_scan`. Rust code that registers or calls these callbacks directly must use the new names. SQL function names are unchanged.
 
 ### Added
 
