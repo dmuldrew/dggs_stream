@@ -1,0 +1,91 @@
+{
+  "crates/dggs-stream-core/src/env.rs": [
+    "\"RASTER_H3_X\" => Some(\"old\".to_owned()),",
+    "let legacy_only = |n: &str| (n == \"RASTER_H3_X\").then(|| \"old\".to_owned());"
+  ],
+  "docs/engines/postgresql.md": [
+    "**Breaking change for former `raster_h3` installations:** the old control file,",
+    "A `pg_dump` of a database that still has `raster_h3` installed records",
+    "`CREATE EXTENSION raster_h3`, so restoring it needs the retired `raster_h3`",
+    "control file, SQL scripts and `raster_h3_pg` library from a release that shipped"
+  ],
+  "README.md": [
+    "> **Formerly raster_h3.** See the [changelog](CHANGELOG.md#unreleased) for the new names and migration details.",
+    "**Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.",
+    "**PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md))."
+  ],
+  "docs/testing.md": [
+    "The former catch-all `tests/test_raster_h3.rs` (58 tests) was split by topic; rows that"
+  ],
+  "docs/engines/core.md": [
+    "**Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored."
+  ],
+  "docs/engines/cli.md": [
+    "**Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings."
+  ],
+  "docs/module-architecture.md": [
+    "Re-exports `dggs_stream_core::*` and declares the `ffi` and `functions` modules. Implements the DuckDB loadable extension entry points (`dggs_stream_init`, `dggs_stream_init_c_api`, `dggs_stream_version`, plus `raster_h3_*` aliases of all three) and coordinates registration of all table and scalar functions. The root crate's [`src/lib.rs`](../src/lib.rs) re-exports this crate, `dggs-stream-core` and `dggs-stream-cli` and builds the `libdggs_stream` shared library; the Python and PostgreSQL re-exports are behind its opt-in `python` and `pg` features (`full` enables both), so the shared library exports only the DuckDB entry points. The DataFusion adapter is the separate `dggs-stream-sedona` workspace.",
+    "| [`table_function.rs`](../crates/dggs-stream-duckdb/src/functions/table_function.rs) | Registers and executes `h3_raster_continuous_aggregate` (aliases `h3_raster_continuous`, `raster_h3`). Manages parameter binding (`ContinuousRasterBindData`), parallel scan initialization (`ContinuousRasterGlobalData`), thread-local scratch state (`TableFunctionLocalData`), and row output into DuckDB vector chunks. |",
+    "| [`categorical_table_function.rs`](../crates/dggs-stream-duckdb/src/functions/categorical_table_function.rs) | Registers and executes `h3_raster_categorical_aggregate` (alias `raster_h3_categorical`). Supports Wide and Long output format schemas (`CategoricalOutputFormat`) with majority fraction filtering and unnested long-row pivoting. |",
+    "| [`config.rs`](../crates/dggs-stream-duckdb/src/functions/config.rs) | `SET raster_h3_*` session options (registered on the DuckDB 2.0 build), their `DGGS_STREAM_*` environment fallbacks applied at bind time, the DuckDB file-system `RemoteSourceFactory` for `dggs_stream_use_duckdb_fs`, and the `temp_directory` lookup used by COPY. On the default build the bind-time hooks are no-ops. |"
+  ],
+  "docs/engines/duckdb.md": [
+    "**Environment migration:** replace the `RASTER_H3_` prefix with `DGGS_STREAM_` for `WORKERS`, `FETCH_WORKERS`, `DECODE_BUDGET_MB`, `USE_DUCKDB_FS` and shared core settings (see [core guide](core.md)). Preserve values and restart the process after updating its environment. The old names are ignored; SQL session settings are unchanged by this environment cleanup."
+  ],
+  "docs/engines/python-polars.md": [
+    "**Environment migration:** replace `RASTER_H3_PYTHON_LIB` with `DGGS_STREAM_PYTHON_LIB` in development and deployment environments, preserving the library path. The old override is ignored. Rename shared core settings as described in the [core guide](core.md) before starting Python."
+  ],
+  "crates/dggs-stream-duckdb/src/functions/categorical_table_function.rs": [
+    "pub unsafe extern \"C\" fn raster_h3_categorical_bind(info: duckdb_bind_info) {",
+    "pub unsafe extern \"C\" fn raster_h3_categorical_init(info: duckdb_init_info) {",
+    "pub unsafe extern \"C\" fn raster_h3_categorical_init_local(info: duckdb_init_info) {",
+    "pub unsafe extern \"C\" fn raster_h3_categorical_scan("
+  ],
+  "test/sql/dggs_stream.test": [
+    "SELECT * FROM raster_h3('unused.tif', resolution := 8);"
+  ],
+  "crates/dggs-stream-core/tests/it/environment.rs": [
+    "\"RASTER_H3_X\" => Some(\"old\".to_owned()),",
+    "let legacy_only = |n: &str| (n == \"RASTER_H3_X\").then(|| \"old\".to_owned());"
+  ],
+  "tests/it/pg_extension_e2e.rs": [
+    "server.query(\"SELECT name FROM pg_available_extensions WHERE name IN ('dggs_stream', 'raster_h3') ORDER BY name;\"),",
+    "let legacy = server.psql(\"CREATE EXTENSION raster_h3;\", true);",
+    "String::from_utf8_lossy(&legacy.stderr).contains(\"raster_h3\"),"
+  ],
+  "crates/dggs-stream-duckdb/tests/it/ffi_sql/strict_transforms.rs": [
+    "raster_h3_categorical_bind, raster_h3_categorical_init, raster_h3_categorical_init_local,",
+    "raster_h3_categorical_scan,",
+    "raster_h3_categorical_bind,",
+    "raster_h3_categorical_init,",
+    "raster_h3_categorical_init_local,",
+    "raster_h3_categorical_scan,"
+  ],
+  "crates/dggs-stream-python/tests/pytest/test_native_environment.py": [
+    "monkeypatch.setenv(\"RASTER_H3_PYTHON_LIB\", str(old))"
+  ],
+  "crates/dggs-stream-duckdb/tests/it/ffi_sql/table_scans.rs": [
+    "raster_h3_categorical_bind, raster_h3_categorical_init, raster_h3_categorical_init_local,",
+    "raster_h3_categorical_scan,",
+    "raster_h3_categorical_bind(&mut bind_bad as *mut MockBindContext as duckdb_bind_info);",
+    "raster_h3_categorical_bind(&mut bind_wide as *mut MockBindContext as duckdb_bind_info);",
+    "raster_h3_categorical_init(&mut init_wide as *mut MockInitContext as duckdb_init_info);",
+    "raster_h3_categorical_init_local(",
+    "raster_h3_categorical_scan(",
+    "raster_h3_categorical_bind(&mut bind_long as *mut MockBindContext as duckdb_bind_info);",
+    "raster_h3_categorical_init(&mut init_long as *mut MockInitContext as duckdb_init_info);",
+    "raster_h3_categorical_init_local(",
+    "raster_h3_categorical_scan(",
+    "raster_h3_categorical_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);",
+    "raster_h3_categorical_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);",
+    "raster_h3_categorical_init_local(",
+    "raster_h3_categorical_scan(",
+    "raster_h3_categorical_bind(&mut bind as *mut MockBindContext as duckdb_bind_info);",
+    "raster_h3_categorical_init(&mut init as *mut MockInitContext as duckdb_init_info);",
+    "raster_h3_categorical_init_local(&mut local as *mut MockInitContext as duckdb_init_info);",
+    "raster_h3_categorical_scan("
+  ],
+  "crates/dggs-stream-duckdb/tests/it/ffi_sql/registration.rs": [
+    "assert!(!tf_names.contains(&\"raster_h3\"));"
+  ]
+}
