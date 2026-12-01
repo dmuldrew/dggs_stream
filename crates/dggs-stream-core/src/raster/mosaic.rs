@@ -245,6 +245,9 @@ pub struct TileDescriptor {
     /// descriptor is created; changing it afterwards does not affect ownership.
     pub centroid_wgs84: (f64, f64),
     /// CRS transformer for projecting raster coordinates to WGS 84.
+    ///
+    /// Replacing this after construction invalidates the descriptor's cached
+    /// spatial state and mosaic ownership checks.
     pub crs_transformer: CrsTransformer,
     /// Source-coordinate offset equivalent to 360 degrees of longitude, for
     /// cylindrical CRSs (geographic, Mercator, ...) whose rasters may use
