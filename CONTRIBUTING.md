@@ -160,7 +160,7 @@ crates/dggs-stream-duckdb/src/
 │   ├── scalar.rs            # Scalar helper functions (h3_to_string, string_to_h3, etc.)
 │   ├── table_function.rs    # h3_raster_continuous_aggregate registration
 │   └── mod.rs               # Re-exports fast_hex and wkb from crate::encoding
-└── lib.rs                   # DuckDB entry points (dggs_stream_init, dggs_stream_init_c_api, dggs_stream_version, plus `raster_h3_*` aliases)
+└── lib.rs                   # DuckDB entry points (dggs_stream_init, dggs_stream_init_c_api, dggs_stream_version)
 
 crates/dggs-stream-core/tests/it/      # Core engine suites (no DuckDB/DataFusion/pg)
 ├── main.rs                  # One test binary per crate: declares every module below
