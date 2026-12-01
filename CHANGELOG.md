@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Mosaic overlap ownership now reuses one inverse projection across consecutive candidate tiles built from the same CRS definition instead of inverse-projecting once per candidate tile. In the Criterion EPSG:2154 disjoint-tile `First` benchmark this made a 16-tile scan about 40% faster on an 8-core VM; ownership semantics are unchanged.
 - **Breaking (Rust API):** `PartialMerger::finish` now returns `Result<Vec<_>>` and fails with any error the kernel recorded while finalizing merged cells, such as merged ground-area statistics overflowing `f64`, instead of silently dropping those cells.
 - Parquet-to-PMTiles transcoding no longer treats ambiguous cell columns (`cell`, `hex`, or custom names) as H3 by default. Grid-specific column names still infer their grid; otherwise pass the grid explicitly (`parquet-to-pmtiles --grid`, Python `grid=`, or Rust `process_parquet_to_pmtiles_for`). The CLI option is now `--cell-column` (`--h3-column` remains an alias), and the H3-only DuckDB/legacy converter paths pass H3 explicitly.
 - The CLI library is split into focused modules for streaming orchestration, partition planning/headers, merge, direct exports, argument parsing, and tests; command behavior and public APIs are unchanged.

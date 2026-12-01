@@ -245,6 +245,9 @@ pub struct TileDescriptor {
     /// descriptor is created; changing it afterwards does not affect ownership.
     pub centroid_wgs84: (f64, f64),
     /// CRS transformer for projecting raster coordinates to WGS 84.
+    ///
+    /// Replacing this after construction invalidates the descriptor's cached
+    /// spatial state and mosaic ownership checks.
     pub crs_transformer: CrsTransformer,
     /// Source-coordinate offset equivalent to 360 degrees of longitude, for
     /// cylindrical CRSs (geographic, Mercator, ...) whose rasters may use
@@ -365,15 +368,27 @@ impl TileDescriptor {
     /// rectangle is only a candidate filter: rotated and projected rasters do
     /// not fill their WGS84 bbox.
     pub fn contains(&self, lon: f64, lat: f64) -> bool {
-        let candidate = self.crs_transformer.rejection_bounds(self.bounds_wgs84);
-        if !is_point_in_bbox(lon, lat, Some(candidate)) {
+        if !self.contains_rejection(lon, lat) {
             return false;
         }
-        let md = &self.reader.metadata;
-        let (w, h) = (md.width as f64, md.height as f64);
         let Ok((x, y)) = self.crs_transformer.wgs84_to_source(lon, lat) else {
             return false;
         };
+        self.contains_source(x, y)
+    }
+
+    /// Cheap bounding-rectangle rejection for [`Self::contains`].
+    #[inline(always)]
+    fn contains_rejection(&self, lon: f64, lat: f64) -> bool {
+        let candidate = self.crs_transformer.rejection_bounds(self.bounds_wgs84);
+        is_point_in_bbox(lon, lat, Some(candidate))
+    }
+
+    /// Whether inverse-projected source `(x, y)` lies inside this raster's pixel grid.
+    #[inline(always)]
+    fn contains_source(&self, x: f64, y: f64) -> bool {
+        let md = &self.reader.metadata;
+        let (w, h) = (md.width as f64, md.height as f64);
         let inside = |x: f64, y: f64| {
             md.geotransform
                 .coord_to_pixel(x, y)
@@ -442,6 +457,38 @@ pub struct MosaicChunkRef {
     pub south_lat: f64,
     /// Whether this chunk spatially overlaps with another tile in the mosaic.
     pub has_overlap: bool,
+}
+
+/// One inverse-projected point, reusable for tiles built from the same CRS definition.
+struct InverseCache<'a> {
+    crs_identity: Option<&'a str>,
+    source: Option<(f64, f64)>,
+}
+
+impl<'a> InverseCache<'a> {
+    fn new() -> Self {
+        Self {
+            crs_identity: None,
+            source: None,
+        }
+    }
+
+    #[inline(always)]
+    fn source_for(&mut self, tile: &'a TileDescriptor, lon: f64, lat: f64) -> Option<(f64, f64)> {
+        if self.crs_identity != Some(tile.crs_identity()) {
+            self.source = tile.crs_transformer.wgs84_to_source(lon, lat).ok();
+            self.crs_identity = Some(tile.crs_identity());
+        }
+        self.source
+    }
+
+    #[inline(always)]
+    fn contains(&mut self, tile: &'a TileDescriptor, lon: f64, lat: f64) -> bool {
+        tile.contains_rejection(lon, lat)
+            && self
+                .source_for(tile, lon, lat)
+                .is_some_and(|source| tile.contains_source(source.0, source.1))
+    }
 }
 
 /// Multi-file mosaic reader managing tile descriptors and globally interleaved chunk prefetching
@@ -723,14 +770,17 @@ impl MosaicReader {
             return true;
         }
 
+        let mut inverse = InverseCache::new();
         match self.overlap_rule {
             OverlapRule::Average => true,
-            OverlapRule::First => !self.tiles[..tile_idx].iter().any(|t| t.contains(lon, lat)),
+            OverlapRule::First => !self.tiles[..tile_idx]
+                .iter()
+                .any(|t| inverse.contains(t, lon, lat)),
             OverlapRule::Cutline => {
                 // The point's vector is computed once and centroid vectors are
                 // cached, so each other tile costs a few multiplies; the exact
-                // (inverse-projecting) containment test still runs only for
-                // tiles whose centre is nearer.
+                // containment test still runs only for tiles whose centre is nearer.
+                // Inverse projection is shared when those tiles use the same CRS.
                 let p = unit_vector((lon, lat));
                 let own = chord_sq(p, self.tiles[tile_idx].centroid_unit);
                 // Ties go to the lower tile index.
@@ -739,7 +789,7 @@ impl MosaicReader {
                         return false;
                     }
                     let d = chord_sq(p, t.centroid_unit);
-                    (d < own || (d == own && idx < tile_idx)) && t.contains(lon, lat)
+                    (d < own || (d == own && idx < tile_idx)) && inverse.contains(t, lon, lat)
                 })
             }
         }
