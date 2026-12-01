@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored.
+
+
 `dggs-stream-core` ([`crates/dggs-stream-core`](../../crates/dggs-stream-core)) is the
 engine-neutral library every adapter builds on. It has no dependency on DuckDB,
 PostgreSQL, Python or DataFusion. It holds the modules that used to live in the root
