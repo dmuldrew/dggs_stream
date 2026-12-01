@@ -39,6 +39,15 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
 
     fn push(&mut self, key: u64, value: &A) -> io::Result<()> {
         self.map.merge_borrowed_without_eviction(key, value);
+        self.spill_if_full()
+    }
+
+    fn push_owned(&mut self, key: u64, value: A) -> io::Result<()> {
+        self.map.merge_owned_without_eviction(key, value);
+        self.spill_if_full()
+    }
+
+    fn spill_if_full(&mut self) -> io::Result<()> {
         if self.map.estimated_bytes() >= self.budget {
             self.runs.push_sorted(self.map.take_sorted())?;
         }
@@ -201,7 +210,7 @@ impl<A: SpillAccumulator> Overview<A> {
                             .expect("overview accumulator already moved")
                             .clone()
                     };
-                    tiles.push(zxy_to_tile_id(z, x, y), &TileCells(vec![(id, cell_acc)]))?;
+                    tiles.push_owned(zxy_to_tile_id(z, x, y), TileCells(vec![(id, cell_acc)]))?;
                 }
                 Ok(())
             })?;
