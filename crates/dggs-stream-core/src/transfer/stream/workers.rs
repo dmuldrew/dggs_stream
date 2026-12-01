@@ -65,6 +65,10 @@ pub(super) enum InterpOutcome<A> {
     Skip,
     Failed,
     Emit(A),
+    /// The cell's stencil needs data this block's window does not hold (another file
+    /// of the mosaic, rows beyond the window margin, or columns a seam window left
+    /// unread): resolve it with [`resolve_deferred_cell`].
+    Deferred,
 }
 
 pub(super) struct InterpBlockCtx<'a> {
@@ -81,6 +85,18 @@ pub(super) struct InterpBlockCtx<'a> {
     pub(super) wrap_cols: bool,
     /// Columns of a wrapping window left unread between its two edges.
     pub(super) gap: Option<Range<u32>>,
+    /// Columns of the raster the window holds (its whole width for a seam window).
+    pub(super) loaded_cols: Range<u32>,
+    /// The tile spans exactly 360° of longitude ([`wraps_longitude`]).
+    pub(super) tile_wraps: bool,
+    /// Rejection bounds of the other tiles of a `First` or `Cutline` mosaic that meet
+    /// the window. Only a sample inside one of them can belong to another tile, so
+    /// only those samples have their owner tested.
+    pub(super) shared_bounds: &'a [[f64; 4]],
+    /// `shared_bounds` as `[col_min, row_min, col_max, row_max]` rectangles of this tile's
+    /// pixels, padded by a pixel, when its pixels map to lon/lat by an axis-aligned
+    /// monotonic transform. A sample outside them needs no owner test.
+    pub(super) shared_pixels: Option<&'a [[f64; 4]]>,
     pub(super) rows: Range<u32>,
     pub(super) cols: Range<u32>,
     pub(super) track_quantiles: bool,
@@ -114,35 +130,117 @@ fn build_cell_sampler(
     CellPolygonSampler::new(center_px, &ring_px[..n])
 }
 
-/// Whether a sample of the cell's stencil lies outside the pixels of the tile holding the
-/// cell's centre, yet on raster data: the same tile one longitude period away (a 360°
-/// raster's seam, unless the window wraps across it) or another tile of the mosaic.
-/// Samples outside every tile are simply off the data, as on a single raster, and still
-/// lower the count.
-fn stencil_reaches_unread_data(ctx: &InterpBlockCtx<'_>, sampler: &CellPolygonSampler) -> bool {
+/// Where a stencil sample's value comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SampleSource {
+    /// This block's window holds the sample and every kernel tap.
+    Window,
+    /// The sample is off every tile: no value, as at the edge of a single raster.
+    OffData,
+    /// The sample needs data the window does not hold: the same tile beyond the
+    /// window, or another tile that owns it under the overlap rule.
+    Elsewhere,
+    /// Another tile covers the sample under `OverlapRule::Average`, whose records are
+    /// per tile: the cell falls back to its centre sample.
+    AverageNeighbour,
+}
+
+/// Whether the overlap rule picks one tile per point, so a sample comes from its owner.
+fn single_owner_mosaic(mosaic: &MosaicReader) -> bool {
+    mosaic.tiles.len() > 1 && mosaic.overlap_rule != OverlapRule::Average
+}
+
+/// The geographic position of pixel position `(col, row)` of `tile`.
+fn pixel_lon_lat(tile: &TileDescriptor, col: f64, row: f64) -> Option<(f64, f64)> {
+    let (x, y) = tile.reader.metadata.geotransform.pixel_to_coord(col, row);
+    tile.crs_transformer.transform_point(x, y).ok()
+}
+
+/// Kernel taps of a point at pixel position `p` in one axis, widened by one pixel so
+/// every tap of every method is inside.
+fn tap_span(p: f64, method: Interpolation) -> (i64, i64) {
+    let m = i64::from(method.margin()) + 1;
+    let base = p.floor() as i64;
+    (base - m, base + m)
+}
+
+fn classify_sample(ctx: &InterpBlockCtx<'_>, sc: f64, sr: f64) -> SampleSource {
     let meta = &ctx.tile.reader.metadata;
     let (width, height) = (f64::from(meta.width), f64::from(meta.height));
-    ctx.sampling.points.iter().any(|sp| {
-        let (sc, sr) = sampler.sample(sp.dx, sp.dy);
-        let sc = if ctx.wrap_cols {
-            crate::transfer::interp::wrap_col(sc, width)
-        } else {
-            sc
-        };
-        if sc >= 0.0 && sr >= 0.0 && sc < width && sr < height {
-            // The column margin is an estimate, so near a pole a wrapped stencil can
-            // reach columns the window left unread. Treat taps touching them as unread.
-            return ctx.gap.as_ref().is_some_and(|gap| {
-                let reach = f64::from(ctx.method.margin()) + 1.0;
-                sc + reach > f64::from(gap.start) && sc - reach < f64::from(gap.end)
-            });
+    let sc = if ctx.tile_wraps {
+        crate::transfer::interp::wrap_col(sc, width)
+    } else {
+        sc
+    };
+    let on_tile = sc >= 0.0 && sr >= 0.0 && sc < width && sr < height;
+    if !on_tile || !ctx.shared_bounds.is_empty() {
+        // Off this tile, or a mosaic where another tile may own the point.
+        if ctx.mosaic.tiles.len() > 1 {
+            let maybe_shared = on_tile
+                && ctx.shared_pixels.is_none_or(|rects| {
+                    rects
+                        .iter()
+                        .any(|&[c0, r0, c1, r1]| (c0..=c1).contains(&sc) && (r0..=r1).contains(&sr))
+                });
+            if on_tile && !maybe_shared {
+                // No other tile's bounds reach the sample: this tile owns it.
+            } else if let Some((lon, lat)) = pixel_lon_lat(ctx.tile, sc, sr) {
+                if !on_tile {
+                    if ctx.mosaic.tiles.iter().any(|t| t.contains(lon, lat)) {
+                        return if single_owner_mosaic(ctx.mosaic) {
+                            SampleSource::Elsewhere
+                        } else {
+                            SampleSource::AverageNeighbour
+                        };
+                    }
+                    return SampleSource::OffData;
+                }
+                let in_shared = ctx.shared_bounds.iter().any(|&[w, s, e, n]| {
+                    (s..=n).contains(&lat)
+                        && [-360.0, 0.0, 360.0]
+                            .iter()
+                            .any(|shift| (w..=e).contains(&(lon + shift)))
+                });
+                if in_shared && !ctx.mosaic.is_point_owned_by(ctx.tile_idx, lon, lat) {
+                    return SampleSource::Elsewhere;
+                }
+            } else if !on_tile {
+                return SampleSource::OffData;
+            }
+        } else if !on_tile {
+            return SampleSource::OffData;
         }
-        let (x, y) = meta.geotransform.pixel_to_coord(sc, sr);
-        let Ok((lon, lat)) = ctx.tile.crs_transformer.transform_point(x, y) else {
-            return false;
-        };
-        ctx.mosaic.tiles.iter().any(|tile| tile.contains(lon, lat))
-    })
+    }
+    // On this tile: every kernel tap must be in the window. Taps past the raster's
+    // edge repeat the edge pixel, or wrap on a 360° tile.
+    let (r0, r1) = tap_span(sr, ctx.method);
+    let last_row = i64::from(meta.height) - 1;
+    let rows = ctx.window.rows();
+    if r0.clamp(0, last_row) < i64::from(rows.start) || r1.clamp(0, last_row) >= i64::from(rows.end)
+    {
+        return SampleSource::Elsewhere;
+    }
+    let (c0, c1) = tap_span(sc, ctx.method);
+    let w = i64::from(meta.width);
+    let cols_loaded = if ctx.wrap_cols {
+        // The window holds the whole row except its gap; taps wrap.
+        ctx.gap.as_ref().is_none_or(|gap| {
+            (c0..=c1).all(|c| {
+                let c = c.rem_euclid(w);
+                c < i64::from(gap.start) || c >= i64::from(gap.end)
+            })
+        })
+    } else {
+        let crosses_seam = ctx.tile_wraps && (c0 < 0 || c1 >= w);
+        !crosses_seam
+            && c0.clamp(0, w - 1) >= i64::from(ctx.loaded_cols.start)
+            && c1.clamp(0, w - 1) < i64::from(ctx.loaded_cols.end)
+    };
+    if cols_loaded {
+        SampleSource::Window
+    } else {
+        SampleSource::Elsewhere
+    }
 }
 
 pub(super) fn interpolate_cell<A: TransferAccumulator>(
@@ -167,15 +265,32 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
         return InterpOutcome::Skip;
     }
     let mut acc = A::empty(ctx.track_quantiles);
-    // Sub-cell samples come from the tile holding the cell's centre. A window of a 360°
-    // raster that holds the full row width wraps them across the seam. A stencil
-    // reaching data this window cannot read (into another tile of the mosaic, or across
-    // the seam of a window that does not wrap) falls back to the centre sample, as pole
-    // cells do, rather than dropping those samples and reporting a partial count.
-    let sampler = (!ctx.sampling.is_single_point())
+    // Each sub-cell sample comes from the tile owning it under the overlap rule. Cells
+    // whose samples all lie in this block's window are evaluated here; the others are
+    // deferred and read on demand (`resolve_deferred_cell`). Under
+    // `OverlapRule::Average`, whose records are per tile, a stencil reaching another
+    // tile falls back to the centre sample, as pole cells do.
+    let mut sampler = (!ctx.sampling.is_single_point())
         .then(|| build_cell_sampler(ctx, cell, lng, (col, row), turn))
-        .flatten()
-        .filter(|sampler| !stencil_reaches_unread_data(ctx, sampler));
+        .flatten();
+    if let Some(s) = &sampler {
+        let mut deferred = false;
+        for sp in &ctx.sampling.points {
+            let (sc, sr) = s.sample(sp.dx, sp.dy);
+            match classify_sample(ctx, sc, sr) {
+                SampleSource::Window | SampleSource::OffData => {}
+                SampleSource::Elsewhere => deferred = true,
+                SampleSource::AverageNeighbour => {
+                    deferred = false;
+                    sampler = None;
+                    break;
+                }
+            }
+        }
+        if deferred {
+            return InterpOutcome::Deferred;
+        }
+    }
     if let Some(sampler) = sampler {
         for sp in &ctx.sampling.points {
             let (sc, sr) = sampler.sample(sp.dx, sp.dy);
@@ -196,6 +311,267 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     } else {
         InterpOutcome::Skip
     }
+}
+
+/// Windows and chunk caches for samples read outside a block's window, for the two
+/// tiles used most recently: a cell straddling a file edge alternates between two.
+#[derive(Default)]
+pub(super) struct OnDemandWindows {
+    /// Least recently used first.
+    tiles: Vec<OnDemandTile>,
+    profile: Option<Arc<crate::run_profile::RunProfile>>,
+}
+
+struct OnDemandTile {
+    tile_idx: usize,
+    cache: ChunkCache,
+    /// The last window read, reused while it covers the next request.
+    window: Option<(Range<u32>, Range<u32>, RowWindow)>,
+}
+
+impl OnDemandWindows {
+    const TILES: usize = 2;
+
+    pub(super) fn new(profile: Option<Arc<crate::run_profile::RunProfile>>) -> Self {
+        Self {
+            tiles: Vec::new(),
+            profile,
+        }
+    }
+
+    /// A window of tile `tile_idx` covering `rows` and `cols`. Reads whole chunks where
+    /// that stays within the row budget, so neighbouring deferred cells usually reuse it.
+    fn window(
+        &mut self,
+        mosaic: &MosaicReader,
+        tile_idx: usize,
+        bands: &[usize],
+        selection: BandSelection,
+        rows: Range<u32>,
+        cols: Range<u32>,
+    ) -> Result<&RowWindow> {
+        let slot = match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
+            Some(pos) => {
+                let entry = self.tiles.remove(pos);
+                self.tiles.push(entry);
+                self.tiles.last_mut().expect("just pushed")
+            }
+            None => {
+                if self.tiles.len() == Self::TILES {
+                    self.tiles.remove(0);
+                }
+                self.tiles.push(OnDemandTile {
+                    tile_idx,
+                    cache: ChunkCache::default(),
+                    window: None,
+                });
+                self.tiles.last_mut().expect("just pushed")
+            }
+        };
+        let covers = |(r, c, _): &(Range<u32>, Range<u32>, RowWindow)| {
+            r.start <= rows.start && rows.end <= r.end && c.start <= cols.start && cols.end <= c.end
+        };
+        if !slot.window.as_ref().is_some_and(covers) {
+            let tile = &mosaic.tiles[tile_idx];
+            let layout = tile.reader.chunk_layout;
+            let meta = &tile.reader.metadata;
+            let snap = |r: &Range<u32>, size: u32, limit: u32| {
+                let size = size.max(1);
+                (r.start / size * size)..r.end.div_ceil(size).saturating_mul(size).min(limit)
+            };
+            let snapped_rows = snap(&rows, layout.chunk_height, meta.height);
+            let cap = on_demand_row_cap(meta.width, bands.len()) as usize;
+            let rows = if snapped_rows.len() <= cap.max(rows.len()) {
+                snapped_rows
+            } else {
+                rows
+            };
+            let cols = snap(&cols, layout.chunk_width, meta.width);
+            slot.window = None;
+            let window = RowWindow::load_bands(
+                tile,
+                bands,
+                selection,
+                rows.clone(),
+                cols.clone(),
+                &mut slot.cache,
+                None,
+                self.profile.as_deref(),
+            )?;
+            slot.window = Some((rows, cols, window));
+        }
+        Ok(&slot.window.as_ref().expect("loaded above").2)
+    }
+}
+
+/// The tile a sample at `(lon, lat)` is read from, and its pixel position there, under a
+/// `First` or `Cutline` mosaic. Only tiles with a pixel at the point are candidates:
+/// footprints include their right and bottom edges, pixels do not, so the tile the
+/// overlap rule picks may hold no pixel at an exact shared edge, and the next candidate
+/// takes the sample. `centre_px` is the sample's position in tile `centre`, if it is on
+/// that tile's pixels, and is used as is.
+pub(super) fn sample_owner(
+    mosaic: &MosaicReader,
+    centre: usize,
+    centre_px: Option<(f64, f64)>,
+    lon: f64,
+    lat: f64,
+) -> Option<(usize, f64, f64)> {
+    let candidates: Vec<(usize, f64, f64)> = (0..mosaic.tiles.len())
+        .filter_map(|idx| {
+            if idx == centre {
+                return centre_px.map(|(c, r)| (idx, c, r));
+            }
+            let tile = &mosaic.tiles[idx];
+            if !tile.contains(lon, lat) {
+                return None;
+            }
+            to_pixel_in_tile(tile, lon, lat).map(|(c, r)| (idx, c, r))
+        })
+        .collect();
+    candidates
+        .iter()
+        .find(|&&(idx, _, _)| mosaic.is_point_owned_by(idx, lon, lat))
+        .or(candidates.first())
+        .copied()
+}
+
+/// Split samples sorted by row into runs whose kernel taps span fewer than `cap` rows,
+/// so each run fits one on-demand window. A single sample always forms a run.
+pub(super) fn row_bands(rows: &[f64], method: Interpolation, cap: i64) -> Vec<Range<usize>> {
+    let mut bands = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        let (r0, _) = tap_span(rows[start], method);
+        let mut end = start + 1;
+        while end < rows.len() && tap_span(rows[end], method).1 - r0 < cap {
+            end += 1;
+        }
+        bands.push(start..end);
+        start = end;
+    }
+    bands
+}
+
+/// Most rows an on-demand window holds: the row budget of an ordinary block window
+/// (see `interpolate_reach`), so deferred cells never need more memory than blocks do.
+fn on_demand_row_cap(width: u32, band_count: usize) -> i64 {
+    let rows = MAX_WINDOW_VALUES / band_count.max(1) / (width.max(1) as usize) / 4;
+    rows.max(16) as i64
+}
+
+/// Evaluate a cell [`interpolate_cell`] deferred: each sample is read from the tile that
+/// owns it, through windows loaded on demand around that tile's samples. Samples the
+/// block's window holds get the same values they would have there.
+pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
+    cell: u64,
+    ctx: &InterpBlockCtx<'_>,
+    on_demand: &mut OnDemandWindows,
+    bands: &[usize],
+    selection: BandSelection,
+) -> Result<InterpOutcome<A>> {
+    let Some((lat, lng)) = ctx.grid.center_lat_lng(cell) else {
+        return Ok(InterpOutcome::Skip);
+    };
+    let Some(((col, row), turn)) = to_pixel_with_turn(ctx.tile, lng, lat) else {
+        return Ok(InterpOutcome::Failed);
+    };
+    let Some(sampler) = build_cell_sampler(ctx, cell, lng, (col, row), turn) else {
+        return Ok(InterpOutcome::Failed);
+    };
+    let meta = &ctx.tile.reader.metadata;
+    let width = f64::from(meta.width);
+    let height = f64::from(meta.height);
+    let single_owner = single_owner_mosaic(ctx.mosaic);
+    // The tile and pixel position each sample is read at, or `None` off the data.
+    let sources: Vec<Option<(usize, f64, f64)>> = ctx
+        .sampling
+        .points
+        .iter()
+        .map(|sp| {
+            let (sc, sr) = sampler.sample(sp.dx, sp.dy);
+            let sc = if ctx.tile_wraps {
+                crate::transfer::interp::wrap_col(sc, width)
+            } else {
+                sc
+            };
+            let on_tile = sc >= 0.0 && sr >= 0.0 && sc < width && sr < height;
+            // Under `average` a cell is deferred only for its own tile's data.
+            if ctx.mosaic.tiles.len() == 1 || !single_owner {
+                return on_tile.then_some((ctx.tile_idx, sc, sr));
+            }
+            let Some((lon, lat)) = pixel_lon_lat(ctx.tile, sc, sr) else {
+                return on_tile.then_some((ctx.tile_idx, sc, sr));
+            };
+            sample_owner(
+                ctx.mosaic,
+                ctx.tile_idx,
+                on_tile.then_some((sc, sr)),
+                lon,
+                lat,
+            )
+        })
+        .collect();
+    let mut values = vec![None; sources.len()];
+    let mut tiles: Vec<usize> = sources.iter().flatten().map(|s| s.0).collect();
+    tiles.sort_unstable();
+    tiles.dedup();
+    for tile_idx in tiles {
+        let tile = &ctx.mosaic.tiles[tile_idx];
+        let meta = &tile.reader.metadata;
+        let (tw, th) = (i64::from(meta.width), i64::from(meta.height));
+        // This tile's samples by row, read in bands of at most `cap` rows, so a sparse
+        // stencil never loads the rows between its distant samples.
+        let mut here: Vec<(usize, f64, f64)> = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.filter(|s| s.0 == tile_idx).map(|(_, c, r)| (i, c, r)))
+            .collect();
+        here.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let cap = on_demand_row_cap(meta.width, bands.len());
+        let sample_rows: Vec<f64> = here.iter().map(|s| s.2).collect();
+        for range in row_bands(&sample_rows, ctx.method, cap) {
+            let band = &here[range];
+            let r0 = tap_span(band[0].2, ctx.method).0;
+            let r1 = band
+                .iter()
+                .map(|s| tap_span(s.2, ctx.method).1)
+                .max()
+                .unwrap_or(r0);
+            let (mut c0, mut c1) = (i64::MAX, i64::MIN);
+            for &(_, c, _) in band {
+                let (a, b) = tap_span(c, ctx.method);
+                (c0, c1) = (c0.min(a), c1.max(b));
+            }
+            let wrap = wraps_longitude(tile) && (c0 < 0 || c1 >= tw);
+            let cols = if wrap {
+                0..tw as u32
+            } else {
+                c0.clamp(0, tw - 1) as u32..(c1.clamp(0, tw - 1) + 1) as u32
+            };
+            let rows = r0.clamp(0, th - 1) as u32..(r1.clamp(0, th - 1) + 1) as u32;
+            let window = on_demand.window(ctx.mosaic, tile_idx, bands, selection, rows, cols)?;
+            for &(i, c, r) in band {
+                values[i] = interpolate_wrapping(window, ctx.method, c, r, wrap);
+            }
+        }
+    }
+    // Accumulate in sample order, as `interpolate_cell` does.
+    let mut acc = A::empty(ctx.track_quantiles);
+    for (value, sp) in values.into_iter().zip(&ctx.sampling.points) {
+        if let Some(value) =
+            value.and_then(|v| TransferStream::<A>::mapped(ctx.histogram_bins, ctx.remapper, v))
+        {
+            acc.add(value, sp.weight);
+        }
+    }
+    Ok(
+        if (acc.has_samples() || ctx.emit_nodata) && acc.passes(&ctx.filters) {
+            InterpOutcome::Emit(acc)
+        } else {
+            InterpOutcome::Skip
+        },
+    )
 }
 
 struct DirectState<A> {

@@ -25,7 +25,7 @@ use crate::aggregator::sampling::{CellPolygonSampler, SamplingPattern};
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
 use crate::grid::{wrap_lon_180, GridKind, PolygonFill};
-use crate::raster::mosaic::{MosaicReader, TileDescriptor};
+use crate::raster::mosaic::{MosaicReader, OverlapRule, TileDescriptor};
 use crate::raster::prefetch::PrefetchedChunkReader;
 use crate::scalar_ops::{
     grid_polygon_to_cells_wkb_into, ContainmentMode, PolygonToCellsError,
@@ -33,17 +33,17 @@ use crate::scalar_ops::{
 };
 use geometry::{
     cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,
-    project_cell_polygons, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
-    ProjectedCell, ProjectedRings,
+    project_cell_polygons, to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons,
+    wraps_longitude, ProjectedCell, ProjectedRings,
 };
 use planning::{
-    interpolate_margins, interpolate_reach, interpolate_window_cols, pad_block_extent,
-    partition_blocks, plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent,
-    WindowCols,
+    interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
+    plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, WindowCols,
 };
 use workers::{
-    clip_and_accumulate_cell, interpolate_cell, CellOutcome, CellWorkerScratch, InterpBlockCtx,
-    InterpOutcome, OverlapRun, OverlayBlockCtx, OverlayGeometry,
+    clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, CellOutcome,
+    CellWorkerScratch, InterpBlockCtx, InterpOutcome, OnDemandWindows, OverlapRun, OverlayBlockCtx,
+    OverlayGeometry,
 };
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
@@ -84,6 +84,93 @@ pub(super) struct RawBlockExtent {
     south: f64,
     north: f64,
     full_lon: bool,
+}
+
+/// `bounds` (lon/lat rectangles, on any longitude branch) as rectangles of `tile`'s
+/// pixels, padded by one pixel, or `None` unless the tile is north-up lon/lat or Web
+/// Mercator, whose columns follow longitude and rows latitude monotonically.
+fn shared_bounds_in_pixels(tile: &TileDescriptor, bounds: &[[f64; 4]]) -> Option<Vec<[f64; 4]>> {
+    let gt = &tile.reader.metadata.geotransform;
+    let axis_aligned = gt.b == 0.0
+        && gt.d == 0.0
+        && matches!(
+            tile.crs_transformer,
+            CrsTransformer::Wgs84Identity | CrsTransformer::WebMercatorFast
+        );
+    if !axis_aligned || bounds.is_empty() {
+        return None;
+    }
+    let mut rects = Vec::with_capacity(bounds.len() * 3);
+    for &[w, s, e, n] in bounds {
+        // Mercator rows are undefined at the poles: past its latitude limit, the bounds
+        // reach the raster's edge row anyway.
+        let (s, n) = if matches!(tile.crs_transformer, CrsTransformer::WebMercatorFast) {
+            (s.max(-89.999_999), n.min(89.999_999))
+        } else {
+            (s, n)
+        };
+        for shift in [-360.0, 0.0, 360.0] {
+            let a = to_pixel_raw(tile, w + shift, s)?;
+            let b = to_pixel_raw(tile, e + shift, n)?;
+            rects.push([
+                a.0.min(b.0) - 1.0,
+                a.1.min(b.1) - 1.0,
+                a.0.max(b.0) + 1.0,
+                a.1.max(b.1) + 1.0,
+            ]);
+        }
+    }
+    Some(rects)
+}
+
+/// Rejection bounds of the other tiles whose footprint may meet a window of tile
+/// `tile_idx`, so points in the window may belong to them. Each tile's rejection bounds
+/// contain every point it [contains](TileDescriptor::contains). Conservative: when the
+/// window's extent wraps, spans every longitude or cannot be computed, or a tile's bounds
+/// are not ordered, every other tile's bounds are returned (whole-globe for the latter).
+fn other_tiles_meeting_window(
+    mosaic: &MosaicReader,
+    tile_idx: usize,
+    rows: &Range<u32>,
+    cols: &Range<u32>,
+) -> Vec<[f64; 4]> {
+    const WORLD: [f64; 4] = [-540.0, -90.0, 540.0, 90.0];
+    // False for NaN as well as reversed bounds.
+    let ordered = |lo: f64, hi: f64| lo <= hi;
+    let bounds = |tile: &TileDescriptor| {
+        let b = tile.crs_transformer.rejection_bounds(tile.bounds_wgs84);
+        if ordered(b[0], b[2]) && ordered(b[1], b[3]) {
+            b
+        } else {
+            WORLD
+        }
+    };
+    let others = || {
+        mosaic
+            .tiles
+            .iter()
+            .enumerate()
+            .filter(move |&(idx, _)| idx != tile_idx)
+            .map(|(_, tile)| tile)
+    };
+    let extent = raw_block_extent(&mosaic.tiles[tile_idx], rows, cols)
+        .filter(|e| !e.full_lon && ordered(e.west, e.east) && ordered(e.south, e.north));
+    let Some(e) = extent else {
+        return others().map(bounds).collect();
+    };
+    others()
+        .map(bounds)
+        .filter(|&[w, s, east, n]| {
+            // The extent's longitudes are offsets from its centre. Either extent may sit on
+            // another longitude branch.
+            let (west, east_lon) = (e.centre_lon + e.west, e.centre_lon + e.east);
+            e.south <= n
+                && e.north >= s
+                && [-360.0, 0.0, 360.0]
+                    .iter()
+                    .any(|shift| west + shift <= east && east_lon + shift >= w)
+        })
+        .collect()
 }
 
 /// A rectangle of pixels of one tile, processed once across all resolutions.
@@ -184,6 +271,8 @@ pub struct TransferStream<A: TransferAccumulator> {
     prefetch_run_end: usize,
     cache: ChunkCache,
     cache_tile: usize,
+    /// Chunks read for interpolation samples outside a block's window.
+    on_demand: OnDemandWindows,
     pending: Vec<HashMap<u64, Pending<A>>>,
     output: VecDeque<(u8, u64, A)>,
     transform_failures: u64,
@@ -284,32 +373,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
             return invalid("replaces sub-pixel sampling: leave sampling at 'center'");
         }
         let sampling = config.sampling.normalized();
-        if let (TransferMode::Interpolate(method), Some(&coarsest_res)) =
-            (mode, config.resolutions.iter().min())
-        {
-            // A stencil reaching past the rows a block's window can hold would lose its
-            // outer samples and report partial counts, so refuse it instead.
-            for tile in &mosaic.tiles {
-                let reach = interpolate_reach(
-                    tile,
-                    config.grid,
-                    coarsest_res,
-                    method,
-                    &sampling,
-                    bands.len(),
-                );
-                if reach.needed_rows > reach.rows {
-                    return invalid(&format!(
-                        "with sub-cell sampling reaches {} rows beyond a block at resolution {coarsest_res}, more than \
-                         the {}-row window margin of this {}-pixel-wide raster allows: use a \
-                         finer resolution, transfer='overlay', or sampling='center'",
-                        reach.needed_rows,
-                        reach.rows,
-                        tile.reader.metadata.width
-                    ));
-                }
-            }
-        }
         let allow_chunk_row_window = matches!(
             mode,
             TransferMode::Overlay {
@@ -453,6 +516,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             prefetch_run_end: 0,
             cache: ChunkCache::default(),
             cache_tile: usize::MAX,
+            on_demand: OnDemandWindows::new(config.profile.clone()),
             pending: (0..res_count).map(|_| HashMap::new()).collect(),
             output: VecDeque::new(),
             transform_failures: 0,
@@ -757,6 +821,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let periodic_lon = periodic_longitude_bounds(tile).is_some();
         let histogram_bins_arc = self.histogram_bins.clone();
         let remapper_arc = self.remapper.clone();
+        let shared_bounds = if mosaic.tiles.len() > 1 && mosaic.overlap_rule != OverlapRule::Average
+        {
+            other_tiles_meeting_window(&mosaic, block.tile, &window.rows(), &window_cols.cols)
+        } else {
+            Vec::new()
+        };
+        let shared_pixels = shared_bounds_in_pixels(tile, &shared_bounds);
         let ctx = InterpBlockCtx {
             grid: self.grid,
             mosaic: &mosaic,
@@ -770,6 +841,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
             // west/east edge.
             wrap_cols: window_cols.wraps,
             gap: window_cols.gap.clone(),
+            loaded_cols: window_cols.cols.clone(),
+            tile_wraps: wraps_longitude(tile),
+            shared_bounds: &shared_bounds,
+            shared_pixels: shared_pixels.as_deref(),
             rows: block.rows.clone(),
             cols: block.cols.clone(),
             track_quantiles: self.track_quantiles,
@@ -781,10 +856,23 @@ impl<A: TransferAccumulator> TransferStream<A> {
         };
         let mut failures = 0;
         let output = &mut self.output;
-        let mut apply_outcome = |cell: u64, outcome: InterpOutcome<A>| match outcome {
-            InterpOutcome::Skip => {}
-            InterpOutcome::Failed => failures += 1,
-            InterpOutcome::Emit(acc) => output.push_back((resolution, cell, acc)),
+        let on_demand = &mut self.on_demand;
+        let (bands, selection) = (&self.bands, self.selection);
+        // Cells needing samples outside the window are read on demand, serially and in
+        // cell order, so results do not depend on the worker count.
+        let mut apply_outcome = |cell: u64, outcome: InterpOutcome<A>| -> Result<()> {
+            let outcome = match outcome {
+                InterpOutcome::Deferred => {
+                    resolve_deferred_cell(cell, &ctx, on_demand, bands, selection)?
+                }
+                outcome => outcome,
+            };
+            match outcome {
+                InterpOutcome::Skip | InterpOutcome::Deferred => {}
+                InterpOutcome::Failed => failures += 1,
+                InterpOutcome::Emit(acc) => output.push_back((resolution, cell, acc)),
+            }
+            Ok(())
         };
 
         if self
@@ -804,12 +892,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     });
                 });
                 for (&cell, outcome) in batch.iter().zip(outcomes.drain(..)) {
-                    apply_outcome(cell, outcome);
+                    apply_outcome(cell, outcome)?;
                 }
             }
         } else {
             for &cell in &cells {
-                apply_outcome(cell, interpolate_cell(cell, &ctx));
+                apply_outcome(cell, interpolate_cell(cell, &ctx))?;
             }
         }
         self.record_failures(failures)
