@@ -375,10 +375,14 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
         ["dggs_stream"]
     );
     let legacy = server.psql("CREATE EXTENSION raster_h3;", true);
-    assert!(!legacy.status.success(), "retired extension unexpectedly installed");
+    assert!(
+        !legacy.status.success(),
+        "retired extension unexpectedly installed"
+    );
     assert!(
         String::from_utf8_lossy(&legacy.stderr).contains("raster_h3"),
-        "unexpected error: {:?}", legacy.stderr
+        "unexpected error: {:?}",
+        legacy.stderr
     );
 
     // No backend crashed along the way.

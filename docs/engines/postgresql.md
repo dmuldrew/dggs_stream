@@ -52,6 +52,13 @@ objects and grants, and recreate the extension and affected objects under the
 canonical name. Do not use `DROP EXTENSION ... CASCADE` as an automatic migration.
 There is no supported in-place upgrade from the former extension name.
 
+A `pg_dump` of a database that still has `raster_h3` installed records
+`CREATE EXTENSION raster_h3`, so restoring it needs the retired `raster_h3`
+control file, SQL scripts and `raster_h3_pg` library from a release that shipped
+them. Migrate to `dggs_stream` before taking the backups you intend to keep, or
+keep a copy of those legacy artifacts until every such dump has been restored
+and migrated.
+
 [`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.7.0`,
 `module_pathname = '$libdir/dggs_stream_pg'`, `relocatable = true` and `superuser = true`.
 
