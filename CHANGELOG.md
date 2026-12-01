@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Mosaic overlap planning compares chunk and tile footprints in their shared source CRS before falling back to conservative WGS84 bounds, including integer longitude-period branch translations for cylindrical rasters. Disjoint same-CRS projected tiles no longer pay per-sample ownership checks when uncertified WGS84 bounds fail open; in the 16-tile EPSG:2154 `First` pruning benchmark the overlap count dropped from 16 to 0 and mean scan time improved from 454 ms to 199 ms (about 56%) on an 8-core VM.
 - **Breaking (Rust API):** `PartialMerger::finish` now returns `Result<Vec<_>>` and fails with any error the kernel recorded while finalizing merged cells, such as merged ground-area statistics overflowing `f64`, instead of silently dropping those cells.
 - Parquet-to-PMTiles transcoding no longer treats ambiguous cell columns (`cell`, `hex`, or custom names) as H3 by default. Grid-specific column names still infer their grid; otherwise pass the grid explicitly (`parquet-to-pmtiles --grid`, Python `grid=`, or Rust `process_parquet_to_pmtiles_for`). The CLI option is now `--cell-column` (`--h3-column` remains an alias), and the H3-only DuckDB/legacy converter paths pass H3 explicitly.
 - The CLI library is split into focused modules for streaming orchestration, partition planning/headers, merge, direct exports, argument parsing, and tests; command behavior and public APIs are unchanged.

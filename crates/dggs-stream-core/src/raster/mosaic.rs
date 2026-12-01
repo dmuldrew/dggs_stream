@@ -14,6 +14,7 @@ use crate::aggregator::multi_horizon::coordinates::{is_point_in_bbox, rect_inter
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
 use crate::raster::geotiff::GeoTiffStreamReader;
+use crate::raster::geotransform::GeoTransform;
 use crate::raster::http_range::is_remote_url;
 
 /// Overlap resolution strategy for overlapping tiles
@@ -389,6 +390,91 @@ impl TileDescriptor {
     }
 }
 
+/// Axis-aligned source-coordinate bounds of a pixel rectangle. The affine
+/// geotransform maps it to a parallelogram, so the corner bounds enclose it
+/// exactly (and conservatively for ownership pruning).
+fn source_rect_bounds(
+    gt: &GeoTransform,
+    col: f64,
+    row: f64,
+    width: f64,
+    height: f64,
+) -> Option<[f64; 4]> {
+    let corners = [
+        gt.pixel_to_coord(col, row),
+        gt.pixel_to_coord(col + width, row),
+        gt.pixel_to_coord(col, row + height),
+        gt.pixel_to_coord(col + width, row + height),
+    ];
+    if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+#[inline(always)]
+fn source_bbox_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// Real-valued translation multipliers for which two intervals can intersect.
+/// `None` means no translation can make them intersect when `period` is zero;
+/// a nonzero period scales the intersection inequalities into a closed interval
+/// of candidate multipliers. Non-finite arithmetic cannot reject, so it returns
+/// the unbounded interval.
+fn translation_interval(
+    a_min: f64,
+    a_max: f64,
+    b_min: f64,
+    b_max: f64,
+    period: f64,
+) -> Option<(f64, f64)> {
+    if period == 0.0 {
+        return (a_min <= b_max && b_min <= a_max).then_some((f64::NEG_INFINITY, f64::INFINITY));
+    }
+    let lo = (a_min - b_max) / period;
+    let hi = (a_max - b_min) / period;
+    if !lo.is_finite() || !hi.is_finite() {
+        return Some((f64::NEG_INFINITY, f64::INFINITY));
+    }
+    Some((lo.min(hi), lo.max(hi)))
+}
+
+/// Conservative overlap test in a shared source CRS. Cylindrical rasters may
+/// store the same longitude any number of periods apart; test whether one
+/// integer period translation can make the two bounding rectangles intersect.
+fn source_bboxes_overlap(a: [f64; 4], b: [f64; 4], lon_period: Option<(f64, f64)>) -> bool {
+    let Some((px, py)) = lon_period else {
+        return source_bbox_intersects(a, b);
+    };
+    let Some((mut lo, mut hi)) = translation_interval(a[0], a[2], b[0], b[2], px) else {
+        return false;
+    };
+    let Some((ylo, yhi)) = translation_interval(a[1], a[3], b[1], b[3], py) else {
+        return false;
+    };
+    lo = lo.max(ylo);
+    hi = hi.min(yhi);
+    if lo > hi {
+        return false;
+    }
+    // Roundoff in the probe-derived period can move an exact integer solution
+    // by a tiny amount. Prefer a cheap false-positive overlap over rejecting a
+    // boundary-touching pair.
+    let tolerance = 1e-9 * lo.abs().max(hi.abs()).max(1.0);
+    (lo - tolerance).ceil() <= (hi + tolerance).floor()
+}
+
 /// The source-coordinate offset of 360 degrees of longitude when the CRS is
 /// cylindrical, i.e. source coordinates move by a constant vector per degree
 /// of longitude (geographic in any axis order, Web Mercator, ellipsoidal
@@ -612,6 +698,19 @@ impl MosaicReader {
             .iter()
             .map(|t| t.crs_transformer.rejection_bounds(t.bounds_wgs84))
             .collect();
+        let tile_source_bounds: Vec<Option<[f64; 4]>> = tiles
+            .iter()
+            .map(|t| {
+                let md = &t.reader.metadata;
+                source_rect_bounds(
+                    &md.geotransform,
+                    0.0,
+                    0.0,
+                    md.width as f64,
+                    md.height as f64,
+                )
+            })
+            .collect();
         let mut chunk_refs = Vec::new();
         for (tile_idx, tile) in tiles.iter().enumerate() {
             let total_chunks = tile.reader.chunk_layout.total_chunks;
@@ -645,11 +744,35 @@ impl MosaicReader {
                 let mut has_overlap = false;
                 if tiles.len() > 1 && overlap_rule != OverlapRule::Average {
                     let cb = crs_trans.rejection_bounds(bounds);
+                    let chunk_source_bounds = source_rect_bounds(
+                        gt,
+                        chunk_bounds.col_offset as f64,
+                        chunk_bounds.row_offset as f64,
+                        chunk_bounds.width as f64,
+                        chunk_bounds.height as f64,
+                    );
                     for (other_idx, ob) in tile_rejection_bounds.iter().enumerate() {
                         if other_idx == tile_idx {
                             continue;
                         }
-                        if rect_intersects_bbox(&cb, ob) {
+                        let other = &tiles[other_idx];
+                        let shared_source_space = other.crs_identity == tile.crs_identity
+                            && other.lon_period == tile.lon_period
+                            // `+over` permits unwrapped longitude branches even
+                            // in projections this probe cannot model periodically.
+                            && !tile.crs_identity.contains("+over");
+                        let overlaps = if shared_source_space {
+                            match (chunk_source_bounds, tile_source_bounds[other_idx]) {
+                                (Some(cs), Some(os)) => {
+                                    source_bboxes_overlap(cs, os, tile.lon_period)
+                                }
+                                // Missing or non-finite source bounds cannot reject.
+                                _ => true,
+                            }
+                        } else {
+                            rect_intersects_bbox(&cb, ob)
+                        };
+                        if overlaps {
                             has_overlap = true;
                             break;
                         }
@@ -751,5 +874,49 @@ impl MosaicReader {
             .iter()
             .map(|t| (t.reader.metadata.width as u64) * (t.reader.metadata.height as u64))
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_bbox_overlap_tracks_periodic_longitude_branches() {
+        let disjoint = source_bboxes_overlap([0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 30.0, 10.0], None);
+        assert!(!disjoint);
+        assert!(source_bboxes_overlap(
+            [0.0, 0.0, 10.0, 10.0],
+            [5.0, 0.0, 15.0, 10.0],
+            None,
+        ));
+
+        let period = Some((360.0, 0.0));
+        assert!(source_bboxes_overlap(
+            [350.0, 0.0, 360.0, 10.0],
+            [0.0, 0.0, 10.0, 10.0],
+            period,
+        ));
+        assert!(source_bboxes_overlap(
+            [710.0, 0.0, 720.0, 10.0],
+            [0.0, 0.0, 10.0, 10.0],
+            period,
+        ));
+        assert!(!source_bboxes_overlap(
+            [0.0, 0.0, 10.0, 10.0],
+            [100.0, 0.0, 110.0, 10.0],
+            period,
+        ));
+    }
+
+    #[test]
+    fn periodic_source_overlap_requires_one_shared_translation() {
+        // X could meet after one translation and Y after ten, but no single
+        // longitude translation satisfies both axes.
+        assert!(!source_bboxes_overlap(
+            [350.0, 100.0, 360.0, 110.0],
+            [0.0, 0.0, 10.0, 10.0],
+            Some((360.0, 10.0)),
+        ));
     }
 }

@@ -576,6 +576,13 @@ metadata are separate from the decoded-buffer and aggregation budgets.
 
 ### Overlap ownership cost
 
+Mosaic planning first compares each chunk's source-coordinate footprint with
+the other tiles built from the same CRS definition. Because affine raster
+footprints are comparable before any projection to WGS84, disjoint projected
+tiles can be rejected even when the CRS has no certified WGS84 bounds;
+longitude-periodic cylindrical rasters test integer branch translations. Mixed
+or incomparable CRSs fall back to the conservative WGS84 rejection bounds.
+
 With `OverlapRule::Cutline`, each sample in an overlapping chunk is compared
 against every other tile's centre. Centre unit vectors are cached on each
 `TileDescriptor`, so a comparison costs a few multiplies (about 1 ns), and the

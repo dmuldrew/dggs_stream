@@ -153,6 +153,39 @@ fn test_mosaic_adjacent_tiles_conservation() {
 }
 
 #[test]
+fn projected_same_crs_source_bounds_prune_disjoint_overlap_candidates() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let write_tile = |path: &Path, x: f64| {
+        TestGeoTiffBuilder::new(64, 64)
+            .origin(x, 6_600_000.0)
+            .pixel_size(1_000.0)
+            .epsg(2154)
+            .write_fn(path, |_, _| 1u8)
+            .unwrap();
+    };
+    let first = temp_dir.path().join("first.tif");
+    let disjoint = temp_dir.path().join("disjoint.tif");
+    let overlapping = temp_dir.path().join("overlapping.tif");
+    write_tile(&first, 700_000.0);
+    write_tile(&disjoint, 800_000.0);
+    write_tile(&overlapping, 750_000.0);
+
+    let disjoint_mosaic =
+        MosaicReader::open(&[first.clone(), disjoint], None, None, OverlapRule::First).unwrap();
+    assert!(
+        disjoint_mosaic.chunk_refs.iter().all(|c| !c.has_overlap),
+        "disjoint Lambert-93 tiles must not pay ownership checks"
+    );
+
+    let overlapping_mosaic =
+        MosaicReader::open(&[first, overlapping], None, None, OverlapRule::First).unwrap();
+    assert!(
+        overlapping_mosaic.chunk_refs.iter().any(|c| c.has_overlap),
+        "intersecting source footprints must remain overlap candidates"
+    );
+}
+
+#[test]
 fn test_mosaic_overlap_cutline_vs_first_vs_average() {
     let temp_dir = std::env::temp_dir().join("raster_h3_test_overlap");
     let _ = std::fs::create_dir_all(&temp_dir);
