@@ -7,7 +7,7 @@ use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::transfer::TransferMode;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::aggregator::horizon_streamer::bounds_intersect_bbox;
 use crate::aggregator::multi_horizon::coordinates::{is_point_in_bbox, rect_intersects_bbox};
@@ -511,14 +511,21 @@ pub struct MosaicReader {
 }
 
 /// The files of a mosaic that miss its bbox. Interpolation stencils of cells near the
-/// bbox edge can reach them, so each is kept by path and bounds and opened on first use:
-/// keeping their readers would hold every file's chunk index for a small bbox over a
-/// large mosaic.
+/// bbox edge can reach them, so each is kept by path and bounds and opened when a stencil
+/// reaches it. At most four stay open, least recently used first out: keeping
+/// every reader would hold each file's chunk index, or a remote file's whole body when
+/// its server ignores range requests, for a small bbox over a large mosaic.
 #[derive(Default)]
 pub(crate) struct ContextTiles {
     tiles: Vec<ContextTile>,
     custom_crs: Option<String>,
     remote_source_factory: Option<crate::raster::http_range::RemoteSourceFactory>,
+    /// Open files by position in `tiles`, least recently used first.
+    open: Mutex<Vec<(usize, Arc<TileDescriptor>)>>,
+}
+
+impl ContextTiles {
+    const OPEN: usize = 4;
 }
 
 struct ContextTile {
@@ -526,7 +533,6 @@ struct ContextTile {
     tile_idx: usize,
     path: PathBuf,
     rejection_bounds: [f64; 4],
-    tile: OnceLock<std::result::Result<TileDescriptor, String>>,
 }
 
 /// The [`DggsStreamError::InvalidParameter`] message [`MosaicReader::open`] returns when
@@ -627,9 +633,9 @@ impl MosaicReader {
 
         let mut tiles = Vec::with_capacity(paths.len());
         let mut context = ContextTiles {
-            tiles: Vec::new(),
             custom_crs: custom_crs.map(str::to_owned),
             remote_source_factory: remote_source_factory.cloned(),
+            ..ContextTiles::default()
         };
         let mut m_min_lon = f64::INFINITY;
         let mut m_min_lat = f64::INFINITY;
@@ -652,7 +658,6 @@ impl MosaicReader {
                         tile_idx: idx,
                         path: p.clone(),
                         rejection_bounds: tb,
-                        tile: OnceLock::new(),
                     });
                     continue;
                 }
@@ -815,29 +820,46 @@ impl MosaicReader {
             .map(|(i, t)| (i, t.rejection_bounds))
     }
 
-    /// The file at position `i` of [`Self::context_bounds`], opened on first use with the
-    /// mosaic's CRS override and remote source factory.
-    pub(crate) fn context_tile(&self, i: usize) -> Result<&TileDescriptor> {
+    /// The file at position `i` of [`Self::context_bounds`], opened with the mosaic's CRS
+    /// override and remote source factory unless it is among the few kept open.
+    pub(crate) fn context_tile(&self, i: usize) -> Result<Arc<TileDescriptor>> {
+        let mut open = self
+            .context
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = open.iter().position(|(idx, _)| *idx == i) {
+            let entry = open.remove(pos);
+            let tile = Arc::clone(&entry.1);
+            open.push(entry);
+            return Ok(tile);
+        }
         let entry = &self.context.tiles[i];
-        entry
-            .tile
-            .get_or_init(|| {
-                GeoTiffStreamReader::open_with_remote_source_factory(
-                    &entry.path,
-                    self.context.remote_source_factory.as_ref(),
-                )
-                .and_then(|reader| {
-                    TileDescriptor::new(entry.tile_idx, reader, self.context.custom_crs.as_deref())
-                })
-                .map_err(|e| e.to_string())
-            })
-            .as_ref()
-            .map_err(|e| {
-                DggsStreamError::StreamFailed(format!(
-                    "opening {:?} for samples outside the bbox: {e}",
-                    entry.path
-                ))
-            })
+        let tile = GeoTiffStreamReader::open_with_remote_source_factory(
+            &entry.path,
+            self.context.remote_source_factory.as_ref(),
+        )
+        .and_then(|reader| {
+            TileDescriptor::new(entry.tile_idx, reader, self.context.custom_crs.as_deref())
+        })
+        .map_err(|e| {
+            DggsStreamError::StreamFailed(format!(
+                "opening {:?} for samples outside the bbox: {e}",
+                entry.path
+            ))
+        })?;
+        let tile = Arc::new(tile);
+        if open.len() == ContextTiles::OPEN {
+            open.remove(0);
+        }
+        open.push((i, Arc::clone(&tile)));
+        Ok(tile)
+    }
+
+    /// How many files outside the bbox are open, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_context_tiles(&self) -> usize {
+        self.context.open.lock().map_or(0, |open| open.len())
     }
 
     /// Among `candidates`, files that all contain `(lon, lat)`, the one the overlap rule

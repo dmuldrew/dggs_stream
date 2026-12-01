@@ -189,7 +189,7 @@ fn classify_sample(ctx: &InterpBlockCtx<'_>, sc: f64, sr: f64) -> SampleSource {
     let on_tile = sc >= 0.0 && sr >= 0.0 && sc < width && sr < height;
     if !on_tile || !ctx.shared_bounds.is_empty() || !ctx.context_bounds.is_empty() {
         // Off this tile, or a mosaic where another tile may own the point.
-        if ctx.mosaic.tiles.len() > 1 || !ctx.context_bounds.is_empty() {
+        if ctx.mosaic.tiles.len() > 1 || ctx.mosaic.has_context() {
             let maybe_shared = on_tile
                 && ctx.shared_pixels.is_none_or(|rects| {
                     rects
@@ -199,8 +199,18 @@ fn classify_sample(ctx: &InterpBlockCtx<'_>, sc: f64, sr: f64) -> SampleSource {
             if on_tile && !maybe_shared {
                 // No other tile's bounds reach the sample: this tile owns it.
             } else if let Some((lon, lat)) = pixel_lon_lat(ctx.tile, sc, sr) {
-                // A file outside the bbox may own the point: the resolver opens it.
-                if in_any_bounds(ctx.context_bounds, lon, lat) {
+                // A file outside the bbox may own the point: the resolver opens it. Off this
+                // tile a sample can cross a gap to a file the window does not meet.
+                let context_hit = if on_tile {
+                    in_any_bounds(ctx.context_bounds, lon, lat)
+                } else {
+                    single_owner_mosaic(ctx.mosaic)
+                        && ctx
+                            .mosaic
+                            .context_bounds()
+                            .any(|(_, b)| in_any_bounds(&[b], lon, lat))
+                };
+                if context_hit {
                     return SampleSource::Elsewhere;
                 }
                 if !on_tile {
@@ -388,6 +398,15 @@ impl OnDemandWindows {
             r.start <= rows.start && rows.end <= r.end && c.start <= cols.start && cols.end <= c.end
         };
         if !slot.window.as_ref().is_some_and(covers) {
+            // Files outside a mosaic's bbox were not checked when the scan started.
+            let available = usize::from(tile.reader.metadata.samples_per_pixel.max(1));
+            if let Some(&band) = bands.iter().find(|&&b| b == 0 || b > available) {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "band {band} does not exist in {:?}: the raster has {available} band(s), \
+                     numbered from 1",
+                    tile.file_path
+                )));
+            }
             let layout = tile.reader.chunk_layout;
             let meta = &tile.reader.metadata;
             let snap = |r: &Range<u32>, size: u32, limit: u32| {
@@ -419,6 +438,25 @@ impl OnDemandWindows {
     }
 }
 
+/// A file a deferred sample is read from: one of the mosaic's tiles, or a file outside
+/// its bbox, opened on demand.
+#[derive(Clone)]
+pub(super) enum TileRef<'a> {
+    Retained(&'a TileDescriptor),
+    Context(Arc<TileDescriptor>),
+}
+
+impl std::ops::Deref for TileRef<'_> {
+    type Target = TileDescriptor;
+
+    fn deref(&self) -> &TileDescriptor {
+        match self {
+            Self::Retained(tile) => tile,
+            Self::Context(tile) => tile,
+        }
+    }
+}
+
 /// The file a sample at `(lon, lat)` is read from, and its pixel position there, under a
 /// `First` or `Cutline` mosaic. Candidates are the mosaic's tiles and its files outside
 /// the bbox (opened on first use) that hold a pixel at the point: footprints include
@@ -431,14 +469,14 @@ pub(super) fn sample_owner(
     centre_px: Option<(f64, f64)>,
     lon: f64,
     lat: f64,
-) -> Result<Option<(&TileDescriptor, f64, f64)>> {
+) -> Result<Option<(TileRef<'_>, f64, f64)>> {
     let with_pixel = |tile: &TileDescriptor| {
         if !tile.contains(lon, lat) {
             return None;
         }
         to_pixel_in_tile(tile, lon, lat)
     };
-    let mut candidates: Vec<(&TileDescriptor, f64, f64)> = Vec::new();
+    let mut candidates: Vec<(TileRef<'_>, f64, f64)> = Vec::new();
     for (idx, tile) in mosaic.tiles.iter().enumerate() {
         let px = if idx == centre {
             centre_px
@@ -446,19 +484,20 @@ pub(super) fn sample_owner(
             with_pixel(tile)
         };
         if let Some((c, r)) = px {
-            candidates.push((tile, c, r));
+            candidates.push((TileRef::Retained(tile), c, r));
         }
     }
     for (i, bounds) in mosaic.context_bounds() {
         if in_any_bounds(&[bounds], lon, lat) {
             let tile = mosaic.context_tile(i)?;
-            if let Some((c, r)) = with_pixel(tile) {
-                candidates.push((tile, c, r));
+            if let Some((c, r)) = with_pixel(&tile) {
+                candidates.push((TileRef::Context(tile), c, r));
             }
         }
     }
-    let tiles: Vec<&TileDescriptor> = candidates.iter().map(|c| c.0).collect();
-    Ok(mosaic.pick_owner(&tiles, lon, lat).map(|i| candidates[i]))
+    let tiles: Vec<&TileDescriptor> = candidates.iter().map(|c| &*c.0).collect();
+    let owner = mosaic.pick_owner(&tiles, lon, lat);
+    Ok(owner.map(|i| candidates.swap_remove(i)))
 }
 
 /// Split samples sorted by row into runs whose kernel taps span fewer than `cap` rows,
@@ -509,7 +548,7 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
     let height = f64::from(meta.height);
     let single_owner = single_owner_mosaic(ctx.mosaic);
     // The file and pixel position each sample is read at, or `None` off the data.
-    let mut sources: Vec<Option<(&TileDescriptor, f64, f64)>> =
+    let mut sources: Vec<Option<(TileRef<'_>, f64, f64)>> =
         Vec::with_capacity(ctx.sampling.points.len());
     for sp in &ctx.sampling.points {
         let (sc, sr) = sampler.sample(sp.dx, sp.dy);
@@ -519,7 +558,7 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
             sc
         };
         let on_tile = sc >= 0.0 && sr >= 0.0 && sc < width && sr < height;
-        let own = on_tile.then_some((ctx.tile, sc, sr));
+        let own = on_tile.then_some((TileRef::Retained(ctx.tile), sc, sr));
         // Under `average` a cell is deferred only for its own tile's data.
         let source = if !single_owner {
             own
@@ -537,7 +576,7 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
         sources.push(source);
     }
     let mut values = vec![None; sources.len()];
-    let mut tiles: Vec<&TileDescriptor> = sources.iter().flatten().map(|s| s.0).collect();
+    let mut tiles: Vec<TileRef<'_>> = sources.iter().flatten().map(|s| s.0.clone()).collect();
     tiles.sort_unstable_by_key(|t| t.tile_idx);
     tiles.dedup_by_key(|t| t.tile_idx);
     for tile in tiles {
@@ -549,8 +588,9 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
             .iter()
             .enumerate()
             .filter_map(|(i, s)| {
-                s.filter(|s| s.0.tile_idx == tile.tile_idx)
-                    .map(|(_, c, r)| (i, c, r))
+                s.as_ref()
+                    .filter(|s| s.0.tile_idx == tile.tile_idx)
+                    .map(|&(_, c, r)| (i, c, r))
             })
             .collect();
         here.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -569,14 +609,14 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
                 let (a, b) = tap_span(c, ctx.method);
                 (c0, c1) = (c0.min(a), c1.max(b));
             }
-            let wrap = wraps_longitude(tile) && (c0 < 0 || c1 >= tw);
+            let wrap = wraps_longitude(&tile) && (c0 < 0 || c1 >= tw);
             let cols = if wrap {
                 0..tw as u32
             } else {
                 c0.clamp(0, tw - 1) as u32..(c1.clamp(0, tw - 1) + 1) as u32
             };
             let rows = r0.clamp(0, th - 1) as u32..(r1.clamp(0, th - 1) + 1) as u32;
-            let window = on_demand.window(tile, bands, selection, rows, cols)?;
+            let window = on_demand.window(&tile, bands, selection, rows, cols)?;
             for &(i, c, r) in band {
                 values[i] = interpolate_wrapping(window, ctx.method, c, r, wrap);
             }

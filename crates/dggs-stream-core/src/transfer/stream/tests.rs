@@ -1009,3 +1009,29 @@ fn row_bands_keep_each_on_demand_window_within_the_row_budget() {
     );
     assert!(row_bands(&[], Interpolation::Nearest, 8).is_empty());
 }
+
+#[test]
+fn files_outside_the_bbox_are_opened_on_demand_and_few_stay_open() {
+    // Seven files in a row; the bbox keeps only the last.
+    let files: Vec<_> = (0..7)
+        .map(|i| geographic_raster(4, 4, (f64::from(i), 1.0), (0.25, 0.25), |_, _| 1.0))
+        .collect();
+    let paths: Vec<_> = files.iter().map(|f| f.path().to_owned()).collect();
+    let mosaic =
+        MosaicReader::open(&paths, Some([6.1, 0.1, 6.9, 0.9]), None, OverlapRule::First).unwrap();
+    assert_eq!(mosaic.tiles.len(), 1);
+    let context: Vec<_> = mosaic.context_bounds().collect();
+    assert_eq!(context.len(), 6);
+    assert_eq!(mosaic.open_context_tiles(), 0, "nothing opens up front");
+    for &(i, _) in &context {
+        let tile = mosaic.context_tile(i).unwrap();
+        // Each keeps its input index, so on-demand windows tell the files apart.
+        assert_eq!(tile.tile_idx, i);
+        assert!(mosaic.open_context_tiles() <= 4);
+    }
+    assert_eq!(mosaic.open_context_tiles(), 4);
+    // A file still open is reused rather than reopened.
+    let again = mosaic.context_tile(context[5].0).unwrap();
+    assert_eq!(again.tile_idx, 5);
+    assert_eq!(mosaic.open_context_tiles(), 4);
+}
