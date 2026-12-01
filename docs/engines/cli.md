@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.
+
+
 `dggs-stream-cli` ([`crates/dggs-stream-cli`](../../crates/dggs-stream-cli)) is a single
 executable that streams raster aggregations to stdout or writes Parquet/PMTiles files. It
 is meant for shell pipelines, batch jobs and engines that can run an external command,
@@ -15,10 +18,13 @@ builds two binaries:
 | `dggs-stream-cli` | `cargo build --release -p dggs-stream-cli`; also installed onto `PATH` by the `dggs-stream` Python wheel |
 | `dggs-stream` | the root crate (`cargo build --release` / `cargo install --path .`) |
 
+
+**Binary stream migration:** regenerate old `RH3IPC01` streams and `RH3PART1` partition files using the current release. New files use `DGGSIPC1` and `DGGSPRT1` respectively; old headers are rejected. Use `.dggs` for new example filenames (the extension is not the format discriminator). Update producers and consumers together.
+
 ## Usage
 
 ```text
-dggs-stream-cli ipc     <input> [options]        Stream RH3IPC01 batches to stdout or -o <file>
+dggs-stream-cli ipc     <input> [options]        Stream DGGSIPC1 batches to stdout or -o <file>
 dggs-stream-cli jsonl   <input> [options]        Stream JSONEachRow (NDJSON) to stdout or -o <file>
 dggs-stream-cli polyfill <input.geojson|-> [options]  Write feature-to-cell rows as JSON Lines
 dggs-stream-cli parquet <input> -o <out> [opts]  Write GeoParquet
@@ -146,9 +152,9 @@ dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 3
 
 ### `ipc`
 
-`RH3IPC01`, the workspace's binary columnar stream. It is **not** Apache Arrow IPC; read it
+`DGGSIPC1`, the workspace's binary columnar stream. It is **not** Apache Arrow IPC; read it
 with `dggs_stream_core::columnar::ipc::read_ipc_stream` or against the layout in the
-[Core deep dive](core.md#rh3ipc01-stream-and-ndjson). Use `jsonl`, or the Python Arrow
+[Core deep dive](core.md#dggsipc1-stream-and-ndjson). Use `jsonl`, or the Python Arrow
 stream, when the consumer expects standard formats.
 
 ### `parquet` and `pmtiles`
@@ -351,10 +357,10 @@ dggs-stream-cli plan dem.tif --target-chunks 256 -o plan.jsonl
 
 # 2. Scan each partition (any process or machine that can read dem.tif).
 seq 0 $(( $(wc -l < plan.jsonl) - 1 )) | xargs -P 8 -I{} \
-  dggs-stream-cli ipc dem.tif -r 8 --partition @plan.jsonl --partition-index {} -o parts/{}.rh3
+  dggs-stream-cli ipc dem.tif -r 8 --partition @plan.jsonl --partition-index {} -o parts/{}.dggs
 
 # 3. Merge: final rows pass through, cells split across partitions are combined.
-dggs-stream-cli merge parts/*.rh3 -o dem_r8.rh3          # or --jsonl
+dggs-stream-cli merge parts/*.dggs -o dem_r8.dggs          # or --jsonl
 ```
 
 - `plan` takes `--target-chunks <N>` (default 256), `--crs`, `--bbox` and `-o`. Plan and
@@ -364,9 +370,9 @@ dggs-stream-cli merge parts/*.rh3 -o dem_r8.rh3          # or --jsonl
 - `--partition` takes a spec inline (one line of the plan, e.g. from
   `xargs -d '\n' -I{} … --partition '{}'`) or `@FILE`: a file with one spec, or a plan file
   with `--partition-index`.
-- A partition file is a small `RH3PART1` header (magic, `u32` length, JSON naming the
+- A partition file is a small `DGGSPRT1` header (magic, `u32` length, JSON naming the
   partition spec, the input and the value-changing options) followed by the normal
-  `RH3IPC01` stream with a nullable `partial_state` column: null rows are final cells, set
+  `DGGSIPC1` stream with a nullable `partial_state` column: null rows are final cells, set
   rows are this partition's share of a cell that other partitions also reach. Only `ipc`
   output is accepted (that is what `merge` reads);
   `--limit`, `--format long`, `parquet` and `pmtiles` are refused with `--partition`, and

@@ -811,7 +811,7 @@
             <div class="control-head" style="margin-bottom: 8px;">
               <span class="control-badge" id="scale-mode-badge" style="font-size: 9px;">⚡ Adaptive</span>
               <div style="display: flex; gap: 6px;">
-                <button id="fit-visible-btn" class="mini-btn" title="Sample hexagons in current camera view to fit local contrast">👁️ Visible</button>
+                <button id="fit-visible-btn" class="mini-btn" title="Sample cells in current camera view to fit local contrast">👁️ Visible</button>
                 <button id="reset-bounds-btn" class="mini-btn" title="Reset sliders to full bounds of active resolution">Reset</button>
               </div>
             </div>
@@ -2513,7 +2513,7 @@
       }
     });
 
-    // 1. Fit Visible Viewport (Samples rendered hexagons in camera view)
+    // 1. Fit Visible Viewport (Samples rendered cells in camera view)
     document.getElementById('fit-visible-btn')?.addEventListener('click', () => {
       const prop = document.getElementById('property-select').value;
       const activeLayerId = document.getElementById('extrusion-toggle').checked ? 'h3_extrusion' : 'h3_fill';

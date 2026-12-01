@@ -34,7 +34,7 @@ use crate::{print_profile, warn_transform_failures};
 /// Output wire format for streaming CLI queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamOutputFormat {
-    /// Binary columnar IPC stream (`RH3IPC01`).
+    /// Binary columnar IPC stream (`DGGSIPC1`).
     Ipc,
     /// Newline-delimited JSON (`JSONEachRow`), compatible with ClickHouse executable table functions.
     Jsonl,

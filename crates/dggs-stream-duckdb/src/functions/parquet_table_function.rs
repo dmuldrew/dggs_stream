@@ -168,10 +168,10 @@ unsafe fn parquet_bind_for<const GRID: u8>(info: duckdb_bind_info) {
                 .unwrap_or(131_072)
                 .max(1) as usize;
             // Declare output summary schema:
-            bind.add_result_column("total_hexagons", DuckDBType::BigInt);
+            bind.add_result_column("total_cells", DuckDBType::BigInt);
             bind.add_result_column("parquet_size_bytes", DuckDBType::BigInt);
             bind.add_result_column("elapsed_ms", DuckDBType::Double);
-            bind.add_result_column("hexagons_per_sec", DuckDBType::Double);
+            bind.add_result_column("cells_per_sec", DuckDBType::Double);
             bind.add_result_column("output_path", DuckDBType::Varchar);
             bind.add_result_column("status", DuckDBType::Varchar);
             bind.add_result_column("transform_failures", DuckDBType::BigInt);
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn parquet_scan(info: duckdb_function_info, output: duckdb
             let elapsed = start.elapsed();
             let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
 
-            let (total_hexagons, size_bytes, rate, status) = match result {
+            let (total_cells, size_bytes, rate, status) = match result {
                 Ok(count) => {
                     let sz = File::open(&bind_data.output_parquet)
                         .and_then(|f| f.metadata())
@@ -321,7 +321,7 @@ pub unsafe extern "C" fn parquet_scan(info: duckdb_function_info, output: duckdb
 
             // Populate the 1 output summary row
             let writer = ChunkWriter::new(output);
-            writer.set_int64(0, 0, total_hexagons);
+            writer.set_int64(0, 0, total_cells);
             writer.set_int64(1, 0, size_bytes);
             writer.set_double(2, 0, elapsed_ms);
             writer.set_double(3, 0, rate);

@@ -313,7 +313,6 @@ impl HttpTransport {
     /// credential scoped to one host must not follow the transport, or a
     /// redirect, to another.
     fn request_headers_for(url: &str) -> RequestHeaders {
-        // Each `DGGS_STREAM_*` name is also read under its former `RASTER_H3_*` name.
         default_headers_for(url, &|name| {
             crate::env::var_with(name, |n| std::env::var(n).ok())
         })

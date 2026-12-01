@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored.
+
+
 `dggs-stream-core` ([`crates/dggs-stream-core`](../../crates/dggs-stream-core)) is the
 engine-neutral library every adapter builds on. It has no dependency on DuckDB,
 PostgreSQL, Python or DataFusion. It holds the modules that used to live in the root
@@ -10,7 +13,7 @@ modules added for the multi-engine split:
 
 - [`columnar`](../../crates/dggs-stream-core/src/columnar/mod.rs): an Arrow-shaped
   `RecordBatch` model, streaming batch readers, the Arrow C Data / C Stream interface,
-  and the `RH3IPC01` / NDJSON serializers.
+  and the `DGGSIPC1` / NDJSON serializers.
 - [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the H3 scalar helpers
   and parameter parsers that all adapters share.
 
@@ -128,7 +131,7 @@ flowchart LR
     CFG["MultiResolutionConfig"] --> STREAMER
     STREAMER --> READER["ContinuousBatchReader / CategoricalBatchReader<br/>(Iterator&lt;Item = Result&lt;RecordBatch&gt;&gt;)"]
     READER --> ARROW["ArrowArrayStream (C Stream Interface)"]
-    READER --> IPC["write_ipc_stream (RH3IPC01)"]
+    READER --> IPC["write_ipc_stream (DGGSIPC1)"]
     READER --> JSONL["write_jsonl_stream (NDJSON)"]
     STREAMER --> PQ["ParquetWriter"]
     CFG --> PMT["PmtilesTiler"]
@@ -587,9 +590,11 @@ With `OverlapRule::Cutline`, each sample in an overlapping chunk is compared
 against every other tile's centre. Centre unit vectors are cached on each
 `TileDescriptor`, so a comparison costs a few multiplies (about 1 ns), and the
 exact containment test, which may inverse-project, runs only for tiles whose
-centre is nearer. `First` checks containment against lower-index tiles. Both
-remain linear in tile count per overlapping sample; only chunks flagged
-`has_overlap` pay it. The `profile_hotspots` example measures this scaling.
+centre is nearer. Consecutive tiles built from the same CRS definition share one inverse
+projection of the sample within an ownership check. `First` checks containment
+against lower-index tiles. Both remain linear in tile count per overlapping
+sample; only chunks flagged `has_overlap` pay it. The `profile_hotspots`
+example measures this scaling.
 
 ### Calling from a Rayon pool
 
@@ -806,7 +811,7 @@ with `release` callbacks that free Rust-owned buffers.
 This is the interface the Python bindings hand to PyArrow/Polars as PyCapsules and the
 DataFusion adapter returns from `ExecutionPlan::execute_arrow_c_stream`.
 
-### `RH3IPC01` stream and NDJSON
+### `DGGSIPC1` stream and NDJSON
 
 [`columnar/ipc.rs`](../../crates/dggs-stream-core/src/columnar/ipc.rs) provides a small,
 dependency-free binary format for piping batches between processes. **It is not the Apache
@@ -814,7 +819,7 @@ Arrow IPC format**; read it with `read_ipc_stream` (Rust) or a reader written ag
 layout below.
 
 ```text
-"RH3IPC01"                      8-byte magic
+"DGGSIPC1"                      8-byte magic
 u32 n_fields
   repeat n_fields: u32 name_len, name bytes, u8 type_tag, u8 nullable
 repeat per non-empty batch:

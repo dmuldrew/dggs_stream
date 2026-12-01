@@ -19,6 +19,7 @@ mod conus_pipeline;
 mod cross_grid_properties;
 mod cutline_ownership;
 mod datum_shifts;
+mod environment;
 mod exact_cell_assignment;
 mod geodetic_reference;
 mod geoparquet;

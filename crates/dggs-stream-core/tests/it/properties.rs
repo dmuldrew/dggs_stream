@@ -297,6 +297,10 @@ proptest! {
 
         let mut buf = Vec::new();
         write_ipc_stream(&mut buf, &schema, batches.clone().into_iter().map(Ok)).unwrap();
+        assert_eq!(&buf[..8], b"DGGSIPC1");
+        let mut legacy = buf.clone();
+        legacy[..8].copy_from_slice(b"RH3IPC01");
+        assert!(read_ipc_stream(&mut std::io::Cursor::new(legacy)).is_err());
         let (out_schema, out_batches) = read_ipc_stream(&mut std::io::Cursor::new(buf)).unwrap();
         // write_ipc_stream skips empty batches
         let expected: Vec<RecordBatch> = batches

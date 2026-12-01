@@ -347,7 +347,7 @@ fn test_cli_s2_and_healpix_streaming_and_partition_merge() {
                 StreamOutputFormat::Ipc,
             )
             .unwrap();
-            let path = dir.path().join(format!("part{i}.rh3"));
+            let path = dir.path().join(format!("part{i}.dggs"));
             let mut file = File::create(&path).unwrap();
             stream_raster_to_writer(&opts, &mut file).unwrap();
             parts.push(path.to_string_lossy().to_string());
@@ -406,7 +406,7 @@ fn test_cli_partition_merge_keeps_the_output_policy() {
             .collect();
             args.dedup();
             let (opts, _) = parse_stream_args(&args, StreamOutputFormat::Ipc).unwrap();
-            let path = dir.path().join(format!("{tag}{i}.rh3"));
+            let path = dir.path().join(format!("{tag}{i}.dggs"));
             let mut file = File::create(&path).unwrap();
             stream_raster_to_writer(&opts, &mut file).unwrap();
             parts.push(path.to_string_lossy().to_string());
@@ -755,7 +755,7 @@ fn ground_area_partitions_merge_to_the_single_scan() {
             let spec = partition.to_json();
             let (opts, _) =
                 parse_stream_args(&args(&["--partition", &spec]), StreamOutputFormat::Ipc).unwrap();
-            let path = dir.path().join(format!("{}-{i}.rh3", grid.label()));
+            let path = dir.path().join(format!("{}-{i}.dggs", grid.label()));
             let mut file = File::create(&path).unwrap();
             stream_raster_to_writer(&opts, &mut file).unwrap();
             parts.push(path.to_string_lossy().to_string());
@@ -796,7 +796,7 @@ fn ground_area_partitions_merge_to_the_single_scan() {
         .map(str::to_owned)
         .to_vec();
         let (opts, _) = parse_stream_args(&plain_args, StreamOutputFormat::Ipc).unwrap();
-        let path = dir.path().join(format!("{}-plain.rh3", grid.label()));
+        let path = dir.path().join(format!("{}-plain.dggs", grid.label()));
         stream_raster_to_writer(&opts, &mut File::create(&path).unwrap()).unwrap();
         let mixed = vec![parts[0].clone(), path.to_string_lossy().to_string()];
         let (merge, _) = parse_merge_args(&mixed).unwrap();

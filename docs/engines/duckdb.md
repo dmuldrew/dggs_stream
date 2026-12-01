@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** replace the `RASTER_H3_` prefix with `DGGS_STREAM_` for `WORKERS`, `FETCH_WORKERS`, `DECODE_BUDGET_MB`, `USE_DUCKDB_FS` and shared core settings (see [core guide](core.md)). Preserve values and restart the process after updating its environment. The old names are ignored; SQL session settings are unchanged by this environment cleanup.
+
+
 `dggs-stream-duckdb` ([`crates/dggs-stream-duckdb`](../../crates/dggs-stream-duckdb)) is the
 DuckDB loadable extension. It talks to DuckDB only through the stable C API (no
 `libduckdb` link, no C++). The crate itself is an `rlib`; the root `dggs_stream` crate
@@ -22,6 +25,9 @@ pre-aggregated Parquet into PMTiles. For every parameter and output column, see 
 - [Internals](#entry-points) — entry points, registered functions, table function lifecycle, geometry output, FFI safety
 - [Troubleshooting](#troubleshooting)
 - [Testing](#testing)
+
+
+**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
 
 ## Install
 
@@ -329,7 +335,7 @@ All four direct exporters accept the same ordered band selector as the continuou
 For example, to export bands 3 and 1 to S2 cells:
 
 ```sql
-SELECT status, total_hexagons
+SELECT status, total_cells
 FROM s2_raster_to_parquet(
     'imagery.tif', 'imagery_s2.parquet',
     resolution := 16, bands := '3,1', geoparquet := true
@@ -454,7 +460,7 @@ SELECT * FROM h3_parquet_to_pmtiles('demographics_h3.parquet', 'demographics.pmt
 `h3_column` (alias `h3_col`) selects the H3 column case-insensitively; if omitted,
 `h3_index`/`h3_hex`/`h3`/`cell`/`hex` is auto-detected, else column 0; an explicit
 name that doesn't exist returns `status = 'ERROR: H3 column ... not found ...; available columns: ...'`
-with `total_hexagons = 0` and writes no file.
+with `total_cells = 0` and writes no file.
 
 See [PMTiles & Multi-Resolution](../pmtiles.md) for zoom mapping and viewer setup.
 

@@ -11,7 +11,7 @@ use crate::columnar::json::row_json_object;
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 
-const IPC_MAGIC: &[u8; 8] = b"RH3IPC01";
+const IPC_MAGIC: &[u8; 8] = b"DGGSIPC1";
 
 fn write_u8<W: Write>(w: &mut W, v: u8) -> Result<()> {
     w.write_all(&[v])?;
@@ -235,7 +235,8 @@ impl<R: Read> IpcStreamReader<R> {
         reader.read_exact(&mut magic)?;
         if &magic != IPC_MAGIC {
             return Err(DggsStreamError::InvalidParameter(
-                "Invalid IPC stream magic header".into(),
+                "Invalid IPC stream magic header (expected DGGSIPC1; regenerate legacy streams)"
+                    .into(),
             ));
         }
 
@@ -493,6 +494,7 @@ mod tests {
         assert!(reader.next().unwrap().is_err());
         assert!(reader.next().is_none());
         assert!(IpcStreamReader::new(&b"RH3IPC00"[..]).is_err());
+        assert!(IpcStreamReader::new(&b"RH3IPC01"[..]).is_err());
     }
 
     /// Header bytes for a one-field stream; `dtype`/`name` pick the column.
