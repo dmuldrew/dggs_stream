@@ -148,17 +148,17 @@ fn real_sql_export_parameters_and_results() {
     let categorical = duckdb.path("categorical.pmtiles");
     let sql = format!(
         r#"
-        SELECT status = 'SUCCESS' AND total_hexagons > 0
+        SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, geoparquet := true, workers := 2);
         SELECT count(DISTINCT (h3_index >> 52) & 15) = 2 AND sum(pixel_count) = 1152
             AND min(avg_value) = 42
         FROM read_parquet({parquet});
-        SELECT status = 'SUCCESS' AND total_hexagons > 0
+        SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_pmtiles({tif}, {pmtiles}, source_crs := 'EPSG:4326',
             resolution := 8, bbox := '-123,37,-122,38', overlap_rule := 'first',
             workers := 2, properties := 'mean,count');
-        SELECT status = 'SUCCESS' AND total_hexagons > 0
+        SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_pmtiles({tif}, {categorical}, crs := 'EPSG:4326',
             resolution := 8, categorical := true);
     "#,
@@ -238,7 +238,7 @@ fn real_sql_raster_scans_and_parquet_parity() {
         FROM h3_raster_continuous({tif}, resolution := 8, crs := 'EPSG:4326');
         SELECT count(*) > 0 AND bool_and(abs(mean - 42.0) < 1e-9)
         FROM h3_raster_continuous_aggregate({tif}, resolution := 8, crs := 'EPSG:4326');
-        SELECT status = 'SUCCESS' AND total_hexagons > 0
+        SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, workers := 2);
         WITH scan AS (
@@ -319,12 +319,12 @@ fn real_sql_parquet_to_pmtiles() {
         SELECT status = 'SUCCESS'
         FROM h3_raster_to_parquet({tif}, {parquet}, resolution := 7,
             crs := 'EPSG:4326', compact := false, workers := 2);
-        SELECT status = 'SUCCESS' AND total_hexagons = (
+        SELECT status = 'SUCCESS' AND total_cells = (
             SELECT count(*) FROM read_parquet({parquet})
         )
         FROM h3_parquet_to_pmtiles({parquet}, {pmtiles},
             h3_column := 'h3_index', properties := 'avg_value,pixel_count');
-        SELECT status LIKE 'ERROR:%missing_h3_column%' AND total_hexagons = 0
+        SELECT status LIKE 'ERROR:%missing_h3_column%' AND total_cells = 0
         FROM h3_parquet_to_pmtiles({parquet}, {invalid_pmtiles},
             h3_column := 'missing_h3_column');
         "#,
@@ -752,7 +752,7 @@ fn real_sql_v156_features() {
             AND current_setting('dggs_stream_workers')::INTEGER = 2
             AND current_setting('dggs_stream_fetch_workers')::INTEGER = 4
             AND current_setting('dggs_stream_decode_budget_mb')::INTEGER = 8;
-        SELECT status = 'SUCCESS' AND total_hexagons > 0
+        SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7');
     "#,
