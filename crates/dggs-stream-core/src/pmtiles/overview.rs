@@ -118,6 +118,7 @@ pub(super) struct Overview<A: SpillAccumulator> {
     grid: GridKind,
     parents: BufferedMerge<A>,
     resolutions: Vec<u8>,
+    buffer_bytes: usize,
 }
 
 impl<A: SpillAccumulator> Overview<A> {
@@ -125,10 +126,15 @@ impl<A: SpillAccumulator> Overview<A> {
         let mut resolutions = resolutions.to_vec();
         resolutions.sort_unstable();
         resolutions.dedup();
+        Self::with_buffer_bytes(grid, resolutions, BUFFER_BYTES)
+    }
+
+    fn with_buffer_bytes(grid: GridKind, resolutions: Vec<u8>, buffer_bytes: usize) -> Self {
         Self {
             grid,
-            parents: BufferedMerge::new(BUFFER_BYTES),
+            parents: BufferedMerge::new(buffer_bytes),
             resolutions,
+            buffer_bytes,
         }
     }
 
@@ -157,7 +163,7 @@ impl<A: SpillAccumulator> Overview<A> {
         properties: impl Fn(u64, u8, &A) -> FeatureProperties,
     ) -> io::Result<usize> {
         let grid = self.grid;
-        let mut tiles = BufferedMerge::new(BUFFER_BYTES);
+        let mut tiles = BufferedMerge::new(self.buffer_bytes);
         let mut capped = 0;
         let mut current = Some(self.parents);
 
@@ -166,7 +172,7 @@ impl<A: SpillAccumulator> Overview<A> {
         for index in (0..self.resolutions.len()).rev() {
             let cell_res = self.resolutions[index];
             let next_res = index.checked_sub(1).map(|i| self.resolutions[i]);
-            let mut next = next_res.map(|_| BufferedMerge::new(BUFFER_BYTES));
+            let mut next = next_res.map(|_| BufferedMerge::new(self.buffer_bytes));
             let level = current.take().expect("overview level present");
 
             level.finish(|id, acc| {
@@ -298,5 +304,65 @@ mod tests {
             })
             .unwrap();
         assert_eq!(seen.len(), 200);
+    }
+
+    #[test]
+    fn spilled_intermediate_parents_roll_into_one_coarse_parent() {
+        use h3o::{LatLng, Resolution};
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        let grid = GridKind::H3;
+        let coarse = LatLng::new(37.7749, -122.4194)
+            .unwrap()
+            .to_cell(Resolution::Four);
+        assert!(coarse.children(Resolution::Five).count() > 1);
+        let children: Vec<_> = coarse.children(Resolution::Eight).collect();
+        assert!(children.len() > 100);
+
+        let mut overview = Overview::with_buffer_bytes(grid, vec![0, 1, 2, 3, 4, 5, 6, 7], 2048);
+        for &child in &children {
+            overview
+                .push(child.into(), &ContinuousAccumulator::new(1.0))
+                .unwrap();
+        }
+        assert!(
+            overview.parents.runs.runs_written > 0,
+            "test must exercise spilled intermediate parents"
+        );
+
+        let seen = RefCell::new(HashMap::new());
+        let mut writer =
+            PmtilesWriter::new(0, 13, [-180.0, -90.0, 180.0, 90.0], String::new()).unwrap();
+        let mut bounds = Wgs84BoundsAccumulator::new();
+        let zooms: Vec<u8> = (0..=13).collect();
+        overview
+            .write(
+                &zooms,
+                &PropertyFilter::all(),
+                &mut writer,
+                &mut bounds,
+                |id, res, acc| {
+                    seen.borrow_mut().insert((id, res), acc.count);
+                    FeatureProperties::Continuous {
+                        cell_id: id,
+                        resolution: res,
+                        mean: 1.0,
+                        sum: acc.sum,
+                        stddev: 0.0,
+                        count: acc.count,
+                        min: 1.0,
+                        max: 1.0,
+                    }
+                },
+            )
+            .unwrap();
+
+        let coarse_u64 = u64::from(coarse);
+        assert_eq!(
+            seen.borrow().get(&(coarse_u64, 4)).copied(),
+            Some(children.len() as f64),
+            "all spilled intermediate parents must roll into the zoom-0 parent"
+        );
     }
 }
