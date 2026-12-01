@@ -384,9 +384,10 @@ impl TileDescriptor {
         // adjacent branch (e.g. 181..182 rather than -179..-178) is the same
         // place one period away in source coordinates.
         inside(x, y)
-            || self
-                .lon_period
-                .is_some_and(|(px, py)| inside(x + px, y + py) || inside(x - px, y - py))
+            || (self.crs_transformer.is_longitude_periodic()
+                && self
+                    .lon_period
+                    .is_some_and(|(px, py)| inside(x + px, y + py) || inside(x - px, y - py)))
     }
 }
 
@@ -475,29 +476,157 @@ fn source_bboxes_overlap(a: [f64; 4], b: [f64; 4], lon_period: Option<(f64, f64)
     (lo - tolerance).ceil() <= (hi + tolerance).floor()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SourceOverlapMode {
+    /// Source coordinates uniquely identify a location, so direct bbox comparison is safe.
+    Direct,
+    /// Source coordinates repeat by this vector every 360 degrees of longitude.
+    Periodic((f64, f64)),
+    /// The CRS is longitude-periodic but its period could not be established.
+    Unknown,
+}
+
+fn periods_compatible(a: (f64, f64), b: (f64, f64)) -> bool {
+    let scale =
+        a.0.abs()
+            .max(a.1.abs())
+            .max(b.0.abs())
+            .max(b.1.abs())
+            .max(1.0);
+    let tolerance = 1e-9 * scale;
+    let direct = (a.0 - b.0).abs() <= tolerance && (a.1 - b.1).abs() <= tolerance;
+    let opposite = (a.0 + b.0).abs() <= tolerance && (a.1 + b.1).abs() <= tolerance;
+    direct || opposite
+}
+
+fn select_source_overlap_mode(
+    periodic_crs: bool,
+    tile_period: Option<(f64, f64)>,
+    other_period: Option<(f64, f64)>,
+) -> SourceOverlapMode {
+    if !periodic_crs {
+        return SourceOverlapMode::Direct;
+    }
+    match (tile_period, other_period) {
+        (Some(a), Some(b)) if periods_compatible(a, b) => SourceOverlapMode::Periodic(a),
+        (Some(a), None) => SourceOverlapMode::Periodic(a),
+        (None, Some(b)) => SourceOverlapMode::Periodic(b),
+        _ => SourceOverlapMode::Unknown,
+    }
+}
+
+fn source_overlap_mode(tile: &TileDescriptor, other: &TileDescriptor) -> SourceOverlapMode {
+    select_source_overlap_mode(
+        tile.crs_transformer.is_longitude_periodic(),
+        tile.lon_period,
+        other.lon_period,
+    )
+}
+
 /// The source-coordinate offset of 360 degrees of longitude when the CRS is
-/// cylindrical, i.e. source coordinates move by a constant vector per degree
-/// of longitude (geographic in any axis order, Web Mercator, ellipsoidal
-/// Mercator, equirectangular, cylindrical equal-area). Detected numerically
-/// with three probes 10 degrees apart near the tile, stepping toward the
-/// prime meridian; any non-linearity (conics, azimuthal projections, or a
-/// branch cut between probes) yields None.
-fn source_longitude_period(crs: &CrsTransformer, (lon, lat): (f64, f64)) -> Option<(f64, f64)> {
-    let base = crate::crs::transformer::wrap_lon(lon);
-    let step = if base > 0.0 { -10.0 } else { 10.0 };
-    let lat = lat.clamp(-60.0, 60.0);
-    let p = [0.0, 1.0, 2.0].map(|i| crs.wgs84_to_source(base + step * i, lat).ok());
-    let [Some(p0), Some(p1), Some(p2)] = p else {
-        return None;
-    };
-    let d1 = (p1.0 - p0.0, p1.1 - p0.1);
-    let d2 = (p2.0 - p1.0, p2.1 - p1.1);
-    let len = d1.0.hypot(d1.1);
-    if !(len.is_finite() && len > 0.0) || (d2.0 - d1.0).hypot(d2.1 - d1.1) > 1e-9 * len {
+/// cylindrical. Local inverse probes estimate which source axis represents
+/// longitude and the period's magnitude; a bounded minimization then refines
+/// the period in the forward direction. This avoids treating datum-shift
+/// nonlinearity over a few degrees as the rate of a full rotation.
+fn source_longitude_period(crs: &CrsTransformer, (_lon, lat): (f64, f64)) -> Option<(f64, f64)> {
+    if !crs.is_longitude_periodic() {
         return None;
     }
-    let k = 360.0 / step.abs();
-    Some((d1.0 * k, d1.1 * k))
+    let lat = lat.clamp(-60.0, 60.0);
+    // Longitude zero keeps the estimator away from the inverse-projection
+    // branch cut; the period is a CRS property and does not depend on the
+    // longitude at which it is measured.
+    let p0 = crs.wgs84_to_source(0.0, lat).ok()?;
+    let p10 = crs.wgs84_to_source(10.0, lat).ok()?;
+    let d = (p10.0 - p0.0, p10.1 - p0.1);
+    if !d.0.is_finite() || !d.1.is_finite() {
+        return None;
+    }
+    let longitude_in_x = d.0.abs() >= d.1.abs();
+    let component = if longitude_in_x { d.0 } else { d.1 };
+    let estimate = component.abs() * 36.0;
+    if !(estimate.is_finite() && estimate > 0.0) {
+        return None;
+    }
+
+    let shifted = |point: (f64, f64), period: f64| {
+        if longitude_in_x {
+            (point.0 + period, point.1)
+        } else {
+            (point.0, point.1 + period)
+        }
+    };
+    let base_wgs = crs.transform_point(p0.0, p0.1).ok()?;
+    let base_unit = unit_vector(base_wgs);
+    let displacement = |period: f64| {
+        let q = shifted(p0, period);
+        crs.transform_point(q.0, q.1)
+            .map(|wgs| chord_sq(base_unit, unit_vector(wgs)))
+            .unwrap_or(f64::INFINITY)
+    };
+
+    // The true period makes the forward projection repeat exactly. Near that
+    // period the squared chord displacement is unimodal; the initial inverse
+    // slope only needs to place it inside this broad bracket. Golden-section
+    // refinement removes the error caused by nonlinear datum transformations.
+    let mut lo = estimate * 0.95;
+    let mut hi = estimate * 1.05;
+    let inv_phi = (5.0_f64.sqrt() - 1.0) * 0.5;
+    let mut c = hi - inv_phi * (hi - lo);
+    let mut d2 = lo + inv_phi * (hi - lo);
+    let mut fc = displacement(c);
+    let mut fd = displacement(d2);
+    let mut best = if fc <= fd { (fc, c) } else { (fd, d2) };
+    for _ in 0..70 {
+        if fc < fd {
+            hi = d2;
+            d2 = c;
+            fd = fc;
+            c = hi - inv_phi * (hi - lo);
+            fc = displacement(c);
+            if fc < best.0 {
+                best = (fc, c);
+            }
+        } else {
+            lo = c;
+            c = d2;
+            fc = fd;
+            d2 = lo + inv_phi * (hi - lo);
+            fd = displacement(d2);
+            if fd < best.0 {
+                best = (fd, d2);
+            }
+        }
+    }
+    let period = best.1;
+    if !period.is_finite() || period <= 0.0 {
+        return None;
+    }
+    let vector = if longitude_in_x {
+        (period, 0.0)
+    } else {
+        (0.0, period)
+    };
+
+    // A minimum at the probe point is necessary but not sufficient: with a
+    // nonlinear datum shift a wrong period can accidentally repeat there.
+    // Verify the same vector at several longitudes and nearby latitudes.
+    for probe_lon in [0.0, 37.0, -73.0] {
+        for probe_lat in [
+            lat,
+            (lat - 10.0).clamp(-60.0, 60.0),
+            (lat + 10.0).clamp(-60.0, 60.0),
+        ] {
+            let p = crs.wgs84_to_source(probe_lon, probe_lat).ok()?;
+            let unshifted = crs.transform_point(p.0, p.1).ok()?;
+            let q = shifted(p, period);
+            let shifted_wgs = crs.transform_point(q.0, q.1).ok()?;
+            if chord_sq(unit_vector(unshifted), unit_vector(shifted_wgs)) > 1e-20 {
+                return None;
+            }
+        }
+    }
+    Some(vector)
 }
 
 /// Squared chord length between two WGS84 points on the unit sphere; a
@@ -756,16 +885,21 @@ impl MosaicReader {
                             continue;
                         }
                         let other = &tiles[other_idx];
+                        let mode = source_overlap_mode(tile, other);
                         let shared_source_space = other.crs_identity == tile.crs_identity
-                            && other.lon_period == tile.lon_period
+                            && mode != SourceOverlapMode::Unknown
                             // `+over` permits unwrapped longitude branches even
                             // in projections this probe cannot model periodically.
                             && !tile.crs_identity.contains("+over");
                         let overlaps = if shared_source_space {
                             match (chunk_source_bounds, tile_source_bounds[other_idx]) {
-                                (Some(cs), Some(os)) => {
-                                    source_bboxes_overlap(cs, os, tile.lon_period)
-                                }
+                                (Some(cs), Some(os)) => match mode {
+                                    SourceOverlapMode::Direct => source_bbox_intersects(cs, os),
+                                    SourceOverlapMode::Periodic(period) => {
+                                        source_bboxes_overlap(cs, os, Some(period))
+                                    }
+                                    SourceOverlapMode::Unknown => unreachable!(),
+                                },
                                 // Missing or non-finite source bounds cannot reject.
                                 _ => true,
                             }
@@ -907,6 +1041,64 @@ mod tests {
             [100.0, 0.0, 110.0, 10.0],
             period,
         ));
+    }
+
+    #[test]
+    fn longitude_periods_compare_up_to_direction_and_probe_roundoff() {
+        assert!(periods_compatible((360.0, 0.0), (-360.0, 0.0)));
+        assert!(periods_compatible(
+            (40_075_016.0, 0.0),
+            (-40_075_016.000001, 0.0),
+        ));
+        assert!(!periods_compatible((360.0, 0.0), (359.0, 0.0)));
+    }
+
+    #[test]
+    fn cylindrical_period_probe_is_forward_validated() {
+        let simple =
+            CrsTransformer::from_proj_string("+proj=eqc +ellps=WGS84 +units=m +no_defs").unwrap();
+        assert!(simple.is_longitude_periodic());
+        assert!(source_longitude_period(&simple, (0.0, 0.0)).is_some());
+
+        // Datum rotations make the inverse longitude relation nonlinear, but
+        // forward refinement still recovers the exact full-cycle period rather
+        // than extrapolating a local slope.
+        let shifted = CrsTransformer::from_proj_string(
+            "+proj=eqc +ellps=intl +towgs84=1000,2000,3000,30,20,10,100 +units=m +no_defs",
+        )
+        .unwrap();
+        assert!(shifted.is_longitude_periodic());
+        let period = source_longitude_period(&shifted, (0.0, 0.0)).unwrap();
+        let expected = 2.0 * std::f64::consts::PI * 6_378_388.0;
+        assert!((period.0 - expected).abs() < 1e-3);
+        assert_eq!(period.1, 0.0);
+
+        let swapped =
+            CrsTransformer::from_proj_string("+proj=longlat +datum=WGS84 +axis=neu +no_defs")
+                .unwrap();
+        let period = source_longitude_period(&swapped, (0.0, 0.0)).unwrap();
+        assert_eq!(period.0, 0.0);
+        assert!((period.1 - 360.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn failed_period_probe_is_unknown_not_directly_comparable() {
+        // Non-cylindrical projected CRSs are directly comparable even though
+        // they have no longitude period. Period-probe failure in a cylindrical
+        // CRS is instead unknown, because adjacent longitude branches may be
+        // the same ground and cannot be rejected by direct source ordering.
+        assert_eq!(
+            select_source_overlap_mode(false, None, None),
+            SourceOverlapMode::Direct
+        );
+        assert_eq!(
+            select_source_overlap_mode(true, None, None),
+            SourceOverlapMode::Unknown
+        );
+        assert_eq!(
+            select_source_overlap_mode(true, Some((360.0, 0.0)), Some((-360.0, 0.0))),
+            SourceOverlapMode::Periodic((360.0, 0.0))
+        );
     }
 
     #[test]
