@@ -242,12 +242,11 @@ pub(super) fn interpolate_window_cols(
     }
 }
 
-/// The row and column margins of an `Interpolate` block, and the row margin the sub-cell
-/// stencil needs before the window budget caps it.
+/// The row and column margins of an `Interpolate` block. The window budget caps the row
+/// margin; samples beyond it are read on demand (`resolve_deferred_cell`).
 pub(super) struct InterpolateReach {
     pub(super) rows: u32,
     pub(super) cols: u32,
-    pub(super) needed_rows: u32,
 }
 
 pub(super) fn interpolate_reach(
@@ -259,11 +258,7 @@ pub(super) fn interpolate_reach(
     band_count: usize,
 ) -> InterpolateReach {
     let base = method.margin();
-    let uniform = |m: u32| InterpolateReach {
-        rows: m,
-        cols: m,
-        needed_rows: m,
-    };
+    let uniform = |m: u32| InterpolateReach { rows: m, cols: m };
     if sampling.is_single_point() {
         return uniform(base);
     }
@@ -316,7 +311,6 @@ pub(super) fn interpolate_reach(
             return InterpolateReach {
                 rows,
                 cols: base.saturating_add(16).min(width),
-                needed_rows: rows,
             };
         }
     };
@@ -331,7 +325,6 @@ pub(super) fn interpolate_reach(
     InterpolateReach {
         rows: base.saturating_add(extra_rows),
         cols: base.saturating_add(extra_cols),
-        needed_rows: base.saturating_add(needed_extra_rows),
     }
 }
 
