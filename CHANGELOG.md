@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking (DuckDB export summaries):** `total_hexagons` is now `total_cells` and `hexagons_per_sec` is now `cells_per_sec` for all grids. Update SQL projections and clients consuming these summaries.
+
 ### Added
 
 - `transfer = "interpolate"` wraps across the west/east seam of a north-up lon/lat or Web Mercator raster spanning exactly 360° of longitude (other global projections, such as EPSG:6933, still clamp). Blocks near either edge also read the columns their stencils reach at the other edge (the chunks in between stay undecoded, so antimeridian bboxes still prune), sub-cell `sampling` stencils and kernel taps wrap instead of clamping, and seam cells keep their full sample count and intra-cell spread (`stddev`, `min`, `max`) rather than falling back to a single centre sample. Single-point interpolation near the seam now blends both edges too. Stencils reaching into another mosaic file, or near a pole into the unread middle of a seam window, still fall back to the centre sample.
