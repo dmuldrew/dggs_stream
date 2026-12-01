@@ -48,6 +48,9 @@ A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explic
 
 **Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.
 
+
+**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
+
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
