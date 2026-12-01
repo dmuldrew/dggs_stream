@@ -5,8 +5,7 @@ use std::ptr;
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
 use dggs_stream_duckdb::functions::categorical_table_function::{
-    raster_h3_categorical_bind, raster_h3_categorical_init, raster_h3_categorical_init_local,
-    raster_h3_categorical_scan,
+    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local, h3_categorical_scan,
 };
 use dggs_stream_duckdb::functions::parquet_table_function::{
     parquet_bind, parquet_init, parquet_scan,
@@ -111,10 +110,10 @@ fn test_strict_transforms_fails_row_scans() {
         let categorical = scan_to_end(
             named(Some(true)),
             &path,
-            raster_h3_categorical_bind,
-            raster_h3_categorical_init,
-            raster_h3_categorical_init_local,
-            raster_h3_categorical_scan,
+            h3_categorical_bind,
+            h3_categorical_init,
+            h3_categorical_init_local,
+            h3_categorical_scan,
         )
         .expect("strict categorical scan must fail");
         assert!(categorical.contains("strict_transforms"), "{categorical}");

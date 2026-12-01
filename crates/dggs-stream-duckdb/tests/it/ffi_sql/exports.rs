@@ -354,7 +354,7 @@ fn export_parquet_with(
     }
     assert_eq!(chunk.size, 1);
     let status = String::from_utf8(chunk.vectors[5].strings[0].clone()).unwrap();
-    // SAFETY: column 0 is the BIGINT `total_hexagons`, written for row 0 above.
+    // SAFETY: column 0 is the BIGINT `total_cells`, written for row 0 above.
     let count = unsafe { *(chunk.vectors[0].data.as_ptr() as *const i64) };
     (status, count)
 }

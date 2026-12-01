@@ -597,7 +597,7 @@ impl PmtilesTiler {
         let mut accumulator =
             TilePyramidAccumulator::new(safety_margin).with_filter(property_filter.clone());
 
-        let mut total_hexagons = 0usize;
+        let mut total_cells = 0usize;
         let mut bounds_acc = Wgs84BoundsAccumulator::new();
 
         let mut stats = K::Stats::default();
@@ -725,7 +725,7 @@ impl PmtilesTiler {
                     accumulator.add_op(op.tile_key, op.feature, op.is_parent);
                 }
 
-                total_hexagons += 1;
+                total_cells += 1;
             }
 
             accumulator.evict_and_write_tiles(batch.lat_horizon, &mut writer)?;
@@ -750,7 +750,7 @@ impl PmtilesTiler {
 
         accumulator.flush_all(&mut writer)?;
 
-        if total_hexagons == 0 {
+        if total_cells == 0 {
             min_zoom = 0;
             max_zoom = 0;
         }
@@ -783,7 +783,7 @@ impl PmtilesTiler {
         writer.set_metadata(bbox, metadata.to_string());
 
         writer.finish(output_path)?;
-        Ok(total_hexagons)
+        Ok(total_cells)
     }
 
     /// Convenience helper to run categorical GeoTIFF or multi-file mosaic pipeline to PMTiles v3

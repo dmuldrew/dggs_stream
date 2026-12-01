@@ -624,7 +624,7 @@ grid_categorical_table!(
 ///
 /// # Safety
 /// `info` must be the valid bind info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_categorical_bind(info: duckdb_bind_info) {
+pub unsafe extern "C" fn h3_categorical_bind(info: duckdb_bind_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::bind::<CategoricalTable>(info) }
 }
@@ -633,7 +633,7 @@ pub unsafe extern "C" fn raster_h3_categorical_bind(info: duckdb_bind_info) {
 ///
 /// # Safety
 /// `info` must be the valid init info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_categorical_init(info: duckdb_init_info) {
+pub unsafe extern "C" fn h3_categorical_init(info: duckdb_init_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::init::<CategoricalTable>(info) }
 }
@@ -642,7 +642,7 @@ pub unsafe extern "C" fn raster_h3_categorical_init(info: duckdb_init_info) {
 ///
 /// # Safety
 /// `info` must be the valid init info DuckDB passes to this callback.
-pub unsafe extern "C" fn raster_h3_categorical_init_local(info: duckdb_init_info) {
+pub unsafe extern "C" fn h3_categorical_init_local(info: duckdb_init_info) {
     // SAFETY: forwarded with the same contract.
     unsafe { raster_table::init_local(info) }
 }
@@ -652,7 +652,7 @@ pub unsafe extern "C" fn raster_h3_categorical_init_local(info: duckdb_init_info
 /// # Safety
 /// `info` and `output` must be the handles DuckDB passes to this scan
 /// callback, with `output` laid out as the columns declared at bind time.
-pub unsafe extern "C" fn raster_h3_categorical_scan(
+pub unsafe extern "C" fn h3_categorical_scan(
     info: duckdb_function_info,
     output: duckdb_data_chunk,
 ) {

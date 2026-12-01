@@ -430,12 +430,12 @@ where
     }
 
     drop(writer_tx);
-    let total_hexagons = match writer_handle.join() {
+    let total_cells = match writer_handle.join() {
         Ok(res) => res?,
         Err(_) => return Err("Background Parquet writer thread panicked".into()),
     };
     output_file.persist(&parquet_path)?;
-    Ok(total_hexagons)
+    Ok(total_cells)
 }
 
 /// Generic double-buffered streaming pipeline from any horizon streamer to Parquet

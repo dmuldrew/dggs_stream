@@ -91,7 +91,7 @@ fn print_help() {
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
           dggs-stream-cli plan <input.tif> [options]       Print partition specs (JSON Lines) for parallel scans\n  \
-          dggs-stream-cli merge <part.rh3>... [-o <out>]   Combine partitioned `ipc` outputs into final cells\n\n\
+          dggs-stream-cli merge <part.dggs>... [-o <out>]   Combine partitioned `ipc` outputs into final cells\n\n\
         Options:\n  \
           --grid <h3|a5|s2|healpix>  Discrete global grid system (default: h3)\n  \
           -r, --resolutions <LIST>   Grid resolutions (H3: 0..=15, A5 and S2: 0..=30,\n                                     \
@@ -157,8 +157,8 @@ fn print_help() {
           merge --jsonl                  Write JSONEachRow instead of IPC\n\n  \
           dggs-stream-cli plan dem.tif -o plan.jsonl\n  \
           seq 0 $(( $(wc -l < plan.jsonl) - 1 )) | xargs -P 8 -I{{}} \\\n      \
-            dggs-stream-cli ipc dem.tif -r 8 --partition @plan.jsonl --partition-index {{}} -o part-{{}}.rh3\n  \
-          dggs-stream-cli merge part-*.rh3 -o dem.rh3"
+            dggs-stream-cli ipc dem.tif -r 8 --partition @plan.jsonl --partition-index {{}} -o part-{{}}.dggs\n  \
+          dggs-stream-cli merge part-*.dggs -o dem.dggs"
     );
 }
 
