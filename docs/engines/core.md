@@ -37,9 +37,13 @@ Partitioned center scans work as described in [Partitioned scans](#partitioned-s
 set `config.partition`, drain with `drain_partitioned_into`, and merge boundary
 cells with `GroundAreaKernel::partial_merger(&config)`. Finish it with
 `finish()`, which applies `min_count` and the area-weighted mean filters to
-merged states and fails if a merged cell overflows. Ground-area overlay,
-`GroundAreaBatchReader` and the CLI, SQL and Python adapters still reject
-partitions.
+merged states and fails if a merged cell overflows. `GroundAreaBatchReader`
+accepts a partition too: its batches append the nullable `partial_state` column
+(the projection must keep the cell index and `resolution`, and `limit` must be
+`None`), and `columnar::merge_partial_batches_for(PartialScanKind::GroundArea, ...)`
+merges the partial rows into `ground_area_schema` columns. The CLI, DuckDB and
+Python adapters build on these. Ground-area overlay rejects partitions, and
+`transfer = "auto"` resolves to center assignment for a partitioned scan.
 
 For projected, column-batched output, `columnar::ground_area::GroundAreaBatchReader`
 wraps the scan. `open` takes an opened reader. `open_mosaic` takes a single-raster
@@ -636,6 +640,15 @@ floating-point summation order:
    `GroundAreaKernel::partial_merger(&config)` for `scan_ground_area`), and
    `finish()` applies the filters to the merged states. It returns a `Result` and fails
    with any error the kernel recorded, such as a ground-area cell overflowing.
+
+For column batches, `columnar::PartitionedBatchReader` (continuous and categorical) and
+`columnar::ground_area::GroundAreaBatchReader` (ground-area center scans) add a nullable
+`partial_state` column: null for final rows, set for partial rows. Merge the partial rows
+of every partition with `columnar::merge_partial_batches_for(kind, ...)`, where
+`PartialScanKind` (`Continuous`, `Categorical` or `GroundArea`) names the scan that
+produced them and selects the output schema, also for empty input. States of another
+kind are rejected. `merge_partial_batches(batches, categorical, ...)` is the older
+two-kind form.
 
 Classification is conservative: a cell is interior only when its padded lat/lon box misses
 the certified bounds of every outside chunk (`rejection_bounds`). Uncertified CRS bounds

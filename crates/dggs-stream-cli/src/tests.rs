@@ -666,6 +666,169 @@ fn ground_area_outputs_match_the_core_on_every_grid() {
     }
 }
 
+/// `cell -> [pixel_count, retained_area_m2, area_weighted_sum, area_weighted_mean]` of
+/// ground-area IPC output.
+fn ground_area_ipc_rows(grid: GridKind, ipc: &[u8]) -> std::collections::BTreeMap<u64, [f64; 4]> {
+    let (schema, batches) = read_ipc_stream(&mut std::io::Cursor::new(ipc)).unwrap();
+    assert!(schema.index_of("partial_state").is_none());
+    let mut rows = std::collections::BTreeMap::new();
+    for batch in &batches {
+        let at = |name: &str| batch.schema.index_of(name).unwrap();
+        let ColumnArray::UInt64 { values: ids, .. } = &batch.columns[at(grid.index_column_name())]
+        else {
+            panic!("cell ids");
+        };
+        let float = |name: &str| match &batch.columns[at(name)] {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            _ => panic!("statistic"),
+        };
+        let stats = [
+            "pixel_count",
+            "retained_area_m2",
+            "area_weighted_sum",
+            "area_weighted_mean",
+        ]
+        .map(float);
+        for (row, &id) in ids.iter().enumerate() {
+            let values = stats.each_ref().map(|column| column[row]);
+            assert!(rows.insert(id, values).is_none(), "cell {id:x} twice");
+        }
+    }
+    rows
+}
+
+#[test]
+fn ground_area_partitions_merge_to_the_single_scan() {
+    // Strips of 4 rows, so the plan has several partitions.
+    let tif = NamedTempFile::new().unwrap();
+    {
+        let mut encoder = TiffEncoder::new(File::create(tif.path()).unwrap()).unwrap();
+        let mut img = encoder.new_image::<Gray32Float>(64, 48).unwrap();
+        img.rows_per_strip(4).unwrap();
+        img.encoder()
+            .write_tag(tiff::tags::Tag::Unknown(33550), &[0.002f64, 0.002, 0.0][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(
+                tiff::tags::Tag::Unknown(33922),
+                &[0.0f64, 0.0, 0.0, -122.45, 37.80, 0.0][..],
+            )
+            .unwrap();
+        let data: Vec<f32> = (0..64 * 48).map(|i| (i % 97) as f32 + 0.5).collect();
+        img.write_data(&data).unwrap();
+    }
+    let input = tif.path().to_str().unwrap();
+    let plan = plan_raster_partitions(input, 1, Some("EPSG:4326"), None).unwrap();
+    assert!(plan.len() > 1);
+    let dir = tempfile::tempdir().unwrap();
+    for (grid, resolution) in [(GridKind::H3, "9"), (GridKind::S2, "15")] {
+        let columns = format!(
+            "{},resolution,pixel_count,retained_area_m2,area_weighted_sum,area_weighted_mean",
+            grid.index_column_name()
+        );
+        let args = |extra: &[&str]| -> Vec<String> {
+            [
+                input,
+                "--ground-area",
+                "--crs",
+                "EPSG:4326",
+                "--grid",
+                grid.label(),
+                "-r",
+                resolution,
+                "--columns",
+                &columns,
+            ]
+            .iter()
+            .chain(extra)
+            .map(|s| s.to_string())
+            .collect()
+        };
+        let (opts, _) = parse_stream_args(&args(&[]), StreamOutputFormat::Ipc).unwrap();
+        let mut single = Vec::new();
+        stream_raster_to_writer(&opts, &mut single).unwrap();
+        let expected = ground_area_ipc_rows(grid, &single);
+        assert!(expected.len() > 10, "{} cells", expected.len());
+
+        let mut parts = Vec::new();
+        for (i, partition) in plan.iter().enumerate() {
+            let spec = partition.to_json();
+            let (opts, _) =
+                parse_stream_args(&args(&["--partition", &spec]), StreamOutputFormat::Ipc).unwrap();
+            let path = dir.path().join(format!("{}-{i}.rh3", grid.label()));
+            let mut file = File::create(&path).unwrap();
+            stream_raster_to_writer(&opts, &mut file).unwrap();
+            parts.push(path.to_string_lossy().to_string());
+        }
+        let (merge, _) = parse_merge_args(&parts).unwrap();
+        let mut merged = Vec::new();
+        merge_partition_files(&merge, &mut merged).unwrap();
+        let rows = ground_area_ipc_rows(grid, &merged);
+        assert!(
+            rows.keys().eq(expected.keys()),
+            "{grid:?}: cell sets differ"
+        );
+        for (id, values) in &rows {
+            for (a, b) in expected[id].iter().zip(values) {
+                assert!(
+                    (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+                    "{grid:?} cell {id:x}: {a} vs {b}"
+                );
+            }
+        }
+
+        // Ordinary partitions of the same raster are not ground-area partitions.
+        let plain_columns = format!("{},resolution,mean", grid.index_column_name());
+        let spec = plan[1].to_json();
+        let plain_args: Vec<String> = [
+            input,
+            "--crs",
+            "EPSG:4326",
+            "--grid",
+            grid.label(),
+            "-r",
+            resolution,
+            "--columns",
+            &plain_columns,
+            "--partition",
+            &spec,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (opts, _) = parse_stream_args(&plain_args, StreamOutputFormat::Ipc).unwrap();
+        let path = dir.path().join(format!("{}-plain.rh3", grid.label()));
+        stream_raster_to_writer(&opts, &mut File::create(&path).unwrap()).unwrap();
+        let mixed = vec![parts[0].clone(), path.to_string_lossy().to_string()];
+        let (merge, _) = parse_merge_args(&mixed).unwrap();
+        assert!(merge_partition_files(&merge, &mut Vec::new()).is_err());
+    }
+
+    // Partition files need IPC, no limit and center assignment.
+    let spec = plan[0].to_json();
+    for (format, extra) in [
+        (StreamOutputFormat::Jsonl, vec![]),
+        (StreamOutputFormat::Ipc, vec!["--limit", "3"]),
+        (StreamOutputFormat::Ipc, vec!["--transfer", "overlay"]),
+    ] {
+        let mut args: Vec<String> = [
+            input,
+            "--ground-area",
+            "--crs",
+            "EPSG:4326",
+            "-r",
+            "9",
+            "--partition",
+            &spec,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        args.extend(extra.iter().map(|s| s.to_string()));
+        let (opts, _) = parse_stream_args(&args, format).unwrap();
+        let e = stream_raster_to_writer(&opts, &mut Vec::new()).unwrap_err();
+        assert!(e.to_string().contains("--partition"), "{extra:?}: {e}");
+    }
+}
+
 #[test]
 fn ground_area_overlay_outputs_match_the_core() {
     use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;

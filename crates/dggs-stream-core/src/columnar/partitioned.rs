@@ -11,12 +11,18 @@
 //!
 //! Collect the partial rows of every partition (grouped by `h3_index`, in any order) and
 //! pass their `resolution`, `h3_index` and `partial_state` columns to
-//! [`merge_partial_batches`] for the final rows of those cells.
+//! [`merge_partial_batches_for`] (or [`merge_partial_batches`]) for the final rows of
+//! those cells.
+//!
+//! Ground-area center scans ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader))
+//! produce the same layout over [`ground_area_schema`]; merge them with
+//! [`PartialScanKind::GroundArea`].
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::aggregator::multi_horizon::area_continuous::{GroundAreaKernel, GroundAreaRecord};
 use crate::aggregator::multi_horizon::partition::BoundaryClassifier;
 use crate::aggregator::multi_horizon::{
     encode_partial_state, MultiCategoricalHorizonStreamer, MultiCategoricalRecord,
@@ -28,6 +34,7 @@ use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
 use crate::transfer::{Filters, OverlayPartial, TransferAccumulator, TransferMode, TransferStream};
 
+use super::ground_area::{ground_area_columns, ground_area_schema};
 use super::{
     quantiles_projected, ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
 };
@@ -477,17 +484,57 @@ fn partial_columns(batch: &RecordBatch) -> Result<PartialColumns<'_>> {
     })
 }
 
+/// The kind of scan that produced partial rows, which selects how
+/// [`merge_partial_batches_for`] decodes their states and which base schema its
+/// `projection` and output refer to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartialScanKind {
+    /// [`PartitionedBatchReader::open_continuous`], including weighted overlay; base schema
+    /// [`ColumnSchema::continuous_for`].
+    Continuous,
+    /// [`PartitionedBatchReader::open_categorical`]; base schema
+    /// [`ColumnSchema::categorical_wide_for`].
+    Categorical,
+    /// A partitioned ground-area center scan
+    /// ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader)); base schema
+    /// [`ground_area_schema`]`(grid, true)`, whose index 7 is WKB.
+    GroundArea,
+}
+
 /// Merge the partial rows of all partitions of a scan into final rows.
+///
+/// Equivalent to [`merge_partial_batches_for`] with [`PartialScanKind::Categorical`] when
+/// `categorical` is set and [`PartialScanKind::Continuous`] otherwise.
+pub fn merge_partial_batches(
+    batches: &[RecordBatch],
+    categorical: bool,
+    config: &MultiResolutionConfig,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>)> {
+    let kind = if categorical {
+        PartialScanKind::Categorical
+    } else {
+        PartialScanKind::Continuous
+    };
+    merge_partial_batches_for(kind, batches, config, projection, batch_size)
+}
+
+/// Merge the partial rows of all partitions of a scan of `kind` into final rows.
 ///
 /// `batches` hold `resolution` (UInt8), `h3_index` (UInt64) and [`PARTIAL_STATE_COLUMN`]
 /// (Binary, never null) columns; other columns are ignored. Every partial row of a cell
 /// must be in `batches`. `config` must match the scan's (for its filters and, for
 /// continuous scans, its quantiles), and `projection` selects the output columns of the
-/// scan's base schema, like the scan's own projection. Returns the output schema and
-/// batches of up to `batch_size` rows, sorted by `(resolution, h3_index)`.
-pub fn merge_partial_batches(
+/// kind's base schema, like the scan's own projection. Returns the output schema (also
+/// for empty input) and batches of up to `batch_size` rows, sorted by
+/// `(resolution, h3_index)`.
+///
+/// States of another kind of scan are rejected. A ground-area merge fails, as a single
+/// scan would, when a merged cell's statistics overflow `f64`.
+pub fn merge_partial_batches_for(
+    kind: PartialScanKind,
     batches: &[RecordBatch],
-    categorical: bool,
     config: &MultiResolutionConfig,
     projection: Option<&[usize]>,
     batch_size: usize,
@@ -519,7 +566,26 @@ pub fn merge_partial_batches(
             merger.finish()?
         }};
     }
-    if categorical {
+    if kind == PartialScanKind::GroundArea {
+        let full = ground_area_schema(config.grid, true);
+        let projection: Vec<usize> = match projection {
+            Some(p) => p.to_vec(),
+            None => (0..full.fields.len()).collect(),
+        };
+        let schema = Arc::new(full.project(&projection)?);
+        let records: Vec<GroundAreaRecord> = merge_all!(GroundAreaKernel::partial_merger(config));
+        let policy = config.output_policy();
+        let out = records
+            .chunks(batch_size)
+            // Built directly so that an empty projection still carries row counts.
+            .map(|chunk| RecordBatch {
+                schema: Arc::clone(&schema),
+                columns: ground_area_columns(config.grid, &policy, &projection, chunk),
+                num_rows: chunk.len(),
+            })
+            .collect();
+        Ok((schema, out))
+    } else if kind == PartialScanKind::Categorical {
         let full = ColumnSchema::categorical_wide_for(config.grid)
             .with_output_policy(&config.output_policy());
         let schema = Arc::new(match projection {

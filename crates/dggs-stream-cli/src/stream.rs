@@ -343,14 +343,11 @@ fn stream_raster<W: Write>(opts: &CliStreamOptions, writer: &mut W) -> Result<us
     }
 }
 
-/// Scan one partition (`config.partition`) to `writer`: the projected columns plus
-/// `partial_state`. Only IPC output is mergeable, so other formats are refused.
-fn stream_partition<W: Write>(
+/// Options every partitioned scan (`config.partition`) needs to write a mergeable file.
+pub(crate) fn check_partition_output(
     opts: &CliStreamOptions,
-    paths: &[PathBuf],
     config: &MultiResolutionConfig,
-    writer: &mut W,
-) -> Result<usize> {
+) -> Result<()> {
     let refuse = |why: &str| {
         Err(DggsStreamError::InvalidParameter(format!(
             "--partition {why}"
@@ -369,16 +366,34 @@ fn stream_partition<W: Write>(
              and Spark)",
         );
     }
-    if opts.categorical && opts.categorical_format == CategoricalFormat::Long {
-        return refuse("needs the wide categorical format");
-    }
-    // `partial_state` may be listed in --columns; it is always appended.
-    let columns = opts.columns.as_ref().map(|cols| {
+    Ok(())
+}
+
+/// `--columns` without `partial_state`, which a partitioned scan always appends.
+pub(crate) fn columns_without_partial_state(opts: &CliStreamOptions) -> Option<Vec<String>> {
+    opts.columns.as_ref().map(|cols| {
         cols.iter()
             .filter(|c| !c.eq_ignore_ascii_case(PARTIAL_STATE_COLUMN))
             .cloned()
-            .collect::<Vec<_>>()
-    });
+            .collect()
+    })
+}
+
+/// Scan one partition (`config.partition`) to `writer`: the projected columns plus
+/// `partial_state`. Only IPC output is mergeable, so other formats are refused.
+fn stream_partition<W: Write>(
+    opts: &CliStreamOptions,
+    paths: &[PathBuf],
+    config: &MultiResolutionConfig,
+    writer: &mut W,
+) -> Result<usize> {
+    check_partition_output(opts, config)?;
+    if opts.categorical && opts.categorical_format == CategoricalFormat::Long {
+        return Err(DggsStreamError::InvalidParameter(
+            "--partition needs the wide categorical format".into(),
+        ));
+    }
+    let columns = columns_without_partial_state(opts);
     let mut reader = if opts.categorical {
         let projection =
             resolve_projection_indices(&ColumnSchema::categorical_wide_for(opts.grid), &columns)?;

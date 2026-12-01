@@ -386,6 +386,10 @@ FROM partial_rows GROUP BY h3_index, resolution;
 statistics columns; DataFusion's multi-phase aggregation merges the encoded states in
 parallel. See [Partitioned scans](core.md#partitioned-scans).
 
+The providers have no ground-area scans. The crate re-exports `merge_partial_batches_for`
+and `PartialScanKind`, so Rust callers can merge partial rows from core, CLI or Python
+ground-area center scans (`PartialScanKind::GroundArea`) next to their own.
+
 ### From SedonaDB's Python API
 
 [`crates/dggs-stream-sedona/python`](../../crates/dggs-stream-sedona/python) builds the

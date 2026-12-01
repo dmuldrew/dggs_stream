@@ -556,6 +556,156 @@ fn real_sql_partitioned_scans_merge_to_the_single_scan() {
     );
 }
 
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
+    use helpers::{write_geotiff, Crs, Layout};
+    let duckdb = DuckDbHarness::new();
+    let sf = Crs::Geographic {
+        lon: -122.45,
+        lat: 37.80,
+        pixel_deg: 0.0005,
+    };
+    let tif = duckdb.path("partition-ground-area.tif");
+    write_geotiff(
+        &tif,
+        (160, 120),
+        Layout::Tiles(32, 32),
+        sf,
+        "-9999",
+        |c, r| ((c * 7 + r * 3) % 50) as f32 + 1.0,
+    );
+    let path = quoted(&tif);
+    let specs: Vec<String> = duckdb
+        .query(&format!(
+            "SELECT spec FROM h3_raster_plan_partitions({path}, target_chunks := 4) \
+             ORDER BY partition_index"
+        ))
+        .lines()
+        .map(|l| l.trim().trim_matches('"').replace("\"\"", "\""))
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        specs.len() > 1,
+        "expected several partitions, got {specs:?}"
+    );
+    let stats = [
+        "pixel_count",
+        "retained_area_m2",
+        "area_weighted_sum",
+        "area_weighted_mean",
+    ];
+    let cols = stats.join(", ");
+    let fields = stats
+        .iter()
+        .map(|c| format!("cell.{c} AS {c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Partial states merge in another order than the single scan: compare relatively.
+    let close = stats
+        .iter()
+        .map(|c| format!("abs(p.{c} - s.{c}) <= 1e-9 * greatest(abs(s.{c}), 1)"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    for (filters, geom) in [
+        ("", ""),
+        (", min_count := 3, min_mean := 20", ", geom := true"),
+    ] {
+        let parts = specs
+            .iter()
+            .map(|s| {
+                format!(
+                    "SELECT * FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true, \
+                     partition := '{s}'{filters}{geom})"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        // The merge aggregate applies no filters: apply the scan's to merged cells.
+        let filter = if filters.is_empty() {
+            String::new()
+        } else {
+            "WHERE cell.pixel_count >= 3 AND cell.area_weighted_mean >= 20".into()
+        };
+        let merged = format!(
+            "SELECT resolution, h3_index, h3_merge_ground_area_partials(partial_state) AS cell \
+             FROM ({parts}) WHERE partial_state IS NOT NULL GROUP BY ALL"
+        );
+        let out = duckdb.query(&format!(
+            r#"
+            WITH parts AS ({parts}),
+            merged AS (SELECT * FROM ({merged}) {filter}),
+            p AS (
+                SELECT resolution, h3_index, {cols} FROM parts WHERE partial_state IS NULL
+                UNION ALL
+                SELECT resolution, h3_index, {fields} FROM merged),
+            s AS (SELECT resolution, h3_index, {cols}
+                  FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true{filters}))
+            SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
+               AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
+               AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
+                   = (SELECT count(*) FROM s)
+               AND (SELECT count(*) FROM parts WHERE partial_state IS NOT NULL) > 0;
+            "#
+        ));
+        assert_eq!(
+            out.trim(),
+            "true",
+            "filters {filters:?}: partitioned ground-area result differs from the single scan"
+        );
+    }
+    // Only the selected columns (and COUNT(*)) still work on a partitioned scan.
+    let spec = &specs[0];
+    let total: usize = duckdb
+        .query(&format!(
+            "SELECT count(*) FROM h3_raster_continuous({path}, resolutions := '8', ground_area := true, \
+             partition := '{spec}')"
+        ))
+        .trim()
+        .parse()
+        .unwrap();
+    let selected = duckdb.query(&format!(
+        "SELECT count(*), count(partial_state), count(pixel_count) FROM h3_raster_continuous({path}, \
+         resolutions := '8', ground_area := true, partition := '{spec}')"
+    ));
+    let counts: Vec<usize> = selected
+        .trim()
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert_eq!(counts[0], total);
+    assert_eq!(counts[2], total);
+    assert!(counts[1] > 0 && counts[1] < total, "{counts:?}");
+
+    let ext = quoted(&duckdb.extension);
+    let err = try_query_cli(
+        &duckdb.cli,
+        &format!(
+            "LOAD {ext}; SELECT * FROM h3_raster_continuous({path}, ground_area := true, \
+             transfer := 'overlay', partition := '{spec}')"
+        ),
+    )
+    .unwrap_err();
+    assert!(err.contains("center assignment"), "{err}");
+    // A continuous state is not a ground-area state.
+    let err = try_query_cli(
+        &duckdb.cli,
+        &format!(
+            "LOAD {ext}; SELECT h3_merge_ground_area_partials(partial_state) FROM \
+             h3_raster_continuous_aggregate({path}, partition := '{spec}') \
+             WHERE partial_state IS NOT NULL"
+        ),
+    )
+    .unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(
+        duckdb
+            .query("SELECT h3_merge_ground_area_partials(NULL::BLOB) IS NULL")
+            .trim(),
+        "true"
+    );
+}
+
 fn try_query_cli(cli: &str, sql: &str) -> Result<String, String> {
     let result = Command::new(cli)
         .args(["-unsigned", "-batch", "-csv", "-noheader", "-c", sql])
