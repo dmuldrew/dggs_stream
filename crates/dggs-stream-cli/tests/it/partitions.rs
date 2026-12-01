@@ -77,9 +77,9 @@ fn striped_classes(dir: &Path) -> PathBuf {
     path
 }
 
-/// Skip the `RH3PART1` header of a partition file's bytes, leaving its IPC stream.
+/// Skip the `DGGSPRT1` header of a partition file's bytes, leaving its IPC stream.
 fn partition_stream(bytes: &[u8]) -> &[u8] {
-    assert_eq!(&bytes[..8], b"RH3PART1");
+    assert_eq!(&bytes[..8], b"DGGSPRT1");
     let len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     &bytes[12 + len..]
 }
