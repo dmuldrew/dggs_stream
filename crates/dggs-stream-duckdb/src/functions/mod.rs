@@ -12,10 +12,10 @@
 //!
 //! # Submodules
 //!
-//! - [`table_function`](crate::functions::table_function): Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `raster_h3`).
-//! - [`categorical_table_function`](crate::functions::categorical_table_function): Categorical raster aggregation table function (`raster_h3_categorical`).
-//! - [`pmtiles_table_function`](crate::functions::pmtiles_table_function): Direct streaming export of H3 aggregations to PMTiles archives (`raster_h3_pmtiles`).
-//! - [`parquet_table_function`](crate::functions::parquet_table_function): Direct streaming export of H3 aggregations to Parquet files (`raster_h3_parquet`).
+//! - [`table_function`](crate::functions::table_function): Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
+//! - [`categorical_table_function`](crate::functions::categorical_table_function): Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
+//! - [`pmtiles_table_function`](crate::functions::pmtiles_table_function): Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
+//! - [`parquet_table_function`](crate::functions::parquet_table_function): Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 //! - [`scalar`](crate::functions::scalar): Helper scalar functions (such as `h3_to_string`).
 //! - [`bind_utils`](crate::functions::bind_utils): Shared bind infrastructure, parameter parsing, chunk writing, and lifecycle management.
 //! - [`fast_hex`](crate::functions::fast_hex): Fast hexadecimal formatting and parsing for 64-bit H3 cell indices.
@@ -23,9 +23,9 @@
 
 /// Shared bind state management, parameter parsing, chunk writing, and lifecycle management.
 pub mod bind_utils;
-/// Categorical raster aggregation table function (`raster_h3_categorical`).
+/// Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
 pub mod categorical_table_function;
-/// DuckDB session configuration options (`SET raster_h3_*`) and the DuckDB
+/// DuckDB session configuration options (`SET dggs_stream_*`) and the DuckDB
 /// file-system raster source factory.
 pub mod config;
 /// `COPY ... TO (FORMAT pmtiles)` streaming PMTiles export (v1.5.6 build).
@@ -36,18 +36,18 @@ pub use crate::encoding::fast_hex;
 /// Registers the `pmtiles` COPY format function (v1.5.6 build).
 #[cfg(feature = "duckdb-api-v1_5_6")]
 pub use copy_function::register_copy_functions;
-/// Direct streaming export of H3 aggregations to Parquet files (`raster_h3_parquet`).
+/// Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 pub mod parquet_table_function;
 /// Partitioned scans: `h3_raster_plan_partitions`, the `partition` scan parameter and the
 /// `h3_merge_partials` aggregates.
 pub mod partition_functions;
-/// Direct streaming export of H3 aggregations to PMTiles archives (`raster_h3_pmtiles`).
+/// Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
 pub mod pmtiles_table_function;
 /// Shared bind/init/scan driver for the raster aggregation table functions.
 pub(crate) mod raster_table;
 /// Helper scalar functions such as `h3_to_string` and coordinate extractors.
 pub mod scalar;
-/// Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `raster_h3`).
+/// Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
 pub mod table_function;
 /// Well-Known Binary (WKB) geometry serialization for H3 cells (re-exported from crate::encoding).
 pub use crate::encoding::wkb;
@@ -62,13 +62,13 @@ pub use bind_utils::{
     extract_projected_columns, register_common_raster_named_parameters, BindHelper, ChunkWriter,
     CommonRasterBindParams, CommonRasterParams, TableFunctionLocalData,
 };
-/// Registers the `raster_h3_categorical` DuckDB table function for categorical raster aggregation.
+/// Registers the `h3_raster_categorical_aggregate` DuckDB table function for categorical raster aggregation.
 pub use categorical_table_function::register_categorical_table_function;
-/// Registers the `raster_h3_parquet` DuckDB table function for direct Parquet export.
+/// Registers the `h3_raster_to_parquet` DuckDB table function for direct Parquet export.
 pub use parquet_table_function::register_parquet_table_function;
 /// Registers `h3_raster_plan_partitions` and the partial-state merge aggregates.
 pub use partition_functions::{register_merge_functions, register_plan_partitions_function};
-/// Registers the `raster_h3_pmtiles` DuckDB table function for direct PMTiles export.
+/// Registers the `h3_raster_to_pmtiles` DuckDB table function for direct PMTiles export.
 pub use pmtiles_table_function::register_pmtiles_table_function;
 /// Registers helper scalar functions (e.g. `h3_to_string`) with DuckDB.
 pub use scalar::register_scalar_functions;

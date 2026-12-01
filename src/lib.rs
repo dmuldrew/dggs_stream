@@ -27,14 +27,10 @@ pub use dggs_stream_duckdb::*;
 
 /// Ensure the linker retains DuckDB C-API extension entry points in `libdggs_stream.{so,dylib,dll}`.
 #[doc(hidden)]
-pub fn _keep_duckdb_c_api_symbols() -> [usize; 6] {
+pub fn _keep_duckdb_c_api_symbols() -> [usize; 3] {
     [
         dggs_stream_init as *const () as usize,
         dggs_stream_init_c_api as *const () as usize,
         dggs_stream_version as *const () as usize,
-        // Former-name aliases (see `dggs_stream_duckdb::raster_h3_init_c_api`).
-        raster_h3_init as *const () as usize,
-        raster_h3_init_c_api as *const () as usize,
-        raster_h3_version as *const () as usize,
     ]
 }

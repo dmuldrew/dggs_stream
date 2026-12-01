@@ -150,7 +150,7 @@ fn partitioned_scan(
                 .push_encoded(*res, *h3, state, 64 << 20)
                 .expect("merge");
         }
-        run.cells += merger.finish().len();
+        run.cells += merger.finish().expect("finish").len();
     });
     run
 }

@@ -237,7 +237,7 @@ fn real_sql_raster_scans_and_parquet_parity() {
         SELECT count(*) > 0 AND bool_and(abs(mean - 42.0) < 1e-9)
         FROM h3_raster_continuous({tif}, resolution := 8, crs := 'EPSG:4326');
         SELECT count(*) > 0 AND bool_and(abs(mean - 42.0) < 1e-9)
-        FROM raster_h3({tif}, resolution := 8, crs := 'EPSG:4326');
+        FROM h3_raster_continuous_aggregate({tif}, resolution := 8, crs := 'EPSG:4326');
         SELECT status = 'SUCCESS' AND total_hexagons > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, workers := 2);
@@ -970,7 +970,7 @@ fn real_sql_multiband_parquet_all_grids() {
             assert_eq!(geo["columns"]["wkb"]["crs"]["id"]["code"], "CRS84");
             let diff = db.query(&format!(
                 "SET enable_geoparquet_conversion = false;
-                 WITH expected AS (SELECT * FROM raster_{grid}({src}, {opts}, geom := false)),
+                 WITH expected AS (SELECT * FROM {grid}_raster_continuous({src}, {opts}, geom := false)),
                  actual AS (SELECT * FROM read_parquet({out}))
                  SELECT (SELECT count(*) FROM (FROM expected EXCEPT ALL FROM actual)) +
                         (SELECT count(*) FROM (FROM actual EXCEPT ALL FROM expected))"
@@ -1059,8 +1059,8 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
                 ""
             };
             let table = format!(
-                "raster_{}({}, resolution := {resolution}, ground_area := true{mode})",
-                grid.label(),
+                "{}_raster_continuous({}, resolution := {resolution}, ground_area := true{mode})",
+                grid.as_str(),
                 quoted(&path)
             );
             let count = expected.len();
@@ -1071,8 +1071,8 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
             );
             if overlay {
                 let row = engine.query(&format!(
-                    "SELECT {id}, pixel_count FROM raster_{}({}, resolution := {resolution}, ground_area := true{mode}, decimals := 0) ORDER BY pixel_count, {id} LIMIT 1",
-                    grid.label(), quoted(&path), id = grid.index_column_name()
+                    "SELECT {id}, pixel_count FROM {}_raster_continuous({}, resolution := {resolution}, ground_area := true{mode}, decimals := 0) ORDER BY pixel_count, {id} LIMIT 1",
+                    grid.as_str(), quoted(&path), id = grid.index_column_name()
                 ));
                 let (id, value) = row.trim().split_once(',').unwrap();
                 let want = expected[&id.parse::<u64>().unwrap()].pixel_count();
@@ -1083,7 +1083,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
                 .values()
                 .filter(|a| a.pixel_count() >= 2.0 && a.area_stats().mean() >= 10.0)
                 .count();
-            let filtered_sql = format!("SELECT count(*) FROM raster_{}({}, resolution := {resolution}, ground_area := true{mode}, min_count := 2, min_mean := 10)", grid.label(),quoted(&path));
+            let filtered_sql = format!("SELECT count(*) FROM {}_raster_continuous({}, resolution := {resolution}, ground_area := true{mode}, min_count := 2, min_mean := 10)", grid.as_str(),quoted(&path));
             assert_eq!(engine.query(&filtered_sql), filtered.to_string());
             let sql = format!("SELECT area_weighted_mean, {id}, retained_area_m2, pixel_count, area_weighted_sum, {hex}, resolution, octet_length(wkb) FROM {table}",id=grid.index_column_name(),hex=grid.hex_column_name());
             for line in engine.query(&sql).lines() {
@@ -1127,7 +1127,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
         "nodata_policy := 'emit'",
     ] {
         let sql = format!(
-            "LOAD {}; SELECT * FROM raster_h3({}, ground_area := true, {options})",
+            "LOAD {}; SELECT * FROM h3_raster_continuous_aggregate({}, ground_area := true, {options})",
             quoted(&engine.extension),
             quoted(&path)
         );

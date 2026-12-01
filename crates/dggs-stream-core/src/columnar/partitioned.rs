@@ -563,7 +563,7 @@ pub fn merge_partial_batches_for(
                     )?;
                 }
             }
-            merger
+            merger.finish()?
         }};
     }
     if kind == PartialScanKind::GroundArea {
@@ -573,8 +573,7 @@ pub fn merge_partial_batches_for(
             None => (0..full.fields.len()).collect(),
         };
         let schema = Arc::new(full.project(&projection)?);
-        let records: Vec<GroundAreaRecord> =
-            merge_all!(GroundAreaKernel::partial_merger(config)).try_finish()?;
+        let records: Vec<GroundAreaRecord> = merge_all!(GroundAreaKernel::partial_merger(config));
         let policy = config.output_policy();
         let out = records
             .chunks(batch_size)
@@ -593,7 +592,7 @@ pub fn merge_partial_batches_for(
             Some(p) => full.project(p)?,
             None => full,
         });
-        let records = merge_all!(MultiCategoricalHorizonStreamer::partial_merger(config)).finish();
+        let records = merge_all!(MultiCategoricalHorizonStreamer::partial_merger(config));
         let out = records
             .chunks(batch_size)
             .map(|chunk| {
@@ -625,7 +624,7 @@ pub fn merge_partial_batches_for(
         let records = if first.is_some_and(|c| OverlayPartial::is_encoded(&c.states[0])) {
             merge_overlay(batches, &config)?
         } else {
-            merge_all!(MultiScanHorizonStreamer::partial_merger(&config)).finish()
+            merge_all!(MultiScanHorizonStreamer::partial_merger(&config))
         };
         let out = records
             .chunks(batch_size)

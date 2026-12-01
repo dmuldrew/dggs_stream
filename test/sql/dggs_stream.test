@@ -9,6 +9,11 @@ Catalog Error
 
 require dggs_stream
 
+statement error
+SELECT * FROM raster_h3('unused.tif', resolution := 8);
+----
+Catalog Error
+
 query T
 SELECT h3_to_string(599686042433355775);
 ----
@@ -16,7 +21,7 @@ SELECT h3_to_string(599686042433355775);
 
 query III
 SELECT band_3_mean::INTEGER, band_1_count::INTEGER, (band_1_mean IS NULL)::INTEGER
-FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-rgb.tif', resolution := 12, bands := '3,1')
+FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-rgb.tif', resolution := 12, bands := '3,1')
 ORDER BY band_3_mean;
 ----
 8	1	0
@@ -26,11 +31,11 @@ ORDER BY band_3_mean;
 query I
 WITH wide AS (
     SELECT h3_index, band_3_mean, band_1_mean
-    FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-planar.tif', resolution := 12, bands := '3,1')
+    FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-planar.tif', resolution := 12, bands := '3,1')
 ), b3 AS (
-    SELECT h3_index, mean AS mean3 FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 12, band := 3)
+    SELECT h3_index, mean AS mean3 FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 12, band := 3)
 ), b1 AS (
-    SELECT h3_index, mean AS mean1 FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 12, band := 1)
+    SELECT h3_index, mean AS mean1 FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 12, band := 1)
 ), ref AS (
     SELECT h3_index, mean3, mean1 FROM b3 FULL JOIN b1 USING (h3_index)
 )
@@ -43,11 +48,11 @@ WHERE wide.h3_index IS NULL OR ref.h3_index IS NULL
 query I
 WITH wide AS (
     SELECT h3_index, band_3_mean, band_1_mean
-    FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-planar.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, bands := '3,1')
+    FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-planar.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, bands := '3,1')
 ), b3 AS (
-    SELECT h3_index, mean AS mean3 FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, band := 3)
+    SELECT h3_index, mean AS mean3 FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, band := 3)
 ), b1 AS (
-    SELECT h3_index, mean AS mean1 FROM raster_h3('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, band := 1)
+    SELECT h3_index, mean AS mean1 FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-12-interleaved.tif', resolution := 11, transfer := 'overlay', valid_coverage_threshold := 0.5, band := 1)
 ), ref AS (
     SELECT h3_index, mean3, mean1 FROM b3 FULL JOIN b1 USING (h3_index)
 )
@@ -58,7 +63,7 @@ WHERE wide.h3_index IS NULL OR ref.h3_index IS NULL
 0
 
 query II
-SELECT count(*), (SELECT count(*) FROM raster_h3('crates/dggs-stream-core/tests/fixtures/internal-mask.tif', resolution := 10, transfer := 'overlay', valid_coverage_threshold := 0.5))
-FROM raster_h3('crates/dggs-stream-core/tests/fixtures/internal-mask.tif', resolution := 10, transfer := 'overlay');
+SELECT count(*), (SELECT count(*) FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/internal-mask.tif', resolution := 10, transfer := 'overlay', valid_coverage_threshold := 0.5))
+FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/internal-mask.tif', resolution := 10, transfer := 'overlay');
 ----
 201	137

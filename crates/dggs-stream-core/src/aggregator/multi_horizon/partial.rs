@@ -140,17 +140,11 @@ where
     /// Final records for every merged cell passing the filters, sorted by
     /// `(resolution, cell_id)`.
     ///
-    /// Cells the kernel rejects are dropped silently. Use [`Self::try_finish`] for
-    /// kernels that report errors while finalizing, such as ground-area merges.
-    pub fn finish(mut self) -> Vec<K::Record> {
-        self.finish_records()
-    }
-
-    /// Like [`Self::finish`], but fails with any error the kernel recorded while
-    /// finalizing merged cells. A ground-area merger
+    /// Fails with any error the kernel recorded while finalizing merged cells, as a
+    /// single scan would. A ground-area merger
     /// ([`GroundAreaKernel::partial_merger`](super::area_continuous::GroundAreaKernel::partial_merger))
-    /// fails here when merged statistics overflow `f64`, as a single scan would.
-    pub fn try_finish(mut self) -> Result<Vec<K::Record>> {
+    /// fails here when merged statistics overflow `f64`.
+    pub fn finish(mut self) -> Result<Vec<K::Record>> {
         let records = self.finish_records();
         self.kernel.finish_batch()?;
         Ok(records)
