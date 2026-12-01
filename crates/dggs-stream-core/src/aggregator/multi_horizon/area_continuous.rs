@@ -334,7 +334,7 @@ impl GroundAreaKernel {
 /// `drain_partitioned_into`: interior cells arrive as filtered records and boundary
 /// cells as unfiltered partial states. Merge every partition's partials with
 /// [`GroundAreaKernel::partial_merger`] and finish it with
-/// [`PartialMerger::try_finish`](super::partial::PartialMerger::try_finish).
+/// [`PartialMerger::finish`](super::partial::PartialMerger::finish).
 pub fn scan_ground_area(
     reader: GeoTiffStreamReader,
     config: &MultiResolutionConfig,
@@ -385,7 +385,7 @@ impl GroundAreaKernel {
     /// filters: `min_count` (on pixel count) and the area-weighted mean bounds
     /// apply to merged states only. Feed it [`AreaAccumulator`] states, directly or
     /// encoded with [`encode_partial_state`](super::partial::encode_partial_state),
-    /// and call [`PartialMerger::try_finish`](super::partial::PartialMerger::try_finish),
+    /// and call [`PartialMerger::finish`](super::partial::PartialMerger::finish),
     /// which fails if a merged cell's statistics overflow `f64`.
     pub fn partial_merger(config: &MultiResolutionConfig) -> PartialMerger<Self> {
         PartialMerger::new(Self::filters_from(config))

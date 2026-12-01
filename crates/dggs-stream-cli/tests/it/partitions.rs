@@ -229,6 +229,13 @@ fn continuous_fan_out_matches_single_scan() {
         assert_eq!(schema, single_schema);
         assert_same_rows(&single_batches, &batches);
     }
+
+    // Ordinary partition headers omit `ground_area`, as headers written before the field
+    // existed do, so partitions from older and newer CLIs still validate as one scan.
+    let bytes = std::fs::read(dir.path().join("part-1-0.rh3")).unwrap();
+    let len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let header: serde_json::Value = serde_json::from_slice(&bytes[12..12 + len]).unwrap();
+    assert!(header["scan"].get("ground_area").is_none(), "{header}");
 }
 
 #[test]

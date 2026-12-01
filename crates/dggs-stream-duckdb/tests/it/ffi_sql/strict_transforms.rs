@@ -12,7 +12,7 @@ use dggs_stream_duckdb::functions::parquet_table_function::{
     parquet_bind, parquet_init, parquet_scan,
 };
 use dggs_stream_duckdb::functions::table_function::{
-    raster_h3_bind, raster_h3_init, raster_h3_init_local, raster_h3_scan,
+    h3_continuous_bind, h3_continuous_init, h3_continuous_init_local, h3_continuous_scan,
 };
 
 use super::mock_api::install_mock_api;
@@ -91,20 +91,20 @@ fn test_strict_transforms_fails_row_scans() {
             let continuous = scan_to_end(
                 named(strict),
                 &path,
-                raster_h3_bind,
-                raster_h3_init,
-                raster_h3_init_local,
-                raster_h3_scan,
+                h3_continuous_bind,
+                h3_continuous_init,
+                h3_continuous_init_local,
+                h3_continuous_scan,
             );
             assert_eq!(continuous, None, "lenient scans skip the failed samples");
         }
         let continuous = scan_to_end(
             named(Some(true)),
             &path,
-            raster_h3_bind,
-            raster_h3_init,
-            raster_h3_init_local,
-            raster_h3_scan,
+            h3_continuous_bind,
+            h3_continuous_init,
+            h3_continuous_init_local,
+            h3_continuous_scan,
         )
         .expect("strict continuous scan must fail");
         assert!(continuous.contains("strict_transforms"), "{continuous}");

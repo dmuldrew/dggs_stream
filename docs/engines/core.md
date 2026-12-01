@@ -36,7 +36,7 @@ within a window or once cells merge, fail the stream.
 Partitioned center scans work as described in [Partitioned scans](#partitioned-scans):
 set `config.partition`, drain with `drain_partitioned_into`, and merge boundary
 cells with `GroundAreaKernel::partial_merger(&config)`. Finish it with
-`try_finish()`, which applies `min_count` and the area-weighted mean filters to
+`finish()`, which applies `min_count` and the area-weighted mean filters to
 merged states and fails if a merged cell overflows. `GroundAreaBatchReader`
 accepts a partition too: its batches append the nullable `partial_state` column
 (the projection must keep the cell index and `resolution`, and `limit` must be
@@ -638,8 +638,8 @@ floating-point summation order:
    lossless spill format with a versioned `RH3P` header; version 2 adds the continuous sum of squared weights, and states from older releases are rejected, so every worker must run the same release), merge them with
    `PartialMerger::push_encoded` (built by the streamer's `partial_merger(&config)`, or
    `GroundAreaKernel::partial_merger(&config)` for `scan_ground_area`), and
-   `finish()` applies the filters to the merged states. `try_finish()` does the same and
-   also returns errors the kernel recorded, such as a ground-area cell overflowing.
+   `finish()` applies the filters to the merged states. It returns a `Result` and fails
+   with any error the kernel recorded, such as a ground-area cell overflowing.
 
 For column batches, `columnar::PartitionedBatchReader` (continuous and categorical) and
 `columnar::ground_area::GroundAreaBatchReader` (ground-area center scans) add a nullable
