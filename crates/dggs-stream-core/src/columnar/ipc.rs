@@ -235,7 +235,8 @@ impl<R: Read> IpcStreamReader<R> {
         reader.read_exact(&mut magic)?;
         if &magic != IPC_MAGIC {
             return Err(DggsStreamError::InvalidParameter(
-                "Invalid IPC stream magic header (expected DGGSIPC1; regenerate legacy streams)".into(),
+                "Invalid IPC stream magic header (expected DGGSIPC1; regenerate legacy streams)"
+                    .into(),
             ));
         }
 

@@ -230,8 +230,9 @@ fn continuous_fan_out_matches_single_scan() {
         assert_same_rows(&single_batches, &batches);
     }
 
-    // Ordinary partition headers omit `ground_area`, as headers written before the field
-    // existed do, so partitions from older and newer CLIs still validate as one scan.
+    // Ordinary partition headers omit `ground_area`, so the field leaves the scan identity
+    // of ordinary scans unchanged. Legacy `RH3PART1` files are not compatible:
+    // `read_partition_header` rejects their magic before parsing the header.
     let bytes = std::fs::read(dir.path().join("part-1-0.dggs")).unwrap();
     let len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let header: serde_json::Value = serde_json::from_slice(&bytes[12..12 + len]).unwrap();

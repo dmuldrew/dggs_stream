@@ -154,7 +154,7 @@ dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 3
 
 `DGGSIPC1`, the workspace's binary columnar stream. It is **not** Apache Arrow IPC; read it
 with `dggs_stream_core::columnar::ipc::read_ipc_stream` or against the layout in the
-[Core deep dive](core.md#rh3ipc01-stream-and-ndjson). Use `jsonl`, or the Python Arrow
+[Core deep dive](core.md#dggsipc1-stream-and-ndjson). Use `jsonl`, or the Python Arrow
 stream, when the consumer expects standard formats.
 
 ### `parquet` and `pmtiles`

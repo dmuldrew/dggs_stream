@@ -12,7 +12,7 @@ use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader, Ove
 
 use crate::stream::CliStreamOptions;
 
-/// Magic prefix of a partition file: the header below, then an `DGGSIPC1` stream.
+/// Magic prefix of a partition file: the header below, then a `DGGSIPC1` stream.
 const PARTITION_MAGIC: &[u8; 8] = b"DGGSPRT1";
 
 /// What a partition file was scanned from, so `merge` can check that its inputs are the
