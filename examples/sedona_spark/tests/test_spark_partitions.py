@@ -68,7 +68,7 @@ def test_raster_in_one_partition_needs_no_merge(sedona, terrain):
     demo.verify(cells, [path], [8, 9])
 
 
-def test_sedona_reads_raster_h3_cells(sedona, terrain):
+def test_sedona_reads_h3_cells(sedona, terrain):
     """dggs_stream's WKB loads as Sedona geometry, and Sedona's H3 functions (h3-java) agree
     with dggs_stream on every cell id: the cell of each centroid, and the polygon of each id."""
     path = terrain()
