@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** replace the `RASTER_H3_` prefix with `DGGS_STREAM_` for `WORKERS`, `FETCH_WORKERS`, `DECODE_BUDGET_MB`, `USE_DUCKDB_FS` and shared core settings (see [core guide](core.md)). Preserve values and restart the process after updating its environment. The old names are ignored; SQL session settings are unchanged by this environment cleanup.
+
+
 `dggs-stream-duckdb` ([`crates/dggs-stream-duckdb`](../../crates/dggs-stream-duckdb)) is the
 DuckDB loadable extension. It talks to DuckDB only through the stable C API (no
 `libduckdb` link, no C++). The crate itself is an `rlib`; the root `dggs_stream` crate
