@@ -886,3 +886,70 @@ fn bbox_selection_keeps_interior_runs_on_the_slice_path() {
     }
     assert!(compared > 10, "only {compared} cells compared");
 }
+
+/// A WGS84 raster spanning `degrees` of longitude from 180° W, in one strip.
+fn longitude_span_raster(width: u32, degrees: f64) -> tempfile::NamedTempFile {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::Gray32Float>(width, 4)
+        .unwrap();
+    let tags = image.encoder();
+    tags.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    let pixel = degrees / f64::from(width);
+    tags.write_tag(Tag::ModelPixelScaleTag, &[pixel, 1.0, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -180.0, 2.0, 0.0][..],
+    )
+    .unwrap();
+    image.write_data(&vec![1.0f32; width as usize * 4]).unwrap();
+    file
+}
+
+#[test]
+fn seam_windows_of_global_rasters_read_both_edges_and_skip_the_middle() {
+    let open = |degrees| {
+        let file = longitude_span_raster(100, degrees);
+        let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+        (file, TileDescriptor::new(0, reader, None).unwrap())
+    };
+    let (_global_file, global) = open(360.0);
+    let (_partial_file, partial) = open(350.0);
+    assert!(wraps_longitude(&global));
+    assert!(!wraps_longitude(&partial));
+    assert!(periodic_longitude_bounds(&partial).is_some());
+
+    let window = |tile: &TileDescriptor, cols: Range<u32>, margin| {
+        let w = interpolate_window_cols(tile, &cols, margin);
+        (w.cols, w.gap, w.wraps)
+    };
+    // Away from the edges, the block reads its margins only.
+    assert_eq!(window(&global, 40..50, 5), (35..55, None, false));
+    // At the west edge, it also reads the overhang at the east edge.
+    assert_eq!(window(&global, 2..10, 5), (0..100, Some(15..97), true));
+    // At the east edge, the overhang at the west edge.
+    assert_eq!(window(&global, 90..98, 5), (0..100, Some(3..85), true));
+    // A margin reaching both edges, or wider than the gap between them, reads it all.
+    assert_eq!(window(&global, 2..98, 5), (0..100, None, true));
+    assert_eq!(window(&global, 0..60, 45), (0..100, None, true));
+    // A raster short of 360° clamps at its edges, as before.
+    assert_eq!(window(&partial, 2..10, 5), (0..15, None, false));
+
+    // Chunks wholly inside the gap are skipped; partly inside ones are read.
+    let gap = Some(15..97);
+    assert!(!chunk_col_in_gap(0, 10, 100, gap.as_ref()));
+    assert!(!chunk_col_in_gap(1, 10, 100, gap.as_ref()));
+    assert!(chunk_col_in_gap(2, 10, 100, gap.as_ref()));
+    assert!(chunk_col_in_gap(8, 10, 100, gap.as_ref()));
+    assert!(!chunk_col_in_gap(9, 10, 100, gap.as_ref()));
+    assert!(!chunk_col_in_gap(5, 10, 100, None));
+}

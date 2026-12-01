@@ -33,12 +33,13 @@ use crate::scalar_ops::{
 };
 use geometry::{
     cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,
-    project_cell_polygons, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, ProjectedCell,
-    ProjectedRings,
+    project_cell_polygons, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
+    ProjectedCell, ProjectedRings,
 };
 use planning::{
-    interpolate_margins, interpolate_reach, pad_block_extent, partition_blocks,
-    plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent,
+    interpolate_margins, interpolate_reach, interpolate_window_cols, pad_block_extent,
+    partition_blocks, plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent,
+    WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, CellOutcome, CellWorkerScratch, InterpBlockCtx,
@@ -46,8 +47,8 @@ use workers::{
 };
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
-use super::interp::{interpolate, Interpolation};
-use super::window::{chunk_is_absent, BandSelection, ChunkCache, RowWindow};
+use super::interp::{interpolate_wrapping, Interpolation};
+use super::window::{chunk_col_in_gap, chunk_is_absent, BandSelection, ChunkCache, RowWindow};
 use super::{TransferMode, COARSE_CELL_DIAMETER_KM};
 
 /// Values of one window: enough for wide rasters without holding much more than a
@@ -564,6 +565,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         tile: &TileDescriptor,
         rows: Range<u32>,
         cols: Range<u32>,
+        gap: Option<&Range<u32>>,
     ) -> Result<RowWindow> {
         use crate::run_profile::{Phase, PhaseTimer};
         let timer = self
@@ -571,12 +573,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
             .is_none()
             .then(|| self.profile.as_ref().map(|_| PhaseTimer::start()))
             .flatten();
-        let window = RowWindow::load_bands(
+        let window = RowWindow::load_bands_skipping(
             tile,
             &self.bands,
             self.selection,
             rows,
             cols,
+            gap,
             &mut self.cache,
             self.prefetcher.as_ref(),
             self.profile.as_deref(),
@@ -666,17 +669,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         );
                         let rows = block.rows.start.saturating_sub(row_margin)
                             ..block.rows.end.saturating_add(row_margin);
-                        let cols = block.cols.start.saturating_sub(col_margin)
-                            ..block
-                                .cols
-                                .end
-                                .saturating_add(col_margin)
-                                .min(tile.reader.metadata.width);
-                        let window = self.load_window(tile, rows, cols)?;
+                        let cols = interpolate_window_cols(tile, &block.cols, col_margin);
+                        let window =
+                            self.load_window(tile, rows, cols.cols.clone(), cols.gap.as_ref())?;
                         for res_idx in 0..self.resolutions.len() {
                             let res = self.resolutions[res_idx];
                             let bbox = pad_block_extent(extent, self.grid, res, false);
-                            self.interpolate_block_for_res(res, block, bbox, &window, method)?;
+                            self.interpolate_block_for_res(
+                                res, block, bbox, &window, method, &cols,
+                            )?;
                         }
                     }
                     TransferMode::Overlay {
@@ -684,7 +685,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         mass_preserve,
                     } => {
                         let window =
-                            self.load_window(tile, block.rows.clone(), block.cols.clone())?;
+                            self.load_window(tile, block.rows.clone(), block.cols.clone(), None)?;
                         if let Some(finest_idx) = self.nested_rollup_finest {
                             let res = self.resolutions[finest_idx];
                             let bbox = pad_block_extent(extent, self.grid, res, true);
@@ -743,6 +744,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         bbox: [f64; 4],
         window: &RowWindow,
         method: Interpolation,
+        window_cols: &WindowCols,
     ) -> Result<()> {
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
@@ -764,6 +766,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
             method,
             sampling: &self.sampling,
             periodic_lon,
+            // A seam window of a 360° tile wraps samples and taps across its
+            // west/east edge.
+            wrap_cols: window_cols.wraps,
+            gap: window_cols.gap.clone(),
             rows: block.rows.clone(),
             cols: block.cols.clone(),
             track_quantiles: self.track_quantiles,

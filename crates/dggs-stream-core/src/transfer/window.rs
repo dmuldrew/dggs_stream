@@ -115,6 +115,22 @@ impl ChunkCache {
     }
 }
 
+/// Whether every column of chunk column `chunk_col` lies in `gap`: columns a window
+/// leaves unread (see [`RowWindow::load_bands_skipping`]).
+#[inline]
+pub(super) fn chunk_col_in_gap(
+    chunk_col: u32,
+    chunk_width: u32,
+    width: u32,
+    gap: Option<&Range<u32>>,
+) -> bool {
+    gap.is_some_and(|gap| {
+        let start = chunk_col.saturating_mul(chunk_width);
+        let end = start.saturating_add(chunk_width).min(width);
+        gap.start <= start && end <= gap.end
+    })
+}
+
 /// Whether chunk `index` carries no readable data for `band_indices` or `alpha_index`.
 #[inline]
 pub(super) fn chunk_is_absent(
@@ -387,6 +403,26 @@ impl RowWindow {
         prefetcher: Option<&PrefetchedChunkReader>,
         profile: Option<&crate::run_profile::RunProfile>,
     ) -> Result<Self> {
+        Self::load_bands_skipping(
+            tile, bands, selection, rows, cols, None, cache, prefetcher, profile,
+        )
+    }
+
+    /// [`Self::load_bands`], leaving unread every chunk whose columns all lie in `gap`
+    /// (pixels there read as missing). A seam window of a 360° raster reads both edges
+    /// of the row this way without decoding its middle.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn load_bands_skipping(
+        tile: &TileDescriptor,
+        bands: &[usize],
+        selection: BandSelection,
+        rows: Range<u32>,
+        cols: Range<u32>,
+        gap: Option<&Range<u32>>,
+        cache: &mut ChunkCache,
+        prefetcher: Option<&PrefetchedChunkReader>,
+        profile: Option<&crate::run_profile::RunProfile>,
+    ) -> Result<Self> {
         debug_assert!(!bands.is_empty());
         let meta = &tile.reader.metadata;
         let (width, height) = (meta.width, meta.height);
@@ -473,6 +509,9 @@ impl RowWindow {
         let first_chunk_col = chunk_cols.start;
         for chunk_row in chunk_rows {
             for chunk_col in chunk_cols.clone() {
+                if chunk_col_in_gap(chunk_col, layout.chunk_width, width, gap) {
+                    continue;
+                }
                 let index = chunk_row * layout.chunks_across + chunk_col;
                 let bounds = layout.get_chunk_bounds(index, width, height);
                 if bounds.width == 0 || bounds.height == 0 {
