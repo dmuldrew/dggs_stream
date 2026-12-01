@@ -42,8 +42,6 @@ def check(root, metadata, ref=""):
         ("crates/dggs-stream-sedona/python/Cargo.toml", path_dep("dggs-stream-sedona")),
         ("crates/dggs-stream-python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
         ("crates/dggs-stream-pg/dggs_stream.control", r"^default_version\s*=\s*'([^']+)'"),
-        # The extension under its former name, kept for existing installs.
-        ("crates/dggs-stream-pg/raster_h3.control", r"^default_version\s*=\s*'([^']+)'"),
         ("packaging/duckdb-community/description.yml", r"^  version:\s*(\S+)"),
         ("crates/dggs-stream-pg/src/fmgr/magic.rs", r'version: c"([^"]+)"\.as_ptr\(\)'),
     ]
@@ -55,10 +53,9 @@ def check(root, metadata, ref=""):
         except (OSError, ValueError) as exc:
             errors.append(f"{path}: {exc}")
 
-    for ext in ("dggs_stream", "raster_h3"):
-        sql = root / f"crates/dggs-stream-pg/sql/{ext}--{version}.sql"
-        if not sql.is_file():
-            errors.append(f"missing PostgreSQL install script: {sql.name}")
+    sql = root / f"crates/dggs-stream-pg/sql/dggs_stream--{version}.sql"
+    if not sql.is_file():
+        errors.append(f"missing PostgreSQL install script: {sql.name}")
     if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
         errors.append(f"release tag {ref} != v{version}")
 

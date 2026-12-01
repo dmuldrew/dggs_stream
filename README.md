@@ -51,6 +51,8 @@ A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explic
 
 **DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
 
+**PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md)).
+
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
