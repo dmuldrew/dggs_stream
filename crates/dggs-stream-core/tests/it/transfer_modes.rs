@@ -3397,6 +3397,68 @@ fn interpolate_subcell_samples_cross_the_antimeridian_between_mercator_files() {
 }
 
 #[test]
+fn interpolate_subcell_bbox_scans_match_the_full_scan_inside_the_bbox() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+
+    // Two files overlapping by 16 columns; the bbox drops the west file. Cells inside the
+    // bbox whose stencils reach the overlap or past the bbox's edge still read the west
+    // file where it owns the point, so a bbox scan equals the full scan's cells inside it.
+    let left = |c: u32, r: u32| (10.0 + f64::from((c + 3 * r) % 11)) as f32;
+    let right = |c: u32, r: u32| (50.0 + f64::from((2 * c + r) % 9)) as f32;
+    let (lw, rs) = (W / 2 + 8, W / 2 - 8);
+    let (_l, l) = TestGeoTiffBuilder::new(lw, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(left);
+    let (_r, r) = TestGeoTiffBuilder::new(W - rs, H)
+        .origin(ORIGIN.0 + PIXEL * f64::from(rs), ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(move |c, row| right(c + rs, row));
+    let paths = [l, r];
+    // West edge two pixels east of the west file, so its bounds miss the bbox.
+    let west = ORIGIN.0 + PIXEL * f64::from(lw + 2);
+    let bbox = [
+        west,
+        ORIGIN.1 - PIXEL * f64::from(H),
+        ORIGIN.0 + PIXEL * f64::from(W),
+        ORIGIN.1,
+    ];
+    let mut reached = 0;
+    for rule in [OverlapRule::First, OverlapRule::Cutline] {
+        for grid in [GridKind::H3, GridKind::S2] {
+            let mut cfg = config(
+                grid,
+                matched(grid, -2),
+                TransferMode::Interpolate(Interpolation::Nearest),
+            );
+            cfg.sampling = SamplingPattern::sixteen_point();
+            let full = collect_cells(
+                MultiScanHorizonStreamer::new_mosaic(
+                    MosaicReader::open(&paths, None, None, rule).unwrap().into(),
+                    &cfg,
+                )
+                .unwrap(),
+            );
+            cfg.bbox = Some(bbox);
+            let mosaic = MosaicReader::open(&paths, Some(bbox), None, rule).unwrap();
+            assert_eq!(mosaic.tiles.len(), 1, "the bbox drops the west file");
+            let clipped =
+                collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
+            let what = format!("{grid} {rule:?}");
+            assert!(!clipped.is_empty(), "{what}");
+            for (cell, a) in &clipped {
+                let b = &full[cell];
+                assert_eq!(a.count, b.count, "{what} {cell:x}");
+                assert_eq!(a.mean(), b.mean(), "{what} {cell:x}");
+                assert_eq!((a.min, a.max), (b.min, b.max), "{what} {cell:x}");
+                reached += usize::from(a.min < 50.0);
+            }
+        }
+    }
+    assert!(reached > 0, "no stencil reached the dropped file");
+}
+
+#[test]
 fn interpolate_subcell_samples_follow_the_overlap_rule() {
     use dggs_stream_core::aggregator::SamplingPattern;
 

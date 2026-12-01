@@ -969,21 +969,23 @@ fn deferred_samples_at_a_shared_file_edge_come_from_the_file_with_a_pixel_there(
             rule,
         )
         .unwrap();
+        let owner = |centre, px, lon| {
+            sample_owner(&mosaic, centre, px, lon, 0.5)
+                .unwrap()
+                .map(|(tile, c, r)| (tile.tile_idx, c, r))
+        };
         // The edge point is column 0 of the east file, from either centre tile.
-        let (idx, col, row) = sample_owner(&mosaic, 0, None, 1.0, 0.5).unwrap();
+        let (idx, col, row) = owner(0, None, 1.0).unwrap();
         assert_eq!((idx, col), (1, 0.0), "{rule:?}");
         assert!((row - 2.0).abs() < 1e-9);
         assert_eq!(
-            sample_owner(&mosaic, 1, Some((0.0, 2.0)), 1.0, 0.5),
+            owner(1, Some((0.0, 2.0)), 1.0),
             Some((1, 0.0, 2.0)),
             "{rule:?}"
         );
         // Inside a file, the file itself; off both, nothing.
-        assert_eq!(
-            sample_owner(&mosaic, 1, None, 0.5, 0.5).map(|s| s.0),
-            Some(0)
-        );
-        assert_eq!(sample_owner(&mosaic, 0, None, 3.0, 0.5), None);
+        assert_eq!(owner(1, None, 0.5).map(|s| s.0), Some(0));
+        assert_eq!(owner(0, None, 3.0), None);
     }
 }
 
