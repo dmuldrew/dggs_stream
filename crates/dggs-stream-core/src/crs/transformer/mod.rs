@@ -141,6 +141,22 @@ pub fn parse_epsg_code(crs: &str) -> Option<u32> {
 }
 
 impl CrsTransformer {
+    /// Whether source coordinates repeat after 360 degrees of longitude by a
+    /// constant translation vector. This is true for cylindrical projections
+    /// (geographic, Mercator, equirectangular, cylindrical equal-area, Miller)
+    /// and false for conic, azimuthal, transverse, and other projections whose
+    /// source coordinates represent each longitude branch uniquely.
+    pub(crate) fn is_longitude_periodic(&self) -> bool {
+        match self {
+            Self::Wgs84Identity | Self::WebMercatorFast => true,
+            Self::AlbersConic(_) => false,
+            Self::Proj4 { from, .. } => matches!(
+                from.projname(),
+                "latlong" | "longlat" | "merc" | "webmerc" | "eqc" | "cea" | "mill"
+            ),
+        }
+    }
+
     /// Create a transformer from an optional EPSG code or PROJ string
     pub fn from_crs_or_epsg(epsg: Option<u32>, proj_str: Option<&str>) -> Result<Self> {
         let parsed_epsg = proj_str.and_then(parse_epsg_code);

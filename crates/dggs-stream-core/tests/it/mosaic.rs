@@ -153,6 +153,83 @@ fn test_mosaic_adjacent_tiles_conservation() {
 }
 
 #[test]
+fn projected_same_crs_source_bounds_prune_disjoint_overlap_candidates() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let write_tile = |path: &Path, x: f64| {
+        TestGeoTiffBuilder::new(64, 64)
+            .origin(x, 6_600_000.0)
+            .pixel_size(1_000.0)
+            .epsg(2154)
+            .write_fn(path, |_, _| 1u8)
+            .unwrap();
+    };
+    let first = temp_dir.path().join("first.tif");
+    let disjoint = temp_dir.path().join("disjoint.tif");
+    let overlapping = temp_dir.path().join("overlapping.tif");
+    write_tile(&first, 700_000.0);
+    write_tile(&disjoint, 800_000.0);
+    write_tile(&overlapping, 750_000.0);
+
+    let disjoint_mosaic =
+        MosaicReader::open(&[first.clone(), disjoint], None, None, OverlapRule::First).unwrap();
+    assert!(
+        disjoint_mosaic.chunk_refs.iter().all(|c| !c.has_overlap),
+        "disjoint Lambert-93 tiles must not pay ownership checks"
+    );
+
+    let overlapping_mosaic =
+        MosaicReader::open(&[first, overlapping], None, None, OverlapRule::First).unwrap();
+    assert!(
+        overlapping_mosaic.chunk_refs.iter().any(|c| c.has_overlap),
+        "intersecting source footprints must remain overlap candidates"
+    );
+}
+
+#[test]
+fn cylindrical_datum_shift_period_preserves_branch_overlap() {
+    const CRS: &str =
+        "+proj=eqc +ellps=intl +towgs84=1000,2000,3000,30,20,10,100 +units=m +no_defs";
+    const A: f64 = 6_378_388.0;
+    let circumference = 2.0 * std::f64::consts::PI * A;
+    let pixel = 10_000.0;
+    let branch_origin = circumference * 355.0 / 360.0;
+
+    let dir = tempfile::tempdir().unwrap();
+    let greenwich = dir.path().join("greenwich.tif");
+    let branch = dir.path().join("branch.tif");
+    for (path, x) in [(&greenwich, 0.0), (&branch, branch_origin)] {
+        TestGeoTiffBuilder::new(64, 64)
+            .origin(x, 0.0)
+            .pixel_size(pixel)
+            .write_constant(path, 1.0f32)
+            .unwrap();
+    }
+
+    // The tile starting at +355 degrees of longitude overlaps the Greenwich
+    // tile after wrapping through +360. Datum-shift nonlinearity must not
+    // hide that shared longitude period or reject the candidate.
+    for paths in [
+        vec![greenwich.clone(), branch.clone()],
+        vec![branch.clone(), greenwich.clone()],
+    ] {
+        let mosaic = MosaicReader::open(&paths, None, Some(CRS), OverlapRule::First).unwrap();
+        assert!(
+            mosaic.chunk_refs.iter().any(|c| c.has_overlap),
+            "wrapped cylindrical branches must remain overlap candidates"
+        );
+
+        let mosaic = Arc::new(mosaic);
+        let mut config = MultiResolutionConfig::new(vec![9]);
+        config.overlap_rule = OverlapRule::First;
+        let count = total_count(MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap());
+        assert!(
+            (64.0 * 64.0) < count && count < (64.0 * 64.0 * 2.0),
+            "branch overlap must neither drop a tile nor count overlap twice (count={count})"
+        );
+    }
+}
+
+#[test]
 fn test_mosaic_overlap_cutline_vs_first_vs_average() {
     let temp_dir = std::env::temp_dir().join("raster_h3_test_overlap");
     let _ = std::fs::create_dir_all(&temp_dir);
