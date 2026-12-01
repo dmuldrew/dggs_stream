@@ -132,9 +132,9 @@ crates/dggs-stream-core/src/
 ├── transcode/               # Cross-format dataset transcoding pipelines
 │   ├── parquet_tiler.rs     # Parquet-to-PMTiles conversion with streaming horizon eviction
 │   └── mod.rs
-├── columnar/                # RecordBatch model, Arrow C Data/Stream, RH3IPC01 & NDJSON
+├── columnar/                # RecordBatch model, Arrow C Data/Stream, DGGSIPC1 & NDJSON
 │   ├── arrow_c/             # ArrowSchema / ArrowArray / ArrowArrayStream ownership
-│   ├── ipc.rs               # RH3IPC01 binary stream + JSONEachRow writer
+│   ├── ipc.rs               # DGGSIPC1 binary stream + JSONEachRow writer
 │   └── mod.rs               # Schemas, ColumnArray, Continuous/CategoricalBatchReader
 ├── scalar_ops.rs            # Engine-neutral H3 helpers & parameter parsers
 ├── error.rs                 # Error types & conversions
