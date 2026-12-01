@@ -12,8 +12,8 @@ use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader, Ove
 
 use crate::stream::CliStreamOptions;
 
-/// Magic prefix of a partition file: the header below, then an `RH3IPC01` stream.
-const PARTITION_MAGIC: &[u8; 8] = b"RH3PART1";
+/// Magic prefix of a partition file: the header below, then an `DGGSIPC1` stream.
+const PARTITION_MAGIC: &[u8; 8] = b"DGGSPRT1";
 
 /// What a partition file was scanned from, so `merge` can check that its inputs are the
 /// complete set of partitions of one scan.
@@ -84,7 +84,7 @@ pub(crate) fn read_partition_header<R: Read>(reader: &mut R) -> Result<Partition
     reader.read_exact(&mut magic)?;
     if &magic != PARTITION_MAGIC {
         return Err(DggsStreamError::InvalidParameter(
-            "not a partition file (missing RH3PART1 header)".into(),
+            "not a partition file (missing DGGSPRT1 header)".into(),
         ));
     }
     let mut len = [0u8; 4];
