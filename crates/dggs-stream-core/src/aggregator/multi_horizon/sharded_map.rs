@@ -340,9 +340,10 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
                 existing.memory_bytes()
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let bytes = acc.memory_bytes();
-                self.dynamic_bytes += acc.heap_bytes();
-                entry.insert(acc.clone());
+                let owned = acc.clone();
+                let bytes = owned.memory_bytes();
+                self.dynamic_bytes += owned.heap_bytes();
+                entry.insert(owned);
                 bytes
             }
         };
