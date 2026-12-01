@@ -111,15 +111,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     config.sampling = sampling;
 
     let start = Instant::now();
-    let total_hexagons =
-        PmtilesTiler::process_geotiff_to_pmtiles(&input_path, &output_path, config)?;
+    let total_cells = PmtilesTiler::process_geotiff_to_pmtiles(&input_path, &output_path, config)?;
     let elapsed = start.elapsed();
 
     let pmtiles_file = File::open(&output_path)?;
     let file_size_kb = (pmtiles_file.metadata()?.len() as f64) / 1024.0;
 
     println!("  Conversion Complete!");
-    println!("  Total Hexagons Written : {}", total_hexagons);
+    println!("  Total Hexagons Written : {}", total_cells);
     println!(
         "  PMTiles Archive Size   : {:.2} KB ({:.2} MB)",
         file_size_kb,

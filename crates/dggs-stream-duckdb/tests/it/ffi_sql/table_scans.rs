@@ -6,8 +6,7 @@ use std::collections::HashMap;
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
 use dggs_stream_duckdb::functions::categorical_table_function::{
-    raster_h3_categorical_bind, raster_h3_categorical_init, raster_h3_categorical_init_local,
-    raster_h3_categorical_scan,
+    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local, h3_categorical_scan,
 };
 use dggs_stream_duckdb::functions::table_function::{
     h3_continuous_bind, h3_continuous_init, h3_continuous_init_local, h3_continuous_scan,
@@ -297,7 +296,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
         // treats as the bind info.
         unsafe {
-            raster_h3_categorical_bind(&mut bind_bad as *mut MockBindContext as duckdb_bind_info);
+            h3_categorical_bind(&mut bind_bad as *mut MockBindContext as duckdb_bind_info);
         }
         assert!(bind_bad.error.is_some());
 
@@ -319,7 +318,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
         // treats as the bind info.
         unsafe {
-            raster_h3_categorical_bind(&mut bind_wide as *mut MockBindContext as duckdb_bind_info);
+            h3_categorical_bind(&mut bind_wide as *mut MockBindContext as duckdb_bind_info);
         }
         assert!(bind_wide.error.is_none());
         assert_eq!(bind_wide.result_columns.len(), 14);
@@ -330,10 +329,8 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // SAFETY: the contexts are live `MockInitContext`s that carry the bind data installed
         // by the bind callback, which is still owned by its bind context.
         unsafe {
-            raster_h3_categorical_init(&mut init_wide as *mut MockInitContext as duckdb_init_info);
-            raster_h3_categorical_init_local(
-                &mut local_wide as *mut MockInitContext as duckdb_init_info,
-            );
+            h3_categorical_init(&mut init_wide as *mut MockInitContext as duckdb_init_info);
+            h3_categorical_init_local(&mut local_wide as *mut MockInitContext as duckdb_init_info);
         }
         let mut func_wide = MockFuncContext {
             bind_data: bind_wide.bind_data,
@@ -350,7 +347,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
             // owned by their live contexts), and the chunk has one 2048-row mock vector per
             // projected column.
             unsafe {
-                raster_h3_categorical_scan(
+                h3_categorical_scan(
                     &mut func_wide as *mut MockFuncContext as duckdb_function_info,
                     &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
                 );
@@ -397,7 +394,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
         // treats as the bind info.
         unsafe {
-            raster_h3_categorical_bind(&mut bind_long as *mut MockBindContext as duckdb_bind_info);
+            h3_categorical_bind(&mut bind_long as *mut MockBindContext as duckdb_bind_info);
         }
         assert!(bind_long.error.is_none());
         assert_eq!(bind_long.result_columns.len(), 13);
@@ -408,10 +405,8 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // SAFETY: the contexts are live `MockInitContext`s that carry the bind data installed
         // by the bind callback, which is still owned by its bind context.
         unsafe {
-            raster_h3_categorical_init(&mut init_long as *mut MockInitContext as duckdb_init_info);
-            raster_h3_categorical_init_local(
-                &mut local_long as *mut MockInitContext as duckdb_init_info,
-            );
+            h3_categorical_init(&mut init_long as *mut MockInitContext as duckdb_init_info);
+            h3_categorical_init_local(&mut local_long as *mut MockInitContext as duckdb_init_info);
         }
         let mut func_long = MockFuncContext {
             bind_data: bind_long.bind_data,
@@ -428,7 +423,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
             // owned by their live contexts), and the chunk has one 2048-row mock vector per
             // projected column.
             unsafe {
-                raster_h3_categorical_scan(
+                h3_categorical_scan(
                     &mut func_long as *mut MockFuncContext as duckdb_function_info,
                     &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
                 );
@@ -1056,7 +1051,7 @@ fn scan_histograms(
     );
     // SAFETY: live `MockBindContext` for the installed mock C API.
     unsafe {
-        raster_h3_categorical_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        h3_categorical_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
     if let Some(error) = bind_ctx.error.take() {
         return Err(error);
@@ -1066,10 +1061,8 @@ fn scan_histograms(
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
-        raster_h3_categorical_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        raster_h3_categorical_init_local(
-            &mut local_ctx as *mut MockInitContext as duckdb_init_info,
-        );
+        h3_categorical_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
+        h3_categorical_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     if let Some(error) = init_ctx.error.take() {
         return Err(error);
@@ -1085,7 +1078,7 @@ fn scan_histograms(
         let mut chunk = MockDataChunk::new(columns, 2048);
         // SAFETY: live `MockFuncContext` and `MockDataChunk`.
         unsafe {
-            raster_h3_categorical_scan(
+            h3_categorical_scan(
                 &mut func_ctx as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
@@ -1348,7 +1341,7 @@ fn long_fractions(path: &std::path::Path, decimals: Option<i64>) -> Vec<(f64, f6
     );
     // SAFETY: a live `MockBindContext`, which the mock C API treats as the bind info.
     unsafe {
-        raster_h3_categorical_bind(&mut bind as *mut MockBindContext as duckdb_bind_info);
+        h3_categorical_bind(&mut bind as *mut MockBindContext as duckdb_bind_info);
     }
     assert!(bind.error.is_none(), "{:?}", bind.error);
     let columns = bind.result_columns.len();
@@ -1356,8 +1349,8 @@ fn long_fractions(path: &std::path::Path, decimals: Option<i64>) -> Vec<(f64, f6
     let mut local = MockInitContext::new(bind.bind_data, Vec::new());
     // SAFETY: live `MockInitContext`s carrying the bind data installed above.
     unsafe {
-        raster_h3_categorical_init(&mut init as *mut MockInitContext as duckdb_init_info);
-        raster_h3_categorical_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
+        h3_categorical_init(&mut init as *mut MockInitContext as duckdb_init_info);
+        h3_categorical_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
     }
     let mut func = MockFuncContext {
         bind_data: bind.bind_data,
@@ -1370,7 +1363,7 @@ fn long_fractions(path: &std::path::Path, decimals: Option<i64>) -> Vec<(f64, f6
         let mut chunk = MockDataChunk::new(columns, 2048);
         // SAFETY: live function context and a chunk with one vector per column.
         unsafe {
-            raster_h3_categorical_scan(
+            h3_categorical_scan(
                 &mut func as *mut MockFuncContext as duckdb_function_info,
                 &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
             );
