@@ -466,7 +466,7 @@ rejected, with a message asking for a coarser resolution.
 dggs-stream-cli jsonl dem.tif -r auto --transfer auto
 dggs-stream-cli jsonl dem.tif -r 12 --transfer interpolate --interpolation bicubic
 dggs-stream-cli parquet population.tif -o population.parquet -r 7 --transfer overlay --mass-preserve
-dggs-stream-cli ipc landcover.tif -r 9 -c --transfer overlay --overlay-weighted false -o landcover.rh3
+dggs-stream-cli ipc landcover.tif -r 9 -c --transfer overlay --overlay-weighted false -o landcover.dggs
 dggs-stream-cli jsonl density_per_km2.tif -r 8 --ground-area --transfer overlay
 ```
 
