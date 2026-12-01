@@ -57,13 +57,13 @@ a spec it stays JSON text of class fractions.
 | :--- | :--- |
 | Python / Polars | `List(Struct)` |
 | DataFusion / SedonaDB | `List<Struct>` |
-| CLI (`ipc`, `jsonl`) | list of structs in `RH3IPC01`, the workspace's own binary stream (not Arrow IPC; see the [CLI output formats](engines/cli.md#ipc)); arrays of objects in JSON Lines |
+| CLI (`ipc`, `jsonl`) | list of structs in `DGGSIPC1`, the workspace's own binary stream (not Arrow IPC; see the [CLI output formats](engines/cli.md#ipc)); arrays of objects in JSON Lines |
 | DuckDB | `VARCHAR` holding the histogram as JSON: `{"class": weight}` or `[[lower, upper, weight], ...]` |
 
 Histograms are not available in the Parquet and PMTiles exports, in partitioned scans, or in
 PostgreSQL. The spec lives in [`histogram.rs`](../crates/dggs-stream-core/src/histogram.rs). The
 nested column type is `ArrowDataType::ValueHistogram` / `BinHistogram` with
-`ColumnArray::Histogram`, carried through the Arrow C Data Interface, the `RH3IPC01` stream and
+`ColumnArray::Histogram`, carried through the Arrow C Data Interface, the `DGGSIPC1` stream and
 JSON Lines.
 
 ## NoData policy and rounding

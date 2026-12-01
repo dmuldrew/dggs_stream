@@ -37,7 +37,7 @@ CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; N
 
 | Output | Use Case | Available In |
 | :--- | :--- | :--- |
-| **Cell table / Arrow stream** | SQL analytics, JOINs, DataFrames | DuckDB, Python/Polars, PostgreSQL, DataFusion, CLI (NDJSON / `RH3IPC01`) |
+| **Cell table / Arrow stream** | SQL analytics, JOINs, DataFrames | DuckDB, Python/Polars, PostgreSQL, DataFusion, CLI (NDJSON / `DGGSIPC1`) |
 | **PMTiles v3** | Web maps — zero servers, one file | DuckDB, Python, CLI |
 | **GeoParquet 1.1** | GIS interchange (QGIS, GeoPandas, BigQuery) | DuckDB, Python, CLI |
 
@@ -48,6 +48,8 @@ A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explic
 
 **Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.
 
+
+**Binary stream migration:** regenerate old `RH3IPC01` streams and `RH3PART1` partition files using the current release. New files use `DGGSIPC1` and `DGGSPRT1` respectively; old headers are rejected. Use `.dggs` for new example filenames (the extension is not the format discriminator). Update producers and consumers together.
 
 **DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
 
@@ -657,7 +659,7 @@ flowchart TD
         BUFFER["Completed Hexagon Buffer"]
         POP --> BUFFER
         OPEN -->|"finished cells"| BUFFER
-        BATCH["Columnar batches: DuckDB DataChunk / Arrow RecordBatch / PG rows / NDJSON / RH3IPC01"]
+        BATCH["Columnar batches: DuckDB DataChunk / Arrow RecordBatch / PG rows / NDJSON / DGGSIPC1"]
         FILES["File exporters: GeoParquet 1.1 / PMTiles v3"]
         BUFFER -->|"drain on demand"| BATCH
         BUFFER --> FILES

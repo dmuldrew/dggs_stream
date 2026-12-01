@@ -13,7 +13,7 @@ modules added for the multi-engine split:
 
 - [`columnar`](../../crates/dggs-stream-core/src/columnar/mod.rs): an Arrow-shaped
   `RecordBatch` model, streaming batch readers, the Arrow C Data / C Stream interface,
-  and the `RH3IPC01` / NDJSON serializers.
+  and the `DGGSIPC1` / NDJSON serializers.
 - [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the H3 scalar helpers
   and parameter parsers that all adapters share.
 
@@ -131,7 +131,7 @@ flowchart LR
     CFG["MultiResolutionConfig"] --> STREAMER
     STREAMER --> READER["ContinuousBatchReader / CategoricalBatchReader<br/>(Iterator&lt;Item = Result&lt;RecordBatch&gt;&gt;)"]
     READER --> ARROW["ArrowArrayStream (C Stream Interface)"]
-    READER --> IPC["write_ipc_stream (RH3IPC01)"]
+    READER --> IPC["write_ipc_stream (DGGSIPC1)"]
     READER --> JSONL["write_jsonl_stream (NDJSON)"]
     STREAMER --> PQ["ParquetWriter"]
     CFG --> PMT["PmtilesTiler"]
@@ -802,7 +802,7 @@ with `release` callbacks that free Rust-owned buffers.
 This is the interface the Python bindings hand to PyArrow/Polars as PyCapsules and the
 DataFusion adapter returns from `ExecutionPlan::execute_arrow_c_stream`.
 
-### `RH3IPC01` stream and NDJSON
+### `DGGSIPC1` stream and NDJSON
 
 [`columnar/ipc.rs`](../../crates/dggs-stream-core/src/columnar/ipc.rs) provides a small,
 dependency-free binary format for piping batches between processes. **It is not the Apache
@@ -810,7 +810,7 @@ Arrow IPC format**; read it with `read_ipc_stream` (Rust) or a reader written ag
 layout below.
 
 ```text
-"RH3IPC01"                      8-byte magic
+"DGGSIPC1"                      8-byte magic
 u32 n_fields
   repeat n_fields: u32 name_len, name bytes, u8 type_tag, u8 nullable
 repeat per non-empty batch:
