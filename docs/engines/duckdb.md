@@ -26,6 +26,9 @@ pre-aggregated Parquet into PMTiles. For every parameter and output column, see 
 - [Troubleshooting](#troubleshooting)
 - [Testing](#testing)
 
+
+**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
+
 ## Install
 
 ### Pre-compiled binaries
