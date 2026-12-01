@@ -37,7 +37,7 @@ fn test_glob_match_patterns() {
 
 #[test]
 fn test_resolve_sources_comma_separated() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_comma");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_comma");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let f1 = temp_dir.join("t1.tif");
@@ -56,7 +56,7 @@ fn test_resolve_sources_comma_separated() {
 
 #[test]
 fn test_resolve_sources_glob() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_glob");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_glob");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let f1 = temp_dir.join("alpha_01.tif");
@@ -78,7 +78,7 @@ fn test_resolve_sources_glob() {
 
 #[test]
 fn test_resolve_sources_vrt_xml() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_vrt");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_vrt");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let f1 = temp_dir.join("part1.tif");
@@ -113,7 +113,7 @@ fn test_resolve_sources_vrt_xml() {
 
 #[test]
 fn test_mosaic_adjacent_tiles_conservation() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_adjacent");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_adjacent");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     // Two adjacent 50x50 tiles:
@@ -231,7 +231,7 @@ fn cylindrical_datum_shift_period_preserves_branch_overlap() {
 
 #[test]
 fn test_mosaic_overlap_cutline_vs_first_vs_average() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_overlap");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_overlap");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     // Two 40x40 tiles overlapping horizontally:
@@ -305,7 +305,7 @@ fn test_mosaic_overlap_cutline_vs_first_vs_average() {
 
 #[test]
 fn test_categorical_mosaic_with_overlap() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_cat_mosaic");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_cat_mosaic");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let f1 = temp_dir.join("cat_1.tif");
@@ -338,7 +338,7 @@ fn test_categorical_mosaic_with_overlap() {
 
 #[test]
 fn test_prefetched_mosaic_reader_multi_worker_concurrency() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_mosaic_prefetch");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_mosaic_prefetch");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     // Create 3 tiles with different fill values
@@ -519,7 +519,7 @@ fn test_prefetched_wide_mosaic_decoder_eviction_and_reopening() {
 
 #[test]
 fn test_prefetched_mosaic_reader_early_drop() {
-    let temp_dir = std::env::temp_dir().join("raster_h3_test_mosaic_early_drop");
+    let temp_dir = std::env::temp_dir().join("dggs_stream_test_mosaic_early_drop");
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let f1 = temp_dir.join("ed_0.tif");

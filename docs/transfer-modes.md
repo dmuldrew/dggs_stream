@@ -482,7 +482,7 @@ SELECT sum(sum) FROM h3_raster_continuous_aggregate('population.tif', resolution
     transfer := 'overlay', mass_preserve := true);
 
 SELECT sum(area_weighted_sum) / 1e6 AS population
-FROM raster_h3('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
+FROM h3_raster_continuous_aggregate('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
 ```
 
 **Python / Polars** (keyword arguments of `scan_raster` and the exporters)

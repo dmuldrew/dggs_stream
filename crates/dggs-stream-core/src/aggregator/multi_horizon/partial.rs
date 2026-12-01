@@ -16,7 +16,7 @@ use super::sharded_map::AccumulatorMerge;
 use super::spill::SpillAccumulator;
 
 /// Magic prefix of an encoded partial state.
-const MAGIC: &[u8; 4] = b"RH3P";
+const MAGIC: &[u8; 4] = b"DGGP";
 /// Encoding version, bumped on any change to the state layout. Version 2 added the
 /// continuous state's sum of squared weights; version 1 states are rejected because
 /// their weighted variance cannot be recovered.
@@ -53,7 +53,7 @@ pub fn decode_partial_state<A: PartialState>(bytes: &[u8], limit: usize) -> Resu
     let invalid =
         |why: &str| DggsStreamError::InvalidParameter(format!("invalid partial state: {why}"));
     let Some(rest) = bytes.strip_prefix(MAGIC.as_slice()) else {
-        return Err(invalid("missing RH3P prefix"));
+        return Err(invalid("missing DGGP prefix"));
     };
     let [version, kind, rest @ ..] = rest else {
         return Err(invalid("truncated header"));
@@ -158,5 +158,19 @@ where
             .filter(|(_, acc)| self.kernel.passes_filter(acc))
             .map(|((res, h3), acc)| self.kernel.make_record(res, h3, acc))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod magic_tests {
+    use super::*;
+
+    #[test]
+    fn partial_state_magic_rejects_legacy() {
+        let mut bytes = encode_partial_state(&ContinuousAccumulator::default());
+        assert_eq!(&bytes[..4], b"DGGP");
+        assert!(decode_partial_state::<ContinuousAccumulator>(&bytes, 4096).is_ok());
+        bytes[..4].copy_from_slice(b"RH3P");
+        assert!(decode_partial_state::<ContinuousAccumulator>(&bytes, 4096).is_err());
     }
 }

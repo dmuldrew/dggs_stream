@@ -160,7 +160,7 @@ crates/dggs-stream-duckdb/src/
 │   ├── scalar.rs            # Scalar helper functions (h3_to_string, string_to_h3, etc.)
 │   ├── table_function.rs    # h3_raster_continuous_aggregate registration
 │   └── mod.rs               # Re-exports fast_hex and wkb from crate::encoding
-└── lib.rs                   # DuckDB entry points (dggs_stream_init, dggs_stream_init_c_api, dggs_stream_version, plus `raster_h3_*` aliases)
+└── lib.rs                   # DuckDB entry points (dggs_stream_init, dggs_stream_init_c_api, dggs_stream_version)
 
 crates/dggs-stream-core/tests/it/      # Core engine suites (no DuckDB/DataFusion/pg)
 ├── main.rs                  # One test binary per crate: declares every module below
@@ -327,3 +327,7 @@ All engines use certified horizon eviction where available and a configurable ag
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+
+### Retired project name guard
+
+Run `python3 scripts/check_renames.py` before submitting changes. CI checks tracked UTF-8 text and paths, including documentation-only changes. Historical changelog entries, migration notices and negative regression tests are intentional exceptions. Do not add exceptions for new production aliases. Genuine grid-specific H3 APIs are not restricted.

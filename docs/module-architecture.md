@@ -12,7 +12,7 @@ under the root `src/`.
 ---
 
 ### [`dggs-stream-duckdb/src/lib.rs`](../crates/dggs-stream-duckdb/src/lib.rs) — Crate Root & Extension Entry Points
-Re-exports `dggs_stream_core::*` and declares the `ffi` and `functions` modules. Implements the DuckDB loadable extension entry points (`dggs_stream_init`, `dggs_stream_init_c_api`, `dggs_stream_version`, plus `raster_h3_*` aliases of all three) and coordinates registration of all table and scalar functions. The root crate's [`src/lib.rs`](../src/lib.rs) re-exports this crate, `dggs-stream-core` and `dggs-stream-cli` and builds the `libdggs_stream` shared library; the Python and PostgreSQL re-exports are behind its opt-in `python` and `pg` features (`full` enables both), so the shared library exports only the DuckDB entry points. The DataFusion adapter is the separate `dggs-stream-sedona` workspace.
+Re-exports `dggs_stream_core::*` and declares the `ffi` and `functions` modules. Implements the DuckDB loadable extension entry points (`dggs_stream_init`, `dggs_stream_init_c_api`, `dggs_stream_version`) and coordinates registration of all table and scalar functions. The root crate's [`src/lib.rs`](../src/lib.rs) re-exports this crate, `dggs-stream-core` and `dggs-stream-cli` and builds the `libdggs_stream` shared library; the Python and PostgreSQL re-exports are behind its opt-in `python` and `pg` features (`full` enables both), so the shared library exports only the DuckDB entry points. The DataFusion adapter is the separate `dggs-stream-sedona` workspace.
 
 ### [`dggs-stream-core/src/lib.rs`](../crates/dggs-stream-core/src/lib.rs) — Engine Crate Root
 Declares the engine modules below and re-exports `h3o` (`CellIndex`, `LatLng`, `Resolution`).
