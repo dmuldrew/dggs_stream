@@ -3090,29 +3090,56 @@ fn interpolate_subcell_sampling_keeps_fully_valid_cells_at_min_count_one() {
 }
 
 #[test]
-fn interpolate_subcell_sampling_refuses_stencils_beyond_the_window_margin() {
+fn interpolate_subcell_sampling_reads_stencils_beyond_the_window_margin() {
     use dggs_stream_core::aggregator::SamplingPattern;
 
     // 65,536 columns cap a block's row margin at 16 rows, while resolution-6 hexagons
-    // (about 60 pixels across here) need more, so their stencils would lose samples.
-    let (_tmp, path) = TestGeoTiffBuilder::new(65_536, 64)
+    // (about 60 pixels across here) reach further. Their outer samples are read on
+    // demand, so cells match a 512-column copy of the raster's west end, whose margin
+    // is not capped, wherever their stencils stay on that copy.
+    let field = |c: u32, r: u32| {
+        (100.0
+            + 30.0 * (f64::from(c) / 37.0).sin() * (f64::from(r) / 11.0).cos()
+            + 0.5 * f64::from(r)) as f32
+    };
+    let (_wide, wide) = TestGeoTiffBuilder::new(65_536, 64)
         .origin(-170.0, 37.8)
         .pixel_size(PIXEL)
-        .create_f32_tempfile(|_, _| 42.0);
-    let mut cfg = config(
-        GridKind::H3,
-        6,
-        TransferMode::Interpolate(Interpolation::Nearest),
-    );
-    cfg.sampling = SamplingPattern::sixteen_point();
-    let err = MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &cfg)
-        .err()
-        .expect("a stencil beyond the window margin must be refused")
-        .to_string();
-    assert!(err.contains("window margin"), "{err}");
-
-    cfg.sampling = SamplingPattern::center();
-    assert!(MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &cfg).is_ok());
+        .create_f32_tempfile(field);
+    let (_narrow, narrow) = TestGeoTiffBuilder::new(512, 64)
+        .origin(-170.0, 37.8)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(field);
+    for sampling in [SamplingPattern::sixteen_point(), SamplingPattern::rgss()] {
+        let mut cfg = config(
+            GridKind::H3,
+            6,
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        );
+        cfg.sampling = sampling.clone();
+        let reference = scan(&narrow, &cfg);
+        // Only the copy's footprint, so the wide scan decodes a few strips' worth.
+        cfg.bbox = Some([-170.0, 37.7, -169.488, 37.8]);
+        let got = scan(&wide, &cfg);
+        let mut compared = 0;
+        for (cell, r) in &reference {
+            let (_, lng) = GridKind::H3.center_lat_lng(*cell).unwrap();
+            // Away from the copy's east edge, where only the wide raster has data.
+            if lng > -169.488 - 0.15 {
+                continue;
+            }
+            let g = &got[cell];
+            assert_eq!(g.count, r.count, "{cell:x}");
+            assert_eq!(g.mean(), r.mean(), "{cell:x}");
+            assert_eq!((g.min, g.max), (r.min, r.max), "{cell:x}");
+            assert_eq!(g.variance(), r.variance(), "{cell:x}");
+            compared += 1;
+        }
+        assert!(compared > 5, "{compared} cells compared");
+        // Cells off the north and south edges lose samples, as on any raster; the
+        // rest keep every sample.
+        assert!(got.values().any(|a| a.count == 1.0 && a.variance() > 0.0));
+    }
 }
 
 #[test]
@@ -3242,9 +3269,9 @@ fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
     // Near the pole a stencil spans more longitude than the column margin, which is
     // estimated at 89.5°, allows: each HEALPix cell touching the pole spans 90°. A narrow
     // bbox keeps a seam block whose window skips the middle of the row. Samples wrapping
-    // into the skipped chunks must not be lost: on a fully valid raster every cell keeps
-    // a full count. With 1° pixels the margin is a few columns, so the cell's far
-    // samples wrap into skipped chunks.
+    // into the skipped chunks are read on demand: on a fully valid raster every cell
+    // keeps a full count and, on a field varying by column, its spread. With 1° pixels
+    // the margin is a few columns, so the cell's far samples wrap into skipped chunks.
     let dir = tempfile::tempdir().unwrap();
     for (pixel_deg, width) in [(0.1, 3600), (1.0, 360)] {
         let path = dir.path().join(format!("polar{width}.tif"));
@@ -3253,7 +3280,9 @@ fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
             lat: 90.0,
             pixel_deg,
         };
-        crate::helpers::write_tiled(&path, (width, 4), (32, 32), crs, "-9999", |_, _| 42.0f32);
+        crate::helpers::write_tiled(&path, (width, 4), (32, 32), crs, "-9999", |c, _| {
+            (40.0 + f64::from(c % 7)) as f32
+        });
         let mut cfg = config(
             GridKind::Healpix,
             12,
@@ -3265,7 +3294,7 @@ fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
         assert!(!cells.is_empty(), "{pixel_deg}°");
         for (cell, acc) in &cells {
             assert_eq!(acc.count, 1.0, "{pixel_deg}°: {cell:x} lost samples");
-            assert_eq!(acc.mean(), 42.0);
+            assert!(acc.variance() > 0.0, "{pixel_deg}°: {cell:x} fell back");
         }
     }
 }
@@ -3274,51 +3303,110 @@ fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
 fn interpolate_subcell_sampling_matches_a_single_raster_across_mosaic_tiles() {
     use dggs_stream_core::aggregator::SamplingPattern;
 
+    // One raster split into two files. A stencil reaching across the split reads its
+    // samples from the other file, so every cell, edge cells included, matches the
+    // single raster.
+    let field = |c: u32, r: u32| (100.0 + 7.0 * f64::from(c % 13) + 3.0 * f64::from(r % 7)) as f32;
     let tile = |width, start_col: u32| {
         TestGeoTiffBuilder::new(width, H)
             .origin(ORIGIN.0 + PIXEL * f64::from(start_col), ORIGIN.1)
             .pixel_size(PIXEL)
-            .create_f32_tempfile(|_, _| 42.0)
+            .create_f32_tempfile(move |c, r| field(c + start_col, r))
     };
     let (_full, full_path) = tile(W, 0);
     let (_left, left_path) = tile(W / 2, 0);
     let (_right, right_path) = tile(W / 2, W / 2);
     for grid in GridKind::ALL {
-        let mut cfg = config(
-            grid,
-            matched(grid, 0),
-            TransferMode::Interpolate(Interpolation::Nearest),
-        );
-        cfg.sampling = SamplingPattern::sixteen_point();
-        let single = scan(&full_path, &cfg);
-        let mosaic = MosaicReader::open(
-            &[left_path.clone(), right_path.clone()],
-            None,
-            None,
-            OverlapRule::First,
-        )
-        .unwrap();
-        let tiled =
-            collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
-        assert!(single.keys().eq(tiled.keys()), "{grid}");
-        let mut interior = 0;
-        for (cell, acc) in &tiled {
-            assert_eq!(acc.mean(), 42.0);
-            // A full stencil on the single raster stays full across the tile seam. Cells
-            // reaching past the mosaic's outer edge stay partial unless they also reach the
-            // other tile, which makes them fall back to their centre sample.
-            if single[cell].count == 1.0 {
-                interior += 1;
-                assert_eq!(acc.count, 1.0, "{grid} {cell}");
-            } else {
-                assert!(acc.count <= 1.0, "{grid} {cell}");
+        for rule in [OverlapRule::First, OverlapRule::Cutline] {
+            for method in [Interpolation::Nearest, Interpolation::Bilinear] {
+                let mut cfg = config(grid, matched(grid, 0), TransferMode::Interpolate(method));
+                cfg.sampling = SamplingPattern::sixteen_point();
+                let single = scan(&full_path, &cfg);
+                let mosaic =
+                    MosaicReader::open(&[left_path.clone(), right_path.clone()], None, None, rule)
+                        .unwrap();
+                let tiled = collect_cells(
+                    MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap(),
+                );
+                let what = format!("{grid} {rule:?} {method:?}");
+                assert!(single.keys().eq(tiled.keys()), "{what}");
+                for (cell, a) in &tiled {
+                    let b = &single[cell];
+                    // Bilinear taps at the split read the edge pixel of the sample's own
+                    // file, as at any raster edge.
+                    if method == Interpolation::Nearest {
+                        assert_eq!(a.count, b.count, "{what} {cell:x}");
+                        assert_eq!(a.mean(), b.mean(), "{what} {cell:x}");
+                        assert_eq!((a.min, a.max), (b.min, b.max), "{what} {cell:x}");
+                        assert_eq!(a.variance(), b.variance(), "{what} {cell:x}");
+                    } else {
+                        assert_eq!(a.count, b.count, "{what} {cell:x}");
+                    }
+                }
+                assert!(
+                    tiled.values().any(|a| a.count < 1.0),
+                    "{what}: no outer-edge cells"
+                );
             }
         }
-        assert!(interior > 0, "{grid}");
-        assert!(
-            tiled.values().any(|a| a.count < 1.0),
-            "{grid}: no outer-edge cells"
-        );
+    }
+}
+
+#[test]
+fn interpolate_subcell_samples_follow_the_overlap_rule() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+
+    // Two files overlapping by 16 columns with different values. Each sample takes the
+    // value of the file that owns its point: the first file under `First`, the file
+    // with the nearer centre under `Cutline`. A single raster composed the same way is
+    // the reference.
+    let left = |c: u32, r: u32| (10.0 + f64::from((c + 3 * r) % 11)) as f32;
+    let right = |c: u32, r: u32| (50.0 + f64::from((2 * c + r) % 9)) as f32;
+    let (lw, rs) = (W / 2 + 8, W / 2 - 8);
+    let (_l, l) = TestGeoTiffBuilder::new(lw, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(left);
+    let (_r, r) = TestGeoTiffBuilder::new(W - rs, H)
+        .origin(ORIGIN.0 + PIXEL * f64::from(rs), ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(move |c, row| right(c + rs, row));
+    // Both files span the same rows, so the cutline is the meridian halfway between
+    // their centres: column W / 2.
+    for (rule, split) in [(OverlapRule::First, lw), (OverlapRule::Cutline, W / 2)] {
+        let (_c, composite) = TestGeoTiffBuilder::new(W, H)
+            .origin(ORIGIN.0, ORIGIN.1)
+            .pixel_size(PIXEL)
+            .create_f32_tempfile(move |c, row| {
+                if c < split {
+                    left(c, row)
+                } else {
+                    right(c, row)
+                }
+            });
+        let mut mixed = 0;
+        for grid in [GridKind::H3, GridKind::S2] {
+            let mut cfg = config(
+                grid,
+                matched(grid, 0),
+                TransferMode::Interpolate(Interpolation::Nearest),
+            );
+            cfg.sampling = SamplingPattern::sixteen_point();
+            let expected = scan(&composite, &cfg);
+            let mosaic = MosaicReader::open(&[l.clone(), r.clone()], None, None, rule).unwrap();
+            let got =
+                collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
+            let what = format!("{grid} {rule:?}");
+            assert!(expected.keys().eq(got.keys()), "{what}");
+            for (cell, a) in &got {
+                let b = &expected[cell];
+                assert_eq!(a.count, b.count, "{what} {cell:x}");
+                assert_eq!(a.mean(), b.mean(), "{what} {cell:x}");
+                assert_eq!((a.min, a.max), (b.min, b.max), "{what} {cell:x}");
+                mixed += usize::from(a.min < 50.0 && a.max >= 50.0);
+            }
+        }
+        assert!(mixed > 0, "{rule:?}: no cell drew from both files");
     }
 }
 
