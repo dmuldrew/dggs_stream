@@ -19,7 +19,7 @@ use dggs_stream_core::grid::GridKind;
 use crate::ffi::args::{output_policy_of, parse_c_grid, parse_c_resolutions, parse_grid};
 use crate::ffi::{ffi_call, opt_cstr, set_c_err};
 
-/// C-ABI direct Parquet exporter (`h3_raster_to_parquet`). Returns number of hexagons written, or `-1` on error.
+/// C-ABI direct Parquet exporter (`h3_raster_to_parquet`). Returns number of cells written, or `-1` on error.
 ///
 /// Kept with its original signature for callers built against earlier releases; see
 /// [`dggs_stream_py_export_parquet_with_stats`] for the transform-failure count.
@@ -278,7 +278,7 @@ pub unsafe extern "C" fn dggs_stream_py_export_parquet_v2(
     }
 }
 
-/// C-ABI direct PMTiles v3 exporter (`h3_raster_to_pmtiles`). Returns number of hexagons written, or `-1` on error.
+/// C-ABI direct PMTiles v3 exporter (`h3_raster_to_pmtiles`). Returns number of cells written, or `-1` on error.
 ///
 /// Kept with its original signature for callers built against earlier releases; see
 /// [`dggs_stream_py_export_pmtiles_with_stats`] for the transform-failure count.
