@@ -516,7 +516,7 @@ pub fn merge_partial_batches(
                     )?;
                 }
             }
-            merger.finish()
+            merger.finish()?
         }};
     }
     if categorical {

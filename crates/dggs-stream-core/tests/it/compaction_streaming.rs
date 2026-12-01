@@ -18,7 +18,10 @@ const NODATA: f32 = -9999.0;
 
 /// North-up WGS84 strips with a nodata band so some sibling groups are incomplete.
 fn fixture() -> tempfile::NamedTempFile {
-    let (width, height) = (300u32, 1200u32);
+    fixture_sized(300, 1200)
+}
+
+fn fixture_sized(width: u32, height: u32) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut encoder = TiffEncoder::new(std::fs::File::create(file.path()).unwrap()).unwrap();
     let mut image = encoder
@@ -99,13 +102,14 @@ fn expected_compaction(cells: &HashMap<(u8, u64), f64>) -> HashMap<(u8, u64), f6
 fn stream(
     path: &std::path::Path,
     config: &MultiResolutionConfig,
-) -> (HashMap<(u8, u64), f64>, bool) {
+) -> (HashMap<(u8, u64), f64>, bool, bool) {
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut streamer = MultiScanHorizonStreamer::new(reader, config).unwrap();
     let total_chunks = streamer.mosaic().chunk_refs.len();
     let mut out = HashMap::new();
     let mut strictest_horizon = f64::INFINITY;
     let mut emitted_before_eof = false;
+    let mut emitted_compacted_before_eof = false;
     loop {
         // Single-row batches let the controller publish a horizon between
         // nearly every record, so held sibling groups are actually tested.
@@ -117,6 +121,12 @@ fn stream(
             emitted_before_eof = true;
         }
         for rec in batch {
+            if streamer.processed_chunk_count() < total_chunks
+                && config.compact_children
+                && !config.resolutions.contains(&rec.resolution)
+            {
+                emitted_compacted_before_eof = true;
+            }
             let south = compute_cell_south_lat_for(config.grid, rec.cell_id);
             assert!(
                 south <= strictest_horizon,
@@ -128,18 +138,22 @@ fn stream(
         }
         strictest_horizon = strictest_horizon.min(streamer.current_lat_horizon());
     }
-    (out, emitted_before_eof)
+    (out, emitted_before_eof, emitted_compacted_before_eof)
 }
 
 #[test]
 fn compaction_streams_early_and_matches_eof_grouping() {
     let file = fixture();
     for resolutions in [vec![8u8], vec![6, 8]] {
-        let (plain, _) = stream(file.path(), &config(&resolutions, false));
-        let (compacted, early) = stream(file.path(), &config(&resolutions, true));
+        let (plain, _, _) = stream(file.path(), &config(&resolutions, false));
+        let (compacted, early, early_parent) = stream(file.path(), &config(&resolutions, true));
         assert!(
             early,
             "{resolutions:?}: compaction must not defer all output to EOF"
+        );
+        assert!(
+            early_parent,
+            "{resolutions:?}: a compacted parent must emit before EOF"
         );
 
         let expected = expected_compaction(&plain);
@@ -180,9 +194,14 @@ fn compaction_matches_eof_grouping_on_all_grids() {
         (GridKind::Healpix, 13),
     ] {
         let resolutions = vec![res];
-        let (plain, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
-        let (compacted, early) = stream(file.path(), &grid_config(grid, &resolutions, true));
+        let (plain, _, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early, early_parent) =
+            stream(file.path(), &grid_config(grid, &resolutions, true));
         assert!(early, "{grid}: compaction must not defer all output to EOF");
+        assert!(
+            early_parent,
+            "{grid}: a compacted parent must emit before EOF"
+        );
         let expected = expected_compaction_for(grid, &plain);
         let parents = expected
             .keys()
@@ -192,6 +211,45 @@ fn compaction_matches_eof_grouping_on_all_grids() {
         assert!(
             expected.len() > parents,
             "{grid}: fixture must leave incomplete groups"
+        );
+        assert_eq!(compacted.len(), expected.len(), "{grid}");
+        for (key, count) in &expected {
+            let actual = compacted
+                .get(key)
+                .unwrap_or_else(|| panic!("{grid}: missing record {key:?}"));
+            assert!((actual - count).abs() < 1e-9, "{grid}: {key:?}");
+        }
+    }
+}
+
+#[test]
+fn mixed_resolution_compaction_matches_eof_grouping_on_all_grids() {
+    let file = fixture_sized(200, 500);
+    // Non-adjacent resolutions avoid collisions with requested parent rows;
+    // compaction still forms the intermediate parent resolution.
+    for (grid, res) in [
+        (GridKind::H3, 8),
+        (GridKind::A5, 12),
+        (GridKind::S2, 13),
+        (GridKind::Healpix, 13),
+    ] {
+        let resolutions = vec![res - 2, res];
+        let (plain, _, _) = stream(file.path(), &grid_config(grid, &resolutions, false));
+        let (compacted, early, early_parent) =
+            stream(file.path(), &grid_config(grid, &resolutions, true));
+        assert!(early, "{grid}: compaction must not defer all output to EOF");
+        assert!(
+            early_parent,
+            "{grid}: a compacted parent must emit before EOF"
+        );
+        let expected = expected_compaction_for(grid, &plain);
+        let intermediate = expected
+            .keys()
+            .filter(|(parent_res, _)| *parent_res == res - 1)
+            .count();
+        assert!(
+            intermediate > 0,
+            "{grid}: fixture must form intermediate-resolution parents"
         );
         assert_eq!(compacted.len(), expected.len(), "{grid}");
         for (key, count) in &expected {
