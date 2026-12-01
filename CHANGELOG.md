@@ -178,6 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - DuckDB's `h3_merge_partials`, `h3_merge_categorical_partials` and `h3_merge_ground_area_partials` take an optional second argument, the scan's `decimals`, and round merged boundary cells as the scan rounds its other rows (#291). Without it they return unrounded statistics, as before, so a partitioned scan with `decimals` no longer has to mix precisions.
+- Sub-cell `interpolate` scans of a mosaic with a `bbox` read stencil samples from files outside the bbox under the `first` and `cutline` rules, so cells inside the bbox match the full scan. Such files stream no chunks; `MosaicReader` keeps their path and bounds, opens one only when a stencil reaches it (across a gap between files too), keeps at most four open, and fails the scan if one lacks a requested band.
+
 - Full-containment polygon fills on S2, HEALPix and A5 include cells covered jointly by parts of a feature split at the antimeridian. Holes and gaps still exclude cells.
 - Remote HTTP reads share one retry budget between transient-status/transport retries and truncated-body retries, so a single probe or range fetch sends at most five requests (plus redirect hops) instead of up to 25.
 - Remap specifications with deeply nested comma-free brackets (`[[[…7…]]]`) now parse in linear time instead of quadratic.

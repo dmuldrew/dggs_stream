@@ -7,7 +7,7 @@ use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::transfer::TransferMode;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::aggregator::horizon_streamer::bounds_intersect_bbox;
 use crate::aggregator::multi_horizon::coordinates::{is_point_in_bbox, rect_intersects_bbox};
@@ -760,6 +760,33 @@ pub struct MosaicReader {
     /// The WGS 84 bounding box the mosaic was opened with (it pruned `chunk_refs`, and scans
     /// clip samples to it), recorded for partition fingerprints.
     pub bbox: Option<[f64; 4]>,
+    /// Files that miss `bbox`, kept for interpolation stencils near its edge.
+    pub(crate) context: Arc<ContextTiles>,
+}
+
+/// The files of a mosaic that miss its bbox. Interpolation stencils of cells near the
+/// bbox edge can reach them, so each is kept by path and bounds and opened when a stencil
+/// reaches it. At most four stay open, least recently used first out: keeping
+/// every reader would hold each file's chunk index, or a remote file's whole body when
+/// its server ignores range requests, for a small bbox over a large mosaic.
+#[derive(Default)]
+pub(crate) struct ContextTiles {
+    tiles: Vec<ContextTile>,
+    custom_crs: Option<String>,
+    remote_source_factory: Option<crate::raster::http_range::RemoteSourceFactory>,
+    /// Open files by position in `tiles`, least recently used first.
+    open: Mutex<Vec<(usize, Arc<TileDescriptor>)>>,
+}
+
+impl ContextTiles {
+    const OPEN: usize = 4;
+}
+
+struct ContextTile {
+    /// Index of the file among the mosaic's inputs, as [`TileDescriptor::tile_idx`].
+    tile_idx: usize,
+    path: PathBuf,
+    rejection_bounds: [f64; 4],
 }
 
 /// The [`DggsStreamError::InvalidParameter`] message [`MosaicReader::open`] returns when
@@ -829,6 +856,7 @@ impl MosaicReader {
             chunk_refs,
             max_samples_per_pixel: max_spp,
             bbox,
+            context: Arc::default(),
         })
     }
 
@@ -858,6 +886,11 @@ impl MosaicReader {
         }
 
         let mut tiles = Vec::with_capacity(paths.len());
+        let mut context = ContextTiles {
+            custom_crs: custom_crs.map(str::to_owned),
+            remote_source_factory: remote_source_factory.cloned(),
+            ..ContextTiles::default()
+        };
         let mut m_min_lon = f64::INFINITY;
         let mut m_min_lat = f64::INFINITY;
         let mut m_max_lon = f64::NEG_INFINITY;
@@ -870,10 +903,16 @@ impl MosaicReader {
             max_spp = max_spp.max(reader.metadata.samples_per_pixel);
             let desc = TileDescriptor::new(idx, reader, custom_crs)?;
 
-            // If user specified bbox, skip tiles that don't intersect the bbox at all
+            // Tiles that miss the bbox stream no chunks; keep them by path only, for
+            // interpolation stencils that reach past the bbox's edge.
             if let Some(ref b) = bbox {
                 let tb = desc.crs_transformer.rejection_bounds(desc.bounds_wgs84);
                 if !rect_intersects_bbox(&tb, b) {
+                    context.tiles.push(ContextTile {
+                        tile_idx: idx,
+                        path: p.clone(),
+                        rejection_bounds: tb,
+                    });
                     continue;
                 }
             }
@@ -892,13 +931,15 @@ impl MosaicReader {
             ));
         }
 
-        Ok(Self::from_tiles(
+        let mut mosaic = Self::from_tiles(
             tiles,
             [m_min_lon, m_min_lat, m_max_lon, m_max_lat],
             overlap_rule,
             max_spp,
             bbox,
-        ))
+        );
+        mosaic.context = Arc::new(context);
+        Ok(mosaic)
     }
 
     fn from_tiles(
@@ -1025,6 +1066,7 @@ impl MosaicReader {
             chunk_refs,
             max_samples_per_pixel: max_spp,
             bbox,
+            context: Arc::default(),
         }
     }
 
@@ -1057,6 +1099,95 @@ impl MosaicReader {
             self.max_samples_per_pixel,
             self.bbox,
         )))
+    }
+
+    /// Whether files that miss the bbox are kept for interpolation stencils.
+    pub(crate) fn has_context(&self) -> bool {
+        !self.context.tiles.is_empty()
+    }
+
+    /// Rejection bounds of each file that misses the bbox, by its position for
+    /// [`Self::context_tile`]. Each contains every point the file contains.
+    pub(crate) fn context_bounds(&self) -> impl Iterator<Item = (usize, [f64; 4])> + '_ {
+        self.context
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.rejection_bounds))
+    }
+
+    /// The file at position `i` of [`Self::context_bounds`], opened with the mosaic's CRS
+    /// override and remote source factory unless it is among the few kept open.
+    pub(crate) fn context_tile(&self, i: usize) -> Result<Arc<TileDescriptor>> {
+        let mut open = self
+            .context
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = open.iter().position(|(idx, _)| *idx == i) {
+            let entry = open.remove(pos);
+            let tile = Arc::clone(&entry.1);
+            open.push(entry);
+            return Ok(tile);
+        }
+        let entry = &self.context.tiles[i];
+        let tile = GeoTiffStreamReader::open_with_remote_source_factory(
+            &entry.path,
+            self.context.remote_source_factory.as_ref(),
+        )
+        .and_then(|reader| {
+            TileDescriptor::new(entry.tile_idx, reader, self.context.custom_crs.as_deref())
+        })
+        .map_err(|e| {
+            DggsStreamError::StreamFailed(format!(
+                "opening {:?} for samples outside the bbox: {e}",
+                entry.path
+            ))
+        })?;
+        let tile = Arc::new(tile);
+        if open.len() == ContextTiles::OPEN {
+            open.remove(0);
+        }
+        open.push((i, Arc::clone(&tile)));
+        Ok(tile)
+    }
+
+    /// How many files outside the bbox are open, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_context_tiles(&self) -> usize {
+        self.context.open.lock().map_or(0, |open| open.len())
+    }
+
+    /// Among `candidates`, files that all contain `(lon, lat)`, the one the overlap rule
+    /// gives the point to: the earliest input under `First`, the nearest centre under
+    /// `Cutline` (ties to the earlier input), the earliest under `Average`. Works across
+    /// [`Self::tiles`] and [`Self::context_tile`]s, by input order.
+    pub(crate) fn pick_owner(
+        &self,
+        candidates: &[&TileDescriptor],
+        lon: f64,
+        lat: f64,
+    ) -> Option<usize> {
+        let by_input = |&(_, t): &(usize, &&TileDescriptor)| t.tile_idx;
+        match self.overlap_rule {
+            OverlapRule::First | OverlapRule::Average => candidates
+                .iter()
+                .enumerate()
+                .min_by_key(by_input)
+                .map(|(i, _)| i),
+            OverlapRule::Cutline => {
+                let p = unit_vector((lon, lat));
+                candidates
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        chord_sq(p, a.1.centroid_unit)
+                            .total_cmp(&chord_sq(p, b.1.centroid_unit))
+                            .then(by_input(a).cmp(&by_input(b)))
+                    })
+                    .map(|(i, _)| i)
+            }
+        }
     }
 
     /// Check if point is owned by tile_idx under current overlap rule
