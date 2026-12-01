@@ -352,7 +352,7 @@ fn process_band_streaming(
     config.overlap_rule = overlap_rule;
     config.sampling = sampling;
 
-    let mut total_hexagons_emitted = 0usize;
+    let mut total_cells_emitted = 0usize;
 
     // 1. Export Parquet if requested
     if format == OutputFormat::Parquet || format == OutputFormat::Both {
@@ -401,7 +401,7 @@ fn process_band_streaming(
                 total_written,
                 p_size_mb
             );
-            total_hexagons_emitted = total_written;
+            total_cells_emitted = total_written;
         }
     }
 
@@ -431,13 +431,13 @@ fn process_band_streaming(
                 total_pmtiles_hex,
                 p_size_mb
             );
-            if total_hexagons_emitted == 0 {
-                total_hexagons_emitted = total_pmtiles_hex;
+            if total_cells_emitted == 0 {
+                total_cells_emitted = total_pmtiles_hex;
             }
         }
     }
 
-    Ok(total_hexagons_emitted)
+    Ok(total_cells_emitted)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
