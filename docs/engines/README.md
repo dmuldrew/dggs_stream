@@ -36,7 +36,7 @@ flowchart TD
 The root `dggs_stream` crate re-exports each member under a short name
 (`dggs_stream::core`, `::cli`, `::duckdb`, `::datafusion`, `::python`, `::pg`) and
 glob-re-exports `dggs_stream_duckdb::*`, so existing `dggs_stream::...` paths and the DuckDB
-extension entry points (`dggs_stream_init`, `dggs_stream_init_c_api`, `dggs_stream_version`, plus `raster_h3_*` aliases of all three)
+extension entry points (`dggs_stream_init`, `dggs_stream_init_c_api`, `dggs_stream_version`)
 keep working. `cargo build --release` at the root still produces
 `target/release/libdggs_stream.{so,dylib,dll}`, the loadable DuckDB extension.
 
