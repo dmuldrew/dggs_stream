@@ -176,7 +176,7 @@ fn fan_out(dir: &Path, raster: &Path, target_chunks: &str, scan_args: &[&str]) -
     let count = std::fs::read_to_string(&plan).unwrap().lines().count();
     let mut parts = Vec::new();
     for k in 0..count {
-        let part = dir.join(format!("part-{target_chunks}-{k}.rh3"));
+        let part = dir.join(format!("part-{target_chunks}-{k}.dggs"));
         let index = k.to_string();
         let spec = format!("@{}", s(&plan));
         let mut args = vec![
@@ -202,7 +202,7 @@ fn fan_out(dir: &Path, raster: &Path, target_chunks: &str, scan_args: &[&str]) -
         })
         .sum();
     assert_eq!(partial_rows > 0, count > 1, "{partial_rows} partial rows");
-    let merged = dir.join(format!("merged-{target_chunks}.rh3"));
+    let merged = dir.join(format!("merged-{target_chunks}.dggs"));
     let mut args = vec!["merge"];
     args.extend(parts.iter().map(|p| s(p)));
     args.extend_from_slice(&["-o", s(&merged)]);
@@ -214,7 +214,7 @@ fn fan_out(dir: &Path, raster: &Path, target_chunks: &str, scan_args: &[&str]) -
 fn continuous_fan_out_matches_single_scan() {
     let dir = TempDir::new().unwrap();
     let raster = tiled_gradient(dir.path());
-    let single = dir.path().join("single.rh3");
+    let single = dir.path().join("single.dggs");
     run_ok(&["ipc", s(&raster), "-r", "8,9", "-o", s(&single)]);
     let (single_schema, single_batches) = read_ipc(&single);
 
@@ -232,7 +232,7 @@ fn continuous_fan_out_matches_single_scan() {
 
     // Ordinary partition headers omit `ground_area`, as headers written before the field
     // existed do, so partitions from older and newer CLIs still validate as one scan.
-    let bytes = std::fs::read(dir.path().join("part-1-0.rh3")).unwrap();
+    let bytes = std::fs::read(dir.path().join("part-1-0.dggs")).unwrap();
     let len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let header: serde_json::Value = serde_json::from_slice(&bytes[12..12 + len]).unwrap();
     assert!(header["scan"].get("ground_area").is_none(), "{header}");
@@ -242,7 +242,7 @@ fn continuous_fan_out_matches_single_scan() {
 fn categorical_and_projected_fan_out_match_single_scan() {
     let dir = TempDir::new().unwrap();
     let raster = striped_classes(dir.path());
-    let single = dir.path().join("single.rh3");
+    let single = dir.path().join("single.dggs");
     run_ok(&["ipc", s(&raster), "-r", "9", "-c", "-o", s(&single)]);
     let (count, merged) = fan_out(dir.path(), &raster, "3", &["-r", "9", "-c"]);
     assert!(count > 1);
@@ -254,7 +254,7 @@ fn categorical_and_projected_fan_out_match_single_scan() {
     // A projection carries through the merge; `partial_state` may be listed.
     let raster = tiled_gradient(dir.path());
     let cols = "h3_index,resolution,mean,count,partial_state";
-    let single = dir.path().join("single-proj.rh3");
+    let single = dir.path().join("single-proj.dggs");
     run_ok(&[
         "ipc",
         s(&raster),
@@ -273,7 +273,7 @@ fn categorical_and_projected_fan_out_match_single_scan() {
 
     // JSONL output of the merge has one line per cell.
     let parts: Vec<PathBuf> = (0..count)
-        .map(|k| dir.path().join(format!("part-4-{k}.rh3")))
+        .map(|k| dir.path().join(format!("part-4-{k}.dggs")))
         .collect();
     let mut args = vec!["merge", "--jsonl"];
     args.extend(parts.iter().map(|p| s(p)));
@@ -364,13 +364,13 @@ fn misuse_is_rejected() {
     );
 
     run_err(&["merge"], "at least one partition file");
-    run_err(&["merge", "/no/such/part.rh3"], "cannot open");
-    let single = dir.path().join("single.rh3");
+    run_err(&["merge", "/no/such/part.dggs"], "cannot open");
+    let single = dir.path().join("single.dggs");
     run_ok(&["ipc", r, "-o", s(&single)]);
     run_err(&["merge", s(&single)], "not a partition file");
-    std::fs::write(dir.path().join("junk.rh3"), b"not ipc").unwrap();
+    std::fs::write(dir.path().join("junk.dggs"), b"not ipc").unwrap();
     run_err(
-        &["merge", s(&dir.path().join("junk.rh3"))],
+        &["merge", s(&dir.path().join("junk.dggs"))],
         "not a partition file",
     );
 
@@ -394,7 +394,7 @@ fn misuse_is_rejected() {
     let n = std::fs::read_to_string(&plan).unwrap().lines().count();
     assert!(n > 2);
     let full: Vec<PathBuf> = (0..n)
-        .map(|k| scan(r, s(&plan), k, &[], &format!("full-{k}.rh3")))
+        .map(|k| scan(r, s(&plan), k, &[], &format!("full-{k}.dggs")))
         .collect();
     let merge = |files: &[&PathBuf], extra: &[&str], needle: &str| {
         let mut args = vec!["merge"];
@@ -421,25 +421,25 @@ fn misuse_is_rejected() {
     // All partitions come from one scan: same options, columns, input and plan.
     let last = n - 1;
 
-    let nodata = scan(r, s(&plan), last, &["--nodata", "5"], "nodata.rh3");
+    let nodata = scan(r, s(&plan), last, &["--nodata", "5"], "nodata.dggs");
     merge(&swap(&all, &nodata), &[], "other options");
-    let res = scan(r, s(&plan), last, &["-r", "9"], "res.rh3");
+    let res = scan(r, s(&plan), last, &["-r", "9"], "res.dggs");
     merge(&swap(&all, &res), &[], "other options");
     let cols = scan(
         r,
         s(&plan),
         last,
         &["--columns", "h3_index,resolution,mean"],
-        "cols.rh3",
+        "cols.dggs",
     );
     merge(&swap(&all, &cols), &[], "other columns");
     let copy = dir.path().join("copy.tif");
     std::fs::copy(&raster, &copy).unwrap();
-    let other_input = scan(s(&copy), s(&plan), last, &[], "copy.rh3");
+    let other_input = scan(s(&copy), s(&plan), last, &[], "copy.dggs");
     merge(&swap(&all, &other_input), &[], "other options");
     let plan2 = dir.path().join("plan2.jsonl");
     run_ok(&["plan", r, "--target-chunks", "1000", "-o", s(&plan2)]);
-    let whole = scan(r, s(&plan2), 0, &[], "whole.rh3");
+    let whole = scan(r, s(&plan2), 0, &[], "whole.dggs");
     merge(&[all[0], &whole], &[], "another plan");
     // Continuous partitions are not categorical.
     merge(&all, &["-c"], "not a categorical scan column");
@@ -450,4 +450,12 @@ fn swap<'a>(files: &[&'a PathBuf], other: &'a PathBuf) -> Vec<&'a PathBuf> {
     let mut files = files.to_vec();
     *files.last_mut().unwrap() = other;
     files
+}
+
+#[test]
+fn legacy_partition_magic_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let old = dir.path().join("legacy.dggs");
+    std::fs::write(&old, b"RH3PART1").unwrap();
+    run_err(&["merge", s(&old)], "missing DGGSPRT1 header");
 }
