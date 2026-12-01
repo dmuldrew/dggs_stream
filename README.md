@@ -45,6 +45,9 @@ CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; N
 
 A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explicit ID migration before use. See [A5 index version](docs/grids.md#a5-index-version).
 
+
+**Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.
+
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)

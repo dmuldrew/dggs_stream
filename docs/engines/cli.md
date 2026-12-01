@@ -2,6 +2,9 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+**Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.
+
+
 `dggs-stream-cli` ([`crates/dggs-stream-cli`](../../crates/dggs-stream-cli)) is a single
 executable that streams raster aggregations to stdout or writes Parquet/PMTiles files. It
 is meant for shell pipelines, batch jobs and engines that can run an external command,

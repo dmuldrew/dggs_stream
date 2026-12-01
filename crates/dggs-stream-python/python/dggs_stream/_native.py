@@ -14,8 +14,7 @@ from typing import Any, Dict, Optional
 # -----------------------------------------------------------------------------
 
 def _find_native_library() -> str:
-    # RASTER_H3_PYTHON_LIB is the variable's name before the project was renamed.
-    env_override = os.environ.get("DGGS_STREAM_PYTHON_LIB") or os.environ.get("RASTER_H3_PYTHON_LIB")
+    env_override = os.environ.get("DGGS_STREAM_PYTHON_LIB")
     if env_override and os.path.exists(env_override):
         return env_override
 
