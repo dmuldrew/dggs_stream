@@ -947,7 +947,7 @@ fn real_sql_multiband_parquet_all_grids() {
             let path = db.path(&format!("{layout}-{grid}.parquet"));
             let out = quoted(&path);
             let opts = format!("bands := '3,1', resolution := {res}, workers := 1");
-            let status = db.query(&format!("SELECT status FROM {grid}_raster_to_parquet({src}, {out}, {opts}, geoparquet := true, compression := 'zstd', row_group_size := 8)"));
+            let status = db.query(&format!("SELECT status FROM {grid}_raster_to_parquet({src}, {out}, {opts}, geoparquet := true, compression := 'zstd', row_group_size := 8) WHERE total_cells > 0 AND cells_per_sec >= 0"));
             assert_eq!(status, "SUCCESS");
             let file = SerializedFileReader::new(std::fs::File::open(&path).unwrap()).unwrap();
             let metadata = file.metadata();
