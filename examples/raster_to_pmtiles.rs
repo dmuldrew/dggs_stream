@@ -111,8 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     config.sampling = sampling;
 
     let start = Instant::now();
-    let total_cells =
-        PmtilesTiler::process_geotiff_to_pmtiles(&input_path, &output_path, config)?;
+    let total_cells = PmtilesTiler::process_geotiff_to_pmtiles(&input_path, &output_path, config)?;
     let elapsed = start.elapsed();
 
     let pmtiles_file = File::open(&output_path)?;

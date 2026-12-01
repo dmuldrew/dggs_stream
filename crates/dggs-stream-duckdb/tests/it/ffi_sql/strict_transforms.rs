@@ -5,8 +5,7 @@ use std::ptr;
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
 use dggs_stream_duckdb::functions::categorical_table_function::{
-    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local,
-    h3_categorical_scan,
+    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local, h3_categorical_scan,
 };
 use dggs_stream_duckdb::functions::parquet_table_function::{
     parquet_bind, parquet_init, parquet_scan,

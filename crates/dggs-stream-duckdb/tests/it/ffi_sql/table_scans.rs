@@ -6,8 +6,7 @@ use std::collections::HashMap;
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
 use dggs_stream_duckdb::functions::categorical_table_function::{
-    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local,
-    h3_categorical_scan,
+    h3_categorical_bind, h3_categorical_init, h3_categorical_init_local, h3_categorical_scan,
 };
 use dggs_stream_duckdb::functions::table_function::{
     h3_continuous_bind, h3_continuous_init, h3_continuous_init_local, h3_continuous_scan,
@@ -331,9 +330,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // by the bind callback, which is still owned by its bind context.
         unsafe {
             h3_categorical_init(&mut init_wide as *mut MockInitContext as duckdb_init_info);
-            h3_categorical_init_local(
-                &mut local_wide as *mut MockInitContext as duckdb_init_info,
-            );
+            h3_categorical_init_local(&mut local_wide as *mut MockInitContext as duckdb_init_info);
         }
         let mut func_wide = MockFuncContext {
             bind_data: bind_wide.bind_data,
@@ -409,9 +406,7 @@ fn test_categorical_table_function_wide_and_long_formats() {
         // by the bind callback, which is still owned by its bind context.
         unsafe {
             h3_categorical_init(&mut init_long as *mut MockInitContext as duckdb_init_info);
-            h3_categorical_init_local(
-                &mut local_long as *mut MockInitContext as duckdb_init_info,
-            );
+            h3_categorical_init_local(&mut local_long as *mut MockInitContext as duckdb_init_info);
         }
         let mut func_long = MockFuncContext {
             bind_data: bind_long.bind_data,
@@ -1067,9 +1062,7 @@ fn scan_histograms(
     // SAFETY: live `MockInitContext`s carrying bind_data from `bind_ctx`.
     unsafe {
         h3_categorical_init(&mut init_ctx as *mut MockInitContext as duckdb_init_info);
-        h3_categorical_init_local(
-            &mut local_ctx as *mut MockInitContext as duckdb_init_info,
-        );
+        h3_categorical_init_local(&mut local_ctx as *mut MockInitContext as duckdb_init_info);
     }
     if let Some(error) = init_ctx.error.take() {
         return Err(error);
