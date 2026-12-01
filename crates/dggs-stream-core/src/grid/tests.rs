@@ -91,6 +91,21 @@ fn a5_pole_vertex_is_spread_along_neighbour_meridians() {
 
 const NESTED: [GridKind; 2] = [GridKind::S2, GridKind::Healpix];
 
+#[test]
+fn grid_parent_resolution_is_transitive() {
+    for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
+        for (lat, lon) in sample_points() {
+            let cell = grid.cell_at(lat, lon, 8).unwrap();
+            let intermediate = grid.parent(cell, 5).unwrap();
+            assert_eq!(
+                grid.parent(intermediate, 2),
+                grid.parent(cell, 2),
+                "{grid} parent hierarchy is not transitive at {lat}, {lon}"
+            );
+        }
+    }
+}
+
 /// Sample points spread over the globe, poles and antimeridian included.
 fn sample_points() -> Vec<(f64, f64)> {
     let mut points = vec![(90.0, 0.0), (-90.0, 0.0), (0.0, 180.0), (0.0, -180.0)];

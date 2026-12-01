@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PMTiles overview aggregation now rolls completed parent accumulators up one resolution at a time instead of merging every detail cell independently into every coarse zoom level. Eviction-free merge maps also accept borrowed accumulators and clone them only for newly inserted cells. This removes repeated histogram/statistic merging; aggregated floating-point statistics remain lossless but their internal merge order can differ slightly from the previous flat ordering.
 - **Breaking (Rust API):** `PartialMerger::finish` now returns `Result<Vec<_>>` and fails with any error the kernel recorded while finalizing merged cells, such as merged ground-area statistics overflowing `f64`, instead of silently dropping those cells.
 - Parquet-to-PMTiles transcoding no longer treats ambiguous cell columns (`cell`, `hex`, or custom names) as H3 by default. Grid-specific column names still infer their grid; otherwise pass the grid explicitly (`parquet-to-pmtiles --grid`, Python `grid=`, or Rust `process_parquet_to_pmtiles_for`). The CLI option is now `--cell-column` (`--h3-column` remains an alias), and the H3-only DuckDB/legacy converter paths pass H3 explicitly.
 - The CLI library is split into focused modules for streaming orchestration, partition planning/headers, merge, direct exports, argument parsing, and tests; command behavior and public APIs are unchanged.

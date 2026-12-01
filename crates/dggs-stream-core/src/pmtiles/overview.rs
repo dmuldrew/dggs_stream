@@ -37,8 +37,8 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         }
     }
 
-    fn push(&mut self, key: u64, value: A) -> io::Result<()> {
-        self.map.merge_owned_without_eviction(key, value);
+    fn push(&mut self, key: u64, value: &A) -> io::Result<()> {
+        self.map.merge_borrowed_without_eviction(key, value);
         if self.map.estimated_bytes() >= self.budget {
             self.runs.push_sorted(self.map.take_sorted())?;
         }
@@ -113,17 +113,23 @@ pub(super) struct Overview<A: SpillAccumulator> {
 
 impl<A: SpillAccumulator> Overview<A> {
     pub fn new(grid: GridKind, resolutions: &[u8]) -> Self {
+        let mut resolutions = resolutions.to_vec();
+        resolutions.sort_unstable();
+        resolutions.dedup();
         Self {
             grid,
             parents: BufferedMerge::new(BUFFER_BYTES),
-            resolutions: resolutions.to_vec(),
+            resolutions,
         }
     }
 
     pub fn push(&mut self, cell_u64: u64, value: &A) -> io::Result<()> {
-        for &res in &self.resolutions {
+        // Roll completed parents up one level at a time in `write`. Merging each
+        // detail cell directly into every overview level would repeat the same
+        // accumulator merge once per level.
+        if let Some(&res) = self.resolutions.last() {
             if let Some(parent) = self.grid.parent(cell_u64, res) {
-                self.parents.push(parent, value.clone())?;
+                self.parents.push(parent, value)?;
             }
         }
         Ok(())
@@ -144,34 +150,64 @@ impl<A: SpillAccumulator> Overview<A> {
         let grid = self.grid;
         let mut tiles = BufferedMerge::new(BUFFER_BYTES);
         let mut capped = 0;
-        self.parents.finish(|id, acc| {
-            let (c_lat, c_lng) = grid.center_lat_lng(id).expect("validated parent");
-            let center = MercatorPoint::from_lat_lng(c_lat, c_lng);
-            let (vertices, len) = cell_boundary_mercator_for(grid, id).expect("validated parent");
-            let cell_res = grid.resolution(id).expect("validated parent");
-            let mut emitted = false;
-            for &z in zooms {
-                if grid_res_for_zoom(grid, z) != cell_res {
-                    continue;
-                }
-                let mut result = Ok(());
-                let count = for_each_cell_tile_mercator(center, &vertices[..len], z, |x, y| {
-                    if result.is_ok() {
-                        result =
-                            tiles.push(zxy_to_tile_id(z, x, y), TileCells(vec![(id, acc.clone())]));
+        let mut current = Some(self.parents);
+
+        // `resolutions` is sorted coarse-to-fine. Each externally merged level
+        // is complete before it is rolled into the next coarser parent map.
+        for index in (0..self.resolutions.len()).rev() {
+            let cell_res = self.resolutions[index];
+            let next_res = index.checked_sub(1).map(|i| self.resolutions[i]);
+            let mut next = next_res.map(|_| BufferedMerge::new(BUFFER_BYTES));
+            let level = current.take().expect("overview level present");
+
+            level.finish(|id, acc| {
+                if let (Some(next), Some(next_res)) = (next.as_mut(), next_res) {
+                    if let Some(parent) = grid.parent(id, next_res) {
+                        next.push(parent, &acc)?;
                     }
-                });
-                result?;
-                if count == 0 {
-                    capped += 1;
                 }
-                emitted |= count > 0;
-            }
-            if emitted {
-                bounds.record_cell_for(grid, id);
-            }
-            Ok(())
-        })?;
+
+                let (c_lat, c_lng) = grid.center_lat_lng(id).expect("validated parent");
+                let center = MercatorPoint::from_lat_lng(c_lat, c_lng);
+                let (vertices, len) =
+                    cell_boundary_mercator_for(grid, id).expect("validated parent");
+                let mut tile_coords = Vec::new();
+                let mut emitted = false;
+                for &z in zooms {
+                    if grid_res_for_zoom(grid, z) != cell_res {
+                        continue;
+                    }
+                    let before = tile_coords.len();
+                    let count = for_each_cell_tile_mercator(center, &vertices[..len], z, |x, y| {
+                        tile_coords.push((z, x, y))
+                    });
+                    if count == 0 {
+                        capped += 1;
+                    }
+                    debug_assert_eq!(tile_coords.len() - before, count);
+                    emitted |= count > 0;
+                }
+                if emitted {
+                    bounds.record_cell_for(grid, id);
+                }
+
+                let mut acc = Some(acc);
+                let last = tile_coords.len().saturating_sub(1);
+                for (position, (z, x, y)) in tile_coords.into_iter().enumerate() {
+                    let cell_acc = if position == last {
+                        acc.take().expect("overview accumulator already moved")
+                    } else {
+                        acc.as_ref()
+                            .expect("overview accumulator already moved")
+                            .clone()
+                    };
+                    tiles.push(zxy_to_tile_id(z, x, y), &TileCells(vec![(id, cell_acc)]))?;
+                }
+                Ok(())
+            })?;
+            current = next;
+        }
+
         tiles.finish(|tile_id, cells| {
             let (z, x, y) = tile_id_to_zxy(tile_id);
             let mut layer = MvtLayer::with_filter(crate::pmtiles::CELL_LAYER_ID, filter.clone());
@@ -205,7 +241,7 @@ mod tests {
         for pass in 0..4 {
             for key in 0..1000 {
                 buffer
-                    .push(key, ContinuousAccumulator::new(pass as f64))
+                    .push(key, &ContinuousAccumulator::new(pass as f64))
                     .unwrap();
                 assert!(buffer.map.estimated_bytes() < 4096);
             }
@@ -234,7 +270,7 @@ mod tests {
             let mut acc = CategoricalAccumulator::new();
             acc.update_weighted((id % 3) as i64, 2.5);
             acc.update_weighted(99, 1.0);
-            buffer.push(id % 4, TileCells(vec![(id, acc)])).unwrap();
+            buffer.push(id % 4, &TileCells(vec![(id, acc)])).unwrap();
             assert!(buffer.map.estimated_bytes() < 2048);
         }
         assert!(buffer.runs.runs_written > 1);

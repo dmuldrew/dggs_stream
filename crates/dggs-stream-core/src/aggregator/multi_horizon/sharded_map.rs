@@ -300,7 +300,7 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
     /// H3-only owned merge that computes eviction keys from the cell id.
     /// Grid-aware callers use [`Self::merge_owned_deferred`] and resolve keys
     /// with [`crate::grid::GridKind`]; eviction-free callers use
-    /// [`Self::merge_owned_without_eviction`].
+    /// [`Self::merge_borrowed_without_eviction`].
     pub fn merge_owned_h3(&mut self, key: u64, acc: A) -> usize {
         self.merge_owned_with(key, acc, || {
             let south = compute_h3_cell_south_lat(key);
@@ -319,6 +319,35 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
             "merge_owned_without_eviction requires eviction tracking to be disabled"
         );
         self.merge_owned_with(key, acc, || unreachable!("eviction tracking is disabled"))
+    }
+
+    /// Borrowed merge for a map whose eviction tracking has been disabled.
+    /// Existing cells merge the borrowed value directly; it is cloned only when
+    /// the cell is new and must be stored.
+    pub fn merge_borrowed_without_eviction(&mut self, key: u64, acc: &A) -> usize {
+        assert!(
+            !self.track_eviction,
+            "merge_borrowed_without_eviction requires eviction tracking to be disabled"
+        );
+        let s = get_shard(key);
+        let before = self.shard_bytes(s);
+        let merged_bytes = match self.shards[s].entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                self.dynamic_bytes -= existing.heap_bytes();
+                existing.merge(acc);
+                self.dynamic_bytes += existing.heap_bytes();
+                existing.memory_bytes()
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let bytes = acc.memory_bytes();
+                self.dynamic_bytes += acc.heap_bytes();
+                entry.insert(acc.clone());
+                bytes
+            }
+        };
+        self.structure_bytes = self.structure_bytes - before + self.shard_bytes(s);
+        merged_bytes
     }
 
     /// Owned merge taking the cell's eviction keys from `keys`, which must
