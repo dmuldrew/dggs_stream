@@ -1,7 +1,7 @@
 [package]
 name = "dggs-stream-sedona-python"
 publish = false
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.94"
 authors = ["dggs_stream contributors"]
@@ -14,7 +14,7 @@ name = "dggs_stream_sedona_python"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dggs-stream-sedona = { version = "0.7.0", path = ".." }
+dggs-stream-sedona = { version = "0.8.0", path = ".." }
 datafusion = { version = "=54.1.0", default-features = false }
 # SedonaDB's C extension ABI. Same revision as the `sedona` dev dependency of dggs-stream-sedona;
 # the table-provider ABI there matches the `sedonadb` 0.5.0 wheel.

@@ -226,7 +226,7 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
             "CREATE EXTENSION dggs_stream;
              SELECT extversion FROM pg_extension WHERE extname = 'dggs_stream';"
         ),
-        ["0.7.0"]
+        ["0.8.0"]
     );
 
     // Scalar functions on a known cell.

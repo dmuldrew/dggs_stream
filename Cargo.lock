@@ -394,7 +394,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "dggs-stream-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-core",
  "dggs-stream-test-support",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "a5",
  "criterion",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-duckdb"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crossbeam-deque",
  "dggs-stream-cli",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-pg"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-core",
  "dggs-stream-test-support",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-core",
  "dggs-stream-test-support",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-test-support"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "tempfile",
  "tiff",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "dggs_stream"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-cli",
  "dggs-stream-core",

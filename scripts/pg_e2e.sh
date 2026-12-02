@@ -50,7 +50,7 @@ libdir="$(docker exec "$container" pg_config --pkglibdir)"
 sharedir="$(docker exec "$container" pg_config --sharedir)"
 docker cp "$out_dir/dggs_stream_pg.so" "$container:$libdir/dggs_stream_pg.so"
 docker cp "$repo/crates/dggs-stream-pg/dggs_stream.control" "$container:$sharedir/extension/"
-docker cp "$repo/crates/dggs-stream-pg/sql/dggs_stream--0.7.0.sql" "$container:$sharedir/extension/"
+docker cp "$repo/crates/dggs-stream-pg/sql/dggs_stream--0.8.0.sql" "$container:$sharedir/extension/"
 
 # The entrypoint restarts the server once after initdb; wait for the final instance.
 for _ in $(seq 1 60); do

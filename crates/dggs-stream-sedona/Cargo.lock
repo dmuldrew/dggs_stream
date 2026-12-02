@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-core",
  "flate2",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "a5",
  "crossbeam-deque",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dggs-stream-core",
  "h3o",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-sedona"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-sedona-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "datafusion",
  "dggs-stream-sedona",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "dggs-stream-test-support"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "tempfile",
  "tiff",

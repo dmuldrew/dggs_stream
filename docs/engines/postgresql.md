@@ -59,7 +59,7 @@ them. Migrate to `dggs_stream` before taking the backups you intend to keep, or
 keep a copy of those legacy artifacts until every such dump has been restored
 and migrated.
 
-[`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.7.0`,
+[`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.8.0`,
 `module_pathname = '$libdir/dggs_stream_pg'`, `relocatable = true` and `superuser = true`.
 
 The raster aggregation functions read files with the server's OS privileges, so `EXECUTE` on
@@ -75,7 +75,7 @@ other targets fail to compile.
 
 ## SQL API
 
-All definitions are in [`sql/dggs_stream--0.7.0.sql`](../../crates/dggs-stream-pg/sql/dggs_stream--0.7.0.sql).
+All definitions are in [`sql/dggs_stream--0.8.0.sql`](../../crates/dggs-stream-pg/sql/dggs_stream--0.8.0.sql).
 
 ### Raster aggregation
 
@@ -106,10 +106,7 @@ are raised as PostgreSQL `ERROR`s:
   `emit_nodata_value`, or `NULL` when that is `NULL`. `decimals` (0–15) rounds the
   floating-point statistics. See [Scan Options](../scan-options.md#nodata-policy-and-rounding).
 
-Databases that installed extension version 0.7.0 before these three arguments were added
-need an upgrade script at the next version to get them; the shared library still serves the
-five-argument functions they have. Transfer modes, histograms and the runtime profile are
-not exposed in PostgreSQL.
+Transfer modes, histograms and the runtime profile are not exposed in PostgreSQL.
 
 `raster_path` is opened **by the server process**, so it must be readable by the
 PostgreSQL OS user on the database host (or be an HTTP(S)/S3 URL the server can reach).
@@ -193,9 +190,11 @@ things to keep in mind: `ORDER BY` on the `bigint` is not the unsigned order, an
 unsigned decimal value use
 `CASE WHEN id < 0 THEN id::numeric + 18446744073709551616 ELSE id END`.
 
-Databases that installed extension version 0.7.0 before these functions were added do
-not gain them from the shared library alone; they need the definitions from the
-install script (shipped as an upgrade script with the next extension version).
+Version 0.8.0 is the first release of the extension as `dggs_stream` (0.7.0 shipped it under
+its former name), and its install script defines every function above. A database that ran
+`CREATE EXTENSION dggs_stream` from a development build labelled 0.7.0 has no upgrade path:
+`DROP EXTENSION dggs_stream; CREATE EXTENSION dggs_stream;` re-creates it at 0.8.0. The
+extension holds no data, only function definitions, so nothing is lost.
 
 ## Recipes
 

@@ -1,7 +1,7 @@
 extension:
   name: dggs_stream
   description: Streams GeoTIFF rasters onto discrete global grids (H3, A5, S2, HEALPix) and PMTiles v3 vector pyramids
-  version: 0.7.0
+  version: 0.8.0
   language: Rust
   build: cargo
   license: MIT

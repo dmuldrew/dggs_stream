@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dggs-stream"
-version = "0.7.0"
+version = "0.8.0"
 description = "High-performance GeoTIFF/COG aggregation onto discrete global grids (H3, A5, S2, HEALPix) for Polars, PyArrow, DuckDB, and DataFusion"
 readme = "README.md"
 license = { text = "MIT" }
