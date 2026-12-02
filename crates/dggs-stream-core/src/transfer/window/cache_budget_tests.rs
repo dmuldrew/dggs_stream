@@ -466,3 +466,69 @@ fn all_nodata_native_chunks_are_skipped_recycled_and_match_dense() {
     assert_eq!(nat_u8.get(4, 2), None);
     assert_eq!(nat_u8.get(20, 2), Some(9.0));
 }
+
+#[test]
+fn evicted_prefetch_buffers_are_returned_to_the_decode_budget() {
+    // Two 16x8 data tiles, prefetched under a budget of both. Evicting the cache while
+    // a window still shares the buffers uncharges them (they are freed with the window);
+    // evicting it afterwards recycles them, idle but still charged.
+    let (w, h, tw, th) = (32u32, 8u32, 16u32, 8u32);
+    let data: Vec<u8> = (0..tw * th)
+        .flat_map(|i| ((i % 7 + 1) as f32).to_le_bytes())
+        .collect();
+    let file = write_raw_tiled_tiff(
+        (w, h),
+        (tw, th),
+        (3, 32),
+        Some("-9999"),
+        None,
+        &[data.clone(), data],
+    );
+    let tile = TileDescriptor::new(
+        0,
+        GeoTiffStreamReader::open(file.path()).unwrap(),
+        Some("EPSG:4326"),
+    )
+    .unwrap();
+    let sel = BandSelection {
+        band: 1,
+        nodata: None,
+        apply_scale_offset: false,
+    };
+    let chunk_bytes = tile.reader.decoded_chunk_bytes();
+    let load = |cache: &mut ChunkCache, pf: &PrefetchedChunkReader| {
+        RowWindow::load_bands(&tile, &[1], sel, 0..h, 0..w, cache, Some(pf), None).unwrap()
+    };
+
+    let pf = PrefetchedChunkReader::spawn_with_budget(
+        tile.reader.clone(),
+        vec![0, 1],
+        16,
+        2,
+        1,
+        2 * chunk_bytes,
+        None,
+    );
+    let mut cache = ChunkCache::default();
+    let window = load(&mut cache, &pf);
+    assert!(matches!(window.storage, WindowStorage::TiledNative(_)));
+    assert_eq!(pf.charged_decoded_bytes(), 2 * chunk_bytes);
+    cache.clear_and_recycle(Some(&pf));
+    assert_eq!(pf.charged_decoded_bytes(), 0, "shared buffers stay charged");
+    drop(window);
+
+    let pf = PrefetchedChunkReader::spawn_with_budget(
+        tile.reader.clone(),
+        vec![0, 1],
+        16,
+        2,
+        1,
+        2 * chunk_bytes,
+        None,
+    );
+    let mut cache = ChunkCache::default();
+    drop(load(&mut cache, &pf));
+    cache.clear_and_recycle(Some(&pf));
+    assert_eq!(pf.charged_decoded_bytes(), 2 * chunk_bytes);
+    assert!(pf.peak_decoded_bytes() <= 2 * chunk_bytes);
+}

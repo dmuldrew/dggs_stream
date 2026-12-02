@@ -128,6 +128,15 @@ impl DecodeBudget {
         self.changed.notify_all();
     }
 
+    /// Uncharge a delivered buffer that the consumer drops instead of recycling
+    /// (for example, one still shared when its cache entry is evicted).
+    pub fn release(&self, bytes: usize) {
+        let mut state = self.lock();
+        state.used = state.used.saturating_sub(bytes);
+        drop(state);
+        self.changed.notify_all();
+    }
+
     /// Wake and refuse all waiting and future reservations.
     pub fn close(&self) {
         let mut state = self.lock();

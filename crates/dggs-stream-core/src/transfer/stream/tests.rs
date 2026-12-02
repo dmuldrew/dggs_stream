@@ -510,19 +510,31 @@ fn plan_run_chunk_misses_skips_sparse_and_deduplicates_overlaps() {
             last_of_tile: true,
         },
     ];
-    let (misses, covered) = plan_run_chunk_misses(
-        &tile,
-        &blocks,
-        &[1],
-        TransferMode::OVERLAY,
-        GridKind::H3,
-        8,
-        &SamplingPattern::center(),
-    );
+    let plan = |blocks: &[Block]| {
+        plan_run_chunk_misses(
+            &tile,
+            blocks,
+            &[1],
+            TransferMode::OVERLAY,
+            GridKind::H3,
+            8,
+            &SamplingPattern::center(),
+        )
+    };
+    let (misses, covered, max_window_chunks) = plan(&blocks);
     assert_eq!(covered, 5);
     // Strip 0 missed once on block 0, hit on block 1; strip 1 sparse; strip 2 skipped (bbox None);
     // strips 3 and 4 missed on block 4, with strip 4 sparse -> [0, 3].
     assert_eq!(misses, vec![0, 3]);
+    // Every window holds one stored strip (sparse strips are never decoded).
+    assert_eq!(max_window_chunks, 1);
+
+    // One window over strips 0..=3 holds strips 0, 2 and 3; strip 1 is sparse.
+    let tall = [Block {
+        rows: 0..8,
+        ..blocks[0].clone()
+    }];
+    assert_eq!(plan(&tall), (vec![0, 2, 3], 1, 3));
 }
 
 #[test]
@@ -1077,4 +1089,70 @@ fn equal_area_tiles_wrap_only_when_global() {
     // A point off the global tile's columns wraps back into them.
     let ((col, _), turn) = to_pixel_with_turn(&global, 179.9, 0.0).unwrap();
     assert!((0.0..360.0).contains(&col) && turn == 0.0);
+}
+
+#[test]
+fn prefetched_windows_stay_within_the_decode_budget() {
+    // Queued, decoding, window-held and idle prefetch buffers share `decode_budget_bytes`.
+    // Resolution 13 cells (~900 per pixel) split the 64 strips into windows of about 20
+    // strips. A budget below a window plus one chunk of lookahead reads serially; larger
+    // budgets prefetch, peaking within the budget. Both match the single-worker scan and
+    // neither deadlocks.
+    let file = geographic_multi_strip_raster(4, 128, 2, -9999.0, &[3, 11]);
+    let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    let chunk_bytes = reader.decoded_chunk_bytes();
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+
+    for mode in [
+        TransferMode::OVERLAY,
+        TransferMode::Interpolate(Interpolation::Bilinear),
+    ] {
+        let drain = |workers: usize, budget: usize| {
+            let mut cfg = MultiResolutionConfig::new(vec![13]);
+            cfg.transfer = mode;
+            cfg.decode_workers = workers;
+            cfg.decode_budget_bytes = budget;
+            let profile = crate::run_profile::RunProfile::new();
+            cfg.profile = Some(Arc::clone(&profile));
+            let mut stream =
+                TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+            let mut out = BTreeMap::new();
+            while stream
+                .drain_into(128, |_, res, id, acc| {
+                    assert!(out.insert((res, id), acc).is_none());
+                })
+                .unwrap()
+                > 0
+            {}
+            (out, profile.report().peak_decoded_bytes as usize)
+        };
+        let (single, _) = drain(1, usize::MAX);
+        let (_, unbounded_peak) = drain(4, usize::MAX);
+        assert!(
+            unbounded_peak > 4 * chunk_bytes,
+            "{mode:?}: the unbounded prefetcher should run ahead ({unbounded_peak} bytes)"
+        );
+        let mut bounded_prefetch = false;
+        for chunks in [8, 24, 32] {
+            let budget = chunks * chunk_bytes;
+            let (multi, peak) = drain(4, budget);
+            assert!(peak <= budget, "{mode:?}: peak {peak} over budget {budget}");
+            bounded_prefetch |= peak > 0 && peak < unbounded_peak;
+            assert_eq!(
+                single.keys().collect::<Vec<_>>(),
+                multi.keys().collect::<Vec<_>>(),
+                "{mode:?} budget {budget}"
+            );
+            for (k, a) in &single {
+                let b = &multi[k];
+                assert!((a.count - b.count).abs() < 1e-12, "{mode:?} {k:?}");
+                assert!((a.sum - b.sum).abs() < 1e-12, "{mode:?} {k:?}");
+                assert!((a.m2 - b.m2).abs() < 1e-12, "{mode:?} {k:?}");
+            }
+        }
+        assert!(
+            bounded_prefetch,
+            "{mode:?}: no budget prefetched below the unbounded peak"
+        );
+    }
 }

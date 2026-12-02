@@ -77,11 +77,7 @@ impl ChunkCache {
     ) {
         if let Some(pf) = prefetcher {
             for (_, chunk) in self.chunks.drain() {
-                if let CachedChunk::NativeSingleBand { data, .. } = chunk {
-                    if let Ok(buf) = Arc::try_unwrap(data) {
-                        pf.recycle(buf);
-                    }
-                }
+                return_chunk(chunk, pf);
             }
         } else {
             self.chunks.clear();
@@ -103,14 +99,22 @@ impl ChunkCache {
         };
         if let Some(pf) = prefetcher {
             for (_, chunk) in self.chunks.extract_if(|&index, _| !keep(index)) {
-                if let CachedChunk::NativeSingleBand { data, .. } = chunk {
-                    if let Ok(buf) = Arc::try_unwrap(data) {
-                        pf.recycle(buf);
-                    }
-                }
+                return_chunk(chunk, pf);
             }
         } else {
             self.chunks.retain(|&index, _| keep(index));
+        }
+    }
+}
+
+/// Return an evicted chunk's prefetched buffer: recycle it, or, while a window still
+/// shares it, uncharge it from the prefetcher's decode budget (it is freed with that
+/// window).
+fn return_chunk(chunk: CachedChunk, prefetcher: &PrefetchedChunkReader) {
+    if let CachedChunk::NativeSingleBand { data, .. } = chunk {
+        match Arc::try_unwrap(data) {
+            Ok(buf) => prefetcher.recycle(buf),
+            Err(shared) => prefetcher.release(decoded_buffer_bytes(&shared)),
         }
     }
 }

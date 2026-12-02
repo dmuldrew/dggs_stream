@@ -415,9 +415,11 @@ pub(super) fn plan_tile(
     }
 }
 
-/// Simulate chunk cache retention across `run_blocks` and return `(misses, blocks_covered)`
-/// in exact `RowWindow::load_bands` iteration order, stopping early if a later block would
-/// re-miss an already scheduled chunk.
+/// Simulate chunk cache retention across `run_blocks` and return `(misses, blocks_covered,
+/// max_window_chunks)`: the misses in exact `RowWindow::load_bands` iteration order,
+/// stopping early if a later block would re-miss an already scheduled chunk, and the most
+/// chunks one covered block's window reads (cached or missed), which is how many decoded
+/// buffers the window cache holds at once.
 pub(super) fn plan_run_chunk_misses(
     tile: &TileDescriptor,
     run_blocks: &[Block],
@@ -426,7 +428,7 @@ pub(super) fn plan_run_chunk_misses(
     grid: GridKind,
     coarsest_res: u8,
     sampling: &SamplingPattern,
-) -> (Vec<u32>, usize) {
+) -> (Vec<u32>, usize, usize) {
     let meta = &tile.reader.metadata;
     let (width, height) = (meta.width, meta.height);
     let layout = tile.reader.chunk_layout;
@@ -447,6 +449,7 @@ pub(super) fn plan_run_chunk_misses(
     let mut cached: FxHashSet<u32> = FxHashSet::default();
     let mut seen_misses: FxHashSet<u32> = FxHashSet::default();
     let mut blocks_covered = 0;
+    let mut max_window_chunks = 0;
 
     for block in run_blocks {
         if block.extent.is_none()
@@ -479,6 +482,7 @@ pub(super) fn plan_run_chunk_misses(
         let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
 
         let mut block_misses = Vec::new();
+        let mut window_chunks = 0;
         let mut collision = false;
         for chunk_row in chunk_rows.clone() {
             for chunk_col in chunk_cols.clone() {
@@ -494,6 +498,7 @@ pub(super) fn plan_run_chunk_misses(
                 if chunk_is_absent(&tile.reader, index, &band_indices, alpha_index) {
                     continue;
                 }
+                window_chunks += 1;
                 if cached.contains(&index) {
                     continue;
                 }
@@ -520,10 +525,11 @@ pub(super) fn plan_run_chunk_misses(
             seen_misses.insert(index);
         }
         misses.extend_from_slice(&block_misses);
+        max_window_chunks = max_window_chunks.max(window_chunks);
         blocks_covered += 1;
     }
 
-    (misses, blocks_covered.max(1))
+    (misses, blocks_covered.max(1), max_window_chunks)
 }
 
 /// Unpadded WGS84 extent of a pixel block, transformed once across its boundary and centre.

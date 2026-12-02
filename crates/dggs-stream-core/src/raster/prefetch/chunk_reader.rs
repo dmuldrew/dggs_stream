@@ -11,8 +11,7 @@ use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::remote_prefetch::RemoteChunkPrefetchQueue;
 use crate::raster::RasterChunk;
 
-use super::budget::decoded_buffer_bytes;
-use super::buffer_pool::DecodingBufferPool;
+use super::budget::{decoded_buffer_bytes, DecodeBudget};
 use super::ordered_queue::OrderedPrefetchQueue;
 use super::worker::WorkerPanicGuard;
 
@@ -20,10 +19,16 @@ use super::worker::WorkerPanicGuard;
 pub type PrefetchItem = Result<(u32, RasterChunk, DecodingResult)>;
 
 /// Asynchronous double-buffered chunk prefetcher that reuses persistent decoders
-/// across one or more background threads with lock-free buffer pooling and bounded in-order delivery.
+/// across one or more background threads with byte-budgeted buffer reuse and bounded
+/// in-order delivery.
+///
+/// With a finite decode budget ([`Self::spawn_with_budget`]) every buffer delivered
+/// through the queue must be returned with [`Self::recycle`] (or uncharged with
+/// [`Self::release`] when it is dropped instead); an unreturned buffer stays charged
+/// until the reader is dropped.
 pub struct PrefetchedChunkReader {
     queue: Arc<OrderedPrefetchQueue<PrefetchItem>>,
-    buffer_pool: Arc<DecodingBufferPool>,
+    budget: Arc<DecodeBudget>,
     _remote_queue: Option<Arc<RemoteChunkPrefetchQueue>>,
     _worker_handles: Vec<JoinHandle<()>>,
 }
@@ -31,6 +36,7 @@ pub struct PrefetchedChunkReader {
 impl Drop for PrefetchedChunkReader {
     fn drop(&mut self) {
         self.queue.close();
+        self.budget.close();
         if let Some(ref rq) = self._remote_queue {
             rq.cancel();
         }
@@ -88,6 +94,31 @@ impl PrefetchedChunkReader {
         fetch_workers: usize,
         profile: Option<Arc<crate::run_profile::RunProfile>>,
     ) -> Self {
+        Self::spawn_with_budget(
+            reader,
+            chunk_indices,
+            buffer_capacity,
+            num_workers,
+            fetch_workers,
+            usize::MAX,
+            profile,
+        )
+    }
+
+    /// [`Self::spawn_with_profile`] with a byte budget covering every decoded buffer
+    /// this reader is decoding, has queued, has delivered and not yet had returned, or
+    /// keeps idle for reuse. Workers reserve each chunk's decoded size in job order
+    /// before decoding; a chunk larger than the whole budget is decoded only when no
+    /// other buffer is charged.
+    pub fn spawn_with_budget(
+        reader: GeoTiffStreamReader,
+        chunk_indices: Vec<u32>,
+        buffer_capacity: usize,
+        num_workers: usize,
+        fetch_workers: usize,
+        decode_budget_bytes: usize,
+        profile: Option<Arc<crate::run_profile::RunProfile>>,
+    ) -> Self {
         let remote_queue = if reader.is_remote() {
             let remote_config = crate::raster::remote_prefetch::RemotePrefetchConfig {
                 num_workers: fetch_workers,
@@ -104,12 +135,16 @@ impl PrefetchedChunkReader {
             buffer_capacity.max(16),
             total_jobs,
         ));
-        let buffer_pool = Arc::new(DecodingBufferPool::new(buffer_capacity.max(16)));
+        let budget = Arc::new(DecodeBudget::new(
+            decode_budget_bytes,
+            buffer_capacity.max(16),
+        ));
+        let expected_bytes = reader.decoded_chunk_bytes();
 
         if total_jobs == 0 {
             return Self {
                 queue,
-                buffer_pool,
+                budget,
                 _remote_queue: remote_queue,
                 _worker_handles: Vec::new(),
             };
@@ -125,14 +160,16 @@ impl PrefetchedChunkReader {
             let worker_indices = Arc::clone(&chunk_indices);
             let worker_job_idx = Arc::clone(&next_job_idx);
             let worker_queue = Arc::clone(&queue);
-            let worker_buffer_pool = Arc::clone(&buffer_pool);
+            let worker_budget = Arc::clone(&budget);
             let worker_remote_queue = remote_queue.clone();
             let worker_profile = profile.clone();
 
             let handle = thread::spawn(move || {
                 let q = Arc::clone(&worker_queue);
+                let b = Arc::clone(&worker_budget);
                 let _panic_guard = WorkerPanicGuard {
                     on_panic: Some(move || {
+                        b.close();
                         q.fail(Err(DggsStreamError::InvalidParameter(
                             "Decode worker panicked during chunk decompression".to_string(),
                         )));
@@ -157,7 +194,11 @@ impl PrefetchedChunkReader {
                             break;
                         }
                         let chunk_idx = worker_indices[job_id];
-                        let recycled_buf = worker_buffer_pool.pop();
+                        let Some((recycled_buf, charged)) =
+                            worker_budget.acquire(job_id, expected_bytes)
+                        else {
+                            break;
+                        };
                         let timer = worker_profile
                             .as_ref()
                             .map(|_| crate::run_profile::PhaseTimer::start());
@@ -202,6 +243,12 @@ impl PrefetchedChunkReader {
                             }
                         }
 
+                        worker_budget.settle(
+                            charged,
+                            item.as_ref()
+                                .map_or(0, |(_, _, data)| decoded_buffer_bytes(data)),
+                        );
+
                         if !worker_queue.push(job_id, item) {
                             break;
                         }
@@ -220,22 +267,38 @@ impl PrefetchedChunkReader {
 
         Self {
             queue,
-            buffer_pool,
+            budget,
             _remote_queue: remote_queue,
             _worker_handles: handles,
         }
     }
 
-    /// Return a single decoded buffer back to the worker pool for zero-allocation reuse.
+    /// Return a delivered buffer for reuse (it stays charged while idle).
     pub fn recycle(&self, buf: DecodingResult) {
-        self.buffer_pool.push(buf);
+        self.budget.recycle(buf);
     }
 
-    /// Return processed decoding buffers back to the worker pool for zero-allocation reuse
+    /// Return delivered buffers for reuse.
     pub fn recycle_batch(&self, buffers: impl IntoIterator<Item = DecodingResult>) {
         for buf in buffers {
-            self.buffer_pool.push(buf);
+            self.budget.recycle(buf);
         }
+    }
+
+    /// Uncharge a delivered buffer of `bytes` that the caller drops instead of
+    /// returning it with [`Self::recycle`].
+    pub fn release(&self, bytes: usize) {
+        self.budget.release(bytes);
+    }
+
+    /// Decoded-buffer bytes charged now.
+    pub fn charged_decoded_bytes(&self) -> usize {
+        self.budget.used_bytes()
+    }
+
+    /// Highest decoded-buffer bytes charged at once.
+    pub fn peak_decoded_bytes(&self) -> usize {
+        self.budget.peak_bytes()
     }
 
     /// Pull the next prefetched chunk (blocks if next chunk is still decoding)

@@ -182,8 +182,12 @@ pub(crate) fn ground_area_overlay_tile(
                     .saturating_mul(tile.reader.decoded_chunk_bytes());
                 // Masked windows widen samples to f64, so the native-width estimate
                 // understates them: keep the byte-limited cache for those rasters.
+                // Window chunks stay charged to the prefetcher's decode budget while the
+                // window is read, so the window plus one chunk of lookahead must fit.
                 let native_window = !tile.reader.metadata.has_internal_mask();
-                if native_window && max_window_bytes <= config.decode_budget_bytes {
+                let lookahead_bytes =
+                    max_window_bytes.saturating_add(tile.reader.decoded_chunk_bytes());
+                if native_window && lookahead_bytes <= config.decode_budget_bytes {
                     cache = ChunkCache::default();
                     let misses = plan_chunk_misses(&tile, &blocks);
                     if !misses.is_empty()
@@ -200,12 +204,13 @@ pub(crate) fn ground_area_overlay_tile(
                             .min(budget_chunks)
                             .min(misses.len())
                             .max(16);
-                        prefetcher = Some(PrefetchedChunkReader::spawn_with_profile(
+                        prefetcher = Some(PrefetchedChunkReader::spawn_with_budget(
                             tile.reader.clone(),
                             misses,
                             queue_cap,
                             config.decode_workers,
                             config.fetch_workers,
+                            config.decode_budget_bytes,
                             config.profile.clone(),
                         ));
                     }
@@ -234,11 +239,17 @@ pub(crate) fn ground_area_overlay_tile(
                         block.rows.len() as u64 * block.cols.len() as u64,
                     );
                     let result = profile.time(Phase::Kernel, run);
-                    // Decoded chunks held by the window cache only. A prefetcher
-                    // runs only when the whole window fits the budget, and its
-                    // queue (capped in chunks) is not counted; the window's own
-                    // copy of its rows is bounded by the window size instead.
-                    profile.peak(Counter::PeakDecodedBytes, cache.peak_bytes() as u64);
+                    // Decoded chunks held by the window cache or, with a prefetcher,
+                    // charged to its decode budget (decoding, queued, held and idle
+                    // buffers). The window's own copy of its rows is bounded by the
+                    // window size instead.
+                    let prefetched = prefetcher
+                        .as_ref()
+                        .map_or(0, PrefetchedChunkReader::peak_decoded_bytes);
+                    profile.peak(
+                        Counter::PeakDecodedBytes,
+                        cache.peak_bytes().max(prefetched) as u64,
+                    );
                     result
                 }
                 None => run(),
