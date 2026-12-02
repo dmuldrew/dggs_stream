@@ -1,0 +1,13 @@
+{
+  "name": "dggs-stream-viewer-debug",
+  "private": true,
+  "description": "Headless browser test of pmtiles_viewer/index.html",
+  "scripts": {
+    "test": "node test.js"
+  },
+  "devDependencies": {
+    "maplibre-gl": "4.7.1",
+    "playwright": "1.65.2",
+    "pmtiles": "3.2.0"
+  }
+}

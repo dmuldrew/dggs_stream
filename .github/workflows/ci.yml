@@ -36,6 +36,7 @@ jobs:
       code: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' }}
       wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
+      viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
@@ -70,6 +71,33 @@ jobs:
               - 'crates/dggs-stream-cli/src/**'
               - 'Cargo.lock'
               - '.github/workflows/wheels.yml'
+            # The PMTiles viewer and its browser test.
+            viewer:
+              - 'pmtiles_viewer/**'
+              - '.github/workflows/ci.yml'
+
+  # Loads pmtiles_viewer/index.html in headless Chromium against the committed fixture
+  # archive (see pmtiles_viewer/debug/README.md). Needs no Rust build.
+  viewer:
+    name: PMTiles viewer browser test
+    needs: [changes]
+    if: needs.changes.outputs.viewer == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: pmtiles_viewer/debug
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install packages and Chromium
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run the browser test
+        run: npm test
 
   lint:
     name: Format, Clippy & Docs

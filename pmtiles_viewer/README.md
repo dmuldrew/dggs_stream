@@ -116,9 +116,10 @@ pmtiles_viewer/
 ├── index.html        # Single-page MapLibre GL JS + PMTiles Studio
 ├── server.py         # Python HTTP server with Range and CORS headers
 ├── README.md         # This file
-└── debug/            # Headless test scripts
-    ├── README.md     # Debug script documentation
-    ├── test.js       # Puppeteer browser validation
-    ├── test_mvt.js   # Raw MVT protobuf decoder
-    └── package.json  # NPM dependencies (puppeteer, @mapbox/vector-tile, pbf)
+└── debug/            # Headless browser test
+    ├── README.md     # How to run it
+    ├── test.js       # Playwright test: loads the viewer on the fixture archive
+    ├── make_fixture.py  # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── fixtures/     # Small committed PMTiles archive
+    └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```

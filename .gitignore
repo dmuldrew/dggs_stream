@@ -28,6 +28,9 @@ data/
 *.pmtiles
 *.gpkg
 sample_sf.tif
+# ...except the viewer's browser test and its small committed fixture
+!pmtiles_viewer/debug/
+!pmtiles_viewer/debug/fixtures/*.pmtiles
 
 # Python & viewer caches
 __pycache__/
