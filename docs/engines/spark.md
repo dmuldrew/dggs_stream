@@ -130,15 +130,16 @@ SELECT * FROM dggs_stream_merge(TABLE(dem_parts), 'quantiles=p50, min_count=20')
   by that column, passes final rows through and merges the partial rows with
   `dggs_stream.merge_partials`. For an explicitly cached input DataFrame, only partial
   rows shuffle. The raster is scanned
-  once. Pass the scan's `categorical`, `columns`, `quantiles` and filters; `read` does this
-  for you. Merge each raster's DataFrame on its own.
+  once. Pass the scan's `categorical`, `ground_area`, `columns`, `quantiles` and filters;
+  `read` does this for you. Merge each raster's DataFrame on its own.
 - **`dggs_stream_merge(TABLE(t) [, 'name=value, ...'])`** is the same merge as a SQL table
   function (a Python UDTF). It hashes rows into `buckets` groups by the grid's index column (default 64)
   and merges each group in one call. Options: `quantiles`, `min_count`, `min_mean`,
-  `max_mean`, `min_majority_fraction`, `categorical` (recognised from the columns when
-  omitted) and `buckets`; the output columns are the input's without `partial_state`.
+  `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (both recognised
+  from the columns when omitted) and `buckets`; the output columns are the input's without
+  `partial_state`.
 - **Options** have the names and meanings of `RasterArrowStream`: `grid` (default `h3`), `resolutions`,
-  `target_chunks` (default 256), `categorical`, `columns`, `crs`, `nodata`, `bbox`, `band`,
+  `target_chunks` (default 256), `categorical`, `ground_area`, `columns`, `crs`, `nodata`, `bbox`, `band`,
   `sampling`, `transfer`, `valid_coverage_threshold`, `overlap_rule`, `spectral_formula` and its `*_band` options, `quantiles`,
   `remap`, `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`,
   `strict_transforms`. Unknown names and malformed values raise when the DataFrame is
@@ -229,9 +230,11 @@ Points that matter:
   fixed schema.
 - **Same options on both sides.** Scan every partition with the same path, `crs`, `bbox`
   and `overlap_rule` used to plan it (a spec refuses another raster layout or bbox). Pass
-  the scan's `categorical`, `columns`, `quantiles` and filters (`min_count`, `min_mean`,
-  `max_mean`, `min_majority_fraction`) to `merge_partials` too, so merged rows have the
-  same columns and pass the same filters. Pixel options (`band`, `sampling`, `remap`,
+  the scan's `categorical`, `ground_area`, `columns`, `quantiles` and filters (`min_count`,
+  `min_mean`, `max_mean`, `min_majority_fraction`) to `merge_partials` too, so merged rows
+  have the same columns and pass the same filters. With `ground_area`, `min_count` applies
+  to the pixel count and the mean bounds to the area-weighted mean; ground-area overlay has
+  no partial states, so `ground_area` partitions need center assignment. Pixel options (`band`, `sampling`, `remap`,
   spectral formulas) are already applied to the partial states.
 - **Partition size.** Aim for a few hundred chunks per partition (`target_chunks`). Only
   tiled or striped rasters split; a COG is tiled. A raster smaller than one partition is
