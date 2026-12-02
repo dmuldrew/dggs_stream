@@ -55,7 +55,6 @@ A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explic
 
 **PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md)).
 
-
 **Partial-state migration:** saved Python and Spark overlay partials also embed the retired partial-state header. Regenerate them from the source rasters; do not mix workers or merge saved partials across releases. The outer overlay header alone does not establish compatibility.
 
 ## 📖 Table of Contents

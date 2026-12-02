@@ -1,8 +1,8 @@
 # Python & Polars Deep Dive: `dggs-stream-python`
 
-**Partial-state migration:** regenerate saved Python and Spark overlay partials from source rasters before merging with this release. The outer overlay header is unchanged, but the embedded accumulator header is incompatible with older releases. All workers must use matching releases.
-
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
+
+**Partial-state migration:** regenerate saved Python and Spark overlay partials from source rasters before merging with this release. The outer overlay header is unchanged, but the embedded accumulator header is incompatible with older releases. All workers must use matching releases.
 
 **Environment migration:** replace `RASTER_H3_PYTHON_LIB` with `DGGS_STREAM_PYTHON_LIB` in development and deployment environments, preserving the library path. The old override is ignored. Rename shared core settings as described in the [core guide](core.md) before starting Python.
 
