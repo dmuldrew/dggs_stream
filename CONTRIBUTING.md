@@ -228,9 +228,10 @@ examples/                    # CLI conversion & benchmark examples
 pmtiles_viewer/              # MapLibre GL JS + PMTiles Studio Web Viewer
 ├── index.html               # Web interface with colormaps, 3D extrusion, HUD
 ├── server.py                # Python HTTP Range & CORS server
-└── debug/                   # Headless Puppeteer & MVT decoder test harness
-    ├── test.js              # Automated browser test
-    └── test_mvt.js          # Protobuf vector tile geometry validator
+└── debug/                   # Headless browser test (Playwright + Chromium)
+    ├── test.js              # Loads the viewer on the fixture and checks it renders
+    ├── make_fixture.py      # Regenerates fixtures/terrain.pmtiles with the CLI
+    └── fixtures/            # Small committed PMTiles archive
 ```
 
 ## How to Contribute
@@ -263,9 +264,9 @@ Open a GitHub Issue describing:
    ```bash
    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
    ```
-6. If modifying `pmtiles_viewer/`, run the browser debug suite:
+6. If modifying `pmtiles_viewer/`, run the browser test ([pmtiles_viewer/debug](pmtiles_viewer/debug/README.md); CI runs it too):
    ```bash
-   cd pmtiles_viewer/debug && npm test
+   cd pmtiles_viewer/debug && npm ci && npx playwright install chromium && npm test
    ```
 7. Update `README.md`, `CHANGELOG.md` and the affected [engine deep dive](docs/engines/README.md) if your change affects a public API
 8. Open a pull request with a clear description of what changed and why

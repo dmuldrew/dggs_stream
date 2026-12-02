@@ -143,13 +143,13 @@ class PMTilesHTTPRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         return f
 
-def run(port=8080):
+def run(port=8080, host='0.0.0.0'):
     # Ensure working directory is always the repository root
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if os.path.isdir(os.path.join(repo_root, 'pmtiles_viewer')):
         os.chdir(repo_root)
 
-    server = ThreadingHTTPServer(('0.0.0.0', port), PMTilesHTTPRequestHandler)
+    server = ThreadingHTTPServer((host, port), PMTilesHTTPRequestHandler)
     print("================================================================")
     print(f"🚀 PMTiles Grid Studio running at: http://localhost:{port}/pmtiles_viewer/")
     print(f"   Serving directory: {os.getcwd()}")
@@ -162,5 +162,8 @@ def run(port=8080):
         server.server_close()
 
 if __name__ == '__main__':
+    # Usage: server.py [PORT] [HOST]. HOST defaults to all interfaces (0.0.0.0), which a
+    # container needs; pass 127.0.0.1 to serve this machine only.
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
-    run(port)
+    host = sys.argv[2] if len(sys.argv) > 2 else '0.0.0.0'
+    run(port, host)

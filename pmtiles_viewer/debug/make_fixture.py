@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Regenerate the viewer test fixture, `fixtures/terrain.pmtiles`.
+
+Writes a small float32 GeoTIFF of synthetic terrain near San Francisco (EPSG:4326, one
+strip, standard library only) and converts it with the project CLI:
+
+    cargo build -p dggs-stream-cli
+    python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
+"""
+
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+SIDE = 256
+PIXEL = 0.0004  # degrees, about 35 m
+ORIGIN = (-122.52, 37.81)  # upper-left corner, lon/lat
+RESOLUTIONS = "7,8,9"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def write_geotiff(path):
+    data = bytearray()
+    for row in range(SIDE):
+        for col in range(SIDE):
+            z = 300 + 120 * math.sin(col / 37) * math.cos(row / 51) + 40 * math.sin((col + row) / 13)
+            data += struct.pack("<f", z)
+    pixel_scale = struct.pack("<3d", PIXEL, PIXEL, 0.0)
+    tiepoint = struct.pack("<6d", 0, 0, 0, ORIGIN[0], ORIGIN[1], 0)
+    geokeys = struct.pack("<12H", 1, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326)
+    # Header, then the out-of-line tag values, then the pixels, then the IFD.
+    extra = pixel_scale + tiepoint + geokeys
+    extra_offset = 8
+    data_offset = extra_offset + len(extra)
+    ifd_offset = data_offset + len(data)
+    entries = [
+        (256, 3, 1, SIDE),  # ImageWidth
+        (257, 3, 1, SIDE),  # ImageLength
+        (258, 3, 1, 32),  # BitsPerSample
+        (259, 3, 1, 1),  # Compression: none
+        (262, 3, 1, 1),  # Photometric: min-is-black
+        (273, 4, 1, data_offset),  # StripOffsets
+        (277, 3, 1, 1),  # SamplesPerPixel
+        (278, 3, 1, SIDE),  # RowsPerStrip
+        (279, 4, 1, len(data)),  # StripByteCounts
+        (284, 3, 1, 1),  # PlanarConfiguration: chunky
+        (339, 3, 1, 3),  # SampleFormat: IEEE float
+        (33550, 12, 3, extra_offset),  # ModelPixelScaleTag
+        (33922, 12, 6, extra_offset + len(pixel_scale)),  # ModelTiepointTag
+        (34735, 3, 12, extra_offset + len(pixel_scale) + len(tiepoint)),  # GeoKeyDirectoryTag
+    ]
+    ifd = struct.pack("<H", len(entries))
+    for tag, kind, count, value in entries:
+        if kind == 3 and count == 1:
+            ifd += struct.pack("<HHIHH", tag, kind, count, value, 0)
+        else:
+            ifd += struct.pack("<HHII", tag, kind, count, value)
+    ifd += struct.pack("<I", 0)
+    with open(path, "wb") as out:
+        out.write(b"II*\x00" + struct.pack("<I", ifd_offset))
+        out.write(extra)
+        out.write(data)
+        out.write(ifd)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to dggs-stream-cli>")
+    cli = sys.argv[1]
+    os.makedirs(os.path.join(HERE, "fixtures"), exist_ok=True)
+    output = os.path.join(HERE, "fixtures", "terrain.pmtiles")
+    with tempfile.TemporaryDirectory() as tmp:
+        tif = os.path.join(tmp, "terrain.tif")
+        write_geotiff(tif)
+        subprocess.run([cli, "pmtiles", tif, "-r", RESOLUTIONS, "-o", output], check=True)
+    print(f"wrote {output} ({os.path.getsize(output)} bytes)")
+
+
+if __name__ == "__main__":
+    main()

@@ -37,6 +37,10 @@ docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmt
 python3 pmtiles_viewer/server.py 8080
 ```
 
+The server listens on every interface by default, as a container needs, and serves the
+whole repository. Add a host to keep it on this machine:
+`python3 pmtiles_viewer/server.py 8080 127.0.0.1`.
+
 ### Offline Drag-and-Drop (No Server)
 
 Open `pmtiles_viewer/index.html` directly in your browser. Chrome blocks `fetch()` on `file://` URLs, so use the sidebar dropzone (**📁 Click to select file from disk**) or drag-and-drop any `.pmtiles` file to load it via the browser's native `FileReader` API.
@@ -116,9 +120,10 @@ pmtiles_viewer/
 ├── index.html        # Single-page MapLibre GL JS + PMTiles Studio
 ├── server.py         # Python HTTP server with Range and CORS headers
 ├── README.md         # This file
-└── debug/            # Headless test scripts
-    ├── README.md     # Debug script documentation
-    ├── test.js       # Puppeteer browser validation
-    ├── test_mvt.js   # Raw MVT protobuf decoder
-    └── package.json  # NPM dependencies (puppeteer, @mapbox/vector-tile, pbf)
+└── debug/            # Headless browser test
+    ├── README.md     # How to run it
+    ├── test.js       # Playwright test: loads the viewer on the fixture archive
+    ├── make_fixture.py  # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── fixtures/     # Small committed PMTiles archive
+    └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```
