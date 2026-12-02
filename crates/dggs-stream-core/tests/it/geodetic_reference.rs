@@ -1503,6 +1503,115 @@ fn categorical_ground_area_scan_matches_independent_integration_after_spill() {
 }
 
 #[test]
+fn categorical_ground_area_overlay_matches_continuous_overlay_of_class_indicators() {
+    use dggs_stream_core::aggregator::area_accumulator::AreaAccumulator;
+    use dggs_stream_core::aggregator::area_categorical::CategoricalAreaAccumulator;
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::transfer::{
+        scan_ground_area_categorical_overlay, scan_ground_area_overlay, TransferMode,
+    };
+    use std::collections::BTreeMap;
+
+    // Classes 1-3 in irregular patches at 50°N (NoData 9), and an indicator raster of
+    // class 2 with the same NoData pixels. Each cell's class areas must be what the
+    // continuous overlay measures on the same traced polygons.
+    let dir = TempDir::new().unwrap();
+    let classes = dir.path().join("classes.tif");
+    let indicator = dir.path().join("indicator.tif");
+    let (width, height) = (96, 64);
+    let class_of = |col: u32, row: u32| -> u8 {
+        if (col + 2 * row) % 11 == 0 {
+            9
+        } else {
+            1 + ((col / 5 + row / 3) % 3) as u8
+        }
+    };
+    for (path, value) in [
+        (
+            &classes,
+            &(|c, r| class_of(c, r)) as &dyn Fn(u32, u32) -> u8,
+        ),
+        (
+            &indicator,
+            &(|c, r| match class_of(c, r) {
+                9 => 9,
+                2 => 1,
+                _ => 0,
+            }),
+        ),
+    ] {
+        crate::helpers::TestGeoTiffBuilder::new(width, height)
+            .origin(10.0, 50.0)
+            .pixel_size_xy(0.01, 0.01)
+            .epsg(4326)
+            .gdal_nodata("9")
+            .write_fn(path, value)
+            .unwrap();
+    }
+    let mut config = MultiResolutionConfig::single(7);
+    config.transfer = TransferMode::OVERLAY;
+    let continuous = |path: &Path| -> BTreeMap<u64, AreaAccumulator> {
+        scan_ground_area_overlay(GeoTiffStreamReader::open(path).unwrap(), &config)
+            .unwrap()
+            .map(|row| {
+                let (_, id, acc) = row.unwrap();
+                (id, acc)
+            })
+            .collect()
+    };
+    let categorical =
+        |config: &MultiResolutionConfig| -> BTreeMap<u64, CategoricalAreaAccumulator> {
+            scan_ground_area_categorical_overlay(
+                GeoTiffStreamReader::open(&classes).unwrap(),
+                config,
+            )
+            .unwrap()
+            .map(|row| {
+                let (_, id, acc) = row.unwrap();
+                (id, acc)
+            })
+            .collect()
+        };
+    let values = continuous(&classes);
+    let class_2 = continuous(&indicator);
+    let cells = categorical(&config);
+    assert!(cells.len() > 20, "{} cells", cells.len());
+    assert_eq!(
+        cells.keys().collect::<Vec<_>>(),
+        values.keys().collect::<Vec<_>>()
+    );
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+    let mut mixed = 0;
+    for (id, acc) in &cells {
+        let value = &values[id];
+        assert!(close(acc.pixel_count(), value.pixel_count()), "{id:x}");
+        assert!(
+            close(acc.retained_area_m2(), value.retained_area_m2()),
+            "{id:x}"
+        );
+        let mut weighted = 0.0;
+        acc.class_areas()
+            .for_each_class(|class, area| weighted += class as f64 * area);
+        assert!(close(weighted, value.area_weighted_sum()), "{id:x}");
+        let area_2 = acc.class_areas().get_class_count(2);
+        assert!(close(area_2, class_2[id].area_weighted_sum()), "{id:x}");
+        mixed += usize::from(acc.class_areas().unique_classes() > 1);
+    }
+    assert!(mixed > 5, "only {mixed} cells hold several classes");
+
+    // Remapping 3 to 2 adds class 3's area to class 2's.
+    let mut remapped = config.clone();
+    remapped.remapper = Some(CategoryRemapper::parse("3: 2").unwrap().into_arc());
+    for (id, acc) in categorical(&remapped) {
+        let before = cells[&id].class_areas();
+        let want = before.get_class_count(2) + before.get_class_count(3);
+        assert!(close(acc.class_areas().get_class_count(2), want), "{id:x}");
+        assert_eq!(acc.class_areas().get_class_count(3), 0.0);
+        assert!(close(acc.retained_area_m2(), cells[&id].retained_area_m2()));
+    }
+}
+
+#[test]
 fn ground_area_scan_latches_weight_overflow() {
     use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
 

@@ -8,7 +8,7 @@ mod planning;
 mod workers;
 pub use accumulators::{Filters, TransferAccumulator};
 pub(crate) use ground_area::ground_area_overlay_tile;
-pub use ground_area::scan_ground_area_overlay;
+pub use ground_area::{scan_ground_area_categorical_overlay, scan_ground_area_overlay};
 
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
