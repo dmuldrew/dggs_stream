@@ -217,13 +217,15 @@ def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
     tables = [pa.table(stream(striped_gradient, 9, partition=s, ground_area=True)) for s in plan]
     partials = pa.concat_tables(t.filter(pc.is_valid(t.column("partial_state"))) for t in tables)
     assert partials.num_rows > 0
-    # Ground-area states are not continuous states.
+    # Ground-area states are not categorical states; an explicit kind is authoritative.
     with pytest.raises(RuntimeError):
-        dggs_stream.merge_partials(partials)
+        dggs_stream.merge_partials(partials, categorical=True)
     with pytest.raises(RuntimeError):
         dggs_stream.merge_partials(partials, ground_area=True, categorical=True)
     merged = dggs_stream.merge_partials(partials, ground_area=True)
     assert "area_weighted_mean" in merged.column_names
+    # Without a kind, the states' headers say which merge to run.
+    assert dggs_stream.merge_partials(partials).equals(merged)
     empty = dggs_stream.merge_partials([], ground_area=True, columns=["h3_index", "pixel_count"])
     assert empty.num_rows == 0
     assert empty.column_names == ["h3_index", "pixel_count"]

@@ -1,6 +1,11 @@
 # Local datum grids and ground-area weighting
 
-Status: implementation proposal; neither feature is implemented by this document.
+Status (see issue #129 for the current checklist):
+
+- Ground-area statistics are implemented for continuous scans of single-band, north-up EPSG:4326 rasters, by center assignment and weighted overlay, with partitioned merges in core, the CLI, DuckDB, Python and Spark. Categorical area fractions, quantiles, sub-pixel sampling, other CRSs and the DataFusion/SedonaDB and PostgreSQL adapters remain.
+- Local datum grids: a bounded single-subgrid NTv2 reader (`crs::ntv2`) is implemented and tested. It is not yet wired into CRS overrides or scans.
+
+The rest of this document is the original design.
 
 ## Constraints
 

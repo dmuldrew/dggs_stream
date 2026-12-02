@@ -501,6 +501,59 @@ pub enum PartialScanKind {
     GroundArea,
 }
 
+impl PartialScanKind {
+    /// The kind of scan that wrote an encoded partial state, from its header. Weighted
+    /// overlay partials are continuous.
+    pub fn of_state(bytes: &[u8]) -> Result<Self> {
+        use crate::aggregator::accumulator::ContinuousAccumulator;
+        use crate::aggregator::area_accumulator::AreaAccumulator;
+        use crate::aggregator::categorical::CategoricalAccumulator;
+        use crate::aggregator::multi_horizon::{partial_state_kind, PartialState};
+        if OverlayPartial::is_encoded(bytes) {
+            return Ok(Self::Continuous);
+        }
+        match partial_state_kind(bytes)? {
+            ContinuousAccumulator::KIND => Ok(Self::Continuous),
+            CategoricalAccumulator::KIND => Ok(Self::Categorical),
+            AreaAccumulator::KIND => Ok(Self::GroundArea),
+            kind => Err(DggsStreamError::InvalidParameter(format!(
+                "invalid partial state: unknown state kind {kind}"
+            ))),
+        }
+    }
+
+    /// The kind of every non-null state in the [`PARTIAL_STATE_COLUMN`] of `batches`, or
+    /// `None` when there is none. States of different kinds are refused: they cannot be
+    /// merged together.
+    pub fn of_batches(batches: &[RecordBatch]) -> Result<Option<Self>> {
+        let mut found = None;
+        for batch in batches {
+            let Some(ColumnArray::Binary { values, validity }) =
+                batch.column_by_name(PARTIAL_STATE_COLUMN)
+            else {
+                continue;
+            };
+            for (i, state) in values.iter().enumerate() {
+                if validity.as_ref().is_some_and(|v| !v[i]) {
+                    continue;
+                }
+                let kind = Self::of_state(state)?;
+                match found {
+                    None => found = Some(kind),
+                    Some(seen) if seen != kind => {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "partial states of different scan kinds ({seen:?} and {kind:?}) \
+                             cannot be merged together"
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
 /// Merge the partial rows of all partitions of a scan into final rows.
 ///
 /// Equivalent to [`merge_partial_batches_for`] with [`PartialScanKind::Categorical`] when

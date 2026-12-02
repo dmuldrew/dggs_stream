@@ -300,3 +300,32 @@ def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filter
         got = result.toArrow()
         assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
         assert_same_rows(keyed(got), keyed(want))
+
+
+@pytest.mark.parametrize("kind", ["categorical", "ground_area"])
+def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(
+    spark, terrain, land_cover, kind
+):
+    """With only the cell keys there is no column to recognise the scan kind by, so the
+    merge reads it from the partial states' headers (#313)."""
+    spark_ds.register(spark, pushdown=True)
+    path = land_cover if kind == "categorical" else terrain
+    columns = ["h3_index", "resolution"]
+    parts = (
+        spark.read.format("dggs_stream")
+        .option(kind, "true")
+        .option("resolutions", "8,9")
+        .option("columns", ",".join(columns))
+        .option("target_chunks", 8)
+        .load(path)
+    )
+    from pyarrow import compute as pc
+
+    assert pc.sum(pc.is_valid(parts.toArrow()["partial_state"])).as_py() > 0
+    parts.createOrReplaceTempView("key_only_parts")
+    got = spark.sql("SELECT * FROM dggs_stream_merge(TABLE(key_only_parts))").toArrow()
+    want = pa.table(dggs_stream.RasterArrowStream(path, resolutions=[8, 9], columns=columns, **{kind: True}))
+    def keys(table):
+        index = table["h3_index"].cast(pa.uint64(), safe=False).to_pylist()
+        return sorted(zip(table["resolution"].to_pylist(), index))
+    assert keys(got) == keys(want) and want.num_rows > 0
