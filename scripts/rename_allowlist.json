@@ -62,7 +62,22 @@
     "// of ordinary scans unchanged. Legacy `RH3PART1` files are not compatible:",
     "std::fs::write(&old, b\"RH3PART1\").unwrap();"
   ],
-  "crates/dggs-stream-core/src/aggregator/multi_horizon/partial.rs": [
-    "bytes[..4].copy_from_slice(b\"RH3P\");"
+  "crates/dggs-stream-core/tests/it/partitioned_scan.rs": [
+    "legacy[..4].copy_from_slice(b\"RH3P\");"
+  ],
+  "CHANGELOG.md": [
+    "- **Breaking:** partial-state magic is now `DGGP` instead of `RH3P`; regenerate saved partial states, including Python and Spark overlay partials, and use matching releases across workers. State layout and version are unchanged.",
+    "- **Breaking (binary IPC and partition files):** the eight-byte headers are now `DGGSIPC1` and `DGGSPRT1`, replacing `RH3IPC01` and `RH3PART1`. Regenerate old files and update readers and writers together. Payload layouts are unchanged; legacy headers are rejected.",
+    "- **Breaking (DuckDB export summaries):** `total_hexagons` is now `total_cells` and `hexagons_per_sec` is now `cells_per_sec` for all grids. Update SQL projections and clients consuming these summaries.",
+    "- **Breaking (Rust, DuckDB crate):** the categorical table-function callbacks in `dggs_stream_duckdb::functions::categorical_table_function` (also reachable through the `dggs_stream` facade) were renamed: `raster_h3_categorical_bind` → `h3_categorical_bind`, `raster_h3_categorical_init` → `h3_categorical_init`, `raster_h3_categorical_init_local` → `h3_categorical_init_local` and `raster_h3_categorical_scan` → `h3_categorical_scan`. Rust code that registers or calls these callbacks directly must use the new names. SQL function names are unchanged.",
+    "- **Renamed: raster_h3 is now dggs_stream.** The names you install, import or load changed; retired names are no longer supported:",
+    "- Rust crates `raster-h3-{core,cli,duckdb,python,pg,sedona}` → `dggs-stream-*` (directories `crates/dggs-stream-*`), the root crate `raster_h3` → `dggs_stream`. No alias (the crates are not published).",
+    "- Python distribution `raster-h3` → `dggs-stream`, module `raster_h3` → `dggs_stream`. The Spark data source is `spark.read.format(\"dggs_stream\")`. The SedonaDB binding `raster_h3_sedona` → `dggs_stream_sedona` (built from source; no alias).",
+    "- Python scans now use `scan_raster`, `read_raster`, and `RasterArrowStream` in place of `scan_raster_h3`, `read_raster_h3`, and `RasterH3ArrowStream`. Use `import dggs_stream` for all grids.",
+    "- CLI binaries `raster-h3-cli` → `dggs-stream-cli` and `raster-h3` → `dggs-stream`. The wheel installs `dggs-stream-cli`.",
+    "- **Breaking:** Environment variables `RASTER_H3_*` → `DGGS_STREAM_*`. Runtime, build and test variables no longer fall back to the former prefix. Update authentication, resource limits, DuckDB settings and Python library overrides to their `DGGS_STREAM_*` names.",
+    "- DuckDB extension `raster_h3` → `dggs_stream` (`LOAD dggs_stream`, `dggs_stream.duckdb_extension`, `libdggs_stream.{so,dylib,dll}`). **Breaking:** the former-name entry points `raster_h3_init_c_api`, `raster_h3_init` and `raster_h3_version` are no longer exported, so a copy named `raster_h3.duckdb_extension` no longer loads; use `LOAD dggs_stream` and `dggs_stream_version()`. The community-extension listing must be resubmitted under the new name.",
+    "- **Breaking:** PostgreSQL extension `raster_h3` → `dggs_stream` (`CREATE EXTENSION dggs_stream`, library `dggs_stream_pg`). Former-name control, install and upgrade scripts are removed. Existing former-name databases require a planned migration; see the [PostgreSQL guide](docs/engines/postgresql.md).",
+    "- Grid-specific SQL function names (`h3_raster_*`, `{grid}_*`, ...) retain their existing names, except DuckDB's `raster_h3(...)` alias of the continuous scan, which is removed (**breaking**: use `h3_raster_continuous_aggregate` or `h3_raster_continuous`). PMTiles metadata descriptions, log prefixes and profile reports now say `dggs_stream`."
   ]
 }
