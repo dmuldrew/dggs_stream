@@ -209,19 +209,27 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
         ffi_call("merge_partials", out_err, move || {
             let (_, batches) = owned.collect_batches()?;
             drop(owned);
-            // Without `categorical` or `ground_area`, merge the kind of scan the states come
-            // from (their header says), so key-only projections need neither. The kind is
-            // read before the options are parsed, so kind-specific options (a majority
-            // threshold, quantiles, mean bounds) are checked against it. An explicit kind
-            // stays authoritative and refuses states of another kind.
+            // A kind not given (`categorical`, `ground_area`, or both) is read from the
+            // states' headers, so key-only projections need neither. It is read before the
+            // options are parsed, so kind-specific options (a majority threshold, quantiles,
+            // mean bounds) are checked against it. A kind given stays authoritative and
+            // refuses states of another kind.
             let options_str = opt_cstr(options);
-            let inferred = if categorical == 0 && !ground_area_option(options_str.as_deref()) {
+            let explicit_ground_area = ground_area_option(options_str.as_deref());
+            let inferred = if categorical == 0 || !explicit_ground_area {
                 PartialScanKind::of_batches(&batches)?
             } else {
                 None
             };
-            let effective_categorical =
-                c_int::from(categorical != 0 || inferred == Some(PartialScanKind::Categorical));
+            let (inferred_categorical, inferred_ground_area) = match inferred {
+                Some(PartialScanKind::Categorical) => (true, false),
+                Some(PartialScanKind::GroundArea) => (false, true),
+                Some(PartialScanKind::GroundAreaCategorical) => (true, true),
+                Some(PartialScanKind::Continuous) | None => (false, false),
+            };
+            // A flag given wins; one left unset follows the states. States of another kind
+            // than the resulting one are refused by the merge.
+            let effective_categorical = c_int::from(categorical != 0 || inferred_categorical);
             let mut cfg = build_py_scan_config_v2(
                 c"merge".as_ptr(),
                 ptr::null(),
@@ -235,9 +243,7 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 -1,
                 options,
             )?;
-            if inferred == Some(PartialScanKind::GroundArea) {
-                cfg.ground_area = true;
-            }
+            cfg.ground_area |= inferred_ground_area;
             // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
             // (always appended by those scans) is accepted rather than unknown.
             let projection = PyRasterScanner::new(PyScanConfig {
@@ -247,9 +253,9 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             .resolve_projection()?;
             let mut config = MultiResolutionConfig::new(cfg.resolutions.clone());
             cfg.apply_cell_options(&mut config);
-            // `ground_area` in `options` selects ground-area partials (rejected with
-            // `categorical` by `resolve_projection`).
-            let kind = if cfg.ground_area {
+            let kind = if cfg.ground_area && cfg.categorical {
+                PartialScanKind::GroundAreaCategorical
+            } else if cfg.ground_area {
                 PartialScanKind::GroundArea
             } else if cfg.categorical {
                 PartialScanKind::Categorical

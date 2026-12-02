@@ -34,7 +34,9 @@ Options (all optional except the path), with the names and meanings of
     categorical          "true" for categorical aggregation (wide format)
     ground_area          "true" for ground-area-weighted center scans of one single-band
                          EPSG:4326 raster (`pixel_count`, `retained_area_m2`,
-                         `area_weighted_sum`, `area_weighted_mean`)
+                         `area_weighted_sum`, `area_weighted_mean`); with categorical,
+                         class areas (`majority_class`, `majority_area_m2`,
+                         `majority_fraction`, `unique_classes`, `class_areas_m2`)
     columns              comma-separated output columns (keep the grid's index and resolution)
     crs, nodata, bbox    CRS override, NoData override, "minx,miny,maxx,maxy" in WGS84
     transfer             assign_centers (default) or overlay (single-band continuous)
@@ -487,11 +489,16 @@ _GROUND_AREA_COLUMNS = (
     "retained_area_m2",
     "area_weighted_sum",
     "area_weighted_mean",
+    "majority_area_m2",
+    "class_areas_m2",
 )
 
-# Columns found only in the categorical (wide) schema, so a projection naming any of them
-# is a categorical scan. Partitioned scans do not produce the long format.
+# Columns found only in the categorical (wide) schemas, so a projection naming any of them
+# is a categorical scan (a categorical ground-area scan names ground-area columns too).
+# Partitioned scans do not produce the long format.
 _CATEGORICAL_COLUMNS = (
+    "majority_area_m2",
+    "class_areas_m2",
     "majority_class",
     "majority_fraction",
     "majority_count",

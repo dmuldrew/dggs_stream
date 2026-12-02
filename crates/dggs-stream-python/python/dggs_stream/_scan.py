@@ -106,7 +106,10 @@ def scan_raster(
     - `band`: 1-indexed band to aggregate (default 1).
     - `ground_area=True`: weight continuous values by WGS84 ground area. With `transfer="overlay"`,
       each cell receives the area of its intersection with each valid pixel.
-      Requires one north-up, single-band EPSG:4326 raster.
+      Requires one north-up, single-band EPSG:4326 raster. With `categorical=True`, each
+      class receives its pixels' ground area instead: `pixel_count`, `retained_area_m2`,
+      `majority_class`, `majority_area_m2`, `majority_fraction` (the majority class's share
+      of retained area), `unique_classes` and `class_areas_m2` (JSON of class areas in m²).
     - `bands`: select ordered bands from one raster, e.g. `[3, 1]` for
       `band_3_mean` and `band_1_mean` in a continuous center-assignment scan.
     - `aggregation_budget_mb`, `decode_budget_mb`: positive whole MiB. The aggregation
@@ -199,7 +202,22 @@ def scan_raster(
         from polars.io.plugins import register_io_source  # type: ignore
 
         # Build Polars schema from field names
-        if ground_area:
+        if ground_area and categorical:
+            stream.__arrow_c_schema__()
+            pl_schema = {
+                index_col: pl.UInt64,
+                hex_col: pl.String,
+                "resolution": pl.UInt8,
+                "pixel_count": pl.Float64,
+                "retained_area_m2": pl.Float64,
+                "majority_class": pl.Int64,
+                "majority_area_m2": pl.Float64,
+                "majority_fraction": pl.Float64,
+                "unique_classes": pl.Int64,
+                "class_areas_m2": pl.String,
+                "wkb": pl.Binary,
+            }
+        elif ground_area:
             stream.__arrow_c_schema__()
             pl_schema = {
                 index_col: pl.UInt64,
