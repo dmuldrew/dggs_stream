@@ -49,7 +49,8 @@ function freePort() {
 
 async function startServer(port) {
   const python = process.env.PYTHON || 'python3';
-  const server = spawn(python, [path.join(REPO, 'pmtiles_viewer', 'server.py'), String(port)], {
+  // Loopback only: the server exposes the whole checkout.
+  const server = spawn(python, [path.join(REPO, 'pmtiles_viewer', 'server.py'), String(port), '127.0.0.1'], {
     cwd: REPO,
     stdio: ['ignore', 'ignore', process.env.VERBOSE ? 'inherit' : 'ignore'],
   });

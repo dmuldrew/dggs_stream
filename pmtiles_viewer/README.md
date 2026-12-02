@@ -37,6 +37,10 @@ docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmt
 python3 pmtiles_viewer/server.py 8080
 ```
 
+The server listens on every interface by default, as a container needs, and serves the
+whole repository. Add a host to keep it on this machine:
+`python3 pmtiles_viewer/server.py 8080 127.0.0.1`.
+
 ### Offline Drag-and-Drop (No Server)
 
 Open `pmtiles_viewer/index.html` directly in your browser. Chrome blocks `fetch()` on `file://` URLs, so use the sidebar dropzone (**📁 Click to select file from disk**) or drag-and-drop any `.pmtiles` file to load it via the browser's native `FileReader` API.
