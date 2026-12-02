@@ -1600,13 +1600,13 @@ fn categorical_ground_area_scans_match_the_core_reader() {
                 |c: usize, r: usize| *(chunk.vectors[c].data.as_ptr() as *const i64).add(r);
             let u64_at = |c: usize, r: usize| *chunk.vectors[c].data.as_ptr().add(r);
             let u8_at = |c: usize, r: usize| *(chunk.vectors[c].data.as_ptr() as *const u8).add(r);
-            for r in 0..chunk.size {
+            for (r, json) in chunk.vectors[0].strings[..chunk.size].iter().enumerate() {
                 got.push((
                     u64_at(1, r),
                     u8_at(8, r),
                     [f64_at(3, r), f64_at(4, r), f64_at(5, r), f64_at(6, r)],
                     [i64_at(2, r), i64_at(7, r)],
-                    String::from_utf8(chunk.vectors[0].strings[r].clone()).unwrap(),
+                    String::from_utf8(json.clone()).unwrap(),
                 ));
             }
         }
