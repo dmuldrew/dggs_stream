@@ -73,7 +73,6 @@ import pyarrow as pa
 import dggs_stream
 
 from ._options import _normalize_grid
-# Columns that mark a ground-area or categorical scan (shared with `merge_partials`).
 from ._partitions import _CATEGORICAL_COLUMNS, _GROUND_AREA_COLUMNS
 
 SHORT_NAME = "dggs_stream"
