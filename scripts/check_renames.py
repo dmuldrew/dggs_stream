@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERN = re.compile(r"raster[_-]h3|RH3IPC|RH3PART|RH3P|total_hexagons|hexagons_per_sec", re.IGNORECASE)
-EXEMPT = {"CHANGELOG.md", "scripts/rename_allowlist.json", "scripts/check_renames.py"}
+EXEMPT = {"scripts/rename_allowlist.json", "scripts/check_renames.py"}
 
 
 def main():
@@ -29,6 +29,12 @@ def main():
             lines = data.decode("utf-8").splitlines()
         except UnicodeDecodeError:
             continue
+        if name == "CHANGELOG.md":
+            headings = [i for i, line in enumerate(lines) if line.startswith("## ")]
+            if not headings or lines[headings[0]] != "## [Unreleased]":
+                errors.append("CHANGELOG.md: missing initial Unreleased section")
+            elif len(headings) > 1:
+                lines = lines[:headings[1]]
         remaining = collections.Counter(allowed.get(name, []))
         for number, line in enumerate(lines, 1):
             if PATTERN.search(line):
