@@ -15,7 +15,7 @@ use dggs_stream_core::columnar::{
 use dggs_stream_python::{
     dggs_stream_py_create_arrow_schema_partitioned, dggs_stream_py_create_arrow_stream_partitioned,
     dggs_stream_py_free_arrow_schema, dggs_stream_py_free_string, dggs_stream_py_merge_partials,
-    dggs_stream_py_plan_partitions,
+    dggs_stream_py_merge_partials_v2, dggs_stream_py_plan_partitions,
 };
 
 use crate::c_abi::{take_err, Scan};
@@ -336,6 +336,89 @@ fn merge_infers_the_scan_kind_from_the_states() {
     .unwrap();
     let err = merge(vec![mixed], key_schema(), false).unwrap_err();
     assert!(err.contains("different scan kinds"), "{err}");
+}
+
+/// Merge through the `_v2` entry point with `options` JSON and no `categorical` flag.
+fn merge_with_options(
+    partials: Vec<RecordBatch>,
+    options: &str,
+) -> Result<Vec<RecordBatch>, String> {
+    let mut input = ArrowArrayStream::from_iterator(key_schema(), partials.into_iter().map(Ok));
+    let options = CString::new(options).unwrap();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: `input` is a valid stream that the call moves out; `options` is NUL-terminated.
+    let out = unsafe {
+        dggs_stream_py_merge_partials_v2(&mut input, 0, ptr::null(), options.as_ptr(), &mut err)
+    };
+    // SAFETY: `err` was set by the library or left NULL.
+    if let Some(msg) = unsafe { take_err(err) } {
+        return Err(msg);
+    }
+    // SAFETY: a non-null result is a boxed, unreleased stream owned by us.
+    let mut out = unsafe { Box::from_raw(out) };
+    // SAFETY: `out` is the valid, unreleased stream returned above.
+    unsafe { out.collect_batches() }
+        .map(|(_, b)| b)
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn inferred_categorical_merges_check_options_as_categorical() {
+    // Key-only categorical states merged without `categorical`: the options are checked
+    // against the kind the headers name, so a majority threshold applies and continuous
+    // options are refused, as for an explicit categorical merge.
+    use dggs_stream_core::aggregator::categorical::CategoricalAccumulator;
+    use dggs_stream_core::aggregator::multi_horizon::encode_partial_state;
+    let state = |classes: &[i64]| {
+        let mut acc = CategoricalAccumulator::new();
+        for &class in classes {
+            acc.update(class);
+        }
+        encode_partial_state(&acc)
+    };
+    let (clear, split) = (0x8928308280fffff_u64, 0x8928308280bffff_u64);
+    let batch = || {
+        RecordBatch::try_new(
+            key_schema(),
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![9, 9],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![clear, split],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    // Majority fractions 0.75 and 0.5.
+                    values: vec![state(&[1, 1, 1, 2]), state(&[1, 2])],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let merged = merge_with_options(vec![batch()], r#"{"min_majority_fraction":0.6}"#).unwrap();
+    let mut keys = Vec::new();
+    for b in &merged {
+        let Some(ColumnArray::UInt64 { values, .. }) = b.column_by_name("h3_index") else {
+            panic!("h3_index column");
+        };
+        keys.extend_from_slice(values);
+    }
+    assert_eq!(keys, [clear]);
+
+    for (options, refused) in [
+        (r#"{"quantiles":"0.5"}"#, "quantiles"),
+        (r#"{"min_mean":1.0}"#, "min_mean"),
+        (r#"{"max_mean":1.0}"#, "max_mean"),
+    ] {
+        let err = merge_with_options(vec![batch()], options).unwrap_err();
+        assert!(
+            err.contains(refused) && err.contains("continuous scans only"),
+            "{err}"
+        );
+    }
 }
 
 #[test]

@@ -11,12 +11,12 @@ use dggs_stream_core::columnar::{
 };
 
 use crate::config::PyScanConfig;
-use crate::ffi::args::{build_py_scan_config_v2, placeholder_partition};
+use crate::ffi::args::{build_py_scan_config_v2, ground_area_option, placeholder_partition};
 use crate::ffi::v2::{
     batch_reader_from_config, dggs_stream_py_create_arrow_schema_v2,
     dggs_stream_py_plan_partitions_v2, with_scan_config, PartitionRequirement,
 };
-use crate::ffi::{ffi_call, set_c_err};
+use crate::ffi::{ffi_call, opt_cstr, set_c_err};
 use crate::scanner::{PyBatchReader, PyRasterScanner};
 
 /// Plan the partitions of a raster scan: a JSON array of partition objects, each of which
@@ -209,10 +209,23 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
         ffi_call("merge_partials", out_err, move || {
             let (_, batches) = owned.collect_batches()?;
             drop(owned);
+            // Without `categorical` or `ground_area`, merge the kind of scan the states come
+            // from (their header says), so key-only projections need neither. The kind is
+            // read before the options are parsed, so kind-specific options (a majority
+            // threshold, quantiles, mean bounds) are checked against it. An explicit kind
+            // stays authoritative and refuses states of another kind.
+            let options_str = opt_cstr(options);
+            let inferred = if categorical == 0 && !ground_area_option(options_str.as_deref()) {
+                PartialScanKind::of_batches(&batches)?
+            } else {
+                None
+            };
+            let effective_categorical =
+                c_int::from(categorical != 0 || inferred == Some(PartialScanKind::Categorical));
             let mut cfg = build_py_scan_config_v2(
                 c"merge".as_ptr(),
                 ptr::null(),
-                categorical,
+                effective_categorical,
                 ptr::null(),
                 ptr::null(),
                 0,
@@ -222,15 +235,8 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 -1,
                 options,
             )?;
-            // Without `categorical` or `ground_area`, merge the kind of scan the states come
-            // from (their header says), so key-only projections need neither. An explicit
-            // kind stays authoritative and refuses states of another kind.
-            if !cfg.categorical && !cfg.ground_area {
-                match PartialScanKind::of_batches(&batches)? {
-                    Some(PartialScanKind::Categorical) => cfg.categorical = true,
-                    Some(PartialScanKind::GroundArea) => cfg.ground_area = true,
-                    Some(PartialScanKind::Continuous) | None => {}
-                }
+            if inferred == Some(PartialScanKind::GroundArea) {
+                cfg.ground_area = true;
             }
             // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
             // (always appended by those scans) is accepted rather than unknown.
