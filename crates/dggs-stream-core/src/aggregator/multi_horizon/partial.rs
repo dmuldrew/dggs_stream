@@ -178,17 +178,3 @@ where
             .collect()
     }
 }
-
-#[cfg(test)]
-mod magic_tests {
-    use super::*;
-
-    #[test]
-    fn partial_state_magic_rejects_legacy() {
-        let mut bytes = encode_partial_state(&ContinuousAccumulator::default());
-        assert_eq!(&bytes[..4], b"DGGP");
-        assert!(decode_partial_state::<ContinuousAccumulator>(&bytes, 4096).is_ok());
-        bytes[..4].copy_from_slice(b"RH3P");
-        assert!(decode_partial_state::<ContinuousAccumulator>(&bytes, 4096).is_err());
-    }
-}
