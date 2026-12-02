@@ -400,7 +400,8 @@ scans' `categorical`, `columns`, `quantiles` and filters (`min_count`, `min_mean
 same filters; options that act on pixels (`remap`, `band`, `sampling`, ...) are already
 applied to the partial states. For `ground_area=True` center scans, pass
 `ground_area=True` to `merge_partials` too: merged rows get the ground-area columns, and the
-merge fails if a merged cell's statistics overflow. With Spark,
+merge fails if a merged cell's statistics overflow (the Spark data source takes the same
+`ground_area` option). With Spark,
 scan one spec per task (`mapInArrow`), then `repartition("h3_index")` the partial rows and
 merge each group with `mapInArrow` as well. On Spark 4.0+, `dggs_stream.spark` wraps all of
 this as a data source (`spark.read.format("dggs_stream")`); see

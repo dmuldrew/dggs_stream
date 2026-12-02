@@ -577,7 +577,9 @@ Ground-area center scans partition the same way, with the same plan: scan with
 (CLI), and merge their partial rows with `merge_partials(partials, ground_area=True)`,
 `h3_merge_ground_area_partials(partial_state)` or `merge` (CLI partition files record the scan
 kind). In Rust, merge with `GroundAreaKernel::partial_merger(&config)`. Ground-area overlay has
-no partial states and refuses `partition`; Spark and SedonaDB have no ground-area scans yet.
+no partial states and refuses `partition`. Spark takes `ground_area` too (data source option,
+`dggs_stream.spark.merge_partials(..., ground_area=True)`, and `dggs_stream_merge`, which
+recognises the columns); SedonaDB has no ground-area scans yet.
 
 To round merged cells as a scan with `decimals` rounds its other rows, give the merge the
 same value: `merge_partials(..., decimals=2)` in Python, or the second argument of DuckDB's
