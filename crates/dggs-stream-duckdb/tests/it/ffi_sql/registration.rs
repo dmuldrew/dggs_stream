@@ -80,16 +80,28 @@ fn test_extension_init_and_registration_completeness() {
         .iter()
         .map(|f| f.name.as_str())
         .collect();
+    // Each merge has a plain overload and one taking the scan's `decimals`.
     assert_eq!(
         merges,
         [
             "h3_merge_partials",
+            "h3_merge_partials",
             "h3_merge_categorical_partials",
+            "h3_merge_categorical_partials",
+            "h3_merge_ground_area_partials",
             "h3_merge_ground_area_partials"
         ]
     );
+    for pair in con.aggregate_functions.chunks(2) {
+        assert_eq!(pair[0].params, [DuckDBType::Blob], "{}", pair[0].name);
+        assert_eq!(
+            pair[1].params,
+            [DuckDBType::Blob, DuckDBType::BigInt],
+            "{}",
+            pair[1].name
+        );
+    }
     for f in &con.aggregate_functions {
-        assert_eq!(f.params, [DuckDBType::Blob]);
         assert_eq!(f.ret, DuckDBType::Struct);
         assert!(f.has_functions && f.has_destructor, "{}", f.name);
     }

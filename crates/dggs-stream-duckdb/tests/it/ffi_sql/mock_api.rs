@@ -163,6 +163,86 @@ pub unsafe extern "C" fn duckdb_register_aggregate_function(
     }
 }
 
+/// A mock aggregate function set: its name and the overloads added so far.
+struct MockAggregateFunctionSet {
+    name: String,
+    functions: Vec<RegisteredAggregateFn>,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn duckdb_create_aggregate_function_set(
+    name: *const c_char,
+) -> duckdb_aggregate_function_set {
+    // SAFETY: test mock of the DuckDB C API: C strings passed in are NUL-terminated.
+    unsafe {
+        Box::into_raw(Box::new(MockAggregateFunctionSet {
+            name: CStr::from_ptr(name).to_string_lossy().into_owned(),
+            functions: Vec::new(),
+        })) as duckdb_aggregate_function_set
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn duckdb_destroy_aggregate_function_set(
+    set: *mut duckdb_aggregate_function_set,
+) {
+    // SAFETY: test mock: a handle freed here came from this mock's own `Box::into_raw`,
+    // and the out-pointer is nulled so it cannot be freed twice.
+    unsafe {
+        if !set.is_null() && !(*set).is_null() {
+            drop(Box::from_raw(*set as *mut MockAggregateFunctionSet));
+            *set = ptr::null_mut();
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn duckdb_add_aggregate_function_to_set(
+    set: duckdb_aggregate_function_set,
+    function: duckdb_aggregate_function,
+) -> DuckDBState {
+    // SAFETY: test mock: `set` is a live `MockAggregateFunctionSet` and `function` a live
+    // mock aggregate, neither otherwise referenced during the call.
+    unsafe {
+        let set = &mut *(set as *mut MockAggregateFunctionSet);
+        let f = mock_agg(function);
+        set.functions.push(RegisteredAggregateFn {
+            name: f.name.clone(),
+            params: f.params.clone(),
+            ret: f.ret.unwrap_or(DuckDBType::Invalid),
+            has_functions: f.has_functions,
+            has_destructor: f.has_destructor,
+        });
+        DuckDBState::Success
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn duckdb_register_aggregate_function_set(
+    con: duckdb_connection,
+    set: duckdb_aggregate_function_set,
+) -> DuckDBState {
+    // SAFETY: test mock: `con` is a live `MockConnection` and `set` a live
+    // `MockAggregateFunctionSet`.
+    unsafe {
+        let c = &mut *(con as *mut MockConnection);
+        let set = &*(set as *const MockAggregateFunctionSet);
+        // Every overload must carry the set's name, as DuckDB requires.
+        if set.functions.iter().any(|f| f.name != set.name) {
+            return DuckDBState::Error;
+        }
+        c.aggregate_functions
+            .extend(set.functions.iter().map(|f| RegisteredAggregateFn {
+                name: f.name.clone(),
+                params: f.params.clone(),
+                ret: f.ret,
+                has_functions: f.has_functions,
+                has_destructor: f.has_destructor,
+            }));
+        DuckDBState::Success
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn duckdb_create_list_type(
     _child: duckdb_logical_type,
@@ -1139,6 +1219,10 @@ fn install_mock_api_locked() {
         duckdb_aggregate_function_set_functions,
         duckdb_aggregate_function_set_destructor,
         duckdb_register_aggregate_function,
+        duckdb_create_aggregate_function_set,
+        duckdb_destroy_aggregate_function_set,
+        duckdb_add_aggregate_function_to_set,
+        duckdb_register_aggregate_function_set,
         duckdb_add_scalar_function_to_set,
         duckdb_create_scalar_function,
         duckdb_create_scalar_function_set,

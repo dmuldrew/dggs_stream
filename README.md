@@ -572,6 +572,20 @@ FROM partial_rows GROUP BY h3_index, resolution;   -- cell.mean, cell.count, ...
 From a shell, `dggs-stream-cli plan` / `ipc --partition` / `merge` fan out with `xargs -P`
 or batch jobs ([CLI guide](docs/engines/cli.md#partitioned-scans)).
 
+Ground-area center scans partition the same way, with the same plan: scan with
+`ground_area=True` (Python), `ground_area := true` (DuckDB) or `ipc --ground-area --partition`
+(CLI), and merge their partial rows with `merge_partials(partials, ground_area=True)`,
+`h3_merge_ground_area_partials(partial_state)` or `merge` (CLI partition files record the scan
+kind). In Rust, merge with `GroundAreaKernel::partial_merger(&config)`. Ground-area overlay has
+no partial states and refuses `partition`; Spark and SedonaDB have no ground-area scans yet.
+
+To round merged cells as a scan with `decimals` rounds its other rows, give the merge the
+same value: `merge_partials(..., decimals=2)` in Python, or the second argument of DuckDB's
+merge aggregates (`h3_merge_partials(partial_state, 2)`); the CLI `merge` reads it from the
+partition files. Without it, Python and DuckDB return unrounded statistics. DuckDB's
+aggregates apply no value filters, so filter merged rows there yourself, on the unrounded
+statistics, as the scans do.
+
 In Rust the same steps are `plan_partitions`, `MultiResolutionConfig::partition` and
 `PartialMerger` (DataFusion providers: `plan_partitions` / `with_partition`). See
 [Partitioned scans](docs/engines/core.md#partitioned-scans) and the

@@ -514,9 +514,15 @@ FROM (SELECT h3_index, resolution, h3_merge_partials(partial_state) AS cell
 
 `h3_merge_categorical_partials` does the same for categorical scans, returning
 `majority_class`, `majority_fraction`, `majority_count`, `unique_classes`, `total_count`,
-`histogram`, `shannon_entropy`, `entropy` and `distinct_classes`. Value filters
+`histogram`, `shannon_entropy`, `entropy` and `distinct_classes`. If the scans set
+`decimals`, pass the same value as the aggregates' second argument, e.g.
+`h3_merge_partials(partial_state, 2)`: merged cells are then rounded as the scan rounds its
+other rows (means, spreads, extremes, sums, fractions, entropies and areas, but not counts).
+Without it the aggregates return unrounded statistics. Value filters
 (`min_count`, `min_mean`, ...) on a partitioned scan apply to final rows only; filter the
-merged rows for the same result. `partition` cannot be combined with `quantiles` or the long
+merged rows for the same result. The scans filter before rounding, so test the bounds on the
+one-argument form (e.g. `HAVING h3_merge_partials(partial_state).mean >= 20`) and take the
+values from the rounded one: a rounded mean of 20 can come from 19.6. `partition` cannot be combined with `quantiles` or the long
 categorical format, and table function arguments are constants, so the fan-out over specs
 runs in the client or orchestrator. See [Partitioned scans](core.md#partitioned-scans).
 
@@ -533,6 +539,7 @@ SELECT h3_index, resolution, cell.pixel_count, cell.retained_area_m2,
        cell.area_weighted_sum, cell.area_weighted_mean
 FROM (SELECT h3_index, resolution, h3_merge_ground_area_partials(partial_state) AS cell
       FROM 'out/*.parquet' WHERE partial_state IS NOT NULL GROUP BY ALL);
+-- Scans run with decimals := 0? Merge with h3_merge_ground_area_partials(partial_state, 0).
 ```
 
 ## Client Languages (Python, Node.js, R)
