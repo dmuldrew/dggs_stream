@@ -73,6 +73,8 @@ import pyarrow as pa
 import dggs_stream
 
 from ._options import _normalize_grid
+# Columns that mark a ground-area or categorical scan (shared with `merge_partials`).
+from ._partitions import _CATEGORICAL_COLUMNS, _GROUND_AREA_COLUMNS
 
 SHORT_NAME = "dggs_stream"
 
@@ -480,35 +482,6 @@ def merge_partials(
         edges = df.filter(df[state].isNotNull())
         return finals.unionByName(edges.repartition(index_col).mapInArrow(merge, out_schema))
     return df.repartition(index_col).mapInArrow(merge, out_schema)
-
-
-# Columns found only in the ground-area schema, so a projection naming any of them is a
-# ground-area scan.
-_GROUND_AREA_COLUMNS = (
-    "pixel_count",
-    "retained_area_m2",
-    "area_weighted_sum",
-    "area_weighted_mean",
-    "majority_area_m2",
-    "class_areas_m2",
-)
-
-# Columns found only in the categorical (wide) schemas, so a projection naming any of them
-# is a categorical scan (a categorical ground-area scan names ground-area columns too).
-# Partitioned scans do not produce the long format.
-_CATEGORICAL_COLUMNS = (
-    "majority_area_m2",
-    "class_areas_m2",
-    "majority_class",
-    "majority_fraction",
-    "majority_count",
-    "unique_classes",
-    "total_count",
-    "histogram",
-    "shannon_entropy",
-    "entropy",
-    "distinct_classes",
-)
 
 
 class RasterMerge:

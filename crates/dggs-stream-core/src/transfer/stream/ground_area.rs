@@ -164,6 +164,16 @@ impl GroundAreaStats for CategoricalAreaAccumulator {
         m2: f64,
         remapper: Option<&CategoryRemapper>,
     ) -> Result<()> {
+        // Windows hold samples as f64, which is exact for class IDs up to 2^53 in
+        // magnitude; past that, distinct 64-bit classes could share one value and so one
+        // class area. Refuse them (center assignment reads native classes exactly).
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        if !(value.abs() < EXACT) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "categorical ground-area overlay cannot tell class {value} from its \
+                 neighbours: class IDs must be below 2^53 in magnitude; use center assignment"
+            )));
+        }
         // As the categorical overlay maps a stored value to its class.
         let class = value.round() as i64;
         match remapper {
@@ -958,6 +968,23 @@ mod tests {
                 "{id:x} sum_w2"
             );
         }
+    }
+
+    #[test]
+    fn categorical_overlay_refuses_classes_a_window_cannot_hold_exactly() {
+        // Window samples are f64: exact below 2^53, where neighbouring 64-bit classes
+        // would otherwise share one class area.
+        let limit = 9_007_199_254_740_992.0f64;
+        let mut acc = CategoricalAreaAccumulator::default();
+        for class in [limit - 1.0, -(limit - 1.0), 7.0] {
+            acc.add_overlap(class, 1.0, 2.0, None).unwrap();
+        }
+        assert_eq!(acc.class_areas().unique_classes(), 3);
+        for class in [limit, -limit, 1e300, f64::NAN] {
+            let err = acc.add_overlap(class, 1.0, 2.0, None).unwrap_err();
+            assert!(err.to_string().contains("2^53"), "{class}: {err}");
+        }
+        assert_eq!(acc.pixel_count(), 3.0);
     }
 
     #[test]

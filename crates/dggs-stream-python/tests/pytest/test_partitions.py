@@ -255,6 +255,21 @@ def test_categorical_ground_area_merges_infer_the_missing_kind(dggs_stream, stri
     with pytest.raises(RuntimeError, match="continuous"):
         dggs_stream.merge_partials(partials, min_mean=1.0)
 
+    # Without partial rows the states cannot say the kind; the scan's columns do, so an
+    # empty merge keeps the schema of the partitions' final rows.
+    one = pa.table(
+        dggs_stream.RasterArrowStream(
+            striped_classes, 9, partition=plan[0], ground_area=True, categorical=True
+        )
+    )
+    empty = one.filter(pc.is_valid(one.column("partial_state"))).slice(0, 0)
+    finals = one.filter(pc.is_null(one.column("partial_state"))).drop(["partial_state"])
+    for kwargs in ({}, {"ground_area": True}, {"categorical": True}):
+        merged = dggs_stream.merge_partials(empty, **kwargs)
+        assert merged.num_rows == 0
+        assert merged.schema == finals.schema, kwargs
+        pa.concat_tables([finals, merged])
+
 
 def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
     spec = dggs_stream.plan_partitions(striped_gradient, target_chunks=4)[0]
