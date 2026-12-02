@@ -28,7 +28,7 @@ docker compose up -d viewer       # detached
 ### Standalone Docker
 
 ```bash
-docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmtiles_viewer/server.py 8080
+docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmtiles_viewer/server.py 8080 0.0.0.0
 ```
 
 ### Local Python Server
@@ -37,9 +37,9 @@ docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmt
 python3 pmtiles_viewer/server.py 8080
 ```
 
-The server listens on every interface by default, as a container needs, and serves the
-whole repository. Add a host to keep it on this machine:
-`python3 pmtiles_viewer/server.py 8080 127.0.0.1`.
+The server serves the whole repository, so it listens on this machine only
+(`127.0.0.1`) by default. To reach it from other machines, or from outside a container,
+pass a host: `python3 pmtiles_viewer/server.py 8080 0.0.0.0`.
 
 ### Offline Drag-and-Drop (No Server)
 
