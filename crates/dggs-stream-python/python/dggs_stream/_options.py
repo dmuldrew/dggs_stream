@@ -87,7 +87,7 @@ _STR_OPTIONS = (
     "histogram_weight",
     "histogram_normalize",
 )
-_BOOL_OPTIONS = ("ground_area", "overlay_weighted", "mass_preserve")
+_BOOL_OPTIONS = ("ground_area", "categorical", "overlay_weighted", "mass_preserve")
 _FLOAT_OPTIONS = (
     "valid_coverage_threshold",
     "min_count",
