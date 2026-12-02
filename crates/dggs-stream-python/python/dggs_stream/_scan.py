@@ -338,7 +338,10 @@ def scan_raster(
                 remaining = n_rows
             options = dict(extra)
             scan_resolutions: Union[int, str, Sequence[int]] = resolutions
-            if predicate is not None:
+            # An explicit `limit` caps the scan's own rows, before any filter on the frame:
+            # narrowing the scan by the filter would let later rows into the prefix. Polars
+            # then applies the whole predicate to the limited rows below.
+            if predicate is not None and limit is None:
                 pushed = _pushdown_bounds(predicate, categorical, format, GRIDS[grid])
                 if options.get("decimals") is not None:
                     # The engine's statistic bounds compare unrounded values, so a row

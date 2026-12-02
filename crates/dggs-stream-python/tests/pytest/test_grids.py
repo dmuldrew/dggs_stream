@@ -901,6 +901,35 @@ def test_categorical_ground_area_arrow_and_polars(dggs_stream, tmp_path, transfe
     assert actual.rows() == df.filter(pl.col("majority_fraction") >= 0.6).select(columns).rows()
 
 
+@pytest.mark.parametrize(
+    ("kind", "column", "bound"),
+    [
+        ({"categorical": True, "ground_area": True}, "majority_fraction", 0.9),
+        ({"categorical": True}, "majority_fraction", 0.9),
+        ({}, "mean", 10.0),
+    ],
+    ids=["categorical-ground-area", "categorical", "continuous"],
+)
+def test_scan_limit_caps_rows_before_a_frame_filter(dggs_stream, tmp_path, kind, column, bound):
+    # `limit` takes the scan's first rows; a filter on the frame then narrows those rows.
+    # Pushing the filter into the scan would let later rows into the prefix.
+    from conftest import class_value, write_geotiff
+
+    path = tmp_path / "raster.tif"
+    if kind:
+        write_geotiff(path, 64, 48, class_value, dtype="u8")
+    else:
+        write_geotiff(path, 64, 48, gradient_value)
+    full = dggs_stream.scan_raster(path, 9, **kind).collect()
+    assert full.filter(pl.col(column) >= bound).height > 0
+    for limit in (1, 3, 10):
+        want = full.head(limit).filter(pl.col(column) >= bound)
+        got = dggs_stream.scan_raster(path, 9, limit=limit, **kind).filter(
+            pl.col(column) >= bound
+        ).collect()
+        assert got.rows() == want.rows(), limit
+
+
 # Cell counts from DuckDB ground-area overlay on the same masked fixture at 50% coverage.
 @pytest.mark.parametrize(("grid", "cell_count"), [("h3", 137), ("a5", 93), ("s2", 45), ("healpix", 75)])
 def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_count):
