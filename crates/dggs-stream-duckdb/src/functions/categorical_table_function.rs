@@ -16,9 +16,15 @@ use crate::functions::partition_functions::{
     PARTIAL_STATE_COLUMN,
 };
 use crate::functions::raster_table::{self, add_geom_column, RasterTable, ScanContext};
+use crate::functions::table_function::{
+    add_batch_columns, ground_area_projection, scan_columns, GroundAreaGlobal,
+};
 use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
+use dggs_stream_core::columnar::ground_area::{
+    categorical_ground_area_schema, GroundAreaBatchReader,
+};
 use dggs_stream_core::columnar::{
     categorical_long_output_columns, categorical_wide_output_columns, OutputColumn,
 };
@@ -40,9 +46,17 @@ pub struct CategoricalRasterBindData {
     pub histogram: Option<dggs_stream_core::histogram::HistogramSpec>,
     /// `partition`: scan one partition of a plan (wide format), adding `partial_state`.
     pub partition: Option<ScanPartition>,
+    /// `ground_area`: weigh classes by WGS84 pixel area (`categorical_ground_area_schema`).
+    pub ground_area: bool,
 }
 
-pub struct CategoricalRasterGlobalData {
+/// Global scan state: the categorical horizon scan, or a categorical ground-area scan.
+pub enum CategoricalRasterGlobalData {
+    Horizon(Box<CategoricalHorizonGlobal>),
+    GroundArea(Box<GroundAreaGlobal>),
+}
+
+pub struct CategoricalHorizonGlobal {
     pub grid: GridKind,
     pub streamer: Mutex<MultiCategoricalHorizonStreamer>,
     pub record_queue: ConcurrentRecordQueue<ScanRow<MultiCategoricalRecord>>,
@@ -89,6 +103,7 @@ impl RasterTable for CategoricalTable {
             add_named_parameter(tf, "histogram_weight", DuckDBType::Varchar);
             add_named_parameter(tf, "histogram_normalize", DuckDBType::Varchar);
             add_named_parameter(tf, "partition", DuckDBType::Varchar);
+            add_named_parameter(tf, "ground_area", DuckDBType::Boolean);
         }
     }
 
@@ -144,6 +159,55 @@ impl RasterTable for CategoricalTable {
             return None;
         }
 
+        let ground_area = bind.get_named_bool("ground_area").unwrap_or(false);
+        if ground_area {
+            use dggs_stream_core::transfer::TransferMode;
+            if format != CategoricalOutputFormat::Wide || histogram.is_some() {
+                bind.set_error(
+                    "ground_area requires the wide categorical format without a histogram",
+                );
+                return None;
+            }
+            if common.resolved_paths.len() != 1 {
+                bind.set_error("ground_area requires one single-band raster");
+                return None;
+            }
+            if !matches!(
+                common.execution.transfer,
+                TransferMode::AssignCenters | TransferMode::OVERLAY | TransferMode::Auto
+            ) {
+                bind.set_error("ground_area requires center assignment or weighted overlay without mass_preserve");
+                return None;
+            }
+            if partition.is_some()
+                && !matches!(
+                    common.execution.transfer,
+                    TransferMode::AssignCenters | TransferMode::Auto
+                )
+            {
+                bind.set_error("ground_area partitions require center assignment: ground-area overlay has no partial states");
+                return None;
+            }
+            add_batch_columns(
+                bind,
+                categorical_ground_area_schema(common.grid, true),
+                common.emit_geom,
+            );
+            if partition.is_some() {
+                bind.add_result_column(PARTIAL_STATE_COLUMN, DuckDBType::Blob);
+            }
+            return Some(CategoricalRasterBindData {
+                common,
+                format,
+                min_count,
+                min_majority_fraction,
+                remapper,
+                histogram,
+                partition,
+                ground_area,
+            });
+        }
+
         bind.add_result_column(common.grid.index_column_name(), DuckDBType::UBigInt);
         bind.add_result_column(common.grid.hex_column_name(), DuckDBType::Varchar);
         match format {
@@ -190,6 +254,7 @@ impl RasterTable for CategoricalTable {
             remapper,
             histogram,
             partition,
+            ground_area,
         })
     }
 
@@ -207,6 +272,28 @@ impl RasterTable for CategoricalTable {
         config.min_majority_fraction = bind.min_majority_fraction;
         config.remapper = bind.remapper.clone();
         config.partition = bind.partition.clone();
+        if bind.ground_area {
+            let (projection, columns) = ground_area_projection(
+                projected_columns,
+                10,
+                bind.common.emit_geom,
+                bind.partition.is_some(),
+            );
+            let reader = GroundAreaBatchReader::open_mosaic_categorical(
+                mosaic,
+                &config,
+                projection,
+                get_vector_size(),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(CategoricalRasterGlobalData::GroundArea(Box::new(
+                GroundAreaGlobal {
+                    reader: Mutex::new(reader),
+                    columns,
+                },
+            )));
+        }
         if let Some(histogram) = &bind.histogram {
             config
                 .set_histogram(histogram.clone())
@@ -219,30 +306,38 @@ impl RasterTable for CategoricalTable {
 
         // Long-format columns 7/8 are the entropy aliases.
         let with_entropy = projected_columns.iter().any(|&c| c == 7 || c == 8);
-        Ok(CategoricalRasterGlobalData {
-            policy,
-            histogram: bind.histogram.clone(),
-            grid: bind.common.grid,
-            streamer: Mutex::new(streamer),
-            record_queue: ConcurrentRecordQueue::new(),
-            format: bind.format,
-            projected_columns,
-            long_cursor: Mutex::new(CategoricalLongCursor::new(with_entropy)),
-            emit_geom: bind.common.emit_geom,
-            // Wide columns: 0..=12, then `geom` when emitted, then `partial_state`.
-            partial_state_column: bind
-                .partition
-                .as_ref()
-                .map(|_| 13 + usize::from(bind.common.emit_geom)),
-        })
+        Ok(CategoricalRasterGlobalData::Horizon(Box::new(
+            CategoricalHorizonGlobal {
+                policy,
+                histogram: bind.histogram.clone(),
+                grid: bind.common.grid,
+                streamer: Mutex::new(streamer),
+                record_queue: ConcurrentRecordQueue::new(),
+                format: bind.format,
+                projected_columns,
+                long_cursor: Mutex::new(CategoricalLongCursor::new(with_entropy)),
+                emit_geom: bind.common.emit_geom,
+                // Wide columns: 0..=12, then `geom` when emitted, then `partial_state`.
+                partial_state_column: bind
+                    .partition
+                    .as_ref()
+                    .map(|_| 13 + usize::from(bind.common.emit_geom)),
+            },
+        )))
     }
 
     unsafe fn scan(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<'_>) {
-        // SAFETY: `ctx` carries the live scan handles (caller contract).
+        // SAFETY: `ctx` carries the live scan handles (caller contract); a ground-area
+        // scan's batches follow its bound projection.
         unsafe {
-            match global.format {
-                CategoricalOutputFormat::Wide => scan_wide(global, ctx),
-                CategoricalOutputFormat::Long => scan_long(global, ctx),
+            match global {
+                CategoricalRasterGlobalData::GroundArea(global) => {
+                    scan_columns(&global.reader, global.columns.as_deref(), ctx)
+                }
+                CategoricalRasterGlobalData::Horizon(global) => match global.format {
+                    CategoricalOutputFormat::Wide => scan_wide(global, ctx),
+                    CategoricalOutputFormat::Long => scan_long(global, ctx),
+                },
             }
         }
     }
@@ -253,7 +348,7 @@ impl RasterTable for CategoricalTable {
 /// # Safety
 /// `ctx` must carry the live scan handles, with `output` laid out as the wide
 /// columns declared at bind time.
-unsafe fn scan_wide(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<'_>) {
+unsafe fn scan_wide(global: &CategoricalHorizonGlobal, ctx: &mut ScanContext<'_>) {
     // SAFETY: `ctx` carries the live scan handles (caller contract). `writer` wraps the
     // output chunk, whose columns follow `projected_columns` in order, and each arm
     // writes values of exactly the physical type that column was declared with at bind
@@ -388,7 +483,7 @@ unsafe fn scan_wide(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<
 /// # Safety
 /// `ctx` must carry the live scan handles, with `output` laid out as the long
 /// columns declared at bind time.
-unsafe fn scan_long(global: &CategoricalRasterGlobalData, ctx: &mut ScanContext<'_>) {
+unsafe fn scan_long(global: &CategoricalHorizonGlobal, ctx: &mut ScanContext<'_>) {
     // SAFETY: as for `scan_wide`, with the long-format column map.
     unsafe {
         let proj_cols = &global.projected_columns;
