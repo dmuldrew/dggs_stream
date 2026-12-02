@@ -292,6 +292,9 @@ pub unsafe extern "C" fn dggs_stream_py_plan_partitions_v2(
                 -1,
             )?;
             // Category- or value-specific options are checked against the scan, not here.
+            // A plan depends only on the files, bbox, CRS and overlap rule, so options such
+            // as `ground_area` are accepted and do not change it: one plan serves
+            // continuous, categorical and ground-area scans alike.
             if let Some(json) = opt_cstr(options) {
                 let opts: PyScanOptions = serde_json::from_str(&json).map_err(|e| {
                     DggsStreamError::InvalidParameter(format!("Invalid scan options: {e}"))
