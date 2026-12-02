@@ -11,13 +11,14 @@ use dggs_stream_core::columnar::{
 };
 
 use crate::config::PyScanConfig;
-use crate::ffi::args::{build_py_scan_config_v2, ground_area_option, placeholder_partition};
+use crate::ffi::args::{build_py_scan_config_v2, kind_options, placeholder_partition};
 use crate::ffi::v2::{
     batch_reader_from_config, dggs_stream_py_create_arrow_schema_v2,
     dggs_stream_py_plan_partitions_v2, with_scan_config, PartitionRequirement,
 };
 use crate::ffi::{ffi_call, opt_cstr, set_c_err};
 use crate::scanner::{PyBatchReader, PyRasterScanner};
+use dggs_stream_core::error::DggsStreamError;
 
 /// Plan the partitions of a raster scan: a JSON array of partition objects, each of which
 /// can be passed (re-serialized) to the `_partitioned` scan entry points. `crs` and `bbox`
@@ -209,14 +210,24 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
         ffi_call("merge_partials", out_err, move || {
             let (_, batches) = owned.collect_batches()?;
             drop(owned);
-            // A kind not given (`categorical`, `ground_area`, or both) is read from the
-            // states' headers, so key-only projections need neither. It is read before the
-            // options are parsed, so kind-specific options (a majority threshold, quantiles,
-            // mean bounds) are checked against it. A kind given stays authoritative and
-            // refuses states of another kind.
+            // `categorical` and `ground_area` are each true, false or not given: the C
+            // argument's 1 gives `categorical = true`, and `options` can give either flag
+            // either way. A flag not given is read from the states' headers (so key-only
+            // projections need neither), before the options are parsed, so kind-specific
+            // options are checked against it. A flag given is authoritative: states of
+            // another kind are refused by the merge.
             let options_str = opt_cstr(options);
-            let explicit_ground_area = ground_area_option(options_str.as_deref());
-            let inferred = if categorical == 0 || !explicit_ground_area {
+            let (options_categorical, given_ground_area) = kind_options(options_str.as_deref());
+            let given_categorical = match (categorical != 0, options_categorical) {
+                (true, Some(false)) => {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "categorical is given twice with different values".into(),
+                    ))
+                }
+                (true, _) => Some(true),
+                (false, given) => given,
+            };
+            let inferred = if given_categorical.is_none() || given_ground_area.is_none() {
                 PartialScanKind::of_batches(&batches)?
             } else {
                 None
@@ -227,9 +238,9 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 Some(PartialScanKind::GroundAreaCategorical) => (true, true),
                 Some(PartialScanKind::Continuous) | None => (false, false),
             };
-            // A flag given wins; one left unset follows the states. States of another kind
-            // than the resulting one are refused by the merge.
-            let effective_categorical = c_int::from(categorical != 0 || inferred_categorical);
+            let merge_categorical = given_categorical.unwrap_or(inferred_categorical);
+            let merge_ground_area = given_ground_area.unwrap_or(inferred_ground_area);
+            let effective_categorical = c_int::from(merge_categorical);
             let mut cfg = build_py_scan_config_v2(
                 c"merge".as_ptr(),
                 ptr::null(),
@@ -243,7 +254,7 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 -1,
                 options,
             )?;
-            cfg.ground_area |= inferred_ground_area;
+            cfg.ground_area = merge_ground_area;
             // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
             // (always appended by those scans) is accepted rather than unknown.
             let projection = PyRasterScanner::new(PyScanConfig {

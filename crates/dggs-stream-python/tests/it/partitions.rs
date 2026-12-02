@@ -642,3 +642,81 @@ fn merge_rejects_rows_without_a_state() {
         .iter()
         .all(|b| b.num_rows == 0));
 }
+
+#[test]
+fn merge_flags_given_as_false_are_authoritative() {
+    use dggs_stream_core::aggregator::area_categorical::CategoricalAreaAccumulator;
+    use dggs_stream_core::aggregator::categorical::CategoricalAccumulator;
+    use dggs_stream_core::aggregator::multi_horizon::encode_partial_state;
+    let batch = |state: Vec<u8>| {
+        RecordBatch::try_new(
+            key_schema(),
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![9],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![0x8928308280fffff],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: vec![state],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let mut classes = CategoricalAccumulator::new();
+    classes.update(3);
+    let mut areas = CategoricalAreaAccumulator::default();
+    areas.update_pixel(3, 1.0, 2.0).unwrap();
+    let categorical = || batch(encode_partial_state(&classes));
+    let ground_area = || batch(encode_partial_state(&areas));
+
+    // Flags not given follow the states.
+    assert_eq!(
+        merge_with_options(vec![categorical()], "{}").unwrap()[0].num_rows,
+        1
+    );
+    assert_eq!(
+        merge_with_options(vec![ground_area()], "{}").unwrap()[0].num_rows,
+        1
+    );
+    for (states, options) in [
+        (categorical(), r#"{"ground_area":false}"#),
+        (ground_area(), r#"{"ground_area":true}"#),
+        (ground_area(), r#"{"categorical":true}"#),
+    ] {
+        assert_eq!(
+            merge_with_options(vec![states], options).unwrap()[0].num_rows,
+            1,
+            "{options}"
+        );
+    }
+    // A flag given as false refuses states of another kind.
+    for (states, options) in [
+        (categorical(), r#"{"categorical":false}"#),
+        (ground_area(), r#"{"categorical":false}"#),
+        (ground_area(), r#"{"ground_area":false}"#),
+        (ground_area(), r#"{"categorical":true,"ground_area":false}"#),
+    ] {
+        let err = merge_with_options(vec![states], options).unwrap_err();
+        assert!(err.contains("state kind"), "{options}: {err}");
+    }
+
+    // The C argument's 1 and an options `false` contradict each other.
+    let mut input =
+        ArrowArrayStream::from_iterator(key_schema(), vec![categorical()].into_iter().map(Ok));
+    let options = CString::new(r#"{"categorical":false}"#).unwrap();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: `input` is a valid stream that the call moves out; `options` is NUL-terminated.
+    let out = unsafe {
+        dggs_stream_py_merge_partials_v2(&mut input, 1, ptr::null(), options.as_ptr(), &mut err)
+    };
+    assert!(out.is_null());
+    // SAFETY: `err` was set by the library.
+    let msg = unsafe { take_err(err) }.unwrap();
+    assert!(msg.contains("given twice"), "{msg}");
+}

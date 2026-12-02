@@ -254,6 +254,15 @@ def test_categorical_ground_area_merges_infer_the_missing_kind(dggs_stream, stri
     # Continuous ground-area options do not apply to class areas.
     with pytest.raises(RuntimeError, match="continuous"):
         dggs_stream.merge_partials(partials, min_mean=1.0)
+    # A flag given as False is authoritative: these states are categorical ground area.
+    for kwargs in (
+        {"categorical": False},
+        {"ground_area": False},
+        {"categorical": True, "ground_area": False},
+        {"categorical": False, "ground_area": True},
+    ):
+        with pytest.raises(RuntimeError, match="state kind"):
+            dggs_stream.merge_partials(partials, **kwargs)
 
     # Without partial rows the states cannot say the kind; the scan's columns do, so an
     # empty merge keeps the schema of the partitions' final rows.
@@ -269,6 +278,18 @@ def test_categorical_ground_area_merges_infer_the_missing_kind(dggs_stream, stri
         assert merged.num_rows == 0
         assert merged.schema == finals.schema, kwargs
         pa.concat_tables([finals, merged])
+
+
+def test_explicit_false_merge_flags_accept_matching_states(dggs_stream, striped_gradient):
+    plan = dggs_stream.plan_partitions(striped_gradient, target_chunks=1)
+    tables = [pa.table(dggs_stream.RasterArrowStream(striped_gradient, 9, partition=s)) for s in plan]
+    partials = pa.concat_tables(t.filter(pc.is_valid(t.column("partial_state"))) for t in tables)
+    assert partials.num_rows > 0
+    merged = dggs_stream.merge_partials(partials)
+    both_false = dggs_stream.merge_partials(partials, categorical=False, ground_area=False)
+    assert both_false.equals(merged)
+    with pytest.raises(RuntimeError, match="state kind"):
+        dggs_stream.merge_partials(partials, ground_area=True)
 
 
 def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
