@@ -542,6 +542,13 @@ FROM (SELECT h3_index, resolution, h3_merge_ground_area_partials(partial_state) 
 -- Scans run with decimals := 0? Merge with h3_merge_ground_area_partials(partial_state, 0).
 ```
 
+Categorical ground-area scans (`h3_raster_categorical(..., ground_area := true)`) weigh each
+class by the ground its pixels cover. Merge their partial rows with
+`h3_merge_categorical_ground_area_partials(partial_state [, decimals])`, which returns
+`pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction`,
+`unique_classes` and `class_areas_m2`; apply `min_count` and `min_majority_fraction` to the
+merged rows yourself.
+
 ## Client Languages (Python, Node.js, R)
 
 These examples load the extension from each language's DuckDB client. For the native

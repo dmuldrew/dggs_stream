@@ -302,18 +302,89 @@ def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filter
         assert_same_rows(keyed(got), keyed(want))
 
 
-@pytest.mark.parametrize("kind", ["categorical", "ground_area"])
+CATEGORICAL_GROUND_AREA_COLUMNS = [
+    "h3_index",
+    "resolution",
+    "pixel_count",
+    "retained_area_m2",
+    "majority_class",
+    "majority_fraction",
+    "unique_classes",
+    "class_areas_m2",
+]
+
+
+def test_partitioned_categorical_ground_area_merges_in_python_and_sql(spark, land_cover):
+    """Categorical ground-area scans partition and merge like the single scan, through
+    `read`, `merge_partials` and `dggs_stream_merge` (which recognises both kinds of
+    column)."""
+    import json
+
+    spark_ds.register(spark, pushdown=True)
+    options = dict(
+        resolutions=[8, 9],
+        ground_area=True,
+        categorical=True,
+        columns=CATEGORICAL_GROUND_AREA_COLUMNS,
+        min_majority_fraction=0.4,
+    )
+    want = pa.table(dggs_stream.RasterArrowStream(land_cover, **options))
+    assert want.num_rows > 0
+
+    def keyed(table):
+        key_pos = table.schema.get_field_index("h3_index")
+        table = table.set_column(key_pos, "h3_index", table["h3_index"].cast(pa.uint64(), safe=False))
+        rows = {}
+        for r in table.to_pylist():
+            # Class areas sum in another order across partitions: compare them as numbers.
+            areas = json.loads(r.pop("class_areas_m2"))
+            r.update({f"class_{k}": v for k, v in areas.items()})
+            rows[(r["resolution"], r["h3_index"], False)] = [r]
+        return rows
+
+    reader = spark.read.format("dggs_stream").option("target_chunks", 8)
+    for name, value in options.items():
+        reader = reader.option(name, spark_ds._option_string(value))
+    parts = reader.load(land_cover)
+    from pyarrow import compute as pc
+
+    assert pc.sum(pc.is_valid(parts.toArrow()["partial_state"])).as_py() > 0
+    parts.createOrReplaceTempView("categorical_ground_area_parts")
+    merges = {
+        "read": spark_ds.read(spark, land_cover, target_chunks=8, **options),
+        "merge_partials": spark_ds.merge_partials(
+            parts,
+            ground_area=True,
+            categorical=True,
+            columns=CATEGORICAL_GROUND_AREA_COLUMNS,
+            min_majority_fraction=0.4,
+        ),
+        "SQL": spark.sql(
+            "SELECT * FROM dggs_stream_merge(TABLE(categorical_ground_area_parts), "
+            "'min_majority_fraction=0.4')"
+        ),
+    }
+    for mode, result in merges.items():
+        got = result.toArrow()
+        assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
+        assert_same_rows(keyed(got), keyed(want))
+
+
+@pytest.mark.parametrize("kind", ["categorical", "ground_area", "categorical_ground_area"])
 def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(
     spark, terrain, land_cover, kind
 ):
     """With only the cell keys there is no column to recognise the scan kind by, so the
     merge reads it from the partial states' headers (#313)."""
     spark_ds.register(spark, pushdown=True)
-    path = land_cover if kind == "categorical" else terrain
+    path = terrain if kind == "ground_area" else land_cover
+    flags = {"categorical_ground_area": ["categorical", "ground_area"]}.get(kind, [kind])
     columns = ["h3_index", "resolution"]
+    reader = spark.read.format("dggs_stream")
+    for flag in flags:
+        reader = reader.option(flag, "true")
     parts = (
-        spark.read.format("dggs_stream")
-        .option(kind, "true")
+        reader
         .option("resolutions", "8,9")
         .option("columns", ",".join(columns))
         .option("target_chunks", 8)
@@ -324,7 +395,11 @@ def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(
     assert pc.sum(pc.is_valid(parts.toArrow()["partial_state"])).as_py() > 0
     parts.createOrReplaceTempView("key_only_parts")
     got = spark.sql("SELECT * FROM dggs_stream_merge(TABLE(key_only_parts))").toArrow()
-    want = pa.table(dggs_stream.RasterArrowStream(path, resolutions=[8, 9], columns=columns, **{kind: True}))
+    want = pa.table(
+        dggs_stream.RasterArrowStream(
+            path, resolutions=[8, 9], columns=columns, **{flag: True for flag in flags}
+        )
+    )
     def keys(table):
         index = table["h3_index"].cast(pa.uint64(), safe=False).to_pylist()
         return sorted(zip(table["resolution"].to_pylist(), index))

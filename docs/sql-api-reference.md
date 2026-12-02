@@ -184,6 +184,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `min_count` | `DOUBLE` | `None` | Minimum weighted pixel count threshold for output. |
 | `min_majority_fraction` | `DOUBLE` | `None` | Minimum majority class fraction — cells below this threshold are excluded. |
 | `remap` | `VARCHAR` | `None` | Category remapping rules: exact (`'10=Forest,20=Urban'`), range (`'20-29=Urban'`), wildcard (`'*=Other'`). |
+| `ground_area` | `BOOLEAN` | false | Wide-format scans of one north-up, single-band EPSG:4326 raster weighted by ground area: returns `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²). Center assignment or weighted `transfer := 'overlay'`; no histogram. `min_count` counts pixels and `min_majority_fraction` applies to the area share. Partitions merge with `h3_merge_categorical_ground_area_partials`. |
 
 On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 | `geom` | `BOOLEAN` | `false` | Emit a `geometry` column with OGC WKB 2D Polygon hexagons. |

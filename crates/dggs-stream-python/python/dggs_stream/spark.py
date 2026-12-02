@@ -34,7 +34,9 @@ Options (all optional except the path), with the names and meanings of
     categorical          "true" for categorical aggregation (wide format)
     ground_area          "true" for ground-area-weighted center scans of one single-band
                          EPSG:4326 raster (`pixel_count`, `retained_area_m2`,
-                         `area_weighted_sum`, `area_weighted_mean`)
+                         `area_weighted_sum`, `area_weighted_mean`); with categorical,
+                         class areas (`majority_class`, `majority_area_m2`,
+                         `majority_fraction`, `unique_classes`, `class_areas_m2`)
     columns              comma-separated output columns (keep the grid's index and resolution)
     crs, nodata, bbox    CRS override, NoData override, "minx,miny,maxx,maxy" in WGS84
     transfer             assign_centers (default) or overlay (single-band continuous)
@@ -71,6 +73,7 @@ import pyarrow as pa
 import dggs_stream
 
 from ._options import _normalize_grid
+from ._partitions import _CATEGORICAL_COLUMNS, _GROUND_AREA_COLUMNS
 
 SHORT_NAME = "dggs_stream"
 
@@ -478,30 +481,6 @@ def merge_partials(
         edges = df.filter(df[state].isNotNull())
         return finals.unionByName(edges.repartition(index_col).mapInArrow(merge, out_schema))
     return df.repartition(index_col).mapInArrow(merge, out_schema)
-
-
-# Columns found only in the ground-area schema, so a projection naming any of them is a
-# ground-area scan.
-_GROUND_AREA_COLUMNS = (
-    "pixel_count",
-    "retained_area_m2",
-    "area_weighted_sum",
-    "area_weighted_mean",
-)
-
-# Columns found only in the categorical (wide) schema, so a projection naming any of them
-# is a categorical scan. Partitioned scans do not produce the long format.
-_CATEGORICAL_COLUMNS = (
-    "majority_class",
-    "majority_fraction",
-    "majority_count",
-    "unique_classes",
-    "total_count",
-    "histogram",
-    "shannon_entropy",
-    "entropy",
-    "distinct_classes",
-)
 
 
 class RasterMerge:

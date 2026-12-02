@@ -99,6 +99,35 @@ def _as_pyarrow_table(data: Any) -> Any:
     return pa.table(data)
 
 
+# Columns found only in the ground-area schemas, so input or `columns` naming any of them
+# come from a ground-area scan.
+_GROUND_AREA_COLUMNS = (
+    "pixel_count",
+    "retained_area_m2",
+    "area_weighted_sum",
+    "area_weighted_mean",
+    "majority_area_m2",
+    "class_areas_m2",
+)
+
+# Columns found only in the categorical (wide) schemas, so input or `columns` naming any of
+# them come from a categorical scan (a categorical ground-area scan names ground-area
+# columns too). Partitioned scans do not produce the long format.
+_CATEGORICAL_COLUMNS = (
+    "majority_area_m2",
+    "class_areas_m2",
+    "majority_class",
+    "majority_fraction",
+    "majority_count",
+    "unique_classes",
+    "total_count",
+    "histogram",
+    "shannon_entropy",
+    "entropy",
+    "distinct_classes",
+)
+
+
 def merge_partials(
     partials: Any,
     *,
@@ -131,9 +160,10 @@ def merge_partials(
 
     Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
     rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
-    `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow. Without
-    `categorical` or `ground_area`, the kind of scan is read from the partial states'
-    headers, so key-only projections merge without either; an explicit kind is
+    `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow. With
+    `categorical=True` as well, they hold the categorical ground-area columns. A kind not
+    given is recognised from the input's (or `columns`') scan columns, or else read from the
+    partial states' headers, so key-only projections merge without either; a kind given is
     authoritative and refuses states of another kind.
 
     With Spark, for example::
@@ -150,6 +180,15 @@ def merge_partials(
         raise RuntimeError("merge_partials requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
     index_col = f"{grid}_index"
+    table = _as_pyarrow_table(partials)
+    # A kind not given is recognised from the scan's columns (the input's, and those asked
+    # for), and otherwise read from the partial states' headers by the native merge, which
+    # cannot when there are no partial rows.
+    names = set(columns or ()) | set(table.column_names if table is not None else ())
+    if not categorical and names.intersection(_CATEGORICAL_COLUMNS):
+        categorical = True
+    if not ground_area and names.intersection(_GROUND_AREA_COLUMNS):
+        ground_area = True
     options = _encode_scan_options(
         dict(
             grid=grid,
@@ -169,7 +208,6 @@ def merge_partials(
             "grid, ground_area, quantiles and filters in merge_partials require a newer "
             "dggs_stream native library"
         )
-    table = _as_pyarrow_table(partials)
     keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}
     if table is None:
         table = pa.table({name: pa.array([], type=t) for name, t in keys.items()})

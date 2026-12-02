@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
 use dggs_stream_core::aggregator::{NodataPolicy, SamplingPattern};
-use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
+use dggs_stream_core::columnar::ground_area::{
+    categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
+};
 use dggs_stream_core::columnar::json::batches_to_columnar_json;
 use dggs_stream_core::columnar::multiband::{wide_schema, MultiBandBatchReader};
 use dggs_stream_core::columnar::{
@@ -46,7 +48,11 @@ impl PyRasterScanner {
     fn base_schema(&self) -> ColumnSchema {
         let grid = self.config.grid;
         if self.config.ground_area {
-            return ground_area_schema(grid, true);
+            return if self.config.categorical {
+                categorical_ground_area_schema(grid, true)
+            } else {
+                ground_area_schema(grid, true)
+            };
         }
         if let Some(bands) = &self.config.bands {
             return wide_schema(grid, bands, &self.config.quantiles);
@@ -67,7 +73,8 @@ impl PyRasterScanner {
     pub(crate) fn resolve_projection(&self) -> Result<Option<Vec<usize>>> {
         let cfg = &self.config;
         if cfg.ground_area
-            && (cfg.categorical
+            && ((cfg.categorical
+                && (cfg.format != CategoricalFormat::Wide || cfg.histogram.is_some()))
                 || cfg.bands.is_some()
                 || cfg.band != 1
                 || !cfg.quantiles.is_empty()
@@ -80,7 +87,7 @@ impl PyRasterScanner {
                 || cfg.output.nodata != NodataPolicy::Omit)
         {
             return Err(DggsStreamError::InvalidParameter(
-                "ground_area requires a continuous single-band center scan or weighted overlay with omitted NoData and no bands, formulas, quantiles or mass normalization".into(),
+                "ground_area requires a single-band center scan or weighted overlay with omitted NoData and no bands, formulas, quantiles, histograms, long categorical format or mass normalization".into(),
             ));
         }
         if cfg.ground_area
@@ -248,7 +255,12 @@ impl PyRasterScanner {
                 self.check_partitionable()?;
                 mr_cfg.partition = self.config.partition.clone();
             }
-            let reader = GroundAreaBatchReader::open_mosaic(
+            let open = if self.config.categorical {
+                GroundAreaBatchReader::open_mosaic_categorical
+            } else {
+                GroundAreaBatchReader::open_mosaic
+            };
+            let reader = open(
                 mosaic,
                 &mr_cfg,
                 projection.unwrap_or_else(|| (0..self.base_schema().fields.len()).collect()),

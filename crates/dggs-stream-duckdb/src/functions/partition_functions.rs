@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
+use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
 use crate::aggregator::multi_horizon::{
     decode_partial_state, encode_partial_state, plan_partitions, MultiCategoricalHorizonStreamer,
@@ -375,6 +376,16 @@ const GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
     ("area_weighted_mean", DuckDBType::Double),
 ];
 
+const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
+    ("pixel_count", DuckDBType::Double),
+    ("retained_area_m2", DuckDBType::Double),
+    ("majority_class", DuckDBType::BigInt),
+    ("majority_area_m2", DuckDBType::Double),
+    ("majority_fraction", DuckDBType::Double),
+    ("unique_classes", DuckDBType::BigInt),
+    ("class_areas_m2", DuckDBType::Varchar),
+];
+
 /// A merged cell, boxed behind the pointer stored in DuckDB's aggregate state.
 trait MergeState: Sized {
     const FIELDS: &'static [(&'static str, DuckDBType)];
@@ -547,6 +558,49 @@ impl MergeState for AreaAccumulator {
             put(c[1], row, policy.round(self.retained_area_m2()));
             put(c[2], row, policy.round(self.area_weighted_sum()));
             put(c[3], row, policy.round(self.area_stats().mean()));
+        }
+    }
+}
+
+impl MergeState for CategoricalAreaAccumulator {
+    const FIELDS: &'static [(&'static str, DuckDBType)] = CATEGORICAL_GROUND_AREA_FIELDS;
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        decode_partial_state(bytes, STATE_LIMIT)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        CategoricalAreaAccumulator::merge(self, other);
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_finite() {
+            return Ok(());
+        }
+        Err(crate::error::DggsStreamError::InvalidParameter(
+            "overflowing area-weighted class areas after merging cell contributions".into(),
+        ))
+    }
+
+    unsafe fn write(&self, c: &[duckdb_vector], row: usize, policy: &OutputPolicy) {
+        let (class, area, fraction) = self.majority();
+        let areas = dggs_stream_core::columnar::ground_area::class_areas_json(self, policy);
+        // SAFETY: the children have the `CATEGORICAL_GROUND_AREA_FIELDS` types and capacity
+        // above `row` (caller contract); DuckDB copies the JSON bytes. Values match the
+        // categorical ground-area scan's columns, which round all but the pixel count.
+        unsafe {
+            put(c[0], row, self.pixel_count());
+            put(c[1], row, policy.round(self.retained_area_m2()));
+            put(c[2], row, class);
+            put(c[3], row, policy.round(area));
+            put(c[4], row, policy.round(fraction));
+            put(c[5], row, self.class_areas().unique_classes() as i64);
+            duckdb_vector_assign_string_element_len(
+                c[6],
+                row as idx_t,
+                areas.as_ptr() as *const c_char,
+                areas.len() as idx_t,
+            );
         }
     }
 }
@@ -797,8 +851,8 @@ unsafe fn register_merge<S: MergeState>(
     }
 }
 
-/// Register `h3_merge_partials`, `h3_merge_categorical_partials` and
-/// `h3_merge_ground_area_partials`.
+/// Register `h3_merge_partials`, `h3_merge_categorical_partials`,
+/// `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`.
 ///
 /// # Safety
 /// `con` must be a valid, open DuckDB connection.
@@ -807,6 +861,10 @@ pub unsafe fn register_merge_functions(con: duckdb_connection) -> std::result::R
     unsafe {
         register_merge::<ContinuousAccumulator>(con, "h3_merge_partials")?;
         register_merge::<CategoricalAccumulator>(con, "h3_merge_categorical_partials")?;
-        register_merge::<AreaAccumulator>(con, "h3_merge_ground_area_partials")
+        register_merge::<AreaAccumulator>(con, "h3_merge_ground_area_partials")?;
+        register_merge::<CategoricalAreaAccumulator>(
+            con,
+            "h3_merge_categorical_ground_area_partials",
+        )
     }
 }

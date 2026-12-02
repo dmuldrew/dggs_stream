@@ -862,6 +862,74 @@ def test_ground_area_arrow_and_polars(dggs_stream, grid):
     assert actual.rows() == df.filter(pl.col("pixel_count") >= 2).select(columns).rows()
 
 
+@pytest.mark.parametrize("transfer", ["assign_centers", "overlay"])
+def test_categorical_ground_area_arrow_and_polars(dggs_stream, tmp_path, transfer):
+    from conftest import class_value, write_geotiff
+
+    path = tmp_path / "classes.tif"
+    write_geotiff(path, 64, 48, class_value, dtype="u8")
+    opts = dict(ground_area=True, categorical=True, transfer=transfer)
+    table = pa.table(dggs_stream.RasterArrowStream(path, 9, **opts))
+    assert table.column_names == [
+        "h3_index", "h3_hex", "resolution", "pixel_count", "retained_area_m2",
+        "majority_class", "majority_area_m2", "majority_fraction", "unique_classes",
+        "class_areas_m2", "wkb",
+    ]
+    df = frame(table).sort("h3_index")
+    assert df.height > 5
+    for row in df.iter_rows(named=True):
+        areas = {int(k): v for k, v in json.loads(row["class_areas_m2"]).items()}
+        assert len(areas) == row["unique_classes"]
+        assert sum(areas.values()) == pytest.approx(row["retained_area_m2"], rel=1e-9)
+        assert areas[row["majority_class"]] == pytest.approx(row["majority_area_m2"], rel=1e-9)
+        assert row["majority_area_m2"] == max(areas.values())
+        assert row["majority_fraction"] == pytest.approx(
+            row["majority_area_m2"] / row["retained_area_m2"], rel=1e-9
+        )
+    if transfer == "assign_centers":
+        # The same pixels as an ordinary categorical scan, weighted by area instead.
+        plain = dggs_stream.read_raster(
+            path, 9, categorical=True, columns=["h3_index", "total_count"]
+        ).sort("h3_index")
+        assert df["h3_index"].to_list() == plain["h3_index"].to_list()
+        assert df["pixel_count"].to_list() == plain["total_count"].to_list()
+    assert (df["unique_classes"] > 1).any()
+    # The lazy frame advertises the same schema and applies the area-share filter.
+    columns = ["h3_index", "majority_fraction"]
+    lazy = dggs_stream.scan_raster(path, 9, min_majority_fraction=0.6, columns=columns, **opts)
+    actual = lazy.collect().sort("h3_index")
+    assert actual.rows() == df.filter(pl.col("majority_fraction") >= 0.6).select(columns).rows()
+
+
+@pytest.mark.parametrize(
+    ("kind", "column", "bound"),
+    [
+        ({"categorical": True, "ground_area": True}, "majority_fraction", 0.9),
+        ({"categorical": True}, "majority_fraction", 0.9),
+        ({}, "mean", 10.0),
+    ],
+    ids=["categorical-ground-area", "categorical", "continuous"],
+)
+def test_scan_limit_caps_rows_before_a_frame_filter(dggs_stream, tmp_path, kind, column, bound):
+    # `limit` takes the scan's first rows; a filter on the frame then narrows those rows.
+    # Pushing the filter into the scan would let later rows into the prefix.
+    from conftest import class_value, write_geotiff
+
+    path = tmp_path / "raster.tif"
+    if kind:
+        write_geotiff(path, 64, 48, class_value, dtype="u8")
+    else:
+        write_geotiff(path, 64, 48, gradient_value)
+    full = dggs_stream.scan_raster(path, 9, **kind).collect()
+    assert full.filter(pl.col(column) >= bound).height > 0
+    for limit in (1, 3, 10):
+        want = full.head(limit).filter(pl.col(column) >= bound)
+        got = dggs_stream.scan_raster(path, 9, limit=limit, **kind).filter(
+            pl.col(column) >= bound
+        ).collect()
+        assert got.rows() == want.rows(), limit
+
+
 # Cell counts from DuckDB ground-area overlay on the same masked fixture at 50% coverage.
 @pytest.mark.parametrize(("grid", "cell_count"), [("h3", 137), ("a5", 93), ("s2", 45), ("healpix", 75)])
 def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_count):
@@ -884,7 +952,7 @@ def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_
 
 
 @pytest.mark.parametrize("options", [
-    {"categorical": True}, {"bands": [1]}, {"quantiles": ["p50"]},
+    {"categorical": True, "format": "long"}, {"bands": [1]}, {"quantiles": ["p50"]},
     {"transfer": "interpolate"}, {"transfer": "overlay", "overlay_weighted": False},
     {"transfer": "overlay", "mass_preserve": True}, {"nodata_policy": "emit"},
     {"valid_coverage_threshold": 0.5}, {"transfer": "overlay", "valid_coverage_threshold": 1.1},
@@ -895,7 +963,9 @@ def test_ground_area_rejects_incompatible_options(dggs_stream, gradient_tif, opt
         stream.__arrow_c_schema__()
 
 
-@pytest.mark.parametrize("options", [{"categorical": True}, {"columns": ["nope"]}])
+@pytest.mark.parametrize(
+    "options", [{"categorical": True, "format": "long"}, {"columns": ["nope"]}]
+)
 def test_ground_area_scan_raster_validates_when_called(dggs_stream, gradient_tif, options):
     # Like `bands`, `ground_area` changes the schema the lazy frame advertises, so
     # its options and projection are checked by `scan_raster` itself, not at collect.

@@ -59,7 +59,7 @@ keep working. `cargo build --release` at the root still produces
 | Parquet / GeoParquet export | ✅ | — | ✅ | — | ✅ |
 | PMTiles v3 export | ✅ | ✅ (SedonaDB / DataFusion `COPY ... TO '*.pmtiles'` from any query) | ✅ | — | ✅ |
 | Partitioned scans (plan, scan, merge) | ✅ | ✅ (and SedonaDB SQL) | ✅ | — | ✅ (`plan`, `--partition`, `merge`) |
-| Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`) | — (no ground-area scans; Rust `merge_partial_batches_for` re-exported) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`) | — | ✅ (`--ground-area --partition`, `merge`) |
+| Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`; categorical: `h3_merge_categorical_ground_area_partials`) | — (no ground-area scans; Rust `merge_partial_batches_for` re-exported) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`, with `categorical=True` too) | — | ✅ (`--ground-area [-c] --partition`, `merge`) |
 | Parquet → PMTiles transcoding | ✅ | — | ✅ (`parquet_to_pmtiles`) | — | ✅ (`parquet-to-pmtiles`) |
 | Grids (`h3`, `a5`, `s2`, `healpix`) ([Grids](../grids.md)) | ✅ | ✅ | ✅ | ✅ | ✅ (`--grid`) |
 | `auto` resolution | ✅ | ✅ | ✅ | ✅ (`{grid}_auto_resolution`) | ✅ (`-r auto`) |

@@ -475,8 +475,9 @@ fn ground_area_key_column(
     })
 }
 
-/// Each class's retained area in m² as a JSON object keyed by class, in class order.
-fn class_areas_json(acc: &CategoricalAreaAccumulator, policy: &OutputPolicy) -> String {
+/// Each class's retained area in m² as a JSON object keyed by class, in class order and
+/// rounded by `policy`: the `class_areas_m2` column of [`categorical_ground_area_schema`].
+pub fn class_areas_json(acc: &CategoricalAreaAccumulator, policy: &OutputPolicy) -> String {
     use std::fmt::Write;
     let mut classes = Vec::with_capacity(acc.class_areas().unique_classes());
     acc.class_areas()
