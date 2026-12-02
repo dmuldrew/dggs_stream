@@ -49,7 +49,7 @@ Pass the same `categorical`, `ground_area`, `columns`, `quantiles` and filters t
 `merge_partials` (`read` does this), so merged rows have the scan's columns and pass the
 same filters. The `dggs_stream_merge` SQL function recognises categorical and ground-area
 scans from their columns, and the merges read the kind from the partial states when
-neither option is given.
+neither option is given. A flag given, `false` included, is authoritative.
 
 With filter pushdown (Spark 4.1+, `register(spark, pushdown=True)` or
 `spark.sql.python.filterPushdown.enabled` set before `register`), `WHERE` filters on `resolution` (`=`, `IN`, `<`, `<=`, `>`, `>=`) and on
@@ -419,8 +419,8 @@ def register(spark, pushdown: Optional[bool] = None) -> None:
 def merge_partials(
     df,
     *,
-    categorical: bool = False,
-    ground_area: bool = False,
+    categorical: Optional[bool] = None,
+    ground_area: Optional[bool] = None,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[str] = None,
     min_count: Optional[float] = None,
@@ -431,7 +431,8 @@ def merge_partials(
     """Final cells of a `dggs_stream` DataFrame: merge the rows that have a `partial_state`.
 
     The grid is inferred from the input's index column. Pass the scan's `categorical`,
-    `ground_area`, `columns`, `quantiles` and filters (with `ground_area`, `min_count`
+    `ground_area` (each `True`, `False` or `None` to infer it from the columns or the partial
+    states; a flag given is authoritative), `columns`, `quantiles` and filters (with `ground_area`, `min_count`
     applies to the pixel count and the mean bounds to the area-weighted mean). Merge each raster's
     DataFrame on its own: partial states of different rasters must not be combined.
     Returns a DataFrame with the scan's columns, without `partial_state`.
@@ -455,7 +456,8 @@ def merge_partials(
         "max_mean": max_mean,
         "min_majority_fraction": min_majority_fraction,
     }
-    options = {k: v for k, v in options.items() if v is not None and v is not False}
+    # `None` is "not given"; a given `False` is kept so the merge enforces it.
+    options = {k: v for k, v in options.items() if v is not None}
 
     def merge(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
         import pyarrow.compute as pc
@@ -571,8 +573,8 @@ class RasterMerge:
                 state: pa.array(self.partial[state], pa.binary()),
             }
         )
-        options = {k: v for k, v in self.merge_options.items() if v is not False}
-        merged = dggs_stream.merge_partials(table, **options)
+        # A flag given as false stays: the merge enforces it.
+        merged = dggs_stream.merge_partials(table, **self.merge_options)
         key_pos = merged.schema.get_field_index(self.index_col)
         merged = merged.set_column(
             key_pos, self.index_col, merged.column(key_pos).cast(pa.int64(), safe=False)

@@ -369,6 +369,17 @@ def test_partitioned_categorical_ground_area_merges_in_python_and_sql(spark, lan
         assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
         assert_same_rows(keyed(got), keyed(want))
 
+    # A flag given as false is authoritative (#324): these states are categorical ground
+    # area, so a merge told they are not refuses them, in Python and in SQL.
+    with pytest.raises(Exception, match="state kind"):
+        spark_ds.merge_partials(parts, ground_area=False).toArrow()
+    # SQL passes the scan's columns, which a non-ground-area merge does not have.
+    with pytest.raises(Exception, match="state kind|not found in dggs_stream schema"):
+        spark.sql(
+            "SELECT * FROM dggs_stream_merge(TABLE(categorical_ground_area_parts), "
+            "'ground_area=false')"
+        ).toArrow()
+
 
 @pytest.mark.parametrize("kind", ["categorical", "ground_area", "categorical_ground_area"])
 def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(

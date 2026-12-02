@@ -80,12 +80,12 @@ pub(crate) fn grid_of_options(options: Option<&str>) -> Result<GridKind> {
     opts.grid.as_deref().map_or(Ok(GridKind::H3), parse_grid)
 }
 
-/// Whether the `options` JSON of a `_v2` entry point sets `ground_area`. Invalid JSON reads
-/// as `false`; parsing the options later reports it.
-pub(crate) fn ground_area_option(options: Option<&str>) -> bool {
+/// The `categorical` and `ground_area` an `options` JSON gives (`None` where absent).
+/// Invalid JSON reads as neither; parsing the options later reports it.
+pub(crate) fn kind_options(options: Option<&str>) -> (Option<bool>, Option<bool>) {
     options
         .and_then(|json| serde_json::from_str::<PyScanOptions>(json).ok())
-        .is_some_and(|opts| opts.ground_area)
+        .map_or((None, None), |opts| (opts.categorical, opts.ground_area))
 }
 
 /// Categorical output format from a C string; NULL or empty means `wide`.
@@ -197,8 +197,12 @@ pub(crate) struct PyScanOptions {
     pub(crate) grid: Option<String>,
     aggregation_budget_mb: Option<i64>,
     decode_budget_mb: Option<i64>,
-    #[serde(default)]
-    pub(crate) ground_area: bool,
+    /// `ground_area`: true, false, or absent (`None`). Scans read absent as false; merges
+    /// infer an absent kind from the partial states.
+    pub(crate) ground_area: Option<bool>,
+    /// `categorical`: the merge's explicit kind (true or false); absent is inferred. Scans
+    /// take `categorical` as a C argument, and a value here must agree with it.
+    pub(crate) categorical: Option<bool>,
     band: Option<i64>,
     pub(crate) bands: Option<Vec<usize>>,
     sampling: Option<String>,
@@ -450,7 +454,12 @@ fn apply_scan_options(cfg: &mut PyScanConfig, options: Option<&str>) -> Result<(
             cfg.spectral_formula = Some(formula);
         }
     }
-    cfg.ground_area = opts.ground_area;
+    cfg.ground_area = opts.ground_area.unwrap_or(false);
+    if opts.categorical.is_some_and(|c| c != cfg.categorical) {
+        return Err(DggsStreamError::InvalidParameter(
+            "categorical is given twice with different values".into(),
+        ));
+    }
     if let Some(bands) = opts.bands {
         if cfg.categorical
             || opts.band.is_some()

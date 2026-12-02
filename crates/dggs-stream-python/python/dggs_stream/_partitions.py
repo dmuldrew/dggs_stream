@@ -131,8 +131,8 @@ _CATEGORICAL_COLUMNS = (
 def merge_partials(
     partials: Any,
     *,
-    categorical: bool = False,
-    ground_area: bool = False,
+    categorical: Optional[bool] = None,
+    ground_area: Optional[bool] = None,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
     min_count: Optional[float] = None,
@@ -161,10 +161,11 @@ def merge_partials(
     Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
     rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
     `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow. With
-    `categorical=True` as well, they hold the categorical ground-area columns. A kind not
-    given is recognised from the input's (or `columns`') scan columns, or else read from the
-    partial states' headers, so key-only projections merge without either; a kind given is
-    authoritative and refuses states of another kind.
+    `categorical=True` as well, they hold the categorical ground-area columns.
+    `categorical` and `ground_area` are each `True`, `False` or `None` (the default). A
+    flag left `None` is recognised from the input's (or `columns`') scan columns, or else
+    read from the partial states' headers, so key-only projections merge without either. A
+    flag given, `False` included, is authoritative: states of another kind are refused.
 
     With Spark, for example::
 
@@ -185,14 +186,17 @@ def merge_partials(
     # for), and otherwise read from the partial states' headers by the native merge, which
     # cannot when there are no partial rows.
     names = set(columns or ()) | set(table.column_names if table is not None else ())
-    if not categorical and names.intersection(_CATEGORICAL_COLUMNS):
+    if categorical is None and names.intersection(_CATEGORICAL_COLUMNS):
         categorical = True
-    if not ground_area and names.intersection(_GROUND_AREA_COLUMNS):
+    if ground_area is None and names.intersection(_GROUND_AREA_COLUMNS):
         ground_area = True
     options = _encode_scan_options(
         dict(
             grid=grid,
-            ground_area=True if ground_area else None,
+            ground_area=ground_area,
+            # `categorical=True` travels as the C argument (as with older libraries); only
+            # an explicit `False` needs the options.
+            categorical=False if categorical is False else None,
             quantiles=quantiles,
             min_count=min_count,
             min_mean=min_mean,
