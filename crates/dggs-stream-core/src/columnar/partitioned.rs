@@ -15,13 +15,17 @@
 //! those cells.
 //!
 //! Ground-area center scans ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader))
-//! produce the same layout over [`ground_area_schema`]; merge them with
-//! [`PartialScanKind::GroundArea`].
+//! produce the same layout over [`ground_area_schema`] (merge them with
+//! [`PartialScanKind::GroundArea`]) or, categorical, over
+//! [`categorical_ground_area_schema`] (merge with [`PartialScanKind::GroundAreaCategorical`]).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::aggregator::multi_horizon::area_categorical::{
+    GroundAreaCategoricalKernel, GroundAreaCategoricalRecord,
+};
 use crate::aggregator::multi_horizon::area_continuous::{GroundAreaKernel, GroundAreaRecord};
 use crate::aggregator::multi_horizon::partition::BoundaryClassifier;
 use crate::aggregator::multi_horizon::{
@@ -34,7 +38,10 @@ use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
 use crate::transfer::{Filters, OverlayPartial, TransferAccumulator, TransferMode, TransferStream};
 
-use super::ground_area::{ground_area_columns, ground_area_schema};
+use super::ground_area::{
+    categorical_ground_area_columns, categorical_ground_area_schema, ground_area_columns,
+    ground_area_schema,
+};
 use super::{
     quantiles_projected, ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
 };
@@ -499,6 +506,10 @@ pub enum PartialScanKind {
     /// ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader)); base schema
     /// [`ground_area_schema`]`(grid, true)`, whose index 7 is WKB.
     GroundArea,
+    /// A partitioned categorical ground-area center scan
+    /// ([`GroundAreaBatchReader::open_categorical`](super::ground_area::GroundAreaBatchReader::open_categorical));
+    /// base schema [`categorical_ground_area_schema`]`(grid, true)`, whose index 10 is WKB.
+    GroundAreaCategorical,
 }
 
 impl PartialScanKind {
@@ -516,6 +527,9 @@ impl PartialScanKind {
             ContinuousAccumulator::KIND => Ok(Self::Continuous),
             CategoricalAccumulator::KIND => Ok(Self::Categorical),
             AreaAccumulator::KIND => Ok(Self::GroundArea),
+            crate::aggregator::area_categorical::CategoricalAreaAccumulator::KIND => {
+                Ok(Self::GroundAreaCategorical)
+            }
             kind => Err(DggsStreamError::InvalidParameter(format!(
                 "invalid partial state: unknown state kind {kind}"
             ))),
@@ -619,7 +633,26 @@ pub fn merge_partial_batches_for(
             merger.finish()?
         }};
     }
-    if kind == PartialScanKind::GroundArea {
+    if kind == PartialScanKind::GroundAreaCategorical {
+        let full = categorical_ground_area_schema(config.grid, true);
+        let projection: Vec<usize> = match projection {
+            Some(p) => p.to_vec(),
+            None => (0..full.fields.len()).collect(),
+        };
+        let schema = Arc::new(full.project(&projection)?);
+        let records: Vec<GroundAreaCategoricalRecord> =
+            merge_all!(GroundAreaCategoricalKernel::partial_merger(config));
+        let policy = config.output_policy();
+        let out = records
+            .chunks(batch_size)
+            .map(|chunk| RecordBatch {
+                schema: Arc::clone(&schema),
+                columns: categorical_ground_area_columns(config.grid, &policy, &projection, chunk),
+                num_rows: chunk.len(),
+            })
+            .collect();
+        Ok((schema, out))
+    } else if kind == PartialScanKind::GroundArea {
         let full = ground_area_schema(config.grid, true);
         let projection: Vec<usize> = match projection {
             Some(p) => p.to_vec(),

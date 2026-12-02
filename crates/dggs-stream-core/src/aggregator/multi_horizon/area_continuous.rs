@@ -120,12 +120,14 @@ fn resolution_count(ctx: &WalkContext<'_>) -> usize {
     }
 }
 
-fn aggregate_into<T: SimdSpanAccumulate>(
+/// Check that a window can be area-weighted: EPSG:4326, one band without alpha, a
+/// uniform sampling pattern, and a non-empty window of `len` samples whose pixels have
+/// a valid WGS84 area. Shared by the continuous and categorical kernels.
+pub(super) fn validate_area_window(
     ctx: &WalkContext<'_>,
-    values: &[T],
-    nodata: Option<T>,
+    len: usize,
     source_epsg: u32,
-    maps: &mut [HashMap<u64, AreaAccumulator, CellIdBuildHasher>],
+    resolutions: usize,
 ) -> Result<()> {
     if source_epsg != 4326 || !matches!(ctx.crs, CrsTransformer::Wgs84Identity) {
         return Err(DggsStreamError::InvalidParameter(
@@ -161,7 +163,7 @@ fn aggregate_into<T: SimdSpanAccumulate>(
     }
     let width = ctx.chunk.width as usize;
     let height = ctx.chunk.height as usize;
-    if width == 0 || height == 0 || maps.is_empty() {
+    if width == 0 || height == 0 || resolutions == 0 {
         return Err(DggsStreamError::InvalidParameter(
             "area window must be non-empty".into(),
         ));
@@ -175,7 +177,7 @@ fn aggregate_into<T: SimdSpanAccumulate>(
         .checked_mul(stride)
         .and_then(|n| n.checked_add(width))
         .ok_or_else(|| DggsStreamError::InvalidParameter("area window size overflow".into()))?;
-    if stride < width || values.len() < required {
+    if stride < width || len < required {
         return Err(DggsStreamError::InvalidParameter(
             "truncated or invalid area window".into(),
         ));
@@ -193,6 +195,17 @@ fn aggregate_into<T: SimdSpanAccumulate>(
         ctx.chunk.row_offset as usize,
     )?;
     wgs84_pixel_area(ctx.gt, last_col, last_row)?;
+    Ok(())
+}
+
+fn aggregate_into<T: SimdSpanAccumulate>(
+    ctx: &WalkContext<'_>,
+    values: &[T],
+    nodata: Option<T>,
+    source_epsg: u32,
+    maps: &mut [HashMap<u64, AreaAccumulator, CellIdBuildHasher>],
+) -> Result<()> {
+    validate_area_window(ctx, values.len(), source_epsg, maps.len())?;
     let engine = AreaEngine {
         ctx,
         nodata,

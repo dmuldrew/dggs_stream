@@ -1090,6 +1090,196 @@ fn ground_area_batch_readers_partition_and_merge_like_a_single_scan() {
     }
 }
 
+/// A categorical ground-area row: its float columns, its integer columns and its class
+/// areas as JSON.
+type CategoricalAreaRow = (Vec<f64>, Vec<i64>, String);
+
+/// Every column of categorical ground-area batches by `(resolution, cell)`.
+fn categorical_ground_area_rows(
+    grid: GridKind,
+    batches: &[RecordBatch],
+) -> BTreeMap<(u8, u64), CategoricalAreaRow> {
+    let mut rows = BTreeMap::new();
+    for batch in batches {
+        let at = |name: &str| batch.schema.index_of(name).unwrap();
+        let ColumnArray::UInt64 { values: ids, .. } = &batch.columns[at(grid.index_column_name())]
+        else {
+            panic!("cell ids");
+        };
+        let ColumnArray::UInt8 {
+            values: resolutions,
+            ..
+        } = &batch.columns[at("resolution")]
+        else {
+            panic!("resolutions");
+        };
+        let float = |name: &str| match &batch.columns[at(name)] {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            _ => panic!("{name}"),
+        };
+        let int = |name: &str| match &batch.columns[at(name)] {
+            ColumnArray::Int64 { values, .. } => values.clone(),
+            _ => panic!("{name}"),
+        };
+        let floats = [
+            "pixel_count",
+            "retained_area_m2",
+            "majority_area_m2",
+            "majority_fraction",
+        ]
+        .map(float);
+        let ints = ["majority_class", "unique_classes"].map(int);
+        let ColumnArray::Utf8 { values: json, .. } = &batch.columns[at("class_areas_m2")] else {
+            panic!("class areas");
+        };
+        for row in 0..batch.num_rows {
+            let key = (resolutions[row], ids[row]);
+            let value = (
+                floats.iter().map(|c| c[row]).collect(),
+                ints.iter().map(|c| c[row]).collect(),
+                json[row].clone(),
+            );
+            assert!(rows.insert(key, value).is_none(), "{key:?} twice");
+        }
+    }
+    rows
+}
+
+#[test]
+fn categorical_ground_area_batch_readers_partition_and_merge_like_a_single_scan() {
+    use dggs_stream_core::columnar::ground_area::categorical_ground_area_schema;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("classes.tif");
+    // Patches of classes 1-5 with scattered NoData (0).
+    write_tiled(&path, (300, 220), (32, 32), SF, "0", |x, y| -> u8 {
+        if (x * 7 + y * 3).is_multiple_of(101) {
+            0
+        } else {
+            1 + ((x / 9 + y / 13) % 5) as u8
+        }
+    });
+    let paths = vec![path.clone()];
+    for (grid, resolutions) in [(GridKind::H3, vec![8, 9]), (GridKind::S2, vec![13])] {
+        let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
+        config.min_count = Some(3.0);
+        config.min_majority_fraction = Some(0.4);
+        config.apply_output_policy(dggs_stream_core::aggregator::output_policy::OutputPolicy {
+            decimals: Some(3),
+            ..Default::default()
+        });
+        // Every column, WKB included, in another order than the schema.
+        let projection = vec![9, 0, 2, 5, 3, 10, 4, 6, 7, 8, 1];
+        let single: Vec<_> = GroundAreaBatchReader::open_categorical(
+            GeoTiffStreamReader::open(&path).unwrap(),
+            &config,
+            projection.clone(),
+            97,
+            None,
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+        assert_eq!(
+            *single[0].schema,
+            categorical_ground_area_schema(grid, true)
+                .project(&projection)
+                .unwrap()
+        );
+        let expected = categorical_ground_area_rows(grid, &single);
+        assert!(expected.len() > 20, "{} cells", expected.len());
+        assert!(
+            expected.values().any(|(_, ints, _)| ints[1] > 1),
+            "no mixed cell"
+        );
+        for target in [10_000, 7, 2] {
+            let plan = plan_partitions(&open(&paths, OverlapRule::Cutline), target).unwrap();
+            let (mut finals, mut partials) = (Vec::new(), Vec::new());
+            for partition in &plan {
+                let mut cfg = config.clone();
+                cfg.partition = Some(ScanPartition::from_json(&partition.to_json()).unwrap());
+                let reader = GroundAreaBatchReader::open_categorical(
+                    GeoTiffStreamReader::open(&path).unwrap(),
+                    &cfg,
+                    projection.clone(),
+                    61,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    reader.schema().fields.last().unwrap().name,
+                    PARTIAL_STATE_COLUMN
+                );
+                let [f, p] = split_partial_rows(reader.map(Result::unwrap));
+                finals.extend(f);
+                partials.extend(p);
+            }
+            if plan.len() > 1 {
+                assert!(
+                    !partials.is_empty(),
+                    "{grid:?} target {target}: no boundary"
+                );
+                assert_eq!(
+                    PartialScanKind::of_batches(&partials).unwrap(),
+                    Some(PartialScanKind::GroundAreaCategorical)
+                );
+            }
+            let (schema, merged) = merge_partial_batches_for(
+                PartialScanKind::GroundAreaCategorical,
+                &partials,
+                &config,
+                Some(&projection),
+                53,
+            )
+            .unwrap();
+            assert_eq!(*schema, *single[0].schema, "merged schema");
+            let mut cells = categorical_ground_area_rows(grid, &finals);
+            for (key, values) in categorical_ground_area_rows(grid, &merged) {
+                assert!(
+                    cells.insert(key, values).is_none(),
+                    "{key:?} final and merged"
+                );
+            }
+            assert!(
+                cells.keys().eq(expected.keys()),
+                "{grid:?} target {target}: cell sets"
+            );
+            for (key, (floats, ints, json)) in &cells {
+                let (want_floats, want_ints, want_json) = &expected[key];
+                for (a, b) in want_floats.iter().zip(floats) {
+                    close(*a, *b, "categorical ground-area statistic", *key);
+                }
+                assert_eq!(want_ints, ints, "{key:?}");
+                // Rounded to 3 decimals, so summation order rarely shows; compare values.
+                let parse = |j: &str| -> Vec<(i64, f64)> {
+                    serde_json::from_str::<BTreeMap<String, f64>>(j)
+                        .unwrap()
+                        .into_iter()
+                        .map(|(k, v)| (k.parse().unwrap(), v))
+                        .collect()
+                };
+                let (want, got) = (parse(want_json), parse(json));
+                assert_eq!(want.len(), got.len(), "{key:?}");
+                for ((wk, wv), (gk, gv)) in want.iter().zip(&got) {
+                    assert_eq!(wk, gk, "{key:?}");
+                    assert!((wv - gv).abs() <= 2e-3, "{key:?}: {wv} vs {gv}");
+                }
+            }
+        }
+    }
+    // Empty input still yields the categorical ground-area schema.
+    let (schema, merged) = merge_partial_batches_for(
+        PartialScanKind::GroundAreaCategorical,
+        &[],
+        &MultiResolutionConfig::single(8),
+        None,
+        8,
+    )
+    .unwrap();
+    assert!(merged.is_empty());
+    assert_eq!(*schema, categorical_ground_area_schema(GridKind::H3, true));
+}
+
 #[test]
 fn ground_area_partial_merges_keep_their_schema_and_reject_misuse() {
     let config = MultiResolutionConfig::single(8);

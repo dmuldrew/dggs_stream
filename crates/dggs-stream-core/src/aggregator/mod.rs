@@ -22,6 +22,8 @@
 pub mod accumulator;
 /// Ground-area-weighted continuous accumulator state.
 pub mod area_accumulator;
+/// Ground-area-weighted categorical statistics.
+pub mod area_categorical;
 /// Frequency tracking and summary metrics for categorical raster data.
 pub mod categorical;
 /// Hashing for maps keyed by raw grid cell indices.

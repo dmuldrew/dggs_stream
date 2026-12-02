@@ -6,10 +6,12 @@ use super::{
 };
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
+use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
 use crate::aggregator::multi_horizon::{
     area_continuous::validate_ground_area_raster, coordinates::is_point_in_bbox,
     MultiResolutionConfig,
 };
+use crate::aggregator::remap::CategoryRemapper;
 use crate::aggregator::{NodataPolicy, SamplingPattern};
 use crate::error::{DggsStreamError, Result};
 use crate::grid::{wrap_lon_180, GridKind};
@@ -46,10 +48,184 @@ pub fn scan_ground_area_overlay(
     ground_area_overlay_tile(tile, config)
 }
 
-pub(crate) fn ground_area_overlay_tile(
+/// [`scan_ground_area_overlay`] for categorical rasters: per cell, the pixel count and the
+/// retained area of each class in m², measured on the same traced cell polygons. Classes
+/// are stored pixel values (rounded), after the optional remap; `min_majority_fraction`
+/// applies to the majority class's share of retained area.
+pub fn scan_ground_area_categorical_overlay(
+    reader: GeoTiffStreamReader,
+    config: &MultiResolutionConfig,
+) -> Result<impl Iterator<Item = Result<(u8, u64, CategoricalAreaAccumulator)>> + Send + 'static> {
+    let tile = TileDescriptor::new(0, reader, config.custom_crs.as_deref())?;
+    ground_area_overlay_tile(tile, config)
+}
+
+/// Statistics the ground-area overlay accumulates per cell: continuous
+/// ([`AreaAccumulator`]) or categorical ([`CategoricalAreaAccumulator`]).
+pub(crate) trait GroundAreaStats: Default + Send + 'static {
+    /// Categorical: windows hold stored classes rather than calibrated values.
+    const CATEGORICAL: bool;
+
+    /// Add one pixel's overlap with a cell: its window value, retained fraction and
+    /// overlap area in m².
+    fn add_overlap(
+        &mut self,
+        value: f64,
+        fraction: f64,
+        m2: f64,
+        remapper: Option<&CategoryRemapper>,
+    ) -> Result<()>;
+
+    /// Add a run of whole pixels of one row, each of area `m2`, from `window`. Returns
+    /// `false`, adding nothing, for kinds without a run fast path.
+    fn add_whole_pixels(
+        &mut self,
+        window: &RowWindow,
+        row_off: usize,
+        cols: Range<usize>,
+        m2: f64,
+    ) -> Result<bool>;
+
+    fn merge(&mut self, other: &Self);
+    fn is_finite(&self) -> bool;
+    fn pixel_count(&self) -> f64;
+    fn retained_area_m2(&self) -> f64;
+    /// The value filters of `config` other than `min_count` and coverage.
+    fn passes_value_filters(&self, config: &MultiResolutionConfig) -> bool;
+    /// Refuse options this kind cannot honour.
+    fn check_options(config: &MultiResolutionConfig) -> Result<()>;
+}
+
+impl GroundAreaStats for AreaAccumulator {
+    const CATEGORICAL: bool = false;
+
+    fn add_overlap(
+        &mut self,
+        value: f64,
+        fraction: f64,
+        m2: f64,
+        _: Option<&CategoryRemapper>,
+    ) -> Result<()> {
+        self.update_overlap(value, fraction, m2)
+    }
+
+    fn add_whole_pixels(
+        &mut self,
+        window: &RowWindow,
+        row_off: usize,
+        cols: Range<usize>,
+        m2: f64,
+    ) -> Result<bool> {
+        let mut unit = ContinuousAccumulator::default();
+        if window.accumulate_unit_span(0, row_off, cols.start, cols.end, &mut unit) > 0 {
+            self.merge_unit_span(&unit, m2)?;
+        }
+        Ok(true)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        AreaAccumulator::merge(self, other);
+    }
+    fn is_finite(&self) -> bool {
+        AreaAccumulator::is_finite(self)
+    }
+    fn pixel_count(&self) -> f64 {
+        AreaAccumulator::pixel_count(self)
+    }
+    fn retained_area_m2(&self) -> f64 {
+        AreaAccumulator::retained_area_m2(self)
+    }
+    fn passes_value_filters(&self, config: &MultiResolutionConfig) -> bool {
+        config
+            .min_mean
+            .is_none_or(|n| self.area_stats().mean() >= n)
+            && config
+                .max_mean
+                .is_none_or(|n| self.area_stats().mean() <= n)
+    }
+    fn check_options(config: &MultiResolutionConfig) -> Result<()> {
+        if config.remapper.is_some() || config.min_majority_fraction.is_some() {
+            return Err(DggsStreamError::InvalidParameter(
+                "remap and min_majority_fraction apply to categorical ground-area overlay only"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl GroundAreaStats for CategoricalAreaAccumulator {
+    const CATEGORICAL: bool = true;
+
+    fn add_overlap(
+        &mut self,
+        value: f64,
+        fraction: f64,
+        m2: f64,
+        remapper: Option<&CategoryRemapper>,
+    ) -> Result<()> {
+        // Windows hold samples as f64, which is exact for class IDs up to 2^53 in
+        // magnitude; past that, distinct 64-bit classes could share one value and so one
+        // class area. Refuse them (center assignment reads native classes exactly).
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        if value.is_nan() || value.abs() >= EXACT {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "categorical ground-area overlay cannot tell class {value} from its \
+                 neighbours: class IDs must be below 2^53 in magnitude; use center assignment"
+            )));
+        }
+        // As the categorical overlay maps a stored value to its class.
+        let class = value.round() as i64;
+        match remapper {
+            Some(remapper) => match remapper.remap(class) {
+                Some(class) => self.update_overlap(class, fraction, m2),
+                None => Ok(()),
+            },
+            None => self.update_overlap(class, fraction, m2),
+        }
+    }
+
+    fn add_whole_pixels(
+        &mut self,
+        _: &RowWindow,
+        _: usize,
+        _: Range<usize>,
+        _: f64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        CategoricalAreaAccumulator::merge(self, other);
+    }
+    fn is_finite(&self) -> bool {
+        CategoricalAreaAccumulator::is_finite(self)
+    }
+    fn pixel_count(&self) -> f64 {
+        CategoricalAreaAccumulator::pixel_count(self)
+    }
+    fn retained_area_m2(&self) -> f64 {
+        CategoricalAreaAccumulator::retained_area_m2(self)
+    }
+    fn passes_value_filters(&self, config: &MultiResolutionConfig) -> bool {
+        config
+            .min_majority_fraction
+            .is_none_or(|f| self.majority().2 >= f)
+    }
+    fn check_options(config: &MultiResolutionConfig) -> Result<()> {
+        if config.min_mean.is_some() || config.max_mean.is_some() {
+            return Err(DggsStreamError::InvalidParameter(
+                "min_mean and max_mean apply to continuous scans only".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn ground_area_overlay_tile<S: GroundAreaStats>(
     tile: TileDescriptor,
     config: &MultiResolutionConfig,
-) -> Result<impl Iterator<Item = Result<(u8, u64, AreaAccumulator)>> + Send + 'static> {
+) -> Result<impl Iterator<Item = Result<(u8, u64, S)>> + Send + 'static> {
     config.validate()?;
     validate_ground_area_raster(&tile.reader, config)?;
     if config.partition.is_some() {
@@ -63,12 +239,11 @@ pub(crate) fn ground_area_overlay_tile(
         || config.track_quantiles()
         || config.histogram.is_some()
         || config.spectral_formula.is_some()
-        || config.remapper.is_some()
         || config.should_compact_children()
-        || config.min_majority_fraction.is_some()
     {
-        return Err(DggsStreamError::InvalidParameter("ground-area overlay requires weighted continuous overlay with omitted NoData and no mass normalization, supersampling, compaction, quantiles, histogram or formula".into()));
+        return Err(DggsStreamError::InvalidParameter("ground-area overlay requires weighted overlay with omitted NoData and no mass normalization, supersampling, compaction, quantiles, histogram or formula".into()));
     }
+    S::check_options(config)?;
     let meta = &tile.reader.metadata;
     let gt = &meta.geotransform;
     let mut columns = Vec::<Range<u32>>::new();
@@ -150,7 +325,7 @@ pub(crate) fn ground_area_overlay_tile(
     let mut cache = ChunkCache::default();
     let mut prefetcher: Option<PrefetchedChunkReader> = None;
     let mut prefetch_initialized = false;
-    let mut pending: Vec<BTreeMap<u64, Cell>> = (0..config.resolutions.len())
+    let mut pending: Vec<BTreeMap<u64, Cell<S>>> = (0..config.resolutions.len())
         .map(|_| BTreeMap::new())
         .collect();
     let mut ready = Vec::new().into_iter();
@@ -308,11 +483,20 @@ fn plan_chunk_misses(tile: &TileDescriptor, run_blocks: &[Block]) -> Vec<u32> {
     misses
 }
 
-#[derive(Default)]
-struct Cell {
-    stats: AreaAccumulator,
+struct Cell<S> {
+    stats: S,
     covered_m2: f64,
     end_row: i64,
+}
+
+impl<S: Default> Default for Cell<S> {
+    fn default() -> Self {
+        Self {
+            stats: S::default(),
+            covered_m2: 0.0,
+            end_row: 0,
+        }
+    }
 }
 
 struct GroundAreaCtx<'a> {
@@ -327,6 +511,7 @@ struct GroundAreaCtx<'a> {
     row_areas: &'a [f64],
     bbox: Option<[f64; 4]>,
     need_coverage: bool,
+    remapper: Option<&'a CategoryRemapper>,
 }
 
 #[derive(Default)]
@@ -336,7 +521,7 @@ struct GroundAreaWorkerScratch {
 }
 
 #[derive(Default)]
-enum GroundAreaOutcome {
+enum GroundAreaOutcome<S> {
     #[default]
     Empty,
     NoDataOnly {
@@ -344,17 +529,17 @@ enum GroundAreaOutcome {
     },
     Accumulated {
         end_row: i64,
-        stats: AreaAccumulator,
+        stats: S,
         covered_m2: f64,
     },
     Invalid(DggsStreamError),
 }
 
-fn clip_and_accumulate_ground_area_cell(
+fn clip_and_accumulate_ground_area_cell<S: GroundAreaStats>(
     id: u64,
     ctx: &GroundAreaCtx<'_>,
     scratch: &mut GroundAreaWorkerScratch,
-) -> GroundAreaOutcome {
+) -> GroundAreaOutcome<S> {
     let mut rings = ProjectedRings::default();
     let copies = match project_cell_polygons(ctx.grid, id, ctx.tile, ctx.longitude, &mut rings) {
         ProjectedCell::Polygons { count } => count,
@@ -402,7 +587,7 @@ fn clip_and_accumulate_ground_area_cell(
         return GroundAreaOutcome::NoDataOnly { end_row };
     }
 
-    let mut stats = AreaAccumulator::default();
+    let mut stats = S::default();
     let mut covered_m2 = 0.0f64;
     let mut touched = false;
 
@@ -424,28 +609,24 @@ fn clip_and_accumulate_ground_area_cell(
                 touched = true;
                 let row_off = (r - ctx.rows.0) as usize;
                 if fraction == 1.0 && (c1 - c0) >= 4 && ctx.bbox.is_none() {
-                    covered_m2 += (c1 - c0) as f64 * m2;
-                    let mut unit = ContinuousAccumulator::default();
-                    let valid = ctx.window.accumulate_unit_span(
-                        0,
-                        row_off,
-                        c0 as usize,
-                        c1 as usize,
-                        &mut unit,
-                    );
-                    if valid > 0 {
-                        if let Err(err) = stats.merge_unit_span(&unit, m2) {
+                    match stats.add_whole_pixels(ctx.window, row_off, c0 as usize..c1 as usize, m2)
+                    {
+                        Ok(true) => {
+                            covered_m2 += (c1 - c0) as f64 * m2;
+                            if !stats.is_finite() {
+                                span_error = Some(DggsStreamError::InvalidParameter(
+                                    "overflow in ground-area overlay statistics".into(),
+                                ));
+                                return false;
+                            }
+                            return true;
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
                             span_error = Some(err);
                             return false;
                         }
-                        if !stats.is_finite() {
-                            span_error = Some(DggsStreamError::InvalidParameter(
-                                "overflow in ground-area overlay statistics".into(),
-                            ));
-                            return false;
-                        }
                     }
-                    return true;
                 }
                 for c in c0..c1 {
                     if let Some(bbox) = ctx.bbox {
@@ -456,7 +637,9 @@ fn clip_and_accumulate_ground_area_cell(
                     }
                     covered_m2 += m2;
                     if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
-                        if let Err(err) = stats.update_overlap(value, fraction.min(1.0), m2) {
+                        if let Err(err) =
+                            stats.add_overlap(value, fraction.min(1.0), m2, ctx.remapper)
+                        {
                             span_error = Some(err);
                             return false;
                         }
@@ -520,7 +703,8 @@ fn clip_and_accumulate_ground_area_cell(
                 covered_m2 += m2;
                 let row_off = (r - ctx.rows.0) as usize;
                 if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
-                    if let Err(err) = stats.update_overlap(value, fraction.min(1.0), m2) {
+                    if let Err(err) = stats.add_overlap(value, fraction.min(1.0), m2, ctx.remapper)
+                    {
                         return GroundAreaOutcome::Invalid(err);
                     }
                     if !stats.is_finite() {
@@ -544,16 +728,16 @@ fn clip_and_accumulate_ground_area_cell(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scan_block(
+fn scan_block<S: GroundAreaStats>(
     tile: &TileDescriptor,
     config: &MultiResolutionConfig,
     block: &Block,
     columns: &[Range<u32>],
     cache: &mut ChunkCache,
     prefetcher: Option<&PrefetchedChunkReader>,
-    pending_by_res: &mut [BTreeMap<u64, Cell>],
+    pending_by_res: &mut [BTreeMap<u64, Cell<S>>],
     parallelism: &OverlapParallelism,
-) -> Result<Vec<(u8, u64, AreaAccumulator)>> {
+) -> Result<Vec<(u8, u64, S)>> {
     let decode = prefetcher
         .is_none()
         .then(|| config.profile.as_ref().map(|_| PhaseTimer::start()))
@@ -564,7 +748,8 @@ fn scan_block(
         BandSelection {
             band: 1,
             nodata: config.custom_nodata,
-            apply_scale_offset: config.apply_scale_offset,
+            // Classes are stored values.
+            apply_scale_offset: config.apply_scale_offset && !S::CATEGORICAL,
         },
         block.rows.clone(),
         block.cols.clone(),
@@ -604,10 +789,11 @@ fn scan_block(
         row_areas: &row_areas,
         bbox: config.bbox,
         need_coverage: config.valid_coverage_threshold.is_some_and(|t| t > 0.0),
+        remapper: config.remapper.as_deref(),
     };
 
     let mut ready = Vec::new();
-    let mut outcomes: Vec<GroundAreaOutcome> = Vec::new();
+    let mut outcomes: Vec<GroundAreaOutcome<S>> = Vec::new();
     for (res_idx, &resolution) in config.resolutions.iter().enumerate() {
         let mut candidates = Vec::new();
         for ext in &raw_extents {
@@ -625,7 +811,7 @@ fn scan_block(
         }
 
         let pending = &mut pending_by_res[res_idx];
-        let mut apply_outcome = |id: u64, outcome: GroundAreaOutcome| -> Result<()> {
+        let mut apply_outcome = |id: u64, outcome: GroundAreaOutcome<S>| -> Result<()> {
             match outcome {
                 GroundAreaOutcome::Empty => {}
                 GroundAreaOutcome::NoDataOnly { end_row } => {
@@ -688,8 +874,7 @@ fn scan_block(
                     .valid_coverage_threshold
                     .is_none_or(|t| a.retained_area_m2() >= t * cell.covered_m2)
                 && config.min_count.is_none_or(|n| a.pixel_count() >= n)
-                && config.min_mean.is_none_or(|n| a.area_stats().mean() >= n)
-                && config.max_mean.is_none_or(|n| a.area_stats().mean() <= n)
+                && a.passes_value_filters(config)
             {
                 ready.push((resolution, *id, std::mem::take(&mut cell.stats)));
             }
@@ -714,7 +899,7 @@ mod tests {
         let height = tile.reader.metadata.height;
         let run = |ends: &[u32]| {
             let mut cells = BTreeMap::new();
-            let mut pending = vec![BTreeMap::new()];
+            let mut pending: Vec<BTreeMap<u64, Cell<AreaAccumulator>>> = vec![BTreeMap::new()];
             let mut cache = ChunkCache::with_budget(256);
             let mut start = 0;
             for &end in ends {
@@ -783,6 +968,23 @@ mod tests {
                 "{id:x} sum_w2"
             );
         }
+    }
+
+    #[test]
+    fn categorical_overlay_refuses_classes_a_window_cannot_hold_exactly() {
+        // Window samples are f64: exact below 2^53, where neighbouring 64-bit classes
+        // would otherwise share one class area.
+        let limit = 9_007_199_254_740_992.0f64;
+        let mut acc = CategoricalAreaAccumulator::default();
+        for class in [limit - 1.0, -(limit - 1.0), 7.0] {
+            acc.add_overlap(class, 1.0, 2.0, None).unwrap();
+        }
+        assert_eq!(acc.class_areas().unique_classes(), 3);
+        for class in [limit, -limit, 1e300, f64::NAN] {
+            let err = acc.add_overlap(class, 1.0, 2.0, None).unwrap_err();
+            assert!(err.to_string().contains("2^53"), "{class}: {err}");
+        }
+        assert_eq!(acc.pixel_count(), 3.0);
     }
 
     #[test]

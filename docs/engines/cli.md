@@ -68,7 +68,7 @@ means the raster commands.
 | `--profile` | all | Print a runtime profile on stderr ([Scan Options](../scan-options.md#runtime-profile)) |
 | `--raw-values` | all | Aggregate stored values without GDAL band scale/offset calibration |
 | `--bbox <min_lon,min_lat,max_lon,max_lat>` | all | WGS84 bounding box |
-| `--ground-area` | `ipc`, `jsonl` | Compute area-weighted continuous statistics for one single-band, north-up EPSG:4326 raster. With `--transfer overlay`, integrate over partial pixels. |
+| `--ground-area` | `ipc`, `jsonl` | Compute area-weighted statistics for one single-band, north-up EPSG:4326 raster: continuous, or with `--categorical` the retained area of each class. With `--transfer overlay`, integrate over partial pixels. |
 | `--compression <codec>` | `parquet` | snappy (default), zstd, lz4 (raw), gzip, brotli or none. Applies to each file in a parent-partitioned dataset and to multiband output. |
 | `--bands <list or all>` | `ipc`, `jsonl`, `parquet` | Select one-based bands of an interleaved or band-separated raster with center assignment or `--transfer overlay`, e.g. `--bands 3,1 --columns h3_hex,wkb,band_3_mean,band_1_count`. |
 | `--columns <c1,c2,…>` | `ipc`, `jsonl`, multi-band `parquet` | Column projection, in the given order. Include `wkb` when projecting GeoParquet. |
@@ -390,9 +390,10 @@ dggs-stream-cli merge parts/*.dggs -o dem_r8.dggs          # or --jsonl
 - `--ground-area` center scans partition the same way (`ipc --ground-area --partition ...`).
   Their header records `ground_area`, so `merge` combines the partial rows of boundary cells
   into the ground-area columns (`pixel_count`, `retained_area_m2`, `area_weighted_sum`,
-  `area_weighted_mean`) and refuses to mix them with ordinary partitions. `--columns` must
-  keep the index column and `resolution`; `--transfer overlay` is refused with
-  `--partition`.
+  `area_weighted_mean`) and refuses to mix them with ordinary partitions. Categorical
+  ground-area partitions (`--ground-area -c`) record `categorical` too and merge into the
+  categorical ground-area columns. `--columns` must keep the index column and
+  `resolution`; `--transfer overlay` is refused with `--partition`.
 
 ### Shell pipelines
 
@@ -440,3 +441,18 @@ count, retained area in square metres, area-weighted sum (value × m²), and
 area-weighted mean (original units). The mean divides the weighted sum by
 the retained area. Ground-area scans require `--nodata-policy omit` (the default). NoData pixels contribute neither count nor area. Use
 `--ground-area` with `ipc` to stream the same columns in binary form.
+
+For a land-cover raster, add `--categorical` to weigh each class by the ground it covers
+rather than by its pixel count:
+
+```sh
+dggs-stream-cli jsonl landcover.tif --ground-area -c --grid h3 -r 6 \
+  --columns h3_hex,majority_class,majority_fraction,class_areas_m2
+```
+
+Each row has the index, hex ID and resolution, `pixel_count`, `retained_area_m2`,
+`majority_class` with its area (`majority_area_m2`) and share of the retained area
+(`majority_fraction`), `unique_classes`, and `class_areas_m2`, a JSON object mapping
+each class to its retained area in square metres. `--transfer overlay` measures each
+class's area on the exact cell polygons. Class remapping and the pixel-count and
+majority-share filters are available through the [core API](core.md#categorical-ground-area-scans).

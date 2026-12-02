@@ -1242,3 +1242,204 @@ fn test_cli_worker_flags_override_config() {
         }
     }
 }
+
+/// A 64x48 EPSG:4326 class raster (classes 1-4 in patches, NoData 0) in strips of 4 rows.
+fn class_raster() -> NamedTempFile {
+    use tiff::encoder::colortype::Gray8;
+    let tif = NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(File::create(tif.path()).unwrap()).unwrap();
+    let mut img = encoder.new_image::<Gray8>(64, 48).unwrap();
+    img.rows_per_strip(4).unwrap();
+    img.encoder()
+        .write_tag(tiff::tags::Tag::Unknown(33550), &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    img.encoder()
+        .write_tag(
+            tiff::tags::Tag::Unknown(33922),
+            &[0.0f64, 0.0, 0.0, -122.45, 37.80, 0.0][..],
+        )
+        .unwrap();
+    img.encoder()
+        .write_tag(tiff::tags::Tag::Unknown(42113), "0")
+        .unwrap();
+    let data: Vec<u8> = (0..64u32 * 48)
+        .map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            if (x * 7 + y * 3) % 29 == 0 {
+                0
+            } else {
+                1 + ((x / 6 + y / 5) % 4) as u8
+            }
+        })
+        .collect();
+    img.write_data(&data).unwrap();
+    tif
+}
+
+#[test]
+fn categorical_ground_area_outputs_match_the_core_and_partitions_merge() {
+    use dggs_stream_core::aggregator::multi_horizon::area_categorical::scan_ground_area_categorical;
+    use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+    use dggs_stream_core::transfer::scan_ground_area_categorical_overlay;
+
+    let tif = class_raster();
+    let input = tif.path().to_str().unwrap();
+    let args = |extra: &[&str]| -> Vec<String> {
+        [
+            input,
+            "--ground-area",
+            "--categorical",
+            "--crs",
+            "EPSG:4326",
+            "-r",
+            "9",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|s| s.to_string())
+        .collect()
+    };
+    let classes = |json: &serde_json::Value| -> std::collections::BTreeMap<i64, f64> {
+        let parsed: serde_json::Value = serde_json::from_str(json.as_str().unwrap()).unwrap();
+        parsed
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.parse().unwrap(), v.as_f64().unwrap()))
+            .collect()
+    };
+
+    // Center assignment and weighted overlay, through JSONL, against the core scans.
+    for transfer in ["assign_centers", "overlay"] {
+        let (mut opts, _) =
+            parse_stream_args(&args(&["--transfer", transfer]), StreamOutputFormat::Jsonl).unwrap();
+        opts.batch_size = 3;
+        let config = opts.scan_config();
+        let reader = GeoTiffStreamReader::open(tif.path()).unwrap();
+        let mut expected = std::collections::HashMap::new();
+        if transfer == "overlay" {
+            for row in scan_ground_area_categorical_overlay(reader, &config).unwrap() {
+                let (_, id, acc) = row.unwrap();
+                expected.insert(id, acc);
+            }
+        } else {
+            let mut core = scan_ground_area_categorical(reader, &config).unwrap();
+            while !core.is_finished() {
+                for r in core.fetch_next_batch(8).unwrap() {
+                    expected.insert(r.cell_id, r.accumulator);
+                }
+            }
+        }
+        assert!(expected.len() > 10, "{transfer}: {} cells", expected.len());
+        let mut json = Vec::new();
+        assert_eq!(
+            stream_raster_to_writer(&opts, &mut json).unwrap(),
+            expected.len()
+        );
+        let mut mixed = 0;
+        for line in std::str::from_utf8(&json).unwrap().lines() {
+            let r: serde_json::Value = serde_json::from_str(line).unwrap();
+            let id = r["h3_index"].as_u64().unwrap();
+            let a = expected.remove(&id).unwrap();
+            let (class, area, fraction) = a.majority();
+            assert_eq!(r["majority_class"], class);
+            assert_eq!(r["unique_classes"], a.class_areas().unique_classes());
+            for (field, value) in [
+                ("pixel_count", a.pixel_count()),
+                ("retained_area_m2", a.retained_area_m2()),
+                ("majority_area_m2", area),
+                ("majority_fraction", fraction),
+            ] {
+                let got = r[field].as_f64().unwrap();
+                assert!((got - value).abs() <= value.abs() * 1e-12, "{field}");
+            }
+            let areas = classes(&r["class_areas_m2"]);
+            assert_eq!(areas.len(), a.class_areas().unique_classes());
+            for (class, area) in areas {
+                let want = a.class_areas().get_class_count(class);
+                assert!(
+                    (area - want).abs() <= want * 1e-12,
+                    "{class}: {area} vs {want}"
+                );
+            }
+            mixed += usize::from(a.class_areas().unique_classes() > 1);
+        }
+        assert!(expected.is_empty());
+        assert!(mixed > 0, "{transfer}: no mixed cell");
+    }
+
+    // Partition files merge to the single scan, recognized as categorical ground area
+    // from their headers alone.
+    let columns = "h3_index,resolution,pixel_count,retained_area_m2,majority_class,\
+                   majority_fraction,class_areas_m2";
+    let rows = |ipc: &[u8]| {
+        let (_, batches) = read_ipc_stream(&mut std::io::Cursor::new(ipc)).unwrap();
+        let mut rows = std::collections::BTreeMap::new();
+        for batch in &batches {
+            for row in 0..batch.num_rows {
+                let ColumnArray::UInt64 { values, .. } = &batch.columns[0] else {
+                    panic!("ids");
+                };
+                let fields: Vec<String> = (1..batch.columns.len())
+                    .map(|c| match &batch.columns[c] {
+                        ColumnArray::Float64 { values, .. } => format!("{:.6}", values[row]),
+                        ColumnArray::Int64 { values, .. } => values[row].to_string(),
+                        ColumnArray::UInt8 { values, .. } => values[row].to_string(),
+                        ColumnArray::Utf8 { values, .. } => values[row].clone(),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                rows.insert(values[row], fields);
+            }
+        }
+        rows
+    };
+    let (opts, _) = parse_stream_args(
+        &args(&["--decimals", "3", "--columns", columns]),
+        StreamOutputFormat::Ipc,
+    )
+    .unwrap();
+    let mut single = Vec::new();
+    stream_raster_to_writer(&opts, &mut single).unwrap();
+    let expected = rows(&single);
+    let plan = plan_raster_partitions(input, 1, Some("EPSG:4326"), None).unwrap();
+    assert!(plan.len() > 1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = Vec::new();
+    for (i, partition) in plan.iter().enumerate() {
+        let spec = partition.to_json();
+        let (opts, _) = parse_stream_args(
+            &args(&[
+                "--decimals",
+                "3",
+                "--columns",
+                columns,
+                "--partition",
+                &spec,
+            ]),
+            StreamOutputFormat::Ipc,
+        )
+        .unwrap();
+        let path = dir.path().join(format!("classes-{i}.dggs"));
+        stream_raster_to_writer(&opts, &mut File::create(&path).unwrap()).unwrap();
+        parts.push(path.to_string_lossy().to_string());
+    }
+    let (merge, _) = parse_merge_args(&parts).unwrap();
+    let mut merged = Vec::new();
+    merge_partition_files(&merge, &mut merged).unwrap();
+    assert_eq!(rows(&merged), expected);
+
+    // The long format has no ground-area form: refused, partitioned or not.
+    let spec = plan[0].to_json();
+    for extra in [
+        vec!["--format", "long"],
+        vec!["--format", "long", "--partition", &spec],
+    ] {
+        let (opts, _) = parse_stream_args(&args(&extra), StreamOutputFormat::Ipc).unwrap();
+        let e = stream_raster_to_writer(&opts, &mut Vec::new()).unwrap_err();
+        assert!(
+            e.to_string().contains("wide categorical format"),
+            "{extra:?}: {e}"
+        );
+    }
+}
