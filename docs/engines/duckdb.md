@@ -165,7 +165,7 @@ docker compose up -d viewer     # detached
 Using standalone Docker:
 
 ```bash
-docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmtiles_viewer/server.py 8080
+docker run --rm -p 8080:8080 -v $(pwd):/app python:3.11-slim python3 -u /app/pmtiles_viewer/server.py 8080 0.0.0.0
 ```
 
 Open **`http://localhost:8080/pmtiles_viewer/`** to visualize any `.pmtiles` file.
