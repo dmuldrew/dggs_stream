@@ -186,6 +186,11 @@ fn add_rows(rows: &mut Rows, batch: &RecordBatch, keep: impl Fn(usize) -> bool) 
 
 /// Plan, scan every partition, merge the partials, and return all final rows.
 fn partitioned_rows(scan: &Scan, target: i64) -> (Rows, usize, usize) {
+    partitioned_rows_with(scan, target, scan.categorical)
+}
+
+/// [`partitioned_rows`], merging with `categorical` as given rather than the scan's.
+fn partitioned_rows_with(scan: &Scan, target: i64, categorical: bool) -> (Rows, usize, usize) {
     let path = Path::new(scan.path.as_ref().unwrap());
     let plan = plan(path, target).unwrap();
     let mut rows = Rows::new();
@@ -232,7 +237,7 @@ fn partitioned_rows(scan: &Scan, target: i64) -> (Rows, usize, usize) {
         }
     }
     let n_partials: usize = partials.iter().map(|b| b.num_rows).sum();
-    for batch in merge(partials, key_schema(), scan.categorical).unwrap() {
+    for batch in merge(partials, key_schema(), categorical).unwrap() {
         add_rows(&mut rows, &batch, |_| true);
     }
     (rows, plan.len(), n_partials)
@@ -289,6 +294,48 @@ fn continuous_partitions_match_a_single_scan() {
             assert_eq!(partials, 0);
         }
     }
+}
+
+#[test]
+fn merge_infers_the_scan_kind_from_the_states() {
+    // Key-only partial rows of a categorical scan, merged without `categorical`: the
+    // states' headers say which merge to run.
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = Scan::of(&classes(dir.path()));
+    scan.categorical = true;
+    scan.resolutions = Some("9".into());
+    let single = single_rows(&scan);
+    let (rows, partitions, partials) = partitioned_rows_with(&scan, 3, false);
+    assert!(partitions > 1 && partials > 0);
+    assert_rows_match(&single, &rows);
+
+    // States of different kinds cannot be merged together.
+    use dggs_stream_core::aggregator::categorical::CategoricalAccumulator;
+    use dggs_stream_core::aggregator::multi_horizon::encode_partial_state;
+    use dggs_stream_core::aggregator::ContinuousAccumulator;
+    let mixed = RecordBatch::try_new(
+        key_schema(),
+        vec![
+            ColumnArray::UInt8 {
+                values: vec![9, 9],
+                validity: None,
+            },
+            ColumnArray::UInt64 {
+                values: vec![0x8928308280fffff, 0x8928308280bffff],
+                validity: None,
+            },
+            ColumnArray::Binary {
+                values: vec![
+                    encode_partial_state(&ContinuousAccumulator::default()),
+                    encode_partial_state(&CategoricalAccumulator::default()),
+                ],
+                validity: None,
+            },
+        ],
+    )
+    .unwrap();
+    let err = merge(vec![mixed], key_schema(), false).unwrap_err();
+    assert!(err.contains("different scan kinds"), "{err}");
 }
 
 #[test]

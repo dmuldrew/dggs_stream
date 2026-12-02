@@ -47,6 +47,24 @@ pub fn encode_partial_state<A: PartialState>(acc: &A) -> Vec<u8> {
     out
 }
 
+/// The kind of a state written by [`encode_partial_state`] ([`PartialState::KIND`]: 1
+/// continuous, 2 categorical, 3 ground area), from its validated header; the body is
+/// not decoded.
+pub fn partial_state_kind(bytes: &[u8]) -> Result<u8> {
+    let invalid =
+        |why: &str| DggsStreamError::InvalidParameter(format!("invalid partial state: {why}"));
+    let Some(rest) = bytes.strip_prefix(MAGIC.as_slice()) else {
+        return Err(invalid("missing DGGP prefix"));
+    };
+    let [version, kind, ..] = rest else {
+        return Err(invalid("truncated header"));
+    };
+    if *version != VERSION {
+        return Err(invalid(&format!("unsupported version {version}")));
+    }
+    Ok(*kind)
+}
+
 /// Parse a state written by [`encode_partial_state`]. `limit` bounds the decoded state's
 /// size in bytes (e.g. the aggregation budget), guarding against corrupt input.
 pub fn decode_partial_state<A: PartialState>(bytes: &[u8], limit: usize) -> Result<A> {

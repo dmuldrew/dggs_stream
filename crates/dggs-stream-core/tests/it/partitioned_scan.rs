@@ -1387,3 +1387,39 @@ fn weighted_overlay_partitions_match_single_scan() {
     // The threshold must actually drop partly invalid cells for this to test it.
     assert!(kept[1] < kept[0], "coverage kept {kept:?} cells");
 }
+
+#[test]
+fn partial_scan_kind_is_read_from_state_headers() {
+    use dggs_stream_core::columnar::PartialScanKind;
+
+    let continuous = encode_partial_state(&ContinuousAccumulator::default());
+    let categorical = encode_partial_state(&CategoricalAccumulator::default());
+    let ground_area = encode_partial_state(&AreaAccumulator::default());
+    assert_eq!(
+        PartialScanKind::of_state(&continuous).unwrap(),
+        PartialScanKind::Continuous
+    );
+    assert_eq!(
+        PartialScanKind::of_state(&categorical).unwrap(),
+        PartialScanKind::Categorical
+    );
+    assert_eq!(
+        PartialScanKind::of_state(&ground_area).unwrap(),
+        PartialScanKind::GroundArea
+    );
+    // Weighted overlay partials have their own envelope and merge as continuous.
+    assert_eq!(
+        PartialScanKind::of_state(b"DGOV\x01").unwrap(),
+        PartialScanKind::Continuous
+    );
+    // Malformed or unknown headers are errors, not guesses.
+    for bad in [
+        &b""[..],
+        b"DGGP",
+        b"XXXX\x02\x01",
+        b"DGGP\x01\x01",
+        b"DGGP\x02\x09",
+    ] {
+        assert!(PartialScanKind::of_state(bad).is_err(), "{bad:?}");
+    }
+}

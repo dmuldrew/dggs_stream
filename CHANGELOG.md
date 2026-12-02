@@ -178,6 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python's `merge_partials`, and with it the Spark `merge_partials` and `dggs_stream_merge`, read the scan kind (continuous, categorical, ground area) from the partial states' headers when neither `categorical` nor `ground_area` is given, so key-only projections (`columns=h3_index,resolution`) of categorical and ground-area scans merge without the option (#313). An explicit kind stays authoritative and refuses states of another kind; states of different kinds are refused together. Core adds `partial_state_kind` and `PartialScanKind::of_state` / `of_batches`.
+
 - `transfer = "interpolate"` wraps across the west/east seam of global rasters in every cylindrical CRS, including EPSG:6933 (EASE-Grid 2.0), not only lon/lat and Web Mercator (#296): a north-up tile wraps when one longitude period, along x, is its width. Seam cells keep their full sample count and spread, and kernel taps wrap instead of clamping.
 - Interpolate and overlay scans of rasters in projected cylindrical CRSs such as EPSG:6933 no longer drop cells when a block spans more than half a turn of longitude: its extent aliased the east edge (+180°) to -180°, leaving out a band west of the antimeridian (about 150°E to 165°E on a global raster).
 - DuckDB's `h3_merge_partials`, `h3_merge_categorical_partials` and `h3_merge_ground_area_partials` take an optional second argument, the scan's `decimals`, and round merged boundary cells as the scan rounds its other rows (#291). Without it they return unrounded statistics, as before, so a partitioned scan with `decimals` no longer has to mix precisions.

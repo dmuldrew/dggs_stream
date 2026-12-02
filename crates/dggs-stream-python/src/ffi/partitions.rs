@@ -181,7 +181,8 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials(
 /// merged cells get the same filters (`min_count`, `min_mean`, `max_mean`,
 /// `min_majority_fraction`) and quantile columns as the scans' final rows. With
 /// `"ground_area": true`, the partials come from ground-area center scans and merge into
-/// their columns. Options that only affect reading pixels are validated and otherwise
+/// their columns. Without `categorical` or `"ground_area"`, the kind is read from the
+/// states' headers. Options that only affect reading pixels are validated and otherwise
 /// ignored.
 ///
 /// # Safety
@@ -208,7 +209,7 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
         ffi_call("merge_partials", out_err, move || {
             let (_, batches) = owned.collect_batches()?;
             drop(owned);
-            let cfg = build_py_scan_config_v2(
+            let mut cfg = build_py_scan_config_v2(
                 c"merge".as_ptr(),
                 ptr::null(),
                 categorical,
@@ -221,6 +222,16 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 -1,
                 options,
             )?;
+            // Without `categorical` or `ground_area`, merge the kind of scan the states come
+            // from (their header says), so key-only projections need neither. An explicit
+            // kind stays authoritative and refuses states of another kind.
+            if !cfg.categorical && !cfg.ground_area {
+                match PartialScanKind::of_batches(&batches)? {
+                    Some(PartialScanKind::Categorical) => cfg.categorical = true,
+                    Some(PartialScanKind::GroundArea) => cfg.ground_area = true,
+                    Some(PartialScanKind::Continuous) | None => {}
+                }
+            }
             // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
             // (always appended by those scans) is accepted rather than unknown.
             let projection = PyRasterScanner::new(PyScanConfig {

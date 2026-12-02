@@ -131,7 +131,10 @@ def merge_partials(
 
     Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
     rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
-    `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow.
+    `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow. Without
+    `categorical` or `ground_area`, the kind of scan is read from the partial states'
+    headers, so key-only projections merge without either; an explicit kind is
+    authoritative and refuses states of another kind.
 
     With Spark, for example::
 
