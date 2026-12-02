@@ -48,8 +48,8 @@ pub fn encode_partial_state<A: PartialState>(acc: &A) -> Vec<u8> {
 }
 
 /// The kind of a state written by [`encode_partial_state`] ([`PartialState::KIND`]: 1
-/// continuous, 2 categorical, 3 ground area), from its validated header; the body is
-/// not decoded.
+/// continuous, 2 categorical, 3 ground area, 4 categorical ground area), from its
+/// validated header; the body is not decoded.
 pub fn partial_state_kind(bytes: &[u8]) -> Result<u8> {
     let invalid =
         |why: &str| DggsStreamError::InvalidParameter(format!("invalid partial state: {why}"));

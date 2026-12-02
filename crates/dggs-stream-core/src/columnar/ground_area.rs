@@ -1,6 +1,10 @@
 //! Projected ground-area batches shared by SQL and CLI streams.
 use super::partitioned::partitioned_output_schema;
 use super::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
+use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
+use crate::aggregator::multi_horizon::area_categorical::{
+    scan_ground_area_categorical, GroundAreaCategoricalKernel, GroundAreaCategoricalRecord,
+};
 use crate::aggregator::multi_horizon::area_continuous::{
     scan_ground_area, GroundAreaKernel, GroundAreaRecord,
 };
@@ -33,9 +37,91 @@ pub fn ground_area_schema(grid: GridKind, with_wkb: bool) -> ColumnSchema {
     ColumnSchema::new(fields)
 }
 
+/// Cell identifiers, pixel count, retained area and the majority and per-class areas of
+/// a categorical ground-area scan, optionally followed by WKB. Class areas are in m²;
+/// `majority_fraction` is the majority class's share of retained area, and
+/// `class_areas_m2` maps every class to its area as a JSON object.
+pub fn categorical_ground_area_schema(grid: GridKind, with_wkb: bool) -> ColumnSchema {
+    let mut fields = vec![
+        ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+        ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
+        ColumnField::new("resolution", ArrowDataType::UInt8, false),
+        ColumnField::new("pixel_count", ArrowDataType::Float64, false),
+        ColumnField::new("retained_area_m2", ArrowDataType::Float64, false),
+        ColumnField::new("majority_class", ArrowDataType::Int64, false),
+        ColumnField::new("majority_area_m2", ArrowDataType::Float64, false),
+        ColumnField::new("majority_fraction", ArrowDataType::Float64, false),
+        ColumnField::new("unique_classes", ArrowDataType::Int64, false),
+        ColumnField::new("class_areas_m2", ArrowDataType::Utf8, false),
+    ];
+    if with_wkb {
+        fields.push(ColumnField::new("wkb", ArrowDataType::Binary, true));
+    }
+    ColumnSchema::new(fields)
+}
+
+/// Completed cells of a ground-area scan, continuous or categorical.
+pub(crate) enum GroundAreaRows {
+    Continuous(Vec<GroundAreaRecord>),
+    Categorical(Vec<GroundAreaCategoricalRecord>),
+}
+
+impl GroundAreaRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Continuous(rows) => rows.len(),
+            Self::Categorical(rows) => rows.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Pixel count of the rows at `resolution`, for run profiles.
+    fn pixels_at(&self, resolution: Option<u8>) -> f64 {
+        match self {
+            Self::Continuous(rows) => rows
+                .iter()
+                .filter(|r| Some(r.resolution) == resolution)
+                .map(|r| r.accumulator.pixel_count())
+                .sum(),
+            Self::Categorical(rows) => rows
+                .iter()
+                .filter(|r| Some(r.resolution) == resolution)
+                .map(|r| r.accumulator.pixel_count())
+                .sum(),
+        }
+    }
+}
+
 enum GroundAreaScan {
     Center(Box<MultiHorizonStreamer<GroundAreaKernel>>),
     Overlay(Box<dyn Iterator<Item = Result<GroundAreaRecord>> + Send>),
+    CategoricalCenter(Box<MultiHorizonStreamer<GroundAreaCategoricalKernel>>),
+    CategoricalOverlay(Box<dyn Iterator<Item = Result<GroundAreaCategoricalRecord>> + Send>),
+}
+
+/// Drain up to `limit` rows of a partitioned center scan: completed records, then
+/// boundary cells with their encoded partial states.
+macro_rules! drain_partitioned {
+    ($scan:expr, $limit:expr, $record:ident) => {{
+        let (mut records, mut partials, mut states) = (Vec::new(), Vec::new(), Vec::new());
+        $scan.drain_partitioned_into(
+            $limit,
+            |_, r| records.push(r),
+            |p| {
+                states.push(encode_partial_state(&p.accumulator));
+                partials.push($record {
+                    resolution: p.resolution,
+                    cell_id: p.cell_id,
+                    accumulator: p.accumulator,
+                });
+            },
+        )?;
+        records.append(&mut partials);
+        (records, states)
+    }};
 }
 
 impl GroundAreaScan {
@@ -45,39 +131,44 @@ impl GroundAreaScan {
         &mut self,
         limit: usize,
         partitioned: bool,
-    ) -> Result<(Vec<GroundAreaRecord>, Vec<Vec<u8>>)> {
-        match self {
+    ) -> Result<(GroundAreaRows, Vec<Vec<u8>>)> {
+        use GroundAreaRows::{Categorical, Continuous};
+        Ok(match self {
             Self::Center(scan) if partitioned => {
-                let (mut records, mut partials, mut states) = (Vec::new(), Vec::new(), Vec::new());
-                scan.drain_partitioned_into(
-                    limit,
-                    |_, r| records.push(r),
-                    |p| {
-                        states.push(encode_partial_state(&p.accumulator));
-                        partials.push(GroundAreaRecord {
-                            resolution: p.resolution,
-                            cell_id: p.cell_id,
-                            accumulator: p.accumulator,
-                        });
-                    },
-                )?;
-                records.append(&mut partials);
-                Ok((records, states))
+                let (rows, states) = drain_partitioned!(scan, limit, GroundAreaRecord);
+                (Continuous(rows), states)
             }
-            Self::Center(scan) => Ok((scan.fetch_next_batch(limit)?, Vec::new())),
-            Self::Overlay(rows) => Ok((rows.take(limit).collect::<Result<_>>()?, Vec::new())),
-        }
+            Self::Center(scan) => (Continuous(scan.fetch_next_batch(limit)?), Vec::new()),
+            Self::Overlay(rows) => (
+                Continuous(rows.take(limit).collect::<Result<_>>()?),
+                Vec::new(),
+            ),
+            Self::CategoricalCenter(scan) if partitioned => {
+                let (rows, states) = drain_partitioned!(scan, limit, GroundAreaCategoricalRecord);
+                (Categorical(rows), states)
+            }
+            Self::CategoricalCenter(scan) => {
+                (Categorical(scan.fetch_next_batch(limit)?), Vec::new())
+            }
+            Self::CategoricalOverlay(rows) => (
+                Categorical(rows.take(limit).collect::<Result<_>>()?),
+                Vec::new(),
+            ),
+        })
     }
 }
 
-/// Bounded batches of completed, area-weighted cells in projection order.
+/// Bounded batches of completed, area-weighted cells in projection order: continuous
+/// ([`Self::open`], [`ground_area_schema`]) or categorical ([`Self::open_categorical`],
+/// [`categorical_ground_area_schema`]).
 ///
 /// For a partitioned center scan ([`MultiResolutionConfig::partition`]), every batch
 /// also carries the nullable [`PARTIAL_STATE_COLUMN`](super::PARTIAL_STATE_COLUMN): null
 /// for final (interior) cells, already filtered, and set for this partition's unfiltered
 /// share of a boundary cell. Merge the partial rows of every partition with
 /// [`merge_partial_batches_for`](super::merge_partial_batches_for) and
-/// [`PartialScanKind::GroundArea`](super::PartialScanKind::GroundArea).
+/// [`PartialScanKind::GroundArea`](super::PartialScanKind::GroundArea) (or
+/// [`PartialScanKind::GroundAreaCategorical`](super::PartialScanKind::GroundAreaCategorical)).
 pub struct GroundAreaBatchReader {
     scan: GroundAreaScan,
     grid: GridKind,
@@ -119,6 +210,7 @@ impl GroundAreaBatchReader {
             return Self::open_mosaic(mosaic, config, projection, batch_size, limit);
         }
         Self::open_with(
+            false,
             || {
                 Ok(GroundAreaScan::Center(Box::new(scan_ground_area(
                     reader, config,
@@ -129,6 +221,49 @@ impl GroundAreaBatchReader {
             batch_size,
             limit,
         )
+    }
+
+    /// [`Self::open`] for a categorical raster (see [`scan_ground_area_categorical`]):
+    /// `projection` indexes [`categorical_ground_area_schema`]`(config.grid, true)`,
+    /// whose index 10 is WKB.
+    pub fn open_categorical(
+        reader: GeoTiffStreamReader,
+        config: &MultiResolutionConfig,
+        projection: Vec<usize>,
+        batch_size: usize,
+        limit: Option<usize>,
+    ) -> Result<Self> {
+        if config.transfer.is_auto() {
+            let mosaic = Arc::new(MosaicReader::from_single_reader(
+                reader,
+                config.bbox,
+                config.custom_crs.as_deref(),
+            )?);
+            return Self::open_mosaic_categorical(mosaic, config, projection, batch_size, limit);
+        }
+        Self::open_with(
+            true,
+            || {
+                Ok(GroundAreaScan::CategoricalCenter(Box::new(
+                    scan_ground_area_categorical(reader, config)?,
+                )))
+            },
+            config,
+            projection,
+            batch_size,
+            limit,
+        )
+    }
+
+    /// [`Self::open_mosaic`] for a categorical raster (see [`Self::open_categorical`]).
+    pub fn open_mosaic_categorical(
+        mosaic: Arc<MosaicReader>,
+        config: &MultiResolutionConfig,
+        projection: Vec<usize>,
+        batch_size: usize,
+        limit: Option<usize>,
+    ) -> Result<Self> {
+        Self::open_mosaic_kind(true, mosaic, config, projection, batch_size, limit)
     }
 
     /// Use a single-raster mosaic prepared with this scan's bbox and source CRS.
@@ -142,7 +277,19 @@ impl GroundAreaBatchReader {
         batch_size: usize,
         limit: Option<usize>,
     ) -> Result<Self> {
+        Self::open_mosaic_kind(false, mosaic, config, projection, batch_size, limit)
+    }
+
+    fn open_mosaic_kind(
+        categorical: bool,
+        mosaic: Arc<MosaicReader>,
+        config: &MultiResolutionConfig,
+        projection: Vec<usize>,
+        batch_size: usize,
+        limit: Option<usize>,
+    ) -> Result<Self> {
         Self::open_with(
+            categorical,
             || {
                 let resolved = config.transfer.resolve_for_ground_area(&mosaic, config);
                 let mosaic = mosaic.for_overview_scan(config, resolved)?;
@@ -159,21 +306,47 @@ impl GroundAreaBatchReader {
                     resolved_cfg.transfer = resolved;
                     &resolved_cfg
                 };
-                if matches!(cfg.transfer, crate::transfer::TransferMode::Overlay { .. }) {
-                    let rows =
-                        crate::transfer::ground_area_overlay_tile(tile.clone(), cfg)?.map(|row| {
-                            row.map(|(resolution, cell_id, accumulator)| GroundAreaRecord {
-                                resolution,
-                                cell_id,
-                                accumulator,
+                let overlay = matches!(cfg.transfer, crate::transfer::TransferMode::Overlay { .. });
+                Ok(match (categorical, overlay) {
+                    (false, true) => {
+                        let rows = crate::transfer::ground_area_overlay_tile(tile.clone(), cfg)?
+                            .map(|row| {
+                                row.map(|(resolution, cell_id, accumulator)| GroundAreaRecord {
+                                    resolution,
+                                    cell_id,
+                                    accumulator,
+                                })
+                            });
+                        GroundAreaScan::Overlay(Box::new(rows))
+                    }
+                    (true, true) => {
+                        let rows = crate::transfer::ground_area_overlay_tile::<
+                            CategoricalAreaAccumulator,
+                        >(tile.clone(), cfg)?
+                        .map(|row| {
+                            row.map(|(resolution, cell_id, accumulator)| {
+                                GroundAreaCategoricalRecord {
+                                    resolution,
+                                    cell_id,
+                                    accumulator,
+                                }
                             })
                         });
-                    return Ok(GroundAreaScan::Overlay(Box::new(rows)));
-                }
-                let kernel = GroundAreaKernel::for_reader(&tile.reader, cfg)?;
-                Ok(GroundAreaScan::Center(Box::new(
-                    MultiHorizonStreamer::new_mosaic(mosaic, cfg, kernel)?,
-                )))
+                        GroundAreaScan::CategoricalOverlay(Box::new(rows))
+                    }
+                    (false, false) => {
+                        let kernel = GroundAreaKernel::for_reader(&tile.reader, cfg)?;
+                        GroundAreaScan::Center(Box::new(MultiHorizonStreamer::new_mosaic(
+                            mosaic, cfg, kernel,
+                        )?))
+                    }
+                    (true, false) => {
+                        let kernel = GroundAreaCategoricalKernel::for_reader(&tile.reader, cfg)?;
+                        GroundAreaScan::CategoricalCenter(Box::new(
+                            MultiHorizonStreamer::new_mosaic(mosaic, cfg, kernel)?,
+                        ))
+                    }
+                })
             },
             config,
             projection,
@@ -183,6 +356,7 @@ impl GroundAreaBatchReader {
     }
 
     fn open_with(
+        categorical: bool,
         open_scan: impl FnOnce() -> Result<GroundAreaScan>,
         config: &MultiResolutionConfig,
         projection: Vec<usize>,
@@ -190,7 +364,11 @@ impl GroundAreaBatchReader {
         limit: Option<usize>,
     ) -> Result<Self> {
         let partitioned = config.partition.is_some();
-        let full = ground_area_schema(config.grid, true);
+        let full = if categorical {
+            categorical_ground_area_schema(config.grid, true)
+        } else {
+            ground_area_schema(config.grid, true)
+        };
         let schema = if partitioned {
             if limit.is_some() {
                 return Err(DggsStreamError::InvalidParameter(
@@ -226,7 +404,8 @@ impl GroundAreaBatchReader {
     pub fn transform_failures(&self) -> u64 {
         match &self.scan {
             GroundAreaScan::Center(scan) => scan.transform_failures(),
-            GroundAreaScan::Overlay(_) => 0,
+            GroundAreaScan::CategoricalCenter(scan) => scan.transform_failures(),
+            GroundAreaScan::Overlay(_) | GroundAreaScan::CategoricalOverlay(_) => 0,
         }
     }
 
@@ -234,9 +413,134 @@ impl GroundAreaBatchReader {
     pub fn partition_cell_counts(&self) -> Option<(u64, u64)> {
         match &self.scan {
             GroundAreaScan::Center(scan) => scan.partition_cell_counts(),
-            GroundAreaScan::Overlay(_) => None,
+            GroundAreaScan::CategoricalCenter(scan) => scan.partition_cell_counts(),
+            GroundAreaScan::Overlay(_) | GroundAreaScan::CategoricalOverlay(_) => None,
         }
     }
+}
+
+/// Columns of `rows` for indices `projection` into their kind's schema with WKB.
+pub(crate) fn ground_area_rows_columns(
+    grid: GridKind,
+    policy: &OutputPolicy,
+    projection: &[usize],
+    rows: &GroundAreaRows,
+) -> Vec<ColumnArray> {
+    match rows {
+        GroundAreaRows::Continuous(rows) => ground_area_columns(grid, policy, projection, rows),
+        GroundAreaRows::Categorical(rows) => {
+            categorical_ground_area_columns(grid, policy, projection, rows)
+        }
+    }
+}
+
+/// The cell-identity and WKB columns both ground-area schemas share, or `None` for a
+/// statistic column.
+fn ground_area_key_column(
+    grid: GridKind,
+    col: usize,
+    wkb: usize,
+    keys: &[(u8, u64)],
+) -> Option<ColumnArray> {
+    Some(match col {
+        0 => ColumnArray::UInt64 {
+            values: keys.iter().map(|k| k.1).collect(),
+            validity: None,
+        },
+        1 => ColumnArray::Utf8 {
+            values: keys.iter().map(|k| format!("{:x}", k.1)).collect(),
+            validity: None,
+        },
+        2 => ColumnArray::UInt8 {
+            values: keys.iter().map(|k| k.0).collect(),
+            validity: None,
+        },
+        c if c == wkb => {
+            let mut buf = [0; WKB_BUF_LEN];
+            let values: Vec<_> = keys
+                .iter()
+                .map(|k| {
+                    cell_index_to_wkb(grid, k.1, &mut buf)
+                        .map(|len| buf[..len].to_vec())
+                        .unwrap_or_default()
+                })
+                .collect();
+            let validity = values
+                .iter()
+                .any(Vec::is_empty)
+                .then(|| values.iter().map(|v| !v.is_empty()).collect());
+            ColumnArray::Binary { values, validity }
+        }
+        _ => return None,
+    })
+}
+
+/// Each class's retained area in m² as a JSON object keyed by class, in class order.
+fn class_areas_json(acc: &CategoricalAreaAccumulator, policy: &OutputPolicy) -> String {
+    use std::fmt::Write;
+    let mut classes = Vec::with_capacity(acc.class_areas().unique_classes());
+    acc.class_areas()
+        .for_each_class(|class, area| classes.push((class, area)));
+    classes.sort_unstable_by_key(|&(class, _)| class);
+    let mut json = String::from("{");
+    for (i, (class, area)) in classes.into_iter().enumerate() {
+        if i > 0 {
+            json.push_str(", ");
+        }
+        let _ = write!(json, "\"{class}\": {}", policy.round(area));
+    }
+    json.push('}');
+    json
+}
+
+/// Columns of `rows` for indices `projection` into
+/// [`categorical_ground_area_schema`]`(grid, true)`.
+pub(crate) fn categorical_ground_area_columns(
+    grid: GridKind,
+    policy: &OutputPolicy,
+    projection: &[usize],
+    rows: &[GroundAreaCategoricalRecord],
+) -> Vec<ColumnArray> {
+    let keys: Vec<_> = rows.iter().map(|r| (r.resolution, r.cell_id)).collect();
+    projection
+        .iter()
+        .map(|&col| {
+            if let Some(column) = ground_area_key_column(grid, col, 10, &keys) {
+                return column;
+            }
+            let accs = rows.iter().map(|r| &r.accumulator);
+            match col {
+                5 => ColumnArray::Int64 {
+                    values: accs.map(|a| a.majority().0).collect(),
+                    validity: None,
+                },
+                8 => ColumnArray::Int64 {
+                    values: accs
+                        .map(|a| a.class_areas().unique_classes() as i64)
+                        .collect(),
+                    validity: None,
+                },
+                9 => ColumnArray::Utf8 {
+                    values: accs.map(|a| class_areas_json(a, policy)).collect(),
+                    validity: None,
+                },
+                _ => ColumnArray::Float64 {
+                    values: accs
+                        .map(|a| match col {
+                            3 => a.pixel_count(),
+                            4 => policy.round(a.retained_area_m2()),
+                            6 => policy.round(a.majority().1),
+                            7 => policy.round(a.majority().2),
+                            _ => {
+                                unreachable!("indices belong to the categorical ground-area schema")
+                            }
+                        })
+                        .collect(),
+                    validity: None,
+                },
+            }
+        })
+        .collect()
 }
 
 /// Columns of `rows` for indices `projection` into [`ground_area_schema`]`(grid, true)`.
@@ -246,38 +550,12 @@ pub(crate) fn ground_area_columns(
     projection: &[usize],
     rows: &[GroundAreaRecord],
 ) -> Vec<ColumnArray> {
+    let keys: Vec<_> = rows.iter().map(|r| (r.resolution, r.cell_id)).collect();
     projection
         .iter()
-        .map(|&col| match col {
-            0 => ColumnArray::UInt64 {
-                values: rows.iter().map(|r| r.cell_id).collect(),
-                validity: None,
-            },
-            1 => ColumnArray::Utf8 {
-                values: rows.iter().map(|r| format!("{:x}", r.cell_id)).collect(),
-                validity: None,
-            },
-            2 => ColumnArray::UInt8 {
-                values: rows.iter().map(|r| r.resolution).collect(),
-                validity: None,
-            },
-            7 => {
-                let mut buf = [0; WKB_BUF_LEN];
-                let values: Vec<_> = rows
-                    .iter()
-                    .map(|r| {
-                        cell_index_to_wkb(grid, r.cell_id, &mut buf)
-                            .map(|len| buf[..len].to_vec())
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                let validity = values
-                    .iter()
-                    .any(Vec::is_empty)
-                    .then(|| values.iter().map(|v| !v.is_empty()).collect());
-                ColumnArray::Binary { values, validity }
-            }
-            _ => ColumnArray::Float64 {
+        .map(|&col| match ground_area_key_column(grid, col, 7, &keys) {
+            Some(column) => column,
+            None => ColumnArray::Float64 {
                 values: rows
                     .iter()
                     .map(|r| {
@@ -318,7 +596,8 @@ impl Iterator for GroundAreaBatchReader {
         };
         self.remaining -= rows.len();
         let build = || {
-            let mut columns = ground_area_columns(self.grid, &self.policy, &self.projection, &rows);
+            let mut columns =
+                ground_area_rows_columns(self.grid, &self.policy, &self.projection, &rows);
             if self.partitioned {
                 // Final rows come first, then the partial rows with their states.
                 let finals = rows.len() - states.len();
@@ -340,11 +619,7 @@ impl Iterator for GroundAreaBatchReader {
         };
         Some(match &self.profile {
             Some(profile) => {
-                let samples: f64 = rows
-                    .iter()
-                    .filter(|r| Some(r.resolution) == self.first_resolution)
-                    .map(|r| r.accumulator.pixel_count())
-                    .sum();
+                let samples = rows.pixels_at(self.first_resolution);
                 profile.count(Counter::Cells, rows.len() as u64);
                 profile.count(Counter::SamplesIndexed, samples.round() as u64);
                 profile.count(Counter::RowsSerialized, rows.len() as u64);
@@ -356,8 +631,10 @@ impl Iterator for GroundAreaBatchReader {
 }
 impl Drop for GroundAreaBatchReader {
     fn drop(&mut self) {
-        if let GroundAreaScan::Center(scan) = &mut self.scan {
-            scan.publish_profile();
+        match &mut self.scan {
+            GroundAreaScan::Center(scan) => scan.publish_profile(),
+            GroundAreaScan::CategoricalCenter(scan) => scan.publish_profile(),
+            GroundAreaScan::Overlay(_) | GroundAreaScan::CategoricalOverlay(_) => {}
         }
         if let Some(p) = &self.profile {
             p.stream_finished();
