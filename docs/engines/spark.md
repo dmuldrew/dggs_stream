@@ -136,7 +136,8 @@ SELECT * FROM dggs_stream_merge(TABLE(dem_parts), 'quantiles=p50, min_count=20')
   function (a Python UDTF). It hashes rows into `buckets` groups by the grid's index column (default 64)
   and merges each group in one call. Options: `quantiles`, `min_count`, `min_mean`,
   `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (both recognised
-  from the columns when omitted) and `buckets`; the output columns are the input's without
+  from the columns, or for a key-only projection from the partial states, when omitted)
+  and `buckets`; the output columns are the input's without
   `partial_state`.
 - **Options** have the names and meanings of `RasterArrowStream`: `grid` (default `h3`), `resolutions`,
   `target_chunks` (default 256), `categorical`, `ground_area`, `columns`, `crs`, `nodata`, `bbox`, `band`,

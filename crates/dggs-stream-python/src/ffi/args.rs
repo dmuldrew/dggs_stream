@@ -80,6 +80,14 @@ pub(crate) fn grid_of_options(options: Option<&str>) -> Result<GridKind> {
     opts.grid.as_deref().map_or(Ok(GridKind::H3), parse_grid)
 }
 
+/// Whether the `options` JSON of a `_v2` entry point sets `ground_area`. Invalid JSON reads
+/// as `false`; parsing the options later reports it.
+pub(crate) fn ground_area_option(options: Option<&str>) -> bool {
+    options
+        .and_then(|json| serde_json::from_str::<PyScanOptions>(json).ok())
+        .is_some_and(|opts| opts.ground_area)
+}
+
 /// Categorical output format from a C string; NULL or empty means `wide`.
 ///
 /// # Safety

@@ -42,7 +42,9 @@ pub use controller::{
 };
 pub use coordinates::{is_point_in_bbox, CoordinateTransformer, RAD_TO_DEG, WGS84_A};
 pub use lifecycle::{OutputBuffer, StreamLifecycle, StreamState};
-pub use partial::{decode_partial_state, encode_partial_state, PartialMerger, PartialState};
+pub use partial::{
+    decode_partial_state, encode_partial_state, partial_state_kind, PartialMerger, PartialState,
+};
 pub use partition::{mosaic_fingerprint, plan_partitions, ChunkBlock, PartialCell, ScanPartition};
 pub use sharded_map::{get_shard, AccumulatorMerge, ShardedResolutionMap, NUM_SHARDS};
 pub use walker::{
