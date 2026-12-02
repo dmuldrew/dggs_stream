@@ -401,7 +401,10 @@ same filters; options that act on pixels (`remap`, `band`, `sampling`, ...) are 
 applied to the partial states. For `ground_area=True` center scans, pass
 `ground_area=True` to `merge_partials` too: merged rows get the ground-area columns, and the
 merge fails if a merged cell's statistics overflow (the Spark data source takes the same
-`ground_area` option). With Spark,
+`ground_area` option). When `categorical` or `ground_area` is omitted, it is read from the
+first state's header (`dggs_stream.partial_state_kind(state)` returns `"continuous"`,
+`"categorical"` or `"ground_area"`); a value passed explicitly stands, and states of another
+kind, or malformed ones, fail the merge. With Spark,
 scan one spec per task (`mapInArrow`), then `repartition("h3_index")` the partial rows and
 merge each group with `mapInArrow` as well. On Spark 4.0+, `dggs_stream.spark` wraps all of
 this as a data source (`spark.read.format("dggs_stream")`); see
@@ -503,6 +506,7 @@ return errors through an out-parameter string freed with `dggs_stream_py_free_st
 | `dggs_stream_py_plan_partitions`, `dggs_stream_py_create_arrow_{schema,stream}_partitioned`, `dggs_stream_py_open_batch_reader_partitioned` | Partition planning and partitioned scans (`partition=`) |
 | `dggs_stream_py_merge_partials` | Merge partial rows; moves its input `ArrowArrayStream` |
 | `dggs_stream_py_create_arrow_stream_v2`, `dggs_stream_py_open_batch_reader_v2`, `dggs_stream_py_scan_json_v2`, `dggs_stream_py_create_arrow_schema_v2`, `dggs_stream_py_plan_partitions_v2`, `dggs_stream_py_merge_partials_v2` | The calls above with an optional partition and an `options` JSON object (`band`, `sampling`, `overlap_rule`, `spectral_formula`, `*_band`, `quantiles`, `remap`, `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`); unknown keys are rejected. Older symbols keep their signatures, and `dggs_stream_py_merge_partials` applies no filters or quantiles |
+| `dggs_stream_py_partial_state_kind` | Kind of one encoded partial state from its validated header: 1 continuous (including weighted overlay), 2 categorical, 3 ground area; 0 with an error otherwise |
 | `dggs_stream_py_quantile_columns` | Output column names of a `quantiles` specification (JSON array) |
 | `dggs_stream_py_parquet_to_pmtiles` | Parquet → PMTiles transcoding (returns `-1` on error) |
 | `dggs_stream_py_h3_*` | Scalar helpers |

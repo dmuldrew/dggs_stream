@@ -22,11 +22,15 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::area_accumulator::AreaAccumulator;
+use crate::aggregator::categorical::CategoricalAccumulator;
 use crate::aggregator::multi_horizon::area_continuous::{GroundAreaKernel, GroundAreaRecord};
 use crate::aggregator::multi_horizon::partition::BoundaryClassifier;
 use crate::aggregator::multi_horizon::{
-    encode_partial_state, MultiCategoricalHorizonStreamer, MultiCategoricalRecord,
-    MultiContinuousRecord, MultiResolutionConfig, MultiScanHorizonStreamer, QuantileTarget,
+    encode_partial_state, partial_state_kind, MultiCategoricalHorizonStreamer,
+    MultiCategoricalRecord, MultiContinuousRecord, MultiResolutionConfig, MultiScanHorizonStreamer,
+    PartialState, QuantileTarget,
 };
 use crate::aggregator::output_policy::{NodataPolicy, OutputPolicy};
 use crate::error::{DggsStreamError, Result};
@@ -499,6 +503,41 @@ pub enum PartialScanKind {
     /// ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader)); base schema
     /// [`ground_area_schema`]`(grid, true)`, whose index 7 is WKB.
     GroundArea,
+}
+
+impl PartialScanKind {
+    /// The kind of scan that encoded `state` (a [`PARTIAL_STATE_COLUMN`] value), read from
+    /// its validated header: weighted-overlay and plain continuous states are
+    /// [`Self::Continuous`]. Fails for a malformed header or an unknown kind; the rest of
+    /// the state is validated when it is merged.
+    pub fn of_state(state: &[u8]) -> Result<Self> {
+        let inner = if OverlayPartial::is_encoded(state) {
+            OverlayPartial::split_header(state)?.2
+        } else {
+            state
+        };
+        match partial_state_kind(inner)? {
+            ContinuousAccumulator::KIND => Ok(Self::Continuous),
+            CategoricalAccumulator::KIND => Ok(Self::Categorical),
+            AreaAccumulator::KIND => Ok(Self::GroundArea),
+            kind => Err(DggsStreamError::InvalidParameter(format!(
+                "invalid partial state: unknown state kind {kind}"
+            ))),
+        }
+    }
+
+    /// The kind of the first state in `batches` (see [`Self::of_state`]), or `None` when
+    /// they hold no rows. Only the first state is read: a merge of that kind rejects
+    /// states of any other kind.
+    pub fn infer(batches: &[RecordBatch]) -> Result<Option<Self>> {
+        for batch in batches.iter().filter(|b| b.num_rows > 0) {
+            let cols = partial_columns(batch)?;
+            if let Some(i) = (0..batch.num_rows).find(|&i| cols.validity.is_none_or(|v| v[i])) {
+                return Self::of_state(&cols.states[i]).map(Some);
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Merge the partial rows of all partitions of a scan into final rows.

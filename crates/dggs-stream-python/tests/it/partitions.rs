@@ -15,7 +15,7 @@ use dggs_stream_core::columnar::{
 use dggs_stream_python::{
     dggs_stream_py_create_arrow_schema_partitioned, dggs_stream_py_create_arrow_stream_partitioned,
     dggs_stream_py_free_arrow_schema, dggs_stream_py_free_string, dggs_stream_py_merge_partials,
-    dggs_stream_py_plan_partitions,
+    dggs_stream_py_partial_state_kind, dggs_stream_py_plan_partitions,
 };
 
 use crate::c_abi::{take_err, Scan};
@@ -511,4 +511,63 @@ fn merge_rejects_rows_without_a_state() {
         .unwrap()
         .iter()
         .all(|b| b.num_rows == 0));
+}
+
+fn state_kind(state: &[u8]) -> Result<i32, String> {
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: `state` is valid for `state.len()` bytes and `err` is writable.
+    let kind = unsafe { dggs_stream_py_partial_state_kind(state.as_ptr(), state.len(), &mut err) };
+    // SAFETY: `err` was set by the library or left NULL.
+    match unsafe { take_err(err) } {
+        Some(msg) => {
+            assert_eq!(kind, 0);
+            Err(msg)
+        }
+        None => Ok(kind),
+    }
+}
+
+fn first_state(batches: &[RecordBatch]) -> Vec<u8> {
+    batches
+        .iter()
+        .find_map(|b| match b.column_by_name(PARTIAL_STATE_COLUMN) {
+            Some(ColumnArray::Binary { values, validity }) => (0..b.num_rows)
+                .find(|&i| validity.as_ref().is_none_or(|v| v[i]))
+                .map(|i| values[i].clone()),
+            _ => None,
+        })
+        .expect("a partial row")
+}
+
+#[test]
+fn partial_state_kind_reads_the_scans_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = plan(&gradient(dir.path()), 4).unwrap().remove(1);
+    let continuous = first_state(&scan_partition(&Scan::of(&gradient(dir.path())), &spec).unwrap());
+    let classes_path = classes(dir.path());
+    let mut scan = Scan::of(&classes_path);
+    scan.categorical = true;
+    let spec = plan(&classes_path, 4).unwrap().remove(1);
+    let categorical = first_state(&scan_partition(&scan, &spec).unwrap());
+    assert_eq!(state_kind(&continuous), Ok(1));
+    assert_eq!(state_kind(&categorical), Ok(2));
+
+    let mut unknown = continuous.clone();
+    unknown[5] = 42;
+    for (state, why) in [
+        (&b""[..], "DGGP prefix"),
+        (&b"DGGP"[..], "truncated header"),
+        (&b"DGGP\x09\x01"[..], "unsupported version"),
+        (&unknown[..], "unknown state kind 42"),
+    ] {
+        let e = state_kind(state).unwrap_err();
+        assert!(e.contains(why), "{state:?}: {e}");
+    }
+    // NULL is accepted only for an empty state.
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: a NULL pointer with length 1 is rejected before it is read.
+    let kind = unsafe { dggs_stream_py_partial_state_kind(ptr::null(), 1, &mut err) };
+    // SAFETY: `err` was set by the library.
+    let msg = unsafe { take_err(err) };
+    assert_eq!((kind, msg.as_deref()), (0, Some("state is NULL")));
 }

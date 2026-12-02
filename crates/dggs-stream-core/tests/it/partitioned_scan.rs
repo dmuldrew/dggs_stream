@@ -1178,6 +1178,140 @@ fn ground_area_partial_merges_keep_their_schema_and_reject_misuse() {
     assert_eq!(merged[0].num_rows, 1);
 }
 
+/// Partial rows at one resolution holding `states` (`None` for a null state).
+fn state_rows(states: Vec<Option<Vec<u8>>>) -> RecordBatch {
+    use dggs_stream_core::columnar::{ArrowDataType, ColumnField, ColumnSchema};
+    let schema = Arc::new(ColumnSchema::new(vec![
+        ColumnField::new("resolution", ArrowDataType::UInt8, false),
+        ColumnField::new("h3_index", ArrowDataType::UInt64, false),
+        ColumnField::new(PARTIAL_STATE_COLUMN, ArrowDataType::Binary, true),
+    ]));
+    let n = states.len();
+    let cells: Vec<dggs_stream_core::CellIndex> =
+        dggs_stream_core::CellIndex::try_from(0x8828308281fffff)
+            .unwrap()
+            .grid_disk(1);
+    let validity = states.iter().map(Option::is_some).collect();
+    RecordBatch::try_new(
+        schema,
+        vec![
+            ColumnArray::UInt8 {
+                values: vec![8; n],
+                validity: None,
+            },
+            ColumnArray::UInt64 {
+                values: cells[..n].iter().map(|&c| u64::from(c)).collect(),
+                validity: None,
+            },
+            ColumnArray::Binary {
+                values: states.into_iter().map(Option::unwrap_or_default).collect(),
+                validity: Some(validity),
+            },
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn partial_state_kind_is_read_from_the_validated_header() {
+    let continuous = encode_partial_state(&ContinuousAccumulator::new(3.0));
+    let mut classes = CategoricalAccumulator::new();
+    classes.update(4);
+    let categorical = encode_partial_state(&classes);
+    let mut area = AreaAccumulator::default();
+    area.update_pixel(2.0, 1.0, 10.0).unwrap();
+    let ground = encode_partial_state(&area);
+    // A weighted-overlay envelope (minimum coverage, covered area) around a continuous state.
+    let mut overlay = b"DGOV\x01".to_vec();
+    overlay.extend_from_slice(&0.5f64.to_le_bytes());
+    overlay.extend_from_slice(&1.0f64.to_le_bytes());
+    overlay.extend_from_slice(&continuous);
+
+    for (state, kind) in [
+        (&continuous, PartialScanKind::Continuous),
+        (&categorical, PartialScanKind::Categorical),
+        (&ground, PartialScanKind::GroundArea),
+        (&overlay, PartialScanKind::Continuous),
+    ] {
+        assert_eq!(PartialScanKind::of_state(state).unwrap(), kind);
+    }
+
+    let with_kind = |kind: u8| {
+        let mut s = continuous.clone();
+        s[5] = kind;
+        s
+    };
+    let mut bad_version = continuous.clone();
+    bad_version[4] = 1;
+    let mut bad_overlay = overlay.clone();
+    bad_overlay[5..13].copy_from_slice(&2.0f64.to_le_bytes());
+    let mut overlay_of_junk = overlay[..21].to_vec();
+    overlay_of_junk.extend_from_slice(b"junk");
+    for (state, why) in [
+        (Vec::new(), "missing DGGP prefix"),
+        (b"XXXX\x02\x01".to_vec(), "missing DGGP prefix"),
+        (b"DGGP\x02".to_vec(), "truncated header"),
+        (bad_version, "unsupported version 1"),
+        (with_kind(0), "unknown state kind 0"),
+        (with_kind(9), "unknown state kind 9"),
+        (bad_overlay, "weighted overlay"),
+        (overlay_of_junk, "missing DGGP prefix"),
+    ] {
+        let e = PartialScanKind::of_state(&state).unwrap_err().to_string();
+        assert!(e.contains(why), "{state:?}: {e}");
+    }
+
+    // The first non-null state decides; empty input has no kind.
+    assert_eq!(PartialScanKind::infer(&[]).unwrap(), None);
+    assert_eq!(
+        PartialScanKind::infer(&[state_rows(vec![]), state_rows(vec![None])]).unwrap(),
+        None
+    );
+    let first_ground = [
+        state_rows(vec![]),
+        state_rows(vec![None, Some(ground.clone()), Some(continuous.clone())]),
+    ];
+    assert_eq!(
+        PartialScanKind::infer(&first_ground).unwrap(),
+        Some(PartialScanKind::GroundArea)
+    );
+    assert!(PartialScanKind::infer(&[state_rows(vec![Some(b"junk".to_vec())])]).is_err());
+
+    // Merging with the inferred kind accepts uniform states and rejects mixed ones.
+    let config = MultiResolutionConfig::single(8);
+    for (state, n) in [
+        (&continuous, 7),
+        (&categorical, 9),
+        (&ground, 5),
+        (&overlay, 7),
+    ] {
+        let batches = [state_rows(vec![Some(state.clone()), Some(state.clone())])];
+        let kind = PartialScanKind::infer(&batches).unwrap().unwrap();
+        let (schema, merged) = merge_partial_batches_for(kind, &batches, &config, None, 8)
+            .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        assert!(
+            schema.fields.len() >= n,
+            "{kind:?}: {} columns",
+            schema.fields.len()
+        );
+        assert_eq!(merged.iter().map(|b| b.num_rows).sum::<usize>(), 2);
+    }
+    for (a, b) in [
+        (&continuous, &categorical),
+        (&categorical, &ground),
+        (&ground, &continuous),
+        (&overlay, &continuous),
+        (&continuous, &overlay),
+    ] {
+        let batches = [state_rows(vec![Some(a.clone()), Some(b.clone())])];
+        let kind = PartialScanKind::infer(&batches).unwrap().unwrap();
+        assert!(
+            merge_partial_batches_for(kind, &batches, &config, None, 8).is_err(),
+            "{kind:?} merge accepted mixed states"
+        );
+    }
+}
+
 #[test]
 fn partitioned_ground_area_batch_readers_reject_misuse() {
     let dir = tempfile::tempdir().unwrap();

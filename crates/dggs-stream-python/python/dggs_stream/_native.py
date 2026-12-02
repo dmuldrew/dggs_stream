@@ -213,6 +213,12 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.c_char_p,
         ] + err_ptr
         lib.dggs_stream_py_merge_partials_v2.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_partial_state_kind"):
+        lib.dggs_stream_py_partial_state_kind.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+        ] + err_ptr
+        lib.dggs_stream_py_partial_state_kind.restype = ctypes.c_int
         lib.dggs_stream_py_create_arrow_schema_v2.argtypes = [
             ctypes.c_int,
             ctypes.c_char_p,

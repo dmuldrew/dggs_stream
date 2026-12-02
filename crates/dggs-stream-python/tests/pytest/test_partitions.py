@@ -219,7 +219,7 @@ def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
     assert partials.num_rows > 0
     # Ground-area states are not continuous states.
     with pytest.raises(RuntimeError):
-        dggs_stream.merge_partials(partials)
+        dggs_stream.merge_partials(partials, categorical=False, ground_area=False)
     with pytest.raises(RuntimeError):
         dggs_stream.merge_partials(partials, ground_area=True, categorical=True)
     merged = dggs_stream.merge_partials(partials, ground_area=True)
@@ -227,6 +227,103 @@ def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
     empty = dggs_stream.merge_partials([], ground_area=True, columns=["h3_index", "pixel_count"])
     assert empty.num_rows == 0
     assert empty.column_names == ["h3_index", "pixel_count"]
+
+
+def boundary_partials(dggs_stream, path, **kwargs):
+    """The partial rows of every partition of a scan, in one table."""
+    plan = dggs_stream.plan_partitions(path, target_chunks=1)
+    assert len(plan) > 1
+    tables = [pa.table(dggs_stream.RasterArrowStream(path, RESOLUTIONS, partition=s, **kwargs)) for s in plan]
+    partials = pa.concat_tables(t.filter(pc.is_valid(t.column("partial_state"))) for t in tables)
+    assert partials.num_rows > 0
+    return partials
+
+
+def test_merge_infers_the_kind_from_the_states(dggs_stream, striped_gradient, striped_classes):
+    kinds = {
+        "continuous": (striped_gradient, {}),
+        "categorical": (striped_classes, {"categorical": True}),
+        "ground_area": (striped_gradient, {"ground_area": True}),
+        "overlay": (striped_gradient, {"transfer": "overlay"}),
+    }
+    partials = {}
+    for name, (path, options) in kinds.items():
+        rows = boundary_partials(dggs_stream, path, **options)
+        partials[name] = rows
+        state = rows.column("partial_state")[0].as_py()
+        expected = "continuous" if name == "overlay" else name
+        assert dggs_stream.partial_state_kind(state) == expected
+        assert dggs_stream.partial_state_kind(memoryview(state)) == expected
+        merge_options = {k: v for k, v in options.items() if k != "transfer"}
+        explicit = dggs_stream.merge_partials(rows, **merge_options)
+        # Only the keys and the states: nothing but the states says which kind they are.
+        keys = rows.select(["resolution", "h3_index", "partial_state"])
+        inferred = dggs_stream.merge_partials(keys)
+        assert inferred.equals(explicit), name
+        # Spark's signed types and one chunk per partition.
+        spark = pa.Table.from_batches(
+            [b.cast(pa.schema([("resolution", pa.int16()), ("h3_index", pa.int64()), ("partial_state", pa.binary())]), safe=False)
+             for b in keys.to_batches(max_chunksize=7)]
+        )
+        assert dggs_stream.merge_partials(spark).equals(explicit), name
+
+    # Explicit options are authoritative: an omitted flag is inferred, a given one stands.
+    assert dggs_stream.merge_partials(partials["categorical"], ground_area=False).equals(
+        dggs_stream.merge_partials(partials["categorical"], categorical=True)
+    )
+    assert dggs_stream.merge_partials(partials["ground_area"], categorical=False).equals(
+        dggs_stream.merge_partials(partials["ground_area"], ground_area=True)
+    )
+    for name in ("categorical", "ground_area"):
+        with pytest.raises(RuntimeError, match="state kind"):
+            dggs_stream.merge_partials(partials[name], categorical=False, ground_area=False)
+    with pytest.raises(RuntimeError, match="state kind"):
+        dggs_stream.merge_partials(partials["continuous"], categorical=True)
+
+    # Mixed kinds fail whichever comes first.
+    keys = ["resolution", "h3_index", "partial_state"]
+    for first, second in [
+        ("continuous", "categorical"),
+        ("categorical", "ground_area"),
+        ("ground_area", "continuous"),
+        ("overlay", "continuous"),
+        ("continuous", "overlay"),
+    ]:
+        mixed = pa.concat_tables([partials[first].select(keys), partials[second].select(keys)])
+        with pytest.raises(RuntimeError, match="partial state"):
+            dggs_stream.merge_partials(mixed)
+
+    # Malformed states fail, natively validated.
+    with pytest.raises(RuntimeError, match="DGGP prefix"):
+        dggs_stream.partial_state_kind(b"junk")
+    with pytest.raises(RuntimeError, match="truncated header"):
+        dggs_stream.partial_state_kind(b"DGGP\x02")
+    with pytest.raises(RuntimeError, match="unsupported version"):
+        dggs_stream.partial_state_kind(b"DGGP\x01\x01")
+    with pytest.raises(RuntimeError, match="unknown state kind 7"):
+        dggs_stream.partial_state_kind(b"DGGP\x02\x07")
+    with pytest.raises(RuntimeError, match="DGGP prefix"):
+        dggs_stream.partial_state_kind(b"")
+    junk = pa.table(
+        {
+            "resolution": pa.array([9], pa.uint8()),
+            "h3_index": pa.array([partials["continuous"]["h3_index"][0].as_py()], pa.uint64()),
+            "partial_state": pa.array([b"junk"], pa.binary()),
+        },
+        schema=partials["continuous"].select(keys).schema,
+    )
+    with pytest.raises(RuntimeError, match="DGGP prefix"):
+        dggs_stream.merge_partials(junk)
+    with pytest.raises(RuntimeError, match="DGGP prefix"):
+        dggs_stream.merge_partials(pa.concat_tables([junk, partials["continuous"].select(keys)]))
+    # A null first state is skipped; nulls still fail the merge.
+    with_null = pa.concat_tables(
+        [junk.set_column(2, "partial_state", pa.array([None], pa.binary())), partials["categorical"].select(keys)]
+    )
+    with pytest.raises(ValueError, match="only partial rows"):
+        dggs_stream.merge_partials(with_null)
+    # No rows: nothing to infer, an empty continuous table.
+    assert dggs_stream.merge_partials([]).num_rows == 0
 
 
 @pytest.mark.parametrize(

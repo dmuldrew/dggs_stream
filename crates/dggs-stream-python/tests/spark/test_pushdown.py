@@ -300,3 +300,54 @@ def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filter
         got = result.toArrow()
         assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
         assert_same_rows(keyed(got), keyed(want))
+
+
+@pytest.mark.parametrize("kind", ["categorical", "ground_area"])
+def test_key_only_projection_merges_by_the_states_kind(spark, terrain, land_cover, kind):
+    """A partitioned scan projected to only its keys has no column saying which merger it
+    needs; `dggs_stream_merge` and `merge_partials` read the kind from the partial states
+    (a continuous merge would reject them), and explicit options still win."""
+    spark_ds.register(spark, pushdown=True)
+    path = land_cover if kind == "categorical" else terrain
+    columns = ["h3_index", "resolution"]
+    parts = (
+        spark.read.format("dggs_stream")
+        .option(kind, "true")
+        .option("resolutions", RESOLUTIONS)
+        .option("columns", ",".join(columns))
+        .option("target_chunks", 8)
+        .load(path)
+    )
+    from pyarrow import compute as pc
+
+    scanned = parts.toArrow()
+    assert scanned.column_names == columns + ["partial_state"]
+    assert pc.sum(pc.is_valid(scanned["partial_state"])).as_py() > 0
+    want = pa.table(dggs_stream.RasterArrowStream(
+        path, resolutions=[7, 8, 9], columns=columns, **{kind: True}
+    ))
+    assert want.num_rows > 0
+
+    def keyed(table):
+        key_pos = table.schema.get_field_index("h3_index")
+        table = table.set_column(key_pos, "h3_index", table["h3_index"].cast(pa.uint64(), safe=False))
+        return {(r["resolution"], r["h3_index"], False): [r] for r in table.to_pylist()}
+
+    view = f"{kind}_key_parts"
+    parts.createOrReplaceTempView(view)
+    merges = {
+        "SQL": spark.sql(f"SELECT * FROM dggs_stream_merge(TABLE({view}))"),
+        "SQL buckets": spark.sql(f"SELECT * FROM dggs_stream_merge(TABLE({view}), 'buckets=3')"),
+        "SQL explicit": spark.sql(f"SELECT * FROM dggs_stream_merge(TABLE({view}), '{kind}=true')"),
+        "merge_partials": spark_ds.merge_partials(parts),
+    }
+    for mode, result in merges.items():
+        got = result.toArrow()
+        assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
+        assert_same_rows(keyed(got), keyed(want))
+
+    # Explicit options are authoritative: requiring continuous states fails.
+    with pytest.raises(Exception, match="state kind"):
+        spark.sql(
+            f"SELECT * FROM dggs_stream_merge(TABLE({view}), 'categorical=false, ground_area=false')"
+        ).collect()

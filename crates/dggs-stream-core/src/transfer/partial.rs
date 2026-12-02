@@ -77,7 +77,9 @@ impl OverlayPartial {
         }
         bytes
     }
-    pub fn decode(bytes: &[u8], limit: usize) -> Result<(Self, f64)> {
+    /// Check the envelope's header and return `(minimum, covered, inner)`, where `inner`
+    /// is the wrapped continuous partial state.
+    pub fn split_header(bytes: &[u8]) -> Result<(f64, f64, &[u8])> {
         let invalid =
             || DggsStreamError::InvalidParameter("invalid weighted overlay partial state".into());
         let bytes = bytes.strip_prefix(Self::PREFIX).ok_or_else(invalid)?;
@@ -88,6 +90,10 @@ impl OverlayPartial {
         if !(0.0..=1.0).contains(&minimum) || !covered.is_finite() || covered <= 0.0 {
             return Err(invalid());
         }
+        Ok((minimum, covered, bytes))
+    }
+    pub fn decode(bytes: &[u8], limit: usize) -> Result<(Self, f64)> {
+        let (minimum, covered, bytes) = Self::split_header(bytes)?;
         Ok((
             Self {
                 stats: decode_partial_state(bytes, limit)?,

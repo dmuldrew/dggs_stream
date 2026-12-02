@@ -130,14 +130,17 @@ SELECT * FROM dggs_stream_merge(TABLE(dem_parts), 'quantiles=p50, min_count=20')
   by that column, passes final rows through and merges the partial rows with
   `dggs_stream.merge_partials`. For an explicitly cached input DataFrame, only partial
   rows shuffle. The raster is scanned
-  once. Pass the scan's `categorical`, `ground_area`, `columns`, `quantiles` and filters;
-  `read` does this for you. Merge each raster's DataFrame on its own.
+  once. Pass the scan's `columns`, `quantiles` and filters; `read` does this for you.
+  `categorical` and `ground_area`, when omitted, are read from the partial states' headers,
+  so a key-only projection merges too. Merge each raster's DataFrame on its own.
 - **`dggs_stream_merge(TABLE(t) [, 'name=value, ...'])`** is the same merge as a SQL table
   function (a Python UDTF). It hashes rows into `buckets` groups by the grid's index column (default 64)
   and merges each group in one call. Options: `quantiles`, `min_count`, `min_mean`,
-  `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (both recognised
-  from the columns when omitted) and `buckets`; the output columns are the input's without
-  `partial_state`.
+  `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (when omitted,
+  recognised from the columns, or from the partial states' headers when the input has
+  none of the distinguishing columns, e.g. only the cell index and `resolution`) and
+  `buckets`; the output columns are the input's without `partial_state`. Explicit options
+  are authoritative: states of another kind fail the merge.
 - **Options** have the names and meanings of `RasterArrowStream`: `grid` (default `h3`), `resolutions`,
   `target_chunks` (default 256), `categorical`, `ground_area`, `columns`, `crs`, `nodata`, `bbox`, `band`,
   `sampling`, `transfer`, `valid_coverage_threshold`, `overlap_rule`, `spectral_formula` and its `*_band` options, `quantiles`,

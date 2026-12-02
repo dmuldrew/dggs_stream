@@ -252,3 +252,38 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
         .unwrap_or(ptr::null_mut())
     }
 }
+
+/// The kind of scan that encoded one `partial_state` value: 1 continuous (including weighted
+/// overlay), 2 categorical, 3 ground area. Only the state's header is validated (the merge
+/// validates the rest). Returns 0 and sets `out_err` for a malformed header or unknown kind.
+///
+/// # Safety
+/// `state` must be valid for reads of `len` bytes (it may be NULL when `len` is 0);
+/// `out_err` must be NULL or a writable `char **`.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_partial_state_kind(
+    state: *const u8,
+    len: usize,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    // SAFETY: `state` is valid for `len` bytes (caller contract); an empty slice needs no
+    // pointer. `out_err` meets `ffi_call`'s contract.
+    unsafe {
+        let bytes: &[u8] = if len == 0 {
+            &[]
+        } else if state.is_null() {
+            set_c_err(out_err, "state is NULL");
+            return 0;
+        } else {
+            std::slice::from_raw_parts(state, len)
+        };
+        ffi_call("partial_state_kind", out_err, || {
+            Ok(match PartialScanKind::of_state(bytes)? {
+                PartialScanKind::Continuous => 1,
+                PartialScanKind::Categorical => 2,
+                PartialScanKind::GroundArea => 3,
+            })
+        })
+        .unwrap_or(0)
+    }
+}

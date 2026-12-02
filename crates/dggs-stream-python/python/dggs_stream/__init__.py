@@ -40,13 +40,19 @@ from ._h3 import (
     string_to_h3,
 )
 from ._options import GRIDS
-from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
+from ._partitions import (
+    PARTIAL_STATE_COLUMN,
+    merge_partials,
+    partial_state_kind,
+    plan_partitions,
+)
 from ._scan import profile_raster, read_raster, scan_raster
 
 __all__ = [
     "PARTIAL_STATE_COLUMN",
     "RasterArrowStream",
     "merge_partials",
+    "partial_state_kind",
     "parquet_to_pmtiles",
     "plan_partitions",
     "scan_raster",

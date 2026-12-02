@@ -415,8 +415,8 @@ def register(spark, pushdown: Optional[bool] = None) -> None:
 def merge_partials(
     df,
     *,
-    categorical: bool = False,
-    ground_area: bool = False,
+    categorical: Optional[bool] = None,
+    ground_area: Optional[bool] = None,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[str] = None,
     min_count: Optional[float] = None,
@@ -431,6 +431,9 @@ def merge_partials(
     applies to the pixel count and the mean bounds to the area-weighted mean). Merge each raster's
     DataFrame on its own: partial states of different rasters must not be combined.
     Returns a DataFrame with the scan's columns, without `partial_state`.
+
+    An omitted `categorical` or `ground_area` is read from the partial states' headers, as
+    in `dggs_stream.merge_partials`; a value passed explicitly is used as given.
     """
     _require_pyspark()
     from pyspark.sql.pandas.types import to_arrow_schema
@@ -451,7 +454,8 @@ def merge_partials(
         "max_mean": max_mean,
         "min_majority_fraction": min_majority_fraction,
     }
-    options = {k: v for k, v in options.items() if v is not None and v is not False}
+    # An omitted `categorical` / `ground_area` is inferred from the states by each merge.
+    options = {k: v for k, v in options.items() if v is not None}
 
     def merge(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
         import pyarrow.compute as pc
@@ -510,7 +514,10 @@ class RasterMerge:
     are merged per cell. The options are those of `merge_partials` (`quantiles`,
     `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`, `categorical`,
     `ground_area`), plus `buckets` (default 64), the number of groups the rows are hashed
-    into by cell index. Categorical and ground-area input is recognised from its columns.
+    into by cell index. Without `categorical` or `ground_area`, categorical and ground-area
+    input is recognised from its columns, or, when the input has none of the
+    distinguishing columns (a projection of only the keys), from the partial states'
+    headers.
     """
 
     @staticmethod
@@ -563,6 +570,9 @@ class RasterMerge:
         self.merge_options = {k: typed[k] for k in _MERGE_OPTIONS if k in typed}
         self.merge_options["grid"] = grid
         self.merge_options["columns"] = self.names
+        # Explicit options are authoritative. Otherwise a distinguishing column selects the
+        # kind; with none (e.g. only the keys projected), `merge_partials` reads it from the
+        # states, so a key-only categorical or ground-area projection still merges.
         if "categorical" not in typed and any(c in self.names for c in _CATEGORICAL_COLUMNS):
             self.merge_options["categorical"] = True
         if "ground_area" not in typed and any(c in self.names for c in _GROUND_AREA_COLUMNS):
@@ -590,8 +600,8 @@ class RasterMerge:
                 state: pa.array(self.partial[state], pa.binary()),
             }
         )
-        options = {k: v for k, v in self.merge_options.items() if v is not False}
-        merged = dggs_stream.merge_partials(table, **options)
+        # Explicit `false` options are kept: only omitted ones are inferred from the states.
+        merged = dggs_stream.merge_partials(table, **self.merge_options)
         key_pos = merged.schema.get_field_index(self.index_col)
         merged = merged.set_column(
             key_pos, self.index_col, merged.column(key_pos).cast(pa.int64(), safe=False)

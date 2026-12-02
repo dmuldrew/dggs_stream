@@ -47,21 +47,32 @@ pub fn encode_partial_state<A: PartialState>(acc: &A) -> Vec<u8> {
     out
 }
 
-/// Parse a state written by [`encode_partial_state`]. `limit` bounds the decoded state's
-/// size in bytes (e.g. the aggregation budget), guarding against corrupt input.
-pub fn decode_partial_state<A: PartialState>(bytes: &[u8], limit: usize) -> Result<A> {
+/// The kind byte ([`PartialState::KIND`]) of a state written by [`encode_partial_state`],
+/// after checking its prefix and version. Only the header is read: the state itself is
+/// validated when it is decoded.
+pub fn partial_state_kind(bytes: &[u8]) -> Result<u8> {
     let invalid =
         |why: &str| DggsStreamError::InvalidParameter(format!("invalid partial state: {why}"));
     let Some(rest) = bytes.strip_prefix(MAGIC.as_slice()) else {
         return Err(invalid("missing DGGP prefix"));
     };
-    let [version, kind, rest @ ..] = rest else {
+    let [version, kind, ..] = rest else {
         return Err(invalid("truncated header"));
     };
     if *version != VERSION {
         return Err(invalid(&format!("unsupported version {version}")));
     }
-    if *kind != A::KIND {
+    Ok(*kind)
+}
+
+/// Parse a state written by [`encode_partial_state`]. `limit` bounds the decoded state's
+/// size in bytes (e.g. the aggregation budget), guarding against corrupt input.
+pub fn decode_partial_state<A: PartialState>(bytes: &[u8], limit: usize) -> Result<A> {
+    let invalid =
+        |why: &str| DggsStreamError::InvalidParameter(format!("invalid partial state: {why}"));
+    let kind = partial_state_kind(bytes)?;
+    let rest = &bytes[MAGIC.len() + 2..];
+    if kind != A::KIND {
         return Err(invalid(&format!("state kind {kind}, expected {}", A::KIND)));
     }
     let mut input = rest;

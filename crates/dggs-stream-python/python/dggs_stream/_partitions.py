@@ -99,11 +99,42 @@ def _as_pyarrow_table(data: Any) -> Any:
     return pa.table(data)
 
 
+_STATE_KINDS = {1: "continuous", 2: "categorical", 3: "ground_area"}
+
+
+def partial_state_kind(state: Union[bytes, bytearray, memoryview]) -> str:
+    """
+    The kind of scan that encoded one `partial_state` value: `"continuous"` (including
+    weighted overlay), `"categorical"` or `"ground_area"`.
+
+    Only the state's header is read and validated, natively; `merge_partials` validates the
+    rest. Raises `RuntimeError` for a malformed header or an unknown kind.
+    """
+    lib = _get_lib()
+    if not hasattr(lib, "dggs_stream_py_partial_state_kind"):
+        raise RuntimeError("partial_state_kind requires a newer dggs_stream native library")
+    data = bytes(state)
+    err = ctypes.c_void_p(0)
+    kind = lib.dggs_stream_py_partial_state_kind(data, len(data), ctypes.byref(err))
+    _raise_if_err(err)
+    if kind not in _STATE_KINDS:
+        raise RuntimeError(f"invalid partial state: unknown state kind {kind}")
+    return _STATE_KINDS[kind]
+
+
+def _first_state(column: Any) -> Optional[bytes]:
+    for chunk in column.chunks:
+        if len(chunk) > chunk.null_count:
+            valid = chunk.drop_null() if chunk.null_count else chunk
+            return valid[0].as_py()
+    return None
+
+
 def merge_partials(
     partials: Any,
     *,
-    categorical: bool = False,
-    ground_area: bool = False,
+    categorical: Optional[bool] = None,
+    ground_area: Optional[bool] = None,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
     min_count: Optional[float] = None,
@@ -129,6 +160,11 @@ def merge_partials(
     Table with the scan's output columns (without `partial_state`), sorted by resolution and
     cell ID. Requires pyarrow.
 
+    `categorical` and `ground_area` default to the kind of scan read from the first
+    state's header (see `partial_state_kind`), and states of another kind then fail the
+    merge. A value passed explicitly is used as given (pass both as `False` to require
+    continuous states).
+
     Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
     rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
     `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow.
@@ -147,6 +183,24 @@ def merge_partials(
         raise RuntimeError("merge_partials requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
     index_col = f"{grid}_index"
+    table = _as_pyarrow_table(partials)
+    if (
+        not categorical
+        and not ground_area
+        and (categorical is None or ground_area is None)
+        and table is not None
+        and PARTIAL_STATE_COLUMN in table.column_names
+        and hasattr(lib, "dggs_stream_py_partial_state_kind")
+    ):
+        first = _first_state(table.column(PARTIAL_STATE_COLUMN))
+        if first is not None:
+            # An omitted flag follows the states; a given one stands, so states of a kind
+            # passed as False reach the continuous merger, which rejects them.
+            kind = partial_state_kind(first)
+            if categorical is None:
+                categorical = kind == "categorical"
+            if ground_area is None:
+                ground_area = kind == "ground_area"
     options = _encode_scan_options(
         dict(
             grid=grid,
@@ -166,7 +220,6 @@ def merge_partials(
             "grid, ground_area, quantiles and filters in merge_partials require a newer "
             "dggs_stream native library"
         )
-    table = _as_pyarrow_table(partials)
     keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}
     if table is None:
         table = pa.table({name: pa.array([], type=t) for name, t in keys.items()})
