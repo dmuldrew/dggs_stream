@@ -1428,4 +1428,18 @@ fn categorical_ground_area_outputs_match_the_core_and_partitions_merge() {
     let mut merged = Vec::new();
     merge_partition_files(&merge, &mut merged).unwrap();
     assert_eq!(rows(&merged), expected);
+
+    // The long format has no ground-area form: refused, partitioned or not.
+    let spec = plan[0].to_json();
+    for extra in [
+        vec!["--format", "long"],
+        vec!["--format", "long", "--partition", &spec],
+    ] {
+        let (opts, _) = parse_stream_args(&args(&extra), StreamOutputFormat::Ipc).unwrap();
+        let e = stream_raster_to_writer(&opts, &mut Vec::new()).unwrap_err();
+        assert!(
+            e.to_string().contains("wide categorical format"),
+            "{extra:?}: {e}"
+        );
+    }
 }

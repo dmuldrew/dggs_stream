@@ -1612,6 +1612,54 @@ fn categorical_ground_area_overlay_matches_continuous_overlay_of_class_indicator
 }
 
 #[test]
+fn categorical_ground_area_overlay_keeps_fully_valid_cells_at_full_coverage() {
+    use dggs_stream_core::transfer::{scan_ground_area_categorical_overlay, TransferMode};
+    use std::collections::BTreeSet;
+
+    // Several classes and no NoData: every cell's retained area is its covered area, so a
+    // coverage threshold of 1 keeps every cell, however the class areas were summed. With
+    // NoData pixels, the cells they reach are dropped.
+    let dir = TempDir::new().unwrap();
+    for (name, nodata_every) in [("full.tif", None), ("holes.tif", Some(37u32))] {
+        let path = dir.path().join(name);
+        crate::helpers::TestGeoTiffBuilder::new(96, 64)
+            .origin(0.1, 0.17)
+            .pixel_size_xy(0.0001, 0.0001)
+            .epsg(4326)
+            .gdal_nodata("0")
+            .write_fn(&path, |c: u32, r: u32| -> u8 {
+                if nodata_every.is_some_and(|n| (c * 64 + r).is_multiple_of(n)) {
+                    0
+                } else {
+                    1 + ((c / 3 + r / 2) % 4) as u8
+                }
+            })
+            .unwrap();
+        let cells = |threshold: Option<f64>| -> BTreeSet<u64> {
+            let mut config = MultiResolutionConfig::new(vec![10, 11]);
+            config.transfer = TransferMode::OVERLAY;
+            config.valid_coverage_threshold = threshold;
+            scan_ground_area_categorical_overlay(GeoTiffStreamReader::open(&path).unwrap(), &config)
+                .unwrap()
+                .map(|row| row.unwrap().1)
+                .collect()
+        };
+        let all = cells(None);
+        let full = cells(Some(1.0));
+        assert!(all.len() > 20, "{name}: {} cells", all.len());
+        if nodata_every.is_none() {
+            assert_eq!(
+                full, all,
+                "{name}: fully valid cells dropped at full coverage"
+            );
+        } else {
+            assert!(full.is_subset(&all) && full.len() < all.len(), "{name}");
+            assert!(!full.is_empty(), "{name}: every cell dropped");
+        }
+    }
+}
+
+#[test]
 fn ground_area_scan_latches_weight_overflow() {
     use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
 

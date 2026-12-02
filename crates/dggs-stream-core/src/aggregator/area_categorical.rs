@@ -88,9 +88,15 @@ impl CategoricalAreaAccumulator {
     }
 
     /// Merge a disjoint contribution state into this state.
+    ///
+    /// The retained area is the sum of the two totals, not rebuilt class by class: it then
+    /// adds up in the same order as the overlay's covered area, so a fully valid cell's
+    /// retained area equals its covered area exactly (as the continuous state's does).
     pub fn merge(&mut self, other: &Self) {
+        let retained = self.class_areas.total_count + other.class_areas.total_count;
         self.pixel_count += other.pixel_count;
         self.class_areas.merge(&other.class_areas);
+        self.class_areas.total_count = retained;
     }
 }
 

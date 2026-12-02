@@ -12,6 +12,7 @@ use dggs_stream_core::columnar::ground_area::{
     categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
 };
 use dggs_stream_core::columnar::ipc::{write_ipc_stream, write_jsonl_stream};
+use dggs_stream_core::columnar::CategoricalFormat;
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::MosaicReader;
@@ -37,6 +38,13 @@ pub(super) fn stream<W: Write>(
     if opts.bands.is_some() || opts.histogram.is_some() {
         return Err(DggsStreamError::InvalidParameter(
             "--ground-area requires a single-band scan without a histogram".into(),
+        ));
+    }
+    if opts.categorical && opts.categorical_format == CategoricalFormat::Long {
+        return Err(DggsStreamError::InvalidParameter(
+            "--ground-area needs the wide categorical format: its class areas are one \
+             column per cell"
+                .into(),
         ));
     }
     let mut config = config.clone();
