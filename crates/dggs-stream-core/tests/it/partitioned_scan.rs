@@ -816,6 +816,10 @@ fn partial_states_round_trip_and_reject_corruption() {
         acc.update(v);
     }
     let bytes = encode_partial_state(&acc);
+    assert_eq!(&bytes[..4], b"DGGP");
+    let mut legacy = bytes.clone();
+    legacy[..4].copy_from_slice(b"RH3P");
+    assert!(decode_partial_state::<ContinuousAccumulator>(&legacy, STATE_LIMIT).is_err());
     let back: ContinuousAccumulator = decode_partial_state(&bytes, STATE_LIMIT).unwrap();
     assert_eq!(
         (back.count, back.sum, back.min, back.max),
