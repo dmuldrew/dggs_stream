@@ -1495,3 +1495,172 @@ fn band_selection_count_star_accepts_the_row_id_projection() {
     let row_id = u64::MAX as usize;
     assert_eq!(scan_row_count(&path, named(), vec![row_id]), Ok(expected));
 }
+
+#[test]
+fn categorical_ground_area_scans_match_the_core_reader() {
+    use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::columnar::ground_area::{
+        categorical_ground_area_schema, GroundAreaBatchReader,
+    };
+    use dggs_stream_core::columnar::ColumnArray;
+    use dggs_stream_core::grid::GridKind;
+    use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(48, 32)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .epsg(4326)
+        .create_tempfile::<u8, _>(|c, r| ((c / 5 + r / 4) % 3 + 1) as u8);
+    let path_arg = || vec![MockVal::Str(path.to_string_lossy().into_owned())];
+    let named = |extra: &[(&str, MockVal)]| {
+        let mut named = HashMap::from([
+            ("resolution".to_string(), MockVal::Int(9)),
+            ("ground_area".to_string(), MockVal::Bool(true)),
+            (
+                "remap".to_string(),
+                MockVal::Str("1: 10, 2: 20, 3: 30".to_string()),
+            ),
+            ("min_majority_fraction".to_string(), MockVal::Double(0.5)),
+        ]);
+        for (k, v) in extra {
+            named.insert(k.to_string(), v.clone());
+        }
+        named
+    };
+
+    // The long format and histograms are refused.
+    for extra in [
+        ("format", MockVal::Str("long".into())),
+        ("histogram", MockVal::Str("values".into())),
+    ] {
+        let mut bind = MockBindContext::new(path_arg(), named(std::slice::from_ref(&extra)));
+        // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
+        // treats as the bind info.
+        unsafe { h3_categorical_bind(&mut bind as *mut MockBindContext as duckdb_bind_info) };
+        assert!(
+            bind.error
+                .as_deref()
+                .is_some_and(|e| e.contains("ground_area")),
+            "{:?}: {:?}",
+            extra.0,
+            bind.error
+        );
+    }
+
+    let mut bind = MockBindContext::new(path_arg(), named(&[("geom", MockVal::Bool(true))]));
+    // SAFETY: as above.
+    unsafe { h3_categorical_bind(&mut bind as *mut MockBindContext as duckdb_bind_info) };
+    assert!(bind.error.is_none(), "{:?}", bind.error);
+    let schema = categorical_ground_area_schema(GridKind::H3, true);
+    let names: Vec<&str> = bind.result_columns.iter().map(|c| c.0.as_str()).collect();
+    let mut want: Vec<&str> = schema.fields.iter().map(|f| f.name.as_str()).collect();
+    want.push("geom");
+    assert_eq!(names, want);
+
+    // Every column but WKB and geometry, in another order than the schema.
+    let projection = vec![9, 0, 5, 3, 4, 6, 7, 8, 2];
+    let mut init = MockInitContext::new(bind.bind_data, projection.clone());
+    let mut local = MockInitContext::new(bind.bind_data, Vec::new());
+    // SAFETY: the contexts are live `MockInitContext`s carrying the bind data installed by
+    // the bind callback, which is still owned by its bind context.
+    unsafe {
+        h3_categorical_init(&mut init as *mut MockInitContext as duckdb_init_info);
+        h3_categorical_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
+    }
+    assert!(init.error.is_none(), "{:?}", init.error);
+    let mut func = MockFuncContext {
+        bind_data: bind.bind_data,
+        init_data: init.init_data,
+        local_init_data: local.init_data,
+        error: None,
+    };
+    let mut got = Vec::new();
+    loop {
+        let mut chunk = MockDataChunk::new(projection.len(), 2048);
+        // SAFETY: the function context carries the data installed above and the chunk has
+        // one 2048-row mock vector per projected column.
+        unsafe {
+            h3_categorical_scan(
+                &mut func as *mut MockFuncContext as duckdb_function_info,
+                &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
+            );
+        }
+        assert!(func.error.is_none(), "{:?}", func.error);
+        if chunk.size == 0 {
+            break;
+        }
+        // SAFETY: the scan wrote rows `0..size` of each column with its declared type into
+        // 8-aligned buffers with room for 2048 rows.
+        unsafe {
+            let f64_at =
+                |c: usize, r: usize| *(chunk.vectors[c].data.as_ptr() as *const f64).add(r);
+            let i64_at =
+                |c: usize, r: usize| *(chunk.vectors[c].data.as_ptr() as *const i64).add(r);
+            let u64_at = |c: usize, r: usize| *chunk.vectors[c].data.as_ptr().add(r);
+            let u8_at = |c: usize, r: usize| *(chunk.vectors[c].data.as_ptr() as *const u8).add(r);
+            for (r, json) in chunk.vectors[0].strings[..chunk.size].iter().enumerate() {
+                got.push((
+                    u64_at(1, r),
+                    u8_at(8, r),
+                    [f64_at(3, r), f64_at(4, r), f64_at(5, r), f64_at(6, r)],
+                    [i64_at(2, r), i64_at(7, r)],
+                    String::from_utf8(json.clone()).unwrap(),
+                ));
+            }
+        }
+    }
+
+    let mut config = MultiResolutionConfig::single(9);
+    config.remapper = Some(
+        CategoryRemapper::parse("1: 10, 2: 20, 3: 30")
+            .unwrap()
+            .into_arc(),
+    );
+    config.min_majority_fraction = Some(0.5);
+    let mut want = Vec::new();
+    for batch in GroundAreaBatchReader::open_categorical(
+        GeoTiffStreamReader::open(&path).unwrap(),
+        &config,
+        vec![0, 2, 3, 4, 6, 7, 5, 8, 9],
+        64,
+        None,
+    )
+    .unwrap()
+    {
+        let batch = batch.unwrap();
+        let float = |c: usize| match &batch.columns[c] {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            _ => panic!("float column {c}"),
+        };
+        let int = |c: usize| match &batch.columns[c] {
+            ColumnArray::Int64 { values, .. } => values.clone(),
+            _ => panic!("int column {c}"),
+        };
+        let (ColumnArray::UInt64 { values: ids, .. }, ColumnArray::UInt8 { values: res, .. }) =
+            (&batch.columns[0], &batch.columns[1])
+        else {
+            panic!("keys");
+        };
+        let ColumnArray::Utf8 { values: json, .. } = &batch.columns[8] else {
+            panic!("class areas");
+        };
+        let (fl, it) = ([2, 3, 4, 5].map(float), [6, 7].map(int));
+        for r in 0..batch.num_rows {
+            want.push((
+                ids[r],
+                res[r],
+                fl.each_ref().map(|c| c[r]),
+                it.each_ref().map(|c| c[r]),
+                json[r].clone(),
+            ));
+        }
+    }
+    got.sort_by_key(|row| row.0);
+    want.sort_by_key(|row| row.0);
+    assert!(want.len() > 5, "{} cells", want.len());
+    assert!(want.iter().any(|row| row.3[1] > 1), "no mixed cell");
+    assert!(want.iter().all(|row| [10, 20, 30].contains(&row.3[0])));
+    assert_eq!(got, want);
+}

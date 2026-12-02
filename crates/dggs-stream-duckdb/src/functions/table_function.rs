@@ -95,7 +95,7 @@ unsafe fn fill_optional(
     }
 }
 
-fn add_batch_columns(
+pub(crate) fn add_batch_columns(
     bind: &BindHelper,
     schema: dggs_stream_core::columnar::ColumnSchema,
     emit_geom: bool,
@@ -107,7 +107,8 @@ fn add_batch_columns(
             ArrowDataType::Utf8 => DuckDBType::Varchar,
             ArrowDataType::Binary => DuckDBType::Blob,
             ArrowDataType::Float64 => DuckDBType::Double,
-            _ => unreachable!("continuous schema"),
+            ArrowDataType::Int64 => DuckDBType::BigInt,
+            _ => unreachable!("ground-area or wide schema"),
         };
         bind.add_result_column(&field.name, ty);
     }
@@ -335,46 +336,15 @@ impl RasterTable for ContinuousTable {
         config.min_mean = bind.min_mean;
         config.max_mean = bind.max_mean;
         if bind.ground_area {
-            let mut projection = without_row_id(projected_columns);
-            // The bound columns: the ground-area schema with WKB at 7, then the optional
-            // DuckDB geometry, which uses the same bytes as WKB, then `partial_state`.
-            let geom = bind.common.emit_geom.then_some(8);
-            let state = bind
-                .partition
-                .as_ref()
-                .map(|_| if bind.common.emit_geom { 9 } else { 8 });
-            let mut columns = None;
-            if state.is_some() {
+            if bind.partition.is_some() {
                 config.partition = bind.partition.clone();
-                // The reader needs the merge keys and appends `partial_state` itself.
-                let mut order = Vec::with_capacity(projection.len());
-                let mut read = Vec::with_capacity(projection.len() + 2);
-                let mut state_outputs = Vec::new();
-                for (out, &col) in projection.iter().enumerate() {
-                    if Some(col) == state {
-                        state_outputs.push(out);
-                        order.push(usize::MAX);
-                    } else {
-                        order.push(read.len());
-                        read.push(col);
-                    }
-                }
-                for key in [0, 2] {
-                    if !read.contains(&key) {
-                        read.push(key);
-                    }
-                }
-                for out in state_outputs {
-                    order[out] = read.len();
-                }
-                projection = read;
-                columns = Some(order);
             }
-            for col in &mut projection {
-                if Some(*col) == geom {
-                    *col = 7;
-                }
-            }
+            let (projection, columns) = ground_area_projection(
+                projected_columns,
+                7,
+                bind.common.emit_geom,
+                bind.partition.is_some(),
+            );
             let reader = GroundAreaBatchReader::open_mosaic(
                 mosaic,
                 &config,
@@ -622,6 +592,54 @@ impl RasterTable for ContinuousTable {
 /// query needs no data columns, as in `COUNT(*)`. Batch readers validate indices
 /// against their schema, so drop it: an empty projection still yields batches
 /// that carry their row counts.
+/// The reader projection of a ground-area scan's bound columns and, for a partitioned
+/// scan, the reader's batch column behind each output column.
+///
+/// The bound columns are the schema with WKB at `wkb`, then the optional DuckDB geometry
+/// (the same bytes as WKB), then `partial_state` for a partition. The reader needs the
+/// merge keys (index 0 and resolution 2) and appends `partial_state` itself.
+pub(crate) fn ground_area_projection(
+    projected_columns: Vec<usize>,
+    wkb: usize,
+    emit_geom: bool,
+    partitioned: bool,
+) -> (Vec<usize>, Option<Vec<usize>>) {
+    let mut projection = without_row_id(projected_columns);
+    let geom = emit_geom.then_some(wkb + 1);
+    let state = partitioned.then_some(wkb + 1 + usize::from(emit_geom));
+    let mut columns = None;
+    if state.is_some() {
+        let mut order = Vec::with_capacity(projection.len());
+        let mut read = Vec::with_capacity(projection.len() + 2);
+        let mut state_outputs = Vec::new();
+        for (out, &col) in projection.iter().enumerate() {
+            if Some(col) == state {
+                state_outputs.push(out);
+                order.push(usize::MAX);
+            } else {
+                order.push(read.len());
+                read.push(col);
+            }
+        }
+        for key in [0, 2] {
+            if !read.contains(&key) {
+                read.push(key);
+            }
+        }
+        for out in state_outputs {
+            order[out] = read.len();
+        }
+        projection = read;
+        columns = Some(order);
+    }
+    for col in &mut projection {
+        if Some(*col) == geom {
+            *col = wkb;
+        }
+    }
+    (projection, columns)
+}
+
 fn without_row_id(projected_columns: Vec<usize>) -> Vec<usize> {
     projected_columns
         .into_iter()
@@ -631,8 +649,11 @@ fn without_row_id(projected_columns: Vec<usize>) -> Vec<usize> {
 
 /// Output column `i` is batch column `columns[i]` when `columns` is set, else batch
 /// column `i`.
-unsafe fn scan_columns<I>(reader: &Mutex<I>, columns: Option<&[usize]>, ctx: &ScanContext<'_>)
-where
+pub(crate) unsafe fn scan_columns<I>(
+    reader: &Mutex<I>,
+    columns: Option<&[usize]>,
+    ctx: &ScanContext<'_>,
+) where
     I: Iterator<Item = crate::error::Result<dggs_stream_core::columnar::RecordBatch>>,
 {
     // SAFETY: types and order follow the bound projection and the reader caps rows at DuckDB's vector size.
@@ -672,6 +693,7 @@ where
                     }
                 }
                 ColumnArray::UInt64 { values, .. } => writer.fill_column(i, batch.num_rows, values),
+                ColumnArray::Int64 { values, .. } => writer.fill_column(i, batch.num_rows, values),
                 ColumnArray::UInt8 { values, .. } => writer.fill_column(i, batch.num_rows, values),
                 ColumnArray::Utf8 { values, .. } => {
                     for (r, s) in values.iter().enumerate() {
@@ -687,7 +709,7 @@ where
                         }
                     }
                 }
-                _ => unreachable!("continuous schema"),
+                _ => unreachable!("ground-area or wide schema"),
             }
         }
         writer.set_size(batch.num_rows);

@@ -143,7 +143,7 @@ class PMTilesHTTPRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         return f
 
-def run(port=8080, host='0.0.0.0'):
+def run(port=8080, host='127.0.0.1'):
     # Ensure working directory is always the repository root
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if os.path.isdir(os.path.join(repo_root, 'pmtiles_viewer')):
@@ -162,8 +162,9 @@ def run(port=8080, host='0.0.0.0'):
         server.server_close()
 
 if __name__ == '__main__':
-    # Usage: server.py [PORT] [HOST]. HOST defaults to all interfaces (0.0.0.0), which a
-    # container needs; pass 127.0.0.1 to serve this machine only.
+    # Usage: server.py [PORT] [HOST]. The server exposes the whole repository, so HOST
+    # defaults to this machine only (127.0.0.1); a container passes 0.0.0.0 so its mapped
+    # port reaches it.
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
-    host = sys.argv[2] if len(sys.argv) > 2 else '0.0.0.0'
+    host = sys.argv[2] if len(sys.argv) > 2 else '127.0.0.1'
     run(port, host)

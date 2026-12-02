@@ -558,6 +558,98 @@ fn real_sql_partitioned_scans_merge_to_the_single_scan() {
 
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_partitioned_categorical_ground_area_merges_to_the_single_scan() {
+    use helpers::{write_geotiff, Crs, Layout};
+    let duckdb = DuckDbHarness::new();
+    let sf = Crs::Geographic {
+        lon: -122.45,
+        lat: 37.80,
+        pixel_deg: 0.0005,
+    };
+    let tif = duckdb.path("partition-categorical-ground-area.tif");
+    write_geotiff(&tif, (160, 120), Layout::Tiles(32, 32), sf, "0", |c, r| {
+        ((c / 9 + r / 7) % 4 + 1) as u8
+    });
+    let path = quoted(&tif);
+    let specs: Vec<String> = duckdb
+        .query(&format!(
+            "SELECT spec FROM h3_raster_plan_partitions({path}, target_chunks := 4) \
+             ORDER BY partition_index"
+        ))
+        .lines()
+        .map(|l| l.trim().trim_matches('"').replace("\"\"", "\""))
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        specs.len() > 1,
+        "expected several partitions, got {specs:?}"
+    );
+    let floats = [
+        "pixel_count",
+        "retained_area_m2",
+        "majority_area_m2",
+        "majority_fraction",
+    ];
+    let ints = ["majority_class", "unique_classes"];
+    let all: Vec<&str> = floats.iter().chain(&ints).copied().collect();
+    let cols = all.join(", ");
+    let fields = all
+        .iter()
+        .map(|c| format!("cell.{c} AS {c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Partial states merge in another order than the single scan: compare floats relatively.
+    let close = floats
+        .iter()
+        .map(|c| format!("abs(p.{c} - s.{c}) <= 1e-9 * greatest(abs(s.{c}), 1)"))
+        .chain(ints.iter().map(|c| format!("p.{c} = s.{c}")))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let options = ", remap := '4: 3', min_count := 3";
+    let parts = specs
+        .iter()
+        .map(|s| {
+            format!(
+                "SELECT * FROM h3_raster_categorical({path}, resolutions := '8,9', \
+                 ground_area := true, partition := '{s}'{options})"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let out = duckdb.query(&format!(
+        r#"
+        WITH parts AS ({parts}),
+        merged AS (
+            SELECT * FROM (
+                SELECT resolution, h3_index,
+                       h3_merge_categorical_ground_area_partials(partial_state) AS cell
+                FROM parts WHERE partial_state IS NOT NULL GROUP BY ALL)
+            -- The merge aggregate applies no filters: apply the scan's to merged cells.
+            WHERE cell.pixel_count >= 3),
+        p AS (
+            SELECT resolution, h3_index, {cols} FROM parts WHERE partial_state IS NULL
+            UNION ALL
+            SELECT resolution, h3_index, {fields} FROM merged),
+        s AS (SELECT resolution, h3_index, {cols}
+              FROM h3_raster_categorical({path}, resolutions := '8,9', ground_area := true{options}))
+        SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
+           AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
+           AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
+               = (SELECT count(*) FROM s)
+           AND (SELECT count(*) FROM s WHERE unique_classes > 1) > 0
+           AND (SELECT count(*) FROM s WHERE majority_class = 4) = 0
+           AND (SELECT count(*) FROM parts WHERE partial_state IS NOT NULL) > 0;
+        "#
+    ));
+    assert_eq!(
+        out.trim(),
+        "true",
+        "partitioned categorical ground-area result differs from the single scan"
+    );
+}
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
 fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
     use helpers::{write_geotiff, Crs, Layout};
     let duckdb = DuckDbHarness::new();

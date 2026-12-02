@@ -78,6 +78,11 @@ def assert_tables_match(single, combined):
             assert b == pytest.approx(a, rel=1e-9, abs=1e-12, nan_ok=True), name
         elif name == "histogram":
             assert [json.loads(x) for x in b] == [json.loads(x) for x in a], name
+        elif name == "class_areas_m2":
+            for x, y in zip(a, b):
+                want, got = json.loads(x), json.loads(y)
+                assert got.keys() == want.keys(), name
+                assert [got[k] for k in want] == pytest.approx(list(want.values()), rel=1e-9)
         else:
             assert b == a, name
 
@@ -202,6 +207,68 @@ def test_ground_area_partitions_match_single_scan(
     assert single.num_rows > 20
     assert_tables_match(single, combined)
     assert (partials > 0) == (partitions > 1)
+
+
+@pytest.mark.parametrize("target_chunks", [1, 4])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"min_count": 5.0, "min_majority_fraction": 0.5, "decimals": 3},
+        {"columns": ["class_areas_m2", "h3_index", "resolution", "majority_class", "wkb"]},
+    ],
+    ids=["plain", "filters-decimals", "projection"],
+)
+def test_categorical_ground_area_partitions_match_single_scan(
+    dggs_stream, striped_classes, target_chunks, options
+):
+    options = dict(options, ground_area=True, categorical=True)
+    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_classes, RESOLUTIONS, **options)))
+    assert single.num_rows > 20
+    if "majority_fraction" in single.column_names:
+        assert pc.min(single["majority_fraction"]).as_py() < 1.0, "no mixed cell"
+    combined, partitions, partials = run_partitioned(
+        dggs_stream, striped_classes, target_chunks, **options
+    )
+    assert_tables_match(single, combined)
+    assert (partials > 0) == (partitions > 1)
+
+
+def test_categorical_ground_area_merges_infer_the_missing_kind(dggs_stream, striped_classes):
+    plan = dggs_stream.plan_partitions(striped_classes, target_chunks=1)
+    tables = [
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_classes, 9, partition=s, ground_area=True, categorical=True
+            )
+        )
+        for s in plan
+    ]
+    partials = pa.concat_tables(t.filter(pc.is_valid(t.column("partial_state"))) for t in tables)
+    assert partials.num_rows > 0
+    merged = dggs_stream.merge_partials(partials, ground_area=True, categorical=True)
+    assert "class_areas_m2" in merged.column_names
+    # Either flag alone, or neither, merges the same rows: the states name their kind.
+    for kwargs in ({}, {"ground_area": True}, {"categorical": True}):
+        assert dggs_stream.merge_partials(partials, **kwargs).equals(merged), kwargs
+    # Continuous ground-area options do not apply to class areas.
+    with pytest.raises(RuntimeError, match="continuous"):
+        dggs_stream.merge_partials(partials, min_mean=1.0)
+
+    # Without partial rows the states cannot say the kind; the scan's columns do, so an
+    # empty merge keeps the schema of the partitions' final rows.
+    one = pa.table(
+        dggs_stream.RasterArrowStream(
+            striped_classes, 9, partition=plan[0], ground_area=True, categorical=True
+        )
+    )
+    empty = one.filter(pc.is_valid(one.column("partial_state"))).slice(0, 0)
+    finals = one.filter(pc.is_null(one.column("partial_state"))).drop(["partial_state"])
+    for kwargs in ({}, {"ground_area": True}, {"categorical": True}):
+        merged = dggs_stream.merge_partials(empty, **kwargs)
+        assert merged.num_rows == 0
+        assert merged.schema == finals.schema, kwargs
+        pa.concat_tables([finals, merged])
 
 
 def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):

@@ -89,7 +89,9 @@ fn test_extension_init_and_registration_completeness() {
             "h3_merge_categorical_partials",
             "h3_merge_categorical_partials",
             "h3_merge_ground_area_partials",
-            "h3_merge_ground_area_partials"
+            "h3_merge_ground_area_partials",
+            "h3_merge_categorical_ground_area_partials",
+            "h3_merge_categorical_ground_area_partials"
         ]
     );
     for pair in con.aggregate_functions.chunks(2) {
