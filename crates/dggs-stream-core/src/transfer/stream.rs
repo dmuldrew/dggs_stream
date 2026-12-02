@@ -48,7 +48,9 @@ use workers::{
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
 use super::interp::{interpolate_wrapping, Interpolation};
-use super::window::{chunk_col_in_gap, chunk_is_absent, BandSelection, ChunkCache, RowWindow};
+use super::window::{
+    chunk_col_in_gap, chunk_in_window, chunk_is_absent, BandSelection, ChunkCache, RowWindow,
+};
 use super::{TransferMode, COARSE_CELL_DIAMETER_KM};
 
 /// Values of one window: enough for wide rasters without holding much more than a
@@ -657,6 +659,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 Counter::PixelsRead,
                 block.rows.len() as u64 * block.cols.len() as u64,
             );
+            if let Some(prefetcher) = &self.prefetcher {
+                // Decoding, queued, held and idle buffers charged to the decode budget.
+                profile.peak(
+                    Counter::PeakDecodedBytes,
+                    prefetcher.peak_decoded_bytes() as u64,
+                );
+            }
         }
         outcome
     }
@@ -673,7 +682,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .count();
             let tile = &self.mosaic.tiles[block.tile];
             let coarsest_res = self.resolutions.iter().copied().min().unwrap_or(0);
-            let (misses, blocks_covered) = plan_run_chunk_misses(
+            let (misses, blocks_covered, max_window_chunks) = plan_run_chunk_misses(
                 tile,
                 &self.blocks[block_idx..run_end],
                 &self.bands,
@@ -683,10 +692,19 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 &self.sampling,
             );
             self.prefetch_run_end = block_idx + blocks_covered;
+            let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
+            // Window chunks stay charged to the decode budget while the window is read,
+            // so prefetch only when the largest window plus one chunk of lookahead fits:
+            // then the chunk a window waits for can always be reserved. Otherwise read
+            // serially, holding only the window's chunks.
+            let window_fits = max_window_chunks
+                .saturating_add(1)
+                .saturating_mul(chunk_bytes)
+                <= self.decode_budget_bytes;
             if !misses.is_empty()
+                && window_fits
                 && (tile.reader.is_remote() || (self.decode_workers > 1 && misses.len() > 2))
             {
-                let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
                 let budget_chunks = (self.decode_budget_bytes / chunk_bytes).max(16);
                 let target_lookahead = (tile.reader.chunk_layout.chunks_across as usize)
                     .max(self.prefetch_chunks)
@@ -696,12 +714,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .min(budget_chunks)
                     .min(misses.len())
                     .max(16);
-                self.prefetcher = Some(PrefetchedChunkReader::spawn_with_profile(
+                self.prefetcher = Some(PrefetchedChunkReader::spawn_with_budget(
                     tile.reader.clone(),
                     misses,
                     queue_cap,
                     self.decode_workers,
                     self.fetch_workers,
+                    self.decode_budget_bytes,
                     self.profile.clone(),
                 ));
             }

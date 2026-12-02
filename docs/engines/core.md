@@ -623,7 +623,11 @@ on the caller's engine lock. Output is identical either way.
 Transfer scans (`interpolate` and `overlay`, including WGS84 ground-area overlay)
 decode and fetch chunks asynchronously, as the horizon scans do. `decode_workers`
 and `fetch_workers` size the pools, `prefetch_chunks` the lookahead, and
-`decode_budget_bytes` bounds the decoded buffers in flight. A single-band raster
+`decode_budget_bytes` bounds the decoded buffers being decoded, queued, held by the
+current window and idle for reuse. Window chunks stay charged while the window is
+read, so a run of blocks prefetches only when its largest window plus one chunk of
+lookahead fits the budget; otherwise it reads serially, holding only the window's
+chunks. A single-band raster
 without an internal mask keeps each row window in its native sample type, so
 interior spans are summed without widening to `f64`; masked or multi-band rasters
 use the widened window and a byte-limited chunk cache. Results match the
