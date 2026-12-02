@@ -117,7 +117,7 @@ fn build_cell_sampler(
     center_px: (f64, f64),
     turn: f64,
 ) -> Option<CellPolygonSampler> {
-    if ctx.periodic_lon && ctx.grid.interior_pole(cell).is_some() {
+    if (ctx.periodic_lon || ctx.tile_wraps) && ctx.grid.interior_pole(cell).is_some() {
         return None;
     }
     let mut ring_ll = [(0.0, 0.0); 10];
@@ -125,10 +125,16 @@ fn build_cell_sampler(
     if n < 3 {
         return None;
     }
+    let width = f64::from(ctx.tile.reader.metadata.width);
     let mut ring_px = [(0.0, 0.0); 10];
     for (dst, &(v_lon, v_lat)) in ring_px[..n].iter_mut().zip(&ring_ll[..n]) {
         let u_lon = center_lon + ((v_lon - center_lon + 540.0).rem_euclid(360.0) - 180.0);
         *dst = to_pixel_raw(ctx.tile, u_lon + turn, v_lat)?;
+        if ctx.tile_wraps {
+            // A projection may normalize longitudes past ±180°; keep each vertex on
+            // the copy of the raster nearest the centre, so the ring stays whole.
+            dst.0 -= ((dst.0 - center_px.0) / width).round() * width;
+        }
     }
     CellPolygonSampler::new(center_px, &ring_px[..n])
 }

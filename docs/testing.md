@@ -674,7 +674,7 @@ name any branch, even one without the file.
   multi-container standalone cluster of the `spark-cluster` Compose profile, with executors
   in separate containers, but that is run by hand, and no test runs on separate machines.
 - The `fmgr` unit tests and `pg/fmgr.rs` only build with `--features pg-extension`.
-- EPSG:6933 and EPSG:7856 have no coverage tests.
+- EPSG:7856 has no coverage tests. EPSG:6933 is covered by the transfer tests for global rasters (seam wrapping and longitude coverage) and the CRS resolver tests.
 
 
 ## Accuracy and weighting contracts

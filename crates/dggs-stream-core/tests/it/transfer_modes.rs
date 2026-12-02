@@ -3300,6 +3300,122 @@ fn interpolate_polar_seam_stencils_never_read_skipped_chunks() {
 }
 
 #[test]
+fn interpolate_wraps_across_the_seam_of_a_global_equal_area_raster() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+    use dggs_stream_core::crs::transformer::CrsTransformer;
+
+    // The same field on two global EPSG:6933 (EASE-Grid 2.0) rasters whose seams are half
+    // a turn apart, as for lon/lat in `interpolate_wraps_samples_and_taps_across_a_global_seam`.
+    // Longitude is linear in x, so every cell must match across them.
+    let ease = CrsTransformer::from_epsg_code(6933).unwrap();
+    let half = ease.wgs84_to_source(180.0, 0.0).unwrap().0;
+    let top = ease.wgs84_to_source(0.0, 80.0).unwrap().1;
+    let (width, height) = (720u32, 240u32);
+    let (px, py) = (2.0 * half / f64::from(width), 2.0 * top / f64::from(height));
+    let field = |west: f64| {
+        move |col: u32, row: u32| {
+            let lon = (west + (f64::from(col) + 0.5) * 360.0 / f64::from(width)).to_radians();
+            (100.0 + 30.0 * (3.0 * lon).sin() + 0.2 * f64::from(row)) as f32
+        }
+    };
+    let raster = |west: f64| {
+        TestGeoTiffBuilder::new(width, height)
+            .origin(west / 180.0 * half, top)
+            .pixel_size_xy(px, py)
+            .epsg(6933)
+            .create_f32_tempfile(field(west))
+    };
+    let (_a, dateline) = raster(-180.0);
+    let (_b, greenwich) = raster(0.0);
+    let near_seam = |west: f64, lng: f64| {
+        let edge = if west == 0.0 { lng } else { 180.0 - lng.abs() };
+        edge.abs() < 2.0
+    };
+    for (method, sampling) in [
+        (Interpolation::Bilinear, SamplingPattern::sixteen_point()),
+        (Interpolation::Bicubic, SamplingPattern::center()),
+    ] {
+        let mut cfg = config(GridKind::H3, 3, TransferMode::Interpolate(method));
+        cfg.sampling = sampling.clone();
+        let a = scan(&dateline, &cfg);
+        let b = scan(&greenwich, &cfg);
+        let what = format!("{method:?} {}", sampling.points.len());
+        assert!(a.keys().eq(b.keys()), "{what}: cell sets differ");
+        let mut seam = [0, 0];
+        for (cell, x) in &a {
+            let y = &b[cell];
+            let close = |p: f64, q: f64, stat: &str| {
+                assert!(
+                    (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0),
+                    "{what}: {stat} of {cell:x} differs: {p} vs {q}"
+                );
+            };
+            close(x.count, y.count, "count");
+            close(x.mean(), y.mean(), "mean");
+            close(x.min, y.min, "min");
+            close(x.max, y.max, "max");
+            close(x.variance(), y.variance(), "variance");
+            let (lat, lng) = GridKind::H3.center_lat_lng(*cell).unwrap();
+            if lat.abs() > 70.0 {
+                continue;
+            }
+            for (n, west) in seam.iter_mut().zip([-180.0, 0.0]) {
+                if near_seam(west, lng) {
+                    *n += 1;
+                    assert_eq!(x.count, 1.0, "{what}: {cell:x}");
+                    if sampling.points.len() > 1 {
+                        assert!(x.variance() > 0.0, "{what}: {cell:x} lost its spread");
+                    }
+                }
+            }
+        }
+        assert!(seam.iter().all(|&n| n > 0), "{what}: no seam cells");
+    }
+}
+
+#[test]
+fn transfer_scans_of_a_global_equal_area_raster_cover_every_longitude() {
+    use dggs_stream_core::crs::transformer::CrsTransformer;
+
+    // A block spanning a whole EPSG:6933 raster used to alias its east edge (+180°) to
+    // -180° while measuring its extent, so cells between about 150°E and 165°E were
+    // never considered. Every 10° band near the equator must hold cells, in each mode.
+    let ease = CrsTransformer::from_epsg_code(6933).unwrap();
+    let half = ease.wgs84_to_source(180.0, 0.0).unwrap().0;
+    let top = ease.wgs84_to_source(0.0, 80.0).unwrap().1;
+    let (_a, path) = TestGeoTiffBuilder::new(720, 240)
+        .origin(-half, top)
+        .pixel_size_xy(2.0 * half / 720.0, 2.0 * top / 240.0)
+        .epsg(6933)
+        .create_f32_tempfile(|_, _| 1.0);
+    let bands = |mode: TransferMode| {
+        let mut bands = [0u32; 36];
+        for cell in scan(&path, &config(GridKind::H3, 3, mode)).keys() {
+            let (lat, lng) = GridKind::H3.center_lat_lng(*cell).unwrap();
+            if lat.abs() < 10.0 {
+                bands[((lng + 180.0) / 10.0).floor().clamp(0.0, 35.0) as usize] += 1;
+            }
+        }
+        bands
+    };
+    let reference = bands(TransferMode::AssignCenters);
+    for mode in [
+        TransferMode::Interpolate(Interpolation::Nearest),
+        TransferMode::OVERLAY,
+    ] {
+        let got = bands(mode);
+        for (band, (&g, &r)) in got.iter().zip(&reference).enumerate() {
+            assert!(
+                g * 10 >= r * 9,
+                "{mode:?}: {g} cells at {}°..{}°, centre assignment has {r}",
+                band as i32 * 10 - 180,
+                band as i32 * 10 - 170
+            );
+        }
+    }
+}
+
+#[test]
 fn interpolate_subcell_sampling_matches_a_single_raster_across_mosaic_tiles() {
     use dggs_stream_core::aggregator::SamplingPattern;
 

@@ -177,6 +177,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `transfer = "interpolate"` wraps across the west/east seam of global rasters in every cylindrical CRS, including EPSG:6933 (EASE-Grid 2.0), not only lon/lat and Web Mercator (#296): a north-up tile wraps when one longitude period, along x, is its width. Seam cells keep their full sample count and spread, and kernel taps wrap instead of clamping.
+- Interpolate and overlay scans of rasters in projected cylindrical CRSs such as EPSG:6933 no longer drop cells when a block spans more than half a turn of longitude: its extent aliased the east edge (+180°) to -180°, leaving out a band west of the antimeridian (about 150°E to 165°E on a global raster).
+
 - Sub-cell `interpolate` scans of a mosaic with a `bbox` read stencil samples from files outside the bbox under the `first` and `cutline` rules, so cells inside the bbox match the full scan. Such files stream no chunks; `MosaicReader` keeps their path and bounds, opens one only when a stencil reaches it (across a gap between files too), keeps at most four open, and fails the scan if one lacks a requested band.
 
 - Full-containment polygon fills on S2, HEALPix and A5 include cells covered jointly by parts of a feature split at the antimeridian. Holes and gaps still exclude cells.
