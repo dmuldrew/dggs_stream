@@ -75,6 +75,23 @@ while !stream.is_finished() {
 `area_weighted_sum()` is the integral in value × m². For a density expressed
 per m², that integral has units of the underlying quantity.
 
+### Categorical ground-area scans
+
+`area_categorical::scan_ground_area_categorical` is the categorical counterpart: each
+valid pixel's class (after the optional `remapper`) receives the pixel's ellipsoidal
+area. Records carry a `CategoricalAreaAccumulator` with `pixel_count()`,
+`retained_area_m2()`, the area of each class (`class_areas()`, a
+`CategoricalAccumulator` whose weights are m²) and `majority()`, so class fractions
+are shares of retained ground area rather than of pixels. `min_count` counts pixels
+and `min_majority_fraction` applies to the majority class's area share; the mean
+bounds, quantiles and histograms are refused. Partitions merge with
+`GroundAreaCategoricalKernel::partial_merger(&config)`, or, for batches,
+`merge_partial_batches_for(PartialScanKind::GroundAreaCategorical, ...)` (partial
+state kind 4). `GroundAreaBatchReader::open_categorical` and `open_mosaic_categorical`
+stream `categorical_ground_area_schema`, whose `class_areas_m2` column is a JSON object
+of class areas. `transfer::scan_ground_area_categorical_overlay` measures class areas
+on the traced cell polygons of weighted overlay, rounding stored values to classes.
+
 ## Ground-area-weighted overlay
 
 Use the Rust core iterator to integrate a density across the cells that overlap

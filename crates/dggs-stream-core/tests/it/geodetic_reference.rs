@@ -1404,6 +1404,262 @@ fn ground_area_scan_matches_independent_integration_after_spill() {
 }
 
 #[test]
+fn categorical_ground_area_scan_matches_independent_integration_after_spill() {
+    use dggs_stream_core::aggregator::multi_horizon::area_categorical::scan_ground_area_categorical;
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::grid::GridKind;
+    use std::collections::BTreeMap;
+
+    // Classes 1-6 over two rows 10° apart; class 0 is NoData and the remap merges 6
+    // into 5 and drops 4.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("two-latitude-classes.tif");
+    let gt = GeoTransform::from_gdal_array([-110.0, 0.2, 0.0, 60.0, 0.0, -10.0]);
+    let width = 1024;
+    let class_of = |col: u32, row: u32| ((row * width + col) * 7 % 13 % 7) as u8;
+    crate::helpers::TestGeoTiffBuilder::new(width, 2)
+        .origin(gt.c0, gt.f0)
+        .pixel_size_xy(gt.a, -gt.e)
+        .epsg(4326)
+        .gdal_nodata("0")
+        .write_fn(&path, class_of)
+        .unwrap();
+    let remap = |class: i64| match class {
+        6 => Some(5),
+        4 => None,
+        c => Some(c),
+    };
+
+    // Midpoint quadrature of the ellipsoid surface element, independent of the
+    // production rectangle antiderivative (fine enough for 10° rows).
+    let row_area = |row: u32| {
+        let f = 1.0 / 298.257223563;
+        let e2 = f * (2.0 - f);
+        let dlat = -gt.e / 20000.0;
+        (0..20000)
+            .map(|i| {
+                let lat =
+                    (gt.f0 + f64::from(row) * gt.e - (f64::from(i) + 0.5) * dlat).to_radians();
+                WGS84_A.powi(2) * (1.0 - e2) * lat.cos() / (1.0 - e2 * lat.sin().powi(2)).powi(2)
+                    * dlat.to_radians()
+                    * gt.a.to_radians()
+            })
+            .sum::<f64>()
+    };
+    for (grid, resolution) in [(GridKind::H3, 2), (GridKind::S2, 6), (GridKind::Healpix, 6)] {
+        let mut config = MultiResolutionConfig::single(resolution).with_grid(grid);
+        config.aggregation_budget_bytes = 64 * 1024;
+        config.min_count = Some(2.0);
+        config.remapper = Some(CategoryRemapper::parse("6: 5, 4: null").unwrap().into_arc());
+        let mut expected = HashMap::<u64, (f64, BTreeMap<i64, f64>)>::new();
+        for row in 0..2 {
+            let area = row_area(row);
+            for col in 0..width {
+                let class = class_of(col, row);
+                let Some(class) = (class != 0).then_some(i64::from(class)).and_then(remap) else {
+                    continue;
+                };
+                let (lon, lat) = gt.pixel_center_to_coord(col as usize, row as usize);
+                let id = grid.cell_at(lat, lon, resolution).unwrap();
+                let entry = expected.entry(id).or_default();
+                entry.0 += 1.0;
+                *entry.1.entry(class).or_default() += area;
+            }
+        }
+        // Both rows reach some cells: their pixels count alike but weigh differently.
+        assert!(expected.values().any(|(count, _)| *count < 2.0));
+        expected.retain(|_, (count, _)| *count >= 2.0);
+        let mut stream =
+            scan_ground_area_categorical(GeoTiffStreamReader::open(&path).unwrap(), &config)
+                .unwrap();
+        while !stream.is_finished() {
+            for record in stream.fetch_next_batch(64).unwrap() {
+                let (count, areas) = expected.remove(&record.cell_id).unwrap();
+                let acc = record.accumulator;
+                assert_eq!(acc.pixel_count(), count);
+                let total: f64 = areas.values().sum();
+                assert!((acc.retained_area_m2() - total).abs() < total * 1e-10);
+                let mut got = BTreeMap::new();
+                acc.class_areas().for_each_class(|class, area| {
+                    got.insert(class, area);
+                });
+                assert_eq!(
+                    got.keys().collect::<Vec<_>>(),
+                    areas.keys().collect::<Vec<_>>()
+                );
+                for (class, area) in &areas {
+                    assert!((got[class] - area).abs() < area * 1e-10, "{grid:?} {class}");
+                }
+                let (majority, area, fraction) = acc.majority();
+                let want = areas.values().copied().fold(0.0, f64::max);
+                assert!((area - want).abs() < want * 1e-10);
+                assert!((fraction - want / total).abs() < 1e-10);
+                assert!((areas[&majority] - want).abs() < want * 1e-10);
+            }
+        }
+        assert!(expected.is_empty(), "{grid:?}");
+        assert!(stream.spill_run_count() > 0, "{grid:?}");
+    }
+}
+
+#[test]
+fn categorical_ground_area_overlay_matches_continuous_overlay_of_class_indicators() {
+    use dggs_stream_core::aggregator::area_accumulator::AreaAccumulator;
+    use dggs_stream_core::aggregator::area_categorical::CategoricalAreaAccumulator;
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::transfer::{
+        scan_ground_area_categorical_overlay, scan_ground_area_overlay, TransferMode,
+    };
+    use std::collections::BTreeMap;
+
+    // Classes 1-3 in irregular patches at 50°N (NoData 9), and an indicator raster of
+    // class 2 with the same NoData pixels. Each cell's class areas must be what the
+    // continuous overlay measures on the same traced polygons.
+    let dir = TempDir::new().unwrap();
+    let classes = dir.path().join("classes.tif");
+    let indicator = dir.path().join("indicator.tif");
+    let (width, height) = (96, 64);
+    let class_of = |col: u32, row: u32| -> u8 {
+        if (col + 2 * row).is_multiple_of(11) {
+            9
+        } else {
+            1 + ((col / 5 + row / 3) % 3) as u8
+        }
+    };
+    for (path, value) in [
+        (
+            &classes,
+            &(|c, r| class_of(c, r)) as &dyn Fn(u32, u32) -> u8,
+        ),
+        (
+            &indicator,
+            &(|c, r| match class_of(c, r) {
+                9 => 9,
+                2 => 1,
+                _ => 0,
+            }),
+        ),
+    ] {
+        crate::helpers::TestGeoTiffBuilder::new(width, height)
+            .origin(10.0, 50.0)
+            .pixel_size_xy(0.01, 0.01)
+            .epsg(4326)
+            .gdal_nodata("9")
+            .write_fn(path, value)
+            .unwrap();
+    }
+    let mut config = MultiResolutionConfig::single(7);
+    config.transfer = TransferMode::OVERLAY;
+    let continuous = |path: &Path| -> BTreeMap<u64, AreaAccumulator> {
+        scan_ground_area_overlay(GeoTiffStreamReader::open(path).unwrap(), &config)
+            .unwrap()
+            .map(|row| {
+                let (_, id, acc) = row.unwrap();
+                (id, acc)
+            })
+            .collect()
+    };
+    let categorical =
+        |config: &MultiResolutionConfig| -> BTreeMap<u64, CategoricalAreaAccumulator> {
+            scan_ground_area_categorical_overlay(
+                GeoTiffStreamReader::open(&classes).unwrap(),
+                config,
+            )
+            .unwrap()
+            .map(|row| {
+                let (_, id, acc) = row.unwrap();
+                (id, acc)
+            })
+            .collect()
+        };
+    let values = continuous(&classes);
+    let class_2 = continuous(&indicator);
+    let cells = categorical(&config);
+    assert!(cells.len() > 20, "{} cells", cells.len());
+    assert_eq!(
+        cells.keys().collect::<Vec<_>>(),
+        values.keys().collect::<Vec<_>>()
+    );
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+    let mut mixed = 0;
+    for (id, acc) in &cells {
+        let value = &values[id];
+        assert!(close(acc.pixel_count(), value.pixel_count()), "{id:x}");
+        assert!(
+            close(acc.retained_area_m2(), value.retained_area_m2()),
+            "{id:x}"
+        );
+        let mut weighted = 0.0;
+        acc.class_areas()
+            .for_each_class(|class, area| weighted += class as f64 * area);
+        assert!(close(weighted, value.area_weighted_sum()), "{id:x}");
+        let area_2 = acc.class_areas().get_class_count(2);
+        assert!(close(area_2, class_2[id].area_weighted_sum()), "{id:x}");
+        mixed += usize::from(acc.class_areas().unique_classes() > 1);
+    }
+    assert!(mixed > 5, "only {mixed} cells hold several classes");
+
+    // Remapping 3 to 2 adds class 3's area to class 2's.
+    let mut remapped = config.clone();
+    remapped.remapper = Some(CategoryRemapper::parse("3: 2").unwrap().into_arc());
+    for (id, acc) in categorical(&remapped) {
+        let before = cells[&id].class_areas();
+        let want = before.get_class_count(2) + before.get_class_count(3);
+        assert!(close(acc.class_areas().get_class_count(2), want), "{id:x}");
+        assert_eq!(acc.class_areas().get_class_count(3), 0.0);
+        assert!(close(acc.retained_area_m2(), cells[&id].retained_area_m2()));
+    }
+}
+
+#[test]
+fn categorical_ground_area_overlay_keeps_fully_valid_cells_at_full_coverage() {
+    use dggs_stream_core::transfer::{scan_ground_area_categorical_overlay, TransferMode};
+    use std::collections::BTreeSet;
+
+    // Several classes and no NoData: every cell's retained area is its covered area, so a
+    // coverage threshold of 1 keeps every cell, however the class areas were summed. With
+    // NoData pixels, the cells they reach are dropped.
+    let dir = TempDir::new().unwrap();
+    for (name, nodata_every) in [("full.tif", None), ("holes.tif", Some(37u32))] {
+        let path = dir.path().join(name);
+        crate::helpers::TestGeoTiffBuilder::new(96, 64)
+            .origin(0.1, 0.17)
+            .pixel_size_xy(0.0001, 0.0001)
+            .epsg(4326)
+            .gdal_nodata("0")
+            .write_fn(&path, |c: u32, r: u32| -> u8 {
+                if nodata_every.is_some_and(|n| (c * 64 + r).is_multiple_of(n)) {
+                    0
+                } else {
+                    1 + ((c / 3 + r / 2) % 4) as u8
+                }
+            })
+            .unwrap();
+        let cells = |threshold: Option<f64>| -> BTreeSet<u64> {
+            let mut config = MultiResolutionConfig::new(vec![10, 11]);
+            config.transfer = TransferMode::OVERLAY;
+            config.valid_coverage_threshold = threshold;
+            scan_ground_area_categorical_overlay(GeoTiffStreamReader::open(&path).unwrap(), &config)
+                .unwrap()
+                .map(|row| row.unwrap().1)
+                .collect()
+        };
+        let all = cells(None);
+        let full = cells(Some(1.0));
+        assert!(all.len() > 20, "{name}: {} cells", all.len());
+        if nodata_every.is_none() {
+            assert_eq!(
+                full, all,
+                "{name}: fully valid cells dropped at full coverage"
+            );
+        } else {
+            assert!(full.is_subset(&all) && full.len() < all.len(), "{name}");
+            assert!(!full.is_empty(), "{name}: every cell dropped");
+        }
+    }
+}
+
+#[test]
 fn ground_area_scan_latches_weight_overflow() {
     use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
 
