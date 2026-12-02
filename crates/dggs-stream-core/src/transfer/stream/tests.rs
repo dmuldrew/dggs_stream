@@ -1035,3 +1035,46 @@ fn files_outside_the_bbox_are_opened_on_demand_and_few_stay_open() {
     assert_eq!(again.tile_idx, 5);
     assert_eq!(mosaic.open_context_tiles(), 4);
 }
+
+#[test]
+fn equal_area_tiles_wrap_only_when_global() {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+
+    // EPSG:6933 (cylindrical equal-area): one longitude period along x.
+    let ease = CrsTransformer::from_epsg_code(6933).unwrap();
+    let half = ease.wgs84_to_source(180.0, 0.0).unwrap().0;
+    let write = |width: u32, span: f64| {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+        let mut image = encoder
+            .new_image::<colortype::Gray32Float>(width, 4)
+            .unwrap();
+        let tags = image.encoder();
+        tags.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 6933][..],
+        )
+        .unwrap();
+        let pixel = span / f64::from(width);
+        tags.write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+            .unwrap();
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[0.0f64, 0.0, 0.0, -half, 1_000_000.0, 0.0][..],
+        )
+        .unwrap();
+        image.write_data(&vec![1.0f32; width as usize * 4]).unwrap();
+        let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+        let tile = TileDescriptor::new(0, reader, None).unwrap();
+        (file, tile)
+    };
+    let (_global, global) = write(360, 2.0 * half);
+    let (_partial, partial) = write(350, 2.0 * half * 350.0 / 360.0);
+    assert!(periodic_longitude_bounds(&global).is_none());
+    assert!(wraps_longitude(&global));
+    assert!(!wraps_longitude(&partial));
+    // A point off the global tile's columns wraps back into them.
+    let ((col, _), turn) = to_pixel_with_turn(&global, 179.9, 0.0).unwrap();
+    assert!((0.0..360.0).contains(&col) && turn == 0.0);
+}

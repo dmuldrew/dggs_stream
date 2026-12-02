@@ -220,9 +220,15 @@ pub(super) fn to_pixel_with_turn(
 ) -> Option<((f64, f64), f64)> {
     let width = f64::from(tile.reader.metadata.width);
     let first = to_pixel_raw(tile, lon, lat)?;
-    if (0.0..width).contains(&first.0)
-        || !matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity)
-    {
+    if (0.0..width).contains(&first.0) {
+        return Some((first, 0.0));
+    }
+    if !matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity) {
+        // A 360° tile in another cylindrical CRS holds the point one period away.
+        if wraps_longitude(tile) {
+            let col = crate::transfer::interp::wrap_col(first.0, width);
+            return Some(((col, first.1), 0.0));
+        }
         return Some((first, 0.0));
     }
     for turn in [360.0, -360.0] {
@@ -272,23 +278,30 @@ pub(super) fn periodic_longitude_bounds(tile: &TileDescriptor) -> Option<(f64, f
     }
 }
 
-/// Whether a north-up lon/lat or Web Mercator tile's columns span exactly one turn of
-/// longitude, so column `c` and column `c ± width` are the same place. Only these tiles
-/// wrap samples and kernel taps across their west/east edge; other global projections
-/// (such as EPSG:6933) still clamp. [`periodic_longitude_bounds`] is `Some` for every
-/// lon/lat or Web Mercator tile, global or not.
+/// Whether a north-up tile's columns span exactly one turn of longitude, so column `c`
+/// and column `c ± width` are the same place, and samples and kernel taps can wrap
+/// across its west/east edge. Lon/lat and Web Mercator tiles qualify by their longitude
+/// extent ([`periodic_longitude_bounds`] is `Some` for every such tile, global or not);
+/// other cylindrical CRSs (EPSG:6933 and other equal-area, equidistant or Miller
+/// cylindrical projections) when one longitude period, along x, is the raster's width.
 pub(super) fn wraps_longitude(tile: &TileDescriptor) -> bool {
     let meta = &tile.reader.metadata;
     let gt = &meta.geotransform;
     if meta.width == 0 || gt.b != 0.0 || gt.d != 0.0 {
         return false;
     }
-    let Some((west, east)) = periodic_longitude_bounds(tile) else {
-        return false;
-    };
-    // Within a thousandth of a pixel, so rounded geotransforms still qualify.
-    let pixel = (east - west) / f64::from(meta.width);
-    ((east - west) - 360.0).abs() <= pixel * 1e-3
+    if let Some((west, east)) = periodic_longitude_bounds(tile) {
+        // Within a thousandth of a pixel, so rounded geotransforms still qualify.
+        let pixel = (east - west) / f64::from(meta.width);
+        return ((east - west) - 360.0).abs() <= pixel * 1e-3;
+    }
+    match tile.longitude_period() {
+        Some((period_x, 0.0)) => {
+            let span = gt.a.abs() * f64::from(meta.width);
+            (span - period_x.abs()).abs() <= gt.a.abs() * 1e-3
+        }
+        _ => false,
+    }
 }
 
 pub(super) enum ProjectedCell {

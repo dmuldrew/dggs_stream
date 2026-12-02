@@ -541,7 +541,7 @@ pub(super) fn raw_block_extent(
         let (x, y) = gt.pixel_to_coord(col, row);
         if let Ok((lon, lat)) = tile.crs_transformer.transform_point(x, y) {
             if lon.is_finite() && (-90.0..=90.0).contains(&lat) {
-                points.push((lon, lat));
+                points.push((lon, lat, col));
             }
         }
     };
@@ -553,7 +553,7 @@ pub(super) fn raw_block_extent(
         locate(c1 - t * (c1 - c0), r1);
         locate(c0, r1 - t * (r1 - r0));
     }
-    let &(centre_lon, _) = points.first()?;
+    let &(centre_lon, _, centre_col) = points.first()?;
     let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut west, mut east) = (0.0f64, 0.0f64);
     // These transforms return continuous, unwrapped longitudes. Taking the
@@ -562,12 +562,23 @@ pub(super) fn raw_block_extent(
         tile.crs_transformer,
         CrsTransformer::Wgs84Identity | CrsTransformer::WebMercatorFast
     );
-    for &(lon, lat) in &points {
+    // Other north-up cylindrical tiles (EPSG:6933, ...) have longitude affine in the
+    // column too, but their transforms normalize it: unwrap each offset to the turn
+    // its column implies, so a block spanning more than half a turn keeps its extent.
+    let degrees_per_col = (!affine_longitude && gt.b == 0.0 && gt.d == 0.0)
+        .then(|| tile.longitude_period())
+        .flatten()
+        .filter(|&(period_x, period_y)| period_y == 0.0 && period_x != 0.0)
+        .map(|(period_x, _)| 360.0 * gt.a / period_x);
+    for &(lon, lat, col) in &points {
         south = south.min(lat);
         north = north.max(lat);
         let offset = lon - centre_lon;
         let offset = if affine_longitude {
             offset
+        } else if let Some(per_col) = degrees_per_col {
+            let expected = (col - centre_col) * per_col;
+            offset + ((expected - offset) / 360.0).round() * 360.0
         } else {
             (offset + 540.0).rem_euclid(360.0) - 180.0
         };

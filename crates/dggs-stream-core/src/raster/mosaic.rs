@@ -326,6 +326,12 @@ impl TileDescriptor {
         })
     }
 
+    /// The source-coordinate offset of 360 degrees of longitude, for cylindrical CRSs
+    /// (geographic, Mercator, equal-area, ...); `None` for other projections.
+    pub(crate) fn longitude_period(&self) -> Option<(f64, f64)> {
+        self.lon_period
+    }
+
     /// The CRS input this tile's transformer was built from: the CRS override when one was
     /// given, otherwise the file's EPSG code and PROJ string.
     pub fn crs_identity(&self) -> &str {
