@@ -654,7 +654,9 @@ make test_release   # runs test/sql/*.test (skipped on linux_amd64 by extension-
 The submission manifest is [`packaging/duckdb-community/description.yml`](../../packaging/duckdb-community/description.yml).
 It is a copy of the file submitted to `duckdb/community-extensions` as
 `extensions/dggs_stream/description.yml`; `repo.ref` must name a commit on this repository that
-contains the `Makefile` and submodule.
+contains the `Makefile` and submodule. A release bumps the manifest's `version` before its tag
+exists, so `repo.ref` is set to the tag's commit afterwards, before the manifest is submitted
+(see the release checklist in `CONTRIBUTING.md`).
 
 ### Extension builds
 
