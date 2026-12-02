@@ -32,6 +32,9 @@ Options (all optional except the path), with the names and meanings of
     grid                 h3 (default), a5, s2 or healpix
     target_chunks        TIFF tiles or strips per partition (default 256)
     categorical          "true" for categorical aggregation (wide format)
+    ground_area          "true" for ground-area-weighted center scans of one single-band
+                         EPSG:4326 raster (`pixel_count`, `retained_area_m2`,
+                         `area_weighted_sum`, `area_weighted_mean`)
     columns              comma-separated output columns (keep the grid's index and resolution)
     crs, nodata, bbox    CRS override, NoData override, "minx,miny,maxx,maxy" in WGS84
     transfer             assign_centers (default) or overlay (single-band continuous)
@@ -40,8 +43,10 @@ Options (all optional except the path), with the names and meanings of
     blue_band, swir_band, quantiles, remap, min_count, min_mean, max_mean,
     min_majority_fraction, strict_transforms
 
-Pass the same `categorical`, `columns`, `quantiles` and filters to `merge_partials` (`read`
-does this), so merged rows have the scan's columns and pass the same filters.
+Pass the same `categorical`, `ground_area`, `columns`, `quantiles` and filters to
+`merge_partials` (`read` does this), so merged rows have the scan's columns and pass the
+same filters. The `dggs_stream_merge` SQL function recognises categorical and ground-area
+scans from their columns.
 
 With filter pushdown (Spark 4.1+, `register(spark, pushdown=True)` or
 `spark.sql.python.filterPushdown.enabled` set before `register`), `WHERE` filters on `resolution` (`=`, `IN`, `<`, `<=`, `>`, `>=`) and on
@@ -95,6 +100,7 @@ _SCAN_OPTIONS = {
     "resolutions": _int_list,
     "grid": _normalize_grid,
     "categorical": _bool,
+    "ground_area": _bool,
     "crs": _STR,
     "nodata": _FLOAT,
     "bbox": _STR,
@@ -121,6 +127,7 @@ _SCAN_OPTIONS = {
 _PLAN_OPTIONS = ("crs", "bbox", "overlap_rule")
 _MERGE_OPTIONS = (
     "categorical",
+    "ground_area",
     "columns",
     "quantiles",
     "min_count",
@@ -409,6 +416,7 @@ def merge_partials(
     df,
     *,
     categorical: bool = False,
+    ground_area: bool = False,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[str] = None,
     min_count: Optional[float] = None,
@@ -419,7 +427,8 @@ def merge_partials(
     """Final cells of a `dggs_stream` DataFrame: merge the rows that have a `partial_state`.
 
     The grid is inferred from the input's index column. Pass the scan's `categorical`,
-    `columns`, `quantiles` and filters. Merge each raster's
+    `ground_area`, `columns`, `quantiles` and filters (with `ground_area`, `min_count`
+    applies to the pixel count and the mean bounds to the area-weighted mean). Merge each raster's
     DataFrame on its own: partial states of different rasters must not be combined.
     Returns a DataFrame with the scan's columns, without `partial_state`.
     """
@@ -434,6 +443,7 @@ def merge_partials(
     options = {
         "grid": grid,
         "categorical": categorical,
+        "ground_area": ground_area,
         "columns": list(columns) if columns is not None else None,
         "quantiles": quantiles,
         "min_count": min_count,
@@ -469,6 +479,15 @@ def merge_partials(
     return df.repartition(index_col).mapInArrow(merge, out_schema)
 
 
+# Columns found only in the ground-area schema, so a projection naming any of them is a
+# ground-area scan.
+_GROUND_AREA_COLUMNS = (
+    "pixel_count",
+    "retained_area_m2",
+    "area_weighted_sum",
+    "area_weighted_mean",
+)
+
 # Columns found only in the categorical (wide) schema, so a projection naming any of them
 # is a categorical scan. Partitioned scans do not produce the long format.
 _CATEGORICAL_COLUMNS = (
@@ -489,9 +508,9 @@ class RasterMerge:
 
     `t` is a `dggs_stream` scan (with `partial_state`). Final rows pass through; partial rows
     are merged per cell. The options are those of `merge_partials` (`quantiles`,
-    `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`, `categorical`), plus
-    `buckets` (default 64), the number of groups the rows are hashed into by cell index.
-    Categorical input is recognised from its columns.
+    `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`, `categorical`,
+    `ground_area`), plus `buckets` (default 64), the number of groups the rows are hashed
+    into by cell index. Categorical and ground-area input is recognised from its columns.
     """
 
     @staticmethod
@@ -546,6 +565,8 @@ class RasterMerge:
         self.merge_options["columns"] = self.names
         if "categorical" not in typed and any(c in self.names for c in _CATEGORICAL_COLUMNS):
             self.merge_options["categorical"] = True
+        if "ground_area" not in typed and any(c in self.names for c in _GROUND_AREA_COLUMNS):
+            self.merge_options["ground_area"] = True
 
     def eval(self, row: Any, options: Optional[str] = None) -> Iterator[tuple]:
         if self.names is None:

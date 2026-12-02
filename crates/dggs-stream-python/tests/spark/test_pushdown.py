@@ -248,3 +248,55 @@ def test_cached_overlay_merges_only_boundaries(spark, terrain):
         assert_same_rows(keyed(actual), keyed(serial))
     finally:
         cached.unpersist(blocking=True)
+
+
+GROUND_AREA_COLUMNS = [
+    "h3_index",
+    "resolution",
+    "pixel_count",
+    "retained_area_m2",
+    "area_weighted_sum",
+    "area_weighted_mean",
+]
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [{}, {"min_count": 20.0, "min_mean": 300.0}],
+    ids=["plain", "filters"],
+)
+def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filters):
+    """`ground_area` scans partition and merge like the single scan, through `read`,
+    `merge_partials` and `dggs_stream_merge` (which recognises the ground-area columns)."""
+    spark_ds.register(spark, pushdown=True)
+    options = dict(resolutions=[8, 9], ground_area=True, columns=GROUND_AREA_COLUMNS, **filters)
+    want = pa.table(dggs_stream.RasterArrowStream(terrain, **options))
+    assert want.num_rows > 0
+
+    def keyed(table):
+        key_pos = table.schema.get_field_index("h3_index")
+        table = table.set_column(key_pos, "h3_index", table["h3_index"].cast(pa.uint64(), safe=False))
+        return {(r["resolution"], r["h3_index"], False): [r] for r in table.to_pylist()}
+
+    reader = spark.read.format("dggs_stream").option("target_chunks", 8)
+    for name, value in options.items():
+        reader = reader.option(name, spark_ds._option_string(value))
+    parts = reader.load(terrain)
+    from pyarrow import compute as pc
+
+    scanned = parts.toArrow()
+    assert pc.sum(pc.is_valid(scanned["partial_state"])).as_py() > 0
+    parts.createOrReplaceTempView("ground_area_parts")
+    sql_options = ", ".join(f"{k}={v}" for k, v in filters.items())
+    sql_args = f", '{sql_options}'" if sql_options else ""
+    merges = {
+        "read": spark_ds.read(spark, terrain, target_chunks=8, **options),
+        "merge_partials": spark_ds.merge_partials(
+            parts, ground_area=True, columns=GROUND_AREA_COLUMNS, **filters
+        ),
+        "SQL": spark.sql(f"SELECT * FROM dggs_stream_merge(TABLE(ground_area_parts){sql_args})"),
+    }
+    for mode, result in merges.items():
+        got = result.toArrow()
+        assert got.num_rows == want.num_rows, (mode, got.num_rows, want.num_rows)
+        assert_same_rows(keyed(got), keyed(want))
