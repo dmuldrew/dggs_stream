@@ -9,7 +9,7 @@ use tiff::decoder::DecodingResult;
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
 use crate::aggregator::simd::SimdSpanAccumulate;
 use crate::error::{DggsStreamError, Result};
-use crate::raster::geotiff::{GeoTiffStreamReader, MaskChunkCache};
+use crate::raster::geotiff::{ChunkLayout, GeoTiffStreamReader, MaskChunkCache};
 use crate::raster::metadata::BandScaling;
 use crate::raster::mosaic::TileDescriptor;
 use crate::raster::prefetch::{decoded_buffer_bytes, PrefetchedChunkReader};
@@ -66,6 +66,14 @@ impl ChunkCache {
         self.peak_bytes
     }
 
+    /// Indices of the cached chunks, sorted.
+    #[cfg(test)]
+    pub(in crate::transfer) fn cached_indices(&self) -> Vec<u32> {
+        let mut indices: Vec<u32> = self.chunks.keys().copied().collect();
+        indices.sort_unstable();
+        indices
+    }
+
     /// Forget every chunk (when moving to another tile).
     pub fn clear(&mut self) {
         self.clear_and_recycle(None);
@@ -85,18 +93,20 @@ impl ChunkCache {
         self.mask = Default::default();
     }
 
+    /// Keep only the chunks the next window reads: inside its chunk rows and columns and
+    /// outside its unread column `gap`. A gap chunk would otherwise stay held, and charged
+    /// to a prefetcher's decode budget, while the window waits for its own chunks
+    /// (`plan_run_chunk_misses` evicts the same chunks).
     fn retain_chunk_window(
         &mut self,
+        layout: &ChunkLayout,
+        width: u32,
         chunk_rows: &RangeInclusive<u32>,
         chunk_cols: &Range<u32>,
-        chunks_across: u32,
+        gap: Option<&Range<u32>>,
         prefetcher: Option<&PrefetchedChunkReader>,
     ) {
-        let keep = |index: u32| {
-            let chunk_row = index / chunks_across;
-            let chunk_col = index % chunks_across;
-            chunk_rows.contains(&chunk_row) && chunk_cols.contains(&chunk_col)
-        };
+        let keep = |index: u32| chunk_in_window(layout, width, chunk_rows, chunk_cols, gap, index);
         if let Some(pf) = prefetcher {
             for (_, chunk) in self.chunks.extract_if(|&index, _| !keep(index)) {
                 return_chunk(chunk, pf);
@@ -117,6 +127,23 @@ fn return_chunk(chunk: CachedChunk, prefetcher: &PrefetchedChunkReader) {
             Err(shared) => prefetcher.release(decoded_buffer_bytes(&shared)),
         }
     }
+}
+
+/// Whether chunk `index` is one a window over `chunk_rows` x `chunk_cols` reads: inside
+/// both ranges and not wholly in the unread column `gap`.
+pub(super) fn chunk_in_window(
+    layout: &ChunkLayout,
+    width: u32,
+    chunk_rows: &RangeInclusive<u32>,
+    chunk_cols: &Range<u32>,
+    gap: Option<&Range<u32>>,
+    index: u32,
+) -> bool {
+    let chunk_row = index / layout.chunks_across;
+    let chunk_col = index % layout.chunks_across;
+    chunk_rows.contains(&chunk_row)
+        && chunk_cols.contains(&chunk_col)
+        && !chunk_col_in_gap(chunk_col, layout.chunk_width, width, gap)
 }
 
 /// Whether every column of chunk column `chunk_col` lies in `gap`: columns a window
@@ -446,7 +473,7 @@ impl RowWindow {
         }
         let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
         let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
-        cache.retain_chunk_window(&chunk_rows, &chunk_cols, layout.chunks_across, prefetcher);
+        cache.retain_chunk_window(&layout, width, &chunk_rows, &chunk_cols, gap, prefetcher);
         let mut cached_bytes = cache
             .chunks
             .values()

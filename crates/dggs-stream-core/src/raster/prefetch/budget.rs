@@ -38,7 +38,8 @@ struct BudgetState {
 /// the ordered queue, held by the consumer, and idle for reuse.
 ///
 /// A worker reserves its chunk's expected size before decoding, in job
-/// order, then settles to the buffer's actual allocation. The consumer must
+/// order, then settles to the buffer's actual allocation. It reuses an idle
+/// buffer only if that buffer holds the reservation. The consumer must
 /// return every delivered buffer through [`DecodeBudget::recycle`]; idle
 /// buffers stay charged until reused or evicted for a waiting reservation.
 /// A chunk larger than the whole budget is admitted only when no other
@@ -78,7 +79,14 @@ impl DecodeBudget {
         while state.next_job != job_id && !state.closed {
             state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
-        let buffer = state.idle.pop();
+        // Reuse only a buffer that holds `need` bytes: decoding into a smaller one would
+        // grow it past the reservation (`Vec::resize` may double its capacity). A smaller
+        // one is freed instead.
+        let mut buffer = state.idle.pop();
+        if let Some(small) = buffer.take_if(|b| decoded_buffer_bytes(b) < need) {
+            state.used -= decoded_buffer_bytes(&small);
+            drop(small);
+        }
         let credit = buffer.as_ref().map_or(0, decoded_buffer_bytes);
         let extra = need.saturating_sub(credit);
         loop {
@@ -239,12 +247,20 @@ mod tests {
         budget.recycle(second);
         assert_eq!(budget.used_bytes(), 800);
 
-        // The second idle buffer is evicted rather than blocking.
+        // An idle buffer smaller than the reservation is freed, not reused (decoding
+        // would grow it past the reservation); the other is evicted rather than blocking.
         let (reused, charged) = budget.acquire(3, 700).unwrap();
-        assert!(reused.is_some());
+        assert!(reused.is_none());
         assert_eq!((charged, budget.used_bytes()), (700, 700));
         budget.settle(charged, 0);
         assert!(budget.peak_bytes() <= 1000);
+
+        // One that holds the reservation is reused, credited at its full size.
+        let buf = decode(4);
+        budget.recycle(buf);
+        let (reused, charged) = budget.acquire(5, 300).unwrap();
+        assert!(reused.is_some());
+        assert_eq!((charged, budget.used_bytes()), (400, 400));
     }
 
     #[test]

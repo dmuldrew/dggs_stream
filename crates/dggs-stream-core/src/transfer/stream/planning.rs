@@ -515,10 +515,16 @@ pub(super) fn plan_run_chunk_misses(
         if collision && blocks_covered > 0 {
             break;
         }
+        // Mirrors `ChunkCache::retain_chunk_window`, which also evicts gap chunks.
         cached.retain(|&index| {
-            let chunk_row = index / layout.chunks_across;
-            let chunk_col = index % layout.chunks_across;
-            chunk_rows.contains(&chunk_row) && chunk_cols.contains(&chunk_col)
+            chunk_in_window(
+                &layout,
+                width,
+                &chunk_rows,
+                &chunk_cols,
+                gap.as_ref(),
+                index,
+            )
         });
         for &index in &block_misses {
             cached.insert(index);

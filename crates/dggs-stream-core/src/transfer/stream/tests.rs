@@ -1156,3 +1156,125 @@ fn prefetched_windows_stay_within_the_decode_budget() {
         );
     }
 }
+
+/// A global WGS84 raster (360° x 22.5°) of `tiles_across` 16x16 float tiles, all data.
+fn global_tiled_raster(tiles_across: u32) -> tempfile::NamedTempFile {
+    use std::io::Write;
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    let (tile, width) = (16u32, 16 * tiles_across);
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+    let mut ifd = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for t in 0..tiles_across {
+        let payload: Vec<u8> = (0..tile * tile)
+            .flat_map(|i| ((t * 7 + i % 5 + 1) as f32).to_le_bytes())
+            .collect();
+        offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
+        counts.push(u32::try_from(payload.len()).unwrap());
+    }
+    ifd.write_tag(Tag::ImageWidth, width).unwrap();
+    ifd.write_tag(Tag::ImageLength, tile).unwrap();
+    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+    ifd.write_tag(Tag::Compression, 1u16).unwrap();
+    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    ifd.write_tag(Tag::TileWidth, tile).unwrap();
+    ifd.write_tag(Tag::TileLength, tile).unwrap();
+    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
+    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
+        .unwrap();
+    ifd.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    let pixel = 360.0 / f64::from(width);
+    ifd.write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+        .unwrap();
+    ifd.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -180.0, 11.25, 0.0][..],
+    )
+    .unwrap();
+    ifd.finish().unwrap();
+    file.flush().unwrap();
+    file
+}
+
+#[test]
+fn wrapped_windows_hold_only_the_chunks_the_planner_counts() {
+    // Two seam windows of one run, at the west and the east edge of a 16-tile global
+    // raster. The east window spans the full row width but skips the middle: west-edge
+    // chunks the first window read and the second skips must be evicted, as the planner
+    // assumes, or they stay charged to the decode budget while the second window waits
+    // for its own chunks.
+    let file = global_tiled_raster(16);
+    let tile =
+        TileDescriptor::new(0, GeoTiffStreamReader::open(file.path()).unwrap(), None).unwrap();
+    assert!(wraps_longitude(&tile));
+    let width = tile.reader.metadata.width;
+    let method = Interpolation::Bilinear;
+    let (res, sampling) = (3, SamplingPattern::center());
+    let (_, col_margin) = interpolate_margins(&tile, GridKind::H3, res, method, &sampling, 1);
+    assert!((1..16).contains(&col_margin), "margin {col_margin}");
+    let extent = Some(RawBlockExtent {
+        centre_lon: 0.0,
+        west: -1.0,
+        east: 1.0,
+        south: -1.0,
+        north: 1.0,
+        full_lon: false,
+    });
+    let blocks = [0..32, width - 32..width].map(|cols| Block {
+        tile: 0,
+        rows: 0..16,
+        cols,
+        extent: extent.clone(),
+        last_of_tile: false,
+    });
+    let (misses, covered, max_window_chunks) = plan_run_chunk_misses(
+        &tile,
+        &blocks,
+        &[1],
+        TransferMode::Interpolate(method),
+        GridKind::H3,
+        res,
+        &sampling,
+    );
+    assert_eq!(covered, 2);
+    // West window: chunks 0-2 and 15. East window: 0 and 13-15, of which 13 and 14 miss.
+    assert_eq!(misses, vec![0, 1, 2, 15, 13, 14]);
+    assert_eq!(max_window_chunks, 4);
+
+    let sel = BandSelection {
+        band: 1,
+        nodata: None,
+        apply_scale_offset: false,
+    };
+    let mut cache = ChunkCache::default();
+    let mut held = Vec::new();
+    for block in &blocks {
+        let window = interpolate_window_cols(&tile, &block.cols, col_margin);
+        assert!(window.wraps);
+        RowWindow::load_bands_skipping(
+            &tile,
+            &[1],
+            sel,
+            block.rows.clone(),
+            window.cols,
+            window.gap.as_ref(),
+            &mut cache,
+            None,
+            None,
+        )
+        .unwrap();
+        held.push(cache.cached_indices());
+    }
+    assert_eq!(held, vec![vec![0, 1, 2, 15], vec![0, 13, 14, 15]]);
+    assert!(held.iter().all(|h| h.len() <= max_window_chunks));
+}

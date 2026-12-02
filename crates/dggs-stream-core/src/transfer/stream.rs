@@ -48,7 +48,9 @@ use workers::{
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
 use super::interp::{interpolate_wrapping, Interpolation};
-use super::window::{chunk_col_in_gap, chunk_is_absent, BandSelection, ChunkCache, RowWindow};
+use super::window::{
+    chunk_col_in_gap, chunk_in_window, chunk_is_absent, BandSelection, ChunkCache, RowWindow,
+};
 use super::{TransferMode, COARSE_CELL_DIAMETER_KM};
 
 /// Values of one window: enough for wide rasters without holding much more than a
