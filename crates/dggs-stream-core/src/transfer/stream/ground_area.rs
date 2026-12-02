@@ -168,7 +168,7 @@ impl GroundAreaStats for CategoricalAreaAccumulator {
         // magnitude; past that, distinct 64-bit classes could share one value and so one
         // class area. Refuse them (center assignment reads native classes exactly).
         const EXACT: f64 = 9_007_199_254_740_992.0;
-        if !(value.abs() < EXACT) {
+        if value.is_nan() || value.abs() >= EXACT {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "categorical ground-area overlay cannot tell class {value} from its \
                  neighbours: class IDs must be below 2^53 in magnitude; use center assignment"
