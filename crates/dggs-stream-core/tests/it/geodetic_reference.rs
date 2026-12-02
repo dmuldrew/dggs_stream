@@ -1404,6 +1404,105 @@ fn ground_area_scan_matches_independent_integration_after_spill() {
 }
 
 #[test]
+fn categorical_ground_area_scan_matches_independent_integration_after_spill() {
+    use dggs_stream_core::aggregator::multi_horizon::area_categorical::scan_ground_area_categorical;
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::grid::GridKind;
+    use std::collections::BTreeMap;
+
+    // Classes 1-6 over two rows 10° apart; class 0 is NoData and the remap merges 6
+    // into 5 and drops 4.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("two-latitude-classes.tif");
+    let gt = GeoTransform::from_gdal_array([-110.0, 0.2, 0.0, 60.0, 0.0, -10.0]);
+    let width = 1024;
+    let class_of = |col: u32, row: u32| ((row * width + col) * 7 % 13 % 7) as u8;
+    crate::helpers::TestGeoTiffBuilder::new(width, 2)
+        .origin(gt.c0, gt.f0)
+        .pixel_size_xy(gt.a, -gt.e)
+        .epsg(4326)
+        .gdal_nodata("0")
+        .write_fn(&path, class_of)
+        .unwrap();
+    let remap = |class: i64| match class {
+        6 => Some(5),
+        4 => None,
+        c => Some(c),
+    };
+
+    // Midpoint quadrature of the ellipsoid surface element, independent of the
+    // production rectangle antiderivative (fine enough for 10° rows).
+    let row_area = |row: u32| {
+        let f = 1.0 / 298.257223563;
+        let e2 = f * (2.0 - f);
+        let dlat = -gt.e / 20000.0;
+        (0..20000)
+            .map(|i| {
+                let lat =
+                    (gt.f0 + f64::from(row) * gt.e - (f64::from(i) + 0.5) * dlat).to_radians();
+                WGS84_A.powi(2) * (1.0 - e2) * lat.cos() / (1.0 - e2 * lat.sin().powi(2)).powi(2)
+                    * dlat.to_radians()
+                    * gt.a.to_radians()
+            })
+            .sum::<f64>()
+    };
+    for (grid, resolution) in [(GridKind::H3, 2), (GridKind::S2, 6), (GridKind::Healpix, 6)] {
+        let mut config = MultiResolutionConfig::single(resolution).with_grid(grid);
+        config.aggregation_budget_bytes = 64 * 1024;
+        config.min_count = Some(2.0);
+        config.remapper = Some(CategoryRemapper::parse("6: 5, 4: null").unwrap().into_arc());
+        let mut expected = HashMap::<u64, (f64, BTreeMap<i64, f64>)>::new();
+        for row in 0..2 {
+            let area = row_area(row);
+            for col in 0..width {
+                let class = class_of(col, row);
+                let Some(class) = (class != 0).then_some(i64::from(class)).and_then(remap) else {
+                    continue;
+                };
+                let (lon, lat) = gt.pixel_center_to_coord(col as usize, row as usize);
+                let id = grid.cell_at(lat, lon, resolution).unwrap();
+                let entry = expected.entry(id).or_default();
+                entry.0 += 1.0;
+                *entry.1.entry(class).or_default() += area;
+            }
+        }
+        // Both rows reach some cells: their pixels count alike but weigh differently.
+        assert!(expected.values().any(|(count, _)| *count < 2.0));
+        expected.retain(|_, (count, _)| *count >= 2.0);
+        let mut stream =
+            scan_ground_area_categorical(GeoTiffStreamReader::open(&path).unwrap(), &config)
+                .unwrap();
+        while !stream.is_finished() {
+            for record in stream.fetch_next_batch(64).unwrap() {
+                let (count, areas) = expected.remove(&record.cell_id).unwrap();
+                let acc = record.accumulator;
+                assert_eq!(acc.pixel_count(), count);
+                let total: f64 = areas.values().sum();
+                assert!((acc.retained_area_m2() - total).abs() < total * 1e-10);
+                let mut got = BTreeMap::new();
+                acc.class_areas().for_each_class(|class, area| {
+                    got.insert(class, area);
+                });
+                assert_eq!(
+                    got.keys().collect::<Vec<_>>(),
+                    areas.keys().collect::<Vec<_>>()
+                );
+                for (class, area) in &areas {
+                    assert!((got[class] - area).abs() < area * 1e-10, "{grid:?} {class}");
+                }
+                let (majority, area, fraction) = acc.majority();
+                let want = areas.values().copied().fold(0.0, f64::max);
+                assert!((area - want).abs() < want * 1e-10);
+                assert!((fraction - want / total).abs() < 1e-10);
+                assert!((areas[&majority] - want).abs() < want * 1e-10);
+            }
+        }
+        assert!(expected.is_empty(), "{grid:?}");
+        assert!(stream.spill_run_count() > 0, "{grid:?}");
+    }
+}
+
+#[test]
 fn ground_area_scan_latches_weight_overflow() {
     use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
 
