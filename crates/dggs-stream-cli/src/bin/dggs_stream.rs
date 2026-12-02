@@ -111,7 +111,7 @@ fn print_help() {
           --emit-nodata-value <NUM>  Value of an all-NoData cell's statistics under\n                                     \
                                      `--nodata-policy emit` (default: null)\n  \
           --decimals <N>             Round output statistics to N decimals (0..=15)\n  \
-          --ground-area              Weight continuous center or overlay stats by pixel area in square metres (ipc/jsonl)\n  \
+          --ground-area              Weight center or overlay stats by pixel area in square metres; with -c, class areas (ipc/jsonl)\n  \
           --bands <LIST|all>         Wide continuous IPC/JSONL/Parquet statistics, e.g. --bands 3,1\n  \
           --transfer <MODE>          How pixels map onto cells: assign_centers (default,\n                                     \
                                      each pixel into the cell holding its centre),\n                                     \

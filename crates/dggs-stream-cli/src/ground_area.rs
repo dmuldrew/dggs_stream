@@ -1,4 +1,5 @@
-//! Stream the core's area-weighted records through the CLI's IPC and JSONL writers.
+//! Stream the core's area-weighted records through the CLI's IPC and JSONL writers:
+//! continuous, or with `--categorical` the retained area of each class.
 //!
 //! With `--partition`, one partition of a center scan is written as a partition file
 //! (header, then IPC with `partial_state`) for `merge`, like ordinary partitioned scans.
@@ -7,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
-use dggs_stream_core::columnar::ground_area::{ground_area_schema, GroundAreaBatchReader};
+use dggs_stream_core::columnar::ground_area::{
+    categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
+};
 use dggs_stream_core::columnar::ipc::{write_ipc_stream, write_jsonl_stream};
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
@@ -31,9 +34,9 @@ pub(super) fn stream<W: Write>(
             "--ground-area requires one raster".into(),
         ));
     };
-    if opts.bands.is_some() || opts.categorical || opts.histogram.is_some() {
+    if opts.bands.is_some() || opts.histogram.is_some() {
         return Err(DggsStreamError::InvalidParameter(
-            "--ground-area requires a single-band continuous scan".into(),
+            "--ground-area requires a single-band scan without a histogram".into(),
         ));
     }
     let mut config = config.clone();
@@ -41,7 +44,11 @@ pub(super) fn stream<W: Write>(
     if config.partition.is_some() {
         check_partition_output(opts, &config)?;
     }
-    let schema = ground_area_schema(config.grid, false);
+    let schema = if opts.categorical {
+        categorical_ground_area_schema(config.grid, false)
+    } else {
+        ground_area_schema(config.grid, false)
+    };
     // Only a partition scan appends `partial_state`; elsewhere asking for it is an error
     // rather than a silently dropped (or, if alone, everything-selecting) column.
     let partition_columns;
@@ -58,13 +65,12 @@ pub(super) fn stream<W: Write>(
         config.bbox,
         config.custom_crs.as_deref(),
     )?);
-    let mut reader = GroundAreaBatchReader::open_mosaic(
-        mosaic,
-        &config,
-        projection,
-        opts.batch_size,
-        opts.limit,
-    )?;
+    let open = if opts.categorical {
+        GroundAreaBatchReader::open_mosaic_categorical
+    } else {
+        GroundAreaBatchReader::open_mosaic
+    };
+    let mut reader = open(mosaic, &config, projection, opts.batch_size, opts.limit)?;
     if let Some(partition) = &config.partition {
         let header = PartitionHeader {
             partition: partition.clone(),

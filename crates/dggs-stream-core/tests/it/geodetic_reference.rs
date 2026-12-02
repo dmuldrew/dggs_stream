@@ -1520,7 +1520,7 @@ fn categorical_ground_area_overlay_matches_continuous_overlay_of_class_indicator
     let indicator = dir.path().join("indicator.tif");
     let (width, height) = (96, 64);
     let class_of = |col: u32, row: u32| -> u8 {
-        if (col + 2 * row) % 11 == 0 {
+        if (col + 2 * row).is_multiple_of(11) {
             9
         } else {
             1 + ((col / 5 + row / 3) % 3) as u8

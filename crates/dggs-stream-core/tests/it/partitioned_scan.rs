@@ -1090,12 +1090,15 @@ fn ground_area_batch_readers_partition_and_merge_like_a_single_scan() {
     }
 }
 
-/// Every column of categorical ground-area batches by `(resolution, cell)`, as strings
-/// for the class columns and floats for the rest.
+/// A categorical ground-area row: its float columns, its integer columns and its class
+/// areas as JSON.
+type CategoricalAreaRow = (Vec<f64>, Vec<i64>, String);
+
+/// Every column of categorical ground-area batches by `(resolution, cell)`.
 fn categorical_ground_area_rows(
     grid: GridKind,
     batches: &[RecordBatch],
-) -> BTreeMap<(u8, u64), (Vec<f64>, Vec<i64>, String)> {
+) -> BTreeMap<(u8, u64), CategoricalAreaRow> {
     let mut rows = BTreeMap::new();
     for batch in batches {
         let at = |name: &str| batch.schema.index_of(name).unwrap();

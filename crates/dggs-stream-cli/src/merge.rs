@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{ChunkBlock, MultiResolutionConfig};
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
-use dggs_stream_core::columnar::ground_area::ground_area_schema;
+use dggs_stream_core::columnar::ground_area::{categorical_ground_area_schema, ground_area_schema};
 use dggs_stream_core::columnar::ipc::{write_ipc_stream, write_jsonl_stream, IpcStreamReader};
 use dggs_stream_core::columnar::partitioned::{
     merge_partial_batches_for, PartialScanKind, PARTIAL_STATE_COLUMN,
@@ -30,7 +30,8 @@ pub struct CliMergeOptions {
     /// scanned from the same input with the same options and columns.
     pub inputs: Vec<PathBuf>,
     /// Categorical partitions (also inferred from categorical-only columns). Ground-area
-    /// partitions (`--ground-area --partition`) are recognized from their headers.
+    /// partitions (`--ground-area --partition`), and whether they are categorical, are
+    /// recognized from their headers.
     pub categorical: bool,
     pub output_format: StreamOutputFormat,
     pub batch_size: usize,
@@ -108,12 +109,18 @@ pub fn merge_partition_files<W: Write>(opts: &CliMergeOptions, writer: &mut W) -
         .unwrap_or(false);
     let continuous = ColumnSchema::continuous_for(grid, &[]);
     let categorical_only = names.iter().any(|n| continuous.index_of(n).is_none());
-    let (kind, base, what) = if ground_area {
-        if opts.categorical {
-            return Err(DggsStreamError::InvalidParameter(
-                "--categorical cannot merge ground-area partitions".into(),
-            ));
-        }
+    let header_categorical = headers[0]
+        .scan
+        .get("categorical")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let (kind, base, what) = if ground_area && (header_categorical || opts.categorical) {
+        (
+            PartialScanKind::GroundAreaCategorical,
+            categorical_ground_area_schema(grid, false),
+            "categorical ground-area",
+        )
+    } else if ground_area {
         (
             PartialScanKind::GroundArea,
             ground_area_schema(grid, false),

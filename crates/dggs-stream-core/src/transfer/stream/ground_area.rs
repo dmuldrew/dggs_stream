@@ -510,7 +510,9 @@ struct GroundAreaWorkerScratch {
     seam_pixels: Vec<((i64, i64), f64, f64)>,
 }
 
+#[derive(Default)]
 enum GroundAreaOutcome<S> {
+    #[default]
     Empty,
     NoDataOnly {
         end_row: i64,
@@ -521,12 +523,6 @@ enum GroundAreaOutcome<S> {
         covered_m2: f64,
     },
     Invalid(DggsStreamError),
-}
-
-impl<S> Default for GroundAreaOutcome<S> {
-    fn default() -> Self {
-        Self::Empty
-    }
 }
 
 fn clip_and_accumulate_ground_area_cell<S: GroundAreaStats>(
