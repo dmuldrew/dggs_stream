@@ -225,6 +225,49 @@ pub unsafe extern "C" fn dggs_stream_py_free_cells(cells: *mut u64, len: usize) 
 // -----------------------------------------------------------------------------
 
 /// The grid of a grid code, `None` if there is no such grid.
+/// The kind of scan the `kind` option asks for: 0 continuous, 1 categorical, or -1 with
+/// `*out_err` set. `auto` opens the first raster of `path` to decide. `options` lists the
+/// names of the other scan options that were set, comma-separated (NULL for none); one that
+/// the resolved kind would ignore is an error, as in DuckDB's `read_raster`.
+///
+/// # Safety
+/// `path`, `kind` and `options` must be valid NUL-terminated strings or NULL; `out_err`
+/// must be NULL or a writable `char **`.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_resolve_kind(
+    path: *const c_char,
+    kind: *const c_char,
+    band: c_int,
+    options: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    use dggs_stream_core::error::DggsStreamError;
+    use dggs_stream_core::kind::{check_options_for, KindSpec, RasterKind};
+    use dggs_stream_core::raster::mosaic::resolve_raster_sources;
+    // SAFETY: the C string arguments are null or NUL-terminated and `out_err` is null or
+    // a writable `char **` (caller contract), as `opt_cstr` and `ffi_call` require.
+    unsafe {
+        crate::ffi::ffi_call("resolve_kind", out_err, || {
+            let spec = KindSpec::parse(&opt_cstr(kind).unwrap_or_default())?;
+            let paths = match spec {
+                KindSpec::Auto => {
+                    let path = opt_cstr(path).ok_or_else(|| {
+                        DggsStreamError::InvalidParameter("Missing raster path".into())
+                    })?;
+                    resolve_raster_sources(&path)?
+                }
+                _ => Vec::new(),
+            };
+            let band = usize::try_from(band).ok().filter(|&b| b > 0).unwrap_or(1);
+            let resolved = spec.resolve(&paths, band, None)?;
+            let names = opt_cstr(options).unwrap_or_default();
+            check_options_for(resolved, names.split(',').map(str::trim))?;
+            Ok(c_int::from(resolved == RasterKind::Categorical))
+        })
+        .unwrap_or(-1)
+    }
+}
+
 fn grid_of_code(code: c_int) -> Option<GridKind> {
     GridKind::ALL.into_iter().find(|g| *g as c_int == code)
 }

@@ -8,7 +8,7 @@ use crate::aggregator::remap::CategoryRemapper;
 use crate::ffi::duckdb_c::*;
 use crate::ffi::get_vector_size;
 use crate::functions::bind_utils::{
-    add_named_parameter, BindHelper, ChunkWriter, CommonRasterParams, ConcurrentRecordQueue,
+    add_named_parameters, BindHelper, ChunkWriter, CommonRasterParams, ConcurrentRecordQueue,
     TableFunctionLocalData,
 };
 use crate::functions::partition_functions::{
@@ -75,6 +75,23 @@ pub struct CategoricalHorizonGlobal {
 
 pub type CategoricalRasterLocalData = TableFunctionLocalData;
 
+/// Named parameters of the categorical scans beyond the common raster parameters.
+pub(crate) const CATEGORICAL_PARAMS: &[(&str, DuckDBType)] = &[
+    ("chunk_size", DuckDBType::BigInt),
+    ("format", DuckDBType::Varchar),
+    ("min_count", DuckDBType::Double),
+    ("min_majority_fraction", DuckDBType::Double),
+    ("geom", DuckDBType::Boolean),
+    ("remap", DuckDBType::Varchar),
+    // The `histogram` column as a histogram spec asks: `values`, `N:min:max` or bin
+    // edges; `count` or `area` weights; `none`, `fraction` or `density`.
+    ("histogram", DuckDBType::Varchar),
+    ("histogram_weight", DuckDBType::Varchar),
+    ("histogram_normalize", DuckDBType::Varchar),
+    ("partition", DuckDBType::Varchar),
+    ("ground_area", DuckDBType::Boolean),
+];
+
 /// `h3_raster_categorical_aggregate`: per-cell class histograms, majority and
 /// entropy over a categorical raster, in wide or long format.
 pub(crate) struct CategoricalTable;
@@ -90,21 +107,7 @@ impl RasterTable for CategoricalTable {
 
     unsafe fn register_named_parameters(tf: duckdb_table_function) {
         // SAFETY: `tf` is a live, unregistered table function (caller contract).
-        unsafe {
-            add_named_parameter(tf, "chunk_size", DuckDBType::BigInt);
-            add_named_parameter(tf, "format", DuckDBType::Varchar);
-            add_named_parameter(tf, "min_count", DuckDBType::Double);
-            add_named_parameter(tf, "min_majority_fraction", DuckDBType::Double);
-            add_named_parameter(tf, "geom", DuckDBType::Boolean);
-            add_named_parameter(tf, "remap", DuckDBType::Varchar);
-            // The `histogram` column as a histogram spec asks: `values`, `N:min:max`
-            // or bin edges; `count` or `area` weights; `none`, `fraction` or `density`.
-            add_named_parameter(tf, "histogram", DuckDBType::Varchar);
-            add_named_parameter(tf, "histogram_weight", DuckDBType::Varchar);
-            add_named_parameter(tf, "histogram_normalize", DuckDBType::Varchar);
-            add_named_parameter(tf, "partition", DuckDBType::Varchar);
-            add_named_parameter(tf, "ground_area", DuckDBType::Boolean);
-        }
+        unsafe { add_named_parameters(tf, CATEGORICAL_PARAMS) }
     }
 
     unsafe fn bind(

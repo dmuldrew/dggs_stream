@@ -115,7 +115,10 @@ unsafe fn pmtiles_bind_for<const GRID: u8>(info: duckdb_bind_info) {
             else {
                 return;
             };
-            let is_categorical = bind.get_named_bool("categorical").unwrap_or(false);
+            let Some(values) = bind.parse_kind(&common) else {
+                return;
+            };
+            let is_categorical = values == dggs_stream_core::kind::RasterKind::Categorical;
             let properties = bind.get_named_string("properties");
 
             add_pmtiles_summary_columns(&bind);
@@ -469,6 +472,7 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
             // Named parameters:
             register_common_raster_named_parameters(tf);
             add_named_parameter(tf, "categorical", DuckDBType::Boolean);
+            add_named_parameter(tf, "kind", DuckDBType::Varchar);
             add_named_parameter(tf, "properties", DuckDBType::Varchar);
 
             // Set callbacks

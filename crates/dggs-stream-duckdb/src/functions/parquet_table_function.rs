@@ -119,7 +119,10 @@ unsafe fn parquet_bind_for<const GRID: u8>(info: duckdb_bind_info) {
             else {
                 return;
             };
-            let is_categorical = bind.get_named_bool("categorical").unwrap_or(false);
+            let Some(values) = bind.parse_kind(&common) else {
+                return;
+            };
+            let is_categorical = values == dggs_stream_core::kind::RasterKind::Categorical;
             let geoparquet = bind
                 .get_named_bool("geoparquet")
                 .or_else(|| bind.get_named_bool("geom"))
@@ -374,6 +377,7 @@ pub unsafe fn register_parquet_table_function(con: duckdb_connection) -> Result<
             register_common_raster_named_parameters(tf);
             add_named_parameter(tf, "bands", DuckDBType::Varchar);
             add_named_parameter(tf, "categorical", DuckDBType::Boolean);
+            add_named_parameter(tf, "kind", DuckDBType::Varchar);
             add_named_parameter(tf, "compression", DuckDBType::Varchar);
             add_named_parameter(tf, "row_group_size", DuckDBType::BigInt);
             add_named_parameter(tf, "geoparquet", DuckDBType::Boolean);
