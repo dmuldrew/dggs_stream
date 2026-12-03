@@ -119,7 +119,7 @@ pub(crate) fn restate_minor_axis(definition: &str) -> String {
     // proj4rs takes `a` from `+a`, else the named ellipsoid, else WGS84.
     let a = number("a")
         .or(named.map(|(a, _)| a))
-        .or_else(|| tokens.get("ellps").is_none().then_some(6_378_137.0));
+        .or_else(|| (!tokens.contains_key("ellps")).then_some(6_378_137.0));
     let Some(a) = a else {
         return definition.to_owned();
     };

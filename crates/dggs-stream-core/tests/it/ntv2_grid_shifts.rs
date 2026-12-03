@@ -403,7 +403,10 @@ fn concurrent_transformers_keep_their_own_grids() {
     });
 }
 
-fn scan(path: &Path, cfg: &MultiResolutionConfig) -> (BTreeMap<(u8, u64), (f64, f64)>, u64) {
+/// (count, sum) per (resolution, cell).
+type CountSums = BTreeMap<(u8, u64), (f64, f64)>;
+
+fn scan(path: &Path, cfg: &MultiResolutionConfig) -> (CountSums, u64) {
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut stream = MultiScanHorizonStreamer::new(reader, cfg).unwrap();
     let mut cells = BTreeMap::new();
