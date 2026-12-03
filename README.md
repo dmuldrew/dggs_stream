@@ -12,7 +12,7 @@ A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF,
 
 Each panel shows every cell at the indicated level. Cell counts give a common reference because each grid defines its own resolution scale. [Compare grid properties](docs/grids.md).
 
-Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) and **categorical** classifications (land cover, zoning, soil types) with dedicated streaming engines.
+Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) and **categorical** classifications (land cover, zoning, soil types) with dedicated streaming engines. One `kind` option picks between them (`'continuous'`, `'categorical'`, or `'auto'` to read it from the raster header), and DuckDB and Python share one entry point for every grid and kind: `raster_to_cells` ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
 
 **How pixels become cells** is a per-scan choice, the same on every grid and in every engine but PostgreSQL ([Transfer Modes](docs/transfer-modes.md)):
 
@@ -33,8 +33,6 @@ The modes differ in which side does the looking:
 
 CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; NAD83 and ETRS89 paths include documented approximations. See [accuracy and weighting contracts](docs/testing.md#accuracy-and-weighting-contracts) for interpretation and regression coverage.
 
-> **Formerly raster_h3.** See the [changelog](CHANGELOG.md#unreleased) for the new names and migration details.
-
 | Output | Use Case | Available In |
 | :--- | :--- | :--- |
 | **Cell table / Arrow stream** | SQL analytics, JOINs, DataFrames | DuckDB, Python/Polars, PostgreSQL, DataFusion, CLI (NDJSON / `DGGSIPC1`) |
@@ -44,18 +42,6 @@ CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; N
 ---
 
 A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explicit ID migration before use. See [A5 index version](docs/grids.md#a5-index-version).
-
-
-**Upgrading from `raster_h3`:** rename all `RASTER_H3_*` environment variables to `DGGS_STREAM_*` (same suffix and value) in shell profiles, service/container configuration and CI before restarting. The old prefix is no longer read. See the [core](docs/engines/core.md), [DuckDB](docs/engines/duckdb.md) and [Python](docs/engines/python-polars.md) guides for engine-specific settings.
-
-
-**Binary stream migration:** regenerate old `RH3IPC01` streams and `RH3PART1` partition files using the current release. New files use `DGGSIPC1` and `DGGSPRT1` respectively; old headers are rejected. Use `.dggs` for new example filenames (the extension is not the format discriminator). Update producers and consumers together.
-
-**DuckDB export summary migration:** use `total_cells` instead of `total_hexagons` and `cells_per_sec` instead of `hexagons_per_sec` (Parquet throughput). These columns describe cells of any supported grid.
-
-**PostgreSQL upgrade notice:** the former `raster_h3` extension is no longer shipped. Use `CREATE EXTENSION dggs_stream` for new installations; existing former-name databases require a planned migration (see the [PostgreSQL guide](docs/engines/postgresql.md)).
-
-**Partial-state migration:** saved Python and Spark overlay partials also embed the retired partial-state header. Regenerate them from the source rasters; do not mix workers or merge saved partials across releases. The outer overlay header alone does not establish compatibility.
 
 ## 📖 Table of Contents
 
@@ -96,7 +82,7 @@ Aggregating rasters into DGGS cells solves four fundamental challenges of workin
 
 ### Choosing a grid
 
-Every engine supports all four grids, so the choice depends on the question, not the engine. Changing grids changes one argument (`grid := 's2'` in SQL, `grid="s2"` in Python, `.option("grid", "s2")` in Spark, `--grid s2` on the CLI) and the name of the cell column.
+Every engine supports all four grids, so the choice depends on the question, not the engine. Changing grids changes one argument (`raster_to_cells(..., grid := 's2')` in DuckDB, `grid="s2"` in Python, `.option("grid", "s2")` in Spark, `--grid s2` on the CLI) and the name of the cell column.
 
 | | H3 | A5 | S2 | HEALPix |
 | :--- | :--- | :--- | :--- | :--- |
@@ -310,7 +296,7 @@ dggs_stream.raster_to_pmtiles("nlcd_landcover_2021.tif", "landcover_canopy.pmtil
 -- DuckDB
 SELECT * FROM h3_raster_to_pmtiles(
     'nlcd_landcover_2021.tif', 'landcover_canopy.pmtiles',
-    min_resolution := 5, max_resolution := 8, categorical := true
+    min_resolution := 5, max_resolution := 8, kind := 'categorical'
 );
 ```
 
@@ -409,16 +395,21 @@ returns the same cells and statistics for the same input.
 
 **Grids.** Every engine indexes pixels onto Uber H3 hexagons (resolutions 0–15, the default), A5
 pentagons (0–30), Google S2 cells (levels 0–30, 64-bit cell ids) and HEALPix
-cells (nested scheme, depths 0–29, NUNIQ ids `4 * 4^depth + pixel`); see [Choosing a grid](#choosing-a-grid). Each grid has its own
-SQL functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...; or
-`grid := 's2'` on the H3 ones) and output columns (`s2_index`, `s2_hex`); the CLI takes
+cells (nested scheme, depths 0–29, NUNIQ ids `4 * 4^depth + pixel`); see [Choosing a grid](#choosing-a-grid). In DuckDB,
+`raster_to_cells(path, grid := 's2', kind := ...)` and the grid-generic scalars
+(`lonlat_to_cell`, `cell_to_lat`, `cell_to_parent`, ..., with the grid as an optional last
+argument) take the grid as a value, with the same names as the Python helpers; each grid
+also has its own functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...).
+Output columns are named for the grid (`s2_index`, `s2_hex`). The CLI takes
 `--grid h3|a5|s2|healpix`, Python and SedonaDB a `grid` option, and PostgreSQL has
 `{grid}_raster_*_aggregate` functions. See the [DuckDB registered functions](docs/engines/duckdb.md#registered-functions).
 
-Feature coverage differs per engine: DuckDB exposes every parameter (sampling, bands,
-spectral formulas, quantiles, remapping, budgets), DataFusion exposes most of them through
-builders, and Python exposes center-scan aggregation and decode budgets and pushes Polars
-filters into the engine. PostgreSQL and the CLI expose the common subset (resolutions, CRS, NoData, bbox,
+Feature coverage differs per engine. DuckDB and Python take the same scan options under the
+same names (sampling, bands, spectral formulas, quantiles, remapping, transfer modes, worker
+counts and budgets); a list in core (`dggs_stream_core::scan_options`) records them, and tests
+on both sides fail if either binding drifts from it. Compaction is DuckDB-only. Python also
+pushes Polars filters into the engine, and DataFusion exposes most options through builders.
+PostgreSQL and the CLI expose the common subset (resolutions, CRS, NoData, bbox,
 categorical layout). Every engine takes the grid, `auto` resolution, the NoData policy and
 `decimals`; transfer modes and histograms are in every engine except PostgreSQL, and the
 runtime profile in all but PostgreSQL ([Scan Options](docs/scan-options.md#option-names-by-engine)).
@@ -435,8 +426,12 @@ internals and troubleshooting.
 ```sql
 LOAD 'target/release/libdggs_stream.dylib'; -- or INSTALL from a release, see the DuckDB deep dive
 SELECT h3_hex, mean, count
-FROM h3_raster_continuous_aggregate('dem.tif', resolution := 8)
+FROM raster_to_cells('dem.tif', resolution := 8)   -- = h3_raster_continuous_aggregate(...)
 LIMIT 5;
+
+-- Any grid, either kind ('auto' reads it from the header: float or scaled = continuous,
+-- colour palette = categorical)
+SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
 -- The third resolution with cells at least pixel-sized; 'auto' picks area-weighted overlay for them
 SELECT h3_hex, mean, count
@@ -444,9 +439,16 @@ FROM h3_raster_continuous_aggregate('dem.tif', resolutions := 'auto-3', transfer
 
 -- Polyfill a WKB polygon: list of UBIGINT cells; containment defaults to 'contains_centroid'
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
+
+-- Grid-generic scalars, named like the Python helpers (H3 when the grid is left out)
+SELECT cell_to_lat(s2_index, 's2'), cell_to_parent(s2_index, 10, 's2') FROM s2_cells;
 ```
 
-See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes
+DuckDB table functions take the resolution as a named parameter (`resolution := 8` or
+`resolutions := '7,8'`), never positionally. PostgreSQL, DataFusion and SedonaDB also accept it
+as the second argument.
+
+See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes and [grid-generic functions](docs/sql-api-reference.md#grid-generic-functions) for the scalars
 (also available in Python as `dggs_stream.h3_polygon_to_cells`).
 On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
 jointly covered by parts of a feature split at the antimeridian.
@@ -464,6 +466,9 @@ df = (dggs_stream.scan_raster("dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
+
+# The same entry point and options as DuckDB's raster_to_cells
+classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
 
 # Population from a people-per-km² raster in lon/lat: integrate over each cell's true area
 pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, transfer="overlay")
@@ -733,7 +738,7 @@ This prevents silent spatial corruption — meter-based coordinates treated as d
 
 | Engine | Override |
 | :--- | :--- |
-| DuckDB | `h3_raster_continuous_aggregate('grid.tif', resolution := 8, source_crs := 'EPSG:32610')` |
+| DuckDB | `raster_to_cells('grid.tif', resolution := 8, crs := 'EPSG:32610')` |
 | Python | `dggs_stream.scan_raster("grid.tif", 8, crs="EPSG:32610")` |
 | PostgreSQL | `h3_raster_continuous_aggregate('/data/grid.tif', 8, source_crs => 'EPSG:32610')` |
 | CLI | `dggs-stream-cli jsonl grid.tif -r 8 --crs EPSG:32610` |
@@ -754,11 +759,12 @@ To aggregate stored values from files with valid metadata instead:
 
 | Engine | Opt-out |
 | :--- | :--- |
-| DuckDB | `h3_raster_continuous_aggregate('lst.tif', resolution := 8, scale_offset := false)` |
+| DuckDB | `raster_to_cells('lst.tif', resolution := 8, scale_offset := false)` |
+| Python | `dggs_stream.scan_raster("lst.tif", 8, scale_offset=False)` |
 | CLI | `dggs-stream-cli jsonl lst.tif -r 8 --raw-values` |
 | DataFusion | `ContinuousRasterTableProvider::try_new("lst.tif", vec![8])?.with_scale_offset(false)` |
 
-Python and PostgreSQL always calibrate. See [Band calibration and validity](docs/sql-api-reference.md#band-calibration-and-validity).
+PostgreSQL always calibrates. See [Band calibration and validity](docs/sql-api-reference.md#band-calibration-and-validity).
 
 ### Antimeridian Crossing
 
@@ -786,13 +792,13 @@ dggs_stream uses `memmap2` for virtual memory mapping. Ensure container runtimes
 
 ### Prerequisites
 - [Rust](https://rustup.rs/) (Edition 2021+, stable toolchain)
-- Optional, for the engine tests that use them: [DuckDB CLI](https://duckdb.org/) 1.0.0+ on `PATH`, `python3` (with Polars/PyArrow for the Python tests), Docker (real PostgreSQL servers)
+- Optional, for the engine tests that use them: [DuckDB CLI](https://duckdb.org/) 1.2.0+ on `PATH`, `python3` (with Polars/PyArrow for the Python tests), Docker (real PostgreSQL servers)
 
 ### Build
 ```bash
 cargo build --release
 ```
-Outputs: `target/release/libdggs_stream.dylib` (macOS) / `.so` (Linux) / `.dll` (Windows) — the DuckDB extension — and the `dggs-stream` CLI.
+Outputs: `target/release/libdggs_stream.dylib` (macOS) / `.so` (Linux) / `.dll` (Windows) — the DuckDB extension — and the `dggs-stream` CLI (`dggs-stream-cli` when built from its own crate).
 
 To build the packaged `build/release/dggs_stream.duckdb_extension` the way the DuckDB community-extensions CI does, run `git submodule update --init && make configure && make release` ([Community Extension Build](docs/engines/duckdb.md#community-extension-build)).
 
@@ -843,13 +849,15 @@ cargo test -p dggs_stream --test it multi_engine_e2e
 # Real PostgreSQL servers in Docker (DGGS_STREAM_PG_VERSIONS=14,16,18 to pick majors)
 cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture
 
+# Python package against the locally built library
+cargo build -p dggs-stream-python --lib && python -m pytest crates/dggs-stream-python/tests/pytest
+
 # Or in Docker
 docker run --rm -v "$(pwd)":/build -w /build rust:bookworm cargo test --release --workspace
 ```
 
 ### Profilers & Examples
 ```bash
-cargo run --release --example benchmark_bottleneck path/to/raster.tif
 cargo run --release --example benchmark_scaling
 cargo run --release -p dggs-stream-core --example worker_scaling -- --quick  # kernel vs. serial-merge time per worker count
 cargo run --release --example raster_to_pmtiles -- --input data/sample_sf.tif --output data/sample_sf.pmtiles
@@ -866,9 +874,10 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | Document | What It Covers |
 | :--- | :--- |
 | [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
-| [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them |
+| [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |
 | [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, and throughput |
 | [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links |
+| [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
 | [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
