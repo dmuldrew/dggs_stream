@@ -6,11 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from conftest import RES, class_value, frame, write_geotiff
+from conftest import RES, class_value, write_geotiff
 
 
-def table(obj):
-    df = frame(obj)
+def table(stream):
+    # to_polars() works on every supported Polars; pl.from_arrow(stream) needs 1.x newer
+    # than the declared minimum.
+    df = stream.to_polars()
     return df.sort(df.columns[0])
 
 
@@ -21,9 +23,10 @@ def test_kind_matches_the_categorical_flag(dggs_stream, classes_tif, gradient_ti
     assert by_kind.categorical and by_flag.categorical
     assert table(by_kind).equals(table(by_flag))
     assert not dggs_stream.RasterArrowStream(gradient_tif, RES, kind="Continuous").categorical
-    lazy = dggs_stream.scan_raster(classes_tif, RES, kind="categorical").collect()
-    assert "majority_class" in lazy.columns
-    assert isinstance(lazy, pl.DataFrame)
+    # Polars < 1.4 has no IO-source plugins, so scan_raster returns the stream there.
+    scan = dggs_stream.scan_raster(classes_tif, RES, kind="categorical")
+    out = scan.collect() if isinstance(scan, pl.LazyFrame) else scan.to_polars()
+    assert "majority_class" in out.columns
 
 
 def test_raster_to_cells_is_read_raster(dggs_stream, gradient_tif):
@@ -80,7 +83,7 @@ def test_new_execution_options_are_accepted(dggs_stream, gradient_tif):
     )
     assert tuned.equals(base)
     with pytest.raises(RuntimeError, match="workers must be a positive integer"):
-        frame(dggs_stream.RasterArrowStream(gradient_tif, RES, workers=0))
+        dggs_stream.RasterArrowStream(gradient_tif, RES, workers=0).to_polars()
 
 
 def test_exporters_take_kind(dggs_stream, classes_tif, tmp_path: Path):

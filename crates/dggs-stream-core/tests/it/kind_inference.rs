@@ -59,7 +59,9 @@ fn a_colour_palette_marks_class_codes() {
     });
     assert_eq!(infer(&path).unwrap(), RasterKind::Categorical);
     // The palette index is still read as the class code.
-    let kind = KindSpec::Auto.resolve(std::slice::from_ref(&path), 1, None).unwrap();
+    let kind = KindSpec::Auto
+        .resolve(std::slice::from_ref(&path), 1, None)
+        .unwrap();
     assert_eq!(kind, RasterKind::Categorical);
 }
 
