@@ -888,6 +888,6 @@ pub unsafe fn register_table_function(con: duckdb_connection) -> Result<(), Stri
         raster_table::register::<A5ContinuousTable>(con)?;
         raster_table::register::<S2ContinuousTable>(con)?;
         raster_table::register::<HealpixContinuousTable>(con)?;
-        raster_table::register::<crate::functions::read_raster::ReadRasterTable>(con)
+        raster_table::register::<crate::functions::raster_to_cells::RasterToCellsTable>(con)
     }
 }

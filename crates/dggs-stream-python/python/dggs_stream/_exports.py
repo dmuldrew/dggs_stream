@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, Tuple, Union
 
 from ._native import _get_lib, _raise_if_err, _warn_transform_failures
-from ._options import _encode_resolutions, _encode_scan_options, _normalize_grid
+from ._options import (
+    _encode_resolutions,
+    _encode_scan_options,
+    _normalize_grid,
+    _resolve_kind,
+)
 
 
 def _run_export(
@@ -53,7 +58,8 @@ def raster_to_parquet(
     output_path: Union[str, Path],
     resolutions: Union[int, str, Sequence[int]] = 8,
     *,
-    categorical: bool = False,
+    kind: Optional[str] = None,
+    categorical: Optional[bool] = None,
     crs: Optional[str] = None,
     geoparquet: bool = True,
     bands: Optional[Sequence[int]] = None,
@@ -75,7 +81,9 @@ def raster_to_parquet(
     band-prefixed statistics and the binary `wkb` column. For single-band exports the
     file's statistics columns are required, so under `nodata_policy="emit"` a
     statistic without a value is NaN, and a categorical export needs an integer
-    `emit_nodata_value`."""
+    `emit_nodata_value`. `kind` is as in `scan_raster` (`categorical=True` is the older
+    spelling of `kind="categorical"`)."""
+    categorical = _resolve_kind(kind, categorical, path=input_path, band=None, set_options=())
     output = dict(
         bands=bands,
         nodata_policy=nodata_policy,
@@ -103,7 +111,8 @@ def raster_to_pmtiles(
     output_path: Union[str, Path],
     resolutions: Union[int, str, Sequence[int]] = 8,
     *,
-    categorical: bool = False,
+    kind: Optional[str] = None,
+    categorical: Optional[bool] = None,
     crs: Optional[str] = None,
     grid: Optional[str] = None,
     nodata_policy: Optional[str] = None,
@@ -116,8 +125,9 @@ def raster_to_pmtiles(
     valid_coverage_threshold: Optional[float] = None,
 ) -> int:
     """Aggregate a raster onto `grid` (H3 by default) and write the cells to a PMTiles v3
-    vector archive. Returns the cells written. `nodata_policy`, `emit_nodata_value` and
-    `decimals` are as in `scan_raster`."""
+    vector archive. Returns the cells written. `kind`, `nodata_policy`,
+    `emit_nodata_value` and `decimals` are as in `scan_raster`."""
+    categorical = _resolve_kind(kind, categorical, path=input_path, band=None, set_options=())
     output = dict(
         nodata_policy=nodata_policy,
         emit_nodata_value=emit_nodata_value,

@@ -1,5 +1,5 @@
-//! `read_raster(path, [resolution], grid := ..., kind := ...)`: one table function for
-//! every grid and both kinds of raster, named and shaped like the Python `read_raster`.
+//! `raster_to_cells(path, resolution := ..., grid := ..., kind := ...)`: one table function for
+//! every grid and both kinds of raster, with the same name and options as the Python `raster_to_cells`.
 //!
 //! `kind := 'continuous'` (the default) runs the continuous scan, `'categorical'` the
 //! categorical scan, and `'auto'` decides from the raster header
@@ -26,21 +26,21 @@ use crate::functions::table_function::{
 };
 use crate::raster::mosaic::MosaicReader;
 
-/// Bind data of `read_raster`: the bind data of the scan the `kind` option chose.
-pub enum ReadRasterBind {
+/// Bind data of `raster_to_cells`: the bind data of the scan the `kind` option chose.
+pub enum RasterToCellsBind {
     Continuous(ContinuousRasterBindData),
     Categorical(CategoricalRasterBindData),
 }
 
-/// Global scan state of `read_raster`.
-pub enum ReadRasterGlobal {
+/// Global scan state of `raster_to_cells`.
+pub enum RasterToCellsGlobal {
     Continuous(ContinuousRasterGlobalData),
     Categorical(CategoricalRasterGlobalData),
 }
 
-/// Every named parameter of `read_raster` beyond the common raster parameters: the union
+/// Every named parameter of `raster_to_cells` beyond the common raster parameters: the union
 /// of the continuous and categorical parameters, plus `kind`.
-pub(crate) fn read_raster_params() -> Vec<(&'static str, DuckDBType)> {
+pub(crate) fn raster_to_cells_params() -> Vec<(&'static str, DuckDBType)> {
     let mut seen = HashSet::new();
     CONTINUOUS_PARAMS
         .iter()
@@ -51,25 +51,25 @@ pub(crate) fn read_raster_params() -> Vec<(&'static str, DuckDBType)> {
         .collect()
 }
 
-/// `read_raster`: the continuous or categorical scan, chosen by `kind`.
-pub(crate) struct ReadRasterTable;
+/// `raster_to_cells`: the continuous or categorical scan, chosen by `kind`.
+pub(crate) struct RasterToCellsTable;
 
-impl RasterTable for ReadRasterTable {
-    type Bind = ReadRasterBind;
-    type Global = ReadRasterGlobal;
+impl RasterTable for RasterToCellsTable {
+    type Bind = RasterToCellsBind;
+    type Global = RasterToCellsGlobal;
 
-    const NAMES: &'static [&'static str] = &["read_raster"];
-    const FUNCTION: &'static str = "read_raster";
-    const MISSING_BIND_DATA: &'static str = "Missing bind data in read_raster init";
+    const NAMES: &'static [&'static str] = &["raster_to_cells"];
+    const FUNCTION: &'static str = "raster_to_cells";
+    const MISSING_BIND_DATA: &'static str = "Missing bind data in raster_to_cells init";
 
     unsafe fn register_named_parameters(tf: duckdb_table_function) {
-        for (name, duckdb_type) in read_raster_params() {
+        for (name, duckdb_type) in raster_to_cells_params() {
             // SAFETY: `tf` is a live, unregistered table function (caller contract).
             unsafe { add_named_parameter(tf, name, duckdb_type) };
         }
     }
 
-    unsafe fn bind(bind: &BindHelper, common: CommonRasterParams) -> Option<ReadRasterBind> {
+    unsafe fn bind(bind: &BindHelper, common: CommonRasterParams) -> Option<RasterToCellsBind> {
         let kind = bind.parse_kind(&common)?;
         let present = CONTINUOUS_ONLY_OPTIONS
             .iter()
@@ -84,46 +84,46 @@ impl RasterTable for ReadRasterTable {
         unsafe {
             match kind {
                 RasterKind::Continuous => {
-                    ContinuousTable::bind(bind, common).map(ReadRasterBind::Continuous)
+                    ContinuousTable::bind(bind, common).map(RasterToCellsBind::Continuous)
                 }
                 RasterKind::Categorical => {
-                    CategoricalTable::bind(bind, common).map(ReadRasterBind::Categorical)
+                    CategoricalTable::bind(bind, common).map(RasterToCellsBind::Categorical)
                 }
             }
         }
     }
 
-    fn common(bind: &ReadRasterBind) -> &CommonRasterParams {
+    fn common(bind: &RasterToCellsBind) -> &CommonRasterParams {
         match bind {
-            ReadRasterBind::Continuous(b) => ContinuousTable::common(b),
-            ReadRasterBind::Categorical(b) => CategoricalTable::common(b),
+            RasterToCellsBind::Continuous(b) => ContinuousTable::common(b),
+            RasterToCellsBind::Categorical(b) => CategoricalTable::common(b),
         }
     }
 
     fn init(
-        bind: &ReadRasterBind,
+        bind: &RasterToCellsBind,
         mosaic: Arc<MosaicReader>,
         projected_columns: Vec<usize>,
         config: MultiResolutionConfig,
-    ) -> Result<ReadRasterGlobal, String> {
+    ) -> Result<RasterToCellsGlobal, String> {
         match bind {
-            ReadRasterBind::Continuous(b) => {
+            RasterToCellsBind::Continuous(b) => {
                 ContinuousTable::init(b, mosaic, projected_columns, config)
-                    .map(ReadRasterGlobal::Continuous)
+                    .map(RasterToCellsGlobal::Continuous)
             }
-            ReadRasterBind::Categorical(b) => {
+            RasterToCellsBind::Categorical(b) => {
                 CategoricalTable::init(b, mosaic, projected_columns, config)
-                    .map(ReadRasterGlobal::Categorical)
+                    .map(RasterToCellsGlobal::Categorical)
             }
         }
     }
 
-    unsafe fn scan(global: &ReadRasterGlobal, ctx: &mut ScanContext<'_>) {
+    unsafe fn scan(global: &RasterToCellsGlobal, ctx: &mut ScanContext<'_>) {
         // SAFETY: forwarded with the same contract.
         unsafe {
             match global {
-                ReadRasterGlobal::Continuous(g) => ContinuousTable::scan(g, ctx),
-                ReadRasterGlobal::Categorical(g) => CategoricalTable::scan(g, ctx),
+                RasterToCellsGlobal::Continuous(g) => ContinuousTable::scan(g, ctx),
+                RasterToCellsGlobal::Categorical(g) => CategoricalTable::scan(g, ctx),
             }
         }
     }

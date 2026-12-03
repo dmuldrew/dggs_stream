@@ -34,6 +34,14 @@ pub struct PyScanConfig {
     pub aggregation_budget_bytes: Option<usize>,
     /// Override the decoded chunk buffer budget for center assignment.
     pub decode_budget_bytes: Option<usize>,
+    /// Dedicated aggregation pool size (`workers`).
+    pub aggregation_workers: Option<usize>,
+    /// Chunk decompression threads (`decode_workers`).
+    pub decode_workers: Option<usize>,
+    /// Concurrent remote range requests (`fetch_workers`).
+    pub fetch_workers: Option<usize>,
+    /// Convert stored values with each band's GDAL `SCALE`/`OFFSET` (`scale_offset`).
+    pub scale_offset: bool,
     pub limit: Option<usize>,
     /// Fail the scan when a valid sample point cannot be transformed to WGS84.
     pub strict_transforms: bool,
@@ -109,6 +117,10 @@ impl Default for PyScanConfig {
             batch_size: 2048,
             aggregation_budget_bytes: None,
             decode_budget_bytes: None,
+            aggregation_workers: None,
+            decode_workers: None,
+            fetch_workers: None,
+            scale_offset: true,
             limit: None,
             strict_transforms: false,
             transform_failure_counter: None,

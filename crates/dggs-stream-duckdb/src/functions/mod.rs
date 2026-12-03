@@ -14,7 +14,7 @@
 //!
 //! - [`table_function`](crate::functions::table_function): Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
 //! - [`categorical_table_function`](crate::functions::categorical_table_function): Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
-//! - [`read_raster`](crate::functions::read_raster): `read_raster(path, grid := ..., values := ...)`, the generic continuous or categorical scan.
+//! - [`raster_to_cells`](crate::functions::raster_to_cells): `raster_to_cells(path, grid := ..., kind := ...)`, the generic continuous or categorical scan.
 //! - [`pmtiles_table_function`](crate::functions::pmtiles_table_function): Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
 //! - [`parquet_table_function`](crate::functions::parquet_table_function): Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 //! - [`scalar`](crate::functions::scalar): Helper scalar functions (such as `h3_to_string`).
@@ -46,8 +46,8 @@ pub mod partition_functions;
 pub mod pmtiles_table_function;
 /// Shared bind/init/scan driver for the raster aggregation table functions.
 pub(crate) mod raster_table;
-/// `read_raster`: the grid- and kind-generic raster aggregation table function.
-pub mod read_raster;
+/// `raster_to_cells`: the grid- and kind-generic raster aggregation table function.
+pub mod raster_to_cells;
 /// Helper scalar functions such as `h3_to_string` and coordinate extractors.
 pub mod scalar;
 /// Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).

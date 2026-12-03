@@ -1290,7 +1290,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
 
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
-fn real_sql_read_raster_matches_the_grid_and_kind_specific_functions() {
+fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
     let duckdb = DuckDbHarness::new();
     let (_float_file, dem) = helpers::TestGeoTiffBuilder::new(24, 24)
         .with_geokeys(false)
@@ -1302,23 +1302,23 @@ fn real_sql_read_raster_matches_the_grid_and_kind_specific_functions() {
     let sql = format!(
         r#"
         SELECT NOT EXISTS (
-            SELECT * FROM read_raster({dem}, resolution := 8, crs := 'EPSG:4326', geom := false)
+            SELECT * FROM raster_to_cells({dem}, resolution := 8, crs := 'EPSG:4326', geom := false)
             EXCEPT SELECT * FROM h3_raster_continuous_aggregate({dem}, resolution := 8,
                 crs := 'EPSG:4326', geom := false));
         SELECT NOT EXISTS (
-            SELECT * FROM read_raster({dem}, resolution := 10, grid := 's2', crs := 'EPSG:4326', geom := false)
+            SELECT * FROM raster_to_cells({dem}, resolution := 10, grid := 's2', crs := 'EPSG:4326', geom := false)
             EXCEPT SELECT * FROM s2_raster_continuous_aggregate({dem}, resolution := 10,
                 crs := 'EPSG:4326', geom := false));
         SELECT NOT EXISTS (
-            SELECT * FROM read_raster({classes}, resolution := 8, kind := 'categorical',
+            SELECT * FROM raster_to_cells({classes}, resolution := 8, kind := 'categorical',
                 crs := 'EPSG:4326', geom := false)
             EXCEPT SELECT * FROM h3_raster_categorical_aggregate({classes}, resolution := 8,
                 crs := 'EPSG:4326', geom := false));
         SELECT bool_and(category = 7)
-        FROM read_raster({classes}, resolution := 8, kind := 'Categorical', format := 'long',
+        FROM raster_to_cells({classes}, resolution := 8, kind := 'Categorical', format := 'long',
             crs := 'EPSG:4326');
         SELECT bool_and(abs(mean - 42) < 1e-9)
-        FROM read_raster({dem}, resolution := 8, kind := 'auto', crs := 'EPSG:4326',
+        FROM raster_to_cells({dem}, resolution := 8, kind := 'auto', crs := 'EPSG:4326',
             aggregation_budget_mb := 64);
         SELECT status = 'SUCCESS'
         FROM h3_raster_to_parquet({classes}, {parquet}, crs := 'EPSG:4326', resolution := 8,
@@ -1337,7 +1337,7 @@ fn real_sql_read_raster_matches_the_grid_and_kind_specific_functions() {
 
     let refused = |options: &str, tif: &Path, needle: &str| {
         let sql = format!(
-            "LOAD {}; SELECT * FROM read_raster({}, resolution := 8, crs := 'EPSG:4326', {options})",
+            "LOAD {}; SELECT * FROM raster_to_cells({}, resolution := 8, crs := 'EPSG:4326', {options})",
             quoted(&duckdb.extension),
             quoted(tif)
         );
