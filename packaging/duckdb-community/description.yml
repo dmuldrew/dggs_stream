@@ -14,7 +14,7 @@ repo:
   github: dmuldrew/dggs_stream
   # The commit the community build checks out. After tagging a release, set this to the
   # tag's commit before submitting the manifest (CONTRIBUTING.md, release checklist).
-  ref: 25ec308af4db4bdbf29050c00eae79c2b1685d84
+  ref: 0999ba1a2924145a6dd0bbcadfb3630ff5ec28e7
 
 docs:
   hello_world: |
