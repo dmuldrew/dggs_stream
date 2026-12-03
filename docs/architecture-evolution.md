@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [Core Engineering](engineering.md) · [Architecture Comparison](architecture-comparison.md) · [Optimal Raster Format](optimal-raster-format.md)
 
-This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), and its move to scans partitioned across independent workers (`v0.7.0`). The unreleased work since `v0.7.0` makes the engine grid-neutral (H3, A5, S2 and HEALPix in every engine) and adds explicit choices for how pixels map onto cells. The document closes with the input sources beyond rasters that the same streaming design could take on.
+This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The document closes with the input sources beyond rasters that the same streaming design could take on.
 
 More importantly, it documents the **engineering hypotheses that failed**, the **subtle geodetic and concurrency bugs uncovered under continental-scale stress testing**, and the **systems lessons learned** along the way.
 
@@ -283,7 +283,7 @@ A compacted scan filters input cells, but a user's `WHERE resolution = 7` or `co
 
 ## Phase 9: A Grid-Neutral Engine & Explicit Transfer Modes (`v0.8.0`)
 
-This work is on `main` and listed under `[Unreleased]` in the [changelog](../CHANGELOG.md); it has not been tagged. It changes what the engine is: the "H3" in `dggs_stream` now names the default grid, not the only one.
+Released as `v0.8.0` on December 2, 2026. It changes what the engine is: the "H3" in `dggs_stream` now names the default grid, not the only one.
 
 | PR | Change |
 | :--- | :--- |
@@ -305,10 +305,10 @@ H3, A5, S2 and HEALPix are now available in every engine: the CLI, DuckDB, Pytho
 ### Lesson 28: How Pixels Map onto Cells Is a Choice, Not a Constant
 Every earlier phase assumed many pixels per cell, each pixel assigned to the cell containing its centre (or its sub-pixel samples). That assumption is wrong when cells are finer than pixels, and biased when a statistic must conserve a total. `transfer` now makes the rule explicit, independently of the grid:
 * `assign_centers` (the default) is the existing single-pass kernel, unchanged.
-* `sample` gives each cell whose centre lies on the raster the value interpolated there (`nearest`, `bilinear`, `bicubic`, `lanczos`), for cells finer than the pixels.
+* `interpolate` gives each cell whose centre lies on the raster the value interpolated there (`nearest`, `bilinear`, `bicubic`, `lanczos`), for cells finer than the pixels.
 * `overlay` weights each pixel by the exact fraction of it that the cell overlaps; `mass_preserve` normalises those weights so `sum` adds up to the raster's total.
 
-`overlay` and `sample` walk the raster in bands of rows and hold one band plus the cells open across band edges, so they keep a bounded-memory profile, though not the single-pass kernel's. `auto` resolution picks the resolution whose mean cell area is closest to the raster's ground pixel area, measured at the raster's centre. Per-cell histograms (`HistogramSpec`) stream through the categorical kernel with bin indices as classes, and `nodata_policy := 'emit'` returns cells that have no valid sample, which the default omits.
+`overlay` and `interpolate` walk the raster in bands of rows and hold one band plus the cells open across band edges, so they keep a bounded-memory profile, though not the single-pass kernel's. `auto` resolution picks the resolution whose mean cell area is closest to the raster's ground pixel area, measured at the raster's centre. Per-cell histograms (`HistogramSpec`) stream through the categorical kernel with bin indices as classes, and `nodata_policy := 'emit'` returns cells that have no valid sample, which the default omits.
 
 ### Lesson 29: Key Eviction by the Scan's Own Order, Not by Geography
 Latitude is the natural eviction key for north-up rasters, but Albers rows curve across parallels: on a CONUS raster in `EPSG:5070`, cells near the east and west edges waited thousands of rows under a latitude rule, overflowed the map budget and spilled. Spilling also stopped eviction for the rest of the scan. When every tile uses the same Albers projection, cells are now keyed by **raster row** (`multi_horizon::eviction_space`): a cell leaves once the scan passes a certified upper bound of the rows its points project to (derivation in [`engineering.md`](engineering.md#1-southernmost-scan-line-horizon-eviction)). On `BP_CONUS.tif` with 5-point sampling at resolution 9 and the default budget, nothing spills any more, and wall time drops from 39.0 to 36.6 minutes. A latitude bound is still tracked for each held cell, because the tilers and compaction need one. The general lesson, which the future inputs below rely on, is that the eviction rule only needs a monotone key in which chunk bounds can be certified. Latitude is one such key; raster rows, scanlines and event time are others.
@@ -321,6 +321,27 @@ Two scheduling changes and one build change account for most of this phase's spe
 
 ### Lesson 31: A URL from SQL Is Untrusted Input
 Any URL passed to a scan, including one typed into SQL, used to receive `DGGS_STREAM_AUTH_TOKEN` and `AWS_SESSION_TOKEN` from the environment. And because the HTTP client stripped only `Authorization` and `Cookie` on redirects, an S3 session token could follow a redirect to another host, even over plain `http://`. Credentials are now scoped to each URL: `DGGS_STREAM_AUTH_TOKEN` goes only to hosts in `DGGS_STREAM_AUTH_HOSTS`, `AWS_SESSION_TOKEN` only to S3 endpoints, and neither over plain HTTP except to loopback. Redirects are followed by `dggs_stream` itself, so each hop gets only the credentials its own URL is entitled to. The remote block cache is now bounded (64 MiB, LRU), and decoding a partial state or spill run rejects states no accumulator could have produced.
+
+---
+
+## Since `v0.8.0`: One Interface for Every Binding (unreleased)
+
+`v0.8.0` made every grid available in every engine, but each binding still spelled the same scan its own way: DuckDB picked the kind of raster by function name (`h3_raster_continuous_aggregate` or `h3_raster_categorical_aggregate`) and the grid by prefix, while Python took `categorical=True` and `grid=`. Several options had different names on the two sides (`formula` and `spectral_formula`), or existed on only one. This work, listed under `[Unreleased]` in the [changelog](../CHANGELOG.md), makes DuckDB and Python one interface.
+
+| PR | Change |
+| :--- | :--- |
+| #328 | `raster_to_cells` in DuckDB and Python; `kind` (`'continuous'`, `'categorical'`, `'auto'`) in both; grid-generic DuckDB scalars named like the Python helpers |
+| #329 | Shared scan-option catalogue (`dggs_stream_core::scan_options`) with parity tests on both sides |
+| #330 | DuckDB examples use `resolution :=`; `chunk_size` deprecated |
+
+### Lesson 32: Put the Shared Contract in Core, and Test Each Binding Against It
+`raster_to_cells(path, resolution := ..., grid := ..., kind := ...)` now names one scan in DuckDB and in Python. The grid and the kind are options, not part of the function name, and the per-grid, per-kind functions stay as shorthands that return the same rows. The pieces both sides must agree on live in core, not in either binding:
+* **`kind` is a decision core makes.** `dggs_stream_core::kind::infer_kind` reads `'auto'` from the raster header: float samples or a GDAL scale/offset mean measurements, a colour palette means class codes. A plain integer raster could be either, so `'auto'` refuses it and asks for a kind rather than guessing. With the kind known, `check_options_for` refuses options that only the other kind reads (`remap` on a continuous scan, `quantiles` on a categorical one). Before, such options were silently ignored, against golden rule 7.
+* **The option names are a list in core.** `scan_options` lists every option both bindings take and, with a reason, the few that only one has (Python's `columns` and `limit`, for example, which DuckDB expresses with `SELECT` and `LIMIT`). A DuckDB registration test and a pytest check each compare their binding's options with this list. Adding an option to one binding fails both suites until the other binding has it or the list explains why not. Name drift between two hand-maintained bindings is now a test failure instead of something a user finds.
+* **Thin dispatch, not a third scan.** `raster_to_cells` registers the union of the continuous and categorical parameters, resolves the kind at bind time and hands off to the existing table implementations. They now share one `RasterTable` driver (`raster_table.rs`) for the DuckDB lifecycle, so the generic function adds no new FFI paths.
+
+### Lesson 33: A Documented Example Is an API Claim; Run It
+The SQL reference, the DuckDB guide and the README showed `h3_raster_continuous_aggregate('dem.tif', 8)`. DuckDB never accepted that call, because a table function registered through its C API cannot take an optional second positional parameter. The bind code had a positional fallback that no query could reach. In the same audit, `chunk_size` turned out to be parsed and never read, while a tuning tip still recommended it. The examples now use `resolution := 8`, the unreachable path is gone, and `chunk_size` is accepted but documented as ignored. Real-SQL tests now cover both behaviours: the positional form fails, and `chunk_size` changes nothing. PostgreSQL, DataFusion and SedonaDB do take the resolution positionally, so their examples are unchanged. The lesson is that an example in the documentation is a promise about the API, and only a test against the real engine keeps it true.
 
 ---
 
@@ -337,6 +358,7 @@ Any URL passed to a scan, including one typed into SQL, used to receive `DGGS_ST
 9. **Profile the Serial Section Before Parallelising It:** A serial stage that dominates wall time often has one expensive call inside it. Moving that call to the workers can be simpler, and just as effective, as parallelising the stage.
 10. **Key Eviction by the Scan's Own Order:** A cell may leave memory once nothing still to be read can reach it. Express that bound in whatever order the scan actually advances (latitude, raster row, and later scanline or event time), and certify it there.
 11. **Scope Credentials to the URL, Not the Process:** A library that accepts URLs from queries must decide per URL, and per redirect hop, which credentials it may send.
+12. **Make Parity Between Bindings a Test:** Keep the contract that several bindings share (option names, which options each kind accepts) in one list in core, and check every binding against it, so a mismatch fails CI instead of reaching a user.
 
 ---
 
@@ -357,9 +379,9 @@ The original post-`v0.4.0` roadmap was ranked from the CONUS Resolution 9 teleme
 | — | Eviction keys computed in the parallel workers | **Shipped** in `v0.7.0` (PR #82) | Resolution 11 merge 12.1 s → 2.0 s; **1.7×** wall at 4 workers |
 | — | Horizon batches sized by pixels | **Shipped** in `v0.7.0` (PR #85) | **1.5×** (multi-resolution, 2 GiB) and **2.1×** (quantiles, 64 MiB) at 4 workers |
 | — | Partitioned scans | **Shipped** in `v0.7.0` (PRs #78, #80, #84) | No measurable CPU overhead (0.97×–1.02× total CPU) |
-| — | Row-keyed eviction for single-projection Albers rasters | **On `main`** (unreleased) | No spill on `BP_CONUS.tif` (5-point, r9, 64 MiB); 39.0 → 36.6 min |
-| — | Pipelined kernel windows + accumulator-sized worker windows | **On `main`** (unreleased) | −62% system CPU; 39.0 → 36.0 min on the same workload |
-| — | Runtime-selected hardware FMA kernels (x86-64) | **On `main`** (unreleased) | 13–28% faster `streaming` benchmarks; output bit-identical |
+| — | Row-keyed eviction for single-projection Albers rasters | **Shipped** in `v0.8.0` (PR #100) | No spill on `BP_CONUS.tif` (5-point, r9, 64 MiB); 39.0 → 36.6 min |
+| — | Pipelined kernel windows + accumulator-sized worker windows | **Shipped** in `v0.8.0` (PRs #99, #101) | −62% system CPU; 39.0 → 36.0 min on the same workload |
+| — | Runtime-selected hardware FMA kernels (x86-64) | **Shipped** in `v0.8.0` (PR #143) | 13–28% faster `streaming` benchmarks; output bit-identical |
 
 ### Open Work, Ranked
 
@@ -374,7 +396,7 @@ The original post-`v0.4.0` roadmap was ranked from the CONUS Resolution 9 teleme
 
 #### R1. Refresh the Continental Baseline
 * **Why first:** Every decision below depends on where time goes at full scale, on a machine with more cores than the 4-vCPU runs. The CONUS tables above were measured at `v0.4.0` (and the P0 + P2 branch); since then indexing, eviction, batching and spill behaviour have all changed. The only newer continental figures are the 5-point resolution 9 runs in Phase 9 (36.0–36.6 min), which use a different sampling mode from the tables above and are not comparable to them.
-* **Use the runtime profile:** the unreleased `run_profile` telemetry (CLI `--profile`, Python `profile_raster`, DuckDB `profile := true`) splits wall and CPU time into `fetch`, `tiff_decode`, `kernel` (`crs_transform`, `grid_index`, `accumulate`), `horizon`, `spill`, `stall` and `serialize`. Record it for every run, and include one non-H3 grid so that the A5, S2 and HEALPix indexing costs are on record too.
+* **Use the runtime profile:** the `run_profile` telemetry added in `v0.8.0` (CLI `--profile`, Python `profile_raster`, DuckDB `profile := true`) splits wall and CPU time into `fetch`, `tiff_decode`, `kernel` (`crs_transform`, `grid_index`, `accumulate`), `horizon`, `spill`, `stall` and `serialize`. Record it for every run, and include one non-H3 grid so that the A5, S2 and HEALPix indexing costs are on record too.
 * **What to record:** wall, user/sys CPU and peak RSS for CLI, Polars and DuckDB on both `BP_CONUS` rasters at resolution 9; plus `StreamProfile` merge, spill and `eviction_key_fallbacks`, and `worker_scaling` at 1/2/4/8/16 workers on the same machine. Add a partitioned run (`dggs-stream-cli plan` / `ipc --partition` / `merge`) to confirm partitioning stays free at continental scale.
 
 #### R2. Weight Budget Shares by Expected Cell Count
