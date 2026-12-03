@@ -1179,17 +1179,15 @@ pub unsafe fn register_scalar_functions(con: duckdb_connection) -> Result<(), St
                         ),
                     ],
                 ));
-                if grid != GridKind::H3 {
-                    results.push(register_scalar_fn_set(
-                        con,
-                        &name("lonlat_to_cell"),
-                        &[(
-                            &[type_double, type_double, type_bigint],
-                            type_ubigint,
-                            scalar_grid_lonlat_to_cell::<G>,
-                        )],
-                    ));
-                }
+                results.push(register_scalar_fn_set(
+                    con,
+                    &name("lonlat_to_cell"),
+                    &[(
+                        &[type_double, type_double, type_bigint],
+                        type_ubigint,
+                        scalar_grid_lonlat_to_cell::<G>,
+                    )],
+                ));
                 let overloads: Vec<ScalarOverload<'_>> = polygon_params
                     .iter()
                     .flat_map(|params| {
@@ -1219,6 +1217,127 @@ pub unsafe fn register_scalar_functions(con: duckdb_connection) -> Result<(), St
         register_grid_scalars!(GridKind::A5);
         register_grid_scalars!(GridKind::S2);
         register_grid_scalars!(GridKind::Healpix);
+
+        // Grid-generic names, as in Python: the grid is an optional trailing VARCHAR, H3
+        // when left out (see `generic_scalar`).
+        {
+            use crate::functions::generic_scalar::*;
+            const H3: u8 = GridKind::H3 as u8;
+            let v = type_varchar;
+            let (p_u, p_v, p_uv, p_vv) = ([type_ubigint], [v], [type_ubigint, v], [v, v]);
+            let (p_ub, p_vb) = ([type_ubigint, type_bigint], [v, type_bigint]);
+            let (p_ubv, p_vbv) = ([type_ubigint, type_bigint, v], [v, type_bigint, v]);
+            let p_ddb = [type_double, type_double, type_bigint];
+            let p_ddbv = [type_double, type_double, type_bigint, v];
+            let sets: Vec<(&str, Vec<ScalarOverload<'_>>)> = vec![
+                (
+                    "cell_to_string",
+                    vec![
+                        (&p_u, v, scalar_h3_to_string),
+                        (&p_uv, v, generic_cell_to_string),
+                    ],
+                ),
+                (
+                    "string_to_cell",
+                    vec![
+                        (&p_v, type_ubigint, scalar_string_to_h3),
+                        (&p_vv, type_ubigint, generic_string_to_cell),
+                    ],
+                ),
+                (
+                    "cell_to_lat",
+                    vec![
+                        (&p_u, type_double, scalar_grid_to_lat::<H3>),
+                        (&p_uv, type_double, generic_cell_to_lat),
+                    ],
+                ),
+                (
+                    "cell_to_lng",
+                    vec![
+                        (&p_u, type_double, scalar_grid_to_lng::<H3>),
+                        (&p_uv, type_double, generic_cell_to_lng),
+                    ],
+                ),
+                (
+                    "cell_resolution",
+                    vec![
+                        (&p_u, type_bigint, scalar_grid_get_resolution::<H3>),
+                        (&p_uv, type_bigint, generic_cell_resolution),
+                    ],
+                ),
+                (
+                    "cell_is_valid",
+                    vec![
+                        (&p_u, type_bool, scalar_grid_is_valid_u64::<H3>),
+                        (&p_v, type_bool, scalar_grid_is_valid_str::<H3>),
+                        (&p_uv, type_bool, generic_cell_is_valid_u64),
+                        (&p_vv, type_bool, generic_cell_is_valid_str),
+                    ],
+                ),
+                (
+                    "cell_to_parent",
+                    vec![
+                        (&p_ub, type_ubigint, scalar_grid_cell_to_parent_u64::<H3>),
+                        (&p_vb, v, scalar_grid_cell_to_parent_str::<H3>),
+                        (&p_ubv, type_ubigint, generic_cell_to_parent_u64),
+                        (&p_vbv, v, generic_cell_to_parent_str),
+                    ],
+                ),
+                (
+                    "lonlat_to_cell",
+                    vec![
+                        (&p_ddb, type_ubigint, scalar_grid_lonlat_to_cell::<H3>),
+                        (&p_ddbv, type_ubigint, generic_lonlat_to_cell),
+                    ],
+                ),
+            ];
+            let wkb_sets: Vec<(&str, duckdb_logical_type)> =
+                vec![("cell_to_wkb", type_blob), ("cell_to_geometry", type_geom)];
+            for (fn_name, ret) in wkb_sets {
+                let wkb_u64: [duckdb_logical_type; 2] = [type_ubigint, v];
+                let wkb_str: [duckdb_logical_type; 2] = [v, v];
+                results.push(register_scalar_fn_set(
+                    con,
+                    fn_name,
+                    &[
+                        (&wkb_u64[..1], ret, scalar_grid_to_wkb_u64::<H3>),
+                        (&wkb_str[..1], ret, scalar_grid_to_wkb_str::<H3>),
+                        (&wkb_u64[..], ret, generic_cell_to_wkb_u64),
+                        (&wkb_str[..], ret, generic_cell_to_wkb_str),
+                    ],
+                ));
+            }
+            for (fn_name, overloads) in &sets {
+                results.push(register_scalar_fn_set(con, fn_name, overloads));
+            }
+            let generic_polygon_params: Vec<[duckdb_logical_type; 4]> = geom_inputs
+                .iter()
+                .map(|&geom_input| [geom_input, type_bigint, v, v])
+                .collect();
+            let overloads: Vec<ScalarOverload<'_>> = generic_polygon_params
+                .iter()
+                .flat_map(|params| {
+                    [
+                        (
+                            &params[..2],
+                            type_cell_list,
+                            scalar_grid_polygon_to_cells::<H3> as duckdb_scalar_function_t,
+                        ),
+                        (
+                            &params[..3],
+                            type_cell_list,
+                            scalar_grid_polygon_to_cells_mode::<H3> as duckdb_scalar_function_t,
+                        ),
+                        (
+                            &params[..],
+                            type_cell_list,
+                            generic_polygon_to_cells as duckdb_scalar_function_t,
+                        ),
+                    ]
+                })
+                .collect();
+            results.push(register_scalar_fn_set(con, "polygon_to_cells", &overloads));
+        }
         let mut type_cell_list_mut = type_cell_list;
         duckdb_destroy_logical_type(&mut type_cell_list_mut);
 

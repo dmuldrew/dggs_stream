@@ -109,8 +109,33 @@ fn test_extension_init_and_registration_completeness() {
     }
 
     // The mock reports DuckDB v1.2.0, so <grid>_polygon_to_cells register only their BLOB overloads.
-    // 17 H3 scalar overloads + 20 each for A5, S2 and HEALPix = 77 total.
-    assert_eq!(con.scalar_functions.len(), 77);
+    // 18 H3 scalar overloads (no `is_valid_cell` alias) + 20 each for A5, S2 and HEALPix
+    // + 31 grid-generic ones = 109 total.
+    assert_eq!(con.scalar_functions.len(), 109);
+    // The grid-generic names take the grid as an optional trailing VARCHAR (H3 without).
+    for (name, overloads) in [
+        ("cell_to_string", 2),
+        ("string_to_cell", 2),
+        ("cell_to_lat", 2),
+        ("cell_to_lng", 2),
+        ("cell_resolution", 2),
+        ("cell_is_valid", 4),
+        ("cell_to_parent", 4),
+        ("lonlat_to_cell", 2),
+        ("cell_to_wkb", 4),
+        ("cell_to_geometry", 4),
+        ("polygon_to_cells", 3),
+    ] {
+        let fns: Vec<_> = con
+            .scalar_functions
+            .iter()
+            .filter(|f| f.name == name)
+            .collect();
+        assert_eq!(fns.len(), overloads, "{name}");
+        let arity = fns.iter().map(|f| f.params.len()).max().unwrap();
+        let widest = fns.iter().find(|f| f.params.len() == arity).unwrap();
+        assert_eq!(widest.params.last(), Some(&DuckDBType::Varchar), "{name}");
+    }
     for grid in ["a5", "s2", "healpix"] {
         let overloads = con
             .scalar_functions
@@ -140,6 +165,7 @@ fn test_extension_init_and_registration_completeness() {
         assert_eq!(polygon_fns[1].params.get(2), Some(&DuckDBType::Varchar));
     }
     for lonlat_name in [
+        "h3_lonlat_to_cell",
         "a5_lonlat_to_cell",
         "s2_lonlat_to_cell",
         "healpix_lonlat_to_cell",
@@ -191,6 +217,7 @@ fn test_extension_init_and_registration_completeness() {
     // The former-name alias of the continuous H3 scan was removed.
     assert!(!tf_names.contains(&"raster_h3"));
     for expected in [
+        "raster_to_cells",
         "h3_raster_continuous_aggregate",
         "h3_raster_continuous",
         "a5_raster_continuous_aggregate",

@@ -37,6 +37,8 @@ pub use crate::encoding::fast_hex;
 /// Registers the `pmtiles` COPY format function (v1.5.6 build).
 #[cfg(feature = "duckdb-api-v1_5_6")]
 pub use copy_function::register_copy_functions;
+/// Grid-generic scalar functions (`cell_to_lat(cell, grid)` and friends).
+pub mod generic_scalar;
 /// Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 pub mod parquet_table_function;
 /// Partitioned scans: `h3_raster_plan_partitions`, the `partition` scan parameter and the

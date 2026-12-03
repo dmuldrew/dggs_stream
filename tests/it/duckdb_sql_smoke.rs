@@ -1375,3 +1375,54 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
     let err = try_query_cli(&duckdb.cli, &sql).unwrap_err();
     assert!(err.contains("contradicts"), "{err}");
 }
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_generic_cell_scalars_match_the_grid_prefixed_ones() {
+    let duckdb = DuckDbHarness::new();
+    let mut checks = Vec::new();
+    for (grid, res) in [("h3", 9), ("a5", 12), ("s2", 14), ("healpix", 12)] {
+        let cell = format!("{grid}_lonlat_to_cell(-122.42, 37.77, {res})");
+        checks.push(format!(
+            "SELECT lonlat_to_cell(-122.42, 37.77, {res}, '{grid}') = {cell}
+                AND cell_to_lat({cell}, '{grid}') = {grid}_to_lat({cell})
+                AND cell_to_lng({cell}, '{grid}') = {grid}_to_lng({cell})
+                AND cell_resolution({cell}, '{grid}') = {res}
+                AND cell_is_valid({cell}, '{grid}')
+                AND cell_is_valid(cell_to_string({cell}, '{grid}'), '{grid}')
+                AND string_to_cell(cell_to_string({cell}, '{grid}'), '{grid}') = {cell}
+                AND cell_to_parent({cell}, 4, '{grid}') = {grid}_cell_to_parent({cell}, 4)
+                AND cell_to_wkb({cell}, '{grid}') = {grid}_to_wkb({cell})
+                AND polygon_to_cells(cell_to_wkb({cell}, '{grid}'), {res}, 'covers', '{grid}')
+                    = {grid}_polygon_to_cells({grid}_to_wkb({cell}), {res}, 'covers');"
+        ));
+    }
+    // Without a grid the generic names are H3, as in Python.
+    checks.push(
+        "SELECT cell_to_lat(lonlat_to_cell(-122.42, 37.77, 9)) = h3_to_lat(h3_lonlat_to_cell(-122.42, 37.77, 9))
+            AND cell_resolution(lonlat_to_cell(-122.42, 37.77, 9)) = 9
+            AND cell_to_lat(0::UBIGINT, NULL) IS NULL;"
+            .to_string(),
+    );
+    assert_eq!(
+        duckdb.query(&checks.concat()).lines().collect::<Vec<_>>(),
+        ["true"; 5]
+    );
+    for (sql, needle) in [
+        (
+            "SELECT cell_to_lat(1::UBIGINT, 'hex')",
+            "unknown grid 'hex'",
+        ),
+        (
+            "SELECT cell_to_lat(c, g) FROM (VALUES (1::UBIGINT, 'h3'), (2::UBIGINT, 's2')) t(c, g)",
+            "one call takes one grid",
+        ),
+    ] {
+        let err = try_query_cli(
+            &duckdb.cli,
+            &format!("LOAD {}; {sql}", quoted(&duckdb.extension)),
+        )
+        .unwrap_err();
+        assert!(err.contains(needle), "{sql}: {err}");
+    }
+}
