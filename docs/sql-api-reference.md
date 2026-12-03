@@ -19,8 +19,8 @@ SELECT * FROM raster_to_cells('unknown.tif', resolution := 8, kind := 'auto');
 One table function for every grid and both kinds of raster, with the same name and options
 as Python's `raster_to_cells` / `read_raster` (`dggs_stream.raster_to_cells("dem.tif", 12,
 grid="s2")`). It takes every named parameter of
-[`h3_raster_continuous_aggregate`](#continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-)
-and [`h3_raster_categorical_aggregate`](#categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-),
+[`h3_raster_continuous_aggregate`](#continuous-rasters-h3_raster_continuous_aggregatefile_path-)
+and [`h3_raster_categorical_aggregate`](#categorical-rasters-h3_raster_categorical_aggregatefile_path-),
 plus `kind`, and returns the same rows as the grid- and kind-specific function it stands
 for. Those functions stay as shorthands with the grid and kind preset.
 
@@ -38,14 +38,13 @@ Categorical-only: `format`, `remap`, `min_majority_fraction`, `histogram`,
 The resolution is a named parameter (`resolution := 8` or `resolutions := '7,8'`); DuckDB
 table functions registered through its C API cannot take an optional positional one.
 
-## Continuous Rasters: `h3_raster_continuous_aggregate(file_path, [resolution], ...)`
+## Continuous Rasters: `h3_raster_continuous_aggregate(file_path, ...)`
 *(Alias: `h3_raster_continuous`)*
 
 ### Positional Parameters
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
 | `file_path` | `VARCHAR` | **Yes** | — | Path to the GeoTIFF / Cloud-Optimized GeoTIFF file. |
-| `resolution` | `BIGINT` | No | `8` | Target H3 grid resolution level (0 to 15). |
 
 ### Named Parameters
 | Parameter | Type | Default | Description |
@@ -58,7 +57,7 @@ table functions registered through its C API cannot take an optional positional 
 | `source_crs` | `VARCHAR` | `None` (auto) | Raster Coordinate Reference System (e.g. `'EPSG:4326'`, `'EPSG:3857'`, `'EPSG:32633'`). Required if raster lacks embedded CRS metadata; otherwise acts as override. Alias: `crs`. |
 | `nodata` | `DOUBLE` | `None` (auto) | Custom NoData sentinel value to exclude from aggregations. |
 | `scale_offset` | `BOOLEAN` | `true` | Convert stored values to physical values with each band's GDAL `SCALE`/`OFFSET` before statistics and spectral indices. `false` aggregates raw stored values. See [Band calibration and validity](#band-calibration-and-validity). |
-| `chunk_size` | `BIGINT` | `512` | Strip/tile buffer window size in rows. |
+| `chunk_size` | `BIGINT` | `None` | Deprecated: accepted so existing queries still run, and ignored. The scan sizes its own read windows. |
 | `sampling` | `VARCHAR` | `'center'` | Quadrature sampling preset (`'center'`, `'rgss'`, `'hex'`, `'gaussian'`, `'5point'`, `'8rooks'`, `'9point'`, `'16point'`). Applies sub-pixel for `'assign_centers'` and sub-cell for `'interpolate'`; rejected by `'overlay'`. Unknown names are rejected. See [Super-Sampling](super-sampling.md). |
 | `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Region of Interest (ROI) bounding box coordinates for chunk pruning. |
 | `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'` (alternative to individual coordinate parameters). |
@@ -183,7 +182,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 
 ---
 
-## Categorical Rasters: `h3_raster_categorical_aggregate(file_path, [resolution], ...)`
+## Categorical Rasters: `h3_raster_categorical_aggregate(file_path, ...)`
 *(Alias: `h3_raster_categorical`)*
 
 ### Named Parameters
@@ -198,7 +197,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `source_crs` | `VARCHAR` | `None` (auto) | Raster Coordinate Reference System (e.g. `'EPSG:4326'`, `'EPSG:3857'`). Required if raster lacks embedded CRS metadata; otherwise acts as override. Alias: `crs`. |
 | `nodata` | `DOUBLE` | `None` (auto) | Custom NoData sentinel value. |
 | `scale_offset` | `BOOLEAN` | `true` | Accepted for symmetry and ignored: class codes are never scaled. |
-| `chunk_size` | `BIGINT` | `512` | Strip/tile buffer window size in rows. |
+| `chunk_size` | `BIGINT` | `None` | Deprecated: accepted so existing queries still run, and ignored. The scan sizes its own read windows. |
 | `sampling` | `VARCHAR` | `'center'` | Quadrature sampling preset (`'center'`, `'rgss'`, `'hex'`, `'gaussian'`, `'5point'`, `'8rooks'`, `'9point'`, `'16point'`). Sub-pixel for `'assign_centers'`, sub-cell for `'interpolate'`; rejected by `'overlay'`. See [Super-Sampling](super-sampling.md). |
 | `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Bounding box coordinates for spatial Region of Interest (ROI) chunk pruning. |
 | `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'`. |
@@ -564,6 +563,6 @@ FROM counties;
 
 -- Join raster aggregates to the cells inside an area of interest
 SELECT r.*
-FROM h3_raster_continuous_aggregate('elevation.tif', 8) r
+FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8) r
 WHERE r.h3_index IN (SELECT unnest(h3_polygon_to_cells(ST_AsWKB(aoi.geom), 8)) FROM aoi);
 ```

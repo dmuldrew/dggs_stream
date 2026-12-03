@@ -110,8 +110,7 @@ unsafe fn pmtiles_bind_for<const GRID: u8>(info: duckdb_bind_info) {
                 }
             };
 
-            let Some(common) =
-                bind.parse_common_raster_params_for(&func_name, default_grid, None, false)
+            let Some(common) = bind.parse_common_raster_params_for(&func_name, default_grid, false)
             else {
                 return;
             };

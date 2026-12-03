@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The DuckDB documentation showed table-function calls with a positional resolution (`h3_raster_continuous_aggregate('dem.tif', 8)`). DuckDB only accepts `resolution := 8` or `resolutions := '7,8'`, because a table function registered through its C API cannot take an optional second positional parameter. The SQL reference, the DuckDB engine guide and the examples now use the named form (PostgreSQL, DataFusion and SedonaDB do take it positionally), and the unused positional-index path in the bind code is gone.
+
+### Deprecated
+
+- DuckDB's `chunk_size` parameter on the continuous and categorical scans did nothing. It is still accepted so existing queries run, and is documented as ignored; the tuning tip that recommended it is removed.
+
 ### Added
 
 - One interface for DuckDB and Python. The same names and options now work in both:

@@ -162,7 +162,7 @@ pub(crate) unsafe extern "C" fn bind<K: RasterTable>(info: duckdb_bind_info) {
         ffi_bind_guard(info, || {
             let helper = BindHelper::new(info);
             let Some(common) =
-                helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID, Some(1), true)
+                helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID, true)
             else {
                 return;
             };

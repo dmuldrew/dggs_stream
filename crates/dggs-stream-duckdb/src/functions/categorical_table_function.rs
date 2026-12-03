@@ -77,6 +77,7 @@ pub type CategoricalRasterLocalData = TableFunctionLocalData;
 
 /// Named parameters of the categorical scans beyond the common raster parameters.
 pub(crate) const CATEGORICAL_PARAMS: &[(&str, DuckDBType)] = &[
+    // Accepted and ignored, as for the continuous scans.
     ("chunk_size", DuckDBType::BigInt),
     ("format", DuckDBType::Varchar),
     ("min_count", DuckDBType::Double),
