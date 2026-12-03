@@ -1,9 +1,10 @@
 //! The names of the raster scan options, shared by every binding.
 //!
 //! DuckDB's `raster_to_cells` and Python's `scan_raster` / `RasterArrowStream` must accept
-//! the options in [`SHARED_SCAN_OPTIONS`] under exactly these names. Options that only one
-//! binding has are listed with the reason, so an option added to one binding and not the
-//! other fails the parity tests of both until it is added or listed here.
+//! the options in [`SHARED_SCAN_OPTIONS`](crate::scan_options::SHARED_SCAN_OPTIONS) under
+//! exactly these names. Options that only one binding has are listed with the reason, so an
+//! option added to one binding and not the other fails the parity tests of both until it is
+//! added or listed here.
 
 /// Options both bindings accept, under the same name.
 pub const SHARED_SCAN_OPTIONS: &[&str] = &[
