@@ -161,8 +161,9 @@ pub(crate) unsafe extern "C" fn bind<K: RasterTable>(info: duckdb_bind_info) {
     unsafe {
         ffi_bind_guard(info, || {
             let helper = BindHelper::new(info);
+            // Only `file_path` is positional (see `register`), so the resolution is named-only.
             let Some(common) =
-                helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID, Some(1), true)
+                helper.parse_common_raster_params_for(K::FUNCTION, K::DEFAULT_GRID, None, true)
             else {
                 return;
             };
@@ -298,7 +299,9 @@ pub(crate) unsafe fn register<K: RasterTable>(con: duckdb_connection) -> Result<
             let tf = duckdb_create_table_function();
             duckdb_table_function_set_name(tf, fn_name.as_ptr());
 
-            // Positional parameter 0: file_path (VARCHAR).
+            // Positional parameter 0: file_path (VARCHAR). The only positional parameter: the
+            // C API can't make a second one optional, and a same-named (VARCHAR, BIGINT)
+            // overload fails extension initialization, so `resolution` is named-only.
             add_positional_parameter(tf, DuckDBType::Varchar);
             register_common_raster_named_parameters(tf);
             K::register_named_parameters(tf);

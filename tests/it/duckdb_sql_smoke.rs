@@ -1087,6 +1087,35 @@ fn invalid_sampling_is_a_bind_error_in_all_raster_entry_points() {
     assert!(!duckdb.path("invalid.pmtiles").exists());
 }
 
+/// `file_path` is the raster scans' only positional parameter: the DuckDB C API can't make a
+/// second one optional, so the resolution must be named, as the docs show.
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn raster_scan_resolution_is_named_only() {
+    let duckdb = DuckDbHarness::new();
+    let (_file, tif) = helpers::TestGeoTiffBuilder::new(4, 4).create_constant_tempfile(42.0_f32);
+    let source = quoted(&tif);
+    let load = format!("LOAD {};", quoted(&duckdb.extension));
+    for function in [
+        "h3_raster_continuous_aggregate",
+        "h3_raster_categorical_aggregate",
+        "s2_raster_continuous_aggregate",
+    ] {
+        let error = try_query_cli(
+            &duckdb.cli,
+            &format!("{load} SELECT * FROM {function}({source}, 8)"),
+        )
+        .expect_err(&format!("{function} accepted a positional resolution"));
+        assert!(error.contains("Binder Error"), "{function}: {error}");
+    }
+    // The corrected documentation example (docs/engines/duckdb.md).
+    let out = duckdb.query(&format!(
+        "SELECT count(*) > 0 AND bool_and(h3_get_resolution(h3_index) = 8) \
+         FROM h3_raster_continuous_aggregate({source}, resolution := 8)"
+    ));
+    assert_eq!(out.trim(), "true");
+}
+
 #[test]
 #[ignore = "requires DuckDB CLI and a built extension"]
 fn real_sql_multiband_parquet_all_grids() {

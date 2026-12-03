@@ -249,6 +249,11 @@ impl BindHelper {
     /// 2. `min_resolution := 6, max_resolution := 8` (inclusive integer range)
     /// 3. `resolution := 8` (named integer)
     /// 4. Positional fallback parameter at `positional_idx`
+    ///
+    /// The raster table functions register only `file_path` positionally and pass `None`:
+    /// DuckDB's C API has no optional positional parameters, and registering a second
+    /// `(VARCHAR, BIGINT)` overload under the same name makes extension initialization fail.
+    /// The resolution is therefore always named (`resolution := 8`).
     pub fn parse_resolutions(&self, default_res: u8, positional_idx: Option<usize>) -> Vec<u8> {
         self.parse_resolutions_for(GridKind::H3, default_res, positional_idx)
     }
@@ -320,7 +325,8 @@ impl BindHelper {
             }
         }
 
-        // 4. Positional fallback parameter
+        // 4. Positional fallback parameter (unused by the raster table functions; see
+        //    `parse_resolutions`)
         if let Some(pos_idx) = positional_idx {
             if let Some(res_int) = self.get_int_param(pos_idx) {
                 if (0..=max_res).contains(&res_int) {
@@ -514,7 +520,7 @@ impl BindHelper {
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
     pub fn parse_common_raster_params(&self, func_name: &str) -> Option<CommonRasterParams> {
-        self.parse_common_raster_params_for(func_name, GridKind::H3, Some(1), true)
+        self.parse_common_raster_params_for(func_name, GridKind::H3, None, true)
     }
 
     /// Parse common raster parameters shared across continuous and categorical aggregations

@@ -19,14 +19,14 @@ follow the matching row to the section's new location.
 
 | Old anchor | New location |
 | :--- | :--- |
-| <a id="continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-"></a>`#continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-` | [Continuous Rasters: `h3_raster_continuous_aggregate(file_path, [resolution], ...)`](sql-api-reference.md#continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-) |
+| <a id="continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-"></a>`#continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-` | [Continuous Rasters: `h3_raster_continuous_aggregate(file_path, ...)`](sql-api-reference.md#continuous-rasters-h3_raster_continuous_aggregatefile_path-) |
 | <a id="positional-parameters"></a>`#positional-parameters` | [Positional Parameters](sql-api-reference.md#positional-parameters) |
 | <a id="named-parameters"></a>`#named-parameters` | [Named Parameters](sql-api-reference.md#named-parameters) |
 | <a id="output-schema"></a>`#output-schema` | [Output Schema](sql-api-reference.md#output-schema) |
 | <a id="aggregation-statistics-mathematical-definitions--geospatial-use-cases"></a>`#aggregation-statistics-mathematical-definitions--geospatial-use-cases` | [Aggregation Statistics: Mathematical Definitions & Geospatial Use Cases](sql-api-reference.md#aggregation-statistics-mathematical-definitions--geospatial-use-cases) |
 | <a id="cell-geometry"></a>`#cell-geometry` | [Cell geometry](sql-api-reference.md#cell-geometry) |
 | <a id="band-calibration-and-validity"></a>`#band-calibration-and-validity` | [Band calibration and validity](sql-api-reference.md#band-calibration-and-validity) |
-| <a id="categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-"></a>`#categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-` | [Categorical Rasters: `h3_raster_categorical_aggregate(file_path, [resolution], ...)`](sql-api-reference.md#categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-) |
+| <a id="categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-"></a>`#categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-` | [Categorical Rasters: `h3_raster_categorical_aggregate(file_path, ...)`](sql-api-reference.md#categorical-rasters-h3_raster_categorical_aggregatefile_path-) |
 | <a id="named-parameters-1"></a>`#named-parameters-1` | [Named Parameters](sql-api-reference.md#named-parameters-1) |
 | <a id="wide-format-output-schema-format--wide-default"></a>`#wide-format-output-schema-format--wide-default` | [Wide Format Output Schema (`format := 'wide'`, Default)](sql-api-reference.md#wide-format-output-schema-format--wide-default) |
 | <a id="long-format-output-schema-format--long"></a>`#long-format-output-schema-format--long` | [Long Format Output Schema (`format := 'long'`)](sql-api-reference.md#long-format-output-schema-format--long) |

@@ -8,14 +8,15 @@ The other engines accept a subset of these parameters; see their deep dives unde
 
 Sections marked **DuckDB 2.0 build** need the extension built against the v1.5.6 C API, which ships under `v2.0.0/<platform>/` and loads on DuckDB 2.0 and later (see [extension builds](engines/duckdb.md#extension-builds)). The v1.2.0 build used by DuckDB 1.2–1.5 doesn't have them.
 
-## Continuous Rasters: `h3_raster_continuous_aggregate(file_path, [resolution], ...)`
+## Continuous Rasters: `h3_raster_continuous_aggregate(file_path, ...)`
 *(Alias: `h3_raster_continuous`)*
 
 ### Positional Parameters
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
 | `file_path` | `VARCHAR` | **Yes** | — | Path to the GeoTIFF / Cloud-Optimized GeoTIFF file. |
-| `resolution` | `BIGINT` | No | `8` | Target H3 grid resolution level (0 to 15). |
+
+`file_path` is the only positional parameter. Pass the resolution by name (`resolution := 8` or `resolutions := '7,8'`): `h3_raster_continuous_aggregate('dem.tif', 8)` fails to bind in DuckDB. The same holds for the categorical and `a5_`/`s2_`/`healpix_` variants and their short aliases. PostgreSQL and DataFusion do accept a positional resolution.
 
 ### Named Parameters
 | Parameter | Type | Default | Description |
@@ -152,7 +153,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 
 ---
 
-## Categorical Rasters: `h3_raster_categorical_aggregate(file_path, [resolution], ...)`
+## Categorical Rasters: `h3_raster_categorical_aggregate(file_path, ...)`
 *(Alias: `h3_raster_categorical`)*
 
 ### Named Parameters
@@ -503,6 +504,6 @@ FROM counties;
 
 -- Join raster aggregates to the cells inside an area of interest
 SELECT r.*
-FROM h3_raster_continuous_aggregate('elevation.tif', 8) r
+FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8) r
 WHERE r.h3_index IN (SELECT unnest(h3_polygon_to_cells(ST_AsWKB(aoi.geom), 8)) FROM aoi);
 ```

@@ -294,7 +294,7 @@ SELECT
     h3_get_resolution(h3_index) AS res,
     h3_cell_to_parent(h3_index, 6) AS parent,
     mean
-FROM h3_raster_continuous_aggregate('elevation.tif', 8);
+FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8);
 ```
 
 ### Spatial joins
