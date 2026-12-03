@@ -722,9 +722,10 @@ EPSG:4269 (NAD83) is treated as WGS84 without a datum shift. NAD83 Albers fast
 paths likewise invert the projection without a grid-based datum correction.
 ETRS89/WGS84 equivalence is also approximate and epoch dependent. Metre-scale
 position errors can change H3 assignment near a boundary at any resolution;
-finer cells increase the practical sensitivity. Unsupported grid shifts are
-rejected. Reproject externally using an appropriate operation, grids and epoch
-when that accuracy is needed.
+finer cells increase the practical sensitivity. Local NTv2 grid shifts
+(`+nadgrids=<file>`) are tested against PROJ 9.8.1 in `tests/it/ntv2_grid_shifts.rs`;
+other grid formats are rejected. Reproject externally using an appropriate
+operation, grids and epoch when that accuracy is needed.
 
 Counts and category fractions measure pixel contributions. With built-in
 supersampling presets, a valid pixel contributes total weight one before spatial

@@ -235,8 +235,11 @@ The engines surface the count, and strict mode, as follows:
 `custom_crs` (every adapter's CRS override) is resolved by `CrsTransformer::from_epsg_code`
 or `from_proj_string`. Besides geographic, Web Mercator, Albers, UTM and polar codes, it
 accepts European national grids with Helmert datum shifts (`EPSG:27700`, `28992`,
-`31466`–`31469`, `23028`–`23038`) and any PROJ string with `+towgs84`. Grid shifts
-(`+nadgrids`, `+datum=NAD27`) are rejected. See [Datum Shifts](../crs-and-projection.md#datum-shifts).
+`31466`–`31469`, `23028`–`23038`), any PROJ string with `+towgs84`, and PROJ strings
+naming a local NTv2 grid file (`+nadgrids=<file>`, for example NAD27 to NAD83).
+`+datum=NAD27` without a grid, optional or listed grids and other grid formats are
+rejected. See [Datum Shifts](../crs-and-projection.md#datum-shifts) and
+[Grid shifts](../crs-and-projection.md#grid-shifts).
 
 Albers inverse constants are prepared once per walker under an immutable borrow;
 public `AlbersConicFast` source fields retain their original struct-literal API.

@@ -122,7 +122,8 @@ Coordinates end up on WGS84 in one of three ways:
 | :--- | :--- | :--- |
 | **Helmert shift** (`+towgs84`, 3 or 7 parameters) | Any PROJ string with `+towgs84=...`, named datums that imply one (`+datum=OSGB36`, `potsdam`, `ire65`, ...), and the built-in codes below | The accuracy of the chosen parameters, typically 1–10 m |
 | **Treated as WGS84** (no shift) | WGS84, NAD83 (`EPSG:4269`, `5070`, `3338`), ETRS89 (`2154`, `3035`, `25828`–`25838`), GDA2020 (`7846`–`7859`), and `+towgs84=0,0,0` | Metre-level for NAD83; sub-metre and growing with time for ETRS89 and GDA2020. This matches PROJ's default for these datums. |
-| **Rejected** | Grid-based datums: `+nadgrids=...` (other than `@null`) and `+datum=NAD27`; unrecognised `+datum` names | Grid files are not bundled; supply a `+towgs84` approximation explicitly if one is acceptable |
+| **NTv2 grid shift** | A PROJ string with `+nadgrids=<file>` naming one local NTv2 (`.gsb`) file; see [Grid shifts](#grid-shifts) | The grid's accuracy, plus the metre-level WGS84 approximation of its target datum (NAD83, ETRS89, GDA94, ...) |
+| **Rejected** | `+datum=NAD27` without a grid file, optional or listed grids (`+nadgrids=@name`, `a.gsb,b.gsb`), grids other than NTv2, and unrecognised `+datum` names | Grid files are not bundled or downloaded; name a local NTv2 file, or supply a `+towgs84` approximation explicitly if one is acceptable |
 
 Built-in codes with a Helmert shift, chosen from the EPSG registry:
 
@@ -141,8 +142,75 @@ accuracy above).
 
 Shifts are applied in PROJ's order (axis normalization, then prime meridian,
 then datum) with zero ellipsoidal height; the horizontal effect of ignoring
-height is negligible. Time-dependent (epoch-aware) transformations and grid
-shifts are not supported.
+height is negligible. Time-dependent (epoch-aware) transformations are not
+supported.
+
+### Grid shifts
+
+A CRS override can name a local NTv2 horizontal-shift grid, as in PROJ's
+legacy syntax:
+
+```text
++proj=tmerc +lat_0=0 +lon_0=-81 +k=0.9999 +x_0=304800 +y_0=0 +datum=NAD27 +nadgrids=/data/grids/ntv2_0.gsb +units=m
++proj=longlat +ellps=airy +nadgrids=/data/grids/OSTN15_NTv2_OSGBtoETRS.gsb
+```
+
+The source coordinates are inverse-projected on the definition's own
+ellipsoid, shifted by the grid, and the grid's target datum is taken as
+WGS84. That is PROJ's behaviour for `+nadgrids`, and it puts the target
+datum under the same metre-level approximation as NAD83 and ETRS89 above.
+
+- **One required local file.** The value is one path, absolute or relative to
+  the working directory, without spaces. Grids are never searched for in PROJ
+  data directories or downloaded. Optional grids (`@name`) and grid lists are
+  rejected, because a missing grid would silently skip the shift, as is
+  `@null` combined with anything else (`+nadgrids=@null` alone stays the
+  identity it always was).
+- **Checked before scanning.** The file is read and validated when the CRS is
+  resolved: header layout, byte order, subgrid hierarchy, node counts (at most
+  2^24 nodes, 128 MiB, per file), spacing and finite shifts. Its source
+  ellipsoid (`MAJOR_F`/`MINOR_F`) must match the definition's within 0.1 m,
+  and its target ellipsoid (`MAJOR_T`/`MINOR_T`) must be WGS84 or GRS80.
+- **Datums.** `+datum=NAD27`, `nad83` and `wgs84` give their ellipsoid
+  (Clarke 1866, GRS80, WGS84) and no other shift. Datums that carry a Helmert
+  shift (`+datum=OSGB36`, ...) and `+towgs84` cannot be combined with a grid.
+- **Subgrids.** Files with several subgrids, nested or side by side, are
+  supported. A point uses the deepest subgrid containing it, as in PROJ: the
+  first root in file order whose extent contains it, then the first such
+  child, recursively. Subgrid edges are inclusive, and a longitude is tried
+  one full turn away when it falls outside a subgrid, so grids stored past
+  180 degrees west work.
+- **Outside the grid.** A sample outside every subgrid fails to transform. It
+  is counted in the scan's transform failures, or stops the scan under
+  `strict_transforms`, like any other point outside a CRS's domain.
+- **Inverse.** Transfer modes that map WGS84 back to the source CRS invert
+  the shift by fixed-point iteration (at most 20 steps, 1e-11 degree
+  residual); points whose iteration leaves the grid or does not converge fail.
+- **Pruning.** Bounds of grid-shifted rasters are never certified, so bbox and
+  mosaic pruning fail open and the exact per-sample test decides, and cells are
+  only evicted at the end of the scan (or spilled), as for other uncertified
+  PROJ definitions.
+- **Partitions.** A digest of the grid file's content is part of each tile's
+  CRS identity and so of the partition fingerprint: a worker whose grid file
+  differs from the planner's refuses the partition.
+- **Memory.** A loaded grid is shared by every transformer built from the
+  same unchanged file while any of them is alive, so a mosaic reads it once.
+
+The golden tests in `crates/dggs-stream-core/tests/it/ntv2_grid_shifts.rs`
+compare geographic and transverse Mercator definitions with a nested grid
+against PROJ 9.8.1 (`scripts/generate_ntv2_proj_golden.py`) to 1 mm, and
+check cell assignment, coverage failures, concurrent transformers, partition
+merges and spills.
+
+### Minor-axis ellipsoids
+
+proj4rs 0.1.10 derives the flattening of an ellipsoid defined by its minor
+axis as `(a - b) / b` instead of `(a - b) / a`. Its eccentricity is right, but
+projections that use the flattening, transverse Mercator among them, were off
+by metres (2.6 m at 1 degree north for Clarke 1866). Definitions with `+b=`,
+or a named ellipsoid that proj4rs defines by its minor axis (`clrk66`,
+`mod_airy`, `new_intl`, `plessis`, `SEasia`, `walbeck`), are therefore
+restated with the exactly equivalent `+rf=a/(a-b)` before proj4rs sees them.
 
 ## Accuracy and Validity Boundaries
 

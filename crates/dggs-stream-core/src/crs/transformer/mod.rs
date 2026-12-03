@@ -8,6 +8,7 @@
 
 mod albers;
 mod bounds;
+mod grid;
 mod proj_tokens;
 mod tm;
 
@@ -16,6 +17,7 @@ mod tests;
 
 pub use albers::AlbersConicFast;
 pub(crate) use albers::AlbersInverse;
+pub use grid::{DatumGrid, MAX_GRID_NODES};
 pub(crate) use proj_tokens::tokenize_proj_string;
 use proj_tokens::{fast_path_accepts, parse_opt_f64};
 pub use tm::TmCertificate;
@@ -123,6 +125,11 @@ pub enum CrsTransformer {
         /// Analytic radial/angular bounds for the built-in EPSG:3413/3031
         /// definitions only. Arbitrary PROJ strings keep failing open.
         polar: Option<PolarCertificate>,
+
+        /// NTv2 grid shift from the source datum to WGS84 (`+nadgrids=<file>`),
+        /// applied after `from` -> `to`, which then carry no datum shift.
+        /// Bounds with a grid are never certified.
+        grid: Option<DatumGrid>,
     },
 }
 
@@ -150,6 +157,8 @@ impl CrsTransformer {
         match self {
             Self::Wgs84Identity | Self::WebMercatorFast => true,
             Self::AlbersConic(_) => false,
+            // A grid covers a region, never a full turn of longitude.
+            Self::Proj4 { grid: Some(_), .. } => false,
             Self::Proj4 { from, .. } => matches!(
                 from.projname(),
                 "latlong" | "longlat" | "merc" | "webmerc" | "eqc" | "cea" | "mill"
@@ -302,20 +311,17 @@ impl CrsTransformer {
         let tokens = tokenize_proj_string(trimmed);
 
         // Helmert shifts (`+towgs84`, explicit or implied by a named datum
-        // such as `+datum=OSGB36`) are applied by proj4rs. Grid shifts are
-        // not: no grid files are bundled.
-        if let Some(nadgrids) = tokens.get("nadgrids") {
-            if nadgrids != "@null" && !nadgrids.is_empty() {
-                return Err(DggsStreamError::CrsError(format!(
-                    "Datum transformations via grid shifts (+nadgrids={}) are not supported",
-                    nadgrids
-                )));
-            }
+        // such as `+datum=OSGB36`) are applied by proj4rs. Grid shifts come
+        // from an explicitly named local NTv2 file; none are bundled.
+        if let Some(value) = grid::nadgrids_value(trimmed).filter(|v| grid::requests_grid(v)) {
+            let (datum_grid, definition) = grid::prepare(trimmed, value)?;
+            return Self::proj4(trimmed, &definition, Some(datum_grid));
         }
         if tokens.get("datum").map(|s| s.as_str()) == Some("nad27") {
             return Err(DggsStreamError::CrsError(
-                "+datum=NAD27 requires NADCON/NTv2 grid shifts, which are not supported; \
-                 supply an explicit +ellps=clrk66 +towgs84=... approximation instead"
+                "+datum=NAD27 requires a NADCON/NTv2 grid shift; name a local NTv2 grid file \
+                 with +nadgrids=<file>, or supply an explicit +ellps=clrk66 +towgs84=... \
+                 approximation"
                     .into(),
             ));
         }
@@ -422,6 +428,16 @@ impl CrsTransformer {
             }
         }
 
+        Self::proj4(src_proj, src_proj, None)
+    }
+
+    /// The general proj4rs transformer for `definition`, a proj4rs-ready form
+    /// of the user's `src_proj` (named in errors), with an optional grid shift.
+    fn proj4(src_proj: &str, definition: &str, grid: Option<DatumGrid>) -> Result<Self> {
+        // The certificate reads the definition as given (a named ellipsoid);
+        // the restated `+rf` is the same ellipsoid.
+        let certified_definition = definition;
+        let definition = &proj_tokens::restate_minor_axis(definition);
         let parse = |def: &str| {
             Proj::from_proj_string(def).map_err(|e| {
                 DggsStreamError::CrsError(format!(
@@ -430,7 +446,7 @@ impl CrsTransformer {
                 ))
             })
         };
-        let mut from = parse(src_proj)?;
+        let mut from = parse(definition)?;
         let mut geo = None;
         if from.is_latlong() {
             geo = Some(GeoFrame {
@@ -438,7 +454,7 @@ impl CrsTransformer {
                 pm: from.from_greenwich(),
             });
             // Canonical, Greenwich copy; the wrapper applies axis and pm.
-            let canonical: Vec<&str> = src_proj
+            let canonical: Vec<&str> = definition
                 .split_whitespace()
                 .filter(|t| {
                     let key = t.trim_start_matches('+').split('=').next().unwrap_or("");
@@ -462,14 +478,27 @@ impl CrsTransformer {
             ))
         })?;
 
-        let tm = TmCertificate::new(&from, src_proj);
+        // Grid displacement is not part of any certificate: fail open.
+        let tm = match grid {
+            None => TmCertificate::new(&from, certified_definition),
+            Some(_) => None,
+        };
         Ok(Self::Proj4 {
             from: Box::new(from),
             to: Box::new(to),
             geo,
             tm,
             polar: None,
+            grid,
         })
+    }
+
+    /// The NTv2 grid this transformer applies (`+nadgrids=<file>`), if any.
+    pub fn datum_grid(&self) -> Option<&DatumGrid> {
+        match self {
+            Self::Proj4 { grid, .. } => grid.as_ref(),
+            _ => None,
+        }
     }
 
     /// A built-in WGS84 polar stereographic definition centred on the pole
@@ -489,7 +518,13 @@ impl CrsTransformer {
             Self::Wgs84Identity => Ok((x, y)),
             Self::WebMercatorFast => Ok((web_mercator_lon(x), web_mercator_lat(y))),
             Self::AlbersConic(albers) => Ok(albers.transform_point(x, y)),
-            Self::Proj4 { from, to, geo, .. } => {
+            Self::Proj4 {
+                from,
+                to,
+                geo,
+                grid,
+                ..
+            } => {
                 // proj4rs reads and writes geographic coordinates in radians.
                 let mut point_3d = match geo {
                     Some(g) => {
@@ -504,8 +539,10 @@ impl CrsTransformer {
                         x, y, e
                     ))
                 })?;
-                let lon_deg = point_3d.0 * RAD_TO_DEG;
-                let lat_deg = point_3d.1 * RAD_TO_DEG;
+                let (lon_deg, lat_deg) = match grid {
+                    Some(grid) => grid.forward(point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG)?,
+                    None => (point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG),
+                };
                 // Reject results outside the geographic domain instead of
                 // handing callers coordinates that only look like degrees.
                 if !lon_deg.is_finite() || !lat_deg.is_finite() || lat_deg.abs() > 90.0 + 1e-9 {
@@ -532,7 +569,17 @@ impl CrsTransformer {
                 ))
             }
             Self::AlbersConic(albers) => Ok(albers.project_point(lon, lat)),
-            Self::Proj4 { from, to, geo, .. } => {
+            Self::Proj4 {
+                from,
+                to,
+                geo,
+                grid,
+                ..
+            } => {
+                let (lon, lat) = match grid {
+                    Some(grid) => grid.inverse(lon, lat)?,
+                    None => (lon, lat),
+                };
                 let mut point_3d = (lon / RAD_TO_DEG, lat / RAD_TO_DEG, 0.0);
                 proj4rs::transform::transform(to, from, &mut point_3d).map_err(|e| {
                     DggsStreamError::CrsError(format!(
