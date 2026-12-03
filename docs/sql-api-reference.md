@@ -445,7 +445,7 @@ SELECT current_setting('dggs_stream_fetch_workers');
 
 | Option | Type | Default | Environment fallback | Effect |
 | :--- | :--- | :--- | :--- | :--- |
-| `dggs_stream_use_duckdb_fs` | `BOOLEAN` | `false` | `DGGS_STREAM_USE_DUCKDB_FS` (`1`, `true`, `on`, `yes`) | Open every raster through DuckDB's file system instead of the built-in readers. Remote paths then use the loaded `httpfs` configuration and `CREATE SECRET` credentials, and any scheme DuckDB serves works (`s3://`, `gs://`, `az://`, `abfss://`, `hf://`, `http(s)://`, …). Local files are read through DuckDB too, so they lose the memory-mapped fast path. See [DuckDB file system](engines/duckdb.md#duckdb-file-system--secrets-duckdb-20-build). |
+| `dggs_stream_use_duckdb_fs` | `BOOLEAN` | `false` | `DGGS_STREAM_USE_DUCKDB_FS` (`1`, `true`, `on`, `yes`) | Open every raster through DuckDB's file system instead of the built-in readers. Remote paths then use the loaded `httpfs` configuration and `CREATE SECRET` credentials, and any scheme DuckDB serves works (`s3://`, `gs://`, `az://`, `abfss://`, `hf://`, `http(s)://`, …). Local files are read through DuckDB too, so they lose the memory-mapped fast path. While it is on, CRS overrides naming a `+nadgrids` grid file are refused ([Grid shifts](crs-and-projection.md#grid-shifts)). See [DuckDB file system](engines/duckdb.md#duckdb-file-system--secrets-duckdb-20-build). |
 | `dggs_stream_fetch_workers` | `BIGINT` | `0` (unset) | `DGGS_STREAM_FETCH_WORKERS` | Default for the `fetch_workers` argument. |
 | `dggs_stream_decode_budget_mb` | `BIGINT` | `0` (unset) | `DGGS_STREAM_DECODE_BUDGET_MB` | Default for the `decode_budget_mb` argument. |
 | `dggs_stream_workers` | `BIGINT` | `0` (unset) | `DGGS_STREAM_WORKERS` | Default for the `workers` argument. |

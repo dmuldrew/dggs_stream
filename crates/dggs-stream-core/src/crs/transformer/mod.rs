@@ -133,6 +133,14 @@ pub enum CrsTransformer {
     },
 }
 
+/// Whether a CRS override names a datum grid file (`+nadgrids=` other than
+/// `@null`). [`CrsTransformer::from_proj_string`] reads such a file from the
+/// local file system with the process's permissions, so engines that confine
+/// file access elsewhere can refuse these overrides.
+pub fn names_grid_file(crs: &str) -> bool {
+    grid::nadgrids_value(crs).is_some_and(grid::requests_grid)
+}
+
 /// The EPSG code a CRS override names (`EPSG:4326`, `epsg: 4326`, `4326`), as
 /// [`CrsTransformer::from_crs_or_epsg`] reads it, or `None` for other text such
 /// as a PROJ string.

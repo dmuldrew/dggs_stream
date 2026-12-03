@@ -180,6 +180,13 @@ datum under the same metre-level approximation as NAD83 and ETRS89 above.
   child, recursively. Subgrid edges are inclusive, and a longitude is tried
   one full turn away when it falls outside a subgrid, so grids stored past
   180 degrees west work.
+- **Local file system only.** The grid is read with the process's own file
+  access, never through DuckDB's file system. In the DuckDB extension, a CRS
+  override naming a grid file is therefore refused while
+  `dggs_stream_use_duckdb_fs` (or `DGGS_STREAM_USE_DUCKDB_FS`) is on, so a
+  session that routes raster reads through DuckDB cannot open arbitrary local
+  paths this way. Reading grids through DuckDB's file system is tracked in
+  [#333](https://github.com/dmuldrew/dggs_stream/issues/333).
 - **Outside the grid.** A sample outside every subgrid fails to transform. It
   is counted in the scan's transform failures, or stops the scan under
   `strict_transforms`, like any other point outside a CRS's domain.

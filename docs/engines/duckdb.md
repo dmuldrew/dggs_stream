@@ -388,7 +388,9 @@ SELECT * FROM h3_raster_continuous_aggregate('gs://my-bucket/dem.tif', resolutio
 Byte ranges are still coalesced and prefetched by the extension (`fetch_workers` reads in
 parallel, each on its own DuckDB file handle). With the option on, local files are read
 through DuckDB too, so they lose the memory-mapped fast path; leave it off for local-only
-work. The `DGGS_STREAM_USE_DUCKDB_FS` environment variable turns it on as well. See
+work. The `DGGS_STREAM_USE_DUCKDB_FS` environment variable turns it on as well. While it is on,
+a `crs` override naming a `+nadgrids` grid file is refused, because grid files are read from
+the local file system rather than through DuckDB ([#333](https://github.com/dmuldrew/dggs_stream/issues/333)). See
 [session options](../sql-api-reference.md#session-options-duckdb-20-build) for the related
 `dggs_stream_fetch_workers`, `dggs_stream_decode_budget_mb` and `dggs_stream_workers` settings.
 
