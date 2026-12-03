@@ -1378,6 +1378,42 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
 
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_resolution_is_named_and_chunk_size_is_ignored() {
+    let duckdb = DuckDbHarness::new();
+    let (_file, dem) = helpers::TestGeoTiffBuilder::new(24, 24)
+        .with_geokeys(false)
+        .create_constant_tempfile(42.0_f32);
+    // chunk_size is deprecated but still accepted, and changes nothing.
+    let sql = format!(
+        r#"
+        SELECT NOT EXISTS (
+            SELECT * FROM h3_raster_continuous_aggregate({dem}, resolution := 8,
+                crs := 'EPSG:4326', geom := false)
+            EXCEPT SELECT * FROM h3_raster_continuous_aggregate({dem}, resolution := 8,
+                crs := 'EPSG:4326', geom := false, chunk_size := 64));
+        SELECT count(*) > 0 FROM raster_to_cells({dem}, resolution := 8, crs := 'EPSG:4326',
+            geom := false, chunk_size := 64);
+    "#,
+        dem = quoted(&dem)
+    );
+    assert_eq!(
+        duckdb.query(&sql).lines().collect::<Vec<_>>(),
+        vec!["true"; 2]
+    );
+    // The resolution cannot be positional: the documentation must not show it.
+    for function in ["h3_raster_continuous_aggregate", "raster_to_cells"] {
+        let sql = format!(
+            "LOAD {}; SELECT * FROM {function}({}, 8)",
+            quoted(&duckdb.extension),
+            quoted(&dem)
+        );
+        let err = try_query_cli(&duckdb.cli, &sql).unwrap_err();
+        assert!(err.contains("No function matches"), "{function}: {err}");
+    }
+}
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
 fn real_sql_generic_cell_scalars_match_the_grid_prefixed_ones() {
     let duckdb = DuckDbHarness::new();
     let mut checks = Vec::new();

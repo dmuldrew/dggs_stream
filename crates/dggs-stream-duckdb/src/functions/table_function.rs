@@ -131,6 +131,7 @@ fn quantile_start_column(emit_geom: bool) -> usize {
 pub(crate) const CONTINUOUS_PARAMS: &[(&str, DuckDBType)] = &[
     ("ground_area", DuckDBType::Boolean),
     ("bands", DuckDBType::Varchar),
+    // Accepted and ignored: older queries pass it, and the scan sizes its own windows.
     ("chunk_size", DuckDBType::BigInt),
     ("formula", DuckDBType::Varchar),
     ("nir_band", DuckDBType::BigInt),

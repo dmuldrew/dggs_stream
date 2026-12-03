@@ -248,9 +248,11 @@ impl BindHelper {
     /// 1. `resolutions := '7,8'` (comma/whitespace separated list)
     /// 2. `min_resolution := 6, max_resolution := 8` (inclusive integer range)
     /// 3. `resolution := 8` (named integer)
-    /// 4. Positional fallback parameter at `positional_idx`
-    pub fn parse_resolutions(&self, default_res: u8, positional_idx: Option<usize>) -> Vec<u8> {
-        self.parse_resolutions_for(GridKind::H3, default_res, positional_idx)
+    ///
+    /// The resolution is never positional: a table function registered through DuckDB's C API
+    /// cannot take an optional second positional parameter.
+    pub fn parse_resolutions(&self, default_res: u8) -> Vec<u8> {
+        self.parse_resolutions_for(GridKind::H3, default_res)
     }
 
     /// [`Self::parse_resolutions_for`], also accepting `resolutions := 'auto'` (or
@@ -262,7 +264,6 @@ impl BindHelper {
         &self,
         grid: GridKind,
         default_res: u8,
-        positional_idx: Option<usize>,
         file_path: &str,
         source_crs: Option<&str>,
     ) -> Option<Vec<u8>> {
@@ -270,7 +271,7 @@ impl BindHelper {
             .get_named_string("resolutions")
             .and_then(|s| dggs_stream_core::resolution::ResolutionSpec::parse_auto(&s));
         let Some(spec) = auto else {
-            return Some(self.parse_resolutions_for(grid, default_res, positional_idx));
+            return Some(self.parse_resolutions_for(grid, default_res));
         };
         // SAFETY: `self.info` is the live bind handle (struct invariant).
         let factory =
@@ -289,12 +290,7 @@ impl BindHelper {
     }
 
     /// Parse target resolutions for `grid` across all supported conventions.
-    pub fn parse_resolutions_for(
-        &self,
-        grid: GridKind,
-        default_res: u8,
-        positional_idx: Option<usize>,
-    ) -> Vec<u8> {
+    pub fn parse_resolutions_for(&self, grid: GridKind, default_res: u8) -> Vec<u8> {
         let max_res = i64::from(grid.max_resolution());
         // 1. Named parameter: resolutions (VARCHAR, e.g. '7,8' or '7, 8, 9')
         if let Some(s) = self.get_named_string("resolutions") {
@@ -317,15 +313,6 @@ impl BindHelper {
         if let Some(res_int) = self.get_named_int("resolution") {
             if (0..=max_res).contains(&res_int) {
                 return vec![res_int as u8];
-            }
-        }
-
-        // 4. Positional fallback parameter
-        if let Some(pos_idx) = positional_idx {
-            if let Some(res_int) = self.get_int_param(pos_idx) {
-                if (0..=max_res).contains(&res_int) {
-                    return vec![res_int as u8];
-                }
             }
         }
 
@@ -578,7 +565,7 @@ impl BindHelper {
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
     pub fn parse_common_raster_params(&self, func_name: &str) -> Option<CommonRasterParams> {
-        self.parse_common_raster_params_for(func_name, GridKind::H3, Some(1), true)
+        self.parse_common_raster_params_for(func_name, GridKind::H3, true)
     }
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
@@ -587,7 +574,6 @@ impl BindHelper {
         &self,
         func_name: &str,
         default_grid: GridKind,
-        resolution_positional_idx: Option<usize>,
         resolve_sources: bool,
     ) -> Option<CommonRasterParams> {
         if self.parameter_count() < 1 {
@@ -608,19 +594,10 @@ impl BindHelper {
 
         let grid = self.parse_grid(default_grid)?;
         let source_crs = self.parse_source_crs();
-        let resolutions = self.resolve_resolutions_for(
-            grid,
-            8,
-            resolution_positional_idx,
-            &file_path,
-            source_crs.as_deref(),
-        )?;
+        let resolutions =
+            self.resolve_resolutions_for(grid, 8, &file_path, source_crs.as_deref())?;
         let nodata = self.get_named_double("nodata");
         let scale_offset = self.parse_scale_offset();
-        let chunk_size = self
-            .get_named_int("chunk_size")
-            .filter(|&cs| cs > 0)
-            .unwrap_or(512) as u32;
         let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
         let sampling = self.parse_sampling()?;
         let bbox = self.parse_bbox();
@@ -653,7 +630,6 @@ impl BindHelper {
             source_crs,
             nodata,
             scale_offset,
-            chunk_size,
             band,
             sampling,
             bbox,
@@ -686,7 +662,6 @@ pub struct CommonRasterParams {
     pub nodata: Option<f64>,
     /// `scale_offset`: calibrate stored values with GDAL band scale/offset.
     pub scale_offset: bool,
-    pub chunk_size: u32,
     pub band: usize,
     pub sampling: SamplingPattern,
     pub bbox: Option<[f64; 4]>,
@@ -811,7 +786,6 @@ mod tests {
             source_crs: Some("EPSG:4326".into()),
             nodata: Some(-1.0),
             scale_offset: false,
-            chunk_size: 512,
             band: 2,
             sampling: SamplingPattern::nine_point(),
             bbox: Some([-1.0, -2.0, 3.0, 4.0]),
