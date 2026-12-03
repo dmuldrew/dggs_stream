@@ -145,6 +145,8 @@ impl RasterTable for ContinuousTable {
         unsafe {
             add_named_parameter(tf, "ground_area", DuckDBType::Boolean);
             add_named_parameter(tf, "bands", DuckDBType::Varchar);
+            // Deprecated: accepted so existing SQL still binds, and ignored. Decode windows
+            // follow the raster's native chunk layout (see `transfer::stream::planning`).
             add_named_parameter(tf, "chunk_size", DuckDBType::BigInt);
             add_named_parameter(tf, "formula", DuckDBType::Varchar);
             add_named_parameter(tf, "nir_band", DuckDBType::BigInt);

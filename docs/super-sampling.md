@@ -117,7 +117,7 @@ Do you need exact pixel-cell area overlap or conserved totals (>= 1:1 px/cell, o
 ```
 
 ## Performance Tuning Tips
-1. **Match `chunk_size` to Tile Dimensions**: For tiled GeoTIFFs (e.g., $256 \times 256$ or $512 \times 512$ tiles), set `chunk_size := 512` to align DuckDB decompressor buffers with native TIFF block boundaries.
+1. **Tile alignment is automatic**: Decode windows follow the GeoTIFF's native strip/tile layout, so whole blocks are not decoded twice. The old `chunk_size` parameter is accepted but ignored.
 2. **Region of Interest (ROI) Pruning**: Always specify `min_lon`, `min_lat`, `max_lon`, `max_lat` when analyzing spatial subsets. Non-overlapping GeoTIFF blocks are discarded instantly before reading from disk.
 3. **Multi-Resolution Single Passes**: When creating multi-zoom web layers, use `resolutions := [6, 7, 8]` or `h3_raster_to_pmtiles(...)` rather than separate SQL queries to read the underlying GeoTIFF only once.
 

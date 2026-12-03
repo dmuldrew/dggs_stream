@@ -74,6 +74,12 @@ fn test_extension_init_and_registration_completeness() {
             Some(&DuckDBType::Varchar),
             "{name}"
         );
+        // Deprecated and ignored, but still registered so existing SQL keeps binding.
+        assert_eq!(
+            tf.named_params.get("chunk_size"),
+            Some(&DuckDBType::BigInt),
+            "{name}"
+        );
     }
     let merges: Vec<&str> = con
         .aggregate_functions

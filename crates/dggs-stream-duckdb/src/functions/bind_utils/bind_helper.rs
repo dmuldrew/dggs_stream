@@ -553,10 +553,6 @@ impl BindHelper {
         )?;
         let nodata = self.get_named_double("nodata");
         let scale_offset = self.parse_scale_offset();
-        let chunk_size = self
-            .get_named_int("chunk_size")
-            .filter(|&cs| cs > 0)
-            .unwrap_or(512) as u32;
         let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
         let sampling = self.parse_sampling()?;
         let bbox = self.parse_bbox();
@@ -589,7 +585,6 @@ impl BindHelper {
             source_crs,
             nodata,
             scale_offset,
-            chunk_size,
             band,
             sampling,
             bbox,
@@ -622,7 +617,6 @@ pub struct CommonRasterParams {
     pub nodata: Option<f64>,
     /// `scale_offset`: calibrate stored values with GDAL band scale/offset.
     pub scale_offset: bool,
-    pub chunk_size: u32,
     pub band: usize,
     pub sampling: SamplingPattern,
     pub bbox: Option<[f64; 4]>,
@@ -742,7 +736,6 @@ mod tests {
             source_crs: Some("EPSG:4326".into()),
             nodata: Some(-1.0),
             scale_offset: false,
-            chunk_size: 512,
             band: 2,
             sampling: SamplingPattern::nine_point(),
             bbox: Some([-1.0, -2.0, 3.0, 4.0]),

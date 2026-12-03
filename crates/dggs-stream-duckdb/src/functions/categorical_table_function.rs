@@ -91,6 +91,8 @@ impl RasterTable for CategoricalTable {
     unsafe fn register_named_parameters(tf: duckdb_table_function) {
         // SAFETY: `tf` is a live, unregistered table function (caller contract).
         unsafe {
+            // Deprecated: accepted so existing SQL still binds, and ignored. Decode windows
+            // follow the raster's native chunk layout (see `transfer::stream::planning`).
             add_named_parameter(tf, "chunk_size", DuckDBType::BigInt);
             add_named_parameter(tf, "format", DuckDBType::Varchar);
             add_named_parameter(tf, "min_count", DuckDBType::Double);
