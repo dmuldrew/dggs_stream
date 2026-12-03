@@ -26,6 +26,7 @@ mod geoparquet;
 mod geotiff_crs;
 mod histogram;
 mod horizon_streaming;
+mod kind_inference;
 mod memory_budgets;
 mod mosaic;
 mod multi_resolution;

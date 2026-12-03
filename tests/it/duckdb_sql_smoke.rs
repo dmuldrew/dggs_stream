@@ -1287,3 +1287,142 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
         assert!(try_query_cli(&engine.cli, &sql).is_err(), "{options}");
     }
 }
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
+    let duckdb = DuckDbHarness::new();
+    let (_float_file, dem) = helpers::TestGeoTiffBuilder::new(24, 24)
+        .with_geokeys(false)
+        .create_constant_tempfile(42.0_f32);
+    let (_class_file, classes) = helpers::TestGeoTiffBuilder::new(24, 24)
+        .with_geokeys(false)
+        .create_constant_tempfile(7_u8);
+    let parquet = duckdb.path("values.parquet");
+    let sql = format!(
+        r#"
+        SELECT NOT EXISTS (
+            SELECT * FROM raster_to_cells({dem}, resolution := 8, crs := 'EPSG:4326', geom := false)
+            EXCEPT SELECT * FROM h3_raster_continuous_aggregate({dem}, resolution := 8,
+                crs := 'EPSG:4326', geom := false));
+        SELECT NOT EXISTS (
+            SELECT * FROM raster_to_cells({dem}, resolution := 10, grid := 's2', crs := 'EPSG:4326', geom := false)
+            EXCEPT SELECT * FROM s2_raster_continuous_aggregate({dem}, resolution := 10,
+                crs := 'EPSG:4326', geom := false));
+        SELECT NOT EXISTS (
+            SELECT * FROM raster_to_cells({classes}, resolution := 8, kind := 'categorical',
+                crs := 'EPSG:4326', geom := false)
+            EXCEPT SELECT * FROM h3_raster_categorical_aggregate({classes}, resolution := 8,
+                crs := 'EPSG:4326', geom := false));
+        SELECT bool_and(category = 7)
+        FROM raster_to_cells({classes}, resolution := 8, kind := 'Categorical', format := 'long',
+            crs := 'EPSG:4326');
+        SELECT bool_and(abs(mean - 42) < 1e-9)
+        FROM raster_to_cells({dem}, resolution := 8, kind := 'auto', crs := 'EPSG:4326',
+            aggregation_budget_mb := 64);
+        SELECT status = 'SUCCESS'
+        FROM h3_raster_to_parquet({classes}, {parquet}, crs := 'EPSG:4326', resolution := 8,
+            kind := 'categorical');
+        SELECT bool_and(majority = 7) FROM read_parquet({parquet});
+        "#,
+        dem = quoted(&dem),
+        classes = quoted(&classes),
+        parquet = quoted(&parquet),
+    );
+    assert_eq!(
+        duckdb.query(&sql).lines().collect::<Vec<_>>(),
+        ["true"; 7],
+        "{sql}"
+    );
+
+    let refused = |options: &str, tif: &Path, needle: &str| {
+        let sql = format!(
+            "LOAD {}; SELECT * FROM raster_to_cells({}, resolution := 8, crs := 'EPSG:4326', {options})",
+            quoted(&duckdb.extension),
+            quoted(tif)
+        );
+        let err = try_query_cli(&duckdb.cli, &sql).unwrap_err();
+        assert!(err.contains(needle), "{options}: {err}");
+    };
+    refused(
+        "kind := 'classes'",
+        &dem,
+        "'continuous', 'categorical' or 'auto'",
+    );
+    refused(
+        "remap := '7=1'",
+        &dem,
+        "remap applies only to kind = 'categorical'",
+    );
+    refused(
+        "kind := 'categorical', quantiles := 'p50'",
+        &classes,
+        "quantiles applies only to kind = 'continuous'",
+    );
+    refused("kind := 'auto'", &classes, "no colour palette");
+    refused(
+        "transfer := 'overlay', aggregation_budget_mb := 64",
+        &dem,
+        "aggregation_budget_mb applies only",
+    );
+    let sql = format!(
+        "LOAD {}; SELECT * FROM h3_raster_to_parquet({}, {}, crs := 'EPSG:4326', \
+         categorical := true, kind := 'continuous')",
+        quoted(&duckdb.extension),
+        quoted(&classes),
+        quoted(&parquet)
+    );
+    let err = try_query_cli(&duckdb.cli, &sql).unwrap_err();
+    assert!(err.contains("contradicts"), "{err}");
+}
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_generic_cell_scalars_match_the_grid_prefixed_ones() {
+    let duckdb = DuckDbHarness::new();
+    let mut checks = Vec::new();
+    for (grid, res) in [("h3", 9), ("a5", 12), ("s2", 14), ("healpix", 12)] {
+        let cell = format!("{grid}_lonlat_to_cell(-122.42, 37.77, {res})");
+        checks.push(format!(
+            "SELECT lonlat_to_cell(-122.42, 37.77, {res}, '{grid}') = {cell}
+                AND cell_to_lat({cell}, '{grid}') = {grid}_to_lat({cell})
+                AND cell_to_lng({cell}, '{grid}') = {grid}_to_lng({cell})
+                AND cell_resolution({cell}, '{grid}') = {res}
+                AND cell_is_valid({cell}, '{grid}')
+                AND cell_is_valid(cell_to_string({cell}, '{grid}'), '{grid}')
+                AND string_to_cell(cell_to_string({cell}, '{grid}'), '{grid}') = {cell}
+                AND cell_to_parent({cell}, 4, '{grid}') = {grid}_cell_to_parent({cell}, 4)
+                AND cell_to_wkb({cell}, '{grid}') = {grid}_to_wkb({cell})
+                AND polygon_to_cells(cell_to_wkb({cell}, '{grid}'), {res}, 'covers', '{grid}')
+                    = {grid}_polygon_to_cells({grid}_to_wkb({cell}), {res}, 'covers');"
+        ));
+    }
+    // Without a grid the generic names are H3, as in Python.
+    checks.push(
+        "SELECT cell_to_lat(lonlat_to_cell(-122.42, 37.77, 9)) = h3_to_lat(h3_lonlat_to_cell(-122.42, 37.77, 9))
+            AND cell_resolution(lonlat_to_cell(-122.42, 37.77, 9)) = 9
+            AND cell_to_lat(0::UBIGINT, NULL) IS NULL;"
+            .to_string(),
+    );
+    assert_eq!(
+        duckdb.query(&checks.concat()).lines().collect::<Vec<_>>(),
+        ["true"; 5]
+    );
+    for (sql, needle) in [
+        (
+            "SELECT cell_to_lat(1::UBIGINT, 'hex')",
+            "unknown grid 'hex'",
+        ),
+        (
+            "SELECT cell_to_lat(c, g) FROM (VALUES (1::UBIGINT, 'h3'), (2::UBIGINT, 's2')) t(c, g)",
+            "one call takes one grid",
+        ),
+    ] {
+        let err = try_query_cli(
+            &duckdb.cli,
+            &format!("LOAD {}; {sql}", quoted(&duckdb.extension)),
+        )
+        .unwrap_err();
+        assert!(err.contains(needle), "{sql}: {err}");
+    }
+}

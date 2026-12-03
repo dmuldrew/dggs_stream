@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 from collections.abc import Mapping
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
+
+from ._native import _get_lib, _raise_if_err
 
 
 def _encode_resolutions(resolutions: Union[int, str, Sequence[int]]) -> bytes:
@@ -35,6 +38,10 @@ def _encode_columns(columns: Optional[Sequence[str]]) -> Optional[bytes]:
 _SCAN_OPTIONS = (
     "aggregation_budget_mb",
     "decode_budget_mb",
+    "workers",
+    "decode_workers",
+    "fetch_workers",
+    "scale_offset",
     "grid",
     "band",
     "bands",
@@ -69,6 +76,9 @@ _SCAN_OPTIONS = (
 _INT_OPTIONS = (
     "aggregation_budget_mb",
     "decode_budget_mb",
+    "workers",
+    "decode_workers",
+    "fetch_workers",
     "band",
     "nir_band",
     "red_band",
@@ -87,7 +97,13 @@ _STR_OPTIONS = (
     "histogram_weight",
     "histogram_normalize",
 )
-_BOOL_OPTIONS = ("ground_area", "categorical", "overlay_weighted", "mass_preserve")
+_BOOL_OPTIONS = (
+    "ground_area",
+    "categorical",
+    "overlay_weighted",
+    "mass_preserve",
+    "scale_offset",
+)
 _FLOAT_OPTIONS = (
     "valid_coverage_threshold",
     "min_count",
@@ -96,6 +112,77 @@ _FLOAT_OPTIONS = (
     "min_majority_fraction",
     "emit_nodata_value",
 )
+
+#: The values of `kind`: what the raster's pixel values hold.
+KINDS = ("continuous", "categorical", "auto")
+
+
+def _alias(name: str, value: Any, old_name: str, old_value: Any) -> Any:
+    """`value`, or the value given under an older name; giving both is an error."""
+    if old_value is None:
+        return value
+    if value is not None and value != old_value:
+        raise TypeError(f"{name} and {old_name} name the same option; pass {name} alone")
+    return old_value
+
+
+def _resolve_kind(
+    kind: Optional[str],
+    categorical: Optional[bool],
+    *,
+    path: Any,
+    band: Optional[int],
+    set_options: Sequence[str],
+) -> bool:
+    """Whether a scan is categorical, from `kind` (or the older `categorical` flag).
+
+    `kind` is `"continuous"`, `"categorical"` or `"auto"` (decided from the raster header:
+    float values or a scale/offset are continuous, a colour palette is categorical, and
+    other integer rasters are an error). With `kind` given, an option that only the other
+    kind accepts (named in `set_options`) is an error, as in DuckDB's `raster_to_cells`.
+    Without it the older rules hold: `categorical=True` or any histogram option makes the
+    scan categorical.
+    """
+    if kind is None:
+        return bool(categorical)
+    if not isinstance(kind, str):
+        raise TypeError(f"kind must be a str, got {type(kind).__name__}")
+    name = kind.strip().lower()
+    if name not in KINDS:
+        raise ValueError(f"Invalid kind {kind!r}: expected 'continuous', 'categorical' or 'auto'")
+    if categorical is not None and name != "auto" and categorical != (name == "categorical"):
+        raise ValueError(f"categorical={categorical} contradicts kind={kind!r}; pass kind alone")
+    lib = _get_lib()
+    if not hasattr(lib, "dggs_stream_py_resolve_kind"):
+        if name == "auto":
+            raise RuntimeError("kind='auto' requires a newer dggs_stream native library")
+        return name == "categorical"
+    err = ctypes.c_void_p(0)
+    res = lib.dggs_stream_py_resolve_kind(
+        str(path).encode("utf-8"),
+        name.encode("utf-8"),
+        int(band) if band else 1,
+        ",".join(set_options).encode("utf-8"),
+        ctypes.byref(err),
+    )
+    try:
+        _raise_if_err(err)
+    except RuntimeError as e:
+        # Every failure here is an unusable argument: an unclassifiable raster or an option
+        # of the other kind.
+        raise ValueError(str(e)) from None
+    if res < 0:
+        raise RuntimeError("could not resolve kind")
+    return res == 1
+
+
+def _kind_option_names(options: Mapping[str, Any], format: str) -> List[str]:
+    """The set options, under their DuckDB names, that only one kind of scan accepts."""
+    names = ["formula" if k == "spectral_formula" else k for k, v in options.items() if v is not None]
+    if format != "wide":
+        names.append("format")
+    return names
+
 
 #: The supported grids and their finest resolution.
 GRIDS: Dict[str, int] = {"h3": 15, "a5": 30, "s2": 30, "healpix": 29}

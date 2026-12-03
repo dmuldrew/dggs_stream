@@ -6,7 +6,7 @@ use crate::aggregator::multi_horizon::{
 };
 use crate::ffi::duckdb_c::*;
 use crate::functions::bind_utils::{
-    add_named_parameter, BindHelper, CommonRasterParams, ConcurrentRecordQueue,
+    add_named_parameters, BindHelper, CommonRasterParams, ConcurrentRecordQueue,
     TableFunctionLocalData,
 };
 use crate::functions::partition_functions::{
@@ -127,6 +127,26 @@ fn quantile_start_column(emit_geom: bool) -> usize {
     }
 }
 
+/// Named parameters of the continuous scans beyond the common raster parameters.
+pub(crate) const CONTINUOUS_PARAMS: &[(&str, DuckDBType)] = &[
+    ("ground_area", DuckDBType::Boolean),
+    ("bands", DuckDBType::Varchar),
+    ("chunk_size", DuckDBType::BigInt),
+    ("formula", DuckDBType::Varchar),
+    ("nir_band", DuckDBType::BigInt),
+    ("red_band", DuckDBType::BigInt),
+    ("green_band", DuckDBType::BigInt),
+    ("blue_band", DuckDBType::BigInt),
+    ("swir_band", DuckDBType::BigInt),
+    ("min_count", DuckDBType::Double),
+    ("min_mean", DuckDBType::Double),
+    ("max_mean", DuckDBType::Double),
+    ("geom", DuckDBType::Boolean),
+    ("quantiles", DuckDBType::Varchar),
+    ("percentiles", DuckDBType::Varchar),
+    ("partition", DuckDBType::Varchar),
+];
+
 /// `h3_raster_continuous_aggregate`: per-cell mean/stddev/count/min/max/sum
 /// and optional quantiles over a continuous raster.
 pub(crate) struct ContinuousTable;
@@ -142,24 +162,7 @@ impl RasterTable for ContinuousTable {
 
     unsafe fn register_named_parameters(tf: duckdb_table_function) {
         // SAFETY: `tf` is a live, unregistered table function (caller contract).
-        unsafe {
-            add_named_parameter(tf, "ground_area", DuckDBType::Boolean);
-            add_named_parameter(tf, "bands", DuckDBType::Varchar);
-            add_named_parameter(tf, "chunk_size", DuckDBType::BigInt);
-            add_named_parameter(tf, "formula", DuckDBType::Varchar);
-            add_named_parameter(tf, "nir_band", DuckDBType::BigInt);
-            add_named_parameter(tf, "red_band", DuckDBType::BigInt);
-            add_named_parameter(tf, "green_band", DuckDBType::BigInt);
-            add_named_parameter(tf, "blue_band", DuckDBType::BigInt);
-            add_named_parameter(tf, "swir_band", DuckDBType::BigInt);
-            add_named_parameter(tf, "min_count", DuckDBType::Double);
-            add_named_parameter(tf, "min_mean", DuckDBType::Double);
-            add_named_parameter(tf, "max_mean", DuckDBType::Double);
-            add_named_parameter(tf, "geom", DuckDBType::Boolean);
-            add_named_parameter(tf, "quantiles", DuckDBType::Varchar);
-            add_named_parameter(tf, "percentiles", DuckDBType::Varchar);
-            add_named_parameter(tf, "partition", DuckDBType::Varchar);
-        }
+        unsafe { add_named_parameters(tf, CONTINUOUS_PARAMS) }
     }
 
     unsafe fn bind(
@@ -884,6 +887,7 @@ pub unsafe fn register_table_function(con: duckdb_connection) -> Result<(), Stri
         raster_table::register::<ContinuousTable>(con)?;
         raster_table::register::<A5ContinuousTable>(con)?;
         raster_table::register::<S2ContinuousTable>(con)?;
-        raster_table::register::<HealpixContinuousTable>(con)
+        raster_table::register::<HealpixContinuousTable>(con)?;
+        raster_table::register::<crate::functions::raster_to_cells::RasterToCellsTable>(con)
     }
 }

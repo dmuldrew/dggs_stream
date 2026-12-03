@@ -16,11 +16,14 @@ from ._native import (
 )
 from ._options import (
     _SCAN_OPTIONS,
+    _alias,
     _encode_bbox,
     _encode_columns,
     _encode_resolutions,
     _encode_scan_options,
+    _kind_option_names,
     _normalize_grid,
+    _resolve_kind,
     _wants_histogram,
 )
 
@@ -83,7 +86,8 @@ class RasterArrowStream:
         path: Union[str, Path],
         resolutions: Union[int, str, Sequence[int]] = 8,
         *,
-        categorical: bool = False,
+        kind: Optional[str] = None,
+        categorical: Optional[bool] = None,
         format: str = "wide",
         crs: Optional[str] = None,
         nodata: Optional[float] = None,
@@ -98,8 +102,13 @@ class RasterArrowStream:
         ground_area: Optional[bool] = None,
         aggregation_budget_mb: Optional[int] = None,
         decode_budget_mb: Optional[int] = None,
+        workers: Optional[int] = None,
+        decode_workers: Optional[int] = None,
+        fetch_workers: Optional[int] = None,
+        scale_offset: Optional[bool] = None,
         sampling: Optional[str] = None,
         overlap_rule: Optional[str] = None,
+        formula: Optional[str] = None,
         spectral_formula: Optional[str] = None,
         nir_band: Optional[int] = None,
         red_band: Optional[int] = None,
@@ -124,15 +133,15 @@ class RasterArrowStream:
         histogram_weight: Optional[str] = None,
         histogram_normalize: Optional[str] = None,
     ) -> None:
-        if _wants_histogram(histogram, histogram_weight, histogram_normalize):
-            categorical = True
+        # `formula` is the DuckDB name; `spectral_formula` is the older Python one.
+        spectral_formula = _alias("formula", formula, "spectral_formula", spectral_formula)
+        del formula
         self.path = str(path)
         #: The grid scanned onto (`h3`, `a5`, `s2` or `healpix`); it names the cell
         #: columns `{grid}_index` and `{grid}_hex`.
         self.grid = _normalize_grid(grid)
         grid = None if self.grid == "h3" else self.grid
         self.resolutions = resolutions
-        self.categorical = categorical
         self.format = format
         self.crs = crs
         self.nodata = nodata
@@ -151,6 +160,16 @@ class RasterArrowStream:
         self.options: Dict[str, Any] = {
             k: _locals[k] for k in _SCAN_OPTIONS if _locals[k] is not None
         }
+        if kind is None and _wants_histogram(histogram, histogram_weight, histogram_normalize):
+            categorical = True
+        #: Whether the scan is categorical, from `kind` (or the older `categorical` flag).
+        self.categorical = _resolve_kind(
+            kind,
+            categorical,
+            path=self.path,
+            band=band,
+            set_options=_kind_option_names(self.options, format),
+        )
         self._options = _encode_scan_options(self.options)
 
     def _has_v2(self, lib: ctypes.CDLL) -> bool:

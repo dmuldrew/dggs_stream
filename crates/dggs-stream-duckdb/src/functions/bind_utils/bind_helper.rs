@@ -464,8 +464,8 @@ impl BindHelper {
     }
 
     /// Parse execution limits: `workers`/`threads` (aggregation),
-    /// `decode_workers`, `fetch_workers`, `decode_budget_mb` and
-    /// `compaction_budget_mb`, plus `strict_transforms`.
+    /// `decode_workers`, `fetch_workers`, `decode_budget_mb`, `aggregation_budget_mb`
+    /// and `compaction_budget_mb`, plus `strict_transforms`.
     /// Non-positive values are errors.
     pub fn parse_execution(&self) -> Option<ExecutionParams> {
         let positive = |names: &[&str]| -> Result<Option<usize>, ()> {
@@ -502,14 +502,78 @@ impl BindHelper {
             decode_workers: positive(&["decode_workers"]).ok()?,
             fetch_workers: positive(&["fetch_workers"]).ok()?,
             decode_budget_mb: positive(&["decode_budget_mb"]).ok()?,
+            aggregation_budget_mb: positive(&["aggregation_budget_mb"]).ok()?,
             compaction_budget_mb: positive(&["compaction_budget_mb"]).ok()?,
             strict_transforms: self.get_named_bool("strict_transforms").unwrap_or(false),
         };
+        // The aggregation budget sizes the centre-assignment kernel's accumulator map
+        // alone; any other transfer would ignore it, so refuse it as Python does.
+        if execution.aggregation_budget_mb.is_some()
+            && !(execution.transfer.is_assign_centers() || execution.transfer.is_auto())
+        {
+            self.set_error(&format!(
+                "aggregation_budget_mb applies only to transfer := 'assign_centers', not '{}'",
+                execution.transfer.as_str()
+            ));
+            return None;
+        }
         // Fill unset values from `SET dggs_stream_*` session options (v1.5.6
         // build) or `DGGS_STREAM_*` environment fallbacks.
         // SAFETY: `self.info` is the live bind handle (struct invariant).
         unsafe { crate::functions::config::apply_duckdb_config_options(self.info, &mut execution) };
         Some(execution)
+    }
+
+    /// The kind of scan: the `kind` option (`continuous`, `categorical` or `auto`), with
+    /// the older `categorical` flag of the exporters as an alias. Reports an error and
+    /// returns `None` for an unknown value, for `values` and `categorical` that disagree,
+    /// and for an `auto` raster that cannot be classified.
+    pub fn parse_kind(
+        &self,
+        common: &CommonRasterParams,
+    ) -> Option<dggs_stream_core::kind::RasterKind> {
+        use dggs_stream_core::kind::{KindSpec, RasterKind};
+        let legacy = self.get_named_bool("categorical");
+        let spec = match self.get_named_string("kind") {
+            None if legacy == Some(true) => KindSpec::Categorical,
+            None => KindSpec::Continuous,
+            Some(text) => match KindSpec::parse(&text) {
+                Ok(spec) => spec,
+                Err(e) => {
+                    self.set_error(&e.to_string());
+                    return None;
+                }
+            },
+        };
+        if let (Some(flag), Some(kind)) = (legacy, spec.fixed()) {
+            if flag != (kind == RasterKind::Categorical) {
+                self.set_error(&format!(
+                    "categorical := {flag} contradicts kind := '{kind}'; pass kind alone"
+                ));
+                return None;
+            }
+        }
+        let resolved;
+        let paths = if spec.fixed().is_none() && common.resolved_paths.is_empty() {
+            // Exporters resolve their sources at execution; `auto` needs the header now.
+            resolved = match crate::raster::mosaic::resolve_raster_sources(&common.file_path) {
+                Ok(paths) => paths,
+                Err(e) => {
+                    self.set_error(&format!("Failed to resolve raster source(s): {e}"));
+                    return None;
+                }
+            };
+            &resolved
+        } else {
+            &common.resolved_paths
+        };
+        match spec.resolve(paths, common.band, common.remote_source_factory.as_ref()) {
+            Ok(kind) => Some(kind),
+            Err(e) => {
+                self.set_error(&e.to_string());
+                None
+            }
+        }
     }
 
     /// Parse common raster parameters shared across continuous and categorical aggregations
@@ -657,6 +721,8 @@ pub struct ExecutionParams {
     pub fetch_workers: Option<usize>,
     /// `decode_budget_mb`: decoded chunk memory budget in MiB.
     pub decode_budget_mb: Option<usize>,
+    /// `aggregation_budget_mb`: centre-assignment accumulator budget in MiB.
+    pub aggregation_budget_mb: Option<usize>,
     /// `compaction_budget_mb`: opt-in limit on pending compaction groups in MiB.
     pub compaction_budget_mb: Option<usize>,
     /// `strict_transforms`: fail the query when a valid sample point cannot
@@ -670,6 +736,9 @@ impl ExecutionParams {
         ScanExecutionOverrides {
             decode_budget_bytes: self
                 .decode_budget_mb
+                .map(|mb| mb.saturating_mul(1024 * 1024)),
+            aggregation_budget_bytes: self
+                .aggregation_budget_mb
                 .map(|mb| mb.saturating_mul(1024 * 1024)),
             compaction_budget_bytes: self
                 .compaction_budget_mb

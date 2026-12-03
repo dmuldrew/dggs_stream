@@ -297,6 +297,17 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.POINTER(ctypes.c_size_t),
         ]
         lib.dggs_stream_py_grid_polygon_to_cells.restype = ctypes.c_int
+    if hasattr(lib, "dggs_stream_py_scan_option_catalogue"):
+        lib.dggs_stream_py_scan_option_catalogue.argtypes = []
+        lib.dggs_stream_py_scan_option_catalogue.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_resolve_kind"):
+        lib.dggs_stream_py_resolve_kind.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+        ] + err_ptr
+        lib.dggs_stream_py_resolve_kind.restype = ctypes.c_int
     if hasattr(lib, "dggs_stream_py_auto_resolution"):
         lib.dggs_stream_py_auto_resolution.argtypes = [
             ctypes.c_char_p,

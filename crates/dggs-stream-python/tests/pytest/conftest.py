@@ -37,12 +37,14 @@ def write_geotiff(
     pixel: float = PIXEL,
     rows_per_strip: int = 0,
     bands: int = 1,
+    photometric: int = 1,
 ) -> None:
     """Uncompressed little-endian GeoTIFF (EPSG:4326 GeoKeys) of one or two bands.
 
     `dtype` is `"f16"` or `"f32"` (IEEE float), or `"u8"`; `value(col, row)` gives each pixel, as a
     tuple of `bands` values when `bands` is 2 (stored pixel-interleaved). The image is one
-    strip unless `rows_per_strip` is set.
+    strip unless `rows_per_strip` is set. `photometric` is the TIFF
+    PhotometricInterpretation (3 marks palette indices, i.e. class codes).
     """
     assert bands in (1, 2), "per-sample tags of more than two bands do not fit inline"
     fmt, bits, sample_format = {"f16": ("e", 16, 3), "f32": ("f", 32, 3), "u8": ("B", 8, 1)}[dtype]
@@ -63,7 +65,7 @@ def write_geotiff(
     # (tag, type, count, value-or-blob-index); SHORT=3, LONG=4, DOUBLE=12
     entries = [
         (256, 3, 1, width), (257, 3, 1, height), (258, 3, bands, bits), (259, 3, 1, 1),
-        (262, 3, 1, 1), (273, 4, n, "offsets"), (277, 3, 1, bands), (278, 3, 1, rows),
+        (262, 3, 1, photometric), (273, 4, n, "offsets"), (277, 3, 1, bands), (278, 3, 1, rows),
         (279, 4, n, "counts"), (339, 3, bands, sample_format),
         (33550, 12, 3, 0), (33922, 12, 6, 1), (34735, 3, 12, 2),
     ]

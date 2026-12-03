@@ -21,6 +21,8 @@ pub mod error;
 /// Configurable DGGS grid backends (H3, A5, S2 and HEALPix).
 pub mod grid;
 pub mod histogram;
+/// The `kind` option: continuous measurements or categorical class codes.
+pub mod kind;
 /// Native Parquet and GeoParquet streaming export.
 pub mod parquet;
 /// Direct PMTiles v3 vector tile export with MVT encoding.
@@ -35,6 +37,8 @@ pub mod resolution;
 pub mod run_profile;
 /// Engine-neutral grid scalar and utility operations (H3, A5, S2, HEALPix).
 pub mod scalar_ops;
+/// The names of the raster scan options shared by the DuckDB and Python bindings.
+pub mod scan_options;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

@@ -30,9 +30,9 @@ migrate imported IDs.
 
 | Engine | How to pick the grid |
 | :--- | :--- |
-| DuckDB | Per-grid functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...), or `grid := 's2'` on the `h3_` table functions |
+| DuckDB | `grid := 's2'` on `raster_to_cells` (or on any table function) and a trailing grid argument on the scalar helpers (`cell_to_lat(cell, 's2')`, `lonlat_to_cell(lon, lat, res, 's2')`, ...), as in Python; or the per-grid functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...) |
 | PostgreSQL | Per-grid functions: `{grid}_raster_continuous_aggregate`, `{grid}_raster_categorical_aggregate`, `{grid}_auto_resolution` and the scalar set |
-| Python / Polars | `grid=` on `scan_raster`, `read_raster`, `merge_partials`, the exporters and the scalar helpers (`lonlat_to_cell`, `cell_to_parent`, `polygon_to_cells`, ...); `GRIDS` maps each grid to its finest resolution |
+| Python / Polars | `grid=` on `scan_raster`, `read_raster` / `raster_to_cells`, `merge_partials`, the exporters and the scalar helpers (`lonlat_to_cell`, `cell_to_parent`, `polygon_to_cells`, ...); `GRIDS` maps each grid to its finest resolution |
 | DataFusion / SedonaDB | `{grid}_raster_{continuous,categorical}_aggregate`, or a grid-name argument (`'s2'`) on any table function; `with_grid(GridKind::S2)` on the providers; per-grid scalar UDFs under DuckDB's names |
 | Apache Spark | `grid` on the `dggs_stream` data source or `dggs_stream.spark.read`. Both merge APIs infer the grid from the index column. |
 | CLI | `--grid h3\|a5\|s2\|healpix`; `-r` is checked against that grid's range |

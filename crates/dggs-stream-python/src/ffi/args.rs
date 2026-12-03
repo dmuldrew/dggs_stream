@@ -197,6 +197,14 @@ pub(crate) struct PyScanOptions {
     pub(crate) grid: Option<String>,
     aggregation_budget_mb: Option<i64>,
     decode_budget_mb: Option<i64>,
+    /// Aggregation (kernel) threads on a dedicated pool.
+    workers: Option<i64>,
+    /// Chunk decompression threads.
+    decode_workers: Option<i64>,
+    /// Concurrent remote range requests.
+    fetch_workers: Option<i64>,
+    /// Apply each band's GDAL `SCALE`/`OFFSET` (default true).
+    scale_offset: Option<bool>,
     /// `ground_area`: true, false, or absent (`None`). Scans read absent as false; merges
     /// infer an absent kind from the partial states.
     pub(crate) ground_area: Option<bool>,
@@ -336,6 +344,26 @@ fn apply_scan_options(cfg: &mut PyScanConfig, options: Option<&str>) -> Result<(
         .decode_budget_mb
         .map(|mb| budget_bytes("decode_budget_mb", mb))
         .transpose()?;
+    for (name, value, slot) in [
+        ("workers", opts.workers, &mut cfg.aggregation_workers),
+        (
+            "decode_workers",
+            opts.decode_workers,
+            &mut cfg.decode_workers,
+        ),
+        ("fetch_workers", opts.fetch_workers, &mut cfg.fetch_workers),
+    ] {
+        *slot = value
+            .map(|n| {
+                usize::try_from(n).ok().filter(|&n| n > 0).ok_or_else(|| {
+                    DggsStreamError::InvalidParameter(format!(
+                        "{name} must be a positive integer, got {n}"
+                    ))
+                })
+            })
+            .transpose()?;
+    }
+    cfg.scale_offset = opts.scale_offset.unwrap_or(true);
     cfg.band = band_option("band", opts.band, 1)?;
     if let Some(name) = &opts.sampling {
         cfg.sampling = SamplingPattern::parse(name)?;

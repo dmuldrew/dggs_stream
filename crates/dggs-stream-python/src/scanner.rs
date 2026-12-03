@@ -193,6 +193,7 @@ impl PyRasterScanner {
         mr_cfg.bbox = self.config.bbox;
         mr_cfg.overlap_rule = self.config.overlap_rule;
         mr_cfg.band = self.config.band;
+        mr_cfg.apply_scale_offset = self.config.scale_offset;
         mr_cfg.sampling = self.config.sampling.clone();
         mr_cfg.spectral_formula = self.config.spectral_formula;
         mr_cfg.remapper = self.config.remapper.clone();
@@ -228,6 +229,9 @@ impl PyRasterScanner {
         ScanExecutionOverrides {
             aggregation_budget_bytes: self.config.aggregation_budget_bytes,
             decode_budget_bytes: self.config.decode_budget_bytes,
+            aggregation_workers: self.config.aggregation_workers,
+            decode_workers: self.config.decode_workers,
+            fetch_workers: self.config.fetch_workers,
             strict_transforms: Some(self.config.strict_transforms),
             transform_failure_counter: self.config.transform_failure_counter.clone(),
             profile: self.config.profile.clone(),

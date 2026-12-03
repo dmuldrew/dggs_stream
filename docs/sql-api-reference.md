@@ -8,6 +8,36 @@ The other engines accept a subset of these parameters; see their deep dives unde
 
 Sections marked **DuckDB 2.0 build** need the extension built against the v1.5.6 C API, which ships under `v2.0.0/<platform>/` and loads on DuckDB 2.0 and later (see [extension builds](engines/duckdb.md#extension-builds)). The v1.2.0 build used by DuckDB 1.2–1.5 doesn't have them.
 
+## Any grid, either kind: `raster_to_cells(file_path, ...)`
+
+```sql
+SELECT * FROM raster_to_cells('dem.tif', resolution := 12, grid := 's2');
+SELECT * FROM raster_to_cells('landcover.tif', resolution := 8, kind := 'categorical');
+SELECT * FROM raster_to_cells('unknown.tif', resolution := 8, kind := 'auto');
+```
+
+One table function for every grid and both kinds of raster, with the same name and options
+as Python's `raster_to_cells` / `read_raster` (`dggs_stream.raster_to_cells("dem.tif", 12,
+grid="s2")`). It takes every named parameter of
+[`h3_raster_continuous_aggregate`](#continuous-rasters-h3_raster_continuous_aggregatefile_path-resolution-)
+and [`h3_raster_categorical_aggregate`](#categorical-rasters-h3_raster_categorical_aggregatefile_path-resolution-),
+plus `kind`, and returns the same rows as the grid- and kind-specific function it stands
+for. Those functions stay as shorthands with the grid and kind preset.
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `kind` | `VARCHAR` | `'continuous'` | What the pixel values hold. `'continuous'`: measurements, aggregated to `mean`, `stddev`, `count`, `min`, `max`, `sum` ([continuous schema](#output-schema)). `'categorical'`: class codes, aggregated to the majority class, class fractions and diversity ([categorical schemas](#wide-format-output-schema-format--wide-default)). `'auto'`: decided from the raster header when the query is bound: float values or a GDAL `SCALE`/`OFFSET` on the band are continuous, a colour palette (TIFF palette photometric) is categorical, and any other integer raster is an error asking for one of the two. Case-insensitive. |
+| `grid` | `VARCHAR` | `'h3'` | `'h3'`, `'a5'`, `'s2'` or `'healpix'`. |
+
+An option that only the other kind reads is an error rather than ignored, e.g. `remap applies
+only to kind = 'categorical', but this scan is kind = 'continuous'`. Continuous-only:
+`bands`, `formula` and its `*_band`s, `min_mean`, `max_mean`, `quantiles` / `percentiles`.
+Categorical-only: `format`, `remap`, `min_majority_fraction`, `histogram`,
+`histogram_weight`, `histogram_normalize`.
+
+The resolution is a named parameter (`resolution := 8` or `resolutions := '7,8'`); DuckDB
+table functions registered through its C API cannot take an optional positional one.
+
 ## Continuous Rasters: `h3_raster_continuous_aggregate(file_path, [resolution], ...)`
 *(Alias: `h3_raster_continuous`)*
 
@@ -40,6 +70,7 @@ Sections marked **DuckDB 2.0 build** need the extension built against the v1.5.6
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Refused with an explicit transfer other than `'assign_centers'` (or `'auto'`). Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `ground_area` | `BOOLEAN` | false | Continuous scans on one north-up, single-band EPSG:4326 raster. Returns pixel count, retained square metres, weighted sum and weighted mean. Supports center assignment and weighted `transfer := 'overlay'` with omitted NoData. For overlay, count is the sum of valid pixel fractions and coverage uses square metres. |
@@ -179,6 +210,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Refused with an explicit transfer other than `'assign_centers'` (or `'auto'`). Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `min_count` | `DOUBLE` | `None` | Minimum weighted pixel count threshold for output. |
@@ -270,7 +302,8 @@ SELECT * FROM h3_raster_to_parquet(
 | `band` | `BIGINT` | `1` | 1-indexed band to extract and aggregate. |
 | `nodata` | `DOUBLE` | `None` (auto) | Custom NoData sentinel value. |
 | `scale_offset` | `BOOLEAN` | `true` | Calibrate continuous values with GDAL band `SCALE`/`OFFSET`; ignored for categorical exports. |
-| `categorical` | `BOOLEAN` | `false` | Whether to aggregate categorical raster classes instead of continuous stats. |
+| `kind` | `VARCHAR` | `'continuous'` | `'continuous'`, `'categorical'` or `'auto'`, as in [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-). |
+| `categorical` | `BOOLEAN` | `false` | Older spelling of `kind := 'categorical'`; contradicting `kind` is an error. |
 | `compact` | `BOOLEAN` | `false` with `bands`, otherwise `true` | With `bands`, setting this to true omits the grid hex string. |
 | `compression` | `VARCHAR` | `'snappy'` | Parquet compression codec: `'snappy'`, `'zstd'`, `'gzip'`, `'lz4'` (raw LZ4 framing), `'brotli'`, `'none'`. |
 | `row_group_size` | `BIGINT` | `131072` | Target rows per Parquet row group. With `bands`, wide selections write smaller groups so buffered values stay near 64 MiB. |
@@ -314,7 +347,8 @@ SELECT * FROM h3_raster_to_parquet(
 | `band` | `BIGINT` | `1` | 1-indexed band to extract and aggregate. |
 | `nodata` | `DOUBLE` | `None` (auto) | Custom NoData sentinel value. |
 | `scale_offset` | `BOOLEAN` | `true` | Calibrate continuous values with GDAL band `SCALE`/`OFFSET`; ignored for categorical exports. |
-| `categorical` | `BOOLEAN` | `false` | Whether to aggregate categorical raster classes instead of continuous stats. |
+| `kind` | `VARCHAR` | `'continuous'` | `'continuous'`, `'categorical'` or `'auto'`, as in [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-). |
+| `categorical` | `BOOLEAN` | `false` | Older spelling of `kind := 'categorical'`; contradicting `kind` is an error. |
 | `properties` | `VARCHAR` | `None` (all) | Selective property whitelist (e.g. `'mean,count'` or `'majority,entropy'`). Reduces MVT protobuf encoding overhead and shrinks `.pmtiles` archive size by 15–30%. |
 | `strict_transforms` | `BOOLEAN` | `false` | Stop the export when a valid sample point cannot be transformed to WGS84; `status` then reads `'ERROR: strict_transforms: ...'` and `transform_failures` holds the count so far. |
 
@@ -423,6 +457,32 @@ They apply to `h3_raster_continuous_aggregate`, `h3_raster_categorical_aggregate
 
 ## Scalar Helper Functions
 
+### Grid-generic functions
+
+The same names and argument order as the Python helpers (`dggs_stream.cell_to_lat(cell,
+grid="s2")`). The grid is an optional trailing `VARCHAR`, H3 when left out; each call runs
+the per-grid function listed below (`cell_to_lat(c, 's2')` is `s2_to_lat(c)`). One call
+names one grid: rows of the grid argument that disagree are an error, and a NULL grid
+gives NULL.
+
+| Function | Signature | Same as |
+| :--- | :--- | :--- |
+| `lonlat_to_cell` | `(DOUBLE lon, DOUBLE lat, BIGINT resolution [, VARCHAR grid])` → `UBIGINT` | `{grid}_lonlat_to_cell` |
+| `cell_to_string` / `string_to_cell` | `(UBIGINT [, grid])` → `VARCHAR` / `(VARCHAR [, grid])` → `UBIGINT` | `{grid}_to_string` / `string_to_{grid}` |
+| `cell_is_valid` | `(UBIGINT or VARCHAR [, grid])` → `BOOLEAN` | `{grid}_is_valid` |
+| `cell_to_lat` / `cell_to_lng` | `(UBIGINT [, grid])` → `DOUBLE` | `{grid}_to_lat` / `{grid}_to_lng` |
+| `cell_resolution` | `(UBIGINT [, grid])` → `BIGINT` | `{grid}_get_resolution` |
+| `cell_to_parent` | `(UBIGINT or VARCHAR, BIGINT [, grid])` → same type as the cell | `{grid}_cell_to_parent` |
+| `cell_to_wkb` / `cell_to_geometry` | `(UBIGINT or VARCHAR [, grid])` → `BLOB` / `GEOMETRY` | `{grid}_to_wkb` / `{grid}_to_geometry` |
+| `polygon_to_cells` | `(geometry, BIGINT [, VARCHAR containment [, VARCHAR grid]])` → `UBIGINT[]` | `{grid}_polygon_to_cells` |
+
+```sql
+SELECT cell_to_lat(s2_index, 's2'), cell_to_parent(s2_index, 10, 's2')
+FROM raster_to_cells('dem.tif', resolution := 14, grid := 's2');
+```
+
+### H3 functions
+
 | Function | Signature | Return Type | Description |
 | :--- | :--- | :--- | :--- |
 | `h3_to_string` | `(UBIGINT)` | `VARCHAR` | Zero-allocation hexadecimal string formatter. |
@@ -435,6 +495,7 @@ They apply to `h3_raster_continuous_aggregate`, `h3_raster_categorical_aggregate
 | `h3_to_geometry` | `(UBIGINT)` / `(VARCHAR)` | `GEOMETRY` | Converts H3 index directly to native DuckDB Spatial polygon geometry (compatible with `ST_Area`, `ST_Intersects`, etc.). |
 | `h3_cell_to_geometry` | `(UBIGINT)` / `(VARCHAR)` | `GEOMETRY` | Standard DuckDB spatial compatibility alias for `h3_to_geometry`. |
 | `h3_cell_to_parent` | `(UBIGINT, BIGINT)` / `(VARCHAR, BIGINT)` | `UBIGINT` / `VARCHAR` | Truncates H3 cell to coarser parent resolution level. Returns null if requested resolution is finer. |
+| `h3_lonlat_to_cell` | `(DOUBLE, DOUBLE, BIGINT)` | `UBIGINT` | The H3 cell holding a WGS84 longitude/latitude at a resolution; NULL outside the valid ranges. Like the other grids' `{grid}_lonlat_to_cell`. |
 | `h3_polygon_to_cells` | `(BLOB, BIGINT)` / `(BLOB, BIGINT, VARCHAR)`; also `GEOMETRY` on DuckDB ≥ 1.5 | `UBIGINT[]` | Fills a polygon or multipolygon with H3 cells using h3o's polyfill. See [below](#h3_polygon_to_cells). |
 
 ### `h3_polygon_to_cells`

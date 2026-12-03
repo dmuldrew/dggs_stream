@@ -4,7 +4,7 @@ dggs_stream: High-performance Python, Polars, and Arrow PyCapsule bindings for G
 Provides:
 - `RasterArrowStream`: Zero-copy Arrow PyCapsule producer (`__arrow_c_stream__`, `__arrow_c_schema__`)
   compatible with `polars.from_arrow()`, `pyarrow.table()`, `duckdb`, `daft`, `lonboard`, and `pydeck`.
-- `scan_raster()` / `read_raster()`: Polars IO plugin (`register_io_source`) with column projection
+- `scan_raster()` / `read_raster()` (alias `raster_to_cells()`): Polars IO plugin (`register_io_source`) with column projection
   and row-limit pushdown.
 - Scalar and vectorized H3 helpers (`h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`,
   `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells`).
@@ -39,9 +39,9 @@ from ._h3 import (
     h3_to_wkb,
     string_to_h3,
 )
-from ._options import GRIDS
+from ._options import GRIDS, KINDS
 from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
-from ._scan import profile_raster, read_raster, scan_raster
+from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
 
 __all__ = [
     "PARTIAL_STATE_COLUMN",
@@ -51,6 +51,8 @@ __all__ = [
     "plan_partitions",
     "scan_raster",
     "read_raster",
+    "raster_to_cells",
+    "KINDS",
     "GRIDS",
     "auto_resolution",
     "profile_raster",

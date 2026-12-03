@@ -14,6 +14,7 @@
 //!
 //! - [`table_function`](crate::functions::table_function): Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
 //! - [`categorical_table_function`](crate::functions::categorical_table_function): Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
+//! - [`raster_to_cells`](crate::functions::raster_to_cells): `raster_to_cells(path, grid := ..., kind := ...)`, the generic continuous or categorical scan.
 //! - [`pmtiles_table_function`](crate::functions::pmtiles_table_function): Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
 //! - [`parquet_table_function`](crate::functions::parquet_table_function): Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 //! - [`scalar`](crate::functions::scalar): Helper scalar functions (such as `h3_to_string`).
@@ -36,6 +37,8 @@ pub use crate::encoding::fast_hex;
 /// Registers the `pmtiles` COPY format function (v1.5.6 build).
 #[cfg(feature = "duckdb-api-v1_5_6")]
 pub use copy_function::register_copy_functions;
+/// Grid-generic scalar functions (`cell_to_lat(cell, grid)` and friends).
+pub mod generic_scalar;
 /// Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
 pub mod parquet_table_function;
 /// Partitioned scans: `h3_raster_plan_partitions`, the `partition` scan parameter and the
@@ -45,6 +48,8 @@ pub mod partition_functions;
 pub mod pmtiles_table_function;
 /// Shared bind/init/scan driver for the raster aggregation table functions.
 pub(crate) mod raster_table;
+/// `raster_to_cells`: the grid- and kind-generic raster aggregation table function.
+pub mod raster_to_cells;
 /// Helper scalar functions such as `h3_to_string` and coordinate extractors.
 pub mod scalar;
 /// Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).

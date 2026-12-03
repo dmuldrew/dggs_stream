@@ -41,6 +41,17 @@ pub unsafe fn add_named_parameter(
     }
 }
 
+/// Register each `(name, type)` of `params` as a named parameter.
+///
+/// # Safety
+/// `func` must be a valid table function handle that has not yet been registered.
+pub unsafe fn add_named_parameters(func: duckdb_table_function, params: &[(&str, DuckDBType)]) {
+    for &(name, duckdb_type) in params {
+        // SAFETY: forwarded with the same contract.
+        unsafe { add_named_parameter(func, name, duckdb_type) };
+    }
+}
+
 /// Register standard named parameters shared across all raster aggregation functions
 ///
 /// # Safety
@@ -83,6 +94,7 @@ pub unsafe fn register_common_raster_named_parameters(func: duckdb_table_functio
         add_named_parameter(func, "decode_workers", DuckDBType::BigInt);
         add_named_parameter(func, "fetch_workers", DuckDBType::BigInt);
         add_named_parameter(func, "decode_budget_mb", DuckDBType::BigInt);
+        add_named_parameter(func, "aggregation_budget_mb", DuckDBType::BigInt);
         add_named_parameter(func, "compaction_budget_mb", DuckDBType::BigInt);
         add_named_parameter(func, "strict_transforms", DuckDBType::Boolean);
         // What all-NoData cells and output precision look like.

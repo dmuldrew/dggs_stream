@@ -12,12 +12,15 @@ from ._native import _get_lib, _raise_if_err
 from ._options import (
     _SCAN_OPTIONS,
     GRIDS,
+    _alias,
     _encode_bbox,
     _encode_columns,
     _encode_resolutions,
     _encode_scan_options,
+    _kind_option_names,
     _may_roll_up_nested,
     _normalize_grid,
+    _resolve_kind,
     _wants_histogram,
 )
 from ._pushdown import (
@@ -34,7 +37,8 @@ def scan_raster(
     path: Union[str, Path],
     resolutions: Union[int, str, Sequence[int]] = 8,
     *,
-    categorical: bool = False,
+    kind: Optional[str] = None,
+    categorical: Optional[bool] = None,
     format: str = "wide",
     crs: Optional[str] = None,
     nodata: Optional[float] = None,
@@ -48,8 +52,13 @@ def scan_raster(
     ground_area: Optional[bool] = None,
     aggregation_budget_mb: Optional[int] = None,
     decode_budget_mb: Optional[int] = None,
+    workers: Optional[int] = None,
+    decode_workers: Optional[int] = None,
+    fetch_workers: Optional[int] = None,
+    scale_offset: Optional[bool] = None,
     sampling: Optional[str] = None,
     overlap_rule: Optional[str] = None,
+    formula: Optional[str] = None,
     spectral_formula: Optional[str] = None,
     nir_band: Optional[int] = None,
     red_band: Optional[int] = None,
@@ -84,6 +93,15 @@ def scan_raster(
     column and pushdown works the same on each grid. `scan_raster` is the same function
     under a grid-neutral name.
 
+    `kind` says what the pixel values hold: `"continuous"` (the default) measurements,
+    aggregated to `mean`, `stddev`, `count`, `min`, `max` and `sum`; `"categorical"`
+    class codes, aggregated to the majority class, class fractions and diversity; or
+    `"auto"`, decided from the raster header (float values or a GDAL scale/offset are
+    continuous, a colour palette is categorical, and any other integer raster is an error
+    asking for one of the two). With `kind` given, an option that only the other kind
+    accepts is an error. `categorical=True` is the older spelling of
+    `kind="categorical"`.
+
     `resolutions` is an int, a list of ints, or `"auto"`: the resolution whose cells are
     closest in area to the raster's ground pixels (measured at the raster's centre through
     its geotransform and CRS). `"auto-finer"` and `"auto-coarser"` select the closest
@@ -106,7 +124,7 @@ def scan_raster(
     - `band`: 1-indexed band to aggregate (default 1).
     - `ground_area=True`: weight continuous values by WGS84 ground area. With `transfer="overlay"`,
       each cell receives the area of its intersection with each valid pixel.
-      Requires one north-up, single-band EPSG:4326 raster. With `categorical=True`, each
+      Requires one north-up, single-band EPSG:4326 raster. With `kind="categorical"`, each
       class receives its pixels' ground area instead: `pixel_count`, `retained_area_m2`,
       `majority_class`, `majority_area_m2`, `majority_fraction` (the majority class's share
       of retained area), `unique_classes` and `class_areas_m2` (JSON of class areas in m²).
@@ -117,6 +135,11 @@ def scan_raster(
       transfer mode refuses it, including one `transfer="auto"` resolves to. The decode
       budget applies in every mode: it controls prefetched sample buffers and permits one
       oversized chunk to proceed alone.
+    - `workers`, `decode_workers`, `fetch_workers`: aggregation threads (on a dedicated
+      pool), chunk decompression threads (default 4) and concurrent remote range requests
+      (default 8), each a positive int.
+    - `scale_offset=False`: aggregate raw stored values instead of applying each band's
+      GDAL `SCALE`/`OFFSET`.
     - `sampling`: quadrature pattern, one of `center` (default), `5point`,
       `gaussian`, `rgss`, `hex`, `8rooks`, `9point`, `16point`. Samples sub-pixel
       positions in `"assign_centers"` and area-preserving sub-cell polygon positions
@@ -125,7 +148,7 @@ def scan_raster(
       `first` or `average`.
     - `min_majority_fraction` (categorical): drop cells whose majority class covers less
       than this fraction of their samples.
-    - `spectral_formula` (continuous): aggregate `ndvi`, `ndwi`, `nbr` or `evi` computed
+    - `formula` (continuous; older name `spectral_formula`): aggregate `ndvi`, `ndwi`, `nbr` or `evi` computed
       per pixel from several bands, chosen with `nir_band` (default 4), `red_band` (3),
       `green_band` (2), `blue_band` (1) and `swir_band` (6).
     - `quantiles` (continuous): streaming quantile columns, e.g. `"p50,p90"`,
@@ -155,11 +178,12 @@ def scan_raster(
       `mass_preserve=True` each pixel's weights are normalised to sum to one, so the
       `sum` column adds up to the raster's total. Categorical scans take `"overlay"`
       and `"interpolate"` with `interpolation="nearest"`. Not combinable with
-      `spectral_formula` or partitions (`"overlay"` also rejects non-default `sampling`).
+      `formula` or partitions (`"overlay"` also rejects non-default `sampling`).
     - `valid_coverage_threshold`: minimum valid fraction (0 to 1) of the selected
       raster overlap. Mass-preserving overlay retains all contributions.
 
-    `histogram` asks for a structured per-cell histogram and makes the scan categorical:
+    `histogram` asks for a structured per-cell histogram of a categorical scan (without
+    `kind`, it makes the scan categorical):
     the wide format's `histogram` column is then a list of structs instead of JSON text.
     `"values"` gives a weight per pixel value (`{class, weight}`); `"N:min:max"` (N equal
     bins) or a sequence of bin edges bins the calibrated values of a continuous raster
@@ -179,11 +203,20 @@ def scan_raster(
     """
     grid = _normalize_grid(grid)
     index_col, hex_col = f"{grid}_index", f"{grid}_hex"
+    spectral_formula = _alias("formula", formula, "spectral_formula", spectral_formula)
+    del formula
     structured = _wants_histogram(histogram, histogram_weight, histogram_normalize)
-    if structured:
-        categorical = True
     _locals = locals()
     extra = {k: _locals[k] for k in _SCAN_OPTIONS}
+    if kind is None and structured:
+        categorical = True
+    categorical = _resolve_kind(
+        kind,
+        categorical,
+        path=path,
+        band=band,
+        set_options=_kind_option_names(extra, format),
+    )
     stream = RasterArrowStream(
         path=path,
         resolutions=resolutions,
@@ -418,7 +451,11 @@ def read_raster(
     resolutions: Union[int, str, Sequence[int]] = 8,
     **kwargs: Any,
 ) -> Any:
-    """Eagerly read a GeoTIFF / COG into a Polars DataFrame (or `RasterArrowStream` if Polars is not installed)."""
+    """Eagerly read a GeoTIFF / COG into a Polars DataFrame (or `RasterArrowStream` if Polars is not installed).
+
+    Takes the options of `scan_raster`. `raster_to_cells` is the same function under the
+    name of DuckDB's `raster_to_cells` table function.
+    """
     stream = RasterArrowStream(path=path, resolutions=resolutions, **kwargs)
     try:
         return stream.to_polars()
@@ -426,11 +463,16 @@ def read_raster(
         return stream
 
 
+#: `read_raster` under the name of DuckDB's `raster_to_cells` table function.
+raster_to_cells = read_raster
+
+
 def profile_raster(
     path: Union[str, Path],
     resolutions: Union[int, str, Sequence[int]] = 8,
     *,
-    categorical: bool = False,
+    kind: Optional[str] = None,
+    categorical: Optional[bool] = None,
     format: str = "wide",
     crs: Optional[str] = None,
     nodata: Optional[float] = None,
@@ -451,8 +493,20 @@ def profile_raster(
     (`accumulate` is left out when it cannot be resolved).
     Telemetry is collected per chunk, never per pixel.
     """
-    if _wants_histogram(*(options.get(k) for k in _SCAN_OPTIONS if k.startswith("histogram"))):
+    if "formula" in options:
+        options["spectral_formula"] = _alias(
+            "formula", options.pop("formula"), "spectral_formula", options.get("spectral_formula")
+        )
+    histogram_options = (options.get(k) for k in _SCAN_OPTIONS if k.startswith("histogram"))
+    if kind is None and _wants_histogram(*histogram_options):
         categorical = True
+    categorical = _resolve_kind(
+        kind,
+        categorical,
+        path=path,
+        band=options.get("band"),
+        set_options=_kind_option_names(options, format),
+    )
     lib = _get_lib()
     if not hasattr(lib, "dggs_stream_py_profile_scan_v2"):
         raise RuntimeError("profile_raster requires a newer dggs_stream native library")

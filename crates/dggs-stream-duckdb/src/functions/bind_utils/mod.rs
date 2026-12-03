@@ -24,5 +24,6 @@ pub use lifecycle::{
 pub use parsing::{parse_bbox_str, parse_resolutions_str, parse_resolutions_str_for};
 pub use record_queue::ConcurrentRecordQueue;
 pub use registration::{
-    add_named_parameter, add_positional_parameter, register_common_raster_named_parameters,
+    add_named_parameter, add_named_parameters, add_positional_parameter,
+    register_common_raster_named_parameters,
 };
