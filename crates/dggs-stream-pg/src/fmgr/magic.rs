@@ -107,7 +107,7 @@ static PG_MAGIC: Pg_magic_struct = Pg_magic_struct {
         abi_extra: abi_extra(),
     },
     name: c"dggs_stream".as_ptr(),
-    version: c"0.7.0".as_ptr(),
+    version: c"0.8.0".as_ptr(),
 };
 
 /// `PG_MODULE_MAGIC`: lets the server verify the module was built for its ABI.

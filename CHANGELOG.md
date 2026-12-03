@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-02
+
 - **Breaking (PMTiles viewer server):** `pmtiles_viewer/server.py` listens on `127.0.0.1` by default instead of every interface, because it serves the whole repository without authentication (#323). Pass a host to reach it from other machines (`server.py 8080 0.0.0.0`); the Docker examples and `docker-compose.yml` do.
 - **Breaking:** partial-state magic is now `DGGP` instead of `RH3P`; regenerate saved partial states, including Python and Spark overlay partials, and use matching releases across workers. State layout and version are unchanged.
 
@@ -537,9 +539,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Docker container** with multi-stage build, bundled DuckDB CLI, and demo script
 - **Query planner integration**: cardinality estimation and parallel `init_local` distribution
 
-[Unreleased]: https://github.com/dmuldrew/raster_h3/compare/v0.7.0...HEAD
-[0.7.0]: https://github.com/dmuldrew/raster_h3/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/dmuldrew/raster_h3/compare/v0.5.0...v0.6.0
-[0.5.0]: https://github.com/dmuldrew/raster_h3/compare/v0.4.0...v0.5.0
-[0.4.0]: https://github.com/dmuldrew/raster_h3/compare/c63dd46...v0.4.0
-[0.3.0]: https://github.com/dmuldrew/raster_h3/tree/c63dd46
+[Unreleased]: https://github.com/dmuldrew/dggs_stream/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/dmuldrew/dggs_stream/compare/c63dd46...v0.4.0
+[0.3.0]: https://github.com/dmuldrew/dggs_stream/tree/c63dd46

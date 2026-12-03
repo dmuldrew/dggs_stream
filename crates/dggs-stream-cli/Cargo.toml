@@ -22,7 +22,7 @@ name = "dggs-stream-cli"
 path = "src/bin/dggs_stream.rs"
 
 [dependencies]
-dggs-stream-core = { version = "0.7.0", path = "../dggs-stream-core" }
+dggs-stream-core = { version = "0.8.0", path = "../dggs-stream-core" }
 h3o.workspace = true
 flate2.workspace = true
 serde.workspace = true
@@ -35,5 +35,5 @@ geo-types.workspace = true
 parquet.workspace = true
 
 [dev-dependencies]
-dggs-stream-test-support = { version = "0.7.0", path = "../dggs-stream-test-support" }
+dggs-stream-test-support = { version = "0.8.0", path = "../dggs-stream-test-support" }
 tiff.workspace = true

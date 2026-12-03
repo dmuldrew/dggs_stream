@@ -19,7 +19,7 @@ flowchart LR
     P5 --> P6["Phase 6 (v0.5.0)<br/>Correctness Contracts &<br/>Release Gates"]
     P6 --> P7["Phase 7 (v0.6.0)<br/>DuckDB 2.0 &<br/>SedonaDB Adapter"]
     P7 --> P8["Phase 8 (v0.7.0)<br/>Partitioned Scans &<br/>Merge Scaling"]
-    P8 --> P9["Phase 9 (Unreleased)<br/>Grid-Neutral Engine &<br/>Transfer Modes"]
+    P8 --> P9["Phase 9 (v0.8.0)<br/>Grid-Neutral Engine &<br/>Transfer Modes"]
 ```
 
 | Era | Key Architectural Milestone | Primary Bottleneck Solved | Key Pivot / Lesson Learned |
@@ -32,7 +32,7 @@ flowchart LR
 | **Phase 6 (`v0.5.0`)** | Snyder/Chebyshev Albers series, strict transform mode, GDAL scale/offset, release quality gates | Silent sample loss on failed transforms, uncalibrated values, and unverified releases | A dropped sample must be counted or fail the scan; a speedup that changes cell assignment is a bug, not an optimization. |
 | **Phase 7 (`v0.6.0`)** | v1.5.6-API DuckDB build with signing, DataFusion 54 / SedonaDB adapter, cached multi-resolution H3 indexing | One DuckDB ABI for every release, no SedonaDB path, and per-resolution H3 projection cost | Pushdown is only allowed when it is a true superset: a pushed bbox must never change a straddling cell's statistics. |
 | **Phase 8 (`v0.7.0`)** | Partitioned scans across every engine, parallel eviction keys, pixel-sized horizon batches, version-pinned remote reads | Single-process scan limits and a serial merge that dominated fine-resolution runs | Measure before parallelising: the serial merge was slow because of one ~584 ns key per cell, not because it was serial. |
-| **Phase 9 (Unreleased)** | Every grid (H3, A5, S2, HEALPix) in every engine via `GridSpec`, transfer modes, row-keyed Albers eviction, pipelined kernel windows, runtime FMA kernels | Grid-specific code paths, one fixed pixel-to-cell rule, CONUS spills under Albers, and idle workers between waves | Key eviction by the scan's own order, not by geography; and check what a portable build costs before tuning the math. |
+| **Phase 9 (`v0.8.0`)** | Every grid (H3, A5, S2, HEALPix) in every engine via `GridSpec`, transfer modes, row-keyed Albers eviction, pipelined kernel windows, runtime FMA kernels | Grid-specific code paths, one fixed pixel-to-cell rule, CONUS spills under Albers, and idle workers between waves | Key eviction by the scan's own order, not by geography; and check what a portable build costs before tuning the math. |
 
 ---
 
@@ -281,7 +281,7 @@ A compacted scan filters input cells, but a user's `WHERE resolution = 7` or `co
 
 ---
 
-## Phase 9: A Grid-Neutral Engine & Explicit Transfer Modes (Unreleased, after `v0.7.0`)
+## Phase 9: A Grid-Neutral Engine & Explicit Transfer Modes (`v0.8.0`)
 
 This work is on `main` and listed under `[Unreleased]` in the [changelog](../CHANGELOG.md); it has not been tagged. It changes what the engine is: the "H3" in `dggs_stream` now names the default grid, not the only one.
 

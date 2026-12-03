@@ -314,6 +314,10 @@ Open a GitHub Issue describing:
    ```
    Checksums detect corruption; attestations establish the publishing workflow's identity,
    not a guarantee of correctness. PyPI/crates.io publication remains a separate decision.
+5. Before submitting the DuckDB community-extension manifest upstream, set `repo.ref` in
+   `packaging/duckdb-community/description.yml` to the release tag's commit (a release PR
+   cannot name its own merge commit), commit that change, and build and load-test that
+   exact revision (`make release && make test_release`).
 
 ## Architecture Notes
 

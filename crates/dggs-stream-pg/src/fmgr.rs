@@ -1,7 +1,7 @@
 //! Loadable-module glue for a real PostgreSQL server (`pg-extension` feature).
 //!
 //! Provides the `PG_MODULE_MAGIC` block, the `text`/`bytea` scalar functions and the
-//! value-per-call set-returning functions declared in `sql/dggs_stream--0.7.0.sql`, for
+//! value-per-call set-returning functions declared in `sql/dggs_stream--0.8.0.sql`, for
 //! H3 and, under `a5_` / `s2_` / `healpix_` names, the other grids. These call into the
 //! server (`palloc`, `ereport`, `funcapi`), so they are only compiled when building the
 //! extension library itself.
