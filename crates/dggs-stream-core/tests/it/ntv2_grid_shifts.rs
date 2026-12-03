@@ -301,6 +301,12 @@ fn grid_definitions_are_validated_before_scanning() {
             other => panic!("{def}: expected CrsError, got {:?}", other.map(|_| ())),
         }
     }
+    // A shape token overrides the datum's ellipsoid values but keeps the
+    // ellipsoid, so a Clarke 1866 grid still matches.
+    assert!(CrsTransformer::from_proj_string(&format!(
+        "+proj=longlat +datum=NAD27 +rf=294.978698214 +nadgrids={g}"
+    ))
+    .is_ok());
     // The bessel grid is fine for a Bessel definition, and `@null` stays identity.
     assert!(CrsTransformer::from_proj_string(&format!(
         "+proj=longlat +ellps=bessel +nadgrids={}",
@@ -627,4 +633,82 @@ fn a_partition_plan_does_not_cross_to_a_different_grid_file() {
         .err()
         .expect("a plan for other grid content must be refused");
     assert!(error.to_string().contains("different mosaic"), "{error}");
+}
+
+#[test]
+fn transfer_scans_keep_a_covered_strip_between_block_probes() {
+    use dggs_stream_core::transfer::{Interpolation, TransferMode};
+    let dir = tempfile::tempdir().unwrap();
+    let grid = write_grid(
+        dir.path(),
+        "nested.gsb",
+        &nested_bytes(1.0, CLRK66_TO_GRS80),
+    );
+    let path = dir.path().join("wide.tif");
+    // 400 x 4 pixels of 0.1 degree from 22.5 W: block boundary probes fall
+    // at multiples of 5 degrees from 22.5 W, all outside the grid (2 W..1 E).
+    create_constant_f32_geotiff(&path, 400, 4, -22.5, 0.7, 0.1, 5.0);
+    for transfer in [
+        TransferMode::Interpolate(Interpolation::Nearest),
+        TransferMode::Overlay {
+            weighted: true,
+            mass_preserve: false,
+        },
+    ] {
+        let cfg = MultiResolutionConfig {
+            resolutions: vec![6],
+            transfer,
+            custom_crs: Some(definition(0, &grid)),
+            ..Default::default()
+        };
+        let (cells, _) = scan(&path, &cfg);
+        assert!(
+            !cells.is_empty(),
+            "{transfer:?}: the covered strip was dropped"
+        );
+        for &(res, cell) in cells.keys() {
+            let center = LatLng::from(h3o::CellIndex::try_from(cell).unwrap());
+            assert_eq!(res, 6);
+            assert!(
+                (-2.2..=1.2).contains(&center.lng()),
+                "{transfer:?}: {center:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mosaic_tiles_one_turn_apart_are_owned_once_with_a_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    // One root from 179 W to 181 W (across the antimeridian), 0..1 N.
+    let seam = ntv2_bytes(
+        CLRK66_TO_GRS80,
+        &[(
+            "SEAM",
+            "NONE",
+            [0.0, 3600.0, 644_400.0, 651_600.0, 3600.0, 3600.0],
+            vec![(1.0, 0.5); 6],
+        )],
+    );
+    let grid = write_grid(dir.path(), "seam.gsb", &seam);
+    let def = definition(0, &grid);
+    // The same ground, 179.2..179.8 E, stored on two longitude branches.
+    let east = dir.path().join("east.tif");
+    let west = dir.path().join("west.tif");
+    create_constant_f32_geotiff(&east, 6, 6, 179.2, 0.8, 0.1, 1.0);
+    create_constant_f32_geotiff(&west, 6, 6, -180.8, 0.8, 0.1, 1.0);
+    let cfg = MultiResolutionConfig::new(vec![5]);
+    for rule in [OverlapRule::First, OverlapRule::Cutline] {
+        let mosaic =
+            MosaicReader::open(&[east.clone(), west.clone()], None, Some(&def), rule).unwrap();
+        let mut s = MultiScanHorizonStreamer::new_mosaic(Arc::new(mosaic), &cfg).unwrap();
+        let mut count = 0.0;
+        while s
+            .drain_completed_into(1024, |_, r| count += r.accumulator.count)
+            .unwrap()
+            > 0
+        {}
+        assert_eq!(s.transform_failures(), 0);
+        assert_eq!(count, 36.0, "{rule:?}: overlapping pixels counted twice");
+    }
 }

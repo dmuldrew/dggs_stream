@@ -157,12 +157,29 @@ impl CrsTransformer {
         match self {
             Self::Wgs84Identity | Self::WebMercatorFast => true,
             Self::AlbersConic(_) => false,
-            // A grid covers a region, never a full turn of longitude.
-            Self::Proj4 { grid: Some(_), .. } => false,
             Self::Proj4 { from, .. } => matches!(
                 from.projname(),
                 "latlong" | "longlat" | "merc" | "webmerc" | "eqc" | "cea" | "mill"
             ),
+        }
+    }
+
+    /// The exact source-coordinate vector of 360 degrees of longitude for a
+    /// geographic source with a datum grid. Its period cannot be estimated by
+    /// probing, because the grid covers only a region, but in source
+    /// coordinates it is one turn along the east axis, wherever that axis is.
+    pub(crate) fn exact_source_period(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Proj4 {
+                geo: Some(g),
+                grid: Some(_),
+                ..
+            } => {
+                let (x0, y0) = g.denormalize(0.0, 0.0);
+                let (x1, y1) = g.denormalize(360.0, 0.0);
+                Some((x1 - x0, y1 - y0))
+            }
+            _ => None,
         }
     }
 
@@ -514,6 +531,27 @@ impl CrsTransformer {
     /// Transform a single (x, y) point to (lon, lat) in WGS84 degrees
     #[inline(always)]
     pub fn transform_point(&self, x: f64, y: f64) -> Result<(f64, f64)> {
+        self.transform_point_with(x, y, true)
+    }
+
+    /// [`Self::transform_point`] without the datum grid, if any: defined
+    /// wherever the projection is, including outside the grid's coverage.
+    /// The gridded result lies within [`Self::grid_margin_deg`] of it.
+    pub(crate) fn transform_point_ungridded(&self, x: f64, y: f64) -> Result<(f64, f64)> {
+        self.transform_point_with(x, y, false)
+    }
+
+    /// The most a datum grid moves a point, as (longitude, latitude) degrees;
+    /// zero without a grid.
+    pub(crate) fn grid_margin_deg(&self) -> (f64, f64) {
+        self.datum_grid().map_or((0.0, 0.0), |g| {
+            let (lon, lat) = g.grid().max_shift_seconds();
+            (lon / 3600.0, lat / 3600.0)
+        })
+    }
+
+    #[inline(always)]
+    fn transform_point_with(&self, x: f64, y: f64, apply_grid: bool) -> Result<(f64, f64)> {
         match self {
             Self::Wgs84Identity => Ok((x, y)),
             Self::WebMercatorFast => Ok((web_mercator_lon(x), web_mercator_lat(y))),
@@ -540,8 +578,10 @@ impl CrsTransformer {
                     ))
                 })?;
                 let (lon_deg, lat_deg) = match grid {
-                    Some(grid) => grid.forward(point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG)?,
-                    None => (point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG),
+                    Some(grid) if apply_grid => {
+                        grid.forward(point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG)?
+                    }
+                    _ => (point_3d.0 * RAD_TO_DEG, point_3d.1 * RAD_TO_DEG),
                 };
                 // Reject results outside the geographic domain instead of
                 // handing callers coordinates that only look like degrees.

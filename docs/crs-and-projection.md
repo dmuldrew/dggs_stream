@@ -189,7 +189,12 @@ datum under the same metre-level approximation as NAD83 and ETRS89 above.
 - **Pruning.** Bounds of grid-shifted rasters are never certified, so bbox and
   mosaic pruning fail open and the exact per-sample test decides, and cells are
   only evicted at the end of the scan (or spilled), as for other uncertified
-  PROJ definitions.
+  PROJ definitions. Transfer modes (`interpolate`, `overlay`) plan each block's
+  extent with the projection alone, widened by the grid's largest node shift,
+  so a block that the grid covers only between its probe points keeps that data.
+- **Longitude branches.** A geographic source keeps its exact 360-degree
+  period with a grid, so mosaic tiles storing the same ground one turn apart
+  are owned once under `first` and `cutline`.
 - **Partitions.** A digest of the grid file's content is part of each tile's
   CRS identity and so of the partition fingerprint: a worker whose grid file
   differs from the planner's refuses the partition.

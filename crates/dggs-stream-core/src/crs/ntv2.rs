@@ -199,6 +199,7 @@ pub struct Ntv2Grid {
     subgrids: Box<[Ntv2Subgrid]>,
     roots: Box<[usize]>,
     digest: u64,
+    max_shift: (f64, f64),
 }
 
 fn field_string(bytes: &[u8]) -> Result<String> {
@@ -294,6 +295,7 @@ impl Ntv2Grid {
         let mut subgrids: Vec<Ntv2Subgrid> = Vec::new();
         let mut roots = Vec::new();
         let mut total_nodes = 0usize;
+        let mut max_shift = (0.0f64, 0.0f64);
         for _ in 0..count {
             let mut header = [0u8; HEADER];
             input.read_exact(&mut header)?;
@@ -346,6 +348,9 @@ impl Ntv2Grid {
             }
             let rows = dimension(south, north, latitude_step)?;
             let columns = dimension(east, west, longitude_step)?;
+            if rows < 2 || columns < 2 {
+                return Err(invalid("subgrid must have at least two rows and columns"));
+            }
             let nodes_here = rows
                 .checked_mul(columns)
                 .ok_or_else(|| invalid("node count overflow"))?;
@@ -367,6 +372,8 @@ impl Ntv2Grid {
                 if !latitude_seconds.is_finite() || !longitude_seconds_west.is_finite() {
                     return Err(invalid("non-finite node shift"));
                 }
+                max_shift.0 = max_shift.0.max(f64::from(longitude_seconds_west.abs()));
+                max_shift.1 = max_shift.1.max(f64::from(latitude_seconds.abs()));
                 nodes.push(Ntv2Shift {
                     latitude_seconds,
                     longitude_seconds_west,
@@ -400,6 +407,7 @@ impl Ntv2Grid {
             subgrids: subgrids.into_boxed_slice(),
             roots: roots.into_boxed_slice(),
             digest: input.hash,
+            max_shift,
         })
     }
 
@@ -411,6 +419,13 @@ impl Ntv2Grid {
     /// A stable 64-bit digest (FNV-1a) of the bytes the grid was read from.
     pub fn digest(&self) -> u64 {
         self.digest
+    }
+
+    /// The largest absolute (longitude, latitude) node shift over all
+    /// subgrids, in arc-seconds. Bilinear interpolation stays between node
+    /// values, so no point moves further than this along either axis.
+    pub fn max_shift_seconds(&self) -> (f64, f64) {
+        self.max_shift
     }
 
     /// The subgrid used at longitude and latitude in degrees (positive east),
@@ -838,6 +853,15 @@ mod tests {
         let read =
             |subs: &[Sub<'_>], max| Ntv2Grid::read(&write(false, CLRK66_TO_GRS80, subs)[..], max);
         assert!(read(&[sub("A", "NONE"), sub("B", "A")], 8).is_ok());
+        // A one-row subgrid (extent much smaller than its spacing) cannot interpolate.
+        let thin = Sub {
+            name: "A",
+            parent: "NONE",
+            extent: [0.0, 1e-9, 0.0, 3600.0, 3600.0, 3600.0],
+            nodes: vec![(0.0, 0.0); 2],
+        };
+        let error = read(&[thin], 8).unwrap_err().to_string();
+        assert!(error.contains("at least two rows"), "{error}");
         // The node limit counts every subgrid.
         assert!(read(&[sub("A", "NONE"), sub("B", "A")], 7).is_err());
         // A child before its parent, an unknown parent, a duplicate name.

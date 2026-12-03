@@ -586,6 +586,9 @@ fn source_longitude_period(crs: &CrsTransformer, (_lon, lat): (f64, f64)) -> Opt
     if !crs.is_longitude_periodic() {
         return None;
     }
+    if let Some(period) = crs.exact_source_period() {
+        return Some(period);
+    }
     let lat = lat.clamp(-60.0, 60.0);
     // Longitude zero keeps the estimator away from the inverse-projection
     // branch cut; the period is a CRS property and does not depend on the

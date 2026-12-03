@@ -90,7 +90,8 @@ pub(super) fn requests_grid(value: &str) -> bool {
     !value.is_empty() && !value.eq_ignore_ascii_case("@null")
 }
 
-/// Ellipsoid tokens a datum name stands for when a grid replaces its shift.
+/// The ellipsoid a datum without a shift of its own stands for when a grid
+/// replaces its transformation.
 fn datum_ellipsoid(datum: &str) -> Option<&'static str> {
     match datum {
         "nad27" => Some("clrk66"),
@@ -138,10 +139,10 @@ pub(super) fn prepare(src_proj: &str, value: &str) -> Result<(DatumGrid, String)
         })
         .map(str::to_owned)
         .collect();
-    let has_ellipsoid = ["ellps", "a", "b", "rf", "f", "r", "es", "e"]
-        .iter()
-        .any(|k| tokens.contains_key(*k));
-    if let (Some(ellps), false) = (datum_ellps, has_ellipsoid) {
+    // As in proj4rs, the datum's ellipsoid applies unless `+ellps` or `+R`
+    // replaces it; `+a` and shape tokens only override its values.
+    let replaced = tokens.contains_key("ellps") || tokens.contains_key("r");
+    if let (Some(ellps), false) = (datum_ellps, replaced) {
         kept.push(format!("+ellps={ellps}"));
     }
     let definition = kept.join(" ");

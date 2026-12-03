@@ -549,9 +549,13 @@ pub(super) fn raw_block_extent(
     let (c0, c1) = (f64::from(cols.start), f64::from(cols.end));
     let (r0, r1) = (f64::from(rows.start), f64::from(rows.end));
     let mut points = Vec::with_capacity(4 * STEPS as usize + 1);
+    // A datum grid covers only part of some blocks, so probes of the
+    // gridded transform can all miss data between them. Probe without the
+    // grid, which is defined across the block, and widen by its largest shift.
+    let (margin_lon, margin_lat) = tile.crs_transformer.grid_margin_deg();
     let mut locate = |col: f64, row: f64| {
         let (x, y) = gt.pixel_to_coord(col, row);
-        if let Ok((lon, lat)) = tile.crs_transformer.transform_point(x, y) {
+        if let Ok((lon, lat)) = tile.crs_transformer.transform_point_ungridded(x, y) {
             if lon.is_finite() && (-90.0..=90.0).contains(&lat) {
                 points.push((lon, lat, col));
             }
@@ -597,6 +601,10 @@ pub(super) fn raw_block_extent(
         west = west.min(offset);
         east = east.max(offset);
     }
+    south = (south - margin_lat).max(-90.0);
+    north = (north + margin_lat).min(90.0);
+    west -= margin_lon;
+    east += margin_lon;
     // A pole inside the block: every longitude, up to the pole.
     let mut full_lon = east - west >= 359.0;
     for pole in [90.0, -90.0] {
