@@ -29,6 +29,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | :--- | :--- | :--- |
 | [`scan_raster(path, resolutions=8, **opts)`](#scan_raster) | `pl.LazyFrame` | Lazy scan with projection, predicate and row-limit pushdown |
 | [`read_raster(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | Eager scan |
+| [`raster_to_cells(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | `read_raster` under the name of DuckDB's `raster_to_cells` |
 | [`RasterArrowStream(path, resolutions=8, **opts)`](#rasterarrowstream) | stream object | Arrow PyCapsule producer, batch iterator, PyArrow / dict conversion |
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
 | [`raster_to_pmtiles(input_path, output_path, resolutions=8, ...)`](#raster_to_pmtiles) | `int` | Stream a raster straight to a PMTiles v3 vector archive |
@@ -56,8 +57,9 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `categorical` | `bool` | `False` | Aggregate class codes (majority, histogram, entropy) instead of continuous statistics. |
-| `format` | `str` | `"wide"` | Categorical layout: `"wide"` (one row per cell) or `"long"` (one row per cell and class). Case-insensitive; an empty string means `"wide"`. Validated in both modes, so an invalid value raises even when `categorical=False`, but only used for categorical scans. |
+| `kind` | `str \| None` | `None` (`"continuous"`) | What the pixel values hold: `"continuous"` measurements (mean, stddev, min, max, sum), `"categorical"` class codes (majority, histogram, entropy), or `"auto"`, decided from the raster header: float values or a GDAL scale/offset are continuous, a colour palette is categorical, and any other integer raster raises `ValueError` asking for one of the two. With `kind` given, an option only the other kind accepts raises `ValueError`. Same name and values as DuckDB's `kind :=`. |
+| `categorical` | `bool \| None` | `None` (`False`) | Older spelling of `kind="categorical"`. Without `kind`, any `histogram*` option also makes the scan categorical. Contradicting `kind` raises `ValueError`. |
+| `format` | `str` | `"wide"` | Categorical layout: `"wide"` (one row per cell) or `"long"` (one row per cell and class). Case-insensitive; an empty string means `"wide"`. Validated in both modes, so an invalid value raises even for a continuous scan, but only used for categorical scans. |
 | `crs` | `str \| None` | `None` (auto) | Source CRS, e.g. `"EPSG:4326"`, `"EPSG:32610"`. Required if the raster has no embedded CRS; otherwise overrides it. |
 | `nodata` | `float \| None` | `None` (auto) | NoData sentinel to exclude, matched against stored values. Overrides the file's `GDAL_NODATA` tag. |
 | `bbox` | `str \| Sequence[float] \| None` | `None` | Region of interest as `(min_lon, min_lat, max_lon, max_lat)` or `"min_lon,min_lat,max_lon,max_lat"`. Exactly four numbers. Chunks outside the box are not read. |
@@ -66,7 +68,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | `band` | `int \| None` | `None` (band 1) | 1-indexed band to aggregate. A band the raster does not have raises an error. |
 | `sampling` | `str \| None` | `None` (`"center"`) | Quadrature sampling pattern: `"center"`, `"5point"`, `"gaussian"`, `"rgss"`, `"hex"`, `"8rooks"`, `"9point"` or `"16point"` ([Super-Sampling](super-sampling.md)). Applies sub-pixel in `transfer="assign_centers"` (splitting edge pixels across cells) and sub-cell inside each projected cell polygon in `transfer="interpolate"` (not combinable with `transfer="overlay"`). |
 | `overlap_rule` | `str \| None` | `None` (`"cutline"`) | How overlapping mosaic tiles are resolved: `"cutline"` (each ground point from one tile), `"first"` (earlier files win) or `"average"` (every tile's samples are kept). Pass the same value to [`plan_partitions`](engines/python-polars.md#partitioned-scans-spark-and-other-distributed-engines) for partitioned scans. |
-| `spectral_formula` | `str \| None` | `None` | Continuous only: aggregate `"ndvi"`, `"ndwi"`, `"nbr"` or `"evi"`, computed per pixel from the bands named by `nir_band` (default 4), `red_band` (3), `green_band` (2), `blue_band` (1) and `swir_band` (6). |
+| `formula` | `str \| None` | `None` | Continuous only (older name `spectral_formula`, still accepted): aggregate `"ndvi"`, `"ndwi"`, `"nbr"` or `"evi"`, computed per pixel from the bands named by `nir_band` (default 4), `red_band` (3), `green_band` (2), `blue_band` (1) and `swir_band` (6). |
 | `quantiles` | `str \| Sequence[str \| float] \| None` | `None` | Continuous only: streaming quantile columns, in DuckDB's [`quantiles`](sql-api-reference.md) syntax: `"p50,p90"`, `["median", "iqr"]`, `[0.05, 0.95]`, or a preset (`"default"`, `"box"`, `"tails"`, `"deciles"`). Each distinct target adds a nullable `Float64` column named after it (`0.05` becomes `p05`) after `wkb`. Sketches are built only when a quantile column is selected. |
 | `remap` | `str \| Mapping \| None` | `None` | Categorical only: class remapping applied to every pixel before aggregation. Either DuckDB's [`remap`](sql-api-reference.md) string (`"11..19: 1, 21: 2, else: null"`) or a mapping whose keys are class codes, `range`s of codes (step 1) or `"else"`, and whose values are the new code or `None` to drop the class: `{range(11, 20): 1, 21: 2, "else": None}`. Unmatched classes pass through unless `"else"` is given. |
 | `min_count` | `float \| None` | `None` | Drop cells with fewer samples than this (`count`, or `total_count` for categorical scans). Inclusive: a cell with exactly `min_count` samples is kept. |
@@ -80,9 +82,13 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | `interpolation` | `str \| None` | `"bilinear"` | With `"interpolate"`: `"nearest"`, `"bilinear"`, `"bicubic"`, `"lanczos"`. |
 | `overlay_weighted` | `bool \| None` | `True` | With `"overlay"`: `False` counts every touched pixel once. |
 | `mass_preserve` | `bool \| None` | `False` | With `"overlay"`: normalise each pixel's weights so `sum` adds up to the raster's total. |
-| `ground_area` | `bool` | Off | For one north-up, single-band EPSG:4326 raster, weight valid values by ellipsoidal area. Center assignment uses whole pixels. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square metres, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `categorical=True` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
+| `ground_area` | `bool` | Off | For one north-up, single-band EPSG:4326 raster, weight valid values by ellipsoidal area. Center assignment uses whole pixels. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square metres, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `kind="categorical"` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
 | `aggregation_budget_mb` | `int` | `None` (64 MiB) | Center-assignment aggregation budget in MiB. Partial cell states spill to disk under memory pressure. Refused with any other transfer mode, including when `transfer="auto"` resolves to one for the raster and resolution, rather than silently ignored. |
 | `decode_budget_mb` | `int` | `None` (256 MiB) | Decoded buffer budget in MiB, in every transfer mode. A single oversized chunk can proceed alone. |
+| `workers` | `int \| None` | `None` (ambient pool) | Aggregation threads, on a dedicated pool of this size. |
+| `decode_workers` | `int \| None` | `None` (4) | Chunk decompression threads. |
+| `fetch_workers` | `int \| None` | `None` (8) | Concurrent HTTP range requests for remote tiles. |
+| `scale_offset` | `bool \| None` | `None` (`True`) | `False` aggregates raw stored values instead of applying each band's GDAL `SCALE`/`OFFSET`. |
 | `valid_coverage_threshold` | `float` | `None` | Minimum valid fraction (0–1) of selected raster overlap. Applies to overlay. Mass-preserving scans retain all contributions. |
 | `histogram` | `str \| Sequence[float] \| None` | `None` | Categorical only: `"values"`, `"N:min:max"` or bin edges. The `histogram` column becomes `List(Struct({class, weight}))` or `List(Struct({lower, upper, weight}))`. |
 | `histogram_weight` | `str \| None` | `"count"` | `"count"` or `"area"` (runs the weighted overlay). |
@@ -94,16 +100,17 @@ into them automatically; see [Query optimisation](#query-optimisation).
 
 ### Fixed behaviour
 
-The Python API always uses these settings. Use the [SQL API](sql-api-reference.md) (for
-example through the `duckdb` Python package) or the Rust APIs when you need to change them.
+The scan options share their names with DuckDB's `raster_to_cells`. A test keeps the two in
+step against the list in `dggs_stream_core::scan_options`, which also records the few
+SQL-only options and why. The Python API always uses these settings; use the
+[SQL API](sql-api-reference.md) (for example through the `duckdb` Python package) or the
+Rust APIs when you need to change them.
 
 | Setting | Python behaviour | SQL equivalent |
 | :--- | :--- | :--- |
-| Scale / offset | GDAL `SCALE`/`OFFSET` always applied to continuous values | `scale_offset` |
 | Single-cell pushdown | Use `bbox` or a Polars filter instead | `h3_cell`, `h3_hex` |
 | Compaction | Not available | `compact` |
 | Geometry column | `wkb` (`Binary`) only | `geom := true` (`GEOMETRY`) |
-| Threads | Engine defaults | `workers`, `decode_workers`, `fetch_workers` |
 
 ### Validation
 
@@ -118,9 +125,10 @@ when the scan object is created. The one empty value that falls back to a defaul
 | `format` other than `wide` / `long` | `Invalid format 'tall': expected 'wide' or 'long'` |
 | `bbox` without exactly four numbers | `Invalid bbox '1,2,3': expected four numbers min_lon,min_lat,max_lon,max_lat` |
 | Unknown name in `columns` | `Column 'nope' not found in dggs_stream schema` |
-| Unknown `sampling`, `overlap_rule` or `spectral_formula` name, invalid `quantiles` or `remap` | `Invalid sampling 'bilinear': expected one of center, 5point, ...` |
+| Unknown `sampling`, `overlap_rule` or `formula` name, invalid `quantiles` or `remap` | `Invalid sampling 'bilinear': expected one of center, 5point, ...` |
 | `band` (or a spectral formula band) the raster does not have | `band 3 does not exist: the raster has 2 band(s), numbered from 1` |
-| An option on the wrong kind of scan (`min_majority_fraction` or `remap` on a continuous scan; `spectral_formula`, `quantiles`, `min_mean` or `max_mean` on a categorical one) | `min_majority_fraction applies to categorical scans only` |
+| An option on the wrong kind of scan (`min_majority_fraction` or `remap` on a continuous scan; `formula`, `quantiles`, `min_mean` or `max_mean` on a categorical one) | `min_majority_fraction applies to categorical scans only`; with `kind=` given, a `ValueError`: `remap applies only to kind = 'categorical', but this scan is kind = 'continuous'` |
+| `kind="auto"` on an integer raster with no colour palette and no scale/offset (`ValueError`) | `kind = 'auto' cannot tell whether dem.tif holds measurements or class codes: ...` |
 | Missing file | `Input file path does not exist: nope.tif` |
 
 `read_raster` and the `RasterArrowStream` methods raise these directly.
@@ -137,7 +145,7 @@ immediately.
 ```python
 scan_raster(
     path, resolutions=8, *,
-    categorical=False, format="wide", crs=None, nodata=None,
+    kind=None, categorical=None, format="wide", crs=None, nodata=None,
     bbox=None, columns=None, limit=None,
 ) -> pl.LazyFrame | RasterArrowStream
 ```
@@ -216,10 +224,13 @@ read_raster(path, resolutions=8, **kwargs) -> pl.DataFrame | RasterArrowStream
 Eager form of `scan_raster`, equivalent to
 `RasterArrowStream(path, resolutions, **kwargs).to_polars()`. `kwargs` are the
 [keyword parameters](#keyword-parameters) above. Returns the `RasterArrowStream` if Polars
-is not installed.
+is not installed. `raster_to_cells` is the same function under the name of DuckDB's
+[`raster_to_cells`](sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-).
 
 ```python
-df = dggs_stream.read_raster("landcover.tif", 8, categorical=True, format="long")
+df = dggs_stream.read_raster("landcover.tif", 8, kind="categorical", format="long")
+df = dggs_stream.raster_to_cells("dem.tif", 12, grid="s2")   # same call as the SQL below
+# SELECT * FROM raster_to_cells('dem.tif', resolution := 12, grid := 's2')
 ```
 
 ---
@@ -229,7 +240,7 @@ df = dggs_stream.read_raster("landcover.tif", 8, categorical=True, format="long"
 ```python
 RasterArrowStream(
     path, resolutions=8, *,
-    categorical=False, format="wide", crs=None, nodata=None,
+    kind=None, categorical=None, format="wide", crs=None, nodata=None,
     bbox=None, columns=None, limit=None,
 )
 ```
@@ -276,7 +287,7 @@ Column order matches the tables below unless `columns` sets another order. Every
 non-null except `stddev`. `h3_index` is `UInt64`, so it joins directly with other
 H3-indexed frames and with DuckDB `UBIGINT`.
 
-### Continuous (`categorical=False`)
+### Continuous (`kind="continuous"`)
 
 | Column | Polars dtype | Nullable | Description |
 | :--- | :--- | :---: | :--- |
@@ -295,7 +306,7 @@ H3-indexed frames and with DuckDB `UBIGINT`.
 See [Aggregation statistics](sql-api-reference.md#aggregation-statistics-mathematical-definitions--geospatial-use-cases)
 for the formulas and when to use each statistic.
 
-### Categorical, wide (`categorical=True`, `format="wide"`)
+### Categorical, wide (`kind="categorical"`, `format="wide"`)
 
 | Column | Polars dtype | Description |
 | :--- | :--- | :--- |
@@ -313,7 +324,7 @@ for the formulas and when to use each statistic.
 | `distinct_classes` | `Int64` | Same value as `unique_classes`. |
 | `wkb` | `Binary` | OGC 2D WKB cell geometry. |
 
-### Categorical, long (`categorical=True`, `format="long"`)
+### Categorical, long (`kind="categorical"`, `format="long"`)
 
 | Column | Polars dtype | Description |
 | :--- | :--- | :--- |
@@ -345,7 +356,7 @@ for the formulas and when to use each statistic.
 ```python
 raster_to_parquet(
     input_path, output_path, resolutions=8, *,
-    categorical=False, crs=None, geoparquet=True,
+    kind=None, categorical=None, crs=None, geoparquet=True,
 ) -> int
 ```
 
@@ -358,7 +369,8 @@ together).
 | `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT, as for [`path`](#positional-parameters). |
 | `output_path` | `str \| Path` | — | Destination `.parquet` file; overwritten if it exists. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | One or more H3 resolutions, written to the same file. |
-| `categorical` | `bool` | `False` | Write categorical instead of continuous columns. |
+| `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
+| `categorical` | `bool \| None` | `None` | Older spelling of `kind="categorical"`. |
 | `crs` | `str \| None` | `None` (auto) | Source CRS override. |
 | `geoparquet` | `bool` | `True` | Add a `geometry` WKB column and OGC GeoParquet 1.1 `geo` metadata (CRS `OGC:CRS84`). |
 
@@ -397,7 +409,7 @@ To write the scan schema itself, or a projection of it, use Polars:
 ```python
 raster_to_pmtiles(
     input_path, output_path, resolutions=8, *,
-    categorical=False, crs=None,
+    kind=None, categorical=None, crs=None,
 ) -> int
 ```
 
@@ -410,7 +422,8 @@ all resolutions.
 | `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT. |
 | `output_path` | `str \| Path` | — | Destination `.pmtiles` file. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | H3 resolutions to include, e.g. `[5, 6, 7, 8]`. |
-| `categorical` | `bool` | `False` | Encode categorical instead of continuous properties. |
+| `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
+| `categorical` | `bool \| None` | `None` | Older spelling of `kind="categorical"`. |
 | `crs` | `str \| None` | `None` (auto) | Source CRS override. |
 
 ---
@@ -437,7 +450,7 @@ for the selected grid are skipped.
 | `h3_column` | `str \| None` | `None` | Older name of `cell_column`. |
 
 ```python
-(dggs_stream.scan_raster("landcover.tif", 9, categorical=True)
+(dggs_stream.scan_raster("landcover.tif", 9, kind="categorical")
     .filter(pl.col("majority_fraction") > 0.6)
     .select("h3_index", "majority_class")
     .sink_parquet("landcover.parquet"))

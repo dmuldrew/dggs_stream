@@ -19,7 +19,7 @@ lf = dggs_stream.scan_raster("dem.tif", resolutions=[12, 13], grid="s2")
 lf.filter(pl.col("count") > 10).select("s2_index", "mean").collect()
 
 # Any Arrow PyCapsule consumer works too (pyarrow, DuckDB, ...)
-stream = dggs_stream.RasterArrowStream("landcover.tif", 8, categorical=True)
+stream = dggs_stream.RasterArrowStream("landcover.tif", 8, kind="categorical")
 for batch in stream.iter_batches(batch_size=50_000):
     ...
 
@@ -27,6 +27,23 @@ for batch in stream.iter_batches(batch_size=50_000):
 dggs_stream.h3_to_string(0x8828308281FFFFF)          # '8828308281fffff'
 dggs_stream.raster_to_parquet("dem.tif", "dem.parquet", resolutions=8)
 dggs_stream.raster_to_pmtiles("dem.tif", "dem.pmtiles", resolutions=8)
+```
+
+## Same calls as the DuckDB extension
+
+The Python functions use the DuckDB extension's names and options, so a query moves between
+the two unchanged:
+
+```python
+dggs_stream.raster_to_cells("dem.tif", 12, grid="s2", formula="ndvi")
+dggs_stream.raster_to_cells("landcover.tif", 8, kind="categorical")   # or kind="auto"
+dggs_stream.cell_to_lat(cell, grid="s2")
+```
+
+```sql
+SELECT * FROM raster_to_cells('dem.tif', resolution := 12, grid := 's2', formula := 'ndvi');
+SELECT * FROM raster_to_cells('landcover.tif', resolution := 8, kind := 'categorical');
+SELECT cell_to_lat(cell, 's2');
 ```
 
 ## Command line

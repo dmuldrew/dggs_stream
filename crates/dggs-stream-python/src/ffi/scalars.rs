@@ -268,6 +268,29 @@ pub unsafe extern "C" fn dggs_stream_py_resolve_kind(
     }
 }
 
+/// The scan option catalogue (`dggs_stream_core::scan_options`) as JSON:
+/// `{"shared": [name, ...], "python_only": {name: reason}, "duckdb_only": {name: reason}}`.
+/// Free the result with `dggs_stream_py_free_string`.
+#[no_mangle]
+pub extern "C" fn dggs_stream_py_scan_option_catalogue() -> *mut c_char {
+    use dggs_stream_core::scan_options::{
+        DUCKDB_ONLY_SCAN_OPTIONS, PYTHON_ONLY_SCAN_OPTIONS, SHARED_SCAN_OPTIONS,
+    };
+    let reasons = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|(name, why)| ((*name).to_owned(), serde_json::Value::from(*why)))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let json = serde_json::json!({
+        "shared": SHARED_SCAN_OPTIONS,
+        "python_only": reasons(PYTHON_ONLY_SCAN_OPTIONS),
+        "duckdb_only": reasons(DUCKDB_ONLY_SCAN_OPTIONS),
+    });
+    CString::new(json.to_string())
+        .unwrap_or_default()
+        .into_raw()
+}
+
 fn grid_of_code(code: c_int) -> Option<GridKind> {
     GridKind::ALL.into_iter().find(|g| *g as c_int == code)
 }

@@ -37,6 +37,8 @@ pub mod resolution;
 pub mod run_profile;
 /// Engine-neutral grid scalar and utility operations (H3, A5, S2, HEALPix).
 pub mod scalar_ops;
+/// The names of the raster scan options shared by the DuckDB and Python bindings.
+pub mod scan_options;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

@@ -314,3 +314,39 @@ fn test_extension_init_and_registration_completeness() {
         }
     }
 }
+
+/// `raster_to_cells` takes exactly the shared scan options plus the DuckDB-only ones, so an
+/// option added to DuckDB but not Python (or the other way round) fails here or in
+/// `test_option_parity.py` until it is added to both or listed with a reason.
+#[test]
+fn raster_to_cells_options_match_the_shared_catalogue() {
+    use dggs_stream_core::scan_options::{DUCKDB_ONLY_SCAN_OPTIONS, SHARED_SCAN_OPTIONS};
+    use std::collections::BTreeSet;
+
+    install_mock_api();
+    let mut con = MockConnection::default();
+    let con_ptr = &mut con as *mut MockConnection as duckdb_connection;
+    // SAFETY: `con_ptr` points to a live `MockConnection`, as the mock C API expects.
+    unsafe { dggs_stream_duckdb::functions::register_table_function(con_ptr).unwrap() };
+    let tf = con
+        .table_functions
+        .iter()
+        .find(|f| f.name == "raster_to_cells")
+        .unwrap();
+    let registered: BTreeSet<&str> = tf.named_params.keys().map(String::as_str).collect();
+    let expected: BTreeSet<&str> = SHARED_SCAN_OPTIONS
+        .iter()
+        .copied()
+        .chain(DUCKDB_ONLY_SCAN_OPTIONS.iter().map(|(name, _)| *name))
+        .collect();
+    assert_eq!(
+        registered.difference(&expected).collect::<Vec<_>>(),
+        Vec::<&&str>::new(),
+        "registered but not in dggs_stream_core::scan_options"
+    );
+    assert_eq!(
+        expected.difference(&registered).collect::<Vec<_>>(),
+        Vec::<&&str>::new(),
+        "in dggs_stream_core::scan_options but not registered"
+    );
+}

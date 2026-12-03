@@ -129,6 +129,8 @@ The code is in [`run_profile.rs`](../crates/dggs-stream-core/src/run_profile.rs)
 
 | Option | CLI | DuckDB | Python / Polars | DataFusion / SedonaDB | PostgreSQL |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| kind of raster | `-c` / `--categorical` | `kind := 'continuous' \| 'categorical' \| 'auto'` on `raster_to_cells` and the exporters, or the `_continuous_` / `_categorical_` functions | `kind=` (`categorical=True` still accepted) | `_continuous_` / `_categorical_` functions | `_continuous_` / `_categorical_` functions |
+| threads and budgets | `--aggregation-workers`, `--decode-workers` | `workers :=`, `decode_workers :=`, `fetch_workers :=`, `decode_budget_mb :=`, `aggregation_budget_mb :=` | `workers=`, `decode_workers=`, `fetch_workers=`, `decode_budget_mb=`, `aggregation_budget_mb=` | — | — |
 | grid | `--grid` | per-grid functions, or `grid :=` | `grid=` | per-grid functions, a grid-name argument, `with_grid` | per-grid functions |
 | automatic resolution | `-r auto[±N]` | `resolutions := 'auto'` | `resolutions="auto"`, `auto_resolution()` | `'auto'` | `{grid}_auto_resolution()` |
 | transfer mode | `--transfer`, `--interpolation`, `--overlay-weighted`, `--mass-preserve` | `transfer :=`, `interpolation :=`, `overlay_weighted :=`, `mass_preserve :=` | `transfer=`, `interpolation=`, `overlay_weighted=`, `mass_preserve=` | `'transfer=overlay'`-style arguments, `with_transfer` | — |
