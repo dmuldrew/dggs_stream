@@ -467,12 +467,11 @@ impl OnDemandWindows {
                         && cols.end <= c.end
                 })
         });
-        let cap = (!covered).then(|| self.row_cap(tile, bands.len(), budget) as usize);
-        let slot = match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
+        // Move this tile's slot last, evicting the least recently used one for a new tile.
+        match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
             Some(pos) => {
                 let entry = self.tiles.remove(pos);
                 self.tiles.push(entry);
-                self.tiles.last_mut().expect("just pushed")
             }
             None => {
                 if self.tiles.len() == Self::TILES {
@@ -487,9 +486,10 @@ impl OnDemandWindows {
                     window: None,
                     bytes: 0,
                 });
-                self.tiles.last_mut().expect("just pushed")
             }
-        };
+        }
+        let cap = (!covered).then(|| self.row_cap(tile, bands.len(), budget) as usize);
+        let slot = self.tiles.last_mut().expect("selected above");
         if let Some(cap) = cap {
             // Files outside a mosaic's bbox were not checked when the scan started.
             let available = usize::from(tile.reader.metadata.samples_per_pixel.max(1));
