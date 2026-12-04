@@ -394,6 +394,26 @@ fn transfer(c: &mut Criterion) {
             });
         });
     }
+
+    // Ground-area overlay over the same pixels: ellipsoidal span areas on top of
+    // weighted overlay's clipping.
+    let mut config = MultiResolutionConfig::single(8);
+    config.aggregation_workers = Some(1);
+    config.decode_workers = 1;
+    config.transfer = TransferMode::OVERLAY;
+    let drain_ground_area = |config: &MultiResolutionConfig| {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        dggs_stream_core::transfer::scan_ground_area_overlay(reader, config)
+            .unwrap()
+            .map(|row| row.unwrap().2.retained_area_m2())
+            .sum::<f64>()
+    };
+    assert!(drain_ground_area(&config) > 0.0);
+    group.bench_with_input(
+        BenchmarkId::new("ground_area_overlay", "128x128"),
+        &config,
+        |b, config| b.iter(|| black_box(drain_ground_area(config))),
+    );
     group.finish();
 }
 
