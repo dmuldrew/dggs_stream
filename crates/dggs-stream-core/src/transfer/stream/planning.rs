@@ -342,6 +342,7 @@ pub(super) fn plan_tile(
     tile: &TileDescriptor,
     band_count: usize,
     allow_chunk_row_window: bool,
+    decode_budget_bytes: usize,
     blocks: &mut Vec<Block>,
 ) {
     let (width, height) = (tile.reader.metadata.width, tile.reader.metadata.height);
@@ -373,6 +374,13 @@ pub(super) fn plan_tile(
     } else {
         base_window_rows
     };
+    let window_rows = window_rows.min(budget_window_rows(
+        tile,
+        band_count,
+        decode_budget_bytes,
+        margin,
+        matches!(mode, TransferMode::Overlay { .. }),
+    ));
     let mut rows = ((block_pixels / f64::from(width)).floor() as u32).clamp(1, window_rows);
     if rows > chunk_height {
         rows -= rows % chunk_height;
@@ -413,6 +421,55 @@ pub(super) fn plan_tile(
     if let Some(last) = blocks[first..].last_mut() {
         last.last_of_tile = true;
     }
+}
+
+/// Decoded bytes one chunk row of `tile` costs a window over `band_count` bands: the
+/// chunks' native buffers or, for a window widened to `f64` (several bands, an alpha
+/// sample or an internal mask), the `f64` planes the cache keeps for each chunk plus
+/// the window's own `f64` rows.
+pub(super) fn window_bytes_per_chunk_row(tile: &TileDescriptor, band_count: usize) -> usize {
+    let layout = tile.reader.chunk_layout;
+    let across = layout.chunks_across as usize;
+    if super::super::window::supports_native_tiled_window(tile, band_count) {
+        return across.saturating_mul(tile.reader.decoded_chunk_bytes());
+    }
+    let chunk_height = layout.chunk_height as usize;
+    let cached = across
+        .saturating_mul(layout.chunk_width as usize)
+        .saturating_mul(chunk_height);
+    let window = (tile.reader.metadata.width as usize).saturating_mul(chunk_height);
+    cached
+        .saturating_add(window)
+        .saturating_mul(band_count)
+        .saturating_mul(size_of::<f64>())
+}
+
+/// The most rows a window (`margin` rows included) may span so the chunk rows it
+/// reads, plus one chunk of prefetch lookahead, fit `decode_budget_bytes`. An overlay window starts on a chunk row; an
+/// interpolation window's margins may straddle one more. Never below one row: a
+/// chunk row larger than the budget is read whole, so a window holds at most the
+/// larger of the budget and the chunk rows its smallest window reads.
+fn budget_window_rows(
+    tile: &TileDescriptor,
+    band_count: usize,
+    decode_budget_bytes: usize,
+    margin: u32,
+    overlay: bool,
+) -> u32 {
+    let per_row = window_bytes_per_chunk_row(tile, band_count).max(1);
+    // Leave one chunk of the budget for a prefetcher's lookahead.
+    let available = decode_budget_bytes.saturating_sub(tile.reader.decoded_chunk_bytes());
+    let chunk_rows = (available / per_row).max(1);
+    let chunk_rows = if overlay {
+        chunk_rows
+    } else {
+        chunk_rows.saturating_sub(1)
+    };
+    let chunk_height = tile.reader.chunk_layout.chunk_height.max(1) as usize;
+    let rows = chunk_rows
+        .saturating_mul(chunk_height)
+        .min(u32::MAX as usize) as u32;
+    rows.saturating_sub(margin).max(1)
 }
 
 /// Decode settings a run's prefetcher works with.

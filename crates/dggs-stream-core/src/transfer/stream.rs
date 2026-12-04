@@ -402,6 +402,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     tile,
                     bands.len(),
                     allow_chunk_row_window,
+                    config.decode_budget_bytes,
                     &mut blocks,
                 );
             }

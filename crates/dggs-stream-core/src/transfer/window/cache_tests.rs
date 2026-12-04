@@ -2,33 +2,7 @@ use super::*;
 use crate::raster::geotiff::GeoTiffStreamReader;
 
 #[test]
-fn decoded_tiles_within_a_window_respect_budget() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/internal-mask.tif");
-    let tile = TileDescriptor::new(0, GeoTiffStreamReader::open(path).unwrap(), None).unwrap();
-    let selection = BandSelection {
-        band: 1,
-        nodata: None,
-        apply_scale_offset: true,
-    };
-    let mut unbounded = ChunkCache::default();
-    let expected = RowWindow::load(&tile, selection, 0..8, &mut unbounded).unwrap();
-    assert!(unbounded.chunks.len() > 1);
-    let width = tile.reader.metadata.width as i64;
-    for budget in [1, 2048] {
-        let mut cache = ChunkCache::with_budget(budget);
-        let actual = RowWindow::load(&tile, selection, 0..8, &mut cache).unwrap();
-        assert_eq!(cache.chunks.len(), 1);
-        for r in 0..8i64 {
-            for c in 0..width {
-                assert_eq!(actual.get(c, r), expected.get(c, r), "({c}, {r})");
-            }
-        }
-    }
-}
-
-#[test]
-fn native_single_band_budget_evicts_and_matches_unbounded() {
+fn dense_single_band_window_matches_native() {
     use tiff::encoder::TiffEncoder;
     use tiff::tags::Tag;
 
@@ -63,15 +37,15 @@ fn native_single_band_budget_evicts_and_matches_unbounded() {
         nodata: None,
         apply_scale_offset: false,
     };
-    let mut unbounded = ChunkCache::default();
-    let expected = RowWindow::load(&tile, selection, 0..8, &mut unbounded).unwrap();
+    let mut native = ChunkCache::default();
+    let expected = RowWindow::load(&tile, selection, 0..8, &mut native).unwrap();
     assert!(matches!(expected.storage, WindowStorage::TiledNative(_)));
-    assert_eq!(unbounded.chunks.len(), 4);
+    assert_eq!(native.chunks.len(), 4);
 
-    let mut bounded = ChunkCache::with_budget(1);
-    let actual = RowWindow::load(&tile, selection, 0..8, &mut bounded).unwrap();
+    let mut dense = ChunkCache::dense_only();
+    let actual = RowWindow::load(&tile, selection, 0..8, &mut dense).unwrap();
     assert!(matches!(actual.storage, WindowStorage::DenseF64(_)));
-    assert_eq!(bounded.chunks.len(), 1);
+    assert_eq!(dense.chunks.len(), 4);
     for r in 0..8i64 {
         for c in 0..8i64 {
             assert_eq!(actual.get(c, r), expected.get(c, r), "({c}, {r})");
@@ -176,7 +150,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
     };
     let mut native_cache = ChunkCache::default();
     let native_win = RowWindow::load(&t_u8, sel, 0..h, &mut native_cache).unwrap();
-    let mut dense_cache = ChunkCache::with_budget(1);
+    let mut dense_cache = ChunkCache::dense_only();
     let dense_win = RowWindow::load(&t_u8, sel, 0..h, &mut dense_cache).unwrap();
     assert!(matches!(native_win.storage, WindowStorage::TiledNative(_)));
     assert!(matches!(dense_win.storage, WindowStorage::DenseF64(_)));
@@ -214,8 +188,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
         apply_scale_offset: false,
     };
     let nat_win_cat = RowWindow::load(&t_u8, sel_cat, 0..h, &mut ChunkCache::default()).unwrap();
-    let den_win_cat =
-        RowWindow::load(&t_u8, sel_cat, 0..h, &mut ChunkCache::with_budget(1)).unwrap();
+    let den_win_cat = RowWindow::load(&t_u8, sel_cat, 0..h, &mut ChunkCache::dense_only()).unwrap();
     let mut nat_cat = CategoricalAccumulator::default();
     let mut den_cat = CategoricalAccumulator::default();
     assert_eq!(
@@ -251,7 +224,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
     )
     .unwrap();
     let nat_i16 = RowWindow::load(&t_i16, sel_cat, 0..h, &mut ChunkCache::default()).unwrap();
-    let den_i16 = RowWindow::load(&t_i16, sel_cat, 0..h, &mut ChunkCache::with_budget(1)).unwrap();
+    let den_i16 = RowWindow::load(&t_i16, sel_cat, 0..h, &mut ChunkCache::dense_only()).unwrap();
     let (mut a1, mut a2) = (
         ContinuousAccumulator::default(),
         ContinuousAccumulator::default(),
@@ -295,7 +268,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
     )
     .unwrap();
     let nat_f32 = RowWindow::load(&t_f32, sel_cat, 0..h, &mut ChunkCache::default()).unwrap();
-    let den_f32 = RowWindow::load(&t_f32, sel_cat, 0..h, &mut ChunkCache::with_budget(1)).unwrap();
+    let den_f32 = RowWindow::load(&t_f32, sel_cat, 0..h, &mut ChunkCache::dense_only()).unwrap();
     let (mut f1, mut f2) = (
         ContinuousAccumulator::default(),
         ContinuousAccumulator::default(),
@@ -341,7 +314,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
     )
     .unwrap();
     let nat_f64 = RowWindow::load(&t_f64, sel, 0..h, &mut ChunkCache::default()).unwrap();
-    let den_f64 = RowWindow::load(&t_f64, sel, 0..h, &mut ChunkCache::with_budget(1)).unwrap();
+    let den_f64 = RowWindow::load(&t_f64, sel, 0..h, &mut ChunkCache::dense_only()).unwrap();
     let (mut s1, mut s2) = (
         ContinuousAccumulator::default(),
         ContinuousAccumulator::default(),
@@ -418,7 +391,7 @@ fn all_nodata_native_chunks_are_skipped_recycled_and_match_dense() {
     assert!(!native_win.bbox_has_any_data(32.0, 40.0, 0.0, 8.0));
     assert!(!native_win.bbox_has_any_data(f64::NAN, 10.0, 0.0, 4.0));
 
-    let mut dense_cache = ChunkCache::with_budget(1);
+    let mut dense_cache = ChunkCache::dense_only();
     let dense_win = RowWindow::load(&t_f32, sel, 0..h, &mut dense_cache).unwrap();
     assert!(matches!(dense_win.storage, WindowStorage::DenseF64(_)));
     for r in 0..h as usize {

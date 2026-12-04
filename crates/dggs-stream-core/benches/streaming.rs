@@ -414,6 +414,32 @@ fn transfer(c: &mut Criterion) {
         &config,
         |b, config| b.iter(|| black_box(drain_ground_area(config))),
     );
+
+    // A decode budget of three strips: windows are planned two strips tall (one strip
+    // stays free for prefetch lookahead), so overlay runs over many small blocks.
+    let small_budget = 3 * GeoTiffStreamReader::open(&path)
+        .unwrap()
+        .decoded_chunk_bytes();
+    let mut config = MultiResolutionConfig::single(8);
+    config.aggregation_workers = Some(1);
+    config.decode_workers = 1;
+    config.decode_budget_bytes = small_budget;
+    config.transfer = TransferMode::OVERLAY;
+    group.bench_with_input(
+        BenchmarkId::new("overlay_small_budget", "128x128"),
+        &config,
+        |b, config| {
+            b.iter(|| {
+                let reader = GeoTiffStreamReader::open(&path).unwrap();
+                black_box(drain_continuous(reader, config));
+            });
+        },
+    );
+    group.bench_with_input(
+        BenchmarkId::new("ground_area_overlay_small_budget", "128x128"),
+        &config,
+        |b, config| b.iter(|| black_box(drain_ground_area(config))),
+    );
     group.finish();
 }
 
