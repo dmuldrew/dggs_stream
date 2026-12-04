@@ -1,8 +1,10 @@
 //! Physical-area overlay for a single north-up WGS84 raster.
 use super::{
-    cells_in_bbox, pad_block_extent, periodic_longitude_bounds, plan_tile, project_cell_polygons,
-    raw_block_extent, Block, ContainmentMode, OverlapParallelism, ProjectedCell, ProjectedRings,
-    RawBlockExtent, COARSE_CELL_DIAMETER_KM, DIRECT_BATCH_CELLS, MIN_PARALLEL_DIRECT_CELLS,
+    cells_in_bbox, pad_block_extent, periodic_longitude_bounds, plan_run_chunk_misses, plan_tile,
+    project_cell, raw_block_extent, spawn_run_prefetcher, visit_cell_spans, Block, CellRings,
+    CellView, ContainmentMode, GroundAreaClipper, OverlapParallelism, PrefetchSettings,
+    ProjectedRings, RawBlockExtent, SeamRun, COARSE_CELL_DIAMETER_KM, DIRECT_BATCH_CELLS,
+    MIN_PARALLEL_DIRECT_CELLS,
 };
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
@@ -21,11 +23,10 @@ use crate::raster::ground_area::wgs84_pixel_area;
 use crate::raster::mosaic::TileDescriptor;
 use crate::raster::prefetch::PrefetchedChunkReader;
 use crate::run_profile::{Counter, Phase, PhaseTimer};
-use crate::transfer::clip::{visit_ground_area_spans_into, ClipScratch};
-use crate::transfer::window::{chunk_is_absent, BandSelection, ChunkCache, RowWindow};
+use crate::transfer::clip::ClipScratch;
+use crate::transfer::window::{BandSelection, ChunkCache, RowWindow};
 use crate::transfer::TransferMode;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -314,6 +315,10 @@ pub(crate) fn ground_area_overlay_tile<S: GroundAreaStats>(
             }
             block.last_of_tile = false;
             if !block.rows.is_empty() && !block.cols.is_empty() {
+                // Chunk planning reads only blocks with an extent.
+                block.extent = Some(
+                    raw_block_extent(&tile, &block.rows, &block.cols).ok_or_else(invalid_extent)?,
+                );
                 blocks.push(block);
             }
         }
@@ -324,7 +329,10 @@ pub(crate) fn ground_area_overlay_tile<S: GroundAreaStats>(
     let config = config.clone();
     let mut cache = ChunkCache::default();
     let mut prefetcher: Option<PrefetchedChunkReader> = None;
-    let mut prefetch_initialized = false;
+    let mut prefetch_run_end = 0usize;
+    // Masked windows widen samples to f64, so window sizes counted in native chunks
+    // understate them: those rasters keep the byte-limited cache and no prefetcher.
+    let native_window = !tile.reader.metadata.has_internal_mask();
     let mut pending: Vec<BTreeMap<u64, Cell<S>>> = (0..config.resolutions.len())
         .map(|_| BTreeMap::new())
         .collect();
@@ -337,58 +345,38 @@ pub(crate) fn ground_area_overlay_tile<S: GroundAreaStats>(
                 return Some(Ok(row));
             }
             let block = blocks.get(next_block)?.clone();
-            if !prefetch_initialized {
-                prefetch_initialized = true;
-                let layout = tile.reader.chunk_layout;
-                let height = tile.reader.metadata.height;
-                let max_chunk_rows = blocks
-                    .iter()
-                    .filter_map(|b| {
-                        let r = b.rows.start.min(height)..b.rows.end.min(height);
-                        (!r.is_empty()).then(|| {
-                            ((r.end - 1) / layout.chunk_height - r.start / layout.chunk_height + 1)
-                                as usize
-                        })
-                    })
-                    .max()
-                    .unwrap_or(0);
-                let max_window_bytes = max_chunk_rows
-                    .saturating_mul(chunk_cols_across)
-                    .saturating_mul(tile.reader.decoded_chunk_bytes());
-                // Masked windows widen samples to f64, so the native-width estimate
-                // understates them: keep the byte-limited cache for those rasters.
-                // Window chunks stay charged to the prefetcher's decode budget while the
-                // window is read, so the window plus one chunk of lookahead must fit.
-                let native_window = !tile.reader.metadata.has_internal_mask();
-                let lookahead_bytes =
-                    max_window_bytes.saturating_add(tile.reader.decoded_chunk_bytes());
-                if native_window && lookahead_bytes <= config.decode_budget_bytes {
+            if next_block >= prefetch_run_end {
+                cache.clear_and_recycle(prefetcher.as_ref());
+                prefetcher = None;
+                let (misses, blocks_covered, max_window_chunks) = plan_run_chunk_misses(
+                    &tile,
+                    &blocks[next_block..],
+                    &[1],
+                    config.transfer,
+                    config.grid,
+                    0,
+                    &config.sampling,
+                );
+                prefetch_run_end = next_block + blocks_covered;
+                let window_fits = max_window_chunks
+                    .saturating_add(1)
+                    .saturating_mul(tile.reader.decoded_chunk_bytes().max(1))
+                    <= config.decode_budget_bytes;
+                if native_window && window_fits {
                     cache = ChunkCache::default();
-                    let misses = plan_chunk_misses(&tile, &blocks);
-                    if !misses.is_empty()
-                        && (tile.reader.is_remote()
-                            || (config.decode_workers > 1 && misses.len() > 2))
-                    {
-                        let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
-                        let budget_chunks = (config.decode_budget_bytes / chunk_bytes).max(16);
-                        let target_lookahead = chunk_cols_across
-                            .max(config.prefetch_chunks)
-                            .max(config.decode_workers * 4)
-                            .min(512);
-                        let queue_cap = target_lookahead
-                            .min(budget_chunks)
-                            .min(misses.len())
-                            .max(16);
-                        prefetcher = Some(PrefetchedChunkReader::spawn_with_budget(
-                            tile.reader.clone(),
-                            misses,
-                            queue_cap,
-                            config.decode_workers,
-                            config.fetch_workers,
-                            config.decode_budget_bytes,
-                            config.profile.clone(),
-                        ));
-                    }
+                    prefetcher = spawn_run_prefetcher(
+                        &tile,
+                        misses,
+                        max_window_chunks,
+                        chunk_cols_across,
+                        &PrefetchSettings {
+                            decode_budget_bytes: config.decode_budget_bytes,
+                            decode_workers: config.decode_workers,
+                            fetch_workers: config.fetch_workers,
+                            prefetch_chunks: config.prefetch_chunks,
+                            profile: config.profile.as_ref(),
+                        },
+                    );
                 } else {
                     cache = ChunkCache::with_budget(config.decode_budget_bytes);
                 }
@@ -441,48 +429,6 @@ pub(crate) fn ground_area_overlay_tile<S: GroundAreaStats>(
     }))
 }
 
-fn plan_chunk_misses(tile: &TileDescriptor, run_blocks: &[Block]) -> Vec<u32> {
-    let meta = &tile.reader.metadata;
-    let (width, height) = (meta.width, meta.height);
-    let layout = tile.reader.chunk_layout;
-    let alpha_index = meta
-        .alpha_sample
-        .map(usize::from)
-        .filter(|&a| a < usize::from(meta.samples_per_pixel.max(1)));
-    let mut cached: FxHashSet<u32> = FxHashSet::default();
-    let mut misses = Vec::new();
-    for block in run_blocks {
-        let rows = block.rows.start.min(height)..block.rows.end.min(height);
-        let cols = block.cols.start.min(width)..block.cols.end.min(width);
-        if rows.is_empty() || cols.is_empty() || width == 0 {
-            continue;
-        }
-        let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
-        let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
-        cached.retain(|&index| {
-            let chunk_row = index / layout.chunks_across;
-            let chunk_col = index % layout.chunks_across;
-            chunk_rows.contains(&chunk_row) && chunk_cols.contains(&chunk_col)
-        });
-        for chunk_row in chunk_rows {
-            for chunk_col in chunk_cols.clone() {
-                let index = chunk_row * layout.chunks_across + chunk_col;
-                let bounds = layout.get_chunk_bounds(index, width, height);
-                if bounds.width == 0 || bounds.height == 0 {
-                    continue;
-                }
-                if chunk_is_absent(&tile.reader, index, &[0], alpha_index) {
-                    continue;
-                }
-                if cached.insert(index) {
-                    misses.push(index);
-                }
-            }
-        }
-    }
-    misses
-}
-
 struct Cell<S> {
     stats: S,
     covered_m2: f64,
@@ -517,7 +463,7 @@ struct GroundAreaCtx<'a> {
 #[derive(Default)]
 struct GroundAreaWorkerScratch {
     clip: ClipScratch,
-    seam_pixels: Vec<((i64, i64), f64, f64)>,
+    seam_runs: Vec<SeamRun<(f64, f64)>>,
 }
 
 #[derive(Default)]
@@ -535,164 +481,86 @@ enum GroundAreaOutcome<S> {
     Invalid(DggsStreamError),
 }
 
+fn invalid_extent() -> DggsStreamError {
+    DggsStreamError::InvalidParameter("invalid WGS84 overlay extent".into())
+}
+
+fn unrepresentable_boundary(id: u64) -> DggsStreamError {
+    DggsStreamError::InvalidParameter(format!(
+        "ground-area overlay cannot represent the boundary of cell {id:x} in longitude/latitude"
+    ))
+}
+
+fn overflow() -> DggsStreamError {
+    DggsStreamError::InvalidParameter("overflow in ground-area overlay statistics".into())
+}
+
 fn clip_and_accumulate_ground_area_cell<S: GroundAreaStats>(
     id: u64,
     ctx: &GroundAreaCtx<'_>,
     scratch: &mut GroundAreaWorkerScratch,
 ) -> GroundAreaOutcome<S> {
+    let view = CellView {
+        grid: ctx.grid,
+        tile: ctx.tile,
+        window: ctx.window,
+        longitude_bounds: ctx.longitude,
+        rows: ctx.rows,
+        cols: ctx.cols.clone(),
+    };
     let mut rings = ProjectedRings::default();
-    let copies = match project_cell_polygons(ctx.grid, id, ctx.tile, ctx.longitude, &mut rings) {
-        ProjectedCell::Polygons { count } => count,
-        ProjectedCell::Pole | ProjectedCell::Failed => {
-            return GroundAreaOutcome::Invalid(DggsStreamError::InvalidParameter(format!(
-                    "ground-area overlay cannot represent the boundary of cell {id:x} in longitude/latitude"
-                )));
+    let (copies, end_row) = match project_cell(&view, id, !ctx.need_coverage, &mut rings) {
+        CellRings::Ready { copies, end_row } => (copies, end_row),
+        CellRings::NoData { end_row } => return GroundAreaOutcome::NoDataOnly { end_row },
+        CellRings::Empty => return GroundAreaOutcome::Empty,
+        CellRings::Pole | CellRings::Failed => {
+            return GroundAreaOutcome::Invalid(unrepresentable_boundary(id))
         }
     };
-    if copies == 0 {
-        return GroundAreaOutcome::Empty;
-    }
-
-    let mut last_row = f64::NEG_INFINITY;
-    let mut any_data = false;
-    let check_data = !ctx.need_coverage;
-    for copy in 0..copies {
-        let poly = rings.ring(copy);
-        let mut min_x = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &(x, y) in poly {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
-            last_row = last_row.max(y);
-        }
-        if !any_data {
-            let bx0 = min_x.max(f64::from(ctx.cols.start));
-            let bx1 = max_x.min(f64::from(ctx.cols.end));
-            let by0 = min_y.max(ctx.rows.0 as f64);
-            let by1 = max_y.min(ctx.rows.1 as f64);
-            if bx0 < bx1
-                && by0 < by1
-                && (!check_data || ctx.window.bbox_has_any_data(bx0, bx1, by0, by1))
-            {
-                any_data = true;
-            }
-        }
-    }
-    let end_row = last_row.ceil() as i64;
-    if !any_data {
-        return GroundAreaOutcome::NoDataOnly { end_row };
-    }
 
     let mut stats = S::default();
     let mut covered_m2 = 0.0f64;
     let mut touched = false;
-
-    if copies == 1 {
-        let mut span_error: Option<DggsStreamError> = None;
-        let completed = visit_ground_area_spans_into(
-            rings.ring(0),
-            ctx.rows,
-            ctx.width,
-            ctx.gt,
-            ctx.row_areas,
-            &mut scratch.clip,
-            |r, c0, c1, fraction, m2| {
-                let c0 = c0.max(i64::from(ctx.cols.start));
-                let c1 = c1.min(i64::from(ctx.cols.end));
-                if c0 >= c1 {
-                    return true;
-                }
-                touched = true;
-                let row_off = (r - ctx.rows.0) as usize;
-                if fraction == 1.0 && (c1 - c0) >= 4 && ctx.bbox.is_none() {
-                    match stats.add_whole_pixels(ctx.window, row_off, c0 as usize..c1 as usize, m2)
-                    {
-                        Ok(true) => {
-                            covered_m2 += (c1 - c0) as f64 * m2;
-                            if !stats.is_finite() {
-                                span_error = Some(DggsStreamError::InvalidParameter(
-                                    "overflow in ground-area overlay statistics".into(),
-                                ));
-                                return false;
-                            }
+    let mut span_error: Option<DggsStreamError> = None;
+    let mut clipper = GroundAreaClipper {
+        rows: ctx.rows,
+        width: ctx.width,
+        gt: ctx.gt,
+        row_areas: ctx.row_areas,
+        scratch: &mut scratch.clip,
+    };
+    let completed = visit_cell_spans(
+        &mut clipper,
+        &rings,
+        copies,
+        ctx.rows.0,
+        &mut scratch.seam_runs,
+        |r, c0, c1, (fraction, m2)| {
+            let c0 = c0.max(i64::from(ctx.cols.start));
+            let c1 = c1.min(i64::from(ctx.cols.end));
+            if c0 >= c1 {
+                return true;
+            }
+            let row_off = (r - ctx.rows.0) as usize;
+            if fraction == 1.0 && (c1 - c0) >= 4 && ctx.bbox.is_none() {
+                match stats.add_whole_pixels(ctx.window, row_off, c0 as usize..c1 as usize, m2) {
+                    Ok(true) => {
+                        touched = true;
+                        covered_m2 += (c1 - c0) as f64 * m2;
+                        if stats.is_finite() {
                             return true;
                         }
-                        Ok(false) => {}
-                        Err(err) => {
-                            span_error = Some(err);
-                            return false;
-                        }
+                        span_error = Some(overflow());
+                        return false;
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        span_error = Some(err);
+                        return false;
                     }
                 }
-                for c in c0..c1 {
-                    if let Some(bbox) = ctx.bbox {
-                        let (lon, lat) = ctx.gt.pixel_to_coord(c as f64 + 0.5, r as f64 + 0.5);
-                        if !is_point_in_bbox(wrap_lon_180(lon), lat, Some(bbox)) {
-                            continue;
-                        }
-                    }
-                    covered_m2 += m2;
-                    if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
-                        if let Err(err) =
-                            stats.add_overlap(value, fraction.min(1.0), m2, ctx.remapper)
-                        {
-                            span_error = Some(err);
-                            return false;
-                        }
-                        if !stats.is_finite() {
-                            span_error = Some(DggsStreamError::InvalidParameter(
-                                "overflow in ground-area overlay statistics".into(),
-                            ));
-                            return false;
-                        }
-                    }
-                }
-                true
-            },
-        );
-        if let Some(err) = span_error {
-            return GroundAreaOutcome::Invalid(err);
-        }
-        if !completed {
-            return GroundAreaOutcome::Invalid(DggsStreamError::InvalidParameter(format!(
-                "ground-area overlay cannot represent the boundary of cell {id:x} in longitude/latitude"
-            )));
-        }
-    } else {
-        scratch.seam_pixels.clear();
-        for copy in 0..copies {
-            let completed = visit_ground_area_spans_into(
-                rings.ring(copy),
-                ctx.rows,
-                ctx.width,
-                ctx.gt,
-                ctx.row_areas,
-                &mut scratch.clip,
-                |r, c0, c1, fraction, m2| {
-                    for c in c0..c1 {
-                        scratch.seam_pixels.push(((r, c), fraction, m2));
-                    }
-                    true
-                },
-            );
-            if !completed {
-                return GroundAreaOutcome::Invalid(DggsStreamError::InvalidParameter(format!(
-                    "ground-area overlay cannot represent the boundary of cell {id:x} in longitude/latitude"
-                )));
             }
-        }
-        if !scratch.seam_pixels.is_empty() {
-            scratch.seam_pixels.sort_unstable_by_key(|p| p.0);
-            let mut iter = scratch.seam_pixels.drain(..).peekable();
-            while let Some(((r, c), mut fraction, mut m2)) = iter.next() {
-                while let Some((_, f, a)) = iter.next_if(|p| p.0 == (r, c)) {
-                    fraction += f;
-                    m2 += a;
-                }
+            for c in c0..c1 {
                 if let Some(bbox) = ctx.bbox {
                     let (lon, lat) = ctx.gt.pixel_to_coord(c as f64 + 0.5, r as f64 + 0.5);
                     if !is_point_in_bbox(wrap_lon_180(lon), lat, Some(bbox)) {
@@ -701,20 +569,26 @@ fn clip_and_accumulate_ground_area_cell<S: GroundAreaStats>(
                 }
                 touched = true;
                 covered_m2 += m2;
-                let row_off = (r - ctx.rows.0) as usize;
                 if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
                     if let Err(err) = stats.add_overlap(value, fraction.min(1.0), m2, ctx.remapper)
                     {
-                        return GroundAreaOutcome::Invalid(err);
+                        span_error = Some(err);
+                        return false;
                     }
                     if !stats.is_finite() {
-                        return GroundAreaOutcome::Invalid(DggsStreamError::InvalidParameter(
-                            "overflow in ground-area overlay statistics".into(),
-                        ));
+                        span_error = Some(overflow());
+                        return false;
                     }
                 }
             }
-        }
+            true
+        },
+    );
+    if let Some(err) = span_error {
+        return GroundAreaOutcome::Invalid(err);
+    }
+    if !completed {
+        return GroundAreaOutcome::Invalid(unrepresentable_boundary(id));
     }
 
     if !touched || (!ctx.need_coverage && stats.retained_area_m2() == 0.0) {
@@ -770,11 +644,7 @@ fn scan_block<S: GroundAreaStats>(
     let longitude = periodic_longitude_bounds(tile);
     let raw_extents: Vec<RawBlockExtent> = columns
         .iter()
-        .map(|cols| {
-            raw_block_extent(tile, &block.rows, cols).ok_or_else(|| {
-                DggsStreamError::InvalidParameter("invalid WGS84 overlay extent".into())
-            })
-        })
+        .map(|cols| raw_block_extent(tile, &block.rows, cols).ok_or_else(invalid_extent))
         .collect::<Result<_>>()?;
 
     let ctx = GroundAreaCtx {
@@ -830,9 +700,7 @@ fn scan_block<S: GroundAreaStats>(
                     cell.covered_m2 += covered_m2;
                     cell.stats.merge(&stats);
                     if !cell.stats.is_finite() {
-                        return Err(DggsStreamError::InvalidParameter(
-                            "overflow in ground-area overlay statistics".into(),
-                        ));
+                        return Err(overflow());
                     }
                 }
             }
@@ -1029,11 +897,13 @@ mod tests {
             .collect();
         image.write_data(&pixels).unwrap();
 
-        let run = |workers: Option<usize>| {
+        let run_reading = |workers: Option<usize>, decode_workers: usize, budget: usize| {
             let reader = GeoTiffStreamReader::open(file.path()).unwrap();
             let mut cfg = MultiResolutionConfig::single(9);
             cfg.transfer = TransferMode::OVERLAY;
             cfg.aggregation_workers = workers;
+            cfg.decode_workers = decode_workers;
+            cfg.decode_budget_bytes = budget;
             let mut cells = BTreeMap::new();
             for row in scan_ground_area_overlay(reader, &cfg).unwrap() {
                 let (res, id, acc) = row.unwrap();
@@ -1042,7 +912,22 @@ mod tests {
             cells
         };
 
+        let run = |workers| run_reading(workers, 1, 256 << 20);
+
         let serial = run(Some(1));
+        // The four strips read through the prefetcher, and through a decode budget
+        // too small for a window (the byte-limited cache), give the same cells.
+        let prefetched = run_reading(Some(1), 4, 256 << 20);
+        let tight = run_reading(Some(1), 4, 1);
+        assert_eq!(prefetched.len(), serial.len());
+        assert_eq!(tight.len(), serial.len());
+        for (k, a) in &serial {
+            for other in [&prefetched[k], &tight[k]] {
+                assert_eq!(a.pixel_count(), other.pixel_count());
+                assert_eq!(a.retained_area_m2(), other.retained_area_m2());
+                assert_eq!(a.area_weighted_sum(), other.area_weighted_sum());
+            }
+        }
         let dedicated = run(Some(4));
         let ambient = run(None);
         assert!(!serial.is_empty());

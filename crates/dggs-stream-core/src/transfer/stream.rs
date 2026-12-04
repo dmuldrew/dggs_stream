@@ -1,6 +1,7 @@
 //! The streaming driver of the `interpolate` and `overlay` transfer modes.
 
 mod accumulators;
+mod cell_clip;
 mod edges;
 mod geometry;
 mod ground_area;
@@ -31,14 +32,18 @@ use crate::scalar_ops::{
     grid_polygon_to_cells_wkb_into, ContainmentMode, PolygonToCellsError,
     POLYGON_TO_CELLS_MAX_CELLS,
 };
+use cell_clip::{
+    project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, OverlapClipper, SeamRun,
+};
 use geometry::{
     cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,
-    project_cell_polygons, to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons,
-    wraps_longitude, ProjectedCell, ProjectedRings,
+    to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
+    ProjectedRings,
 };
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
-    plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, WindowCols,
+    plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, spawn_run_prefetcher,
+    PrefetchSettings, WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
@@ -692,38 +697,19 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 &self.sampling,
             );
             self.prefetch_run_end = block_idx + blocks_covered;
-            let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
-            // Window chunks stay charged to the decode budget while the window is read,
-            // so prefetch only when the largest window plus one chunk of lookahead fits:
-            // then the chunk a window waits for can always be reserved. Otherwise read
-            // serially, holding only the window's chunks.
-            let window_fits = max_window_chunks
-                .saturating_add(1)
-                .saturating_mul(chunk_bytes)
-                <= self.decode_budget_bytes;
-            if !misses.is_empty()
-                && window_fits
-                && (tile.reader.is_remote() || (self.decode_workers > 1 && misses.len() > 2))
-            {
-                let budget_chunks = (self.decode_budget_bytes / chunk_bytes).max(16);
-                let target_lookahead = (tile.reader.chunk_layout.chunks_across as usize)
-                    .max(self.prefetch_chunks)
-                    .max(self.decode_workers * 4)
-                    .min(512);
-                let queue_cap = target_lookahead
-                    .min(budget_chunks)
-                    .min(misses.len())
-                    .max(16);
-                self.prefetcher = Some(PrefetchedChunkReader::spawn_with_budget(
-                    tile.reader.clone(),
-                    misses,
-                    queue_cap,
-                    self.decode_workers,
-                    self.fetch_workers,
-                    self.decode_budget_bytes,
-                    self.profile.clone(),
-                ));
-            }
+            self.prefetcher = spawn_run_prefetcher(
+                tile,
+                misses,
+                max_window_chunks,
+                tile.reader.chunk_layout.chunks_across as usize,
+                &PrefetchSettings {
+                    decode_budget_bytes: self.decode_budget_bytes,
+                    decode_workers: self.decode_workers,
+                    fetch_workers: self.fetch_workers,
+                    prefetch_chunks: self.prefetch_chunks,
+                    profile: self.profile.as_ref(),
+                },
+            );
         }
         match &block.extent {
             None => self.record_failures(1)?,
