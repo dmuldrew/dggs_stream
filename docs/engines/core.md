@@ -657,7 +657,12 @@ that much instead. Window chunks stay charged while the window is read, so a run
 blocks prefetches only when its largest window plus one chunk of lookahead fits the
 budget; otherwise it reads serially, holding only the window's chunks. A widened
 window's `f64` copies stay resident after the prefetcher recycles their raw buffers,
-so they come out of the prefetcher's share of the budget. Results match
+so they come out of the prefetcher's share of the budget. Interpolation samples
+beyond a window's margin (sub-cell sampling, or a stencil reaching into a
+neighbouring file) are read through windows of their own for the rest of the block.
+Those windows reuse chunks the block's window already decoded, span no more chunk
+rows than the budget the block's window leaves, and are charged to the prefetcher's
+budget, holding back its lookahead, until the block ends. Results match
 the single-worker scan, and a smaller budget changes only the block sizes.
 
 ### Partitioned scans

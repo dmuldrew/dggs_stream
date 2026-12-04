@@ -291,6 +291,17 @@ impl PrefetchedChunkReader {
         self.budget.release(bytes);
     }
 
+    /// Charge `bytes` held outside the queue to the decode budget; see
+    /// [`DecodeBudget::charge`]. Return them with [`Self::release`].
+    pub fn charge(&self, bytes: usize) {
+        self.budget.charge(bytes);
+    }
+
+    /// Bytes the decode budget allows.
+    pub fn decode_budget_limit(&self) -> usize {
+        self.budget.limit()
+    }
+
     /// Decoded-buffer bytes charged now.
     pub fn charged_decoded_bytes(&self) -> usize {
         self.budget.used_bytes()

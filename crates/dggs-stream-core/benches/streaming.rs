@@ -466,6 +466,52 @@ fn transfer(c: &mut Criterion) {
             });
         },
     );
+    // Supersampled interpolation over two such files side by side, under the same
+    // budget: the outer samples of cells near the shared edge lie in the other file,
+    // and are read through on-demand windows.
+    let east = tiled_dir.path().join("east.tif");
+    helpers::write_tiled(
+        &east,
+        (512, 512),
+        (64, 64),
+        helpers::Crs::Geographic {
+            lon: -122.45 + 0.512,
+            lat: 37.80,
+            pixel_deg: 0.001,
+        },
+        "-9999",
+        |col, row| ((col * 5 + row * 3) % 4096) as f32,
+    );
+    let paths = vec![tiled.clone(), east];
+    let budget = config.decode_budget_bytes;
+    let mut config = MultiResolutionConfig::single(6);
+    config.aggregation_workers = Some(1);
+    config.decode_workers = 1;
+    config.decode_budget_bytes = budget;
+    config.sampling = SamplingPattern::rgss();
+    config.transfer = TransferMode::Interpolate(Interpolation::Bilinear);
+    let drain_mosaic = |config: &MultiResolutionConfig| {
+        use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
+        let mosaic = std::sync::Arc::new(
+            MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap(),
+        );
+        let mut stream = MultiScanHorizonStreamer::new_mosaic(mosaic, config).unwrap();
+        let mut cells = 0usize;
+        loop {
+            let batch = stream.fetch_next_batch(1024).unwrap();
+            if batch.is_empty() {
+                break cells;
+            }
+            cells += batch.len();
+        }
+    };
+    assert!(drain_mosaic(&config) > 0);
+    group.throughput(Throughput::Elements(2 * 512 * 512));
+    group.bench_with_input(
+        BenchmarkId::new("interpolate_supersampled_mosaic_small_budget", "2x512x512"),
+        &config,
+        |b, config| b.iter(|| black_box(drain_mosaic(config))),
+    );
     group.finish();
 }
 

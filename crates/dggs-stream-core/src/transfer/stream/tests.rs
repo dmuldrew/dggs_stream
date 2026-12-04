@@ -1,5 +1,5 @@
 use super::planning::{widened_window_bytes, window_bytes_per_chunk_row};
-use super::workers::{row_bands, sample_owner};
+use super::workers::{row_bands, sample_owner, DeferredBudget};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
@@ -1021,6 +1021,78 @@ fn row_bands_keep_each_on_demand_window_within_the_row_budget() {
         vec![0..1, 1..2]
     );
     assert!(row_bands(&[], Interpolation::Nearest, 8).is_empty());
+}
+
+#[test]
+fn deferred_windows_share_the_block_windows_chunks() {
+    // One strip: the block's window, rows 0-1, decodes all eight rows.
+    let raster = geographic_raster(8, 8, (0.0, 2.0), (0.25, 0.25), |c, r| (r * 8 + c) as f32);
+    let mosaic =
+        MosaicReader::open(&[raster.path().to_owned()], None, None, OverlapRule::First).unwrap();
+    let tile = &mosaic.tiles[0];
+    let sel = BandSelection {
+        band: 1,
+        nodata: None,
+        apply_scale_offset: false,
+    };
+    let mut main = ChunkCache::default();
+    RowWindow::load(tile, sel, 0..2, &mut main).unwrap();
+    let budget = |main_tile| DeferredBudget {
+        prefetcher: None,
+        serial_bytes_left: usize::MAX,
+        main_tile,
+        main_cache: &main,
+    };
+
+    // Rows 6-7 lie outside that window but inside its strip: no second decode.
+    let profile = crate::run_profile::RunProfile::new();
+    let mut on_demand = OnDemandWindows::new(Some(Arc::clone(&profile)));
+    let window = on_demand
+        .window(tile, &[1], sel, 6..8, 0..8, &budget(tile.tile_idx))
+        .unwrap();
+    assert_eq!(window.get(3, 7), Some(59.0));
+    assert_eq!(profile.report().decoded_bytes, 0);
+    assert_eq!(on_demand.held_bytes(), 0, "the shared strip is the block's");
+    on_demand.release(None);
+
+    // Without the block's chunks, the strip is decoded again and counted.
+    let window = on_demand
+        .window(tile, &[1], sel, 6..8, 0..8, &budget(usize::MAX))
+        .unwrap();
+    assert_eq!(window.get(3, 7), Some(59.0));
+    assert!(profile.report().decoded_bytes > 0);
+    assert!(on_demand.held_bytes() > 0);
+    on_demand.release(None);
+    assert_eq!(on_demand.held_bytes(), 0);
+}
+
+#[test]
+fn deferred_windows_span_no_more_rows_than_the_budget_left() {
+    let raster = geographic_raster(8, 64, (0.0, 16.0), (0.25, 0.25), |_, _| 1.0);
+    let mosaic =
+        MosaicReader::open(&[raster.path().to_owned()], None, None, OverlapRule::First).unwrap();
+    let tile = &mosaic.tiles[0];
+    let main = ChunkCache::default();
+    let on_demand = OnDemandWindows::new(None);
+    let cap = |bytes_left| {
+        on_demand.row_cap(
+            tile,
+            1,
+            &DeferredBudget {
+                prefetcher: None,
+                serial_bytes_left: bytes_left,
+                main_tile: usize::MAX,
+                main_cache: &main,
+            },
+        )
+    };
+    let chunk_height = i64::from(tile.reader.chunk_layout.chunk_height);
+    let per_row = window_bytes_per_chunk_row(tile, 1);
+    // With the budget spent, one row; with room for a chunk row, that chunk row; with
+    // plenty, the value cap of an ordinary window.
+    assert_eq!(cap(0), 1);
+    assert_eq!(cap(per_row), chunk_height.min(cap(usize::MAX)));
+    assert!(cap(usize::MAX) >= 16);
 }
 
 #[test]
