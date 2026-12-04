@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Ground-area overlay (`scan_ground_area_overlay`, `scan_ground_area_categorical_overlay` and the `ground_area` overlay of every engine) now runs through `TransferStream`, the driver of ordinary overlay, instead of its own block loop: its clipped spans also carry their ellipsoidal area, and `AreaAccumulator` and `CategoricalAreaAccumulator` implement `TransferAccumulator`. Results are unchanged up to floating-point summation order, as are the options it refuses. It now reads chunks as ordinary overlay does, holding only the current window's chunks, instead of a byte-limited cache.
 - **Breaking (Rust API):** `crs::ntv2::Ntv2Grid` describes a whole file: its extent fields (`south`, `north`, `east`, `west`, steps, `rows`, `columns`) and `node` moved to `Ntv2Subgrid`, reached through `Ntv2Grid::subgrids()`. `CrsTransformer::Proj4` has a new `grid` field; code that builds the variant or matches it without `..` must add it.
 
 ### Deprecated
