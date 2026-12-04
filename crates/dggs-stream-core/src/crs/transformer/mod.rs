@@ -23,6 +23,7 @@ use proj_tokens::{fast_path_accepts, parse_opt_f64};
 pub use tm::TmCertificate;
 
 use crate::error::{DggsStreamError, Result};
+use crate::raster::http_range::RemoteSourceFactory;
 use proj4rs::proj::Proj;
 
 const WGS84_A: f64 = 6378137.0; // WGS84 semi-major axis in meters
@@ -133,14 +134,6 @@ pub enum CrsTransformer {
     },
 }
 
-/// Whether a CRS override names a datum grid file (`+nadgrids=` other than
-/// `@null`). [`CrsTransformer::from_proj_string`] reads such a file from the
-/// local file system with the process's permissions, so engines that confine
-/// file access elsewhere can refuse these overrides.
-pub fn names_grid_file(crs: &str) -> bool {
-    grid::nadgrids_value(crs).is_some_and(grid::requests_grid)
-}
-
 /// The EPSG code a CRS override names (`EPSG:4326`, `epsg: 4326`, `4326`), as
 /// [`CrsTransformer::from_crs_or_epsg`] reads it, or `None` for other text such
 /// as a PROJ string.
@@ -193,6 +186,17 @@ impl CrsTransformer {
 
     /// Create a transformer from an optional EPSG code or PROJ string
     pub fn from_crs_or_epsg(epsg: Option<u32>, proj_str: Option<&str>) -> Result<Self> {
+        Self::from_crs_or_epsg_with(epsg, proj_str, None)
+    }
+
+    /// [`Self::from_crs_or_epsg`], reading a grid file the PROJ string names
+    /// (`+nadgrids=<file>`) through `grid_source` when one is given, as the
+    /// raster it describes was read, instead of from the local file system.
+    pub fn from_crs_or_epsg_with(
+        epsg: Option<u32>,
+        proj_str: Option<&str>,
+        grid_source: Option<&RemoteSourceFactory>,
+    ) -> Result<Self> {
         let parsed_epsg = proj_str.and_then(parse_epsg_code);
 
         let effective_epsg = epsg.or(parsed_epsg);
@@ -202,7 +206,7 @@ impl CrsTransformer {
         }
 
         if let Some(s) = proj_str {
-            return Self::from_proj_string(s);
+            return Self::from_proj_string_with(s, grid_source);
         }
 
         Err(DggsStreamError::CrsNotDetected(
@@ -315,6 +319,15 @@ impl CrsTransformer {
 
     /// Construct from arbitrary PROJ string to WGS84
     pub fn from_proj_string(src_proj: &str) -> Result<Self> {
+        Self::from_proj_string_with(src_proj, None)
+    }
+
+    /// [`Self::from_proj_string`], reading a grid file it names through
+    /// `grid_source` when one is given.
+    pub fn from_proj_string_with(
+        src_proj: &str,
+        grid_source: Option<&RemoteSourceFactory>,
+    ) -> Result<Self> {
         let trimmed = src_proj.trim();
 
         // Plain EPSG:NNNN or bare integer check
@@ -339,7 +352,7 @@ impl CrsTransformer {
         // such as `+datum=OSGB36`) are applied by proj4rs. Grid shifts come
         // from an explicitly named local NTv2 file; none are bundled.
         if let Some(value) = grid::nadgrids_value(trimmed).filter(|v| grid::requests_grid(v)) {
-            let (datum_grid, definition) = grid::prepare(trimmed, value)?;
+            let (datum_grid, definition) = grid::prepare(trimmed, value, grid_source)?;
             return Self::proj4(trimmed, &definition, Some(datum_grid));
         }
         if tokens.get("datum").map(|s| s.as_str()) == Some("nad27") {

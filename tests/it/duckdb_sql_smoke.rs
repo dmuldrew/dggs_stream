@@ -1462,3 +1462,141 @@ fn real_sql_generic_cell_scalars_match_the_grid_prefixed_ones() {
         assert!(err.contains(needle), "{sql}: {err}");
     }
 }
+
+/// A one-subgrid NTv2 file from Clarke 1866 to GRS80 over 0..2 degrees north
+/// and east, shifting every point by `shift_seconds` north and west.
+fn constant_ntv2_grid(shift_seconds: f32) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut record = |key: &str, value: [u8; 8]| {
+        let mut k = [b' '; 8];
+        k[..key.len()].copy_from_slice(key.as_bytes());
+        data.extend_from_slice(&k);
+        data.extend_from_slice(&value);
+    };
+    let int = |v: u32| {
+        let mut b = [0; 8];
+        b[..4].copy_from_slice(&v.to_le_bytes());
+        b
+    };
+    let text = |s: &str| {
+        let mut b = [b' '; 8];
+        b[..s.len()].copy_from_slice(s.as_bytes());
+        b
+    };
+    record("NUM_OREC", int(11));
+    record("NUM_SREC", int(11));
+    record("NUM_FILE", int(1));
+    record("GS_TYPE", text("SECONDS"));
+    record("VERSION", text("TEST"));
+    record("SYSTEM_F", text("NAD27"));
+    record("SYSTEM_T", text("NAD83"));
+    for (key, value) in [
+        ("MAJOR_F", 6378206.4),
+        ("MINOR_F", 6356583.8),
+        ("MAJOR_T", 6378137.0),
+        ("MINOR_T", 6356752.314140356),
+    ] {
+        record(key, f64::to_le_bytes(value));
+    }
+    record("SUB_NAME", text("ALL"));
+    record("PARENT", text("NONE"));
+    record("CREATED", text("20261204"));
+    record("UPDATED", text("20261204"));
+    // Longitudes are positive west, in seconds.
+    for (key, value) in [
+        ("S_LAT", 0.0),
+        ("N_LAT", 7200.0),
+        ("E_LONG", -7200.0),
+        ("W_LONG", 0.0),
+        ("LAT_INC", 3600.0),
+        ("LONG_INC", 3600.0),
+    ] {
+        record(key, f64::to_le_bytes(value));
+    }
+    record("GS_COUNT", int(9));
+    for _ in 0..9 {
+        for v in [shift_seconds, shift_seconds, 0.0, 0.0] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    data.extend_from_slice(b"END     ");
+    data.extend_from_slice(&[0; 8]);
+    data
+}
+
+/// With `dggs_stream_use_duckdb_fs`, a `+nadgrids` grid file is read through
+/// DuckDB's file system like the raster, so `allowed_directories` governs it.
+#[test]
+#[ignore = "requires DuckDB CLI 2.0 and the v1.5.6-API cdylib"]
+fn real_sql_v156_grid_files_follow_duckdb_file_access() {
+    if std::env::var("DUCKDB_VERSION").as_deref() != Ok("v1.5.6") {
+        eprintln!("skipping: packaged library is not the v1.5.6-API build");
+        return;
+    }
+    let duckdb = DuckDbHarness::new();
+    let rasters = duckdb.path("rasters");
+    std::fs::create_dir(&rasters).unwrap();
+    let tif = rasters.join("dem.tif");
+    helpers::TestGeoTiffBuilder::new(20, 20)
+        .origin(0.5, 1.5)
+        .pixel_size(0.01)
+        .with_geokeys(false)
+        .write_f32_fn(&tif, |x, y| (x + 20 * y) as f32)
+        .unwrap();
+    let grid = constant_ntv2_grid(36.0);
+    let inside = rasters.join("shift.gsb");
+    std::fs::write(&inside, &grid).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("shift.gsb");
+    std::fs::write(&outside, &grid).unwrap();
+
+    let scan = |settings: &str, crs: &str| {
+        format!(
+            "{settings} SELECT string_agg(h3_index::VARCHAR || ':' || count::VARCHAR || ':' \
+             || sum::VARCHAR, ',' ORDER BY h3_index) \
+             FROM h3_raster_continuous_aggregate({tif}, resolution := 9, crs := '{crs}', \
+             strict_transforms := true);",
+            tif = quoted(&tif)
+        )
+    };
+    let gridded = |grid: &Path| {
+        format!(
+            "+proj=longlat +ellps=clrk66 +nadgrids={} +no_defs",
+            grid.display()
+        )
+    };
+    let local = duckdb.query(&scan("", &gridded(&inside)));
+    assert!(!local.trim().is_empty());
+    // The shift (0.01 degrees) moves pixels between res-9 cells.
+    assert_ne!(
+        local,
+        duckdb.query(&scan("", "+proj=longlat +ellps=clrk66 +no_defs"))
+    );
+    let through_duckdb = "SET dggs_stream_use_duckdb_fs = true;";
+    assert_eq!(
+        duckdb.query(&scan(through_duckdb, &gridded(&inside))),
+        local
+    );
+    assert_eq!(
+        duckdb.query(&scan(through_duckdb, &gridded(&outside))),
+        local
+    );
+
+    // Confined to the raster directory, DuckDB serves the grid beside the
+    // raster and refuses the one outside it.
+    let confined = format!(
+        "{through_duckdb} SET allowed_directories = [{dir}]; SET enable_external_access = false;",
+        dir = quoted(&rasters)
+    );
+    assert_eq!(duckdb.query(&scan(&confined, &gridded(&inside))), local);
+    let load = format!("LOAD {};", quoted(&duckdb.extension));
+    let err = try_query_cli(
+        &duckdb.cli,
+        &format!("{load} {}", scan(&confined, &gridded(&outside))),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("NTv2 grid file") && err.contains("raster's file system"),
+        "unexpected error: {err}"
+    );
+}

@@ -306,6 +306,9 @@ pub struct GeoTiffStreamReader {
     /// so a mosaic holds descriptors per active decoder rather than per tile.
     #[cfg_attr(not(unix), allow(dead_code))]
     local_identity: Option<LocalIdentity>,
+    /// The factory this file was opened through, if any. Files the raster
+    /// names (an NTv2 grid in a CRS override) are read through it too.
+    remote_source_factory: Option<RemoteSourceFactory>,
     image_index: usize,
     /// Parsed GeoTIFF metadata including spatial reference, extent, and NoData value.
     pub metadata: GeoTiffMetadata,
@@ -1496,6 +1499,11 @@ impl GeoTiffStreamReader {
         Self::open_with_remote_source_factory(path, None)
     }
 
+    /// The factory this file was opened through, if any.
+    pub fn remote_source_factory(&self) -> Option<&RemoteSourceFactory> {
+        self.remote_source_factory.as_ref()
+    }
+
     /// Open a raster source, using remote_source_factory to obtain the byte
     /// source when set (e.g. a host file system); otherwise remote URLs use
     /// the built-in HTTP range client and local paths use mmap.
@@ -1517,6 +1525,7 @@ impl GeoTiffStreamReader {
                 file_path: path_buf,
                 source: RasterSource::Remote(remote),
                 local_identity: None,
+                remote_source_factory: Some(factory.clone()),
                 image_index: 0,
                 metadata,
                 chunk_layout,
@@ -1535,6 +1544,7 @@ impl GeoTiffStreamReader {
                 file_path: path_buf,
                 source: RasterSource::Remote(remote),
                 local_identity: None,
+                remote_source_factory: None,
                 image_index: 0,
                 metadata,
                 chunk_layout,
@@ -1563,6 +1573,7 @@ impl GeoTiffStreamReader {
             file_path: path_buf,
             source: RasterSource::Local(mmap_arc),
             local_identity,
+            remote_source_factory: None,
             image_index: 0,
             metadata,
             chunk_layout,

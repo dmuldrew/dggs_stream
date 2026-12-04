@@ -578,7 +578,10 @@ rejected by that client). An engine can supply its own byte source instead:
 
 When a factory is set it opens **every** path, local ones included, and the prefetcher,
 cache and coalescing work on top of it unchanged. The DuckDB 2.0 build uses this to read
-through DuckDB's file system (`SET dggs_stream_use_duckdb_fs = true`).
+through DuckDB's file system (`SET dggs_stream_use_duckdb_fs = true`). A reader keeps the
+factory it was opened through (`GeoTiffStreamReader::remote_source_factory`), and its CRS
+reads a `+nadgrids` grid file through the same factory
+(`CrsTransformer::from_crs_or_epsg_with` / `from_proj_string_with`).
 
 ### Mosaic decoder cache
 
