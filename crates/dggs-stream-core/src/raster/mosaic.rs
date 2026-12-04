@@ -305,13 +305,18 @@ impl TileDescriptor {
         ));
 
         let lon_period = source_longitude_period(&crs_transformer, centroid_wgs84);
-        let crs_identity = match custom_crs {
+        let mut crs_identity = match custom_crs {
             Some(custom) => format!("override:{}", custom.trim()),
             None => format!(
                 "file:epsg={:?};proj={:?}",
                 reader.metadata.epsg, reader.metadata.proj_string
             ),
         };
+        // A grid file is named by path; its content identifies the CRS, so
+        // workers holding different files under one path never match.
+        if let Some(grid) = crs_transformer.datum_grid() {
+            crs_identity.push_str(&format!(";ntv2={:016x}", grid.grid().digest()));
+        }
 
         Ok(Self {
             tile_idx,
@@ -580,6 +585,9 @@ fn period_repeats_in_forward_projection(
 fn source_longitude_period(crs: &CrsTransformer, (_lon, lat): (f64, f64)) -> Option<(f64, f64)> {
     if !crs.is_longitude_periodic() {
         return None;
+    }
+    if let Some(period) = crs.exact_source_period() {
+        return Some(period);
     }
     let lat = lat.clamp(-60.0, 60.0);
     // Longitude zero keeps the estimator away from the inverse-projection

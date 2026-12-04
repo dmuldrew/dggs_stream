@@ -594,6 +594,17 @@ impl BindHelper {
 
         let grid = self.parse_grid(default_grid)?;
         let source_crs = self.parse_source_crs();
+        let names_grid = source_crs
+            .as_deref()
+            .is_some_and(dggs_stream_core::crs::transformer::names_grid_file);
+        // SAFETY: `self.info` is the live bind handle (struct invariant).
+        let duckdb_fs = names_grid
+            && unsafe { crate::functions::config::raster_source_factory_for_bind(self.info) }
+                .is_some();
+        if let Some(message) = grid_file_conflict(names_grid, duckdb_fs) {
+            self.set_error(message);
+            return None;
+        }
         let resolutions =
             self.resolve_resolutions_for(grid, 8, &file_path, source_crs.as_deref())?;
         let nodata = self.get_named_double("nodata");
@@ -643,6 +654,17 @@ impl BindHelper {
             },
         })
     }
+}
+
+/// The error for a CRS override naming an NTv2 grid file while raster reads go
+/// through DuckDB's file system. The grid would be read with the process's
+/// permissions, outside DuckDB's access controls (#333).
+fn grid_file_conflict(names_grid_file: bool, duckdb_fs: bool) -> Option<&'static str> {
+    (names_grid_file && duckdb_fs).then_some(
+        "crs: +nadgrids grid files are read from the local file system, not through \
+         DuckDB's file system, so they cannot be used while dggs_stream_use_duckdb_fs \
+         (or DGGS_STREAM_USE_DUCKDB_FS) is enabled",
+    )
 }
 
 // =============================================================================
@@ -774,6 +796,28 @@ mod tests {
         let val = OwnedValue(std::ptr::null_mut());
         // Dropping null value must not panic or segfault
         drop(val);
+    }
+
+    #[test]
+    fn grid_files_are_refused_only_when_reads_go_through_duckdb() {
+        use dggs_stream_core::crs::transformer::names_grid_file;
+        let grid = names_grid_file("+proj=longlat +datum=NAD27 +nadgrids=/data/ntv2_0.gsb");
+        assert!(grid);
+        assert!(grid_file_conflict(grid, true)
+            .unwrap()
+            .contains("dggs_stream_use_duckdb_fs"));
+        assert!(grid_file_conflict(grid, false).is_none());
+        for crs in [
+            "EPSG:4326",
+            "+proj=merc +a=6378137 +b=6378137 +nadgrids=@null",
+        ] {
+            assert!(!names_grid_file(crs), "{crs}");
+            assert!(grid_file_conflict(names_grid_file(crs), true).is_none());
+        }
+        // Optional grids count too; core refuses them anyway.
+        assert!(names_grid_file(
+            "+proj=longlat +ellps=clrk66 +nadgrids=@conus"
+        ));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 Status (see issue #129 for the current checklist):
 
 - Ground-area statistics are implemented for continuous scans of single-band, north-up EPSG:4326 rasters, by center assignment and weighted overlay, with partitioned merges in core, the CLI, DuckDB, Python and Spark. Categorical class areas (fractions of retained area) are implemented in core, the CLI, DuckDB, Python and Spark, by center assignment and weighted overlay with partitioned merges. Quantiles, sub-pixel sampling, other CRSs and the DataFusion/SedonaDB and PostgreSQL adapters remain.
-- Local datum grids: a bounded single-subgrid NTv2 reader (`crs::ntv2`) is implemented and tested. It is not yet wired into CRS overrides or scans.
+- Local datum grids: CRS overrides accept `+nadgrids=<file>` naming one local NTv2 file, with nested and multiple subgrids, in every engine (see [Grid shifts](crs-and-projection.md#grid-shifts)). Grid lists, optional grids, other grid formats, vertical grids and epoch-dependent transformations remain unsupported.
 
 The rest of this document is the original design.
 

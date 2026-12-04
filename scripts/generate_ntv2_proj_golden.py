@@ -1,30 +1,68 @@
 #!/usr/bin/env python3
-"""Regenerate the NTv2 golden values using the installed PROJ C library.
+"""Regenerate the NTv2 golden values with PROJ (through pyproj).
 
-Requires libproj. This tool is not used by the Rust tests. It writes only a
-synthetic grid in a temporary directory and prints forward/inverse coordinates.
+Requires `pip install pyproj`. This tool is not used by the Rust tests. It
+writes the synthetic grids that `crs::ntv2::fixture` builds into a temporary
+directory, transforms fixed points with PROJ, and writes Rust tuple arrays:
+
+- `crates/dggs-stream-core/src/crs/ntv2_nested_golden.in`: the nested grid's
+  horizontal shift alone (`+proj=hgridshift`), as `(lon, lat, lon', lat')`.
+- `crates/dggs-stream-core/tests/it/ntv2_chain_golden.in`: full CRS
+  transformations to WGS84 of PROJ definitions with `+nadgrids=<file>`, as
+  `(definition index, x, y, lon, lat)`.
+
+The single-subgrid values in `crs/ntv2.rs` were produced the same way with
+PROJ 9.6.0.
 """
 
-import ctypes
-import ctypes.util
 import pathlib
 import struct
 import tempfile
 
+import pyproj
 
-class Coord(ctypes.Union):
-    _fields_ = [("v", ctypes.c_double * 4)]
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CLRK66_TO_GRS80 = [6378206.4, 6356583.8, 6378137.0, 6356752.314140356]
+
+# Kept in sync with `CHAIN_DEFINITIONS` in tests/it/ntv2_grid_shifts.rs;
+# `{grid}` is the nested grid's path.
+CHAIN_DEFINITIONS = [
+    "+proj=longlat +ellps=clrk66 +nadgrids={grid} +no_defs",
+    "+proj=tmerc +lat_0=0 +lon_0=-1 +k=0.9996 +x_0=500000 +y_0=0 +ellps=clrk66 "
+    "+nadgrids={grid} +units=m +no_defs",
+    "+proj=tmerc +lat_0=0 +lon_0=-1 +k=0.9996 +x_0=500000 +y_0=0 +datum=NAD27 "
+    "+nadgrids={grid} +units=m +no_defs",
+]
+CHAIN_POINTS = [
+    [(-1.0, 1.0), (-0.7, 0.6), (-0.25, 1.75), (-1.9, 0.2), (0.5, 0.5)],
+    [
+        (500000.0, 110000.0),
+        (470000.0, 60000.0),
+        (560000.0, 30000.0),
+        (640000.0, 50000.0),
+    ],
+    [(500000.0, 110000.0), (640000.0, 50000.0)],
+]
+NESTED_POINTS = [
+    (-1.0, 1.0),
+    (-0.7, 0.6),
+    (-1.4, 1.45),
+    (-0.25, 1.75),
+    (-1.9, 0.2),
+    (0.5, 0.5),
+    (0.25, 0.75),
+]
 
 
-def grid_bytes():
-    data = bytearray(176 * 2 + 16 * 4 + 16)
+def grid_bytes(axes, subgrids):
+    data = bytearray()
 
-    def record(offset, key, value):
-        data[offset : offset + 8] = key.encode("ascii").ljust(8)
-        data[offset + 8 : offset + 16] = value
+    def record(key, value):
+        data.extend(key.encode("ascii").ljust(8))
+        data.extend(value)
 
     def integer(value):
-        return struct.pack("<i", value) + bytes(4)
+        return struct.pack("<I", value) + bytes(4)
 
     def string(value):
         return value.encode("ascii").ljust(8)
@@ -32,75 +70,98 @@ def grid_bytes():
     def double(value):
         return struct.pack("<d", value)
 
-    overview = [
-        ("NUM_OREC", integer(11)),
-        ("NUM_SREC", integer(11)),
-        ("NUM_FILE", integer(1)),
-        ("GS_TYPE", string("SECONDS")),
-        ("VERSION", string("TEST")),
-        ("SYSTEM_F", string("SRC")),
-        ("SYSTEM_T", string("DST")),
-        ("MAJOR_F", double(6378137)),
-        ("MINOR_F", double(6356752)),
-        ("MAJOR_T", double(6378137)),
-        ("MINOR_T", double(6356752)),
+    record("NUM_OREC", integer(11))
+    record("NUM_SREC", integer(11))
+    record("NUM_FILE", integer(len(subgrids)))
+    record("GS_TYPE", string("SECONDS"))
+    record("VERSION", string("TEST"))
+    record("SYSTEM_F", string("SRC"))
+    record("SYSTEM_T", string("DST"))
+    for key, value in zip(["MAJOR_F", "MINOR_F", "MAJOR_T", "MINOR_T"], axes):
+        record(key, double(value))
+    for name, parent, extent, nodes in subgrids:
+        record("SUB_NAME", string(name))
+        record("PARENT", string(parent))
+        record("CREATED", string("20261203"))
+        record("UPDATED", string("20261203"))
+        for key, value in zip(
+            ["S_LAT", "N_LAT", "E_LONG", "W_LONG", "LAT_INC", "LONG_INC"], extent
+        ):
+            record(key, double(value))
+        record("GS_COUNT", integer(len(nodes)))
+        for lat, lon in nodes:
+            data.extend(struct.pack("<ffff", lat, lon, 0, 0))
+    record("END", bytes(8))
+    return bytes(data)
+
+
+def shifts(rows, cols, lat0, lon0):
+    return [
+        (lat0 + 0.25 * r + 0.125 * c, lon0 - 0.5 * r + 0.375 * c)
+        for r in range(rows)
+        for c in range(cols)
     ]
-    subgrid = [
-        ("SUB_NAME", string("ROOT")),
-        ("PARENT", string("NONE")),
-        ("CREATED", string("20261112")),
-        ("UPDATED", string("20261112")),
-        ("S_LAT", double(0)),
-        ("N_LAT", double(3600)),
-        ("E_LONG", double(0)),
-        ("W_LONG", double(3600)),
-        ("LAT_INC", double(3600)),
-        ("LONG_INC", double(3600)),
-        ("GS_COUNT", integer(4)),
-    ]
-    for base, entries in [(0, overview), (176, subgrid)]:
-        for i, (key, value) in enumerate(entries):
-            record(base + i * 16, key, value)
-    for i in range(4):
-        struct.pack_into("<ffff", data, 352 + i * 16, i + 0.5, -float(i), 0, 0)
-    record(416, "END", bytes(8))
-    return data
+
+
+def nested_grid():
+    return grid_bytes(
+        CLRK66_TO_GRS80,
+        [
+            ("ROOT", "NONE", [0, 7200, 0, 7200, 3600, 3600], shifts(3, 3, 1.0, 2.0)),
+            ("EAST", "NONE", [0, 3600, -3600, 0, 3600, 3600], shifts(2, 2, -1.0, -2.0)),
+            (
+                "CHILD",
+                "ROOT",
+                [1800, 5400, 1800, 5400, 1800, 1800],
+                shifts(3, 3, 4.0, -3.0),
+            ),
+        ],
+    )
 
 
 def main():
-    library = ctypes.util.find_library("proj")
-    if not library:
-        raise RuntimeError("libproj not found")
-    proj = ctypes.CDLL(library)
-    proj.proj_context_create.restype = ctypes.c_void_p
-    proj.proj_context_destroy.argtypes = [ctypes.c_void_p]
-    proj.proj_create.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-    proj.proj_create.restype = ctypes.c_void_p
-    proj.proj_destroy.argtypes = [ctypes.c_void_p]
-    proj.proj_trans.argtypes = [ctypes.c_void_p, ctypes.c_int, Coord]
-    proj.proj_trans.restype = Coord
+    print("PROJ", pyproj.proj_version_str)
+    pyproj.network.set_network_enabled(False)
     with tempfile.TemporaryDirectory() as directory:
-        path = pathlib.Path(directory) / "grid.gsb"
-        path.write_bytes(grid_bytes())
-        pipeline = (
+        path = pathlib.Path(directory) / "nested.gsb"
+        path.write_bytes(nested_grid())
+
+        shift = pyproj.Transformer.from_pipeline(
             "+proj=pipeline +step +proj=unitconvert +xy_in=deg +xy_out=rad "
             f"+step +proj=hgridshift +grids={path} "
             "+step +proj=unitconvert +xy_in=rad +xy_out=deg"
         )
-        context = proj.proj_context_create()
-        operation = proj.proj_create(context, pipeline.encode())
-        if not operation:
-            raise RuntimeError("PROJ could not create the grid-shift operation")
-        try:
-            for lon, lat in [(-0.5, 0.5), (-0.25, 0.75), (-0.75, 0.25)]:
-                point = Coord()
-                point.v[:] = [lon, lat, 0, 0]
-                forward = proj.proj_trans(operation, 1, point)
-                inverse = proj.proj_trans(operation, -1, forward)
-                print(lon, lat, forward.v[0], forward.v[1], inverse.v[0], inverse.v[1])
-        finally:
-            proj.proj_destroy(operation)
-            proj.proj_context_destroy(context)
+        lines = [
+            f"// Generated by scripts/generate_ntv2_proj_golden.py with PROJ {pyproj.proj_version_str}.",
+            "[",
+        ]
+        for lon, lat in NESTED_POINTS:
+            out_lon, out_lat = shift.transform(lon, lat, errcheck=True)
+            lines.append(f"    ({lon!r}, {lat!r}, {out_lon!r}, {out_lat!r}),")
+        lines.append("]")
+        (ROOT / "crates/dggs-stream-core/src/crs/ntv2_nested_golden.in").write_text(
+            "\n".join(lines) + "\n"
+        )
+
+        lines = [
+            f"// Generated by scripts/generate_ntv2_proj_golden.py with PROJ {pyproj.proj_version_str}.",
+            "[",
+        ]
+        for index, (definition, points) in enumerate(
+            zip(CHAIN_DEFINITIONS, CHAIN_POINTS)
+        ):
+            transformer = pyproj.Transformer.from_crs(
+                pyproj.CRS.from_proj4(definition.format(grid=path)),
+                pyproj.CRS.from_proj4("+proj=longlat +datum=WGS84 +no_defs"),
+                always_xy=True,
+            )
+            for x, y in points:
+                lon, lat = transformer.transform(x, y, errcheck=True)
+                lines.append(f"    ({index}, {x!r}, {y!r}, {lon!r}, {lat!r}),")
+        lines.append("]")
+        (ROOT / "crates/dggs-stream-core/tests/it/ntv2_chain_golden.in").write_text(
+            "\n".join(lines) + "\n"
+        )
 
 
 if __name__ == "__main__":
