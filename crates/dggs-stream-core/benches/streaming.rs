@@ -415,30 +415,56 @@ fn transfer(c: &mut Criterion) {
         |b, config| b.iter(|| black_box(drain_ground_area(config))),
     );
 
-    // A decode budget of three strips: windows are planned two strips tall (one strip
-    // stays free for prefetch lookahead), so overlay runs over many small blocks.
-    let small_budget = 3 * GeoTiffStreamReader::open(&path)
+    // A 512x512 raster in 64x64 tiles under a decode budget of three chunk rows plus
+    // one chunk of lookahead: windows are planned three chunk rows (192 rows) tall, so
+    // overlay runs over three blocks where an unlimited budget plans one.
+    let tiled_dir = tempfile::tempdir().unwrap();
+    let tiled = tiled_dir.path().join("tiled.tif");
+    helpers::write_tiled(
+        &tiled,
+        (512, 512),
+        (64, 64),
+        helpers::Crs::Geographic {
+            lon: -122.45,
+            lat: 37.80,
+            pixel_deg: 0.001,
+        },
+        "-9999",
+        |col, row| ((col * 7 + row * 11) % 4096) as f32,
+    );
+    let chunk_bytes = GeoTiffStreamReader::open(&tiled)
         .unwrap()
         .decoded_chunk_bytes();
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(9);
     config.aggregation_workers = Some(1);
     config.decode_workers = 1;
-    config.decode_budget_bytes = small_budget;
+    config.decode_budget_bytes = (3 * 8 + 1) * chunk_bytes;
     config.transfer = TransferMode::OVERLAY;
+    group.throughput(Throughput::Elements(512 * 512));
     group.bench_with_input(
-        BenchmarkId::new("overlay_small_budget", "128x128"),
+        BenchmarkId::new("overlay_small_budget", "512x512"),
         &config,
         |b, config| {
             b.iter(|| {
-                let reader = GeoTiffStreamReader::open(&path).unwrap();
+                let reader = GeoTiffStreamReader::open(&tiled).unwrap();
                 black_box(drain_continuous(reader, config));
             });
         },
     );
     group.bench_with_input(
-        BenchmarkId::new("ground_area_overlay_small_budget", "128x128"),
+        BenchmarkId::new("ground_area_overlay_small_budget", "512x512"),
         &config,
-        |b, config| b.iter(|| black_box(drain_ground_area(config))),
+        |b, config| {
+            b.iter(|| {
+                let reader = GeoTiffStreamReader::open(&tiled).unwrap();
+                black_box(
+                    dggs_stream_core::transfer::scan_ground_area_overlay(reader, config)
+                        .unwrap()
+                        .map(|row| row.unwrap().2.retained_area_m2())
+                        .sum::<f64>(),
+                );
+            });
+        },
     );
     group.finish();
 }
