@@ -427,25 +427,21 @@ impl OnDemandWindows {
         left.saturating_add(own)
     }
 
-    /// Most rows a window of `tile` may span: the row budget of an ordinary block window
-    /// (see `interpolate_reach`), and no more than the decode budget left allows.
-    pub(super) fn row_cap(
+    /// Most chunk rows a new window of `tile` may read within the decode budget left.
+    /// Counted at the full raster width, as block windows are (`plan_tile`).
+    pub(super) fn budget_chunk_rows(
         &self,
         tile: &TileDescriptor,
         band_count: usize,
         budget: &DeferredBudget<'_>,
-    ) -> i64 {
+    ) -> usize {
         let per_row = window_bytes_per_chunk_row(tile, band_count).max(1);
-        let chunk_height = tile.reader.chunk_layout.chunk_height.max(1) as usize;
-        let budget_rows = (self.bytes_left(tile.tile_idx, budget) / per_row)
-            .saturating_mul(chunk_height)
-            .max(1);
-        on_demand_row_cap(tile.reader.metadata.width, band_count)
-            .min(budget_rows.min(i64::MAX as usize) as i64)
+        self.bytes_left(tile.tile_idx, budget) / per_row
     }
 
     /// A window of `tile` covering `rows` and `cols`. Reads whole chunks where that stays
-    /// within the row cap, so neighbouring deferred cells usually reuse it. Tiles are
+    /// within the value cap, so neighbouring deferred cells usually reuse it; that reads
+    /// no more chunk rows than `rows` does. Tiles are
     /// told apart by [`TileDescriptor::tile_idx`], their position among the mosaic's
     /// inputs, which also identifies files outside the bbox.
     pub(super) fn window(
@@ -488,7 +484,8 @@ impl OnDemandWindows {
                 });
             }
         }
-        let cap = (!covered).then(|| self.row_cap(tile, bands.len(), budget) as usize);
+        let cap =
+            (!covered).then(|| on_demand_row_cap(tile.reader.metadata.width, bands.len()) as usize);
         let slot = self.tiles.last_mut().expect("selected above");
         if let Some(cap) = cap {
             // Files outside a mosaic's bbox were not checked when the scan started.
@@ -605,21 +602,44 @@ pub(super) fn sample_owner(
     Ok(owner.map(|i| candidates.swap_remove(i)))
 }
 
-/// Split samples sorted by row into runs whose kernel taps span fewer than `cap` rows,
-/// so each run fits one on-demand window. A single sample always forms a run.
-pub(super) fn row_bands(rows: &[f64], method: Interpolation, cap: i64) -> Vec<Range<usize>> {
+/// Split samples sorted by row into runs whose kernel taps, from the first tap row to
+/// the last, `fit` one on-demand window, so each run is read through one window. A
+/// single sample always forms a run.
+pub(super) fn row_bands(
+    rows: &[f64],
+    method: Interpolation,
+    fits: impl Fn(i64, i64) -> bool,
+) -> Vec<Range<usize>> {
     let mut bands = Vec::new();
     let mut start = 0;
     while start < rows.len() {
         let (r0, _) = tap_span(rows[start], method);
         let mut end = start + 1;
-        while end < rows.len() && tap_span(rows[end], method).1 - r0 < cap {
+        while end < rows.len() && fits(r0, tap_span(rows[end], method).1) {
             end += 1;
         }
         bands.push(start..end);
         start = end;
     }
     bands
+}
+
+/// Whether taps from row `lo` to `hi` (clamped to a raster `height` rows tall) fit one
+/// on-demand window: fewer than `row_cap` rows, in at most `chunk_cap` chunk rows of
+/// `chunk_height`.
+pub(super) fn run_fits(
+    lo: i64,
+    hi: i64,
+    height: i64,
+    chunk_height: i64,
+    row_cap: i64,
+    chunk_cap: usize,
+) -> bool {
+    let last = (height - 1).max(0);
+    let (lo, hi) = (lo.clamp(0, last), hi.clamp(0, last));
+    let chunk_height = chunk_height.max(1);
+    let chunk_rows = (hi / chunk_height - lo / chunk_height + 1) as usize;
+    hi - lo < row_cap && chunk_rows <= chunk_cap
 }
 
 /// Most rows an on-demand window holds by value count: the row budget of an ordinary
@@ -700,9 +720,14 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
             })
             .collect();
         here.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let cap = on_demand.row_cap(&tile, bands.len(), budget);
+        // A window reads every chunk row its taps touch: a run must stay within the value
+        // cap in rows and within the decode budget left in chunk rows.
+        let row_cap = on_demand_row_cap(meta.width, bands.len());
+        let chunk_cap = on_demand.budget_chunk_rows(&tile, bands.len(), budget);
+        let chunk_height = i64::from(tile.reader.chunk_layout.chunk_height);
+        let fits = |lo, hi| run_fits(lo, hi, th, chunk_height, row_cap, chunk_cap);
         let sample_rows: Vec<f64> = here.iter().map(|s| s.2).collect();
-        for range in row_bands(&sample_rows, ctx.method, cap) {
+        for range in row_bands(&sample_rows, ctx.method, fits) {
             let band = &here[range];
             let r0 = tap_span(band[0].2, ctx.method).0;
             let r1 = band
