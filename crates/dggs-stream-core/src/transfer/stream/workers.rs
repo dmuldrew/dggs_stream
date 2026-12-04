@@ -56,7 +56,7 @@ pub(super) enum CellOutcome<A> {
 #[derive(Default)]
 pub(super) struct CellWorkerScratch {
     clip: ClipScratch,
-    seam_runs: Vec<OverlapRun>,
+    seam_runs: Vec<SeamRun<f64>>,
 }
 
 #[derive(Default)]
@@ -771,49 +771,23 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     ctx: &OverlayBlockCtx<'_>,
     scratch: &mut CellWorkerScratch,
 ) -> CellOutcome<A> {
-    let mut rings = ProjectedRings::default();
-    let copies =
-        match project_cell_polygons(ctx.grid, cell, ctx.tile, ctx.longitude_bounds, &mut rings) {
-            ProjectedCell::Polygons { count } => count,
-            ProjectedCell::Pole => return CellOutcome::Pole,
-            ProjectedCell::Failed => return CellOutcome::Failed,
-        };
-    if copies == 0 {
-        return CellOutcome::NoDataOnly { end_row: i64::MIN };
-    }
-    let mut last_row = f64::NEG_INFINITY;
-    let mut any_data = false;
+    let view = CellView {
+        grid: ctx.grid,
+        tile: ctx.tile,
+        window: ctx.window,
+        longitude_bounds: ctx.longitude_bounds,
+        rows: ctx.rows,
+        cols: ctx.cols.clone(),
+    };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
-    for copy in 0..copies {
-        let poly = rings.ring(copy);
-        let mut min_x = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &(x, y) in poly {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
-            last_row = last_row.max(y);
-        }
-        if !any_data {
-            let bx0 = min_x.max(f64::from(ctx.cols.start));
-            let bx1 = max_x.min(f64::from(ctx.cols.end));
-            let by0 = min_y.max(ctx.rows.0 as f64);
-            let by1 = max_y.min(ctx.rows.1 as f64);
-            if bx0 < bx1
-                && by0 < by1
-                && (!check_data || ctx.window.bbox_has_any_data(bx0, bx1, by0, by1))
-            {
-                any_data = true;
-            }
-        }
-    }
-    let end_row = last_row.ceil() as i64;
-    if !any_data {
-        return CellOutcome::NoDataOnly { end_row };
-    }
+    let mut rings = ProjectedRings::default();
+    let (copies, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
+        CellRings::Ready { copies, end_row } => (copies, end_row),
+        CellRings::NoData { end_row } => return CellOutcome::NoDataOnly { end_row },
+        CellRings::Empty => return CellOutcome::NoDataOnly { end_row: i64::MIN },
+        CellRings::Pole => return CellOutcome::Pole,
+        CellRings::Failed => return CellOutcome::Failed,
+    };
 
     let mut state = DirectState {
         acc: A::empty_bands(ctx.track_quantiles, ctx.band_count),
@@ -823,59 +797,25 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
             covered_area: 0.0,
         }),
     };
-
-    if copies == 1 {
-        let completed = visit_overlap_spans_into(
-            rings.ring(0),
-            ctx.rows,
-            ctx.width,
-            &mut scratch.clip,
-            |r, c0, c1, area| {
-                if area > 1e-12 {
-                    let weight = if ctx.weighted { area } else { 1.0 };
-                    accumulate_span_direct(ctx, r, c0, c1, area, weight, &mut state);
-                }
-                true
-            },
-        );
-        if !completed {
-            return CellOutcome::Failed;
-        }
-    } else {
-        scratch.seam_runs.clear();
-        for copy in 0..copies {
-            let completed = visit_overlap_spans_into(
-                rings.ring(copy),
-                ctx.rows,
-                ctx.width,
-                &mut scratch.clip,
-                |r, c0, c1, area| {
-                    if area > 1e-12 {
-                        let pixel = (r - ctx.rows.0) as usize * ctx.width as usize + c0 as usize;
-                        scratch.seam_runs.push(OverlapRun {
-                            pixel: pixel as u32,
-                            len: (c1 - c0) as u32,
-                            area,
-                        });
-                    }
-                    true
-                },
-            );
-            if !completed {
-                return CellOutcome::Failed;
-            }
-        }
-        if !scratch.seam_runs.is_empty() {
-            merge_overlapping_runs(&mut scratch.seam_runs, 0);
-            for &run in &scratch.seam_runs {
-                let pixel = run.pixel as usize;
-                let row = ctx.rows.0 + (pixel as i64 / ctx.width);
-                let c0 = pixel as i64 % ctx.width;
-                let c1 = c0 + i64::from(run.len);
-                let weight = if ctx.weighted { run.area } else { 1.0 };
-                accumulate_span_direct(ctx, row, c0, c1, run.area, weight, &mut state);
-            }
-        }
+    let mut clipper = OverlapClipper {
+        rows: ctx.rows,
+        width: ctx.width,
+        scratch: &mut scratch.clip,
+    };
+    let completed = visit_cell_spans(
+        &mut clipper,
+        &rings,
+        copies,
+        ctx.rows.0,
+        &mut scratch.seam_runs,
+        |r, c0, c1, area| {
+            let weight = if ctx.weighted { area } else { 1.0 };
+            accumulate_span_direct(ctx, r, c0, c1, area, weight, &mut state);
+            true
+        },
+    );
+    if !completed {
+        return CellOutcome::Failed;
     }
 
     if !state.touched || (check_data && !state.acc.has_samples()) {

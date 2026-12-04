@@ -415,6 +415,60 @@ pub(super) fn plan_tile(
     }
 }
 
+/// Decode settings a run's prefetcher works with.
+pub(super) struct PrefetchSettings<'a> {
+    pub(super) decode_budget_bytes: usize,
+    pub(super) decode_workers: usize,
+    pub(super) fetch_workers: usize,
+    pub(super) prefetch_chunks: usize,
+    pub(super) profile: Option<&'a Arc<crate::run_profile::RunProfile>>,
+}
+
+/// A prefetcher for a run's chunk `misses` (from [`plan_run_chunk_misses`]), or
+/// `None` when reading serially is better: nothing to fetch, a local raster with
+/// one decode worker or at most two chunks, or a largest window
+/// (`max_window_chunks`) that does not fit the decode budget with one chunk of
+/// lookahead. Window chunks stay charged to the budget while the window is read,
+/// so that one chunk can always be reserved for the chunk a window waits for.
+/// `row_chunks` is the chunks one window row reads, which sets the lookahead.
+pub(super) fn spawn_run_prefetcher(
+    tile: &TileDescriptor,
+    misses: Vec<u32>,
+    max_window_chunks: usize,
+    row_chunks: usize,
+    settings: &PrefetchSettings<'_>,
+) -> Option<PrefetchedChunkReader> {
+    let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
+    let window_fits = max_window_chunks
+        .saturating_add(1)
+        .saturating_mul(chunk_bytes)
+        <= settings.decode_budget_bytes;
+    if misses.is_empty()
+        || !window_fits
+        || !(tile.reader.is_remote() || (settings.decode_workers > 1 && misses.len() > 2))
+    {
+        return None;
+    }
+    let budget_chunks = (settings.decode_budget_bytes / chunk_bytes).max(16);
+    let target_lookahead = row_chunks
+        .max(settings.prefetch_chunks)
+        .max(settings.decode_workers * 4)
+        .min(512);
+    let queue_cap = target_lookahead
+        .min(budget_chunks)
+        .min(misses.len())
+        .max(16);
+    Some(PrefetchedChunkReader::spawn_with_budget(
+        tile.reader.clone(),
+        misses,
+        queue_cap,
+        settings.decode_workers,
+        settings.fetch_workers,
+        settings.decode_budget_bytes,
+        settings.profile.cloned(),
+    ))
+}
+
 /// Simulate chunk cache retention across `run_blocks` and return `(misses, blocks_covered,
 /// max_window_chunks)`: the misses in exact `RowWindow::load_bands` iteration order,
 /// stopping early if a later block would re-miss an already scheduled chunk, and the most
