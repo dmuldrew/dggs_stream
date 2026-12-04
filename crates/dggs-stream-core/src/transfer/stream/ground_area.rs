@@ -623,18 +623,23 @@ mod tests {
         let run = |workers| run_reading(workers, 1, 256 << 20);
 
         let serial = run(Some(1));
-        // The four strips read through the prefetcher, and serially when a window
-        // does not fit the decode budget, give the same cells.
+        // The four strips read through the prefetcher give the same cells. A budget too
+        // small for a strip plans one-strip windows, read serially: the same cells,
+        // summed across more blocks.
         let prefetched = run_reading(Some(1), 4, 256 << 20);
         let tight = run_reading(Some(1), 4, 1);
         assert_eq!(prefetched.len(), serial.len());
         assert_eq!(tight.len(), serial.len());
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
         for (k, a) in &serial {
-            for other in [&prefetched[k], &tight[k]] {
-                assert_eq!(a.pixel_count(), other.pixel_count());
-                assert_eq!(a.retained_area_m2(), other.retained_area_m2());
-                assert_eq!(a.area_weighted_sum(), other.area_weighted_sum());
-            }
+            let b = &prefetched[k];
+            assert_eq!(a.pixel_count(), b.pixel_count());
+            assert_eq!(a.retained_area_m2(), b.retained_area_m2());
+            assert_eq!(a.area_weighted_sum(), b.area_weighted_sum());
+            let b = &tight[k];
+            assert!(close(a.pixel_count(), b.pixel_count()));
+            assert!(close(a.retained_area_m2(), b.retained_area_m2()));
+            assert!(close(a.area_weighted_sum(), b.area_weighted_sum()));
         }
         let dedicated = run(Some(4));
         let ambient = run(None);

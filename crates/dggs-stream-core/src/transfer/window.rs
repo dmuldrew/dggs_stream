@@ -33,6 +33,7 @@ enum CachedChunk {
 }
 
 impl CachedChunk {
+    #[cfg(test)]
     fn byte_size(&self) -> usize {
         match self {
             Self::AllNoData { .. } => 0,
@@ -43,22 +44,38 @@ impl CachedChunk {
 }
 
 /// Decoded chunks kept between consecutive windows of one tile, so a chunk that spans
-/// two windows (or supplies an interpolation margin) is decoded once.
+/// two windows (or supplies an interpolation margin) is decoded once. It holds only
+/// the chunks of the current and next window; block planning sizes windows to fit
+/// `decode_budget_bytes` (see `plan_tile`).
 #[derive(Default)]
 pub struct ChunkCache {
-    byte_budget: Option<usize>,
+    /// Widen every window to `f64`, to compare both window kinds.
+    #[cfg(test)]
+    dense_only: bool,
     mask: MaskChunkCache,
     chunks: HashMap<u32, CachedChunk>,
 }
 
 impl ChunkCache {
-    /// A cache that evicts to stay within `bytes`, and decodes to dense windows when a
-    /// native window would not fit (exercised by tests of both window kinds).
+    /// A cache whose windows are always widened to `f64`.
     #[cfg(test)]
-    pub(in crate::transfer) fn with_budget(bytes: usize) -> Self {
+    pub(in crate::transfer) fn dense_only() -> Self {
         Self {
-            byte_budget: Some(bytes),
+            dense_only: true,
             ..Self::default()
+        }
+    }
+
+    /// Whether windows must be widened to `f64` whatever the raster.
+    #[inline]
+    fn forces_dense(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.dense_only
+        }
+        #[cfg(not(test))]
+        {
+            false
         }
     }
 
@@ -470,11 +487,6 @@ impl RowWindow {
         let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
         let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
         cache.retain_chunk_window(&layout, width, &chunk_rows, &chunk_cols, gap, prefetcher);
-        let mut cached_bytes = cache
-            .chunks
-            .values()
-            .map(CachedChunk::byte_size)
-            .sum::<usize>();
         let nodata = selection.nodata.or(meta.nodata);
         let spp = usize::from(meta.samples_per_pixel.max(1));
 
@@ -503,9 +515,6 @@ impl RowWindow {
 
         let chunk_rows_count = (*chunk_rows.end() - *chunk_rows.start() + 1) as usize;
         let chunk_cols_count = chunk_cols.len();
-        let est_window_bytes = chunk_rows_count
-            .saturating_mul(chunk_cols_count)
-            .saturating_mul(tile.reader.decoded_chunk_bytes());
         let has_dense_cached = cache
             .chunks
             .values()
@@ -515,9 +524,7 @@ impl RowWindow {
             && !meta.has_internal_mask()
             && bands.len() == 1
             && !has_dense_cached
-            && cache
-                .byte_budget
-                .is_none_or(|limit| est_window_bytes <= limit);
+            && !cache.forces_dense();
 
         let mut native_chunks = use_native.then(|| {
             (0..chunk_rows_count * chunk_cols_count)
@@ -659,14 +666,6 @@ impl RowWindow {
                         );
                         continue;
                     }
-                    let bytes = decoded_buffer_bytes(&data);
-                    if cache
-                        .byte_budget
-                        .is_some_and(|limit| bytes > limit.saturating_sub(cached_bytes))
-                    {
-                        cache.clear_and_recycle(prefetcher);
-                        cached_bytes = 0;
-                    }
                     let data = Arc::new(data);
                     let slot = (chunk_row - first_chunk_row) as usize * chunk_cols_count
                         + (chunk_col - first_chunk_col) as usize;
@@ -675,7 +674,6 @@ impl RowWindow {
                         row_stride,
                         data: Arc::clone(&data),
                     });
-                    cached_bytes += bytes;
                     cache.chunks.insert(
                         index,
                         CachedChunk::NativeSingleBand {
@@ -685,17 +683,6 @@ impl RowWindow {
                         },
                     );
                 } else {
-                    let chunk_len = bounds.width as usize * bounds.height as usize;
-                    let bytes = chunk_len * bands.len() * size_of::<f64>();
-                    if cache
-                        .byte_budget
-                        .is_some_and(|limit| bytes > limit.saturating_sub(cached_bytes))
-                    {
-                        // Previous chunks have already been copied into their windows.
-                        // An oversized chunk may be decoded only in isolation.
-                        cache.clear_and_recycle(prefetcher);
-                        cached_bytes = 0;
-                    }
                     let out = convert_chunk_to_dense(
                         tile,
                         index,
@@ -709,7 +696,6 @@ impl RowWindow {
                         pf.recycle(data);
                     }
                     copy_dense_to_window(&out, bounds, &rows, width, plane_len, &mut values);
-                    cached_bytes += out.capacity() * size_of::<f64>();
                     cache.chunks.insert(
                         index,
                         CachedChunk::DenseF64 {
@@ -933,6 +919,6 @@ fn convert<T: SimdSpanAccumulate>(
 }
 
 #[cfg(test)]
-mod cache_budget_tests;
+mod cache_tests;
 #[cfg(test)]
 mod tests;

@@ -1,3 +1,4 @@
+use super::planning::{widened_window_bytes, window_bytes_per_chunk_row};
 use super::workers::{row_bands, sample_owner};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
@@ -1277,4 +1278,135 @@ fn wrapped_windows_hold_only_the_chunks_the_planner_counts() {
     }
     assert_eq!(held, vec![vec![0, 1, 2, 15], vec![0, 13, 14, 15]]);
     assert!(held.iter().all(|h| h.len() <= max_window_chunks));
+}
+
+/// A small `decode_budget_bytes` caps the chunk rows every window reads (native windows
+/// at their sample size, several bands at the widened `f64` size), and the scan's
+/// cells match the default budget's.
+#[test]
+fn windows_are_planned_within_the_decode_budget() {
+    use crate::transfer::Interpolation;
+
+    let raster = geographic_multi_strip_raster(128, 96, 4, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::from_single_reader(
+            GeoTiffStreamReader::open(raster.path()).unwrap(),
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let tile = &mosaic.tiles[0];
+    let chunk_height = tile.reader.chunk_layout.chunk_height;
+    for (mode, res) in [
+        (TransferMode::OVERLAY, 9u8),
+        (TransferMode::Interpolate(Interpolation::Bilinear), 10),
+    ] {
+        for bands in [vec![1], vec![1, 1]] {
+            let per_row = window_bytes_per_chunk_row(tile, bands.len());
+            let chunk_bytes = tile.reader.decoded_chunk_bytes();
+            let budget = 3 * per_row + chunk_bytes;
+            let mut config = MultiResolutionConfig::single(res);
+            config.transfer = mode;
+            let open = |budget: Option<usize>| {
+                let mut config = config.clone();
+                if let Some(budget) = budget {
+                    config.decode_budget_bytes = budget;
+                }
+                TransferStream::<Vec<ContinuousAccumulator>>::new_bands(
+                    mosaic.clone(),
+                    &config,
+                    bands.clone(),
+                )
+                .unwrap()
+            };
+            let reference = open(None);
+            let bounded = open(Some(budget));
+            assert!(bounded.blocks.len() > reference.blocks.len(), "{mode:?}");
+            let row_margin = match mode {
+                TransferMode::Interpolate(method) => {
+                    interpolate_margins(
+                        tile,
+                        config.grid,
+                        res,
+                        method,
+                        &config.sampling,
+                        bands.len(),
+                    )
+                    .0
+                }
+                _ => 0,
+            };
+            for block in &bounded.blocks {
+                let rows = block.rows.start.saturating_sub(row_margin)
+                    ..(block.rows.end + row_margin).min(tile.reader.metadata.height);
+                let chunk_rows = rows.end.div_ceil(chunk_height) - rows.start / chunk_height;
+                assert!(
+                    chunk_rows as usize * per_row + chunk_bytes <= budget,
+                    "{mode:?} {} bands: rows {:?} read {chunk_rows} chunk rows",
+                    bands.len(),
+                    block.rows
+                );
+            }
+            let drain = |mut stream: TransferStream<Vec<ContinuousAccumulator>>| {
+                let mut cells = BTreeMap::new();
+                while stream
+                    .drain_into(256, |_, _, id, acc| {
+                        assert!(cells.insert(id, acc).is_none());
+                    })
+                    .unwrap()
+                    > 0
+                {}
+                cells
+            };
+            let (want, got) = (drain(reference), drain(bounded));
+            assert!(!want.is_empty());
+            assert!(want.keys().eq(got.keys()), "{mode:?}");
+            for (id, a) in &got {
+                for (a, b) in a.iter().zip(&want[id]) {
+                    assert!((a.count - b.count).abs() < 1e-9, "{id:x}");
+                    assert!(
+                        (a.sum - b.sum).abs() < 1e-7 * b.sum.abs().max(1.0),
+                        "{id:x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A widened window's `f64` copies stay resident while the prefetcher recycles their
+/// raw buffers, so they come out of its budget: a run whose raw window and lookahead
+/// fit the whole budget reads serially when the rest does not hold them.
+#[test]
+fn widened_windows_leave_the_prefetcher_only_the_rest_of_the_budget() {
+    let raster = geographic_multi_strip_raster(128, 96, 4, -9999.0, &[]);
+    let tile =
+        TileDescriptor::new(0, GeoTiffStreamReader::open(raster.path()).unwrap(), None).unwrap();
+    let chunk = tile.reader.decoded_chunk_bytes();
+    let window_chunks = 2;
+    assert_eq!(widened_window_bytes(&tile, 1, window_chunks), 0);
+    let resident = widened_window_bytes(&tile, 2, window_chunks);
+    assert_eq!(resident, 2 * window_bytes_per_chunk_row(&tile, 2));
+    let spawn = |budget: usize, resident_bytes: usize| {
+        spawn_run_prefetcher(
+            &tile,
+            (0..24).collect(),
+            window_chunks,
+            1,
+            &PrefetchSettings {
+                decode_budget_bytes: budget,
+                resident_bytes,
+                decode_workers: 4,
+                fetch_workers: 1,
+                prefetch_chunks: 0,
+                profile: None,
+            },
+        )
+        .is_some()
+    };
+    // The raw window and one chunk of lookahead: three chunks.
+    assert!(spawn(3 * chunk, 0));
+    assert!(spawn(resident + 3 * chunk, resident));
+    assert!(!spawn(resident + 2 * chunk, resident));
 }

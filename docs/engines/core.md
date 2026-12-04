@@ -647,13 +647,18 @@ Transfer scans (`interpolate` and `overlay`, including WGS84 ground-area overlay
 decode and fetch chunks asynchronously, as the horizon scans do. `decode_workers`
 and `fetch_workers` size the pools, `prefetch_chunks` the lookahead, and
 `decode_budget_bytes` bounds the decoded buffers being decoded, queued, held by the
-current window and idle for reuse. Window chunks stay charged while the window is
-read, so a run of blocks prefetches only when its largest window plus one chunk of
-lookahead fits the budget; otherwise it reads serially, holding only the window's
-chunks. A single-band raster
-without an internal mask keeps each row window in its native sample type, so
-interior spans are summed without widening to `f64`; masked or multi-band rasters
-use the widened window. Results match the single-worker scan.
+current window and idle for reuse. Blocks are planned so that each window's chunk
+rows fit the budget, at their decoded size: a single-band raster without an
+internal mask keeps each row window in its native sample type, so interior spans
+are summed without widening to `f64`, while masked or multi-band rasters count the
+widened `f64` chunks and window. A window never reads less than one chunk row (plus
+an interpolation margin), so a raster whose chunk row alone exceeds the budget holds
+that much instead. Window chunks stay charged while the window is read, so a run of
+blocks prefetches only when its largest window plus one chunk of lookahead fits the
+budget; otherwise it reads serially, holding only the window's chunks. A widened
+window's `f64` copies stay resident after the prefetcher recycles their raw buffers,
+so they come out of the prefetcher's share of the budget. Results match
+the single-worker scan, and a smaller budget changes only the block sizes.
 
 ### Partitioned scans
 
