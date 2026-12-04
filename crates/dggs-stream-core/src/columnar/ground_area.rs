@@ -309,7 +309,7 @@ impl GroundAreaBatchReader {
                 let overlay = matches!(cfg.transfer, crate::transfer::TransferMode::Overlay { .. });
                 Ok(match (categorical, overlay) {
                     (false, true) => {
-                        let rows = crate::transfer::ground_area_overlay_tile(tile.clone(), cfg)?
+                        let rows = crate::transfer::ground_area_overlay(Arc::clone(&mosaic), cfg)?
                             .map(|row| {
                                 row.map(|(resolution, cell_id, accumulator)| GroundAreaRecord {
                                     resolution,
@@ -320,9 +320,9 @@ impl GroundAreaBatchReader {
                         GroundAreaScan::Overlay(Box::new(rows))
                     }
                     (true, true) => {
-                        let rows = crate::transfer::ground_area_overlay_tile::<
+                        let rows = crate::transfer::ground_area_overlay::<
                             CategoricalAreaAccumulator,
-                        >(tile.clone(), cfg)?
+                        >(Arc::clone(&mosaic), cfg)?
                         .map(|row| {
                             row.map(|(resolution, cell_id, accumulator)| {
                                 GroundAreaCategoricalRecord {

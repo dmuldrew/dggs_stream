@@ -3,8 +3,14 @@
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
+use crate::aggregator::multi_horizon::MultiResolutionConfig;
+use crate::aggregator::remap::CategoryRemapper;
 use crate::aggregator::simd::SimdSpanAccumulate;
+use crate::error::Result;
 use crate::raster::metadata::BandScaling;
+use crate::raster::mosaic::MosaicReader;
+use crate::transfer::window::RowWindow;
+use std::ops::Range;
 
 /// An accumulator the transfer modes can fill: the continuous statistics or the class
 /// histogram.
@@ -92,6 +98,45 @@ pub trait TransferAccumulator: Send + 'static {
     /// Combine another accumulator built for the same cell into `self`.
     fn merge_from(&mut self, _other: &Self) {
         debug_assert!(Self::SUPPORTS_MERGE);
+    }
+
+    /// Ground-area overlay: spans also carry their ellipsoidal area, and cells are
+    /// weighed in m². Only the crate's area accumulators set this.
+    #[doc(hidden)]
+    const GROUND_AREA: bool = false;
+    /// Refuse a raster or options ground-area overlay cannot honour.
+    #[doc(hidden)]
+    fn validate_ground_area(_mosaic: &MosaicReader, _config: &MultiResolutionConfig) -> Result<()> {
+        Ok(())
+    }
+    /// Add one pixel's overlap with a cell: its stored value (before any remap), the
+    /// retained planar fraction and the overlap area in m².
+    #[doc(hidden)]
+    fn add_ground_overlap(
+        &mut self,
+        _value: f64,
+        _fraction: f64,
+        _m2: f64,
+        _remapper: Option<&CategoryRemapper>,
+    ) -> Result<()> {
+        unreachable!("only ground-area accumulators take spans with their area")
+    }
+    /// Add `cols` of window row `row_off`, whole pixels of `m2` each. Returns `false`,
+    /// adding nothing, for kinds without a run fast path.
+    #[doc(hidden)]
+    fn add_ground_unit_span(
+        &mut self,
+        _window: &RowWindow,
+        _row_off: usize,
+        _cols: Range<usize>,
+        _m2: f64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+    /// Fail once the statistics are no longer finite.
+    #[doc(hidden)]
+    fn check_finite(&self) -> Result<()> {
+        Ok(())
     }
 }
 

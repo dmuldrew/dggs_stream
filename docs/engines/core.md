@@ -653,8 +653,7 @@ lookahead fits the budget; otherwise it reads serially, holding only the window'
 chunks. A single-band raster
 without an internal mask keeps each row window in its native sample type, so
 interior spans are summed without widening to `f64`; masked or multi-band rasters
-use the widened window and a byte-limited chunk cache. Results match the
-single-worker scan.
+use the widened window. Results match the single-worker scan.
 
 ### Partitioned scans
 

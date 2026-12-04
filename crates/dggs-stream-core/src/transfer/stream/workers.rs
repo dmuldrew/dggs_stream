@@ -51,12 +51,15 @@ pub(super) enum CellOutcome<A> {
         touched: bool,
         coverage: Option<CellCoverage>,
     },
+    /// The scan cannot go on (ground-area overlay only).
+    Invalid(DggsStreamError),
 }
 
 #[derive(Default)]
 pub(super) struct CellWorkerScratch {
-    clip: ClipScratch,
+    pub(super) clip: ClipScratch,
     seam_runs: Vec<SeamRun<f64>>,
+    pub(super) ground_seam_runs: Vec<SeamRun<(f64, f64)>>,
 }
 
 #[derive(Default)]
@@ -672,6 +675,8 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) histogram_bins: Option<&'a crate::histogram::HistogramBins>,
     pub(super) remapper: Option<&'a CategoryRemapper>,
     pub(super) mean_filtered: bool,
+    /// Ground-area overlay: the full pixel area of each window row, in m².
+    pub(super) ground_row_areas: &'a [f64],
 }
 
 impl OverlayBlockCtx<'_> {
@@ -771,6 +776,9 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     ctx: &OverlayBlockCtx<'_>,
     scratch: &mut CellWorkerScratch,
 ) -> CellOutcome<A> {
+    if A::GROUND_AREA {
+        return ground_area::clip_and_accumulate_ground_cell(cell, ctx, scratch);
+    }
     let view = CellView {
         grid: ctx.grid,
         tile: ctx.tile,

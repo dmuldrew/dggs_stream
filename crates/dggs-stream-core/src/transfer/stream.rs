@@ -8,7 +8,7 @@ mod ground_area;
 mod planning;
 mod workers;
 pub use accumulators::{Filters, TransferAccumulator};
-pub(crate) use ground_area::ground_area_overlay_tile;
+pub(crate) use ground_area::ground_area_overlay;
 pub use ground_area::{scan_ground_area_categorical_overlay, scan_ground_area_overlay};
 
 use rayon::prelude::*;
@@ -314,6 +314,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
         bands: Vec<usize>,
         partial_overlay: bool,
     ) -> Result<Self> {
+        if A::GROUND_AREA {
+            A::validate_ground_area(&mosaic, config)?;
+        }
         config.validate_coverage_threshold()?;
         let mode = config.transfer;
         let histogram_bins = config
@@ -404,6 +407,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
             }
             if let Some(bbox) = config.bbox {
                 blocks = prune_blocks_to_bbox(&mosaic, bbox, blocks);
+                if A::GROUND_AREA {
+                    blocks = ground_area::trim_blocks_to_bbox(&mosaic, bbox, blocks);
+                }
             }
             if partial_overlay {
                 let partition = config.partition.as_ref().expect("partitioned overlay");
@@ -712,6 +718,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             );
         }
         match &block.extent {
+            None if A::GROUND_AREA => return Err(ground_area::invalid_extent()),
             None => self.record_failures(1)?,
             Some(extent) => {
                 let mosaic = Arc::clone(&self.mosaic);
@@ -1105,6 +1112,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
         };
 
         if !mass_preserve && !coarse && A::SUPPORTS_MERGE {
+            let ground_row_areas: Vec<f64> = if A::GROUND_AREA {
+                block
+                    .rows
+                    .clone()
+                    .map(|r| crate::raster::ground_area::wgs84_pixel_area(gt, 0, r as usize))
+                    .collect::<Result<_>>()?
+            } else {
+                Vec::new()
+            };
             let ctx = OverlayBlockCtx {
                 grid,
                 mosaic: &mosaic,
@@ -1125,100 +1141,106 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 histogram_bins,
                 remapper,
                 mean_filtered,
+                ground_row_areas: &ground_row_areas,
             };
             let use_parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
                 && rayon::current_thread_index().is_none()
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
             let pending_map = &mut self.pending[res_idx];
             let mut cov_map = self.coverage_filter.as_mut().map(|f| &mut f.cells[res_idx]);
-            let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| match outcome {
-                CellOutcome::NoDataOnly { end_row } => {
-                    if let Some(pending) = pending_map.get_mut(&cell) {
-                        if block.tile == pending.last_tile {
-                            pending.end_row = Some(end_row);
-                        }
-                    }
-                }
-                CellOutcome::Failed => failures += 1,
-                CellOutcome::Pole => {
-                    let before = overlaps.len();
-                    let end_row = i64::from(tile.reader.metadata.height);
-                    let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                    for (pixel, owner) in owners.iter().enumerate() {
-                        if *owner == Some(cell) {
-                            overlaps.push(OverlapRun {
-                                pixel: pixel as u32,
-                                len: 1,
-                                area: 1.0,
-                            });
-                        }
-                    }
-                    if overlaps.len() > before || pending_map.contains_key(&cell) {
-                        let pending = pending_map.entry(cell).or_insert_with(|| Pending {
-                            acc: A::empty_bands(track_quantiles, band_count),
-                            touched: false,
-                            end_row: None,
-                            last_tile: if several_tiles {
-                                last_overlapping_tile(&mosaic, grid, cell, block.tile)
-                            } else {
-                                block.tile
-                            },
-                        });
-                        if block.tile == pending.last_tile {
-                            pending.end_row = Some(end_row);
-                        }
-                        let mut coverage = cov_map.as_mut().map(|map| {
-                            map.entry(cell).or_insert_with(|| BandCoverage {
-                                valid_area: vec![0.0; band_count],
-                                covered_area: 0.0,
-                            })
-                        });
-                        for run in overlaps.drain(..) {
-                            let weight = if weighted { run.area } else { 1.0 };
-                            contribute_run(pending, coverage.as_deref_mut(), run, weight);
-                        }
-                    }
-                }
-                CellOutcome::Accumulated {
-                    end_row,
-                    acc,
-                    touched,
-                    coverage: cell_cov,
-                } => {
-                    let last_tile = if several_tiles {
-                        last_overlapping_tile(&mosaic, grid, cell, block.tile)
-                    } else {
-                        block.tile
-                    };
-                    match pending_map.entry(cell) {
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            slot.insert(Pending {
-                                acc,
-                                touched,
-                                end_row: (block.tile == last_tile).then_some(end_row),
-                                last_tile,
-                            });
-                        }
-                        std::collections::hash_map::Entry::Occupied(mut slot) => {
-                            let pending = slot.get_mut();
-                            pending.acc.merge_from(&acc);
-                            pending.touched |= touched;
+            let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| -> Result<()> {
+                match outcome {
+                    CellOutcome::NoDataOnly { end_row } => {
+                        if let Some(pending) = pending_map.get_mut(&cell) {
                             if block.tile == pending.last_tile {
                                 pending.end_row = Some(end_row);
                             }
                         }
                     }
-                    if let (Some(map), Some(cov)) = (cov_map.as_mut(), cell_cov) {
-                        let entry = map.entry(cell).or_insert_with(|| BandCoverage {
-                            valid_area: vec![0.0; band_count],
-                            covered_area: 0.0,
-                        });
-                        entry.covered_area += cov.covered_area;
-                        for (dst, src) in entry.valid_area.iter_mut().zip(cov.valid_area) {
-                            *dst += src;
+                    CellOutcome::Failed => failures += 1,
+                    CellOutcome::Invalid(err) => return Err(err),
+                    CellOutcome::Pole => {
+                        let before = overlaps.len();
+                        let end_row = i64::from(tile.reader.metadata.height);
+                        let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                        for (pixel, owner) in owners.iter().enumerate() {
+                            if *owner == Some(cell) {
+                                overlaps.push(OverlapRun {
+                                    pixel: pixel as u32,
+                                    len: 1,
+                                    area: 1.0,
+                                });
+                            }
+                        }
+                        if overlaps.len() > before || pending_map.contains_key(&cell) {
+                            let pending = pending_map.entry(cell).or_insert_with(|| Pending {
+                                acc: A::empty_bands(track_quantiles, band_count),
+                                touched: false,
+                                end_row: None,
+                                last_tile: if several_tiles {
+                                    last_overlapping_tile(&mosaic, grid, cell, block.tile)
+                                } else {
+                                    block.tile
+                                },
+                            });
+                            if block.tile == pending.last_tile {
+                                pending.end_row = Some(end_row);
+                            }
+                            let mut coverage = cov_map.as_mut().map(|map| {
+                                map.entry(cell).or_insert_with(|| BandCoverage {
+                                    valid_area: vec![0.0; band_count],
+                                    covered_area: 0.0,
+                                })
+                            });
+                            for run in overlaps.drain(..) {
+                                let weight = if weighted { run.area } else { 1.0 };
+                                contribute_run(pending, coverage.as_deref_mut(), run, weight);
+                            }
+                        }
+                    }
+                    CellOutcome::Accumulated {
+                        end_row,
+                        acc,
+                        touched,
+                        coverage: cell_cov,
+                    } => {
+                        let last_tile = if several_tiles {
+                            last_overlapping_tile(&mosaic, grid, cell, block.tile)
+                        } else {
+                            block.tile
+                        };
+                        match pending_map.entry(cell) {
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(Pending {
+                                    acc,
+                                    touched,
+                                    end_row: (block.tile == last_tile).then_some(end_row),
+                                    last_tile,
+                                });
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                let pending = slot.get_mut();
+                                pending.acc.merge_from(&acc);
+                                pending.acc.check_finite()?;
+                                pending.touched |= touched;
+                                if block.tile == pending.last_tile {
+                                    pending.end_row = Some(end_row);
+                                }
+                            }
+                        }
+                        if let (Some(map), Some(cov)) = (cov_map.as_mut(), cell_cov) {
+                            let entry = map.entry(cell).or_insert_with(|| BandCoverage {
+                                valid_area: vec![0.0; band_count],
+                                covered_area: 0.0,
+                            });
+                            entry.covered_area += cov.covered_area;
+                            for (dst, src) in entry.valid_area.iter_mut().zip(cov.valid_area) {
+                                *dst += src;
+                            }
                         }
                     }
                 }
+                Ok(())
             };
 
             if use_parallel {
@@ -1243,14 +1265,14 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         OverlapParallelism::Serial => unreachable!(),
                     }
                     for (&cell, outcome) in batch.iter().zip(outcomes.drain(..)) {
-                        apply_outcome(cell, outcome);
+                        apply_outcome(cell, outcome)?;
                     }
                 }
             } else {
                 let mut direct_scratch = CellWorkerScratch::default();
                 for &cell in &cells {
                     let outcome = clip_and_accumulate_cell(cell, &ctx, &mut direct_scratch);
-                    apply_outcome(cell, outcome);
+                    apply_outcome(cell, outcome)?;
                 }
             }
             return self.record_failures(failures);

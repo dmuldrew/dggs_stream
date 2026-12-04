@@ -1025,8 +1025,8 @@ Eligible overlay blocks project and clip cells in parallel. The pool is set by
 and `1` runs serially. Ordinary overlay without `mass_preserve` clips and accumulates each cell on
 a worker; mass-preserving overlay has workers prepare intersections that the caller applies in the
 original cell and pixel order, including normalisation and per-band coverage filtering. Results
-are identical either way. Ground-area overlay uses the same pool: it processes row windows in
-order and clips the cells of each window with at least 16 candidates in parallel.
+are identical either way. Ground-area overlay is ordinary overlay whose clipped spans also carry
+their ellipsoidal area, so it clips and accumulates cells on the same workers.
 
 The mass-preserving path uses the pool for blocks with at least 64 candidate cells and at most
 512 estimated source pixels per cell. Coarse-cell fallbacks and callers already on a Rayon worker
