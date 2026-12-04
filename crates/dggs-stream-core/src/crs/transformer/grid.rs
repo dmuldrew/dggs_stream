@@ -9,7 +9,10 @@
 //! must match the definition's.
 //!
 //! Grid files are never searched for or downloaded: the value must name one
-//! readable NTv2 file, absolute or relative to the working directory. Loaded
+//! readable NTv2 file, absolute or relative to the working directory. When the
+//! raster was opened through a [`RemoteSourceFactory`] (an engine's own file
+//! system, such as DuckDB's), the grid is read through that factory too, so
+//! the engine's access controls apply to it as they do to the raster. Loaded
 //! grids are immutable and shared between transformers through a cache of
 //! weak references, so a mosaic of many tiles reads a grid once while it is in
 //! use, and nothing stays resident after the last transformer drops.
@@ -23,6 +26,7 @@ use proj4rs::proj::Proj;
 
 use crate::crs::ntv2::Ntv2Grid;
 use crate::error::{DggsStreamError, Result};
+use crate::raster::http_range::{RemoteHttpSource, RemoteSourceFactory};
 
 /// Upper bound on the nodes of one grid file over all its subgrids
 /// (8 bytes each in memory, 128 MiB in all). National grids are well below it.
@@ -104,7 +108,11 @@ fn datum_ellipsoid(datum: &str) -> Option<&'static str> {
 /// Load the grid a definition names and return it with the definition
 /// rewritten for proj4rs: `+nadgrids` removed, and a `+datum` replaced by its
 /// ellipsoid so proj4rs applies no datum shift of its own.
-pub(super) fn prepare(src_proj: &str, value: &str) -> Result<(DatumGrid, String)> {
+pub(super) fn prepare(
+    src_proj: &str,
+    value: &str,
+    source: Option<&RemoteSourceFactory>,
+) -> Result<(DatumGrid, String)> {
     if value.contains(',') {
         return Err(error(format!(
             "+nadgrids={value}: name exactly one NTv2 grid file; grid lists are not supported"
@@ -147,7 +155,10 @@ pub(super) fn prepare(src_proj: &str, value: &str) -> Result<(DatumGrid, String)
     }
     let definition = kept.join(" ");
 
-    let grid = load(Path::new(value))?;
+    let grid = match source {
+        Some(factory) => load_through(factory, value)?,
+        None => load(Path::new(value))?,
+    };
     check_ellipsoids(&grid, &definition)?;
     Ok((
         DatumGrid {
@@ -158,7 +169,15 @@ pub(super) fn prepare(src_proj: &str, value: &str) -> Result<(DatumGrid, String)
     ))
 }
 
-type CacheKey = (PathBuf, u64, Option<SystemTime>);
+/// A local file by canonical path, length and modification time, or a path
+/// as one factory (and its clones) opens it. Factories have no modification
+/// times; a grid read through one is shared by the transformers of that
+/// factory only, which an engine creates per query.
+#[derive(PartialEq, Eq, Hash)]
+enum CacheKey {
+    Local(PathBuf, u64, Option<SystemTime>),
+    Factory(u64, String),
+}
 
 fn cache() -> &'static Mutex<HashMap<CacheKey, Weak<Ntv2Grid>>> {
     static CACHE: OnceLock<Mutex<HashMap<CacheKey, Weak<Ntv2Grid>>>> = OnceLock::new();
@@ -182,7 +201,37 @@ fn load(path: &Path) -> Result<Arc<Ntv2Grid>> {
             path.display()
         )));
     }
-    let key = (canonical, metadata.len(), metadata.modified().ok());
+    let key = CacheKey::Local(canonical.clone(), metadata.len(), metadata.modified().ok());
+    cached(key, &path.display().to_string(), || {
+        let file = std::fs::File::open(&canonical).map_err(unreadable)?;
+        Ok(std::io::BufReader::new(file))
+    })
+}
+
+/// Read a grid file through a factory, or share one this factory already read.
+fn load_through(factory: &RemoteSourceFactory, path: &str) -> Result<Arc<Ntv2Grid>> {
+    let key = CacheKey::Factory(factory.id(), path.to_owned());
+    cached(key, path, || {
+        let source = factory.open(path).map_err(|e| {
+            error(format!(
+                "NTv2 grid file '{path}' could not be opened through the raster's file system: \
+                 {e} (grid files are not searched for or downloaded)"
+            ))
+        })?;
+        let block = source.block_size();
+        Ok(std::io::BufReader::with_capacity(
+            block,
+            SourceReader { source, offset: 0 },
+        ))
+    })
+}
+
+/// The cached grid for key, or the grid `open` reads, cached under key.
+fn cached<R: std::io::Read>(
+    key: CacheKey,
+    name: &str,
+    open: impl FnOnce() -> Result<R>,
+) -> Result<Arc<Ntv2Grid>> {
     if let Some(grid) = cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -191,18 +240,34 @@ fn load(path: &Path) -> Result<Arc<Ntv2Grid>> {
     {
         return Ok(grid);
     }
-    let file = std::fs::File::open(&key.0).map_err(unreadable)?;
-    let grid = Ntv2Grid::read(std::io::BufReader::new(file), MAX_GRID_NODES).map_err(|e| {
-        error(format!(
-            "'{}' is not a usable NTv2 (.gsb) grid: {e}",
-            path.display()
-        ))
-    })?;
+    let grid = Ntv2Grid::read(open()?, MAX_GRID_NODES)
+        .map_err(|e| error(format!("'{name}' is not a usable NTv2 (.gsb) grid: {e}")))?;
     let grid = Arc::new(grid);
     let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|_, weak| weak.strong_count() > 0);
     cache.insert(key, Arc::downgrade(&grid));
     Ok(grid)
+}
+
+/// Sequential reads over a factory's byte source, through its block cache.
+struct SourceReader {
+    source: Arc<RemoteHttpSource>,
+    offset: u64,
+}
+
+impl std::io::Read for SourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // Stay within one block so each read is one cached block fetch.
+        let block = self.source.block_size() as u64;
+        let room = (block - self.offset % block) as usize;
+        let len = buf.len().min(room);
+        let n = self
+            .source
+            .read_range_into(self.offset, &mut buf[..len])
+            .map_err(std::io::Error::other)?;
+        self.offset += n as u64;
+        Ok(n)
+    }
 }
 
 /// The semi-axes of a definition's ellipsoid, measured through proj4rs: the

@@ -23,7 +23,7 @@ pub struct RemoteHttpSource {
 type RemoteSourceOpener = dyn Fn(&str) -> Result<Arc<RemoteHttpSource>> + Send + Sync;
 
 #[derive(Clone)]
-pub struct RemoteSourceFactory(Arc<RemoteSourceOpener>);
+pub struct RemoteSourceFactory(Arc<RemoteSourceOpener>, u64);
 
 impl RemoteSourceFactory {
     /// Wrap a source-opening closure.
@@ -31,7 +31,15 @@ impl RemoteSourceFactory {
     where
         F: Fn(&str) -> Result<Arc<RemoteHttpSource>> + Send + Sync + 'static,
     {
-        Self(Arc::new(f))
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(Arc::new(f), id)
+    }
+
+    /// An identifier shared by this factory and its clones, and by no other
+    /// factory created in this process.
+    pub fn id(&self) -> u64 {
+        self.1
     }
 
     /// Open a remote byte source for path.

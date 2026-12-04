@@ -274,24 +274,28 @@ impl TileDescriptor {
             (reader.metadata.epsg, reader.metadata.proj_string.as_deref())
         };
 
-        let crs_transformer =
-            CrsTransformer::from_crs_or_epsg(epsg_to_use, proj_to_use).map_err(|e| match e {
-                DggsStreamError::CrsNotDetected(msg) => DggsStreamError::CrsNotDetected(format!(
-                    "Tile {} ({:?}): {}",
-                    tile_idx, reader.file_path, msg
-                )),
-                DggsStreamError::CrsError(msg) => DggsStreamError::CrsError(format!(
-                    "Tile {} ({:?}): {}",
-                    tile_idx, reader.file_path, msg
-                )),
-                DggsStreamError::UnsupportedEpsg { code, detail } => {
-                    DggsStreamError::UnsupportedEpsg {
-                        code,
-                        detail: format!("Tile {} ({:?}): {}", tile_idx, reader.file_path, detail),
-                    }
-                }
-                other => other,
-            })?;
+        // A grid file the CRS names is read the way the raster was.
+        let grid_source = reader.remote_source_factory();
+        let crs_transformer = CrsTransformer::from_crs_or_epsg_with(
+            epsg_to_use,
+            proj_to_use,
+            grid_source,
+        )
+        .map_err(|e| match e {
+            DggsStreamError::CrsNotDetected(msg) => DggsStreamError::CrsNotDetected(format!(
+                "Tile {} ({:?}): {}",
+                tile_idx, reader.file_path, msg
+            )),
+            DggsStreamError::CrsError(msg) => DggsStreamError::CrsError(format!(
+                "Tile {} ({:?}): {}",
+                tile_idx, reader.file_path, msg
+            )),
+            DggsStreamError::UnsupportedEpsg { code, detail } => DggsStreamError::UnsupportedEpsg {
+                code,
+                detail: format!("Tile {} ({:?}): {}", tile_idx, reader.file_path, detail),
+            },
+            other => other,
+        })?;
 
         let w = reader.metadata.width as f64;
         let h = reader.metadata.height as f64;

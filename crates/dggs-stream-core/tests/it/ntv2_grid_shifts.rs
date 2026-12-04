@@ -712,3 +712,189 @@ fn mosaic_tiles_one_turn_apart_are_owned_once_with_a_grid() {
         assert_eq!(count, 36.0, "{rule:?}: overlapping pixels counted twice");
     }
 }
+
+/// A file system serving fixed files by name and counting each open, standing
+/// in for an engine's own (DuckDB's): nothing else is reachable through it.
+fn served_files(
+    files: Vec<(String, Vec<u8>)>,
+) -> (
+    dggs_stream_core::raster::http_range::RemoteSourceFactory,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use dggs_stream_core::raster::http_range::{
+        ProbeResult, RemoteHttpSource, RemoteSourceFactory, RemoteTransport,
+    };
+    struct Bytes(Vec<u8>);
+    impl RemoteTransport for Bytes {
+        fn probe(&self, len: usize) -> dggs_stream_core::error::Result<ProbeResult> {
+            let total_size = self.0.len() as u64;
+            Ok(if len >= self.0.len() {
+                ProbeResult::Complete {
+                    data: self.0.clone(),
+                    total_size,
+                }
+            } else {
+                ProbeResult::Partial {
+                    data: self.0[..len].to_vec(),
+                    total_size,
+                }
+            })
+        }
+        fn fetch_range(
+            &self,
+            start: u64,
+            end: u64,
+            _: Option<u64>,
+        ) -> dggs_stream_core::error::Result<Vec<u8>> {
+            Ok(self.0[start as usize..=end as usize].to_vec())
+        }
+    }
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&opened);
+    let factory = RemoteSourceFactory::new(move |path| {
+        log.lock().unwrap().push(path.to_owned());
+        let (_, bytes) = files.iter().find(|(name, _)| name == path).ok_or_else(|| {
+            DggsStreamError::InvalidParameter(format!("{path}: permission denied"))
+        })?;
+        Ok(Arc::new(RemoteHttpSource::from_transport(
+            path.to_owned(),
+            Box::new(Bytes(bytes.clone())),
+        )?))
+    });
+    (factory, opened)
+}
+
+#[test]
+fn grids_are_read_through_the_file_system_the_raster_was_read_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let local_grid = write_grid(
+        dir.path(),
+        "nested.gsb",
+        &nested_bytes(1.0, CLRK66_TO_GRS80),
+    );
+    let served_grid = "engine://grids/nested.gsb";
+    let bytes = std::fs::read(&local_grid).unwrap();
+    // A projected definition, 4 km of pixels inside the grid.
+    let (index, x, y, ..) = CHAIN_GOLDEN[5];
+    assert_eq!(index, 1);
+    let (_file, raster) = TestGeoTiffBuilder::new(4, 4)
+        .origin(x - 2000.0, y + 2000.0)
+        .pixel_size(1000.0)
+        .create_f32_tempfile(|_, _| 7.0);
+    let served_raster = "engine://rasters/dem.tif";
+    let (factory, opened) = served_files(vec![
+        (served_grid.into(), bytes),
+        (served_raster.into(), std::fs::read(&raster).unwrap()),
+    ]);
+    let cfg = |grid: &str| MultiResolutionConfig {
+        resolutions: vec![9, 13],
+        strict_transforms: true,
+        custom_crs: Some(definition(index, Path::new(grid))),
+        ..Default::default()
+    };
+
+    // The served grid gives the cells the local file gives.
+    let expected = scan(&raster, &cfg(local_grid.to_str().unwrap()));
+    let reader =
+        GeoTiffStreamReader::open_with_remote_source_factory(served_raster, Some(&factory))
+            .unwrap();
+    assert_eq!(reader.remote_source_factory().unwrap().id(), factory.id());
+    let mut stream = MultiScanHorizonStreamer::new(reader, &cfg(served_grid)).unwrap();
+    let mut cells = BTreeMap::new();
+    loop {
+        let batch = stream.fetch_next_batch(256).unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        for r in batch {
+            cells.insert(
+                (r.resolution, r.cell_id),
+                (r.accumulator.count, r.accumulator.sum),
+            );
+        }
+    }
+    assert_eq!((cells, stream.transform_failures()), expected);
+    assert!(opened.lock().unwrap().iter().any(|p| p == served_grid));
+
+    // Transformers of one factory share its grid, read once while in use.
+    drop(stream);
+    opened.lock().unwrap().clear();
+    let def = definition(1, Path::new(served_grid));
+    let a = CrsTransformer::from_proj_string_with(&def, Some(&factory)).unwrap();
+    let b = CrsTransformer::from_proj_string_with(&def, Some(&factory.clone())).unwrap();
+    assert!(std::ptr::eq(
+        a.datum_grid().unwrap().grid(),
+        b.datum_grid().unwrap().grid()
+    ));
+    assert_eq!(*opened.lock().unwrap(), vec![served_grid.to_owned()]);
+    assert_eq!(
+        a.datum_grid().unwrap().grid().digest(),
+        CrsTransformer::from_proj_string(&definition(1, &local_grid))
+            .unwrap()
+            .datum_grid()
+            .unwrap()
+            .grid()
+            .digest()
+    );
+
+    // Another factory reads the path for itself: its file system may serve
+    // other content, or refuse it.
+    let (other, _) = served_files(vec![(
+        served_grid.into(),
+        nested_bytes(3.0, CLRK66_TO_GRS80),
+    )]);
+    let c = CrsTransformer::from_proj_string_with(&def, Some(&other)).unwrap();
+    assert_ne!(
+        c.datum_grid().unwrap().grid().digest(),
+        a.datum_grid().unwrap().grid().digest()
+    );
+}
+
+#[test]
+fn a_grid_the_rasters_file_system_refuses_is_not_read_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let local_grid = write_grid(
+        dir.path(),
+        "nested.gsb",
+        &nested_bytes(1.0, CLRK66_TO_GRS80),
+    );
+    let (index, x, y, ..) = CHAIN_GOLDEN[5];
+    let (_file, raster) = TestGeoTiffBuilder::new(2, 2)
+        .origin(x - 1000.0, y + 1000.0)
+        .pixel_size(1000.0)
+        .create_f32_tempfile(|_, _| 7.0);
+    let served_raster = "engine://rasters/dem.tif";
+    // The file system serves the raster only, as under DuckDB's
+    // allowed_directories; the grid exists locally but must not be read.
+    let (factory, opened) = served_files(vec![(
+        served_raster.into(),
+        std::fs::read(&raster).unwrap(),
+    )]);
+    let def = definition(index, &local_grid);
+    let err = CrsTransformer::from_proj_string_with(&def, Some(&factory))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, DggsStreamError::CrsError(m)
+            if m.contains("through the raster's file system") && m.contains("permission denied")),
+        "{err}"
+    );
+    assert_eq!(
+        *opened.lock().unwrap(),
+        vec![local_grid.to_str().unwrap().to_owned()]
+    );
+
+    let reader =
+        GeoTiffStreamReader::open_with_remote_source_factory(served_raster, Some(&factory))
+            .unwrap();
+    let cfg = MultiResolutionConfig {
+        resolutions: vec![9],
+        custom_crs: Some(def),
+        ..Default::default()
+    };
+    let err = MultiScanHorizonStreamer::new(reader, &cfg).err().unwrap();
+    assert!(err.to_string().contains("permission denied"), "{err}");
+
+    // Opened without a factory, the same definition reads the local file.
+    assert!(CrsTransformer::from_proj_string(&definition(index, &local_grid)).is_ok());
+}
