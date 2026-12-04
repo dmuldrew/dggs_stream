@@ -655,7 +655,9 @@ widened `f64` chunks and window. A window never reads less than one chunk row (p
 an interpolation margin), so a raster whose chunk row alone exceeds the budget holds
 that much instead. Window chunks stay charged while the window is read, so a run of
 blocks prefetches only when its largest window plus one chunk of lookahead fits the
-budget; otherwise it reads serially, holding only the window's chunks. Results match
+budget; otherwise it reads serially, holding only the window's chunks. A widened
+window's `f64` copies stay resident after the prefetcher recycles their raw buffers,
+so they come out of the prefetcher's share of the budget. Results match
 the single-worker scan, and a smaller budget changes only the block sizes.
 
 ### Partitioned scans

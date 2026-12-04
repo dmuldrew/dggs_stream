@@ -1,4 +1,4 @@
-use super::planning::window_bytes_per_chunk_row;
+use super::planning::{widened_window_bytes, window_bytes_per_chunk_row};
 use super::workers::{row_bands, sample_owner};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
@@ -1373,4 +1373,40 @@ fn windows_are_planned_within_the_decode_budget() {
             }
         }
     }
+}
+
+/// A widened window's `f64` copies stay resident while the prefetcher recycles their
+/// raw buffers, so they come out of its budget: a run whose raw window and lookahead
+/// fit the whole budget reads serially when the rest does not hold them.
+#[test]
+fn widened_windows_leave_the_prefetcher_only_the_rest_of_the_budget() {
+    let raster = geographic_multi_strip_raster(128, 96, 4, -9999.0, &[]);
+    let tile =
+        TileDescriptor::new(0, GeoTiffStreamReader::open(raster.path()).unwrap(), None).unwrap();
+    let chunk = tile.reader.decoded_chunk_bytes();
+    let window_chunks = 2;
+    assert_eq!(widened_window_bytes(&tile, 1, window_chunks), 0);
+    let resident = widened_window_bytes(&tile, 2, window_chunks);
+    assert_eq!(resident, 2 * window_bytes_per_chunk_row(&tile, 2));
+    let spawn = |budget: usize, resident_bytes: usize| {
+        spawn_run_prefetcher(
+            &tile,
+            (0..24).collect(),
+            window_chunks,
+            1,
+            &PrefetchSettings {
+                decode_budget_bytes: budget,
+                resident_bytes,
+                decode_workers: 4,
+                fetch_workers: 1,
+                prefetch_chunks: 0,
+                profile: None,
+            },
+        )
+        .is_some()
+    };
+    // The raw window and one chunk of lookahead: three chunks.
+    assert!(spawn(3 * chunk, 0));
+    assert!(spawn(resident + 3 * chunk, resident));
+    assert!(!spawn(resident + 2 * chunk, resident));
 }

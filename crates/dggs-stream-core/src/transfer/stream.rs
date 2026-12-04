@@ -43,7 +43,7 @@ use geometry::{
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
     plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, spawn_run_prefetcher,
-    PrefetchSettings, WindowCols,
+    widened_window_bytes, PrefetchSettings, WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
@@ -711,6 +711,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 tile.reader.chunk_layout.chunks_across as usize,
                 &PrefetchSettings {
                     decode_budget_bytes: self.decode_budget_bytes,
+                    resident_bytes: widened_window_bytes(tile, self.bands.len(), max_window_chunks),
                     decode_workers: self.decode_workers,
                     fetch_workers: self.fetch_workers,
                     prefetch_chunks: self.prefetch_chunks,

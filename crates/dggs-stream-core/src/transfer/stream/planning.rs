@@ -444,6 +444,25 @@ pub(super) fn window_bytes_per_chunk_row(tile: &TileDescriptor, band_count: usiz
         .saturating_mul(size_of::<f64>())
 }
 
+/// Bytes a run's widened (`f64`) windows hold outside a prefetcher's budget: the
+/// prefetcher recycles each raw buffer once the window has converted it, while the
+/// window's `f64` copies and the cache's `f64` chunk planes stay resident. Counted
+/// for the chunk rows of the run's largest window (`max_window_chunks`). Zero for
+/// native windows, whose raw buffers are the window and stay charged to the budget.
+pub(super) fn widened_window_bytes(
+    tile: &TileDescriptor,
+    band_count: usize,
+    max_window_chunks: usize,
+) -> usize {
+    if super::super::window::supports_native_tiled_window(tile, band_count) {
+        return 0;
+    }
+    let across = (tile.reader.chunk_layout.chunks_across as usize).max(1);
+    max_window_chunks
+        .div_ceil(across)
+        .saturating_mul(window_bytes_per_chunk_row(tile, band_count))
+}
+
 /// The most rows a window (`margin` rows included) may span so the chunk rows it
 /// reads, plus one chunk of prefetch lookahead, fit `decode_budget_bytes`. An overlay window starts on a chunk row; an
 /// interpolation window's margins may straddle one more. Never below one row: a
@@ -475,6 +494,9 @@ fn budget_window_rows(
 /// Decode settings a run's prefetcher works with.
 pub(super) struct PrefetchSettings<'a> {
     pub(super) decode_budget_bytes: usize,
+    /// Bytes of the budget the run's windows hold outside the prefetcher (see
+    /// [`widened_window_bytes`]); the prefetcher gets the rest.
+    pub(super) resident_bytes: usize,
     pub(super) decode_workers: usize,
     pub(super) fetch_workers: usize,
     pub(super) prefetch_chunks: usize,
@@ -488,6 +510,7 @@ pub(super) struct PrefetchSettings<'a> {
 /// lookahead. Window chunks stay charged to the budget while the window is read,
 /// so that one chunk can always be reserved for the chunk a window waits for.
 /// `row_chunks` is the chunks one window row reads, which sets the lookahead.
+/// The budget is what `settings.resident_bytes` leaves.
 pub(super) fn spawn_run_prefetcher(
     tile: &TileDescriptor,
     misses: Vec<u32>,
@@ -496,17 +519,20 @@ pub(super) fn spawn_run_prefetcher(
     settings: &PrefetchSettings<'_>,
 ) -> Option<PrefetchedChunkReader> {
     let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
+    let budget = settings
+        .decode_budget_bytes
+        .saturating_sub(settings.resident_bytes);
     let window_fits = max_window_chunks
         .saturating_add(1)
         .saturating_mul(chunk_bytes)
-        <= settings.decode_budget_bytes;
+        <= budget;
     if misses.is_empty()
         || !window_fits
         || !(tile.reader.is_remote() || (settings.decode_workers > 1 && misses.len() > 2))
     {
         return None;
     }
-    let budget_chunks = (settings.decode_budget_bytes / chunk_bytes).max(16);
+    let budget_chunks = (budget / chunk_bytes).max(16);
     let target_lookahead = row_chunks
         .max(settings.prefetch_chunks)
         .max(settings.decode_workers * 4)
@@ -521,7 +547,7 @@ pub(super) fn spawn_run_prefetcher(
         queue_cap,
         settings.decode_workers,
         settings.fetch_workers,
-        settings.decode_budget_bytes,
+        budget,
         settings.profile.cloned(),
     ))
 }
