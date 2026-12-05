@@ -14,13 +14,15 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/overlay_modes.svg``, ``assets/poles_antimeridian.svg``,
 ``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
-``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg`` and
-``assets/mode_speed_ratio.svg``.
+``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
+``assets/mode_speed_ratio.svg`` and ``assets/accuracy_vs_overlay.svg`` (whose data it reads
+from the tables in ``docs/transfer-modes.md``).
 """
 
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -3694,6 +3696,210 @@ def mode_speed_chart():
     svg.save("mode_speed_ratio.svg")
 
 
+# ------------------------------------------------- figure 14: accuracy against overlay chart
+
+
+def comparison_tables():
+    """The per-grid sweeps of docs/transfer-modes.md (Fixed cell count), parsed from the doc."""
+    doc = (ASSETS.parent / "docs" / "transfer-modes.md").read_text(encoding="utf-8")
+    out = {}
+    pattern = r"<summary>(\w+) resolution \d+, (continuous|categorical), [\d,]+ cells</summary>\s*\n\s*\n(\|.*?\n)\s*\n"
+    for m in re.finditer(pattern, doc, re.S):
+        rows = [
+            [c.strip() for c in r.split("|")[1:-1]]
+            for r in m.group(3).strip().split("\n")
+        ]
+        header, body = rows[0], rows[2:]
+
+        def column(name, header=header, body=body):
+            k = header.index(name)
+            return [float(r[k].rstrip("%").replace(",", "")) for r in body]
+
+        out[(m.group(1), m.group(2))] = {
+            "ppc": column("Pixels per cell"),
+            "header": header,
+            "column": column,
+        }
+    return out
+
+
+def accuracy_chart():
+    W, H = 1040, 750
+    svg = Svg(
+        W,
+        H,
+        "How close each mode comes to overlay, by pixels per cell, over the four grids",
+    )
+    tables = comparison_tables()
+    grids = ["H3", "S2", "A5", "HEALPix"]
+    ppc = tables[("H3", "continuous")]["ppc"]
+
+    def series(kind, name):
+        """Per pixels-per-cell: (min, median, max) over the four grids."""
+        cols = [tables[(g, kind)]["column"](name) for g in grids]
+        out = []
+        for k in range(len(ppc)):
+            vals = sorted(c[k] for c in cols)
+            out.append((vals[0], (vals[1] + vals[2]) / 2, vals[-1]))
+        return out
+
+    svg.text(24, 34, "How close does each mode come to overlay?", 17, TEXT, 700)
+    svg.text(
+        24,
+        56,
+        "Lines: median over H3, S2, A5 and HEALPix; bands: their range. About 60,000 cells per grid, medians of five runs.",
+        12,
+        MUTED,
+        500,
+    )
+    modes = [
+        ("center", "assign_centers", SERIES[0]),
+        ("16point", "assign_centers + 16point", SERIES[1]),
+        ("interp", "interpolate (bilinear / nearest)", SERIES[2]),
+    ]
+    lx = 24
+    for _, label, color in modes:
+        svg.add(
+            f'<line x1="{lx}" y1="80" x2="{lx + 18}" y2="80" stroke="{color}" stroke-width="2.5"/>'
+        )
+        dot(svg, lx + 9, 80, 4, color, BG)
+        svg.text(lx + 24, 84, label, 12, TEXT, 600)
+        lx += 40 + 7 * len(label)
+
+    pw, ph = 380, 190
+    panels = [
+        (
+            "Continuous: mean abs. error of cell means",
+            "continuous",
+            [
+                ("center", "`center` mean abs. error"),
+                ("16point", "`16point` mean abs. error"),
+                ("interp", "`bilinear` mean abs. error"),
+            ],
+            (0.01, 30.0),
+            True,
+            "",
+            "on a 0–150 field",
+        ),
+        (
+            "Categorical: class-fraction error",
+            "categorical",
+            [
+                ("center", "`center` class-fraction error"),
+                ("16point", "`16point` class-fraction error"),
+                ("interp", "`nearest` class-fraction error"),
+            ],
+            (0.001, 0.6),
+            True,
+            "",
+            "0 identical, 1 disjoint",
+        ),
+        (
+            "Cells missing (assign_centers)",
+            "continuous",
+            [("center", "`center` missing")],
+            (0.0, 80.0),
+            False,
+            "%",
+            "overlay's cells it leaves out",
+        ),
+        (
+            "Cell area error (assign_centers)",
+            "continuous",
+            [("center", "`center` area error")],
+            (1.0, 400.0),
+            True,
+            "%",
+            "relative to overlay's area",
+        ),
+    ]
+    colors = {k: c for k, _, c in modes}
+    names = {"center": "centre", "16point": "16point", "interp": "interp."}
+    for n, (title, kind, cols, (ylo, yhi), logy, unit, sub) in enumerate(panels):
+        px0 = 74 + (n % 2) * (pw + 120)
+        py0 = 144 + (n // 2) * (ph + 96)
+        svg.text(px0, py0 - 22, title, 13, TEXT, 700)
+        svg.text(px0, py0 - 7, sub, 11, MUTED, 500)
+
+        def X(v, px0=px0):
+            return (
+                px0
+                + (math.log(v) - math.log(0.25)) / (math.log(64) - math.log(0.25)) * pw
+            )
+
+        def Y(v, py0=py0, ylo=ylo, yhi=yhi, logy=logy):
+            v = max(v, ylo)
+            if logy:
+                t = (math.log(v) - math.log(ylo)) / (math.log(yhi) - math.log(ylo))
+            else:
+                t = (v - ylo) / (yhi - ylo)
+            return py0 + ph - t * ph
+
+        ticks = (
+            [t for t in (0.001, 0.01, 0.1, 1, 10, 100) if ylo <= t <= yhi]
+            if logy
+            else [0, 20, 40, 60, 80]
+        )
+        if logy and unit == "%":
+            ticks = [1, 3, 10, 30, 100, 300]
+        for t in ticks:
+            svg.add(
+                f'<line x1="{px0}" y1="{Y(t):.1f}" x2="{px0 + pw}" y2="{Y(t):.1f}" stroke="{EDGE}" stroke-width="0.8"/>'
+            )
+            svg.text(px0 - 6, Y(t) + 4, f"{t:g}{unit}", 10, MUTED, 500, "end")
+        for v in (0.25, 1, 4, 16, 64):
+            svg.add(
+                f'<line x1="{X(v):.1f}" y1="{py0}" x2="{X(v):.1f}" y2="{py0 + ph}" stroke="{EDGE}" stroke-width="0.6" stroke-dasharray="2,3"/>'
+            )
+            svg.text(X(v), py0 + ph + 15, f"{v:g}", 10, MUTED, 500, "middle")
+        svg.add(
+            f'<line x1="{px0}" y1="{py0 + ph}" x2="{px0 + pw}" y2="{py0 + ph}" stroke="{GRID}"/>'
+        )
+        svg.text(
+            px0 + pw / 2,
+            py0 + ph + 31,
+            "pixels per cell (log scale)",
+            10.5,
+            MUTED,
+            500,
+            "middle",
+        )
+        ends = []
+        for key, col in cols:
+            data = series(kind, col)
+            top_ = [(X(v), Y(d[2])) for v, d in zip(ppc, data)]
+            bot_ = [(X(v), Y(d[0])) for v, d in zip(ppc, data)]
+            svg.add(
+                f'<polygon points="{pts(top_ + bot_[::-1])}" fill="{colors[key]}" fill-opacity="0.16"/>'
+            )
+            mid = [(X(v), Y(d[1])) for v, d in zip(ppc, data)]
+            svg.add(
+                f'<polyline points="{pts(mid)}" fill="none" stroke="{colors[key]}" stroke-width="2" stroke-linejoin="round"/>'
+            )
+            for q in mid:
+                svg.add(
+                    f'<circle cx="{q[0]:.1f}" cy="{q[1]:.1f}" r="4" fill="{colors[key]}" stroke="{BG}" stroke-width="2"/>'
+                )
+            ends.append([mid[-1][1], key, data[-1][1]])
+        ends.sort()
+        for a in range(1, len(ends)):
+            ends[a][0] = max(ends[a][0], ends[a - 1][0] + 14)
+        for yv, key, v in ends:
+            svg.text(px0 + pw + 8, yv + 4, f"{names[key]} {v:.3g}{unit}", 11, TEXT, 600)
+    svg.lines(
+        24,
+        H - 62,
+        [
+            "Errors are measured over the cells a mode returns, so centre assignment's small error below 1 pixel per cell hides that it",
+            "returns only about half to a quarter of the cells. Interpolation is shown at every ratio for comparison; transfer = auto uses it",
+            "only below 1 pixel per cell. Values of 0 are drawn at the axis floor. Data: Transfer Modes → Comparing the modes.",
+        ],
+        11,
+        16,
+    )
+    svg.save("accuracy_vs_overlay.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -3708,3 +3914,4 @@ if __name__ == "__main__":
     example_s2_snowpack()
     example_healpix_temperature()
     mode_speed_chart()
+    accuracy_chart()

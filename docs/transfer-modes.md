@@ -705,6 +705,8 @@ continuous ones):
 | 64 | 0.0–0.1% | 1.9–2.8% | 0.011–0.017 | 0.6–0.8 |
 
 
+![Four line charts against pixels per cell on a log scale, each line the median over the four grids with a band for their range. Continuous mean absolute error against overlay: centre assignment peaks near 15 at one pixel per cell and falls to 0.6 at 64; 16point stays about ten times lower, down to 0.07; bilinear interpolation is lowest below one pixel per cell but rises to 16 at 64. Categorical class-fraction error follows the same pattern, ending at 0.0125 for centre assignment, 0.0015 for 16point and 0.39 for nearest. Centre assignment leaves out about 75% of cells at a quarter of a pixel per cell and almost none from 3 pixels per cell, and its cell areas are off by about 300% falling to 2%.](../assets/accuracy_vs_overlay.svg)
+
 The full tables follow. Each compares `center`, `16point` (the densest sampling preset),
 `overlay` and the interpolation `auto` would use, and names the mode `auto` ran.
 
