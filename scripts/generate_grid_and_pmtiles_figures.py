@@ -11,6 +11,8 @@ Writes:
   - ``assets/grid_nesting_neighbors.svg`` (docs/grids.md)
   - ``assets/pmtiles_architecture.svg`` (docs/pmtiles.md)
   - ``assets/run_accumulation_and_prefetch.svg`` (docs/engineering.md)
+  - ``assets/h3_compaction.svg`` (docs/sql-api-reference.md)
+  - ``assets/global-grid-comparison-dark.svg`` (README.md dark-mode hero)
 """
 
 from __future__ import annotations
@@ -997,10 +999,227 @@ def run_accumulation_and_prefetch() -> None:
     svg.save("run_accumulation_and_prefetch.svg")
 
 
+def h3_compaction() -> None:
+    """Three-panel explanation of H3 hierarchical compaction and compaction_budget_mb."""
+    W, H = 1040, 480
+    svg = Svg(
+        W,
+        H,
+        "H3 hierarchical compaction: complete 7-to-1 sibling merge, partial groups kept fine, and compaction_budget_mb early flush",
+    )
+
+    cw, ch, top, gap = 320, 444, 18, 20
+    rp = 56.0
+    rc = rp / math.sqrt(7.0)
+    rot = math.degrees(math.asin(math.sqrt(3.0 / 28.0)))  # 19.1066 deg
+    d_ring = math.sqrt(3.0) * rc
+
+    def seven_children(cx: float, cy: float) -> list[tuple[float, float]]:
+        out = [(cx, cy)]
+        for k in range(6):
+            a = math.radians(rot + 60.0 * k)
+            out.append((cx + d_ring * math.cos(a), cy + d_ring * math.sin(a)))
+        return out
+
+    # ---- Card 1: Complete 7/7 sibling group compacts into 1 parent
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "COMPLETE GROUP · 7 → 1",
+        EMERALD,
+        "Full sibling group compacts",
+        "7 present children merge into 1 parent row",
+    )
+    bx, by, bw, bh = x0 + 18, top + 98, cw - 36, 224
+    svg.add(
+        f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="8" fill="{BG}" stroke="{EDGE}" stroke-width="1"/>'
+    )
+    # Left mini-cluster (7 children) -> arrow -> Right single parent
+    lx, ly = bx + 78, by + 114
+    rx, ry = bx + bw - 74, by + 114
+    r_small = 40.0
+    rc_s = r_small / math.sqrt(7.0)
+    d_s = math.sqrt(3.0) * rc_s
+    for k, (ccx, ccy) in enumerate(
+        [(lx, ly)]
+        + [
+            (lx + d_s * math.cos(math.radians(rot + 60.0 * i)), ly + d_s * math.sin(math.radians(rot + 60.0 * i)))
+            for i in range(6)
+        ]
+    ):
+        svg.add(
+            f'<polygon points="{pts(hexagon(ccx, ccy, rc_s, rot))}" fill="{CYAN}" '
+            f'fill-opacity="0.24" stroke="{CYAN}" stroke-width="1.3"/>'
+        )
+        svg.text(ccx, ccy + 3.5, str(k + 1), 8.5, TEXT, 700, "middle", mono=True)
+    svg.text(lx, by + 26, "7/7 children (res r)", 10, CYAN, 700, "middle")
+
+    # Merge arrow
+    svg.add(
+        f'<line x1="{lx + 48:.1f}" y1="{ly}" x2="{rx - 46:.1f}" y2="{ry}" '
+        f'stroke="{EMERALD}" stroke-width="2.2" marker-end="url(#arrowEmerald)"/>'
+    )
+    svg.tag((lx + rx) / 2.0, ly - 12, "merge", 9.5, EMERALD, 700, "middle", border=EMERALD)
+
+    # Compacted parent hexagon
+    svg.add(
+        f'<polygon class="cell" points="{pts(hexagon(rx, ry, r_small, 0.0))}" fill="{EMERALD}" '
+        f'fill-opacity="0.30" stroke="{EMERALD}" stroke-width="2.2"/>'
+    )
+    svg.text(rx, ry + 4, "res r−1", 10, TEXT, 700, "middle", mono=True)
+    svg.text(rx, by + 26, "1 parent row", 10, EMERALD, 700, "middle")
+    svg.text(bx + bw / 2.0, by + bh - 14, "logical union of 7 children (not re-indexed)", 10, MUTED, 500, "middle")
+
+    fy = by + bh + 24
+    svg.text(x0 + 18, fy, f"Cuts output rows up to {code('7×', EMERALD)} in uniform interiors.", 11.4, MUTED, 500)
+    svg.text(x0 + 18, fy + 19, f"Omits {code('h3_hex', CYAN)} and rejects adjacent requested", 11.4, MUTED, 500)
+    svg.text(x0 + 18, fy + 38, "resolutions (which would duplicate parent ids).", 11.4, MUTED, 500)
+
+    # ---- Card 2: Partial group (5/7 children) stays uncompacted
+    x1 = x0 + cw + gap
+    svg.card(
+        x1,
+        top,
+        cw,
+        ch,
+        "PARTIAL GROUP · KEPT FINE",
+        CYAN,
+        "Incomplete group stays fine",
+        "coastline, NoData or bbox edge leaves &lt; 7 children",
+    )
+    bx2, by2 = x1 + 18, top + 98
+    svg.add(
+        f'<rect x="{bx2}" y="{by2}" width="{bw}" height="{bh}" rx="8" fill="{BG}" stroke="{EDGE}" stroke-width="1"/>'
+    )
+    cx2, cy2 = bx2 + bw / 2.0, by2 + 118.0
+    missing = {2, 3}
+    for idx_c, (ccx, ccy) in enumerate(seven_children(cx2, cy2)):
+        if idx_c in missing:
+            svg.add(
+                f'<polygon points="{pts(hexagon(ccx, ccy, rc, rot))}" fill="url(#hatchMuted)" '
+                f'stroke="{GRID}" stroke-width="1.2" stroke-dasharray="3 2"/>'
+            )
+            svg.text(ccx, ccy + 3.5, "∅", 11, MUTED, 700, "middle")
+        else:
+            svg.add(
+                f'<polygon points="{pts(hexagon(ccx, ccy, rc, rot))}" fill="{CYAN}" '
+                f'fill-opacity="0.26" stroke="{CYAN}" stroke-width="1.5"/>'
+            )
+            svg.text(ccx, ccy + 3.5, "ok", 9, TEXT, 700, "middle", mono=True)
+    svg.add(
+        f'<polygon points="{pts(hexagon(cx2, cy2, rp, 0.0))}" fill="none" '
+        f'stroke="{MUTED}" stroke-width="1.6" stroke-dasharray="5 4"/>'
+    )
+    svg.tag(bx2 + bw / 2.0, by2 + 24, "5 of 7 children present → emit 5 children", 9.8, CYAN, 700, "middle", border=CYAN)
+    svg.text(bx2 + bw / 2.0, by2 + bh - 14, "never fabricates coverage over NoData / ocean", 10, MUTED, 500, "middle")
+
+    svg.text(x1 + 18, fy, "Missing siblings keep the group at fine resolution.", 11.4, MUTED, 500)
+    svg.text(x1 + 18, fy + 19, f"Refused with {code('nodata_policy=emit', ROSE)} and with", 11.4, MUTED, 500)
+    svg.text(x1 + 18, fy + 38, "partitioned scans (siblings may span partitions).", 11.4, MUTED, 500)
+
+    # ---- Card 3: compaction_budget_mb early flush
+    x2 = x1 + cw + gap
+    svg.card(
+        x2,
+        top,
+        cw,
+        ch,
+        "OPT-IN CAP · BOUNDED RAM",
+        AMBER,
+        "compaction_budget_mb flush",
+        "caps pending sibling groups without data loss",
+    )
+    bx3, by3 = x2 + 18, top + 98
+    svg.add(
+        f'<rect x="{bx3}" y="{by3}" width="{bw}" height="{bh}" rx="8" fill="{BG}" stroke="{EDGE}" stroke-width="1"/>'
+    )
+
+    # Pending compaction buffer meter + 3 queued parent groups
+    svg.text(bx3 + 14, by3 + 22, "Pending sibling-group map", 10.5, TEXT, 700)
+    mx, my, mw, mh = bx3 + 14, by3 + 30, bw - 28, 16
+    svg.add(
+        f'<rect x="{mx}" y="{my}" width="{mw}" height="{mh}" rx="4" fill="{CARD}" stroke="{EDGE}" stroke-width="1"/>'
+    )
+    svg.add(
+        f'<rect x="{mx}" y="{my}" width="{mw * 0.86:.1f}" height="{mh}" rx="4" fill="{AMBER}" fill-opacity="0.45"/>'
+    )
+    # Budget cap line at 80%
+    cap_x = mx + mw * 0.80
+    svg.add(
+        f'<line x1="{cap_x:.1f}" y1="{my - 4}" x2="{cap_x:.1f}" y2="{my + mh + 4}" '
+        f'stroke="{ROSE}" stroke-width="2"/>'
+    )
+    svg.text(cap_x - 4, my + 12, "budget cap", 8.8, ROSE, 700, "end")
+
+    # Three pending groups sorted by completeness
+    groups = [
+        ("Group A", 6, "6/7 · nearest done → flush 6 children", AMBER, True),
+        ("Group B", 4, "4/7 · wait for remaining 3", CYAN, False),
+        ("Group C", 2, "2/7 · wait for remaining 5", CYAN, False),
+    ]
+    for gi, (gname, n_have, gdesc, gcol, is_evict) in enumerate(groups):
+        gy = by3 + 64 + gi * 46
+        st_w = "1.5" if is_evict else "1.0"
+        svg.add(
+            f'<rect x="{mx}" y="{gy}" width="{mw}" height="36" rx="6" fill="{CARD}" '
+            f'stroke="{gcol}" stroke-width="{st_w}"/>'
+        )
+        svg.text(mx + 10, gy + 15, gname, 10, TEXT, 700, mono=True)
+        # 7 mini sibling dots
+        for di in range(7):
+            dx = mx + 72 + di * 15
+            filled = di < n_have
+            svg.add(
+                f'<circle cx="{dx}" cy="{gy + 12}" r="4.5" fill="{gcol if filled else BG}" '
+                f'fill-opacity="{0.75 if filled else 1.0}" stroke="{gcol if filled else GRID}" stroke-width="1.1"/>'
+            )
+        svg.text(mx + 10, gy + 29, gdesc, 9.4, gcol if is_evict else MUTED, 600 if is_evict else 500)
+
+    svg.text(bx3 + bw / 2.0, by3 + bh - 14, "zero samples dropped or duplicated on flush", 10, EMERALD, 600, "middle")
+
+    svg.text(x2 + 18, fy, f"Past {code('compaction_budget_mb', AMBER)}, nearly full groups", 11.4, MUTED, 500)
+    svg.text(x2 + 18, fy + 19, "emit as children so pending RAM stays capped.", 11.4, MUTED, 500)
+    svg.text(x2 + 18, fy + 38, "Unset = deterministic, unbounded pending map.", 11.4, MUTED, 500)
+
+    svg.save("h3_compaction.svg")
+
+
+def global_grid_comparison_dark() -> None:
+    """Create a dark-slate (#0f172a) sibling of ``assets/global-grid-comparison.svg``."""
+    src = ASSETS / "global-grid-comparison.svg"
+    text = src.read_text(encoding="utf-8")
+    # Exact 12-color palette remap matching the dark-slate documentation theme.
+    remap = {
+        "#fafaf6": BG,        # outer card background
+        "#d4dcd5": EDGE,      # outer card border
+        "#eff3ed": "#111c33", # Equal Earth ocean fill
+        "#cad6c8": "#24344d", # muted land silhouettes
+        "#99a99d": GRID,      # Equal Earth globe outline
+        "#193239": TEXT,      # primary title
+        "#486164": MUTED,     # subtitle & footer
+        "#425b61": MUTED,     # per-panel captions
+        "#18675e": CYAN,      # H3 cells & heading
+        "#965123": AMBER,     # A5 cells & heading
+        "#375d9c": VIOLET,    # S2 cells & heading
+        "#7b427e": EMERALD,   # HEALPix cells & heading
+    }
+    for old, new in remap.items():
+        text = text.replace(old, new)
+    ET.fromstring(text)
+    out = ASSETS / "global-grid-comparison-dark.svg"
+    out.write_text(text, encoding="utf-8")
+    print("wrote assets/global-grid-comparison-dark.svg")
+
+
 def main() -> None:
     grid_nesting_neighbors()
     pmtiles_architecture()
     run_accumulation_and_prefetch()
+    h3_compaction()
+    global_grid_comparison_dark()
 
 
 if __name__ == "__main__":

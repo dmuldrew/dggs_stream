@@ -96,6 +96,8 @@ table functions registered through its C API cannot take an optional positional 
 
 On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 
+![Three panels explaining H3 hierarchical compaction. Left: when all 7 children of a parent H3 cell are present, compact := true merges them into 1 parent row (up to 7× fewer rows in uniform interiors, omitting h3_hex). Middle: when a coastline, NoData, or bbox edge leaves fewer than 7 children (5 of 7), the group stays emitted as individual children without fabricating coverage. Right: when compaction_budget_mb is set and pending sibling groups hit the cap, the groups nearest completion flush early as individual children with zero samples dropped or duplicated.](../assets/h3_compaction.svg)
+
 ### Output Schema
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
