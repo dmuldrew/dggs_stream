@@ -216,18 +216,33 @@ def esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+KEY_H = 34  # height of the pixel / cell key strip at the foot of a figure
+
+
 class Svg:
-    def __init__(self, w: int, h: int, title: str):
-        self.w, self.h = w, h
+    """A figure. With ``key``, a strip below ``h`` explains how pixels and cells are drawn."""
+
+    def __init__(self, w: int, h: int, title: str, key: bool = False):
+        self.w, self.h, self.key = w, h, key
+        total = h + (KEY_H if key else 0)
         self.parts = [
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="100%" '
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {total}" width="100%" '
             f'role="img" aria-label="{esc(title)}" style="background-color: {BG}; font-family: {FONT};">',
             f"<title>{esc(title)}</title>",
-            f'<rect width="{w}" height="{h}" fill="{BG}"/>',
+            # Cells are thick, round-cornered outlines with a dark halo, so they stand out
+            # from the thin grey pixel grid whatever is shaded underneath.
+            "<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>",
+            f'<rect width="{w}" height="{total}" fill="{BG}"/>',
             "<defs>",
             f'<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%">'
             f'<stop offset="0%" stop-color="{CARD}"/><stop offset="100%" stop-color="{BG}"/>'
             "</linearGradient>",
+            '<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%">'
+            '<feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/>'
+            f'<feFlood flood-color="{BG}" flood-opacity="0.85"/>'
+            '<feComposite in2="wide" operator="in" result="halo"/>'
+            '<feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>'
+            "</filter>",
             "</defs>",
         ]
 
@@ -272,6 +287,32 @@ class Svg:
             self.text(x, y + i * gap, row, size, fill, 500)
 
     def save(self, name: str):
+        if self.key:
+            y = self.h + 4
+            x = 24
+            # Pixel: a 2 x 2 patch of the checkered raster.
+            for j in range(2):
+                for i in range(2):
+                    shade = 0.10 if (i + j) % 2 == 0 else 0.02
+                    self.add(
+                        f'<rect x="{x + i * 11}" y="{y + j * 11}" width="11" height="11" fill="{TEXT}" '
+                        f'fill-opacity="{shade}" stroke="{GRID}" stroke-width="1"/>'
+                    )
+            self.text(
+                x + 30, y + 15, "pixels: thin grey squares, checkered", 12, MUTED, 600
+            )
+            hx = x + 300
+            self.add(
+                f'<polygon class="cell" points="{pts(hexagon(hx, y + 11, 11))}" fill="none" stroke="{TEXT}"/>'
+            )
+            self.text(
+                hx + 20,
+                y + 15,
+                "cells: thick outlines (colour marks the cell or its role)",
+                12,
+                MUTED,
+                600,
+            )
         self.add("</svg>")
         (ASSETS / name).write_text("\n".join(self.parts) + "\n", encoding="utf-8")
         print(f"wrote assets/{name}")
@@ -281,13 +322,35 @@ def code(s, color=CYAN):
     return f'<tspan font-family="{MONO}" fill="{color}">{s}</tspan>'
 
 
+def tag(svg, x, y, s, size=10, fill=TEXT, weight=700, anchor="middle"):
+    """Text on a small dark tab, so it stays legible on top of cell outlines and their halos."""
+    w = 0.62 * size * len(s) + 6
+    left = {"middle": x - w / 2, "end": x - w + 3}.get(anchor, x - 3)
+    svg.add(
+        f'<rect x="{left:.1f}" y="{y - size:.1f}" width="{w:.1f}" height="{size + 4}" rx="3" '
+        f'fill="{BG}" fill-opacity="0.8"/>'
+    )
+    svg.text(x, y, s, size, fill, weight, anchor)
+
+
 def dot(svg, x, y, r=3.5, fill=TEXT, stroke=None):
     st = f' stroke="{stroke}" stroke-width="1.5"' if stroke else ""
     svg.add(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{r}" fill="{fill}"{st}/>')
 
 
-def pixel_grid(svg, ox, oy, n_cols, n_rows, p, stroke=GRID, dash=None, width=1):
+def pixel_grid(
+    svg, ox, oy, n_cols, n_rows, p, stroke=GRID, dash=None, width=1, checker=True
+):
     d = f' stroke-dasharray="{dash}"' if dash else ""
+    if checker:
+        # A faint checkerboard makes the pixels read as raster tiles, not as outlines.
+        for j in range(n_rows):
+            for i in range(n_cols):
+                if (i + j) % 2 == 0:
+                    svg.add(
+                        f'<rect x="{ox + i * p:.1f}" y="{oy + j * p:.1f}" width="{p:.1f}" height="{p:.1f}" '
+                        f'fill="{TEXT}" fill-opacity="0.055"/>'
+                    )
     for i in range(n_cols + 1):
         svg.add(
             f'<line x1="{ox + i * p:.1f}" y1="{oy}" x2="{ox + i * p:.1f}" y2="{oy + n_rows * p}" '
@@ -309,6 +372,7 @@ def overview():
         W,
         H,
         "Transfer modes: assign_centers, interpolate and overlay on the same pixels",
+        key=True,
     )
     cw, ch, top = 320, 440, 20
     p, n = 36, 6  # 6 x 6 pixels of 36 px for the two pixel-dense cards
@@ -330,7 +394,7 @@ def overview():
 
     def hex_outline(ox, oy, color=TEXT, width=2.2):
         svg.add(
-            f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" '
+            f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" '
             f'stroke="{color}" stroke-width="{width}" stroke-linejoin="round"/>'
         )
 
@@ -365,14 +429,13 @@ def overview():
             fill = CYAN if (i, j) in centred else GRID
             dot(svg, ox + (i + 0.5) * p, oy + (j + 0.5) * p, 3, fill)
     for k, color in ((lost, AMBER), (gained, ROSE)):
-        svg.text(
+        tag(
+            svg,
             ox + (k[0] + 0.5) * p,
             oy + (k[1] + 0.5) * p - 6,
             f"{fracs[k] * 100:.0f}%",
             10,
             color,
-            700,
-            "middle",
         )
     svg.lines(
         x0 + 16,
@@ -432,7 +495,7 @@ def overview():
                 f'y2="{oy + (j0 + dj + 0.5) * P:.1f}" stroke="{AMBER}" stroke-width="1.4" stroke-dasharray="3,2"/>'
             )
     svg.add(
-        f'<polygon points="{pts(hexagon(ox + pcx, oy + pcy, r))}" fill="none" stroke="{AMBER}" stroke-width="2.2"/>'
+        f'<polygon class="cell" points="{pts(hexagon(ox + pcx, oy + pcy, r))}" fill="none" stroke="{AMBER}" stroke-width="2.2"/>'
     )
     dot(svg, ox + pcx, oy + pcy, 2.6, AMBER)
     svg.lines(
@@ -470,14 +533,13 @@ def overview():
     for (i, j), f in fracs.items():
         if 0.005 < f < 0.995:
             color = AMBER if (i, j) == lost else ROSE if (i, j) == gained else TEXT
-            svg.text(
+            tag(
+                svg,
                 ox + (i + 0.5) * p,
                 oy + (j + 0.5) * p + 4,
                 f"{f * 100:.0f}",
                 10,
                 color,
-                600,
-                "middle",
             )
     svg.lines(
         x0 + 16,
@@ -536,6 +598,7 @@ def subpixel_vs_subcell():
         W,
         H,
         "Sub-pixel sampling (assign_centers) versus sub-cell sampling (interpolate)",
+        key=True,
     )
     cw, ch, top = 490, 540, 20
 
@@ -572,7 +635,7 @@ def subpixel_vs_subcell():
             f'<rect x="{px}" y="{py}" width="{S}" height="{S}" fill="none" stroke="{GRID}" stroke-width="1.5"/>'
         )
         svg.add(
-            f'<polyline points="{pts(sp(border))}" fill="none" stroke="{TEXT}" stroke-width="2.4" stroke-linejoin="round"/>'
+            f'<polyline class="cell" points="{pts(sp(border))}" fill="none" stroke="{TEXT}" stroke-width="2.4" stroke-linejoin="round"/>'
         )
         svg.text(px + 14, py + S - 14, "cell A", 12, CYAN, 700)
         svg.text(px + S - 12, py + 22, "cell B", 12, AMBER, 700, "end")
@@ -647,7 +710,7 @@ def subpixel_vs_subcell():
     hcx, hcy, hr = P * 0.95, P * 1.08, 44
     cell = hexagon(hcx, hcy, hr)
     svg.add(
-        f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="{BG}" fill-opacity="0.35" '
+        f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="{BG}" fill-opacity="0.35" '
         f'stroke="{TEXT}" stroke-width="2.2"/>'
     )
     samples = [star_map(cell, hcx, hcy, u, v) for u, v in RGSS]
@@ -843,7 +906,7 @@ def kernels():
 
 def subcell_benefit():
     W, H = 1040, 560
-    svg = Svg(W, H, "How sub-cell sampling improves interpolated cells")
+    svg = Svg(W, H, "How sub-cell sampling improves interpolated cells", key=True)
     cw, ch, top = 490, 520, 20
 
     # ---- left: continuous mean on a smooth field, 1-D, 2 pixels per cell
@@ -1022,7 +1085,7 @@ def subcell_benefit():
                     f'fill="{colors[classes[j][i]]}" fill-opacity="0.22" stroke="{GRID}"/>'
                 )
         svg.add(
-            f'<polygon points="{pts([(ox + x * s, oy + y * s) for x, y in cell])}" fill="none" stroke="{TEXT}" stroke-width="2"/>'
+            f'<polygon class="cell" points="{pts([(ox + x * s, oy + y * s) for x, y in cell])}" fill="none" stroke="{TEXT}" stroke-width="2"/>'
         )
         count = {0: 0, 1: 0}
         for x, y in samples:
@@ -1087,6 +1150,7 @@ def overlay_modes():
         W,
         H,
         "Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage",
+        key=True,
     )
     svg.add(
         '<defs><pattern id="nodata" patternUnits="userSpaceOnUse" width="7" height="7" '
@@ -1125,7 +1189,7 @@ def overlay_modes():
     def cells(ox, oy, labels=True):
         for cell, color, name in ((cell_a, CYAN, "A"), (cell_b, AMBER, "B")):
             svg.add(
-                f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" '
+                f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" '
                 f'stroke="{color}" stroke-width="2.4" stroke-linejoin="round"/>'
             )
             if labels:
@@ -1291,10 +1355,23 @@ def overlay_modes():
     for i, j in keys:
         tint(ox, oy, i, j, VIOLET, 0.06 + 0.4 * pop[j][i] / 100)
     pixel_grid(svg, ox, oy, ncol, nrow, p)
+    cells(ox, oy, labels=False)
     for i, j in keys:
         if (i, j) != focus:
-            svg.text(ox + i * p + 4, oy + j * p + 12, str(pop[j][i]), 9, MUTED, 600)
-    cells(ox, oy)
+            tag(
+                svg,
+                ox + (i + 1) * p - 5,
+                oy + (j + 1) * p - 6,
+                str(pop[j][i]),
+                9,
+                MUTED,
+                600,
+                "end",
+            )
+    # Cell names last, so the pixel values' tabs don't cover them.
+    for cell, color, name in ((cell_a, CYAN, "A"), (cell_b, AMBER, "B")):
+        top = min(cell, key=lambda q: q[1])
+        tag(svg, ox + top[0], oy + top[1] - 6, name, 13, color, 800)
     focus_box(ox, oy)
     n_f = pop[focus[1]][focus[0]]
     tot = fa[focus] + fb[focus]
@@ -1397,7 +1474,7 @@ def overlay_modes():
     pixel_grid(svg, ox, oy, ncol, nrow, p)
     for cell, color in ((cell_a, TEXT), (cell_b, TEXT)):
         svg.add(
-            f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
+            f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
             'stroke-width="2.4" stroke-linejoin="round"/>'
         )
     for cell, name in ((cell_a, "A"), (cell_b, "B")):
@@ -1464,7 +1541,7 @@ def overlay_modes():
         color = EMERALD if keep else ROSE
         dash = "" if keep else ' stroke-dasharray="6,4"'
         svg.add(
-            f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
+            f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
             f'stroke-width="2.4" stroke-linejoin="round"{dash}/>'
         )
         top = min(cell, key=lambda q: q[1])
@@ -1941,7 +2018,10 @@ def poles_antimeridian():
 def auto_resolution():
     W, H = 1040, 680
     svg = Svg(
-        W, H, "Automatic resolution: auto, auto+N and auto-N against the pixel size"
+        W,
+        H,
+        "Automatic resolution: auto, auto+N and auto-N against the pixel size",
+        key=True,
     )
     rows = [
         ("S2 · A5 · HEALPix", AMBER, 4, [0.075, 0.3, 1.2, 4.8], "square"),
@@ -2035,7 +2115,7 @@ def auto_resolution():
                 ]
             fill = VIOLET if ratio < 1 else EMERALD
             svg.add(
-                f'<polygon points="{pts(poly)}" fill="{fill}" fill-opacity="0.35" stroke="{TEXT}" stroke-width="2"/>'
+                f'<polygon class="cell" points="{pts(poly)}" fill="{fill}" fill-opacity="0.35" stroke="{TEXT}" stroke-width="2"/>'
             )
             svg.add("</g>")
             is_auto = i == auto_i
@@ -2088,7 +2168,7 @@ def auto_resolution():
 
 def edge_tracing():
     W, H = 1040, 470
-    svg = Svg(W, H, "How overlay traces curved cell edges in pixel space")
+    svg = Svg(W, H, "How overlay traces curved cell edges in pixel space", key=True)
     cw, ch, top = 320, 430, 20
     tol = 1 / 64
 
@@ -2149,7 +2229,7 @@ def edge_tracing():
     sliver = curve_pts(S)
     svg.add(f'<polygon points="{pts(sliver)}" fill="{ROSE}" fill-opacity="0.3"/>')
     svg.add(
-        f'<polyline points="{pts(sliver)}" fill="none" stroke="{TEXT}" stroke-width="2.4"/>'
+        f'<polyline class="cell" points="{pts(sliver)}" fill="none" stroke="{TEXT}" stroke-width="2.4"/>'
     )
     svg.add(
         f'<line x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}" stroke="{AMBER}" stroke-width="2" stroke-dasharray="6,4"/>'
@@ -2280,7 +2360,7 @@ def edge_tracing():
         f'<clipPath id="bigClip"><rect x="{ox}" y="{oy}" width="{ncol * q}" height="{nrow * q}"/></clipPath>'
     )
     svg.add(
-        f'<polygon points="{pts(big)}" fill="none" stroke="{TEXT}" stroke-width="2.2" clip-path="url(#bigClip)"/>'
+        f'<polygon class="cell" points="{pts(big)}" fill="none" stroke="{TEXT}" stroke-width="2.2" clip-path="url(#bigClip)"/>'
     )
     for j in range(nrow):
         for i in range(ncol):

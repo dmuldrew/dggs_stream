@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 780" width="100%" role="img" aria-label="Poles and the antimeridian on H3, A5, S2 and HEALPix" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
 <title>Poles and the antimeridian on H3, A5, S2 and HEALPix</title>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
 <rect width="1040" height="780" fill="#0f172a"/>
 <defs>
 <linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <rect x="20" y="20" width="235" height="345" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="34" y="34" width="32" height="22" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>

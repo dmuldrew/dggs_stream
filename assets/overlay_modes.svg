@@ -1,8 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 790" width="100%" role="img" aria-label="Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 824" width="100%" role="img" aria-label="Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
 <title>Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage</title>
-<rect width="1040" height="790" fill="#0f172a"/>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="824" fill="#0f172a"/>
 <defs>
 <linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <defs><pattern id="nodata" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="#94a3b8" stroke-width="1.6" stroke-opacity="0.7"/></pattern></defs>
 <rect x="20" y="20" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
@@ -28,6 +30,15 @@
 <polygon points="180.00,204.00 180.00,224.91 150.60,207.94 150.60,204.00" fill="#fbbf24" fill-opacity="0.38"/>
 <polygon points="222.00,204.00 222.00,216.59 193.79,232.88 180.00,224.91 180.00,204.00" fill="#fbbf24" fill-opacity="0.38"/>
 <polygon points="222.00,216.59 222.00,204.00 236.99,204.00 236.99,207.94" fill="#fbbf24" fill-opacity="0.38"/>
+<rect x="54.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="138.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="222.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="96.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="180.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="264.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="54.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="138.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="222.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="54.0" y1="120" x2="54.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="96.0" y1="120" x2="96.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="138.0" y1="120" x2="138.0" y2="246" stroke="#475569" stroke-width="1"/>
@@ -39,9 +50,9 @@
 <line x1="54.0" y1="162.0" x2="306.0" y2="162.0" stroke="#475569" stroke-width="1"/>
 <line x1="54.0" y1="204.0" x2="306.0" y2="204.0" stroke="#475569" stroke-width="1"/>
 <line x1="54.0" y1="246.0" x2="306.0" y2="246.0" stroke="#475569" stroke-width="1"/>
-<polygon points="107.41,232.88 64.21,207.94 64.21,158.06 107.41,133.12 150.60,158.06 150.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="107.41,232.88 64.21,207.94 64.21,158.06 107.41,133.12 150.60,158.06 150.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="107.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
-<polygon points="193.79,232.88 150.60,207.94 150.60,158.06 193.79,133.12 236.99,158.06 236.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="193.79,232.88 150.60,207.94 150.60,158.06 193.79,133.12 236.99,158.06 236.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="193.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
 <rect x="138.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
 <rect x="133.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
@@ -76,6 +87,15 @@
 <polygon points="520.00,204.00 520.00,246.00 478.00,246.00" fill="#fbbf24" fill-opacity="0.4"/>
 <rect x="520.0" y="204" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
 <rect x="562.0" y="204" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="394.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="436.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="520.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="604.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="394.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="394.0" y1="120" x2="394.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="436.0" y1="120" x2="436.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="478.0" y1="120" x2="478.0" y2="246" stroke="#475569" stroke-width="1"/>
@@ -87,9 +107,9 @@
 <line x1="394.0" y1="162.0" x2="646.0" y2="162.0" stroke="#475569" stroke-width="1"/>
 <line x1="394.0" y1="204.0" x2="646.0" y2="204.0" stroke="#475569" stroke-width="1"/>
 <line x1="394.0" y1="246.0" x2="646.0" y2="246.0" stroke="#475569" stroke-width="1"/>
-<polygon points="447.41,232.88 404.21,207.94 404.21,158.06 447.41,133.12 490.60,158.06 490.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="447.41,232.88 404.21,207.94 404.21,158.06 447.41,133.12 490.60,158.06 490.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="447.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
-<polygon points="533.79,232.88 490.60,207.94 490.60,158.06 533.79,133.12 576.99,158.06 576.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="533.79,232.88 490.60,207.94 490.60,158.06 533.79,133.12 576.99,158.06 576.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="533.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
 <rect x="478.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
 <rect x="473.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
@@ -124,6 +144,15 @@
 <rect x="860.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.320"/>
 <rect x="902.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.240"/>
 <rect x="944.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.160"/>
+<rect x="734.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="776.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="860.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="944.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="734.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="734.0" y1="120" x2="734.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="776.0" y1="120" x2="776.0" y2="246" stroke="#475569" stroke-width="1"/>
 <line x1="818.0" y1="120" x2="818.0" y2="246" stroke="#475569" stroke-width="1"/>
@@ -135,26 +164,45 @@
 <line x1="734.0" y1="162.0" x2="986.0" y2="162.0" stroke="#475569" stroke-width="1"/>
 <line x1="734.0" y1="204.0" x2="986.0" y2="204.0" stroke="#475569" stroke-width="1"/>
 <line x1="734.0" y1="246.0" x2="986.0" y2="246.0" stroke="#475569" stroke-width="1"/>
-<text x="738.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">40</text>
-<text x="780.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">60</text>
-<text x="822.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">80</text>
-<text x="864.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">70</text>
-<text x="906.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">50</text>
-<text x="948.0" y="132.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">30</text>
-<text x="738.0" y="174.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">55</text>
-<text x="780.0" y="174.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">90</text>
-<text x="864.0" y="174.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">85</text>
-<text x="906.0" y="174.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">60</text>
-<text x="948.0" y="174.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">35</text>
-<text x="738.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">35</text>
-<text x="780.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">50</text>
-<text x="822.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">70</text>
-<text x="864.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">65</text>
-<text x="906.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">45</text>
-<text x="948.0" y="216.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="start">25</text>
-<polygon points="787.41,232.88 744.21,207.94 744.21,158.06 787.41,133.12 830.60,158.06 830.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="787.41,232.88 744.21,207.94 744.21,158.06 787.41,133.12 830.60,158.06 830.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="873.79,232.88 830.60,207.94 830.60,158.06 873.79,133.12 916.99,158.06 916.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<rect x="756.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">40</text>
+<rect x="798.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">60</text>
+<rect x="840.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="855.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">80</text>
+<rect x="882.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">70</text>
+<rect x="924.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">50</text>
+<rect x="966.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">30</text>
+<rect x="756.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">55</text>
+<rect x="798.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">90</text>
+<rect x="882.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">85</text>
+<rect x="924.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">60</text>
+<rect x="966.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">35</text>
+<rect x="756.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">35</text>
+<rect x="798.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">50</text>
+<rect x="840.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="855.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">70</text>
+<rect x="882.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">65</text>
+<rect x="924.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">45</text>
+<rect x="966.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">25</text>
+<rect x="780.4" y="114.1" width="14.1" height="17" rx="3" fill="#0f172a" fill-opacity="0.8"/>
 <text x="787.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
-<polygon points="873.79,232.88 830.60,207.94 830.60,158.06 873.79,133.12 916.99,158.06 916.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<rect x="866.8" y="114.1" width="14.1" height="17" rx="3" fill="#0f172a" fill-opacity="0.8"/>
 <text x="873.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
 <rect x="818.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
 <rect x="813.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
@@ -213,6 +261,15 @@
 <rect x="520.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
 <rect x="562.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
 <rect x="604.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="394.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="436.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="520.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="604.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="394.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="394.0" y1="505" x2="394.0" y2="631" stroke="#475569" stroke-width="1"/>
 <line x1="436.0" y1="505" x2="436.0" y2="631" stroke="#475569" stroke-width="1"/>
 <line x1="478.0" y1="505" x2="478.0" y2="631" stroke="#475569" stroke-width="1"/>
@@ -224,8 +281,8 @@
 <line x1="394.0" y1="547.0" x2="646.0" y2="547.0" stroke="#475569" stroke-width="1"/>
 <line x1="394.0" y1="589.0" x2="646.0" y2="589.0" stroke="#475569" stroke-width="1"/>
 <line x1="394.0" y1="631.0" x2="646.0" y2="631.0" stroke="#475569" stroke-width="1"/>
-<polygon points="447.41,617.88 404.21,592.94 404.21,543.06 447.41,518.12 490.60,543.06 490.60,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
-<polygon points="533.79,617.88 490.60,592.94 490.60,543.06 533.79,518.12 576.99,543.06 576.99,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="447.41,617.88 404.21,592.94 404.21,543.06 447.41,518.12 490.60,543.06 490.60,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="533.79,617.88 490.60,592.94 490.60,543.06 533.79,518.12 576.99,543.06 576.99,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="447.4" y="512.1" font-size="13" font-weight="800" fill="#f8fafc" text-anchor="middle">A</text>
 <text x="533.8" y="512.1" font-size="13" font-weight="800" fill="#f8fafc" text-anchor="middle">B</text>
 <text x="376.0" y="657.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">A: <tspan fill="#34d399">forest 2.80 px (76%)</tspan> · <tspan fill="#38bdf8">water 0.87 (24%)</tspan></text>
@@ -256,6 +313,15 @@
 <rect x="860.0" y="589" width="42" height="42" fill="url(#nodata)"/>
 <rect x="902.0" y="589" width="42" height="42" fill="url(#nodata)"/>
 <rect x="944.0" y="589" width="42" height="42" fill="url(#nodata)"/>
+<rect x="734.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="776.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="860.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="944.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="734.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="734.0" y1="505" x2="734.0" y2="631" stroke="#475569" stroke-width="1"/>
 <line x1="776.0" y1="505" x2="776.0" y2="631" stroke="#475569" stroke-width="1"/>
 <line x1="818.0" y1="505" x2="818.0" y2="631" stroke="#475569" stroke-width="1"/>
@@ -267,13 +333,20 @@
 <line x1="734.0" y1="547.0" x2="986.0" y2="547.0" stroke="#475569" stroke-width="1"/>
 <line x1="734.0" y1="589.0" x2="986.0" y2="589.0" stroke="#475569" stroke-width="1"/>
 <line x1="734.0" y1="631.0" x2="986.0" y2="631.0" stroke="#475569" stroke-width="1"/>
-<polygon points="787.41,617.88 744.21,592.94 744.21,543.06 787.41,518.12 830.60,543.06 830.60,592.94" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="787.41,617.88 744.21,592.94 744.21,543.06 787.41,518.12 830.60,543.06 830.60,592.94" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="787.4" y="512.1" font-size="13" font-weight="800" fill="#34d399" text-anchor="middle">A</text>
-<polygon points="873.79,617.88 830.60,592.94 830.60,543.06 873.79,518.12 916.99,543.06 916.99,592.94" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6,4"/>
+<polygon class="cell" points="873.79,617.88 830.60,592.94 830.60,543.06 873.79,518.12 916.99,543.06 916.99,592.94" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6,4"/>
 <text x="873.8" y="512.1" font-size="13" font-weight="800" fill="#fb7185" text-anchor="middle">B</text>
 <text x="716.0" y="657.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">threshold 0.5: <tspan fill="#34d399">A 94% valid, kept</tspan> · <tspan fill="#fb7185">B 45%, dropped</tspan></text>
 <text x="716.0" y="676.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan fill="#94a3b8">▨</tspan> NoData counts in the denominator only</text>
 <text x="716.0" y="705.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Without it, a cell that is mostly NoData reports</text>
 <text x="716.0" y="722.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a mean from a sliver. Applies on top of any</text>
 <text x="716.0" y="739.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">overlay mode; coverage is measured by area.</text>
+<rect x="24" y="794" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="794" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="24" y="805" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="805" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<text x="54.0" y="809.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
+<polygon class="cell" points="324.00,816.00 314.47,810.50 314.47,799.50 324.00,794.00 333.53,799.50 333.53,810.50" fill="none" stroke="#f8fafc"/>
+<text x="344.0" y="809.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
 </svg>

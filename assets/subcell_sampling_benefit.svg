@@ -1,8 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" width="100%" role="img" aria-label="How sub-cell sampling improves interpolated cells" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 594" width="100%" role="img" aria-label="How sub-cell sampling improves interpolated cells" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
 <title>How sub-cell sampling improves interpolated cells</title>
-<rect width="1040" height="560" fill="#0f172a"/>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="594" fill="#0f172a"/>
 <defs>
 <linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <rect x="20" y="20" width="490" height="520" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="34" y="34" width="90" height="22" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
@@ -80,7 +82,7 @@
 <rect x="552.0" y="217.4" width="69.4" height="69.4" fill="#34d399" fill-opacity="0.22" stroke="#475569"/>
 <rect x="621.4" y="217.4" width="69.4" height="69.4" fill="#38bdf8" fill-opacity="0.22" stroke="#475569"/>
 <rect x="690.9" y="217.4" width="69.4" height="69.4" fill="#38bdf8" fill-opacity="0.22" stroke="#475569"/>
-<polygon points="645.74,241.50 618.90,226.00 618.90,195.00 645.74,179.50 672.59,195.00 672.59,226.00" fill="none" stroke="#f8fafc" stroke-width="2"/>
+<polygon class="cell" points="645.74,241.50 618.90,226.00 618.90,195.00 645.74,179.50 672.59,195.00 672.59,226.00" fill="none" stroke="#f8fafc" stroke-width="2"/>
 <circle cx="645.74" cy="210.50" r="5.5" fill="#34d399" stroke="#0f172a" stroke-width="1.5"/>
 <text x="656.2" y="138.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">center</tspan> (1 point)</text>
 <text x="656.2" y="308.9" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="middle"><tspan fill="#34d399">forest 100%</tspan> · <tspan fill="#38bdf8">water 0%</tspan></text>
@@ -90,7 +92,7 @@
 <rect x="789.7" y="217.4" width="69.4" height="69.4" fill="#34d399" fill-opacity="0.22" stroke="#475569"/>
 <rect x="859.1" y="217.4" width="69.4" height="69.4" fill="#38bdf8" fill-opacity="0.22" stroke="#475569"/>
 <rect x="928.6" y="217.4" width="69.4" height="69.4" fill="#38bdf8" fill-opacity="0.22" stroke="#475569"/>
-<polygon points="883.42,241.50 856.58,226.00 856.58,195.00 883.42,179.50 910.27,195.00 910.27,226.00" fill="none" stroke="#f8fafc" stroke-width="2"/>
+<polygon class="cell" points="883.42,241.50 856.58,226.00 856.58,195.00 883.42,179.50 910.27,195.00 910.27,226.00" fill="none" stroke="#f8fafc" stroke-width="2"/>
 <circle cx="868.68" cy="195.76" r="4.2" fill="#34d399" stroke="#0f172a" stroke-width="1.5"/>
 <circle cx="876.92" cy="191.00" r="4.2" fill="#34d399" stroke="#0f172a" stroke-width="1.5"/>
 <circle cx="889.92" cy="191.00" r="4.2" fill="#34d399" stroke="#0f172a" stroke-width="1.5"/>
@@ -117,4 +119,11 @@
 <text x="548.0" y="438.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">Continuous scans gain a spread too:</tspan> with one point a cell</text>
 <text x="548.0" y="455.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">has stddev 0 and min = max; with samples, stddev, min, max and</text>
 <text x="548.0" y="472.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">quantiles describe how the field varies inside the cell.</text>
+<rect x="24" y="564" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="564" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="24" y="575" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="575" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<text x="54.0" y="579.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
+<polygon class="cell" points="324.00,586.00 314.47,580.50 314.47,569.50 324.00,564.00 333.53,569.50 333.53,580.50" fill="none" stroke="#f8fafc"/>
+<text x="344.0" y="579.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
 </svg>

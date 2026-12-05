@@ -1,8 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="100%" role="img" aria-label="Sub-pixel sampling (assign_centers) versus sub-cell sampling (interpolate)" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 614" width="100%" role="img" aria-label="Sub-pixel sampling (assign_centers) versus sub-cell sampling (interpolate)" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
 <title>Sub-pixel sampling (assign_centers) versus sub-cell sampling (interpolate)</title>
-<rect width="1040" height="580" fill="#0f172a"/>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="614" fill="#0f172a"/>
 <defs>
 <linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <rect x="20" y="20" width="490" height="540" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="34" y="34" width="83" height="22" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
@@ -12,7 +14,7 @@
 <polygon points="70.00,150.00 155.00,150.00 192.40,235.00 240.00,286.00 240.00,320.00 70.00,320.00" fill="#38bdf8" fill-opacity="0.16"/>
 <polygon points="155.00,150.00 240.00,150.00 240.00,286.00 192.40,235.00" fill="#fbbf24" fill-opacity="0.16"/>
 <rect x="70" y="150" width="170" height="170" fill="none" stroke="#475569" stroke-width="1.5"/>
-<polyline points="155.00,150.00 192.40,235.00 240.00,286.00" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<polyline class="cell" points="155.00,150.00 192.40,235.00 240.00,286.00" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="84.0" y="306.0" font-size="12" font-weight="700" fill="#38bdf8" text-anchor="start">cell A</text>
 <text x="228.0" y="172.0" font-size="12" font-weight="700" fill="#fbbf24" text-anchor="end">cell B</text>
 <circle cx="155.00" cy="235.00" r="6" fill="#38bdf8" stroke="#0f172a" stroke-width="1.5"/>
@@ -21,7 +23,7 @@
 <polygon points="290.00,150.00 375.00,150.00 412.40,235.00 460.00,286.00 460.00,320.00 290.00,320.00" fill="#38bdf8" fill-opacity="0.16"/>
 <polygon points="375.00,150.00 460.00,150.00 460.00,286.00 412.40,235.00" fill="#fbbf24" fill-opacity="0.16"/>
 <rect x="290" y="150" width="170" height="170" fill="none" stroke="#475569" stroke-width="1.5"/>
-<polyline points="375.00,150.00 412.40,235.00 460.00,286.00" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<polyline class="cell" points="375.00,150.00 412.40,235.00 460.00,286.00" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="304.0" y="306.0" font-size="12" font-weight="700" fill="#38bdf8" text-anchor="start">cell A</text>
 <text x="448.0" y="172.0" font-size="12" font-weight="700" fill="#fbbf24" text-anchor="end">cell B</text>
 <circle cx="353.75" cy="171.25" r="6" fill="#38bdf8" stroke="#0f172a" stroke-width="1.5"/>
@@ -45,6 +47,8 @@
 <rect x="775.0" y="128" width="130" height="130" fill="#599ad1" fill-opacity="0.55"/>
 <rect x="645.0" y="258" width="130" height="130" fill="#4273b5" fill-opacity="0.55"/>
 <rect x="775.0" y="258" width="130" height="130" fill="#7dd3fc" fill-opacity="0.55"/>
+<rect x="645.0" y="128.0" width="130.0" height="130.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="775.0" y="258.0" width="130.0" height="130.0" fill="#f8fafc" fill-opacity="0.055"/>
 <line x1="645.0" y1="128" x2="645.0" y2="388" stroke="#f8fafc" stroke-width="1.2"/>
 <line x1="775.0" y1="128" x2="775.0" y2="388" stroke="#f8fafc" stroke-width="1.2"/>
 <line x1="905.0" y1="128" x2="905.0" y2="388" stroke="#f8fafc" stroke-width="1.2"/>
@@ -59,7 +63,7 @@
 <text x="710.0" y="314.0" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="middle">50</text>
 <circle cx="840.00" cy="323.00" r="3.5" fill="#f8fafc"/>
 <text x="840.0" y="314.0" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="middle">100</text>
-<polygon points="768.50,312.40 730.39,290.40 730.39,246.40 768.50,224.40 806.61,246.40 806.61,290.40" fill="#0f172a" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2.2"/>
+<polygon class="cell" points="768.50,312.40 730.39,290.40 730.39,246.40 768.50,224.40 806.61,246.40 806.61,290.40" fill="#0f172a" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2.2"/>
 <line x1="797.1" y1="258.9" x2="710.0" y2="193.0" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" stroke-opacity="0.9"/>
 <line x1="797.1" y1="258.9" x2="710.0" y2="323.0" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" stroke-opacity="0.9"/>
 <line x1="797.1" y1="258.9" x2="840.0" y2="193.0" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" stroke-opacity="0.9"/>
@@ -84,4 +88,11 @@
 <text x="548.0" y="517.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Weights still sum to 1, so the cell's count stays 1, but now it has</text>
 <text x="548.0" y="534.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a spread. (Bilinear is linear inside one pixel square, so the mean</text>
 <text x="548.0" y="551.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">barely moves here; on curved surfaces it does, see the next figure.)</text>
+<rect x="24" y="584" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="584" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="24" y="595" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="595" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<text x="54.0" y="599.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
+<polygon class="cell" points="324.00,606.00 314.47,600.50 314.47,589.50 324.00,584.00 333.53,589.50 333.53,600.50" fill="none" stroke="#f8fafc"/>
+<text x="344.0" y="599.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
 </svg>
