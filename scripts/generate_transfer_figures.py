@@ -10,7 +10,8 @@ are computed here. Run from the repository root::
     python3 scripts/generate_transfer_figures.py
 
 It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.svg``,
-``assets/interpolation_kernels.svg`` and ``assets/subcell_sampling_benefit.svg``.
+``assets/interpolation_kernels.svg``, ``assets/subcell_sampling_benefit.svg`` and
+``assets/overlay_modes.svg``.
 """
 
 from __future__ import annotations
@@ -92,6 +93,16 @@ def clip(poly, x0, y0, x1, y1):
             break
         pts = side(pts, inside, cross)
     return pts
+
+
+def centroid(poly):
+    a = cx = cy = 0.0
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        c = x0 * y1 - x1 * y0
+        a += c
+        cx += (x0 + x1) * c
+        cy += (y0 + y1) * c
+    return cx / (3 * a), cy / (3 * a)
 
 
 def inside(poly, x, y) -> bool:
@@ -1066,8 +1077,422 @@ def subcell_benefit():
     svg.save("subcell_sampling_benefit.svg")
 
 
+# ------------------------------------------------------------------ figure 5: overlay modes
+
+
+def overlay_modes():
+    W, H = 1040, 790
+    svg = Svg(
+        W,
+        H,
+        "Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage",
+    )
+    svg.add(
+        '<defs><pattern id="nodata" patternUnits="userSpaceOnUse" width="7" height="7" '
+        f'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="{MUTED}" '
+        'stroke-width="1.6" stroke-opacity="0.7"/></pattern></defs>'
+    )
+    cw, ch = 320, 365
+    p, ncol, nrow = 42, 6, 3
+    # Two neighbouring cells, A and B. Their shared edge runs through pixel (2, 1) so that
+    # 30% of that pixel lies in A and 70% in B, with the whole pixel inside the two cells.
+    r = 38 / 32 * p
+    x_edge = 2.3 * p
+    cy = 1.5 * p
+    cell_a = hexagon(x_edge - r * math.sqrt(3) / 2, cy, r)
+    cell_b = hexagon(x_edge + r * math.sqrt(3) / 2, cy, r)
+    focus = (2, 1)
+
+    def overlaps(cell):
+        out = {}
+        for j in range(nrow):
+            for i in range(ncol):
+                c = clip(cell, i * p, j * p, (i + 1) * p, (j + 1) * p)
+                out[(i, j)] = area(c) / (p * p) if len(c) >= 3 else 0.0
+        return out
+
+    fa, fb = overlaps(cell_a), overlaps(cell_b)
+    keys = [(i, j) for j in range(nrow) for i in range(ncol)]
+
+    def frame(k):
+        col, row = k % 3, k // 3
+        return 20 + col * (cw + 20), 20 + row * (ch + 20)
+
+    def scene_origin(x0, y0):
+        return x0 + (cw - ncol * p) / 2, y0 + 100
+
+    def cells(ox, oy, labels=True):
+        for cell, color, name in ((cell_a, CYAN, "A"), (cell_b, AMBER, "B")):
+            svg.add(
+                f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" '
+                f'stroke="{color}" stroke-width="2.4" stroke-linejoin="round"/>'
+            )
+            if labels:
+                top = min(cell, key=lambda q: q[1])
+                svg.text(ox + top[0], oy + top[1] - 6, name, 13, color, 800, "middle")
+
+    def tint(ox, oy, i, j, color, opacity):
+        svg.add(
+            f'<rect x="{ox + i * p}" y="{oy + j * p}" width="{p}" height="{p}" fill="{color}" '
+            f'fill-opacity="{opacity:.3f}"/>'
+        )
+
+    def focus_box(ox, oy):
+        i, j = focus
+        svg.add(
+            f'<rect x="{ox + i * p}" y="{oy + j * p}" width="{p}" height="{p}" fill="none" '
+            f'stroke="{TEXT}" stroke-width="2.2" stroke-dasharray="4,3"/>'
+        )
+
+    def split_labels(ox, oy, left, right, size=10):
+        i, j = focus
+        for cell, label, color in ((cell_a, left, CYAN), (cell_b, right, AMBER)):
+            cx_, cy_ = centroid(clip(cell, i * p, j * p, (i + 1) * p, (j + 1) * p))
+            svg.add(
+                f'<rect x="{ox + cx_ - 11:.1f}" y="{oy + cy_ - 8:.1f}" width="22" height="15" rx="3" '
+                f'fill="{BG}" fill-opacity="0.85"/>'
+            )
+            svg.text(ox + cx_, oy + cy_ + 4, label, size, color, 800, "middle")
+
+    def pieces(ox, oy, opacity=0.38):
+        for cell, color in ((cell_a, CYAN), (cell_b, AMBER)):
+            for i, j in keys:
+                c = clip(cell, i * p, j * p, (i + 1) * p, (j + 1) * p)
+                if len(c) >= 3:
+                    svg.add(
+                        f'<polygon points="{pts([(ox + x, oy + y) for x, y in c])}" fill="{color}" '
+                        f'fill-opacity="{opacity}"/>'
+                    )
+
+    def results(x0, y0, rows):
+        for n, row in enumerate(rows):
+            svg.text(x0 + 16, y0 + 252 + n * 19, row, 12, TEXT, 600)
+
+    def caption(x0, y0, rows):
+        svg.lines(x0 + 16, y0 + 300, rows, 12, 17)
+
+    # ---- 1. weighted
+    temp = [[12 + 1.6 * i + 0.8 * j for i in range(ncol)] for j in range(nrow)]
+    x0, y0 = frame(0)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "DEFAULT",
+        EMERALD,
+        "Weighted",
+        "a pixel weighs the share of it inside the cell",
+    )
+    ox, oy = scene_origin(x0, y0)
+    pieces(ox, oy)
+    pixel_grid(svg, ox, oy, ncol, nrow, p)
+    cells(ox, oy)
+    focus_box(ox, oy)
+    split_labels(ox, oy, f"{fa[focus]:.1f}", f"{fb[focus]:.1f}")
+
+    def wmean(f):
+        w = sum(f.values())
+        return w, sum(f[k] * temp[k[1]][k[0]] for k in keys) / w
+
+    (ca, ma), (cb, mb) = wmean(fa), wmean(fb)
+    t = temp[focus[1]][focus[0]]
+    results(
+        x0,
+        y0,
+        [
+            f"{t:.1f}° pixel: weight {fa[focus]:.1f} in A, {fb[focus]:.1f} in B",
+            f'<tspan fill="{CYAN}">A</tspan> count {ca:.2f} px, mean {ma:.1f}° · '
+            f'<tspan fill="{AMBER}">B</tspan> {cb:.2f} px, {mb:.1f}°',
+        ],
+    )
+    caption(
+        x0,
+        y0,
+        [
+            "For values that don't scale with area:",
+            f"temperature, elevation, depth. Read {code('mean', EMERALD)}.",
+            f"{code('count', MUTED)} is the overlapped area in pixels.",
+        ],
+    )
+
+    # ---- 2. touch count
+    x0, y0 = frame(1)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "OVERLAY_WEIGHTED = FALSE",
+        ROSE,
+        "Touch count",
+        "every pixel touched counts once, whole",
+    )
+    ox, oy = scene_origin(x0, y0)
+    eps = 1e-9
+    na = sum(1 for k in keys if fa[k] > eps)
+    nb = sum(1 for k in keys if fb[k] > eps)
+    both = sum(1 for k in keys if fa[k] > eps and fb[k] > eps)
+    for i, j in keys:
+        a_, b_ = fa[(i, j)] > eps, fb[(i, j)] > eps
+        x, y = ox + i * p, oy + j * p
+        if a_ and b_:
+            svg.add(
+                f'<polygon points="{pts([(x, y), (x + p, y), (x, y + p)])}" fill="{CYAN}" fill-opacity="0.4"/>'
+            )
+            svg.add(
+                f'<polygon points="{pts([(x + p, y), (x + p, y + p), (x, y + p)])}" fill="{AMBER}" fill-opacity="0.4"/>'
+            )
+        elif a_:
+            tint(ox, oy, i, j, CYAN, 0.32)
+        elif b_:
+            tint(ox, oy, i, j, AMBER, 0.32)
+    pixel_grid(svg, ox, oy, ncol, nrow, p)
+    cells(ox, oy)
+    focus_box(ox, oy)
+    split_labels(ox, oy, "1", "1", 11)
+    results(
+        x0,
+        y0,
+        [
+            f'<tspan fill="{CYAN}">A</tspan> touches {na} pixels · <tspan fill="{AMBER}">B</tspan> touches {nb}',
+            f"{both} pixels (split squares) count in both cells",
+        ],
+    )
+    caption(
+        x0,
+        y0,
+        [
+            "Did any burned, built or flooded pixel reach",
+            f"the cell? Read {code('count &gt; 0', ROSE)} or {code('max', ROSE)}.",
+            "Don't add counts across cells: edges repeat.",
+        ],
+    )
+
+    # ---- 3. mass-preserving
+    pop = [
+        [40, 60, 80, 70, 50, 30],
+        [55, 90, 100, 85, 60, 35],
+        [35, 50, 70, 65, 45, 25],
+    ]
+    x0, y0 = frame(2)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "MASS_PRESERVE = TRUE",
+        VIOLET,
+        "Mass-preserving",
+        "a pixel's amount is shared out, not copied",
+    )
+    ox, oy = scene_origin(x0, y0)
+    for i, j in keys:
+        tint(ox, oy, i, j, VIOLET, 0.06 + 0.4 * pop[j][i] / 100)
+    pixel_grid(svg, ox, oy, ncol, nrow, p)
+    for i, j in keys:
+        if (i, j) != focus:
+            svg.text(ox + i * p + 4, oy + j * p + 12, str(pop[j][i]), 9, MUTED, 600)
+    cells(ox, oy)
+    focus_box(ox, oy)
+    n_f = pop[focus[1]][focus[0]]
+    tot = fa[focus] + fb[focus]
+    split_labels(ox, oy, f"{n_f * fa[focus] / tot:.0f}", f"{n_f * fb[focus] / tot:.0f}")
+    results(
+        x0,
+        y0,
+        [
+            f"{n_f} people: shares {fa[focus]:.2f} + {fb[focus]:.2f} = 1, so",
+            f'<tspan fill="{CYAN}">{n_f * fa[focus] / tot:.0f} go to A</tspan>, '
+            f'<tspan fill="{AMBER}">{n_f * fb[focus] / tot:.0f} to B</tspan>; none lost, none twice',
+        ],
+    )
+    caption(
+        x0,
+        y0,
+        [
+            "For amounts per pixel: counts, biomass.",
+            f"Every pixel's shares add to exactly 1, so {code('sum', VIOLET)}",
+            "over all cells equals the raster's total.",
+        ],
+    )
+
+    # ---- 4. ground area
+    x0, y0 = frame(3)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "GROUND_AREA = TRUE",
+        CYAN,
+        "Ground area",
+        "lon/lat pixels shrink toward the poles",
+    )
+    gx, gy = x0 + 24, y0 + 104
+    side = 54
+    svg.text(gx + side / 2, gy - 8, "in the raster", 11, MUTED, 600, "middle")
+    svg.text(gx + 150, gy - 8, "on the ground (WGS84)", 11, MUTED, 600, "middle")
+    for n, (lat, km2) in enumerate(((60, 62), (0, 123))):
+        yy = gy + n * (side + 22)
+        svg.add(
+            f'<rect x="{gx}" y="{yy}" width="{side}" height="{side}" fill="{CYAN}" fill-opacity="0.25" stroke="{GRID}"/>'
+        )
+        svg.text(gx + side / 2, yy + side / 2 + 4, "0.1°", 11, TEXT, 700, "middle")
+        svg.add(
+            f'<line x1="{gx + side + 8}" y1="{yy + side / 2}" x2="{gx + 88}" y2="{yy + side / 2}" '
+            f'stroke="{MUTED}" stroke-width="1.2" stroke-dasharray="3,3"/>'
+        )
+        # Ground footprint: same height, width scaled by cos(latitude) to the ground area.
+        w = side * km2 / 123 * 1.0
+        svg.add(
+            f'<rect x="{gx + 96}" y="{yy}" width="{w:.1f}" height="{side}" fill="{EMERALD}" '
+            f'fill-opacity="0.3" stroke="{EMERALD}"/>'
+        )
+        svg.text(gx + 96 + side + 12, yy + side / 2 - 3, f"{km2} km²", 13, TEXT, 700)
+        svg.text(
+            gx + 96 + side + 12, yy + side / 2 + 14, f"at {lat}° lat", 11, MUTED, 500
+        )
+    dens = 50
+    results(
+        x0,
+        y0,
+        [
+            f"{dens} people/km² × true area: {dens * 123:,} people at",
+            f"the equator, {dens * 62:,} at 60°, from the same pixel value",
+        ],
+    )
+    caption(
+        x0,
+        y0,
+        [
+            "Weights every overlap by its m² on the ellipsoid.",
+            f"For densities on lon/lat rasters: read {code('area_weighted_sum')}",
+            f"(÷ 10⁶ for per-km²) and {code('area_weighted_mean')}.",
+        ],
+    )
+
+    # ---- 5. categorical
+    forest, water = 0, 1
+    cls = [
+        [forest if i + 0.9 * j < 2.2 else water for i in range(ncol)]
+        for j in range(nrow)
+    ]
+    ccol = {forest: EMERALD, water: CYAN}
+    x0, y0 = frame(4)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "CATEGORICAL SCAN",
+        EMERALD,
+        "Class areas",
+        "each pixel adds its share to its class",
+    )
+    ox, oy = scene_origin(x0, y0)
+    for i, j in keys:
+        tint(ox, oy, i, j, ccol[cls[j][i]], 0.28)
+    pixel_grid(svg, ox, oy, ncol, nrow, p)
+    for cell, color in ((cell_a, TEXT), (cell_b, TEXT)):
+        svg.add(
+            f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
+            'stroke-width="2.4" stroke-linejoin="round"/>'
+        )
+    for cell, name in ((cell_a, "A"), (cell_b, "B")):
+        top = min(cell, key=lambda q: q[1])
+        svg.text(ox + top[0], oy + top[1] - 6, name, 13, TEXT, 800, "middle")
+
+    def class_area(f):
+        out = {forest: 0.0, water: 0.0}
+        for k in keys:
+            out[cls[k[1]][k[0]]] += f[k]
+        return out
+
+    aa, ab = class_area(fa), class_area(fb)
+
+    def share(d):
+        t_ = sum(d.values())
+        return (
+            f'<tspan fill="{EMERALD}">forest {d[forest]:.2f} px ({d[forest] / t_ * 100:.0f}%)</tspan> · '
+            f'<tspan fill="{CYAN}">water {d[water]:.2f} ({d[water] / t_ * 100:.0f}%)</tspan>'
+        )
+
+    results(x0, y0, [f"A: {share(aa)}", f"B: {share(ab)}"])
+    caption(
+        x0,
+        y0,
+        [
+            "Class counts become overlapped areas in pixels;",
+            f"{code('fraction', EMERALD)} is each class's share of the cell.",
+            f'<tspan fill="{EMERALD}">■</tspan> forest  <tspan fill="{CYAN}">■</tspan> water pixels · same clip as weighted.',
+        ],
+    )
+
+    # ---- 6. valid coverage
+    nodata = {(4, 0), (5, 0), (3, 1), (4, 1), (5, 1), (3, 2), (4, 2), (5, 2), (0, 2)}
+    x0, y0 = frame(5)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "VALID_COVERAGE_THRESHOLD",
+        AMBER,
+        "Valid coverage",
+        "drop cells mostly covered by NoData",
+    )
+    ox, oy = scene_origin(x0, y0)
+    for i, j in keys:
+        if (i, j) in nodata:
+            svg.add(
+                f'<rect x="{ox + i * p}" y="{oy + j * p}" width="{p}" height="{p}" fill="url(#nodata)"/>'
+            )
+        else:
+            tint(ox, oy, i, j, EMERALD, 0.18)
+    pixel_grid(svg, ox, oy, ncol, nrow, p)
+
+    def coverage(f):
+        tot_ = sum(f.values())
+        return sum(v for k, v in f.items() if k not in nodata) / tot_
+
+    va, vb = coverage(fa), coverage(fb)
+    thr = 0.5
+    for cell, v, name in ((cell_a, va, "A"), (cell_b, vb, "B")):
+        keep = v >= thr
+        color = EMERALD if keep else ROSE
+        dash = "" if keep else ' stroke-dasharray="6,4"'
+        svg.add(
+            f'<polygon points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{color}" '
+            f'stroke-width="2.4" stroke-linejoin="round"{dash}/>'
+        )
+        top = min(cell, key=lambda q: q[1])
+        svg.text(ox + top[0], oy + top[1] - 6, name, 13, color, 800, "middle")
+    results(
+        x0,
+        y0,
+        [
+            f"threshold {thr}: "
+            f'<tspan fill="{EMERALD}">A {va * 100:.0f}% valid, kept</tspan> · '
+            f'<tspan fill="{ROSE}">B {vb * 100:.0f}%, dropped</tspan>',
+            f'<tspan fill="{MUTED}">▨</tspan> NoData counts in the denominator only',
+        ],
+    )
+    caption(
+        x0,
+        y0,
+        [
+            "Without it, a cell that is mostly NoData reports",
+            "a mean from a sliver. Applies on top of any",
+            "overlay mode; coverage is measured by area.",
+        ],
+    )
+    svg.save("overlay_modes.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
     kernels()
     subcell_benefit()
+    overlay_modes()

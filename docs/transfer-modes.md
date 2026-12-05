@@ -246,6 +246,11 @@ that one computation:
 Three modifiers apply on top: a [valid-coverage filter](#valid-coverage-valid_coverage_threshold),
 [several bands at once](#several-bands-at-once), and [partitioned scans](#partitioned-overlay).
 
+![Six panels on two neighbouring cells, A and B, whose shared edge splits one pixel 30/70. Weighted: the pixel weighs 0.3 in A and 0.7 in B, and each cell reports an area-weighted mean. Touch count: the pixel counts 1 in both cells, so 3 pixels count twice. Mass-preserving: a pixel of 100 people sends 30 to A and 70 to B. Ground area: a 0.1° lon/lat pixel covers 123 km² at the equator but 62 km² at 60°, so 50 people/km² means 6,150 or 3,100 people. Class areas: A is 76% forest and 24% water by overlapped area. Valid coverage: at threshold 0.5, A (94% valid) is kept and B (45% valid) is dropped.](../assets/overlay_modes.svg)
+
+All six panels clip the same two cells against the same pixels; only what a pixel's share is
+used for changes.
+
 ### Choosing an overlay mode
 
 Start from what one pixel value means:
