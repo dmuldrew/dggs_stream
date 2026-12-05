@@ -3840,3 +3840,57 @@ fn mass_preserving_overlay_conserves_selected_pixels_across_workers() {
         );
     }
 }
+
+#[test]
+fn transfer_profile_reports_subphases_and_peak_bytes() {
+    use dggs_stream_core::run_profile::RunProfile;
+    const NODATA: f32 = -9999.0;
+    let (_tmp, path) = TestGeoTiffBuilder::new(128, 96)
+        .origin(-122.5, 37.85)
+        .pixel_size(0.002)
+        .gdal_nodata("-9999")
+        .create_f32_tempfile(|c, r| if r < 32 { NODATA } else { (c + r) as f32 });
+
+    for (label, mode) in [
+        (
+            "overlay",
+            TransferMode::Overlay {
+                weighted: true,
+                mass_preserve: false,
+            },
+        ),
+        (
+            "interpolate",
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        ),
+    ] {
+        let profile = RunProfile::new();
+        let mut cfg = config(GridKind::H3, 9, mode);
+        cfg.profile = Some(profile.clone());
+        let cells = scan(&path, &cfg);
+        assert!(!cells.is_empty(), "{label}");
+        let report = profile.report();
+        let kernel = report.phase("kernel").unwrap();
+        let names: Vec<&str> = kernel.children.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            vec!["window_load", "cell_list", "worker", "reduce_finish"],
+            "{label}: {names:?}"
+        );
+        assert!(
+            report.phase("window_load").unwrap().wall_ms > 0.0,
+            "{label}"
+        );
+        assert!(report.phase("cell_list").unwrap().wall_ms > 0.0, "{label}");
+        assert!(report.phase("worker").unwrap().wall_ms > 0.0, "{label}");
+        assert!(
+            report.phase("reduce_finish").unwrap().wall_ms > 0.0,
+            "{label}"
+        );
+        assert!(report.peak_decoded_bytes > 0, "{label}");
+        if label == "overlay" {
+            assert!(report.peak_active_bytes > 0, "{label}");
+            assert!(report.cells_skipped > 0, "{label}");
+        }
+    }
+}

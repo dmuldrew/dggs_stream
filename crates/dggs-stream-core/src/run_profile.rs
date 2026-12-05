@@ -40,9 +40,17 @@ pub enum Phase {
     Stall,
     /// Building output: Arrow batches, Parquet row groups, PMTiles tiles.
     Serialize,
+    /// Loading a transfer block's `RowWindow` (including prefetch wait).
+    TransferWindowLoad,
+    /// Enumerating candidate cells for a transfer block (`cells_in_bbox`).
+    TransferCellList,
+    /// Per-cell overlay clipping/accumulation or interpolation across workers.
+    TransferWorker,
+    /// Serial reduction into pending state and horizon finish/rollup.
+    TransferReduceFinish,
 }
 
-const PHASES: usize = 9;
+const PHASES: usize = 13;
 
 /// A count kept alongside the phase times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,9 +82,11 @@ pub enum Counter {
     PeakDecodedBytes,
     /// Highest bytes of pending compaction groups.
     PeakCompactionBytes,
+    /// Candidate cells fast-skipped as all-NoData during overlay transfer.
+    CellsSkipped,
 }
 
-const COUNTERS: usize = 13;
+const COUNTERS: usize = 14;
 
 /// Shared, thread-safe telemetry of one scan. Create it with [`RunProfile::new`], put it
 /// in `MultiResolutionConfig::profile`, run the scan, then read [`RunProfile::report`].
@@ -237,7 +247,20 @@ impl RunProfile {
             }
             parts
         } else {
-            Vec::new()
+            let transfer_phases = [
+                ("window_load", Phase::TransferWindowLoad),
+                ("cell_list", Phase::TransferCellList),
+                ("worker", Phase::TransferWorker),
+                ("reduce_finish", Phase::TransferReduceFinish),
+            ];
+            if transfer_phases.iter().any(|&(_, p)| self.wall(p) > 0) {
+                transfer_phases
+                    .into_iter()
+                    .map(|(name, p)| phase(name, p, Vec::new()))
+                    .collect()
+            } else {
+                Vec::new()
+            }
         };
         let pixels = self.counter(Counter::PixelsRead);
         let samples = self.counter(Counter::SamplesIndexed);
@@ -272,6 +295,7 @@ impl RunProfile {
             peak_active_bytes: self.counter(Counter::PeakActiveBytes),
             peak_decoded_bytes: self.counter(Counter::PeakDecodedBytes),
             peak_compaction_bytes: self.counter(Counter::PeakCompactionBytes),
+            cells_skipped: self.counter(Counter::CellsSkipped),
         }
     }
 }
@@ -429,6 +453,7 @@ pub struct ProfileReport {
     pub peak_active_bytes: u64,
     pub peak_decoded_bytes: u64,
     pub peak_compaction_bytes: u64,
+    pub cells_skipped: u64,
 }
 
 impl ProfileReport {
@@ -502,11 +527,23 @@ impl fmt::Display for ProfileReport {
             "  pixels read {}, indexed {} ({:.1}%), transform failures {}",
             self.pixels_read, self.samples_indexed, self.indexed_pct, self.transform_failures
         )?;
-        writeln!(
-            f,
-            "  cells {}, rows serialized {}, spill runs {}, forced compaction flushes {}",
-            self.cells, self.rows_serialized, self.spill_runs, self.forced_compaction_flushes
-        )?;
+        if self.cells_skipped > 0 {
+            writeln!(
+                f,
+                "  cells {} ({} skipped), rows serialized {}, spill runs {}, forced compaction flushes {}",
+                self.cells,
+                self.cells_skipped,
+                self.rows_serialized,
+                self.spill_runs,
+                self.forced_compaction_flushes
+            )?;
+        } else {
+            writeln!(
+                f,
+                "  cells {}, rows serialized {}, spill runs {}, forced compaction flushes {}",
+                self.cells, self.rows_serialized, self.spill_runs, self.forced_compaction_flushes
+            )?;
+        }
         write!(
             f,
             "  peak bytes: horizon maps {}, decoded chunks {}, compaction {}",
@@ -608,5 +645,33 @@ mod tests {
         if cfg!(unix) {
             assert!(cpu.is_some());
         }
+    }
+
+    #[test]
+    fn report_includes_transfer_subphases_and_skipped_cells() {
+        let profile = RunProfile::new();
+        profile.add(Phase::Kernel, 20_000_000, None);
+        profile.add(Phase::TransferWindowLoad, 2_000_000, None);
+        profile.add(Phase::TransferCellList, 1_000_000, None);
+        profile.add(Phase::TransferWorker, 60_000_000, Some(55_000_000));
+        profile.add(Phase::TransferReduceFinish, 3_000_000, None);
+        profile.count(Counter::Cells, 100);
+        profile.count(Counter::CellsSkipped, 25);
+        let report = profile.report();
+        let kernel = report.phase("kernel").unwrap();
+        let child_names: Vec<&str> = kernel.children.iter().map(|c| c.name).collect();
+        assert_eq!(
+            child_names,
+            vec!["window_load", "cell_list", "worker", "reduce_finish"]
+        );
+        let worker = report.phase("worker").unwrap();
+        assert_eq!(worker.wall_ms, 60.0);
+        assert_eq!(worker.cpu_ms, Some(55.0));
+        assert!(!worker.estimated);
+        assert_eq!(report.cells_skipped, 25);
+        let text = report.to_string();
+        assert!(text.contains("cells 100 (25 skipped)"), "{text}");
+        assert!(text.contains("window_load"), "{text}");
+        assert!(text.contains("worker"), "{text}");
     }
 }

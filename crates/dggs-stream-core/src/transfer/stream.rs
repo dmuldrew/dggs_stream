@@ -237,6 +237,30 @@ impl OverlapParallelism {
     }
 }
 
+/// Records a Rayon worker's wall and CPU time for [`crate::run_profile::Phase::TransferWorker`]
+/// once per worker batch when dropped, avoiding per-cell timer or atomic overhead.
+struct WorkerPhaseGuard<'a> {
+    profile: Option<&'a crate::run_profile::RunProfile>,
+    timer: Option<crate::run_profile::PhaseTimer>,
+}
+
+impl<'a> WorkerPhaseGuard<'a> {
+    fn new(profile: Option<&'a crate::run_profile::RunProfile>) -> Self {
+        Self {
+            timer: profile.map(|_| crate::run_profile::PhaseTimer::start()),
+            profile,
+        }
+    }
+}
+
+impl Drop for WorkerPhaseGuard<'_> {
+    fn drop(&mut self) {
+        if let (Some(profile), Some(timer)) = (self.profile, self.timer.take()) {
+            timer.stop(profile, crate::run_profile::Phase::TransferWorker);
+        }
+    }
+}
+
 /// Streams `(resolution, cell, accumulator)` for the `interpolate` and `overlay` modes.
 pub struct TransferStream<A: TransferAccumulator> {
     mosaic: Arc<MosaicReader>,
@@ -637,7 +661,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
         gap: Option<&Range<u32>>,
     ) -> Result<RowWindow> {
         use crate::run_profile::{Phase, PhaseTimer};
-        let timer = self
+        let window_timer = self.profile.as_ref().map(|_| PhaseTimer::start());
+        let decode_timer = self
             .prefetcher
             .is_none()
             .then(|| self.profile.as_ref().map(|_| PhaseTimer::start()))
@@ -653,8 +678,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             self.prefetcher.as_ref(),
             self.profile.as_deref(),
         )?;
-        if let (Some(profile), Some(timer)) = (&self.profile, timer) {
+        if let (Some(profile), Some(timer)) = (&self.profile, decode_timer) {
             timer.stop(profile, Phase::Decode);
+        }
+        if let (Some(profile), Some(timer)) = (&self.profile, window_timer) {
+            timer.stop(profile, Phase::TransferWindowLoad);
         }
         Ok(window)
     }
@@ -671,13 +699,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 Counter::PixelsRead,
                 block.rows.len() as u64 * block.cols.len() as u64,
             );
-            if let Some(prefetcher) = &self.prefetcher {
-                // Decoding, queued, held and idle buffers charged to the decode budget.
-                profile.peak(
-                    Counter::PeakDecodedBytes,
-                    prefetcher.peak_decoded_bytes() as u64,
-                );
-            }
+            let cached_bytes = self.cache.held_bytes_beyond(None) as u64;
+            let prefetcher_bytes = self
+                .prefetcher
+                .as_ref()
+                .map_or(0, |p| p.peak_decoded_bytes() as u64);
+            profile.peak(
+                Counter::PeakDecodedBytes,
+                cached_bytes.max(prefetcher_bytes),
+            );
         }
         outcome
     }
@@ -788,7 +818,25 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
             }
         }
+        if let Some(profile) = &self.profile {
+            let pending_bytes: usize = self
+                .pending
+                .iter()
+                .map(|m| m.len() * (size_of::<u64>() + size_of::<Pending<A>>()))
+                .sum();
+            profile.peak(
+                crate::run_profile::Counter::PeakActiveBytes,
+                pending_bytes as u64,
+            );
+        }
+        let finish_timer = self
+            .profile
+            .as_ref()
+            .map(|_| crate::run_profile::PhaseTimer::start());
         self.finish_cells(block);
+        if let (Some(profile), Some(timer)) = (&self.profile, finish_timer) {
+            timer.stop(profile, crate::run_profile::Phase::TransferReduceFinish);
+        }
         Ok(())
     }
 
@@ -820,12 +868,19 @@ impl<A: TransferAccumulator> TransferStream<A> {
     ) -> Result<()> {
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
+        let cell_list_timer = self
+            .profile
+            .as_ref()
+            .map(|_| crate::run_profile::PhaseTimer::start());
         let cells = cells_in_bbox(
             self.grid,
             bbox,
             resolution,
             ContainmentMode::ContainsCentroid,
         )?;
+        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+        }
         let periodic_lon = periodic_longitude_bounds(tile).is_some();
         let histogram_bins_arc = self.histogram_bins.clone();
         let remapper_arc = self.remapper.clone();
@@ -921,6 +976,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             Ok(())
         };
 
+        let profile = self.profile.as_deref();
         if self
             .overlap_parallelism
             .should_run_parallel(cells.len(), MIN_PARALLEL_INTERPOLATE_CELLS)
@@ -933,17 +989,28 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
                 outcomes.resize_with(batch.len(), InterpOutcome::default);
                 self.overlap_parallelism.install(|| {
-                    outcomes.par_iter_mut().zip(batch).for_each(|(out, &cell)| {
-                        *out = interpolate_cell(cell, &ctx);
-                    });
+                    outcomes.par_iter_mut().zip(batch).for_each_init(
+                        || WorkerPhaseGuard::new(profile),
+                        |_guard, (out, &cell)| {
+                            *out = interpolate_cell(cell, &ctx);
+                        },
+                    );
                 });
+                let reduce_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
                 for (&cell, outcome) in batch.iter().zip(outcomes.drain(..)) {
                     apply_outcome(cell, outcome)?;
                 }
+                if let (Some(profile), Some(timer)) = (profile, reduce_timer) {
+                    timer.stop(profile, crate::run_profile::Phase::TransferReduceFinish);
+                }
             }
         } else {
+            let worker_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
             for &cell in &cells {
                 apply_outcome(cell, interpolate_cell(cell, &ctx))?;
+            }
+            if let (Some(profile), Some(timer)) = (profile, worker_timer) {
+                timer.stop(profile, crate::run_profile::Phase::TransferWorker);
             }
         }
         self.record_failures(failures)
@@ -968,7 +1035,14 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let width = i64::from(window.width());
         let rows = (i64::from(block.rows.start), i64::from(block.rows.end));
         let band_width = window.width() as usize;
+        let cell_list_timer = self
+            .profile
+            .as_ref()
+            .map(|_| crate::run_profile::PhaseTimer::start());
         let cells = cells_in_bbox(self.grid, bbox, resolution, ContainmentMode::Covers)?;
+        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+        }
         let several_tiles = mosaic.tiles.len() > 1;
         let gt = &tile.reader.metadata.geotransform;
 
@@ -1169,9 +1243,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
             let pending_map = &mut self.pending[res_idx];
             let mut cov_map = self.coverage_filter.as_mut().map(|f| &mut f.cells[res_idx]);
+            let mut skipped = 0u64;
             let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| -> Result<()> {
                 match outcome {
                     CellOutcome::NoDataOnly { end_row } => {
+                        skipped += 1;
                         if let Some(pending) = pending_map.get_mut(&cell) {
                             if block.tile == pending.last_tile {
                                 pending.end_row = Some(end_row);
@@ -1264,6 +1340,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 Ok(())
             };
 
+            let profile = self.profile.as_deref();
             if use_parallel {
                 let mut outcomes: Vec<CellOutcome<A>> = Vec::new();
                 for batch in cells.chunks(DIRECT_BATCH_CELLS) {
@@ -1274,8 +1351,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     outcomes.resize_with(batch.len(), CellOutcome::default);
                     let mut run_batch = || {
                         outcomes.par_iter_mut().zip(batch).for_each_init(
-                            CellWorkerScratch::default,
-                            |scratch, (out, &cell)| {
+                            || (CellWorkerScratch::default(), WorkerPhaseGuard::new(profile)),
+                            |(scratch, _guard), (out, &cell)| {
                                 *out = clip_and_accumulate_cell(cell, &ctx, scratch);
                             },
                         );
@@ -1285,15 +1362,28 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         OverlapParallelism::Ambient => run_batch(),
                         OverlapParallelism::Serial => unreachable!(),
                     }
+                    let reduce_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
                     for (&cell, outcome) in batch.iter().zip(outcomes.drain(..)) {
                         apply_outcome(cell, outcome)?;
                     }
+                    if let (Some(profile), Some(timer)) = (profile, reduce_timer) {
+                        timer.stop(profile, crate::run_profile::Phase::TransferReduceFinish);
+                    }
                 }
             } else {
+                let worker_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
                 let mut direct_scratch = CellWorkerScratch::default();
                 for &cell in &cells {
                     let outcome = clip_and_accumulate_cell(cell, &ctx, &mut direct_scratch);
                     apply_outcome(cell, outcome)?;
+                }
+                if let (Some(profile), Some(timer)) = (profile, worker_timer) {
+                    timer.stop(profile, crate::run_profile::Phase::TransferWorker);
+                }
+            }
+            if skipped > 0 {
+                if let Some(profile) = profile {
+                    profile.count(crate::run_profile::Counter::CellsSkipped, skipped);
                 }
             }
             return self.record_failures(failures);
