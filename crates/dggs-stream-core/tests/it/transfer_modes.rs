@@ -1251,10 +1251,9 @@ fn ground_area_small_bbox_selects_one_whole_pixel_on_a_wide_raster() {
 }
 
 /// Ground-area overlay's chunk cache holds at most `decode_budget_bytes` of
-/// decoded chunks (or one chunk, when a chunk alone exceeds the budget), and the
-/// budget does not change results. Both bounded budgets are smaller than a
-/// window, so no prefetcher runs and the cache holds every decoded chunk; the
-/// window's own copy of its rows is bounded by the window size instead.
+/// decoded chunks (or one chunk row, when a chunk row alone exceeds the budget),
+/// and the budget does not change results. Both bounded budgets are smaller than a
+/// chunk row, so no prefetcher runs and the cache holds one chunk row at a time.
 #[test]
 fn ground_area_overlay_stays_within_the_decode_budget() {
     use crate::helpers::{write_tiled, Crs};
@@ -1275,6 +1274,7 @@ fn ground_area_overlay_stays_within_the_decode_budget() {
         (1 + (c * 7 + r * 3) % 13) as f32
     });
     const DENSE_CHUNK_BYTES: u64 = 16 * 16 * 8;
+    const CHUNK_ROW_BYTES: u64 = (512 / 16) * 16 * 16 * 4;
 
     let run = |budget: Option<usize>| {
         let mut cfg = config(GridKind::S2, 12, TransferMode::OVERLAY);
@@ -1299,13 +1299,13 @@ fn ground_area_overlay_stays_within_the_decode_budget() {
     let (reference, default_peak) = run(None);
     assert!(reference.len() > 50, "{} cells", reference.len());
     assert!(
-        default_peak > 4 * DENSE_CHUNK_BYTES,
-        "the default budget should hold several chunks: {default_peak}"
+        default_peak > CHUNK_ROW_BYTES,
+        "the default budget should hold more than one chunk row: {default_peak}"
     );
     for budget in [4 * DENSE_CHUNK_BYTES as usize, 1] {
         let (bounded, peak) = run(Some(budget));
         assert!(
-            peak <= (budget as u64).max(DENSE_CHUNK_BYTES),
+            peak <= (budget as u64).max(CHUNK_ROW_BYTES),
             "budget {budget}: peak {peak} bytes"
         );
         assert_eq!(bounded.len(), reference.len(), "budget {budget}");
