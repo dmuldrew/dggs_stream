@@ -32,6 +32,13 @@ mean.
   │              │  cost of 4–38% per-cell area errors and some empty cells
 ```
 
+![The same pixels and hexagonal cell under each mode. assign_centers counts the pixels whose centres fall inside the cell, so a pixel 46% inside is dropped and one 58% inside is counted whole. interpolate gives each of many small cells a value blended from the four nearest pixel centres. overlay weights each edge pixel by the share of it inside the cell. A bar below shows interpolate below one pixel per cell and overlay above it.](../assets/transfer_modes_overview.svg)
+
+The three panels use the same pixels: centre assignment counts a pixel whole or not at all,
+overlay weights it by the part inside the cell, and interpolation serves cells too small to hold
+a pixel centre. The percentages are exact overlaps, computed by
+[`scripts/generate_transfer_figures.py`](../scripts/generate_transfer_figures.py).
+
 Within a mode, [choosing a kernel](#choosing-a-kernel) and
 [choosing an overlay mode](#choosing-an-overlay-mode) pick the options by what the pixel values
 mean.
@@ -152,6 +159,14 @@ overlay from 1 to 8 pixels per cell. It does not help against overlay's pixel-ar
 fields with sharp edges, where overlay and sub-pixel sampling stay closer; see
 [sub-cell sampling](#sub-cell-sampling-and-the-two-references).
 
+![Left: a smooth peak sampled by pixels, with one cell two pixels wide. The true cell mean is 635.05. Bicubic at the centre gives 650.00 (+15.0), overlay, treating pixels as flat squares, gives 628.03 (−7.0), and bicubic averaged over four sub-cell samples gives 635.06 (+0.02). Right: a fine cell over forest and water pixels. Centre-only nearest labels it 100% forest; 16 sub-cell samples give 75% forest and 25% water, against overlay's exact 66% and 34%.](../assets/subcell_sampling_benefit.svg)
+
+On the left, the cell's centre sits on the peak, so a single centre value overstates the cell,
+while overlay's flat pixel squares understate it; averaging the bicubic surface at sub-cell
+points recovers the true mean. On the right, `nearest` with sub-cell samples turns a one-class
+answer into class shares. [Super-Sampling](super-sampling.md#where-each-mode-applies) contrasts
+these sub-cell samples with sub-pixel ones.
+
 `interpolation` picks the kernel:
 
 | `interpolation` | Kernel | Pixels read | Notes |
@@ -160,6 +175,11 @@ fields with sharp edges, where overlay and sub-pixel sampling stay closer; see
 | `bilinear` (default) | Linear in each direction | 2 × 2 | Smooth, never overshoots the neighbouring values |
 | `bicubic` | Catmull-Rom cubic convolution | 4 × 4 | Sharper; exact for values varying linearly or quadratically; can overshoot near steps |
 | `lanczos` | Lanczos windowed sinc, a = 3, normalised | 6 × 6 | Sharpest; most prone to ringing next to abrupt changes |
+
+![Four kernels. Top: the pixels each one reads around a sample point, shaded by weight, with negative weights in red for bicubic and lanczos. Bottom: each kernel reconstructing a step from 10 to 30. nearest is a staircase, bilinear a straight ramp, bicubic overshoots by 7% and lanczos rings with a 12% overshoot.](../assets/interpolation_kernels.svg)
+
+The stencils use the engine's own weights. `bicubic` and `lanczos` read some pixels at negative
+weight, which is what makes them sharper and also why they overshoot next to a step.
 
 ### Choosing a kernel
 
@@ -450,6 +470,8 @@ rejected, with a message asking for a coarser resolution.
 ### `transfer` vs. `sampling`
 
 `sampling` (`'rgss'`, `'8rooks'`, `'16point'`, ...) works as a quadrature pattern in `[0, 1]^2` and pairs with **two** transfer modes in opposite directions:
+
+![Left: sub-pixel sampling. One enlarged pixel with a cell edge through it; center sends it 100% to cell A, rgss sends 75% to A and 25% to B, against an exact 76/24 split. Right: sub-cell sampling. A cell smaller than the pixels gets four sample points, each interpolated from the surrounding pixel centres, giving the cell a spread (min 54, max 71) while its count stays 1.](../assets/subpixel_vs_subcell.svg)
 
 - **With `assign_centers` (sub-pixel sampling):** evaluates multiple points inside each **pixel** and assigns each sample's weight to the cell containing it. Useful when `assign_centers` features are required (`spectral_formula`, compaction, partitions, `> 500 km` cells); otherwise `overlay` computes pixel splitting analytically.
 - **With `interpolate` (sub-cell sampling):** maps the pattern inside each **cell** polygon and interpolates the raster at each sample point. Useful with `bicubic` from about one pixel per cell up when pixels sample a smooth field, for classes with `nearest` below one pixel per cell, and whenever intra-cell `stddev`/`min`/`max`/`quantiles` are needed ([sub-cell sampling](#sub-cell-sampling-and-the-two-references)).

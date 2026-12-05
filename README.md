@@ -31,6 +31,8 @@ The modes differ in which side does the looking:
 
 `sampling` works with `assign_centers` (points inside each pixel) and `interpolate` (points inside each cell); `overlay` refuses it, since it already integrates each pixel's exact share. `transfer = "sample"` is rejected with a pointer to both.
 
+![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
+
 CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; NAD83 and ETRS89 paths include documented approximations. See [accuracy and weighting contracts](docs/testing.md#accuracy-and-weighting-contracts) for interpretation and regression coverage.
 
 | Output | Use Case | Available In |
