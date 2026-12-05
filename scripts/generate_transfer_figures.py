@@ -13,7 +13,9 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/interpolation_kernels.svg``, ``assets/subcell_sampling_benefit.svg``,
 ``assets/overlay_modes.svg``, ``assets/poles_antimeridian.svg``,
 ``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
-``assets/polygon_fill_modes.svg`` and ``assets/bbox_pruning.svg``.
+``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
+``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg`` and
+``assets/mode_speed_ratio.svg``.
 """
 
 from __future__ import annotations
@@ -2939,6 +2941,759 @@ def bbox_pruning():
     svg.save("bbox_pruning.svg")
 
 
+# --------------------------------------------- figure 11: worked example 3, snowpack on S2
+
+
+SERIES = [
+    "#338ced",
+    "#e76624",
+    "#00a888",
+    "#d28e05",
+]  # dataviz dark categorical slots 1-4, validated
+
+
+def example_s2_snowpack():
+    W, H = 1040, 520
+    svg = Svg(
+        W,
+        H,
+        "Worked example 3: snowpack on S2, roll-up, one sub-basin per cell, and snow-cover bounds",
+        key=True,
+    )
+    cw, ch, top = 320, 480, 20
+    gw, gh = 284, 214
+
+    def panel(x0, k):
+        ox, oy = x0 + (cw - gw) / 2, top + 100
+        svg.add(
+            f'<clipPath id="s2p{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+        )
+        return ox, oy
+
+    # ---- (a) roll-up: level-9 parents of 256 level-13 children
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 2 + STEP 4",
+        CYAN,
+        "Exact roll-up, level 13 → 9",
+        "four children tile each parent, 4⁴ = 256",
+    )
+    ox, oy = panel(x0, 0)
+    P, NC, NR = 48, 5, 4
+    px0, py0 = ox + (gw - NC * P) / 2, oy + (gh - NR * P) / 2
+    box = (px0 + 30, py0 + 28, px0 + 182, py0 + 150)  # the basin's bounding box
+    c13 = P / 16
+    svg.add('<g clip-path="url(#s2p0)">')
+    for j in range(16 * NR):
+        for i in range(16 * NC):
+            x, y = px0 + i * c13, py0 + j * c13
+            if x + c13 > box[0] and x < box[2] and y + c13 > box[1] and y < box[3]:
+                svg.add(
+                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{c13:.2f}" height="{c13:.2f}" fill="{CYAN}" fill-opacity="0.22"/>'
+                )
+    for k in range(16 * NC + 1):
+        svg.add(
+            f'<line x1="{px0 + k * c13:.1f}" y1="{py0}" x2="{px0 + k * c13:.1f}" y2="{py0 + NR * P}" stroke="{GRID}" stroke-width="0.4" stroke-opacity="0.5"/>'
+        )
+    for k in range(16 * NR + 1):
+        svg.add(
+            f'<line x1="{px0}" y1="{py0 + k * c13:.1f}" x2="{px0 + NC * P}" y2="{py0 + k * c13:.1f}" stroke="{GRID}" stroke-width="0.4" stroke-opacity="0.5"/>'
+        )
+    kept = cut = 0
+    for j in range(NR):
+        for i in range(NC):
+            x, y = px0 + i * P, py0 + j * P
+            inside_box = (
+                x >= box[0] and x + P <= box[2] and y >= box[1] and y + P <= box[3]
+            )
+            touches = x + P > box[0] and x < box[2] and y + P > box[1] and y < box[3]
+            sq = [(x, y), (x + P, y), (x + P, y + P), (x, y + P)]
+            if inside_box:
+                kept += 1
+                svg.add(
+                    f'<polygon class="cell" points="{pts(sq)}" fill="{EMERALD}" fill-opacity="0.25" stroke="{EMERALD}"/>'
+                )
+            elif touches:
+                cut += 1
+                svg.add(
+                    f'<polygon points="{pts(sq)}" fill="none" stroke="{ROSE}" stroke-width="2" stroke-dasharray="5,4"/>'
+                )
+            else:
+                svg.add(
+                    f'<polygon points="{pts(sq)}" fill="none" stroke="{GRID}" stroke-width="1.6"/>'
+                )
+    svg.add(
+        f'<rect x="{box[0]:.1f}" y="{box[1]:.1f}" width="{box[2] - box[0]:.1f}" height="{box[3] - box[1]:.1f}" fill="none" stroke="{TEXT}" stroke-width="2" stroke-dasharray="6,3"/>'
+    )
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{CYAN}">■</tspan> level-13 cells touching the basin box: scanned',
+            f'<tspan fill="{EMERALD}">■</tspan> {kept} parents wholly inside: all 256 children',
+            "   present, so the mean equals a level-9 overlay",
+            f'<tspan fill="{ROSE}">╌</tspan> {cut} parents cut by the box: children missing,',
+            "   left out",
+            "",
+            "H3 children don't tile their parent, so this",
+            "roll-up is exact on S2 and HEALPix only.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (b) each cell to one sub-basin
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 3",
+        AMBER,
+        "One sub-basin per cell",
+        "by the cell's centre, then GROUPING SETS",
+    )
+    ox, oy = panel(x0, 1)
+    c = 17
+    ncol, nrow = int(gw / c), int(gh / c)
+    gx0, gy0 = ox + (gw - ncol * c) / 2, oy + (gh - nrow * c) / 2
+    basins = [
+        [(0, 0), (150, 0), (128, 70), (150, 120), (96, 214), (0, 214)],
+        [(150, 0), (284, 0), (284, 96), (190, 110), (150, 120), (128, 70)],
+        [(150, 120), (190, 110), (284, 96), (284, 214), (96, 214)],
+    ]
+    names = ["A", "B", "C"]
+    counts = [0, 0, 0]
+    for j in range(nrow):
+        for i in range(ncol):
+            cx = gx0 - ox + (i + 0.5) * c
+            cy = gy0 - oy + (j + 0.5) * c
+            owner = next((n for n, b in enumerate(basins) if inside(b, cx, cy)), None)
+            x, y = gx0 + i * c, gy0 + j * c
+            if owner is not None:
+                counts[owner] += 1
+                svg.add(
+                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{c}" height="{c}" fill="{SERIES[owner]}" fill-opacity="0.42"/>'
+                )
+            svg.add(
+                f'<rect x="{x:.1f}" y="{y:.1f}" width="{c}" height="{c}" fill="none" stroke="{BG}" stroke-width="1"/>'
+            )
+            dot(svg, x + c / 2, y + c / 2, 1.3, TEXT)
+    for n, b in enumerate(basins):
+        svg.add(
+            f'<polygon points="{pts([(ox + x, oy + y) for x, y in b])}" fill="none" stroke="{TEXT}" stroke-width="1.8" stroke-dasharray="5,3"/>'
+        )
+        cxb = sum(x for x, _ in b) / len(b)
+        cyb = sum(y for _, y in b) / len(b)
+        tag(svg, ox + cxb, oy + cyb + 5, f"HUC8 {names[n]}", 11, TEXT)
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            "Each level-13 cell (dot: its centre) joins the",
+            "one sub-basin holding its centre, so no cell",
+            "counts twice. GROUPING SETS then returns:",
+        ],
+        12,
+        17,
+    )
+    rows_y = top + 398
+    for n in range(3):
+        svg.add(
+            f'<rect x="{x0 + 20}" y="{rows_y + n * 18 - 9}" width="10" height="10" rx="2" fill="{SERIES[n]}"/>'
+        )
+        svg.text(
+            x0 + 36,
+            rows_y + n * 18,
+            f"sub-basin {names[n]}: {counts[n]} cells",
+            12,
+            TEXT,
+            600,
+        )
+    svg.text(x0 + 190, rows_y + 18, f"basin: {sum(counts)} cells", 12, TEXT, 700)
+    svg.text(x0 + 190, rows_y + 36, "= A + B + C", 12, MUTED, 600)
+
+    # ---- (c) snow cover bracketed by min and max
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 3",
+        VIOLET,
+        "Snow cover, bracketed",
+        "a cell's min and max bound its snowy pixels",
+    )
+    ox, oy = panel(x0, 2)
+    p_ = 23
+    ncol, nrow = 12, 8
+    gx0, gy0 = ox + (gw - ncol * p_) / 2, oy + (gh - nrow * p_) / 2
+    snow = [
+        [(i + 0.8 * j + 0.9 * math.sin(1.7 * i + 2.3 * j)) > 7.2 for i in range(ncol)]
+        for j in range(nrow)
+    ]
+    for j in range(nrow):
+        for i in range(ncol):
+            svg.add(
+                f'<rect x="{gx0 + i * p_:.1f}" y="{gy0 + j * p_:.1f}" width="{p_}" height="{p_}" '
+                f'fill="{"#bfdbfe" if snow[j][i] else "#3f3a32"}" fill-opacity="{0.75 if snow[j][i] else 0.6}"/>'
+            )
+    pixel_grid(svg, gx0, gy0, ncol, nrow, p_, checker=False)
+    allc = mixc = 0
+    total_snow = sum(map(sum, snow))
+    for j in range(0, nrow, 2):
+        for i in range(0, ncol, 2):
+            block = [snow[j + b][i + a] for a in (0, 1) for b in (0, 1)]
+            x, y = gx0 + i * p_, gy0 + j * p_
+            sq = [(x, y), (x + 2 * p_, y), (x + 2 * p_, y + 2 * p_), (x, y + 2 * p_)]
+            if all(block):
+                allc += 4
+                svg.add(
+                    f'<polygon class="cell" points="{pts(sq)}" fill="none" stroke="{CYAN}"/>'
+                )
+            elif any(block):
+                mixc += 4
+                svg.add(
+                    f'<polygon class="cell" points="{pts(sq)}" fill="none" stroke="{AMBER}"/>'
+                )
+            else:
+                svg.add(
+                    f'<polygon points="{pts(sq)}" fill="none" stroke="{MUTED}" stroke-width="1.6"/>'
+                )
+    n_pix = ncol * nrow
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{CYAN}">□</tspan> min &gt; 0: every pixel snowy',
+            f'<tspan fill="{AMBER}">□</tspan> max &gt; 0, min = 0: some pixels snowy',
+            f'<tspan fill="{MUTED}">□</tspan> max = 0: none',
+            "",
+            f'<tspan fill="{TEXT}" font-weight="700">snow share ≥ {allc / n_pix * 100:.0f}%</tspan> (cyan cells)',
+            f'<tspan fill="{TEXT}" font-weight="700">snow share ≤ {(allc + mixc) / n_pix * 100:.0f}%</tspan> (cyan + amber)',
+            f"true share here: {total_snow / n_pix * 100:.0f}% · 4 pixels per cell for",
+            "clarity; the example has about 2.",
+        ],
+        12,
+        17,
+    )
+    svg.save("example_s2_snowpack.svg")
+
+
+# --------------------------------------- figure 12: worked example 4, temperature on HEALPix
+
+
+def bicubic_2d(values, x, y):
+    """Catmull-Rom value at pixel-edge coordinates ``(x, y)``; ``values[row][col]``, edges repeat."""
+    rows, cols = len(values), len(values[0])
+    xc, yc = x - 0.5, y - 0.5
+    i0, j0 = math.floor(xc), math.floor(yc)
+    wx, wy = cubic_weights(xc - i0), cubic_weights(yc - j0)
+    total = 0.0
+    for b in range(4):
+        for a in range(4):
+            v = values[min(max(j0 - 1 + b, 0), rows - 1)][
+                min(max(i0 - 1 + a, 0), cols - 1)
+            ]
+            total += wx[a] * wy[b] * v
+    return total
+
+
+def example_healpix_temperature():
+    W, H = 1040, 520
+    svg = Svg(
+        W,
+        H,
+        "Worked example 4: land temperature on HEALPix, rings, coastal cells and city-scale interpolation",
+        key=True,
+    )
+    cw, ch, top = 320, 480, 20
+    gw = 284
+
+    # ---- (a) equal-area rings (HEALPix projection, depth 2, exact)
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 1 + STEP 3",
+        EMERALD,
+        "Equal-area rings",
+        "every cell the same area, in rings of latitude",
+    )
+    nside = 4
+    sc = gw / (2 * math.pi)
+    ox, oy = x0 + (cw - gw) / 2, top + 112 + math.pi / 2 * sc
+
+    def P_(x, y):
+        return ox + x * sc, oy - y * sc
+
+    def lat_of(y):
+        if abs(y) <= math.pi / 4:
+            z = 8 * y / (3 * math.pi)
+        else:
+            sig = 2 - 4 * abs(y) / math.pi
+            z = math.copysign(1 - sig * sig / 3, y)
+        return math.degrees(math.asin(max(-1.0, min(1.0, z))))
+
+    bases = [(math.pi / 4 + k * math.pi / 2, math.pi / 4) for k in range(4)]
+    bases += [
+        (k * math.pi / 2, 0.0) for k in range(5)
+    ]  # k = 4 wraps the first, clipped below
+    bases += [(math.pi / 4 + k * math.pi / 2, -math.pi / 4) for k in range(4)]
+    svg.add(
+        f'<clipPath id="hpx"><rect x="{ox}" y="{oy - math.pi / 2 * sc - 1}" width="{gw}" height="{math.pi * sc + 2}"/></clipPath>'
+    )
+    svg.add('<g clip-path="url(#hpx)">')
+    h = math.pi / 4  # half-diagonal of a base pixel
+    band_cells = {}
+    for bx, by in bases:
+        # The base pixel's corners: east, north, west, south. Sub-pixels step along its two edge directions.
+        for a in range(nside):
+            for b in range(nside):
+
+                def corner(u, v, bx=bx, by=by):
+                    # From the north vertex: u steps toward the east vertex, v toward the west.
+                    return bx + h * (u - v) / nside, by + h - h * (u + v) / nside
+
+                cs = [
+                    corner(a, b),
+                    corner(a + 1, b),
+                    corner(a + 1, b + 1),
+                    corner(a, b + 1),
+                ]
+                cxp = sum(q[0] for q in cs) / 4
+                cyp = sum(q[1] for q in cs) / 4
+                band = math.floor(lat_of(cyp) / 30)
+                band_cells[band] = band_cells.get(band, 0) + (
+                    1 if 0 <= cxp < 2 * math.pi else 0
+                )
+                fill = mix("#164e63", "#67e8f9", (band + 3) / 5)
+                svg.add(
+                    f'<polygon points="{pts([P_(*q) for q in cs])}" fill="{fill}" fill-opacity="0.75" stroke="{BG}" stroke-width="1.2"/>'
+                )
+    svg.add("</g>")
+    for lat in (60, 30, 0, -30, -60):
+        # Latitude to projected y.
+        z = math.sin(math.radians(lat))
+        if abs(z) <= 2 / 3:
+            y = 3 * math.pi / 8 * z
+        else:
+            y = math.copysign(math.pi / 4 * (2 - math.sqrt(3 * (1 - abs(z)))), z)
+        yy = P_(0, y)[1]
+        svg.add(
+            f'<line x1="{ox - 4}" y1="{yy:.1f}" x2="{ox + gw}" y2="{yy:.1f}" stroke="{TEXT}" stroke-width="0.8" stroke-dasharray="2,3" stroke-opacity="0.6"/>'
+        )
+        svg.text(ox - 6, yy + 4, f"{lat}°", 10, MUTED, 500, "end")
+    svg.lines(
+        x0 + 16,
+        top + 300,
+        [
+            "HEALPix at depth 2 (192 cells), drawn exactly;",
+            "the example runs depth 8 (786,432 cells of",
+            "about 649 km²). Shading groups cells by the",
+            "latitude of their centre, 30° bands here,",
+            "10° in the example.",
+            "",
+            "Equal areas and constant-latitude rings make",
+            "a band a plain GROUP BY. A cell straddling a",
+            "band's edge counts wholly in one band.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (b) coastal cell: retained land area
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "GROUND-AREA OVERLAY",
+        CYAN,
+        "Coastal cells count their land",
+        "ocean pixels are NoData",
+    )
+    p_ = 48
+    ncol, nrow = 5, 4
+    ox, oy = x0 + (cw - ncol * p_) / 2, top + 108
+    ocean = {(i, j) for j in range(nrow) for i in range(ncol) if i + 0.7 * j > 3.5}
+    for j in range(nrow):
+        for i in range(ncol):
+            if (i, j) in ocean:
+                svg.add(
+                    f'<rect x="{ox + i * p_}" y="{oy + j * p_}" width="{p_}" height="{p_}" fill="url(#oceanHatch)"/>'
+                )
+            else:
+                svg.add(
+                    f'<rect x="{ox + i * p_}" y="{oy + j * p_}" width="{p_}" height="{p_}" fill="{EMERALD}" fill-opacity="0.22"/>'
+                )
+    pixel_grid(svg, ox, oy, ncol, nrow, p_)
+    hd = math.sqrt(649 / 242 * p_ * p_ / 2)  # cell area / 10' pixel area at about 45°
+    ccx, ccy = 2.55 * p_, 2.0 * p_
+    cell = [(ccx + hd, ccy), (ccx, ccy - hd), (ccx - hd, ccy), (ccx, ccy + hd)]
+    land = 0.0
+    for j in range(nrow):
+        for i in range(ncol):
+            if (i, j) not in ocean:
+                cpart = clip(cell, i * p_, j * p_, (i + 1) * p_, (j + 1) * p_)
+                land += area(cpart) if len(cpart) >= 3 else 0.0
+    frac = land / area(cell)
+    svg.add(
+        f'<polygon class="cell" points="{pts([(ox + x, oy + y) for x, y in cell])}" fill="none" stroke="{TEXT}"/>'
+    )
+    svg.add(
+        '<defs><pattern id="oceanHatch" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(45)">'
+        f'<rect width="7" height="7" fill="#1e3a8a" fill-opacity="0.35"/><line x1="0" y1="0" x2="0" y2="7" stroke="{MUTED}" stroke-width="1.4" stroke-opacity="0.6"/></pattern></defs>'
+    )
+    svg.lines(
+        x0 + 16,
+        top + 320,
+        [
+            f'<tspan fill="{EMERALD}">■</tspan> land pixels  <tspan fill="{MUTED}">▨</tspan> ocean (NoData)',
+            f"The cell is {frac * 100:.0f}% land, so its retained_area_m2",
+            f"is about {frac * 649:.0f} km² of its 649 km²; counting",
+            f"cells × 649 km² would overstate land by {(1 / frac - 1) * 100:.0f}%.",
+            "",
+            "Pixels are weighted by true area too: a 10′",
+            "pixel is about 342 km² at the equator and",
+            "171 km² at 60°.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (c) city-scale cells: nearest vs bicubic
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 4 + STEP 5",
+        AMBER,
+        "Alpine cities on fine cells",
+        "depth 11: 24 cells per 10′ pixel",
+    )
+    temps = [[10.5, 9.0, 6.0, 3.5], [11.5, 10.0, 6.5, 4.5], [12.0, 11.0, 8.0, 6.0]]
+    P = 46
+    hdc = P / math.sqrt(48)  # a diamond with a 24th of the pixel's area
+    city = (1.93, 1.45)  # pixel coordinates, just inside a pixel edge
+    # Show a 3 x 2 pixel window; the kernels still read the pixels around it.
+    for n, (kernel, fn_) in enumerate((("nearest", None), ("bicubic", bicubic_2d))):
+        ox, oy = x0 + 16 + n * (3 * P + 12), top + 120
+        svg.text(ox + 1.5 * P, oy - 10, kernel, 12, TEXT, 700, "middle", mono=True)
+        cid = f"city{n}"
+        svg.add(
+            f'<clipPath id="{cid}"><rect x="{ox}" y="{oy}" width="{3 * P}" height="{2 * P}"/></clipPath>'
+        )
+        svg.add(f'<g clip-path="url(#{cid})">')
+        for j in range(-1, int(2 * P / hdc) + 2):
+            for i in range(-1, int(3 * P / (2 * hdc)) + 2):
+                cx = 2 * hdc * i + (hdc if j % 2 else 0)
+                cy = hdc * j
+                xp, yp = cx / P, cy / P
+                if fn_ is None:
+                    v = temps[min(max(int(yp), 0), 2)][min(max(int(xp), 0), 3)]
+                else:
+                    v = fn_(temps, xp, yp)
+                fill = mix("#1e3a8a", "#fbbf24", (v - 3) / 9.5)
+                d = [(cx + hdc, cy), (cx, cy - hdc), (cx - hdc, cy), (cx, cy + hdc)]
+                svg.add(
+                    f'<polygon points="{pts([(ox + x, oy + y) for x, y in d])}" fill="{fill}" stroke="{BG}" stroke-width="0.3"/>'
+                )
+        svg.add("</g>")
+        pixel_grid(svg, ox, oy, 3, 2, P, stroke=TEXT, width=1.4, checker=False)
+        cxs, cys = ox + city[0] * P, oy + city[1] * P
+        svg.add(
+            f'<circle cx="{cxs:.1f}" cy="{cys:.1f}" r="6" fill="none" stroke="{TEXT}" stroke-width="2.2"/>'
+        )
+        dot(svg, cxs, cys, 2, TEXT)
+    vn = temps[int(city[1])][int(city[0])]
+    vb = bicubic_2d(temps, *city)
+    svg.lines(
+        x0 + 16,
+        top + 260,
+        [
+            "Pixel values (°C) shade each tiny cell.",
+            f'<tspan fill="{TEXT}" font-weight="700">○ a city</tspan> just inside a pixel edge:',
+            f"  nearest {vn:.1f} °C · bicubic {vb:.1f} °C · difference {vb - vn:+.1f}",
+            "",
+            f"{code('nearest', AMBER)}: the cells in a pixel share one value,",
+            "and a city takes whichever side it falls on.",
+            f"{code('bicubic', AMBER)}: smooth from cell to cell (it can",
+            "overshoot at sharp ridges). Centre assignment",
+            "would leave 23 of 24 cells, cities included,",
+            "empty.",
+        ],
+        12,
+        17,
+    )
+    svg.save("example_healpix_temperature.svg")
+
+
+# ------------------------------------------------ figure 13: mode-comparison speed chart
+
+
+def mode_speed_chart():
+    W, H = 1040, 490
+    svg = Svg(
+        W,
+        H,
+        "assign_centers scan time divided by overlay scan time, by pixels per cell, on each grid",
+    )
+    ppc = [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64]
+    data = {
+        "continuous": {
+            "H3": [
+                0.18,
+                0.25,
+                0.34,
+                0.54,
+                0.53,
+                0.53,
+                0.58,
+                0.65,
+                0.85,
+                1.09,
+                1.29,
+                1.69,
+                1.67,
+                2.90,
+            ],
+            "S2": [
+                0.14,
+                0.23,
+                0.45,
+                0.61,
+                0.55,
+                0.45,
+                0.46,
+                0.54,
+                0.51,
+                0.65,
+                0.59,
+                0.61,
+                0.70,
+                0.92,
+            ],
+            "A5": [
+                0.21,
+                0.24,
+                0.35,
+                0.55,
+                1.09,
+                0.89,
+                0.94,
+                1.42,
+                0.82,
+                1.34,
+                1.55,
+                4.43,
+                4.68,
+                5.58,
+            ],
+            "HEALPix": [
+                0.13,
+                0.19,
+                0.26,
+                0.33,
+                0.40,
+                0.32,
+                0.35,
+                0.42,
+                0.42,
+                0.41,
+                0.46,
+                0.45,
+                0.56,
+                0.64,
+            ],
+        },
+        "categorical": {
+            "H3": [
+                0.14,
+                0.21,
+                0.36,
+                0.47,
+                0.50,
+                0.54,
+                0.55,
+                0.72,
+                0.76,
+                1.11,
+                1.12,
+                1.25,
+                1.76,
+                2.73,
+            ],
+            "S2": [
+                0.12,
+                0.23,
+                0.40,
+                0.50,
+                0.45,
+                0.49,
+                0.48,
+                0.61,
+                0.51,
+                0.47,
+                0.48,
+                0.64,
+                0.66,
+                0.80,
+            ],
+            "A5": [
+                0.14,
+                0.21,
+                0.34,
+                0.45,
+                0.67,
+                0.59,
+                0.66,
+                0.99,
+                1.15,
+                3.07,
+                3.32,
+                4.07,
+                4.08,
+                5.63,
+            ],
+            "HEALPix": [
+                0.10,
+                0.20,
+                0.27,
+                0.33,
+                0.40,
+                0.36,
+                0.35,
+                0.39,
+                0.38,
+                0.38,
+                0.37,
+                0.45,
+                0.49,
+                0.65,
+            ],
+        },
+    }
+    grids = ["H3", "S2", "A5", "HEALPix"]
+    svg.text(24, 34, "Is overlay faster than assign_centers?", 17, TEXT, 700)
+    svg.text(
+        24,
+        56,
+        "Centre assignment's scan time ÷ overlay's, about 60,000 cells per grid (medians of five runs). Above 1, overlay is faster.",
+        12,
+        MUTED,
+        500,
+    )
+    # Legend (identity is never colour alone: lines are also labelled at their right ends).
+    lx = 24
+    for n, g in enumerate(grids):
+        svg.add(
+            f'<line x1="{lx}" y1="80" x2="{lx + 18}" y2="80" stroke="{SERIES[n]}" stroke-width="2.5"/>'
+        )
+        dot(svg, lx + 9, 80, 4, SERIES[n], BG)
+        svg.text(lx + 24, 84, g, 12, TEXT, 600)
+        lx += 34 + 8 * len(g) + 18
+    pw, ph = 380, 290
+    ylo, yhi = 0.1, 7.0
+    for k, kind in enumerate(("continuous", "categorical")):
+        px0, py0 = 70 + k * (pw + 120), 120
+        svg.text(px0, py0 - 12, f"{kind.capitalize()} rasters", 13, TEXT, 700)
+
+        def X(v, px0=px0):
+            return (
+                px0
+                + (math.log(v) - math.log(0.25)) / (math.log(64) - math.log(0.25)) * pw
+            )
+
+        def Y(v, py0=py0):
+            return (
+                py0
+                + ph
+                - (math.log(v) - math.log(ylo)) / (math.log(yhi) - math.log(ylo)) * ph
+            )
+
+        svg.add(
+            f'<rect x="{px0}" y="{Y(yhi):.1f}" width="{pw}" height="{Y(1) - Y(yhi):.1f}" fill="{EMERALD}" fill-opacity="0.07"/>'
+        )
+        svg.text(px0 + 8, Y(yhi) + 16, "overlay faster", 11, MUTED, 600)
+        svg.text(
+            px0 + pw - 8, Y(ylo) - 8, "assign_centers faster", 11, MUTED, 600, "end"
+        )
+        for v in (0.1, 0.2, 0.5, 1, 2, 5):
+            svg.add(
+                f'<line x1="{px0}" y1="{Y(v):.1f}" x2="{px0 + pw}" y2="{Y(v):.1f}" stroke="{EDGE}" stroke-width="{1.4 if v == 1 else 0.8}"/>'
+            )
+            svg.text(
+                px0 - 6,
+                Y(v) + 4,
+                f"{v:g}×",
+                10,
+                TEXT if v == 1 else MUTED,
+                600 if v == 1 else 500,
+                "end",
+            )
+        for v in (0.25, 1, 4, 16, 64):
+            svg.add(
+                f'<line x1="{X(v):.1f}" y1="{py0}" x2="{X(v):.1f}" y2="{py0 + ph}" stroke="{EDGE}" stroke-width="0.6" stroke-dasharray="2,3"/>'
+            )
+            svg.text(X(v), py0 + ph + 16, f"{v:g}", 10, MUTED, 500, "middle")
+        svg.text(
+            px0 + pw / 2,
+            py0 + ph + 34,
+            "pixels per cell (log scale)",
+            11,
+            MUTED,
+            500,
+            "middle",
+        )
+        svg.add(
+            f'<line x1="{px0}" y1="{py0 + ph}" x2="{px0 + pw}" y2="{py0 + ph}" stroke="{GRID}" stroke-width="1"/>'
+        )
+        ends = []
+        for n, g in enumerate(grids):
+            ys = data[kind][g]
+            line_pts = [(X(v), Y(r)) for v, r in zip(ppc, ys)]
+            svg.add(
+                f'<polyline points="{pts(line_pts)}" fill="none" stroke="{SERIES[n]}" stroke-width="2" stroke-linejoin="round"/>'
+            )
+            for q in line_pts:
+                svg.add(
+                    f'<circle cx="{q[0]:.1f}" cy="{q[1]:.1f}" r="4" fill="{SERIES[n]}" stroke="{BG}" stroke-width="2"/>'
+                )
+            ends.append([line_pts[-1][1], g, ys[-1]])
+        # Direct labels at the right end, nudged apart.
+        ends.sort()
+        for a in range(1, len(ends)):
+            ends[a][0] = max(ends[a][0], ends[a - 1][0] + 14)
+        for yv, g, r in ends:
+            svg.text(px0 + pw + 8, yv + 4, f"{g} {r:g}×", 11, TEXT, 600)
+    svg.text(
+        24,
+        H - 14,
+        "Data: Transfer Modes → Comparing the modes → Fixed cell count. One machine, synthetic fields; real rasters may shift the crossovers.",
+        11,
+        MUTED,
+        500,
+        italic=True,
+    )
+    svg.save("mode_speed_ratio.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -2950,3 +3705,6 @@ if __name__ == "__main__":
     edge_tracing()
     polygon_fill_modes()
     bbox_pruning()
+    example_s2_snowpack()
+    example_healpix_temperature()
+    mode_speed_chart()

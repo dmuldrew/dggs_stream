@@ -681,6 +681,8 @@ marks overlay faster.
 | 64 | **2.90** | 0.92 | **5.58** | 0.64 | **2.73** | 0.80 | **5.63** | 0.65 |
 
 
+![Line charts, continuous and categorical, of centre assignment's scan time divided by overlay's against pixels per cell on a log scale, one line per grid. All lines start near 0.1 to 0.2 at a quarter of a pixel per cell. H3 and A5 cross 1, where overlay becomes faster, for good from about 12 pixels per cell (A5 briefly earlier) and reach 2.7 to 5.6 at 64; S2 and HEALPix stay below 1 throughout, ending at 0.64 to 0.92.](../assets/mode_speed_ratio.svg)
+
 **Centre assignment's accuracy against overlay**, as the range over the four grids and both kinds
 (class-fraction error over the four categorical sweeps, mean absolute error over the four
 continuous ones):

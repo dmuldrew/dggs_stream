@@ -252,6 +252,8 @@ to the whole pixel, the level-9 roll-up in step 4 is the same weighted mean a di
 overlay would give. (`transfer="auto"` picks overlay here too; it is spelled out because the
 roll-up depends on it.)
 
+![Three panels. Left: level-13 cells touching the basin's box are scanned; level-9 parents wholly inside the box have all 256 children, so their mean equals a direct level-9 overlay, while parents cut by the box are left out. Middle: each level-13 cell joins the one sub-basin holding its centre, so the sub-basins' cell counts add up to the basin's. Right: cells whose minimum snow water is above zero are all snow and give a lower bound on snow cover; cells whose maximum is above zero include every snowy pixel and give an upper bound.](../assets/example_s2_snowpack.svg)
+
 ```python
 # Build the bindings: cd crates/dggs-stream-sedona/python && maturin develop --release
 # pip install "sedonadb==0.5.0" geoarrow-pyarrow pandas pyogrio pyproj geopandas
@@ -361,6 +363,8 @@ exactly, coastal cells included.
 **Why `-r auto`**: it picks the resolution whose cells are closest in area to a pixel at the
 raster's centre: depth 8 here (786,432 cells of about 649 km²), without looking up either
 number.
+
+![Three panels. Left: HEALPix at depth 2 drawn exactly, every cell the same area and arranged in rings of constant latitude, shaded by latitude band. Middle: a coastal cell that is 80% land over land and NoData ocean pixels, so its retained area is about 522 of its 649 km². Right: cells at depth 11, 24 per 10-arc-minute pixel, valued by nearest, where every cell in a pixel shares one value, and by bicubic, which varies smoothly; a city just inside a pixel edge reads 10.0 °C nearest and 8.5 °C bicubic.](../assets/example_healpix_temperature.svg)
 
 ```bash
 # 1. Ground-area overlay on HEALPix, at the depth that matches the pixel size.
