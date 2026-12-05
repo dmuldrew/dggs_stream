@@ -12,7 +12,8 @@ are computed here. Run from the repository root::
 It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.svg``,
 ``assets/interpolation_kernels.svg``, ``assets/subcell_sampling_benefit.svg``,
 ``assets/overlay_modes.svg``, ``assets/poles_antimeridian.svg``,
-``assets/auto_resolution.svg`` and ``assets/edge_tracing.svg``.
+``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
+``assets/polygon_fill_modes.svg`` and ``assets/bbox_pruning.svg``.
 """
 
 from __future__ import annotations
@@ -2385,6 +2386,559 @@ def edge_tracing():
     svg.save("edge_tracing.svg")
 
 
+# ------------------------------------------------------- figure 9: polygon-fill containment
+
+
+def clip_convex(subject, clipper):
+    """Sutherland-Hodgman clip of any simple polygon by a convex one (either orientation)."""
+    ring = clipper[1:] + clipper[:1]
+    sign = (
+        1
+        if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(clipper, ring)) > 0
+        else -1
+    )
+
+    def side(a, b, q):
+        return sign * ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]))
+
+    out = list(subject)
+    for a, b in zip(clipper, ring):
+        if not out:
+            break
+        src, out = out, []
+        for k, cur in enumerate(src):
+            prev = src[k - 1]
+            d0, d1 = side(a, b, prev), side(a, b, cur)
+            if (d0 >= 0) != (d1 >= 0):
+                t = d0 / (d0 - d1)
+                out.append(
+                    (prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1]))
+                )
+            if d1 >= 0:
+                out.append(cur)
+    return out
+
+
+def overlap_area(subject, cell):
+    c = clip_convex(subject, cell)
+    return area(c) if len(c) >= 3 else 0.0
+
+
+def polygon_fill_modes():
+    W, H = 1040, 760
+    svg = Svg(
+        W,
+        H,
+        "Polygon fill containment modes: contains_centroid, contains_boundary, intersects_boundary and covers",
+    )
+    cw, ch, top = 320, 430, 20
+    r = 19
+    gw, gh = 284, 214  # drawing area
+    dx, dy = math.sqrt(3) * r, 1.5 * r
+    grid_cells = []
+    for row in range(-1, int(gh / dy) + 2):
+        for col in range(-1, int(gw / dx) + 2):
+            cx = col * dx + (dx / 2 if row % 2 else 0)
+            cy = row * dy
+            grid_cells.append((cx, cy, hexagon(cx, cy, r)))
+    # A lake-like feature, concave on its east side, and an islet smaller than one cell.
+    lake = [
+        (40, 60),
+        (95, 28),
+        (160, 36),
+        (212, 22),
+        (250, 62),
+        (236, 104),
+        (190, 112),
+        (176, 140),
+        (222, 168),
+        (196, 196),
+        (120, 188),
+        (70, 170),
+        (34, 128),
+    ]
+    islet_c = grid_cells[0]
+    for cx, cy, poly in grid_cells:
+        if abs(cx - 255) < dx / 2 and abs(cy - 171) < dy / 2:
+            islet_c = (cx, cy, poly)
+    icx, icy = islet_c[0] + 6, islet_c[1] - 7
+    islet = [
+        (icx - 6, icy + 4),
+        (icx + 3, icy - 6),
+        (icx + 8, icy + 3),
+        (icx + 1, icy + 7),
+    ]
+    features = [lake, islet]
+    feat_area = sum(area(f) for f in features)
+
+    def classify(cell):
+        cx, cy, poly = cell
+        ov = sum(overlap_area(f, poly) for f in features)
+        return {
+            "contains_centroid": any(inside(f, cx, cy) for f in features),
+            "contains_boundary": ov >= area(poly) * (1 - 1e-9),
+            "intersects_boundary": ov > 1e-9,
+        }, ov
+
+    info = [(cell, *classify(cell)) for cell in grid_cells]
+
+    modes = [
+        (
+            "contains_centroid",
+            "DEFAULT · center",
+            CYAN,
+            "Centre inside",
+            "the cell's centre lies in the polygon",
+        ),
+        (
+            "contains_boundary",
+            "full",
+            AMBER,
+            "Whole cell inside",
+            "every part of the cell is in the polygon",
+        ),
+        (
+            "intersects_boundary",
+            "covers · overlapping",
+            EMERALD,
+            "Any overlap",
+            "intersects_boundary and covers: same cells",
+        ),
+    ]
+    for k, (mode, badge, color, title, sub) in enumerate(modes):
+        x0 = 20 + k * (cw + 20)
+        svg.card(
+            x0,
+            top,
+            cw,
+            ch,
+            badge.upper(),
+            color,
+            f'<tspan font-family="{MONO}">{mode}</tspan>',
+            sub,
+        )
+        svg.text(x0 + 14, top + 98, title, 12, color, 700)
+        ox, oy = x0 + (cw - gw) / 2, top + 112
+        cid = f"pf{k}"
+        svg.add(
+            f'<clipPath id="{cid}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+        )
+        svg.add(f'<g clip-path="url(#{cid})">')
+        kept, covered, over = 0, 0.0, 0.0
+        for (_cx, _cy, poly), flags, _ov in info:
+            pp = [(ox + x, oy + y) for x, y in poly]
+            if flags[mode]:
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="{color}" fill-opacity="0.38"/>'
+                )
+            else:
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="none" stroke="{GRID}" stroke-width="1"/>'
+                )
+        for f in features:
+            svg.add(
+                f'<polygon points="{pts([(ox + x, oy + y) for x, y in f])}" fill="{TEXT}" fill-opacity="0.10" '
+                f'stroke="{TEXT}" stroke-width="1.6" stroke-dasharray="5,3"/>'
+            )
+        for (cx, cy, poly), flags, ov in info:
+            if flags[mode]:
+                pp = [(ox + x, oy + y) for x, y in poly]
+                svg.add(
+                    f'<polygon class="cell" points="{pts(pp)}" fill="none" stroke="{color}"/>'
+                )
+                if 0 <= cx <= gw and 0 <= cy <= gh:
+                    kept += 1
+                covered += ov
+                over += area(poly) - ov
+            if mode == "contains_centroid":
+                dot(svg, ox + cx, oy + cy, 2.2, color if flags[mode] else GRID)
+        svg.add("</g>")
+        missed = (feat_area - covered) / feat_area * 100
+        svg.text(
+            x0 + 16,
+            top + 352,
+            f"{kept} cells · misses {missed:.0f}% of the polygon",
+            12,
+            TEXT,
+            700,
+        )
+        svg.text(
+            x0 + 16,
+            top + 371,
+            f"reaches {max(over, 0.0) / feat_area * 100:.0f}% of its area beyond the edge",
+            12,
+            TEXT,
+            700,
+        )
+        islet_kept = next(
+            fl[mode]
+            for (c, fl, _) in info
+            if c is islet_c or (c[0] == islet_c[0] and c[1] == islet_c[1])
+        )
+        svg.text(
+            x0 + 16,
+            top + 396,
+            "islet (smaller than a cell): "
+            + (
+                '<tspan fill="%s">its cell kept</tspan>' % EMERALD
+                if islet_kept
+                else f'<tspan fill="{ROSE}">lost</tspan>'
+            ),
+            12,
+            MUTED,
+            600,
+        )
+
+    # ---- adjacent polygons
+    y0 = top + ch + 20
+    bh = H - y0 - 20
+    svg.add(
+        f'<rect x="20" y="{y0}" width="{W - 40}" height="{bh}" rx="14" fill="url(#cardGrad)" stroke="{EDGE}" stroke-width="1.5"/>'
+    )
+    svg.text(36, y0 + 30, "Two polygons sharing an edge", 15, TEXT, 700)
+    svg.lines(
+        36,
+        y0 + 54,
+        [
+            f"With {code('contains_centroid')} each cell",
+            "goes to exactly one polygon, so",
+            "per-polygon totals add up.",
+            f"With {code('intersects_boundary', EMERALD)} or",
+            f"{code('covers', EMERALD)}, cells along the shared",
+            "edge belong to both.",
+            "",
+            f"{code('contains_boundary', AMBER)} shares none,",
+            "but leaves the edge cells out.",
+        ],
+        12,
+        18,
+    )
+    pw_, ph_ = 300, 180
+    west = [(10, 10), (150, 10), (128, 60), (162, 110), (138, 170), (10, 170)]
+    east = [(150, 10), (290, 10), (290, 170), (138, 170), (162, 110), (128, 60)]
+    sub = [c for c in grid_cells if -r <= c[0] <= pw_ + r and -r <= c[1] <= ph_ + r]
+    for n, (mode, label, colr) in enumerate(
+        (
+            ("contains_centroid", "contains_centroid", CYAN),
+            ("intersects_boundary", "intersects_boundary / covers", EMERALD),
+        )
+    ):
+        ox, oy = 300 + n * (pw_ + 50), y0 + 52
+        svg.text(ox + pw_ / 2, oy - 12, label, 12, colr, 700, "middle", mono=True)
+        cid = f"adj{n}"
+        svg.add(
+            f'<clipPath id="{cid}"><rect x="{ox}" y="{oy}" width="{pw_}" height="{ph_}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{pw_}" height="{ph_}" rx="6" fill="{BG}"/>'
+        )
+        svg.add(f'<g clip-path="url(#{cid})">')
+        shared = 0
+        for cx, cy, poly in sub:
+            pp = [(ox + x, oy + y) for x, y in poly]
+            if mode == "contains_centroid":
+                a_ = inside(west, cx, cy)
+                b_ = inside(east, cx, cy)
+            else:
+                a_ = overlap_area(west, poly) > 1e-9
+                b_ = overlap_area(east, poly) > 1e-9
+            if a_ and b_:
+                shared += 1
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="{AMBER}" fill-opacity="0.4"/>'
+                )
+                svg.add(f'<polygon points="{pts(pp)}" fill="url(#bothHatch)"/>')
+            elif a_:
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="{CYAN}" fill-opacity="0.32"/>'
+                )
+            elif b_:
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="{VIOLET}" fill-opacity="0.32"/>'
+                )
+            svg.add(
+                f'<polygon points="{pts(pp)}" fill="none" stroke="{GRID}" stroke-width="1"/>'
+            )
+        for f in (west, east):
+            svg.add(
+                f'<polygon points="{pts([(ox + x, oy + y) for x, y in f])}" fill="none" stroke="{TEXT}" stroke-width="1.8" stroke-dasharray="5,3"/>'
+            )
+        svg.add("</g>")
+        svg.text(
+            ox + pw_ / 2,
+            oy + ph_ + 20,
+            f'<tspan fill="{CYAN}">■</tspan> west  <tspan fill="{VIOLET}">■</tspan> east  '
+            f'<tspan fill="{AMBER}">■</tspan> both: {shared} cells',
+            12,
+            MUTED,
+            600,
+            "middle",
+        )
+    svg.add(
+        '<defs><pattern id="bothHatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">'
+        f'<line x1="0" y1="0" x2="0" y2="6" stroke="{TEXT}" stroke-width="1.2" stroke-opacity="0.5"/></pattern></defs>'
+    )
+    svg.save("polygon_fill_modes.svg")
+
+
+# -------------------------------------------------------- figure 10: bounding-box pruning
+
+
+def bbox_pruning():
+    W, H = 1040, 520
+    svg = Svg(
+        W,
+        H,
+        "Bounding-box pruning: why chunk bounds must enclose the chunk's true footprint",
+    )
+    cw, ch, top = 320, 480, 20
+    R = 6371.0
+
+    def inv(x, y):
+        """Spherical north-polar stereographic (km) to (lon, lat) degrees; the pole at the origin."""
+        rho = math.hypot(x, y)
+        lat = 90 - 2 * math.degrees(math.atan(rho / (2 * R)))
+        lon = math.degrees(math.atan2(x, -y))
+        return lon, lat
+
+    def edge_samples(x0, y0, x1, y1, n=40):
+        out = []
+        for a, b in (
+            ((x0, y0), (x1, y0)),
+            ((x1, y0), (x1, y1)),
+            ((x1, y1), (x0, y1)),
+            ((x0, y1), (x0, y0)),
+        ):
+            for k in range(n):
+                t = k / n
+                out.append(inv(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+        return out
+
+    def corner_box(x0, y0, x1, y1):
+        c = [inv(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        return [
+            min(q[0] for q in c),
+            min(q[1] for q in c),
+            max(q[0] for q in c),
+            max(q[1] for q in c),
+        ]
+
+    def certified_box(x0, y0, x1, y1):
+        """Four corners plus the point of the rectangle closest to the origin (the pole)."""
+        c = [inv(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        nx, ny = min(max(0.0, x0), x1), min(max(0.0, y0), y1)
+        top_lat = inv(nx, ny)[1]
+        return [
+            min(q[0] for q in c),
+            min(q[1] for q in c),
+            max(q[0] for q in c),
+            max(max(q[1] for q in c), top_lat),
+        ]
+
+    # ---- (a) the idea
+    x0c = 20
+    svg.card(
+        x0c,
+        top,
+        cw,
+        ch,
+        "TILES AND CHUNKS",
+        CYAN,
+        "Skip chunks outside the bbox",
+        "tested by each chunk's WGS84 bounds",
+    )
+    query = [-14, 68.0, 10, 72.5]
+    chunks = []
+    for j in range(3):
+        for i in range(4):
+            cx0, cy0 = -1200 + i * 600, -3000 + j * 500
+            chunks.append((cx0, cy0, cx0 + 600, cy0 + 500))
+    lon_lo, lon_hi, lat_lo, lat_hi = -30, 30, 61, 77
+    ox, oy, pw, ph = x0c + 30, top + 110, cw - 60, 200
+
+    def LL(lon, lat):
+        return ox + (lon - lon_lo) / (lon_hi - lon_lo) * pw, oy + (lat_hi - lat) / (
+            lat_hi - lat_lo
+        ) * ph
+
+    svg.add(
+        f'<rect x="{ox}" y="{oy}" width="{pw}" height="{ph}" fill="{BG}" stroke="{GRID}"/>'
+    )
+    svg.add(
+        f'<clipPath id="bbA"><rect x="{ox}" y="{oy}" width="{pw}" height="{ph}"/></clipPath><g clip-path="url(#bbA)">'
+    )
+    read = 0
+    for c in chunks:
+        b = certified_box(*c)
+        hit = not (
+            b[2] < query[0] or b[0] > query[2] or b[3] < query[1] or b[1] > query[3]
+        )
+        read += hit
+        foot = [LL(*q) for q in edge_samples(*c)]
+        svg.add(
+            f'<polygon points="{pts(foot)}" fill="{EMERALD if hit else TEXT}" fill-opacity="{0.3 if hit else 0.05}" '
+            f'stroke="{EMERALD if hit else GRID}" stroke-width="1.2"/>'
+        )
+    qa, qb = LL(query[0], query[3]), LL(query[2], query[1])
+    svg.add(
+        f'<rect x="{qa[0]:.1f}" y="{qa[1]:.1f}" width="{qb[0] - qa[0]:.1f}" height="{qb[1] - qa[1]:.1f}" fill="none" stroke="{ROSE}" stroke-width="2.6"/>'
+    )
+    svg.add("</g>")
+    svg.text(ox, oy + ph + 14, f"{lon_lo}°", 10, MUTED, 500, "middle")
+    svg.text(ox + pw, oy + ph + 14, f"{lon_hi}°", 10, MUTED, 500, "middle")
+    svg.text(ox - 4, oy + 4, f"{lat_hi}°", 10, MUTED, 500, "end")
+    svg.text(ox - 4, oy + ph + 3, f"{lat_lo}°", 10, MUTED, 500, "end")
+    svg.lines(
+        x0c + 16,
+        top + 348,
+        [
+            "12 chunks of a polar-stereographic raster,",
+            "drawn in lon/lat: straight in the raster,",
+            "curved here. Against the query",
+            f'<tspan fill="{ROSE}">bbox</tspan>, <tspan fill="{EMERALD}">{read} are read</tspan>; the rest are never',
+            "decoded. Boxes err on the generous side: a",
+            "chunk may be read for nothing, never skipped",
+            "wrongly. Pixels read are still checked exactly.",
+        ],
+        12,
+        18,
+    )
+
+    # ---- (b) corners are not enough
+    x0c = 20 + cw + 20
+    svg.card(
+        x0c,
+        top,
+        cw,
+        ch,
+        "THE SAFETY RULE",
+        ROSE,
+        "Bounds must enclose",
+        "corners alone can cut off the footprint",
+    )
+    c = (-450, -1950, 450, -1500)
+    cb, cert = corner_box(*c), certified_box(*c)
+    lon_lo, lon_hi, lat_lo, lat_hi = -20, 20, 75.0, 77.2
+    ox, oy, pw, ph = x0c + 34, top + 110, cw - 64, 200
+
+    def LL2(lon, lat):
+        return ox + (lon - lon_lo) / (lon_hi - lon_lo) * pw, oy + (lat_hi - lat) / (
+            lat_hi - lat_lo
+        ) * ph
+
+    svg.add(
+        f'<rect x="{ox}" y="{oy}" width="{pw}" height="{ph}" fill="{BG}" stroke="{GRID}"/>'
+    )
+    svg.add(
+        f'<clipPath id="bbB"><rect x="{ox}" y="{oy}" width="{pw}" height="{ph}"/></clipPath><g clip-path="url(#bbB)">'
+    )
+    foot = [LL2(*q) for q in edge_samples(*c, n=80)]
+    svg.add(
+        f'<polygon points="{pts(foot)}" fill="{TEXT}" fill-opacity="0.12" stroke="{TEXT}" stroke-width="1.8"/>'
+    )
+    q2 = [-8, 76.15, 8, 77.0]
+    # The part of the footprint inside the query box: what corner bounds would wrongly drop.
+    above = [pt for pt in edge_samples(*c, n=200)]
+    clipped = clip([LL2(*q) for q in above], *LL2(q2[0], q2[3]), *LL2(q2[2], q2[1]))
+    if len(clipped) >= 3:
+        svg.add(f'<polygon points="{pts(clipped)}" fill="{ROSE}" fill-opacity="0.75"/>')
+
+    def box(b, color, dash, width):
+        a_, b_ = LL2(b[0], b[3]), LL2(b[2], b[1])
+        d = f' stroke-dasharray="{dash}"' if dash else ""
+        svg.add(
+            f'<rect x="{a_[0]:.1f}" y="{a_[1]:.1f}" width="{b_[0] - a_[0]:.1f}" height="{b_[1] - a_[1]:.1f}" fill="none" stroke="{color}" stroke-width="{width}"{d}/>'
+        )
+
+    box(cb, AMBER, "6,4", 2)
+    box(cert, EMERALD, "", 2)
+    box(q2, ROSE, "", 2.6)
+    for x, y in ((c[0], c[3]), (c[2], c[3]), (c[0], c[1]), (c[2], c[1])):
+        dot(svg, *LL2(*inv(x, y)), 3.5, AMBER, BG)
+    dot(svg, *LL2(*inv(0, c[3])), 4, EMERALD, BG)
+    svg.add("</g>")
+    svg.text(ox - 4, oy + 4, f"{lat_hi}°", 10, MUTED, 500, "end")
+    svg.text(ox - 4, oy + ph + 3, f"{lat_lo}°", 10, MUTED, 500, "end")
+    svg.lines(
+        x0c + 16,
+        top + 348,
+        [
+            f'<tspan fill="{AMBER}">╌</tspan> box from the 4 corners: top at {cb[3]:.2f}°N',
+            f'<tspan fill="{EMERALD}">━</tspan> with the point nearest the pole: {cert[3]:.2f}°N',
+            f'<tspan fill="{ROSE}">■</tspan> data inside the query bbox that the',
+            "   corner box would have pruned unread",
+            "Latitude grows toward the pole, so the top",
+            "edge's midpoint, not a corner, is northmost.",
+        ],
+        12,
+        18,
+    )
+
+    # ---- (c) per CRS
+    x0c = 20 + 2 * (cw + 20)
+    svg.card(
+        x0c,
+        top,
+        cw,
+        ch,
+        "PER CRS",
+        EMERALD,
+        "How each CRS gets its bounds",
+        "prune only with bounds that are certified",
+    )
+    items = [
+        (
+            EMERALD,
+            "Analytic",
+            ["EPSG:4326, Web Mercator and the", "Albers fast path: exact bounds."],
+        ),
+        (
+            EMERALD,
+            "Polar stereographic (3413, 3031)",
+            [
+                "4 corners + the point closest to",
+                "the pole: both latitude and",
+                "longitude extremes.",
+            ],
+        ),
+        (
+            EMERALD,
+            "Transverse Mercator (utm, …)",
+            [
+                "11 × 11 samples, widened by the",
+                "most a side can bend (≈ 0.01–0.02°",
+                "for a 512 px × 30 m chunk).",
+            ],
+        ),
+        (
+            ROSE,
+            "Everything else",
+            [
+                "Sampled bounds aren't trusted:",
+                "the whole globe, so every chunk",
+                "is read and checked exactly.",
+            ],
+        ),
+    ]
+    y = top + 112
+    for color, head, rows in items:
+        svg.add(
+            f'<rect x="{x0c + 16}" y="{y - 11}" width="10" height="10" rx="2" fill="{color}"/>'
+        )
+        svg.text(x0c + 34, y, head, 12.5, TEXT, 700)
+        for n, row in enumerate(rows):
+            svg.text(x0c + 34, y + 18 + n * 17, row, 12, MUTED, 500)
+        y += 30 + 17 * len(rows)
+    svg.text(
+        x0c + 16, y + 6, "A rectangle that fails to project at all", 12, MUTED, 500
+    )
+    svg.text(x0c + 16, y + 23, "also gets whole-globe bounds.", 12, MUTED, 500)
+    svg.save("bbox_pruning.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -2394,3 +2948,5 @@ if __name__ == "__main__":
     poles_antimeridian()
     auto_resolution()
     edge_tracing()
+    polygon_fill_modes()
+    bbox_pruning()

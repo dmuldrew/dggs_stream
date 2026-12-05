@@ -158,6 +158,12 @@ grid:
 | `intersects_boundary` | the cell overlaps the polygon |
 | `covers` (`overlapping`) | the cell overlaps the polygon, plus the enclosing cell of a polygon smaller than one cell |
 
+![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centres are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
+
+The modes trade coverage against overshoot, and the sets nest: `contains_boundary` ⊆
+`contains_centroid` ⊆ `intersects_boundary` = `covers`. Only the centroid test gives each cell to
+exactly one of two polygons that share an edge.
+
 - **H3** uses `h3o`'s tiler, with geodesic containment.
 - **A5** uses the `a5` crate.
 - **S2 and HEALPix** descend through the grid's 4-ary hierarchy from the base cells and test
