@@ -20,6 +20,8 @@ By formatting your rasters into an optimal layout, you can achieve **up to 4.5×
 
 ## Why Tiled WGS84 Cloud-Optimized GeoTIFFs (COG) Are Optimal
 
+![Top: striped projected GeoTIFF versus a 512×512 tiled WGS84 COG over the same coastline and ROI bbox, showing wide strips forcing wasted ocean and out-of-ROI decoding with cold cache locality while tiled WGS84 reads only the 12 intersecting tiles, skips 30 sparse ocean tiles in 0 ms, and prunes 30 out-of-ROI tiles. Bottom: remote HTTP/S3 COG byte ribbon showing an initial 16 KB header/IFD request and adjacent needed tiles within the 32 KiB gap merged into two coalesced HTTP Range requests instead of five round trips.](../assets/raster_layout_locality.svg)
+
 1. **Zero Trigonometry ("Affine Cruise Control")**:
    In native WGS84 (`EPSG:4326`), pixel coordinates map directly to $(lng, lat)$ degrees with simple addition. All complex authalic trigonometric calculations (`atan2`, `sqrt`, series expansions) vanish, converting the coordinate step into a single CPU cycle.
 2. **Dense L1/L2 Cache Locality**:

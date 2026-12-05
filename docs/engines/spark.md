@@ -41,6 +41,8 @@ flowchart LR
    every share of a cell meets in one task, and combine them with
    `dggs_stream.merge_partials`. Edge cells are typically a few percent of the output.
 
+![Left: a 12×8 TIFF tile grid split into four disjoint partitions (Tasks 0 to 3) overlaid with hexagons; 130 interior cells (84%) finalize locally with partial_state IS NULL while only 24 seam cells (16%) straddling partition borders emit partial states. Right: zoomed split hexagon sending lossless DGGP partial states from Task 0 and Task 1 into merge_partials() by cell_id before filters run, plus measured 4-partition shuffle shares on a 6144×6144 px raster dropping from 4.6% at H3 res 8 to 0.6% at H3 res 10.](../../assets/partitioned_shuffle.svg)
+
 ### Partitioned weighted overlay
 
 Use `dggs_stream.spark.read(spark, path, resolutions=[8], transfer="overlay",
