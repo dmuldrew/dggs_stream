@@ -149,6 +149,8 @@ supported.
 
 ### Grid shifts
 
+![Left: a coarse parent NTv2 shift grid containing a denser nested subgrid with shift vectors; point P1 inside the nested subgrid uses bilinear interpolation from its four enclosing fine nodes, point P2 in the parent uses the parent shift, and point P3 outside all subgrids is explicitly rejected. Right: four-step pure-Rust validation and safety summary covering header/ellipsoid checks, forward shift, fixed-point inverse for transfer modes, and fail-open pruning with partition fingerprints.](../assets/ntv2_nested_subgrids.svg)
+
 A CRS override can name a local NTv2 horizontal-shift grid, as in PROJ's
 legacy syntax:
 

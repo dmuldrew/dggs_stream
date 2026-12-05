@@ -177,6 +177,9 @@ Exporting aggregated hexagonal grids to standard GIS formats traditionally requi
 This section outlines fundamental geodetic assumptions, error budgets, and numerical precision considerations across the dggs_stream processing pipeline.
 
 ### Pixel Counts vs. Physical Ground Area
+
+![Left: relative pixel ground area from 0° to 75°N comparing equal-area projections (constant 100%), EPSG:4326 (cos φ, dropping to 50% at 60°N), and EPSG:3857 Web Mercator (cos² φ, dropping to 25% at 60°N), plus true-scale 0.1° × 0.1° WGS84 footprints shrinking from 123.1 km² at 0°N to 62.2 km² at 60°N and 32.3 km² at 75°N. Right: how ground_area = true integrates densities over exact WGS84 ellipsoidal m² (10 pixels of 100 people/km² equals 123,091 people at 0°N vs 62,168 at 60°N) and emits retained_area_m2, area_weighted_sum, area_weighted_mean and pixel_count.](../assets/latitudinal_pixel_area.svg)
+
 The `count` and `sum` statistics emitted by all aggregators represent discrete counts of sampled raster pixels (or fractional sample weights when supersampling is enabled), **not physical surface areas** in square meters:
 - **EPSG:4326 (Plate Carrée / WGS84)**: Rasters with constant degree cell spacing exhibit a $\cos \phi$ ground area distortion (where $\phi$ is latitude). A $0.01^\circ \times 0.01^\circ$ pixel covers $\approx 1.23\text{ km}^2$ at the equator but only $\approx 0.61\text{ km}^2$ at $60^\circ\text{ N}$. Aggregated `sum` values on EPSG:4326 inputs reflect pixel sums rather than true surface integrals.
 - **EPSG:3857 (Web Mercator)**: Conformal planar grid cells expand by $1 / \cos \phi$ in linear dimensions, causing pixel ground area to scale as $\cos^2 \phi$ relative to projected planar area.

@@ -32,6 +32,8 @@ and `stream.rs` holds the band scheduler and the open-cell bookkeeping.
 
 ## Histograms
 
+![Left: three cells with 100%, 35%, and 0% valid overlap over NoData and 1-bit TIFF masks, comparing nodata_policy = omit, emit (count = 0, NULL or emit_nodata_value), and valid_coverage_threshold = 0.5 (dropping the 35% sliver cell). Right: uneven histogram bins (edges 0, 10, 30, 100; weights 10, 6, 4) shown under histogram_normalize = none (raw counts or overlay areas), fraction (heights sum to 1.00), and density (fraction divided by bin width so bar areas integrate to 1.00).](../assets/histograms_and_nodata.svg)
+
 A `HistogramSpec` adds a per-cell histogram to a categorical scan. It has three parts:
 
 | Part | Values |

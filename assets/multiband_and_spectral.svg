@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 495" width="100%" role="img" aria-label="Single-pass multi-band clip-once overlay versus on-the-fly spectral index fusion in registers" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Single-pass multi-band clip-once overlay versus on-the-fly spectral index fusion in registers</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="495" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="490" height="458" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="200" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="135.8" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">MULTI-BAND · bands := 'all'</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Clip geometry once, weight every band</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">one polygon–pixel intersection feeds all selected bands independently</text>
+<rect x="40" y="116" width="166" height="226" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="123.0" y="136.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="middle">1. Clip once</text>
+<text x="123.0" y="151.0" font-size="9.5" font-weight="500" fill="#94a3b8" text-anchor="middle">shared overlap weights</text>
+<rect x="78" y="172" width="90" height="90" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<polygon points="78.00,172.00 148.00,172.00 120.00,262.00 78.00,262.00" fill="#38bdf8" fill-opacity="0.34" stroke="#38bdf8" stroke-width="2"/>
+<rect x="75.2" y="210.3" width="65.6" height="17.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1"/>
+<text x="108.0" y="222.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">w = 0.62</text>
+<text x="123.0" y="288.0" font-size="10" font-weight="600" fill="#f8fafc" text-anchor="middle">exact Edge-DDA clip</text>
+<text x="123.0" y="305.0" font-size="9.8" font-weight="500" fill="#94a3b8" text-anchor="middle">runs once per pixel,</text>
+<text x="123.0" y="320.0" font-size="9.8" font-weight="500" fill="#94a3b8" text-anchor="middle">not once per band</text>
+<rect x="256" y="116" width="234" height="66" rx="8" fill="#0f172a" stroke="#fb7185" stroke-width="1.2"/>
+<text x="268.0" y="137.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="start">Band 1 · Red</text>
+<text x="478.0" y="137.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">val = 0.14</text>
+<text x="268.0" y="160.0" font-size="10.2" font-weight="600" fill="#34d399" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">count += 0.62</text>
+<text x="478.0" y="160.0" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="end">own stats &amp; cov.</text>
+<path d="M 206 229 C 230 229, 234 149, 253 149" fill="none" stroke="#38bdf8" stroke-width="1.7" marker-end="url(#arrowRose)"/>
+<rect x="256" y="194" width="234" height="66" rx="8" fill="#0f172a" stroke="#475569" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="268.0" y="215.0" font-size="11" font-weight="700" fill="#94a3b8" text-anchor="start">Band 2 · Green</text>
+<text x="478.0" y="215.0" font-size="10" font-weight="700" fill="#fb7185" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NoData</text>
+<text x="268.0" y="238.0" font-size="10.2" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">skip (band 2 only)</text>
+<text x="478.0" y="238.0" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="end">own stats &amp; cov.</text>
+<path d="M 206 229 C 230 229, 234 227, 253 227" fill="none" stroke="#38bdf8" stroke-width="1.7" marker-end="url(#arrowCyan)"/>
+<rect x="256" y="272" width="234" height="66" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="268.0" y="293.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start">Band 3 · NIR</text>
+<text x="478.0" y="293.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">val = 0.58</text>
+<text x="268.0" y="316.0" font-size="10.2" font-weight="600" fill="#34d399" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">count += 0.62</text>
+<text x="478.0" y="316.0" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="end">own stats &amp; cov.</text>
+<path d="M 206 229 C 230 229, 234 305, 253 305" fill="none" stroke="#38bdf8" stroke-width="1.7" marker-end="url(#arrowEmerald)"/>
+<text x="40.0" y="368.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Emits <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">band_1_mean, band_2_mean, band_3_mean, ...</tspan></text>
+<text x="40.0" y="388.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Cell survives if any selected band passes coverage;</text>
+<text x="40.0" y="406.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">mass_preserve</tspan> conserves each band's valid total separately.</text>
+<rect x="530" y="18" width="490" height="458" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="546" y="32" width="254" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="673.0" y="46.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">SPECTRAL FUSION · formula := 'ndvi'</text>
+<text x="546.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Fused in registers — no intermediate GeoTIFF</text>
+<text x="546.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">calibrates source bands and computes NDVI/NDWI/NBR/EVI per pixel</text>
+<rect x="550" y="116" width="204" height="66" rx="8" fill="#0f172a" stroke="#fb7185" stroke-width="1.2"/>
+<text x="562.0" y="136.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="start">Band 4 · Red</text>
+<text x="562.0" y="155.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">stored = 1400</text>
+<text x="562.0" y="171.0" font-size="9.8" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">calibrated: ×0.0001 = 0.14</text>
+<line x1="652.0" y1="182" x2="652.0" y2="201" stroke="#fb7185" stroke-width="1.8" marker-end="url(#arrowRose)"/>
+<rect x="796" y="116" width="204" height="66" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="808.0" y="136.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start">Band 8 · NIR</text>
+<text x="808.0" y="155.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">stored = 5800</text>
+<text x="808.0" y="171.0" font-size="9.8" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">calibrated: ×0.0001 = 0.58</text>
+<line x1="898.0" y1="182" x2="898.0" y2="201" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrowEmerald)"/>
+<rect x="550" y="204" width="450" height="64" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+<text x="775.0" y="224.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="middle">In-register spectral index (zero scratch raster)</text>
+<text x="775.0" y="244.0" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NDVI = (NIR − Red) / (NIR + Red) = (0.58 − 0.14) / 0.72 = 0.611</text>
+<text x="775.0" y="260.0" font-size="9.6" font-weight="500" fill="#94a3b8" text-anchor="middle">also supports NDWI, NBR, EVI (with auto band detection)</text>
+<line x1="775.0" y1="268" x2="775.0" y2="288" stroke="#34d399" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+<rect x="550" y="291" width="450" height="50" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="775.0" y="311.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">Streamed directly into cell accumulators</text>
+<text x="775.0" y="329.0" font-size="10" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">h3_index | mean_ndvi | stddev | min | max | quantiles</text>
+<text x="550.0" y="368.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Runs on the <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">assign_centers</tspan> kernel (supports sub-pixel</text>
+<text x="550.0" y="388.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">sampling</tspan> such as <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">rgss</tspan>; excludes <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">overlay</tspan>).</text>
+<text x="550.0" y="406.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Skips writing multi-GB temporary NDVI GeoTIFFs to disk.</text>
+</svg>

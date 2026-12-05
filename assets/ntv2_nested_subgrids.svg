@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 495" width="100%" role="img" aria-label="NTv2 nested horizontal datum-shift subgrid lookup, bilinear interpolation and out-of-coverage rejection" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>NTv2 nested horizontal datum-shift subgrid lookup, bilinear interpolation and out-of-coverage rejection</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="495" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="575" height="458" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="288" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="180.0" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">LOCAL DATUM SHIFT · +nadgrids=&lt;file.gsb&gt;</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Nested NTv2 subgrid lookup &amp; bilinear shift</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">each point uses the deepest containing subgrid; out-of-coverage points fail</text>
+<rect x="44" y="116" width="527" height="280" rx="8" fill="#0b1526" stroke="#334155" stroke-width="1.2"/>
+<rect x="80" y="148" width="396" height="216" fill="#38bdf8" fill-opacity="0.08" stroke="#38bdf8" stroke-width="1.8"/>
+<line x1="146.0" y1="148" x2="146.0" y2="364" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="212.0" y1="148" x2="212.0" y2="364" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="278.0" y1="148" x2="278.0" y2="364" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="344.0" y1="148" x2="344.0" y2="364" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="410.0" y1="148" x2="410.0" y2="364" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="80" y1="202.0" x2="476" y2="202.0" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="80" y1="256.0" x2="476" y2="256.0" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<line x1="80" y1="310.0" x2="476" y2="310.0" stroke="#38bdf8" stroke-width="0.7" stroke-opacity="0.45"/>
+<rect x="212.0" y="202.0" width="198.0" height="108.0" fill="#34d399" fill-opacity="0.14" stroke="#34d399" stroke-width="2.0"/>
+<line x1="245.0" y1="202.0" x2="245.0" y2="310.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="278.0" y1="202.0" x2="278.0" y2="310.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="311.0" y1="202.0" x2="311.0" y2="310.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="344.0" y1="202.0" x2="344.0" y2="310.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="377.0" y1="202.0" x2="377.0" y2="310.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="212.0" y1="229.0" x2="410.0" y2="229.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="212.0" y1="256.0" x2="410.0" y2="256.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="212.0" y1="283.0" x2="410.0" y2="283.0" stroke="#34d399" stroke-width="0.8" stroke-opacity="0.6"/>
+<line x1="80.0" y1="148.0" x2="89.0" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="80.0" y1="202.0" x2="89.0" y2="195.2" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="80.0" y1="256.0" x2="89.0" y2="248.4" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="80.0" y1="310.0" x2="89.0" y2="301.6" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="80.0" y1="364.0" x2="89.0" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="146.0" y1="148.0" x2="156.2" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="146.0" y1="202.0" x2="156.2" y2="195.2" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="146.0" y1="256.0" x2="156.2" y2="248.4" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="146.0" y1="310.0" x2="156.2" y2="301.6" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="146.0" y1="364.0" x2="156.2" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="212.0" y1="148.0" x2="223.4" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="212.0" y1="364.0" x2="223.4" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="278.0" y1="148.0" x2="290.6" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="278.0" y1="364.0" x2="290.6" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="344.0" y1="148.0" x2="357.8" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="344.0" y1="364.0" x2="357.8" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="410.0" y1="148.0" x2="425.0" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="410.0" y1="364.0" x2="425.0" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="476.0" y1="148.0" x2="492.2" y2="142.0" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="476.0" y1="202.0" x2="492.2" y2="195.2" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="476.0" y1="256.0" x2="492.2" y2="248.4" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="476.0" y1="310.0" x2="492.2" y2="301.6" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<line x1="476.0" y1="364.0" x2="492.2" y2="354.8" stroke="#38bdf8" stroke-width="1.1" stroke-opacity="0.55" marker-end="url(#arrowCyan)"/>
+<rect x="311.0" y="229.0" width="33.0" height="27.0" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.6"/>
+<circle cx="311.0" cy="229.0" r="3" fill="#34d399"/>
+<line x1="311.0" y1="229.0" x2="331.5" y2="240.3" stroke="#fbbf24" stroke-width="1.0" stroke-dasharray="2 2"/>
+<circle cx="344.0" cy="229.0" r="3" fill="#34d399"/>
+<line x1="344.0" y1="229.0" x2="331.5" y2="240.3" stroke="#fbbf24" stroke-width="1.0" stroke-dasharray="2 2"/>
+<circle cx="311.0" cy="256.0" r="3" fill="#34d399"/>
+<line x1="311.0" y1="256.0" x2="331.5" y2="240.3" stroke="#fbbf24" stroke-width="1.0" stroke-dasharray="2 2"/>
+<circle cx="344.0" cy="256.0" r="3" fill="#34d399"/>
+<line x1="344.0" y1="256.0" x2="331.5" y2="240.3" stroke="#fbbf24" stroke-width="1.0" stroke-dasharray="2 2"/>
+<circle cx="331.5" cy="240.3" r="4.5" fill="#fbbf24" stroke="#0f172a" stroke-width="1.4"/>
+<rect x="234.7" y="261.6" width="173.4" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="321.5" y="272.3" font-size="9.5" font-weight="700" fill="#34d399" text-anchor="middle">P1: deepest subgrid (bilinear)</text>
+<circle cx="155.9" cy="285.7" r="4.5" fill="#38bdf8" stroke="#0f172a" stroke-width="1.4"/>
+<rect x="105.5" y="295.0" width="124.7" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1"/>
+<text x="167.9" y="305.7" font-size="9.5" font-weight="700" fill="#38bdf8" text-anchor="middle">P2: parent grid shift</text>
+<circle cx="524.0" cy="251.7" r="4.5" fill="#fb7185" stroke="#0f172a" stroke-width="1.4"/>
+<rect x="478.0" y="263.0" width="76.0" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="516.0" y="273.7" font-size="9.5" font-weight="700" fill="#fb7185" text-anchor="middle">P3: rejected</text>
+<text x="516.0" y="287.7" font-size="9" font-weight="600" fill="#fb7185" text-anchor="middle">(outside grid)</text>
+<rect x="102.5" y="155.3" width="78.9" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1"/>
+<text x="142.0" y="166.0" font-size="9.5" font-weight="700" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">PARENT GRID</text>
+<rect x="227.3" y="182.3" width="97.5" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="276.0" y="193.0" font-size="9.5" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NESTED SUBGRID</text>
+<text x="44.0" y="422.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Subgrid edges are inclusive; longitudes wrap ±360° so grids past 180°W work.</text>
+<text x="44.0" y="442.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Tested against PROJ 9.8.1 to <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">1 mm</tspan> on geographic &amp; transverse Mercator inputs.</text>
+<rect x="615" y="18" width="405" height="458" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="631" y="32" width="213" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="737.6" y="46.5" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">PURE-RUST VALIDATION &amp; SAFETY</text>
+<text x="631.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">No implicit downloads or fallbacks</text>
+<text x="631.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">explicit local .gsb file, immutable per-transform ownership</text>
+<rect x="635" y="116" width="365" height="74" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="649.0" y="137.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="start">1. Pre-scan header &amp; ellipsoid check</text>
+<text x="649.0" y="157.0" font-size="10.6" font-weight="500" fill="#f8fafc" text-anchor="start">Validates byte order, ≤ 2²⁴ nodes (128 MiB),</text>
+<text x="649.0" y="174.0" font-size="10.6" font-weight="500" fill="#94a3b8" text-anchor="start">MAJOR_F/MINOR_F ≤ 0.1 m, target = WGS84/GRS80.</text>
+<rect x="635" y="202" width="365" height="74" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="649.0" y="223.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start">2. Forward shift (pure Rust)</text>
+<text x="649.0" y="243.0" font-size="10.6" font-weight="500" fill="#f8fafc" text-anchor="start">Inverse-project on source ellipsoid → bilinear</text>
+<text x="649.0" y="260.0" font-size="10.6" font-weight="500" fill="#94a3b8" text-anchor="start">NTv2 arc-second shift → target taken as WGS84.</text>
+<rect x="635" y="288" width="365" height="74" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.2"/>
+<text x="649.0" y="309.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="start">3. Inverse shift (transfer modes)</text>
+<text x="649.0" y="329.0" font-size="10.6" font-weight="500" fill="#f8fafc" text-anchor="start">Fixed-point iteration (≤ 20 steps, 1e-11° tol.);</text>
+<text x="649.0" y="346.0" font-size="10.6" font-weight="500" fill="#94a3b8" text-anchor="start">non-convergence or exit from grid fails cleanly.</text>
+<rect x="635" y="374" width="365" height="74" rx="8" fill="#0f172a" stroke="#fb7185" stroke-width="1.2"/>
+<text x="649.0" y="395.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="start">4. Fail-open pruning &amp; fingerprints</text>
+<text x="649.0" y="415.0" font-size="10.6" font-weight="500" fill="#f8fafc" text-anchor="start">Bbox pruning fails open; transfer blocks widen by</text>
+<text x="649.0" y="432.0" font-size="10.6" font-weight="500" fill="#94a3b8" text-anchor="start">max shift; grid digest enters partition fingerprint.</text>
+</svg>
