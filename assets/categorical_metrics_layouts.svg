@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" width="100%" role="img" aria-label="Categorical hexagon metrics (majority_fraction and shannon_entropy) and wide versus long output schemas" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Categorical hexagon metrics (majority_fraction and shannon_entropy) and wide versus long output schemas</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="560" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="320" height="294" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="104" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="88.2" y="46.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">PURE INTERIOR</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Homogeneous forest</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">1 class · entropy = 0.00</text>
+<defs><clipPath id="catHex0"><polygon points="106.00,240.00 57.50,212.00 57.50,156.00 106.00,128.00 154.50,156.00 154.50,212.00"/></clipPath></defs>
+<g clip-path="url(#catHex0)">
+<rect x="50.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="78.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="106.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="134.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="50.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="78.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="106.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="134.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="50.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="78.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="106.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="134.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="50.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="78.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="106.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="134.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+</g>
+<polygon class="cell" points="106.00,240.00 57.50,212.00 57.50,156.00 106.00,128.00 154.50,156.00 154.50,212.00" fill="none" stroke="#f8fafc" stroke-width="2.2"/>
+<text x="182.0" y="132.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_class</text>
+<text x="324.0" y="132.0" font-size="11.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41</text>
+<text x="182.0" y="160.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_frac</text>
+<text x="324.0" y="160.0" font-size="11.5" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.00</text>
+<text x="182.0" y="188.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">unique_classes</text>
+<text x="324.0" y="188.0" font-size="11.5" font-weight="700" fill="#38bdf8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<text x="182.0" y="216.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">shannon_entropy</text>
+<text x="324.0" y="216.0" font-size="11.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.00</text>
+<rect x="38.0" y="276" width="284.0" height="12" fill="#34d399" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="360" y="18" width="320" height="294" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="376" y="32" width="111" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="431.6" y="46.5" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">TWO-CLASS EDGE</text>
+<text x="376.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Forest–grassland border</text>
+<text x="376.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">2 classes · moderate diversity</text>
+<defs><clipPath id="catHex1"><polygon points="446.00,240.00 397.50,212.00 397.50,156.00 446.00,128.00 494.50,156.00 494.50,212.00"/></clipPath></defs>
+<g clip-path="url(#catHex1)">
+<rect x="390.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="418.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="446.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="474.0" y="128.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="390.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="418.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="446.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="474.0" y="156.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="390.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="418.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="446.0" y="184.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="474.0" y="184.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="390.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="418.0" y="212.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="446.0" y="212.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="474.0" y="212.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+</g>
+<polygon class="cell" points="446.00,240.00 397.50,212.00 397.50,156.00 446.00,128.00 494.50,156.00 494.50,212.00" fill="none" stroke="#f8fafc" stroke-width="2.2"/>
+<text x="522.0" y="132.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_class</text>
+<text x="664.0" y="132.0" font-size="11.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41</text>
+<text x="522.0" y="160.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_frac</text>
+<text x="664.0" y="160.0" font-size="11.5" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.69</text>
+<text x="522.0" y="188.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">unique_classes</text>
+<text x="664.0" y="188.0" font-size="11.5" font-weight="700" fill="#38bdf8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<text x="522.0" y="216.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">shannon_entropy</text>
+<text x="664.0" y="216.0" font-size="11.5" font-weight="700" fill="#fbbf24" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.62</text>
+<rect x="378.0" y="276" width="195.2" height="12" fill="#34d399" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="573.2" y="276" width="88.8" height="12" fill="#fbbf24" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="700" y="18" width="320" height="294" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="716" y="32" width="132" height="21" rx="6" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1"/>
+<text x="781.8" y="46.5" font-size="10" font-weight="700" fill="#fb7185" text-anchor="middle">FRAGMENTED MOSAIC</text>
+<text x="716.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">4-class urban edge</text>
+<text x="716.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">4 equal classes · max entropy (ln 4)</text>
+<defs><clipPath id="catHex2"><polygon points="786.00,240.00 737.50,212.00 737.50,156.00 786.00,128.00 834.50,156.00 834.50,212.00"/></clipPath></defs>
+<g clip-path="url(#catHex2)">
+<rect x="730.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="758.0" y="128.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="786.0" y="128.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="814.0" y="128.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="730.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="758.0" y="156.0" width="28.0" height="28.0" fill="#34d399" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="786.0" y="156.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="814.0" y="156.0" width="28.0" height="28.0" fill="#fbbf24" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="730.0" y="184.0" width="28.0" height="28.0" fill="#fb7185" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="758.0" y="184.0" width="28.0" height="28.0" fill="#fb7185" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="786.0" y="184.0" width="28.0" height="28.0" fill="#38bdf8" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="814.0" y="184.0" width="28.0" height="28.0" fill="#38bdf8" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="730.0" y="212.0" width="28.0" height="28.0" fill="#fb7185" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="758.0" y="212.0" width="28.0" height="28.0" fill="#fb7185" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="786.0" y="212.0" width="28.0" height="28.0" fill="#38bdf8" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+<rect x="814.0" y="212.0" width="28.0" height="28.0" fill="#38bdf8" fill-opacity="0.48" stroke="#0f172a" stroke-width="1.2"/>
+</g>
+<polygon class="cell" points="786.00,240.00 737.50,212.00 737.50,156.00 786.00,128.00 834.50,156.00 834.50,212.00" fill="none" stroke="#f8fafc" stroke-width="2.2"/>
+<text x="862.0" y="132.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_class</text>
+<text x="1004.0" y="132.0" font-size="11.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41</text>
+<text x="862.0" y="160.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">majority_frac</text>
+<text x="1004.0" y="160.0" font-size="11.5" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.25</text>
+<text x="862.0" y="188.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">unique_classes</text>
+<text x="1004.0" y="188.0" font-size="11.5" font-weight="700" fill="#38bdf8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
+<text x="862.0" y="216.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">shannon_entropy</text>
+<text x="1004.0" y="216.0" font-size="11.5" font-weight="700" fill="#fb7185" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.39</text>
+<rect x="718.0" y="276" width="71.0" height="12" fill="#34d399" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="789.0" y="276" width="71.0" height="12" fill="#fbbf24" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="860.0" y="276" width="71.0" height="12" fill="#fb7185" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="931.0" y="276" width="71.0" height="12" fill="#38bdf8" fill-opacity="0.72" stroke="#0f172a" stroke-width="1"/>
+<rect x="20" y="330" width="1000" height="212" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="344" width="268" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="169.8" y="358.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">OUTPUT SCHEMAS · TWO-CLASS CELL ABOVE</text>
+<text x="36.0" y="386.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">format := 'wide' (1 row per cell) vs. format := 'long' (1 row per cell × category)</text>
+<text x="36.0" y="404.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">same aggregation engine; choose wide for cell-level joins or long for summing groups of classes across cells</text>
+<rect x="38" y="424" width="492" height="96" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="50.0" y="444.0" font-size="10.8" font-weight="700" fill="#38bdf8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">format := 'wide' (default · 1 row per cell)</text>
+<line x1="38" y1="453" x2="530" y2="453" stroke="#334155" stroke-width="1"/>
+<rect x="46" y="478" width="476" height="24" rx="4" fill="#38bdf8" fill-opacity="0.14"/>
+<text x="50.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">h3_index</text>
+<text x="50.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">88283082…</text>
+<text x="128.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">maj_cls</text>
+<text x="128.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41</text>
+<text x="190.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">maj_frac</text>
+<text x="190.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.69</text>
+<text x="258.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">uniq</text>
+<text x="258.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<text x="302.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">entropy</text>
+<text x="302.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.62</text>
+<text x="366.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">histogram</text>
+<text x="366.0" y="494.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">{"41":0.69,"71":0.31}</text>
+<rect x="550" y="424" width="452" height="96" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.2"/>
+<text x="562.0" y="444.0" font-size="10.8" font-weight="700" fill="#fbbf24" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">format := 'long' (1 row per class in cell)</text>
+<line x1="550" y1="453" x2="1002" y2="453" stroke="#334155" stroke-width="1"/>
+<rect x="558" y="476" width="436" height="17" rx="3" fill="#34d399" fill-opacity="0.16"/>
+<rect x="558" y="496" width="436" height="17" rx="3" fill="#fbbf24" fill-opacity="0.16"/>
+<text x="562.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">h3_index</text>
+<text x="562.0" y="488.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">88283082…</text>
+<text x="562.0" y="508.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">88283082…</text>
+<text x="656.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">category</text>
+<text x="656.0" y="488.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41</text>
+<text x="656.0" y="508.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">71</text>
+<text x="732.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">count</text>
+<text x="732.0" y="488.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">11.0</text>
+<text x="732.0" y="508.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5.0</text>
+<text x="794.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">fraction</text>
+<text x="794.0" y="488.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.69</text>
+<text x="794.0" y="508.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.31</text>
+<text x="872.0" y="470.0" font-size="9.4" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">entropy</text>
+<text x="872.0" y="488.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.62</text>
+<text x="872.0" y="508.0" font-size="9.4" font-weight="600" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.62</text>
+<rect x="28" y="544" width="11" height="11" rx="2" fill="#34d399" fill-opacity="0.72"/>
+<text x="44.0" y="554.0" font-size="10.5" font-weight="600" fill="#94a3b8" text-anchor="start">41 Forest</text>
+<rect x="144" y="544" width="11" height="11" rx="2" fill="#fbbf24" fill-opacity="0.72"/>
+<text x="160.0" y="554.0" font-size="10.5" font-weight="600" fill="#94a3b8" text-anchor="start">71 Grassland</text>
+<rect x="260" y="544" width="11" height="11" rx="2" fill="#fb7185" fill-opacity="0.72"/>
+<text x="276.0" y="554.0" font-size="10.5" font-weight="600" fill="#94a3b8" text-anchor="start">23 Urban</text>
+<rect x="376" y="544" width="11" height="11" rx="2" fill="#38bdf8" fill-opacity="0.72"/>
+<text x="392.0" y="554.0" font-size="10.5" font-weight="600" fill="#94a3b8" text-anchor="start">11 Water</text>
+</svg>

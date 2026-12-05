@@ -410,6 +410,8 @@ disables it. Category remapping and histogram bins apply after validity is decid
 
 ### Several bands at once
 
+![Left: multi-band overlay (bands := 'all') clips each cell–pixel intersection once with Edge-DDA (shared weight w = 0.62) and fans that weight out across Red, Green (independent NoData skip), and NIR accumulators in a single pass. Right: spectral index fusion (formula := 'ndvi') calibrates Red and NIR bands (scale and offset) and computes NDVI in CPU registers directly into cell accumulators without writing an intermediate GeoTIFF.](../assets/multiband_and_spectral.svg)
+
 A multi-band overlay (`bands`) clips each pixel–cell intersection once and applies the same weight
 to every selected band with a valid value there. Each band has its own count, statistics and
 coverage: a cell survives when any band passes the threshold, and a band below it has zero count

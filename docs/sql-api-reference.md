@@ -149,6 +149,8 @@ Mercator's ±85.05° limit flatten onto that edge.
 
 ### Single-pass multi-band output
 
+![Left: multi-band overlay (bands := 'all') clips each cell–pixel intersection once with Edge-DDA (shared weight w = 0.62) and fans that weight out across Red, Green (independent NoData skip), and NIR accumulators in a single pass. Right: spectral index fusion (formula := 'ndvi') calibrates Red and NIR bands (scale and offset) and computes NDVI in CPU registers directly into cell accumulators without writing an intermediate GeoTIFF.](../assets/multiband_and_spectral.svg)
+
 ```sql
 SELECT h3_index, band_3_mean, band_1_count
 FROM h3_raster_continuous_aggregate('imagery.tif', resolution := 8, bands := '3,1');
@@ -235,6 +237,9 @@ On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can a
 | `histogram_normalize` | `VARCHAR` | `'none'` | `'none'`, `'fraction'` or `'density'` (bins only). |
 
 ### Wide Format Output Schema (`format := 'wide'`, Default)
+
+![Top: three 16-pixel land-cover hexagons showing homogeneous forest (majority_fraction 1.00, shannon_entropy 0.00), a two-class forest–grassland border (0.69, entropy 0.62), and a fragmented 4-class urban mosaic (0.25, max entropy 1.39). Bottom: how the two-class hexagon maps to 1 row in wide format (including a JSON histogram) versus 2 rows in long format (one row per class in the cell).](../assets/categorical_metrics_layouts.svg)
+
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
 | `h3_index` | `UBIGINT` | Native 64-bit unsigned integer H3 cell index. |
