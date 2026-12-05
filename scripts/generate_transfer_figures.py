@@ -15,7 +15,8 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
-``assets/example_h3_flood.svg``, ``assets/mode_speed_ratio.svg`` and
+``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``,
+``assets/mode_speed_ratio.svg`` and
 ``assets/accuracy_vs_overlay.svg`` (whose data it reads
 from the tables in ``docs/transfer-modes.md``).
 """
@@ -4226,6 +4227,272 @@ def example_h3_flood():
     svg.save("example_h3_flood.svg")
 
 
+# ------------------------------------------- figure 16: worked example 1, wetland loss on A5
+
+
+def cairo_pentagons(s, ncols, nrows, seg=0.36):
+    """Equal-area pentagons of a Cairo tiling over squares of side ``s``: a stand-in for A5 cells.
+
+    Each square carries a short centre segment, horizontal and vertical in a checkerboard. A
+    pentagon joins a half-square quadrilateral cut off by one segment with the triangle beside it
+    in the neighbouring square, so every pentagon covers exactly s² / 2.
+    """
+    L = seg * s
+    out = []
+    for j in range(-1, nrows + 1):
+        for i in range(-1, ncols + 1):
+            x, y = i * s, j * s
+            tl, tr, bl, br = (x, y), (x + s, y), (x, y + s), (x + s, y + s)
+            if (
+                i + j
+            ) % 2 == 0:  # horizontal segment: quadrilaterals above and below it
+                le, re_ = (x + s / 2 - L / 2, y + s / 2), (x + s / 2 + L / 2, y + s / 2)
+                # The square above has a vertical segment; its bottom triangle has apex at its lower end.
+                apex_up = (x + s / 2, y - s / 2 + L / 2)
+                apex_dn = (x + s / 2, y + s + s / 2 - L / 2)
+                out.append([le, tl, apex_up, tr, re_])
+                out.append([re_, br, apex_dn, bl, le])
+            else:  # vertical segment: quadrilaterals left and right of it
+                te, be = (x + s / 2, y + s / 2 - L / 2), (x + s / 2, y + s / 2 + L / 2)
+                apex_l = (x - s / 2 + L / 2, y + s / 2)
+                apex_r = (x + s + s / 2 - L / 2, y + s / 2)
+                out.append([te, tl, apex_l, bl, be])
+                out.append([be, br, apex_r, tr, te])
+    return out
+
+
+def example_a5_wetland():
+    W, H = 1040, 520
+    svg = Svg(
+        W,
+        H,
+        "Worked example 1: wetland loss on A5, exact class areas per cell, change, and protected land by centre",
+        key=True,
+    )
+    cw, ch, top = 320, 480, 20
+    gw, gh = 284, 214
+    S = 0.2  # screen px per metre
+    pix = 30.0  # NLCD pixel, metres
+    ncol, nrow = int(gw / S / pix) + 1, int(gh / S / pix) + 1
+    side = math.sqrt(2 * 127_000)  # a resolution-14 A5 cell is about 0.127 km²
+    cells = cairo_pentagons(side, int(gw / S / side) + 1, int(gh / S / side) + 1)
+
+    def hashf(i, j):
+        v = math.sin(i * 12.9898 + j * 78.233) * 43758.5453
+        return v - math.floor(v)
+
+    protected_poly = [(60, 170), (560, 90), (720, 420), (520, 760), (110, 700)]
+
+    def state(i, j):
+        """0 never wetland, 1 wetland in both years, 2 wetland lost by 2021."""
+        x, y = (i + 0.5) * pix, (j + 0.5) * pix
+        wet01 = (
+            math.sin(x / 210) + math.cos(y / 170) + 0.6 * math.sin((x + y) / 95) > 0.15
+        )
+        if not wet01:
+            return 0
+        coast = 760 + 120 * math.sin(
+            x / 260
+        )  # erosion front advancing from the south (bottom)
+        p_loss = 0.85 if y > coast else 0.12
+        if inside(protected_poly, x, y):
+            p_loss *= 0.35
+        return 2 if hashf(i, j) < p_loss else 1
+
+    states = [[state(i, j) for i in range(ncol)] for j in range(nrow)]
+
+    def cell_stats(poly):
+        w01 = w21 = 0.0
+        xs = [q[0] for q in poly]
+        ys = [q[1] for q in poly]
+        for j in range(max(0, int(min(ys) // pix)), min(nrow, int(max(ys) // pix) + 1)):
+            for i in range(
+                max(0, int(min(xs) // pix)), min(ncol, int(max(xs) // pix) + 1)
+            ):
+                st = states[j][i]
+                if st == 0:
+                    continue
+                c = clip(poly, i * pix, j * pix, (i + 1) * pix, (j + 1) * pix)
+                f = area(c) / (pix * pix) if len(c) >= 3 else 0.0
+                w01 += f
+                if st == 1:
+                    w21 += f
+        return w01, w21
+
+    info = []
+    for poly in cells:
+        cx_ = sum(q[0] for q in poly) / 5
+        cy_ = sum(q[1] for q in poly) / 5
+        info.append((poly, (cx_, cy_), *cell_stats(poly)))
+
+    def panel(x0, k):
+        ox, oy = x0 + (cw - gw) / 2, top + 100
+        svg.add(
+            f'<clipPath id="wl{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+        )
+        svg.add(f'<g clip-path="url(#wl{k})">')
+        return ox, oy
+
+    def M(ox, oy, q):
+        return ox + q[0] * S, oy + q[1] * S
+
+    colors = {0: "#334155", 1: EMERALD, 2: ROSE}
+
+    def draw_pixels(ox, oy, mode):
+        for j in range(nrow):
+            for i in range(ncol):
+                st = states[j][i]
+                if mode == 2001:
+                    color, op = (EMERALD, 0.55) if st else ("#334155", 0.35)
+                else:
+                    color, op = colors[st], 0.55 if st else 0.35
+                svg.add(
+                    f'<rect x="{ox + i * pix * S:.1f}" y="{oy + j * pix * S:.1f}" width="{pix * S:.1f}" height="{pix * S:.1f}" fill="{color}" fill-opacity="{op}"/>'
+                )
+        pixel_grid(
+            svg, ox, oy, ncol, nrow, pix * S, stroke=GRID, width=0.3, checker=False
+        )
+
+    visible = [c for c in info if 0 <= c[1][0] * S <= gw and 0 <= c[1][1] * S <= gh]
+
+    # ---- (a) step 1: exact wetland area per cell
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 1",
+        EMERALD,
+        "Wetland area per cell",
+        "categorical overlay: edge pixels split by area",
+    )
+    ox, oy = panel(x0, 0)
+    draw_pixels(ox, oy, 2001)
+    for poly, _, _, _ in info:
+        svg.add(
+            f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in poly])}" fill="none" stroke="{TEXT}"/>'
+        )
+    for _poly, (cx_, cy_), w01, _ in visible:
+        tag(svg, *M(ox, oy, (cx_, cy_ + 20)), f"{w01 * 900 / 1e6:.3f}", 9.5, TEXT)
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{EMERALD}">■</tspan> wetland in 2001 (classes 90 and 95, remapped',
+            "   to 1)  ■ everything else",
+            "Numbers: wetland km² per cell = count × 900 m²,",
+            "edge pixels counted by the share inside.",
+            f"30 m pixels; cells of 0.127 km² hold about {side * side / 2 / 900:.0f}",
+            "pixels each, drawn to scale.",
+            "Cells: Cairo pentagons, a schematic stand-in",
+            "for A5's equal-area pentagons.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (b) step 1 again for 2021, joined: loss per cell
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 1 × 2",
+        ROSE,
+        "Two years, one join",
+        "share of each cell that stopped being wetland",
+    )
+    ox, oy = panel(x0, 1)
+    draw_pixels(ox, oy, 2021)
+    for poly, _, _, _ in info:
+        svg.add(
+            f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in poly])}" fill="none" stroke="{TEXT}"/>'
+        )
+    for _poly, (cx_, cy_), w01, w21 in visible:
+        share = (w01 - w21) * 900 / 127_000
+        tag(svg, *M(ox, oy, (cx_, cy_ + 20)), f"{share * 100:.0f}%", 10, TEXT)
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{EMERALD}">■</tspan> wetland both years  <tspan fill="{ROSE}">■</tspan> lost by 2021',
+            "",
+            "Each year is one lazy scan; a full join on",
+            "a5_index lines the two up cell by cell.",
+            "Numbers: lost km² ÷ the cell's 0.127 km². The",
+            "same divisor for every cell makes this a fair",
+            "density map: A5 cells all have one area.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (c) steps 2 + 3: protected by centre, then group_by
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 2 + STEP 3",
+        CYAN,
+        "Inside vs. outside protection",
+        "a cell is protected if its centre is",
+    )
+    ox, oy = panel(x0, 2)
+    draw_pixels(ox, oy, 2021)
+    totals = {True: [0.0, 0.0], False: [0.0, 0.0]}
+    for poly, (cx_, cy_), w01, w21 in info:
+        prot = inside(protected_poly, cx_, cy_)
+        if 0 <= cx_ * S <= gw and 0 <= cy_ * S <= gh:
+            totals[prot][0] += w01 * 900 / 1e6
+            totals[prot][1] += w21 * 900 / 1e6
+        if prot:
+            svg.add(
+                f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in poly])}" fill="{CYAN}" fill-opacity="0.18" stroke="{CYAN}"/>'
+            )
+        else:
+            svg.add(
+                f'<polygon points="{pts([M(ox, oy, q) for q in poly])}" fill="none" stroke="{MUTED}" stroke-width="1.4"/>'
+            )
+        if 0 <= cx_ * S <= gw and 0 <= cy_ * S <= gh:
+            dot(svg, *M(ox, oy, (cx_, cy_)), 2.6, CYAN if prot else MUTED, BG)
+    svg.add(
+        f'<polygon points="{pts([M(ox, oy, q) for q in protected_poly])}" fill="none" stroke="{TEXT}" stroke-width="2" stroke-dasharray="6,3"/>'
+    )
+    svg.add("</g>")
+    rows = []
+    for prot, label in ((True, "protected"), (False, "outside")):
+        a, b = totals[prot]
+        rows.append(
+            f'<tspan fill="{TEXT}" font-weight="700">{label}</tspan>: {a:.2f} → {b:.2f} km², lost {(1 - b / a) * 100:.0f}%'
+        )
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{TEXT}">╌</tspan> a protected area (GAP 1 or 2)',
+            f'<tspan fill="{CYAN}">⬠</tspan> cells whose centre (dot) lies inside it',
+            "",
+            "group_by(protected), cells shown (made-up data):",
+            *rows,
+            "",
+            "A boundary cell goes wholly to one side; equal",
+            "areas mean neither side is favoured.",
+        ],
+        12,
+        17,
+    )
+    svg.save("example_a5_wetland.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -4242,3 +4509,4 @@ if __name__ == "__main__":
     mode_speed_chart()
     accuracy_chart()
     example_h3_flood()
+    example_a5_wetland()

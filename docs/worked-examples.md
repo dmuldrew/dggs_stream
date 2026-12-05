@@ -41,6 +41,8 @@ wholly for one cell, so each cell's wetland area is off by up to a ring of pixel
 every cell's wetland area is exact. At about 140 pixels per cell, `transfer="auto"` would pick
 overlay too.
 
+![Three panels drawn to scale, 30 m pixels under equal-area pentagonal cells of 0.127 km², about 141 pixels each (a Cairo tiling standing in for A5's pentagons). Left: wetland in 2001, with each cell's wetland area in km², edge pixels counted by the share inside. Middle: wetland kept and lost by 2021, with each cell's lost area as a share of its 0.127 km², a fair density map because every cell has the same area. Right: cells whose centre lies inside a protected area are grouped apart from the rest; in this made-up landscape, protected cells lose 3% of their wetland and the rest 36%.](../assets/example_a5_wetland.svg)
+
 ```python
 # pip install "./crates/dggs-stream-python[polars]" geopandas
 import geopandas as gpd
