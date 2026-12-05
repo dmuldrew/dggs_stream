@@ -138,6 +138,8 @@ is the flooded area of each hexagon. Fed a 30 m flood model, the same call would
 `overlay` (about 2.4 pixels per hexagon), and at resolution 13, with cells finer than the
 pixels, `interpolate`.
 
+![Three panels drawn to scale, 3 m flood pixels under resolution-11 hexagons of about 2,150 m². Left: hexagons whose deepest water reaches 0.3 m are kept; one is kept only because overlay counts edge pixels centred in the next hexagon, where its water reaches 0.345 m against 0.297 m by centres alone. Middle: three parcels, polyfilled with covers, join the kept hexagons on h3_index, and each takes the deepest 90th-percentile depth among them; a 240 m² parcel smaller than a hexagon still gets cells. Right: roads are intersected with the kept hexagons, giving 78 m of an arterial and 66 m of a residential street impassable; since hexagons don't overlap, no length counts twice.](../assets/example_h3_flood.svg)
+
 ```sql
 INSTALL spatial; LOAD spatial;
 INSTALL httpfs;  LOAD httpfs;

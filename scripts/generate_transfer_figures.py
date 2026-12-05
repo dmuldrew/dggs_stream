@@ -15,7 +15,8 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
-``assets/mode_speed_ratio.svg`` and ``assets/accuracy_vs_overlay.svg`` (whose data it reads
+``assets/example_h3_flood.svg``, ``assets/mode_speed_ratio.svg`` and
+``assets/accuracy_vs_overlay.svg`` (whose data it reads
 from the tables in ``docs/transfer-modes.md``).
 """
 
@@ -3900,6 +3901,331 @@ def accuracy_chart():
     svg.save("accuracy_vs_overlay.svg")
 
 
+# ---------------------------------------------- figure 15: worked example 2, flooding on H3
+
+
+def clip_segment(a, b, poly):
+    """The part of segment a-b inside convex ``poly`` (Cyrus-Beck), or None."""
+    ring = poly[1:] + poly[:1]
+    sign = (
+        1
+        if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, ring)) > 0
+        else -1
+    )
+    t0, t1 = 0.0, 1.0
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    for p0, p1 in zip(poly, ring):
+        ex, ey = p1[0] - p0[0], p1[1] - p0[1]
+        # Inside when sign * cross(e, q - p0) >= 0.
+        num = sign * (ex * (a[1] - p0[1]) - ey * (a[0] - p0[0]))
+        den = sign * (ex * dy - ey * dx)
+        if abs(den) < 1e-12:
+            if num < 0:
+                return None
+            continue
+        t = -num / den
+        if den > 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return None
+    return (a[0] + t0 * dx, a[1] + t0 * dy), (a[0] + t1 * dx, a[1] + t1 * dy)
+
+
+def example_h3_flood():
+    W, H = 1040, 520
+    svg = Svg(
+        W,
+        H,
+        "Worked example 2: flood depth on H3, parcels joined on the cell id and roads joined on shape",
+        key=True,
+    )
+    cw, ch, top = 320, 480, 20
+    gw, gh = 284, 214
+    S = 2.0  # screen px per metre
+    pix = 3.0  # flood-model pixel, metres
+    R = math.sqrt(
+        2150 / 2.598
+    )  # resolution-11 hexagon circumradius, metres (~2,150 m²)
+    ncol, nrow = int(gw / S / pix), int(gh / S / pix)
+
+    def depth(x, y, level):
+        """A flood: deepest in a channel running north-east, NoData (None) where the ground stays dry."""
+        d = (
+            level
+            - abs((y - 0.55 * x) - 12) / 34
+            + 0.05 * math.sin(x / 9) * math.cos(y / 7)
+        )
+        return d if d > 0 else None
+
+    values = []
+    dx, dy = math.sqrt(3) * R, 1.5 * R
+    hexes = []
+    for row in range(-1, int(gh / S / dy) + 2):
+        for col in range(-1, int(gw / S / dx) + 2):
+            cx = 6 + col * dx + (dx / 2 if row % 2 else 0)
+            cy = 4 + row * dy
+            hexes.append(hexagon(cx, cy, R))
+
+    def stats(poly):
+        """Weighted-overlay statistics of a hexagon: wet area in pixels, max, p90, and max by centres only."""
+        cells = []
+        best_centre = None
+        for j in range(nrow):
+            for i in range(ncol):
+                v = values[j][i]
+                if v is None:
+                    continue
+                c = clip(poly, i * pix, j * pix, (i + 1) * pix, (j + 1) * pix)
+                f = area(c) / (pix * pix) if len(c) >= 3 else 0.0
+                if f > 1e-9:
+                    cells.append((v, f))
+                    if inside(poly, (i + 0.5) * pix, (j + 0.5) * pix):
+                        best_centre = v if best_centre is None else max(best_centre, v)
+        if not cells:
+            return None
+        cells.sort()
+        total = sum(f for _, f in cells)
+        acc, p90 = 0.0, cells[-1][0]
+        for v, f in cells:
+            acc += f
+            if acc >= 0.9 * total:
+                p90 = v
+                break
+        return {
+            "count": total,
+            "max": cells[-1][0],
+            "p90": p90,
+            "max_centres": best_centre,
+        }
+
+    # The overlay-only case lives in a sliver under 1.5 m wide, so pick the flood's level (to the
+    # nearest 5 mm) at which one hexagon's deepest water lies only in pixels centred next door.
+    for k in range(60):
+        level = 0.62 + 0.005 * (k // 2 + 1) * (1 if k % 2 else -1)
+        values[:] = [
+            [depth((i + 0.5) * pix, (j + 0.5) * pix, level) for i in range(ncol)]
+            for j in range(nrow)
+        ]
+        info = [(h, stats(h)) for h in hexes]
+        if any(
+            st and st["max"] >= 0.3 and (st["max_centres"] or 0) < 0.3 for _, st in info
+        ):
+            break
+    kept = [(h, st) for h, st in info if st and st["max"] >= 0.3]
+
+    def M(ox, oy, q):
+        return ox + q[0] * S, oy + q[1] * S
+
+    def panel(x0, k):
+        ox, oy = x0 + (cw - gw) / 2, top + 100
+        svg.add(
+            f'<clipPath id="fl{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+        )
+        svg.add(f'<g clip-path="url(#fl{k})">')
+        return ox, oy
+
+    def depth_fill(v):
+        return mix("#1e3a8a", "#7dd3fc", v / 0.65)
+
+    def draw_flood(ox, oy, opacity=0.85):
+        for j in range(nrow):
+            for i in range(ncol):
+                v = values[j][i]
+                if v is not None:
+                    svg.add(
+                        f'<rect x="{ox + i * pix * S:.1f}" y="{oy + j * pix * S:.1f}" width="{pix * S:.1f}" '
+                        f'height="{pix * S:.1f}" fill="{depth_fill(v)}" fill-opacity="{opacity}"/>'
+                    )
+        pixel_grid(
+            svg, ox, oy, ncol, nrow, pix * S, stroke=GRID, width=0.4, checker=False
+        )
+
+    # ---- (a) step 1: overlay into hexagons
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 1",
+        CYAN,
+        "Flood depth into hexagons",
+        "transfer := 'auto' picks weighted overlay",
+    )
+    ox, oy = panel(x0, 0)
+    draw_flood(ox, oy)
+    saved = None
+    for h, st in info:
+        pp = [M(ox, oy, q) for q in h]
+        if st and st["max"] >= 0.3:
+            svg.add(
+                f'<polygon class="cell" points="{pts(pp)}" fill="none" stroke="{TEXT}"/>'
+            )
+            if st["max_centres"] is None or st["max_centres"] < 0.3:
+                saved = (h, st)
+        else:
+            svg.add(
+                f'<polygon points="{pts(pp)}" fill="none" stroke="{MUTED}" stroke-width="1.4" stroke-dasharray="4,3"/>'
+            )
+    if saved:
+        svg.add(
+            f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in saved[0]])}" fill="none" stroke="{AMBER}"/>'
+        )
+    svg.add("</g>")
+    lines_a = [
+        "3 m pixels (shade: depth; dry ground is NoData)",
+        "into resolution-11 hexagons of about 2,150 m²,",
+        "about 240 pixels each, drawn to scale.",
+        f'<tspan fill="{TEXT}">━</tspan> kept: max ≥ 0.3 m  <tspan fill="{MUTED}">╌</tspan> dropped by WHERE',
+    ]
+    if saved:
+        st = saved[1]
+        lines_a += [
+            f'<tspan fill="{AMBER}">━</tspan> kept only by overlay: its deepest water,',
+            f"   {st['max']:.3f} m, sits in pixels centred next door",
+            f"   (by centres alone its max is {(st['max_centres'] or 0):.3f} m)",
+        ]
+    st0 = max((st for _, st in kept), key=lambda q: q["count"])
+    lines_a += [f"count × 9 m² is wet area: up to {st0['count'] * 9:,.0f} m² here"]
+    svg.lines(x0 + 16, top + 340, lines_a, 12, 17)
+
+    # ---- (b) steps 2 + 4a: parcels joined on the cell id
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 2 + STEP 4A",
+        AMBER,
+        "Parcels: join on h3_index",
+        "polyfilled with 'covers', then a hash join",
+    )
+    ox, oy = panel(x0, 1)
+    draw_flood(ox, oy, 0.35)
+    for h, st in kept:
+        svg.add(
+            f'<polygon points="{pts([M(ox, oy, q) for q in h])}" fill="{depth_fill(st["p90"])}" fill-opacity="0.45" stroke="{TEXT}" stroke-width="1.6"/>'
+        )
+    parcels = [
+        ("A", [(30, 30), (92, 30), (92, 58), (30, 58)], SERIES[0]),
+        ("B", [(100, 40), (112, 40), (112, 60), (100, 60)], SERIES[1]),
+        ("C", [(18, 70), (60, 70), (60, 98), (18, 98)], SERIES[2]),
+    ]
+    kept_ids = {id(h): st for h, st in kept}
+    results = []
+    for name, poly, color in parcels:
+        mine = [h for h in hexes if overlap_area(poly, h) > 1e-9]
+        wet = [kept_ids[id(h)] for h in mine if id(h) in kept_ids]
+        d = max((w["p90"] for w in wet), default=None)
+        results.append((name, color, len(mine), len(wet), d, area(poly)))
+        svg.add(
+            f'<polygon points="{pts([M(ox, oy, q) for q in poly])}" fill="{color}" fill-opacity="0.35" stroke="{color}" stroke-width="2.4"/>'
+        )
+        cxp = sum(q[0] for q in poly) / 4
+        cyp = sum(q[1] for q in poly) / 4
+        tag(svg, *M(ox, oy, (cxp, cyp + 2)), name, 11, TEXT)
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            "Each parcel's hexagons ('covers': any overlap,",
+            "so a parcel smaller than a hexagon keeps one)",
+            "join the kept flood hexagons on h3_index; depth",
+            "is the deepest p90 among them:",
+        ],
+        12,
+        17,
+    )
+    for n, (name, color, nh, nw, d, a_) in enumerate(results):
+        y = top + 415 + n * 18
+        svg.add(
+            f'<rect x="{x0 + 18}" y="{y - 9}" width="10" height="10" rx="2" fill="{color}"/>'
+        )
+        dtxt = f"{d:.2f} m" if d is not None else "dry"
+        svg.text(
+            x0 + 34,
+            y,
+            f"{name}: {a_:,.0f} m² · {nh} hexagons, {nw} flooded · {dtxt}",
+            11.5,
+            TEXT,
+            600,
+        )
+
+    # ---- (c) step 4b: roads joined on shape
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 4B",
+        ROSE,
+        "Roads: join on shape",
+        "lines can't be polyfilled, so intersect",
+    )
+    ox, oy = panel(x0, 2)
+    draw_flood(ox, oy, 0.35)
+    for h, _ in kept:
+        svg.add(
+            f'<polygon points="{pts([M(ox, oy, q) for q in h])}" fill="none" stroke="{TEXT}" stroke-width="1.6"/>'
+        )
+    roads = [
+        ("primary", [(0, 88), (40, 80), (90, 62), (142, 40)]),
+        ("residential", [(52, 0), (58, 40), (70, 107)]),
+    ]
+    totals = {}
+    for cls_, line_ in roads:
+        svg.add(
+            f'<polyline points="{pts([M(ox, oy, q) for q in line_])}" fill="none" stroke="{MUTED}" stroke-width="3" stroke-linecap="round"/>'
+        )
+        total = 0.0
+        for a, b in zip(line_, line_[1:]):
+            for h, _ in kept:
+                piece = clip_segment(a, b, h)
+                if piece:
+                    (x1, y1), (x2, y2) = piece
+                    length = math.hypot(x2 - x1, y2 - y1)
+                    if length > 1e-6:
+                        total += length
+                        svg.add(
+                            f'<line x1="{M(ox, oy, piece[0])[0]:.1f}" y1="{M(ox, oy, piece[0])[1]:.1f}" '
+                            f'x2="{M(ox, oy, piece[1])[0]:.1f}" y2="{M(ox, oy, piece[1])[1]:.1f}" stroke="{ROSE}" '
+                            'stroke-width="4" stroke-linecap="round"/>'
+                        )
+        totals[cls_] = (
+            total,
+            sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line_, line_[1:])),
+        )
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{ROSE}">━</tspan> road inside kept flood hexagons',
+            f'<tspan fill="{MUTED}">━</tspan> road elsewhere',
+            *[
+                f'<tspan fill="{TEXT}" font-weight="700">{c}: {t:.0f} m impassable</tspan> of {L:.0f} m shown'
+                for c, (t, L) in totals.items()
+            ],
+            "",
+            "Hexagons don't overlap, so summing each road's",
+            "piece inside each hexagon counts no metre twice.",
+            "A kept hexagon counts all its road, even over",
+            "its dry pixels.",
+        ],
+        12,
+        17,
+    )
+    svg.save("example_h3_flood.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -3915,3 +4241,4 @@ if __name__ == "__main__":
     example_healpix_temperature()
     mode_speed_chart()
     accuracy_chart()
+    example_h3_flood()
