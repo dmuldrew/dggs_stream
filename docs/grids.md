@@ -88,6 +88,8 @@ passed the cell's southernmost possible point. That bound comes from the edge mo
 pixel area, measured at the raster's centre through its geotransform and CRS. Because it
 targets a size rather than an index, `auto` gives comparable cells on every grid.
 
+![Two ladders of resolutions around one pixel. On S2, A5 and HEALPix, cells grow ×4 per step: for an example raster the rungs are 0.075, 0.3, 1.2 and 4.8 pixels, and auto picks 1.2, which is auto-1. On H3, cells grow ×7 per step: the rungs are 0.086, 0.6, 4.2 and 29 pixels, and auto picks 0.6, which is auto+1. Rungs smaller than a pixel interpolate under transfer = auto; rungs at least a pixel overlay.](../assets/auto_resolution.svg)
+
 Use `auto-finer` for the largest mean cell area at or below the ground pixel area, or
 `auto-coarser` for the smallest at or above it. Both select an exact match. If the grid
 cannot satisfy the requested bound, the error reports the pixel area and the grid’s mean
@@ -123,6 +125,12 @@ at every offset. Both use the same ratio, but `transfer = "auto"` measures the p
 resolution and mode on stderr.
 
 ## Poles and the antimeridian
+
+Whether a pole falls inside a cell or on a cell's corner depends on the grid and, for A5 and S2,
+on the resolution. The two cases are handled differently, and every grid has cells crossing the
+antimeridian:
+
+![Top: north-polar views of each grid. H3 has a hexagon holding the pole at every resolution. A5 has a pentagon centred on the pole at resolution 0 and five cells meeting there from resolution 1. S2 has face 2 holding the pole at level 0 and four cells meeting there from level 1. HEALPix has four cells meeting at the pole at every depth. Bottom: a cell holding a pole is written as a polar cap spanning −180° to 180°; a pole vertex becomes two vertices joined along 90°; a cell crossing ±180° is split into two pieces and its bounding box has min_lon greater than max_lon.](../assets/poles_antimeridian.svg)
 
 - **Pole cells.** A pole can sit inside a cell (`GridKind::interior_pole`). That cell's
   bounding box spans every longitude, and its geometry is written as a polar cap.

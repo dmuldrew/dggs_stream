@@ -10,8 +10,9 @@ are computed here. Run from the repository root::
     python3 scripts/generate_transfer_figures.py
 
 It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.svg``,
-``assets/interpolation_kernels.svg``, ``assets/subcell_sampling_benefit.svg`` and
-``assets/overlay_modes.svg``.
+``assets/interpolation_kernels.svg``, ``assets/subcell_sampling_benefit.svg``,
+``assets/overlay_modes.svg``, ``assets/poles_antimeridian.svg``,
+``assets/auto_resolution.svg`` and ``assets/edge_tracing.svg``.
 """
 
 from __future__ import annotations
@@ -1490,9 +1491,826 @@ def overlay_modes():
     svg.save("overlay_modes.svg")
 
 
+# ------------------------------------------------------- figure 6: poles and the antimeridian
+
+
+def polar_xy(cx, cy, rv, lon, lat, lat_edge=30.0):
+    """North-polar azimuthal equidistant view: the pole at the centre, ``lat_edge`` on the rim."""
+    r = rv * (90.0 - lat) / (90.0 - lat_edge)
+    a = math.radians(lon)
+    return cx + r * math.sin(a), cy + r * math.cos(a)
+
+
+def poles_antimeridian():
+    W, H = 1040, 780
+    svg = Svg(W, H, "Poles and the antimeridian on H3, A5, S2 and HEALPix")
+    gw, gh, top = 235, 345, 20
+    rv = 46
+    clip_n = [0]
+
+    def view(cx, cy, draw, label, interior):
+        clip_n[0] += 1
+        cid = f"pv{clip_n[0]}"
+        svg.add(
+            f'<clipPath id="{cid}"><circle cx="{cx}" cy="{cy}" r="{rv}"/></clipPath>'
+        )
+        svg.add(
+            f'<circle cx="{cx}" cy="{cy}" r="{rv}" fill="{BG}" stroke="{GRID}" stroke-width="1.2"/>'
+        )
+        svg.add(f'<g clip-path="url(#{cid})">')
+        draw(cx, cy)
+        svg.add("</g>")
+        dot(svg, cx, cy, 4, ROSE, BG)
+        svg.text(cx, cy - rv - 9, label, 11, TEXT, 700, "middle")
+        chip = ("pole inside", ROSE) if interior else ("pole on vertex", EMERALD)
+        w = 6.2 * len(chip[0]) + 10
+        svg.add(
+            f'<rect x="{cx - w / 2:.1f}" y="{cy + rv + 8}" width="{w}" height="18" rx="5" fill="{chip[1]}" '
+            f'fill-opacity="0.16" stroke="{chip[1]}"/>'
+        )
+        svg.text(cx, cy + rv + 21, chip[0], 10.5, chip[1], 700, "middle")
+
+    def line(points, color=TEXT, width=1.6, close=False, fill="none", opacity=1.0):
+        tag = "polygon" if close else "polyline"
+        svg.add(
+            f'<{tag} points="{pts(points)}" fill="{fill}" fill-opacity="{opacity}" stroke="{color}" '
+            f'stroke-width="{width}" stroke-linejoin="round"/>'
+        )
+
+    # ---- H3 (schematic): a hexagon holds the pole at every resolution.
+    def h3_view(r_hex, off):
+        def draw(cx, cy):
+            dx, dy = math.sqrt(3) * r_hex, 1.5 * r_hex
+            ox, oy = cx + off[0], cy + off[1]
+            for row in range(-6, 7):
+                for col in range(-6, 7):
+                    hx = ox + col * dx + (dx / 2 if row % 2 else 0)
+                    hy = oy + row * dy
+                    line(hexagon(hx, hy, r_hex), TEXT, 1.2, True)
+            line(hexagon(ox, oy, r_hex), ROSE, 2.2, True, ROSE, 0.22)
+
+        return draw
+
+    # ---- A5 (schematic): a pentagon centred on the pole at resolution 0, then a vertex.
+    def a5_view(split):
+        def draw(cx, cy):
+            verts = [polar_xy(cx, cy, rv, 36 + 72 * k, 90 - 37.38) for k in range(5)]
+            line(
+                verts,
+                TEXT,
+                1.6,
+                True,
+                ROSE if not split else "none",
+                0.22 if not split else 0,
+            )
+            for k, (vx, vy) in enumerate(verts):
+                ex, ey = polar_xy(cx, cy, rv, 36 + 72 * k, 0)
+                line([(vx, vy), (ex, ey)], TEXT, 1.4)
+            if split:
+                for k in range(5):
+                    mx, my = polar_xy(cx, cy, rv, 72 * k, 90 - 31.72)
+                    line([(cx, cy), (mx, my)], EMERALD, 1.8)
+
+        return draw
+
+    # ---- S2 (exact): face 2 is where z >= |x|, |y|; its children split along meridians.
+    def s2_view(split):
+        def draw(cx, cy):
+            ring = []
+            for d in range(0, 361, 3):
+                a = math.radians(d)
+                lat = math.degrees(math.atan(max(abs(math.cos(a)), abs(math.sin(a)))))
+                ring.append(polar_xy(cx, cy, rv, d, lat))
+            line(
+                ring,
+                TEXT,
+                1.6,
+                True,
+                ROSE if not split else "none",
+                0.22 if not split else 0,
+            )
+            corner = math.degrees(math.atan(1 / math.sqrt(2)))
+            for d in (45, 135, 225, 315):
+                line(
+                    [polar_xy(cx, cy, rv, d, corner), polar_xy(cx, cy, rv, d, 0)],
+                    TEXT,
+                    1.4,
+                )
+            if split:
+                for d in (0, 90, 180, 270):
+                    line([(cx, cy), polar_xy(cx, cy, rv, d, 45)], EMERALD, 1.8)
+
+        return draw
+
+    # ---- HEALPix (exact): four base pixels meet at the pole at every depth.
+    def healpix_view(nside):
+        def z_lat(z):
+            return math.degrees(math.asin(z))
+
+        def draw(cx, cy):
+            for q in range(4):
+                b = 90 * q
+                # Base-pixel edges: meridians to z = 2/3, then z = 2/3 - 8/(3π)·φ in the equatorial zone.
+                line([(cx, cy), polar_xy(cx, cy, rv, b, z_lat(2 / 3))], TEXT, 1.6)
+                for sgn in (1, -1):
+                    seg = []
+                    for k in range(21):
+                        ph = math.pi / 4 * k / 20
+                        seg.append(
+                            polar_xy(
+                                cx,
+                                cy,
+                                rv,
+                                b + sgn * math.degrees(ph),
+                                z_lat(2 / 3 - 8 / (3 * math.pi) * ph),
+                            )
+                        )
+                    line(seg, TEXT, 1.6)
+            if nside > 1:
+                for q in range(4):
+                    b = 90 * q
+                    seg = []
+                    for k in range(1, 41):
+                        ph = math.pi / 2 * k / 40  # φ_t across the quadrant
+                        if ph >= math.pi / 4:
+                            z = 1 - (math.pi / (2 * ph)) ** 2 / (3 * nside**2)
+                        else:
+                            z = 1 - (math.pi / (2 * ph - math.pi)) ** 2 / (3 * nside**2)
+                        seg.append(polar_xy(cx, cy, rv, b + math.degrees(ph), z_lat(z)))
+                    first = 1 - 1 / (3 * nside**2)
+                    line([polar_xy(cx, cy, rv, b, z_lat(first))] + seg, EMERALD, 1.8)
+                    line(
+                        [(cx, cy), polar_xy(cx, cy, rv, b, z_lat(first))], EMERALD, 1.8
+                    )
+
+        return draw
+
+    grids = [
+        (
+            "H3",
+            CYAN,
+            "icosahedral hexagons",
+            [
+                ("res 0", h3_view(30, (6, -5)), True),
+                ("res 1", h3_view(12, (3, -2)), True),
+            ],
+            [
+                f'<tspan fill="{ROSE}">Pole inside</tspan> a cell at every',
+                "resolution: one cell per pole.",
+                "Never on a vertex.",
+            ],
+        ),
+        (
+            "A5",
+            VIOLET,
+            "dodecahedral pentagons",
+            [("res 0", a5_view(False), True), ("res 1", a5_view(True), False)],
+            [
+                f'<tspan fill="{ROSE}">Inside</tspan> at resolution 0 (a face',
+                f'centred on the pole); <tspan fill="{EMERALD}">a vertex</tspan>',
+                "from resolution 1 (5 cells there).",
+            ],
+        ),
+        (
+            "S2",
+            AMBER,
+            "cube-face quadrilaterals",
+            [("level 0", s2_view(False), True), ("level 1", s2_view(True), False)],
+            [
+                f'<tspan fill="{ROSE}">Inside</tspan> faces 2 and 5 at level 0;',
+                f'<tspan fill="{EMERALD}">a vertex</tspan> of 4 cells from level 1,',
+                "split along meridians.",
+            ],
+        ),
+        (
+            "HEALPix",
+            EMERALD,
+            "equal-area quadrilaterals",
+            [("depth 0", healpix_view(1), False), ("depth 1", healpix_view(2), False)],
+            [
+                f'<tspan fill="{EMERALD}">Always a vertex</tspan>: 4 cells meet',
+                "at each pole at every depth.",
+                "Never inside a cell.",
+            ],
+        ),
+    ]
+    for g, (name, color, sub, views, rows) in enumerate(grids):
+        x0 = 20 + g * (gw + 20)
+        svg.card(x0, top, gw, gh, name.upper(), color, name, sub)
+        vy = top + 160
+        for n, (label, draw, interior) in enumerate(views):
+            view(x0 + 62 + n * 111, vy, draw, label, interior)
+        svg.lines(x0 + 14, top + 268, rows, 12, 17, MUTED)
+    svg.text(
+        W / 2,
+        top + gh + 14,
+        "North-polar views down to 30° latitude, pole in red. S2 and HEALPix edges are exact; H3 and A5 are schematic.",
+        11,
+        MUTED,
+        500,
+        "middle",
+        italic=True,
+    )
+
+    # ---------------------------------------------------------------- what each case means
+    cw, ch, y0 = 320, 370, top + gh + 30
+
+    def lonlat_box(x, y, w, h, lat0, lat1, ticks=True):
+        svg.add(
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{BG}" stroke="{GRID}"/>'
+        )
+        if ticks:
+            svg.text(x, y + h + 13, "−180°", 10, MUTED, 500, "middle")
+            svg.text(x + w, y + h + 13, "180°", 10, MUTED, 500, "middle")
+            svg.text(x - 4, y + 4, f"{lat1:g}°", 10, MUTED, 500, "end")
+            svg.text(x - 4, y + h + 3, f"{lat0:g}°", 10, MUTED, 500, "end")
+
+        def to(lon, lat):
+            return x + (lon + 180) / 360 * w, y + (lat1 - lat) / (lat1 - lat0) * h
+
+        return to
+
+    def arrow(x0_, y_, x1_):
+        svg.add(
+            f'<line x1="{x0_}" y1="{y_}" x2="{x1_ - 6}" y2="{y_}" stroke="{MUTED}" stroke-width="1.5"/>'
+        )
+        svg.add(
+            f'<polygon points="{x1_},{y_} {x1_ - 7},{y_ - 4} {x1_ - 7},{y_ + 4}" fill="{MUTED}"/>'
+        )
+
+    def bullets(x, y, rows):
+        for n, row in enumerate(rows):
+            svg.text(x, y + n * 18, "•", 12, MUTED, 700)
+            svg.text(x + 12, y + n * 18, row, 12, MUTED, 500)
+
+    # ---- (a) a cell holding a pole
+    x0 = 20
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "H3 · A5 RES 0 · S2 LEVEL 0",
+        ROSE,
+        "Pole inside a cell",
+        "the cell's ring goes all the way round",
+    )
+    pcx, pcy, prv = x0 + 58, y0 + 150, 40
+    hexr = 26
+    hx, hy = pcx + 5, pcy - 4
+    svg.add(f'<circle cx="{pcx}" cy="{pcy}" r="{prv}" fill="{BG}" stroke="{GRID}"/>')
+    line(hexagon(hx, hy, hexr), ROSE, 2, True, ROSE, 0.2)
+    dot(svg, pcx, pcy, 3.5, ROSE, BG)
+    arrow(pcx + prv + 8, pcy, pcx + prv + 40)
+    to = lonlat_box(x0 + 150, y0 + 108, 152, 84, 60, 90)
+    # Unroll the hexagon's ring into lon/lat around the pole (equidistant view: 30° per prv·1.5).
+    ringll = []
+    for k in range(361):
+        a = math.radians(k)
+        # Distance from the pole to the hexagon's edge along azimuth a (ray cast).
+        best = math.inf
+        hv = hexagon(hx - pcx, hy - pcy, hexr)
+        for (x1, y1), (x2, y2) in zip(hv, hv[1:] + hv[:1]):
+            ux, uy = math.sin(a), math.cos(a)
+            ex, ey = x2 - x1, y2 - y1
+            den = ux * ey - uy * ex
+            if abs(den) < 1e-12:
+                continue
+            t = (x1 * ey - y1 * ex) / den
+            u = (x1 * uy - y1 * ux) / den
+            if t > 0 and -1e-9 <= u <= 1 + 1e-9:
+                best = min(best, t)
+        lat = 90 - best / prv * 30
+        ringll.append(to(k - 180, lat))
+    cap = [to(-180, 90)] + ringll + [to(180, 90)]
+    line(cap, ROSE, 2, True, ROSE, 0.2)
+    svg.text(x0 + 226, y0 + 100, "written as a polar cap", 10.5, TEXT, 600, "middle")
+    bullets(
+        x0 + 16,
+        y0 + 236,
+        [
+            "Geometry: the ring unrolled from −180° to",
+            "180°, closed along ±180° and the pole.",
+            "Bounding box spans every longitude.",
+            "Overlay takes the pixels whose centres it",
+            "holds; sub-cell sampling uses the centre;",
+            f"{code('ground_area', ROSE)} rejects the cell.",
+        ],
+    )
+
+    # ---- (b) a pole on a vertex
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "A5 RES ≥ 1 · S2 LEVEL ≥ 1 · HEALPIX",
+        EMERALD,
+        "Pole on a vertex",
+        "one corner with no longitude of its own",
+    )
+    svg.add(
+        f'<circle cx="{pcx + cw + 20}" cy="{pcy}" r="{prv}" fill="{BG}" stroke="{GRID}"/>'
+    )
+    vcx = pcx + cw + 20
+    quad = [(vcx, pcy)]
+    for d in range(0, 91, 5):
+        a = math.radians(d)
+        lat = math.degrees(math.atan(max(abs(math.cos(a)), abs(math.sin(a)))))
+        if d in (0, 90):
+            quad.append(polar_xy(vcx, pcy, prv, d, 45))
+        quad.append(polar_xy(vcx, pcy, prv, d, lat)) if 0 < d < 90 else None
+    line(quad, EMERALD, 2, True, EMERALD, 0.2)
+    for d in (0, 90, 180, 270):
+        line([(vcx, pcy), polar_xy(vcx, pcy, prv, d, 45)], GRID, 1.2)
+    dot(svg, vcx, pcy, 3.5, ROSE, BG)
+    arrow(vcx + prv + 8, pcy, vcx + prv + 40)
+    to = lonlat_box(x0 + 150, y0 + 108, 152, 84, 30, 90)
+    cell = [to(0, 45)]
+    for d in range(0, 91, 3):
+        a = math.radians(d)
+        cell.append(
+            to(d, math.degrees(math.atan(max(abs(math.cos(a)), abs(math.sin(a))))))
+        )
+    cell += [to(90, 45), to(90, 90), to(0, 90)]
+    line(cell, EMERALD, 2, True, EMERALD, 0.2)
+    for lon in (0, 90):
+        dot(svg, *to(lon, 90), 4, ROSE, BG)
+    svg.text(
+        x0 + 226,
+        y0 + 100,
+        "pole vertex → two, at 0° and 90°",
+        10.5,
+        TEXT,
+        600,
+        "middle",
+    )
+    bullets(
+        x0 + 16,
+        y0 + 236,
+        [
+            "The pole vertex becomes two, on the",
+            "neighbouring vertices' meridians, so the",
+            "lon/lat ring covers the cell (S2 level 1 shown).",
+            "Overlay clips it like any cell, keeping the",
+            "sides at the pole straight so neighbours",
+            "share edges. Its box spans every longitude.",
+        ],
+    )
+
+    # ---- (c) the antimeridian
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        y0,
+        cw,
+        ch,
+        "EVERY GRID",
+        CYAN,
+        "Crossing ±180°",
+        "one cell, two ends of the map",
+    )
+    # The two ends of the map, 30° of longitude each, side by side.
+    bw_, bh_, by_ = 110, 84, y0 + 112
+    lx_, rx_ = x0 + 30, x0 + cw - 30 - bw_
+    hexll = [
+        (
+            179 + 9 * math.cos(math.radians(90 + 60 * k)),
+            13 * math.sin(math.radians(90 + 60 * k)),
+        )
+        for k in range(6)
+    ]
+
+    def end_panel(x, lon0, lon1, shift, label_l, label_r, seam_x):
+        svg.add(
+            f'<rect x="{x}" y="{by_}" width="{bw_}" height="{bh_}" fill="{BG}" stroke="{GRID}"/>'
+        )
+        cid = f"am{lon0}"
+        svg.add(
+            f'<clipPath id="{cid}"><rect x="{x}" y="{by_}" width="{bw_}" height="{bh_}"/></clipPath>'
+        )
+
+        def to_(lon, lat):
+            return x + (lon - lon0) / (lon1 - lon0) * bw_, by_ + (20 - lat) / 40 * bh_
+
+        svg.add(f'<g clip-path="url(#{cid})">')
+        line([to_(lon + shift, lat) for lon, lat in hexll], CYAN, 2, True, CYAN, 0.22)
+        svg.add("</g>")
+        svg.add(
+            f'<line x1="{seam_x}" y1="{by_ - 6}" x2="{seam_x}" y2="{by_ + bh_ + 6}" stroke="{ROSE}" '
+            'stroke-width="2.2" stroke-dasharray="4,3"/>'
+        )
+        svg.text(x, by_ + bh_ + 14, label_l, 10, MUTED, 500, "middle")
+        svg.text(x + bw_, by_ + bh_ + 14, label_r, 10, MUTED, 500, "middle")
+
+    end_panel(lx_, -180, -150, -360, "−180°", "−150°", lx_)
+    end_panel(rx_, 150, 180, 0, "150°", "180°", rx_ + bw_)
+    svg.text(x0 + cw / 2, by_ + bh_ / 2 + 4, "· · ·", 14, MUTED, 700, "middle")
+    svg.text(lx_ + bw_ / 2, by_ - 10, "west end", 10.5, MUTED, 600, "middle")
+    svg.text(rx_ + bw_ / 2, by_ - 10, "east end", 10.5, MUTED, 600, "middle")
+    lo = min(lon for lon, _ in hexll)
+    hi = max(lon for lon, _ in hexll) - 360
+    svg.text(
+        x0 + cw / 2,
+        y0 + 222,
+        f"bbox [{lo:.0f}°, …, {hi:.0f}°]: min_lon &gt; max_lon",
+        11,
+        TEXT,
+        600,
+        "middle",
+    )
+    bullets(
+        x0 + 16,
+        y0 + 252,
+        [
+            "Geometry: a MultiPolygon split at ±180°.",
+            "Bounding box: longitudes unwrapped, so",
+            "min_lon &gt; max_lon instead of all 360°.",
+            "A vertex exactly on ±180° stays on the cell's",
+            "side: touching the seam is not crossing it.",
+            "360° rasters: overlay and taps wrap the seam.",
+        ],
+    )
+    svg.save("poles_antimeridian.svg")
+
+
+# ------------------------------------------------------ figure 7: automatic resolution ladder
+
+
+def auto_resolution():
+    W, H = 1040, 680
+    svg = Svg(
+        W, H, "Automatic resolution: auto, auto+N and auto-N against the pixel size"
+    )
+    rows = [
+        ("S2 · A5 · HEALPix", AMBER, 4, [0.075, 0.3, 1.2, 4.8], "square"),
+        ("H3", CYAN, 7, [0.6 / 7, 0.6, 4.2, 29.4], "hex"),
+    ]
+    scale = 112  # px per e-fold of the ratio
+    x1 = 580  # where the ratio is 1
+    box = 112
+    cs = 40  # side of a square with the cell's area
+    rh = 282
+    for n, (name, color, step, ratios, shape) in enumerate(rows):
+        y0 = 20 + n * (rh + 16)
+        svg.add(
+            f'<rect x="20" y="{y0}" width="{W - 40}" height="{rh}" rx="14" fill="url(#cardGrad)" '
+            f'stroke="{EDGE}" stroke-width="1.5"/>'
+        )
+        auto_i = min(range(len(ratios)), key=lambda i: abs(math.log(ratios[i])))
+        side = "auto+1" if ratios[auto_i] < 1 else "auto-1"
+        svg.text(38, y0 + 34, name, 16, color, 700)
+        svg.lines(
+            38,
+            y0 + 58,
+            [
+                f"×{step} in area per step",
+                "Example raster:",
+                "cells closest to a pixel",
+                f"are ×{ratios[auto_i]:g} its area,",
+                f'so <tspan fill="{TEXT}" font-weight="700">auto = {side}</tspan>.',
+            ],
+            12,
+            18,
+        )
+        # Halves of the axis.
+        ay = y0 + rh - 44
+        lo_x, hi_x = 230, W - 40
+        svg.add(
+            f'<rect x="{lo_x}" y="{ay - 6}" width="{x1 - lo_x}" height="12" rx="3" fill="{VIOLET}" fill-opacity="0.3"/>'
+        )
+        svg.add(
+            f'<rect x="{x1}" y="{ay - 6}" width="{hi_x - x1}" height="12" rx="3" fill="{EMERALD}" fill-opacity="0.28"/>'
+        )
+        svg.add(
+            f'<line x1="{x1}" y1="{ay - 14}" x2="{x1}" y2="{ay + 14}" stroke="{TEXT}" stroke-width="2"/>'
+        )
+        svg.text(x1, ay + 28, "1 : 1 (one pixel)", 11, TEXT, 700, "middle")
+        svg.text(
+            lo_x + 6, ay + 28, "cells smaller than a pixel: auto+N", 11, MUTED, 500
+        )
+        svg.text(hi_x - 6, ay + 28, "at least a pixel: auto-N", 11, MUTED, 500, "end")
+        names = ["auto+2", "auto+1", "auto-1", "auto-2"]
+        for i, ratio in enumerate(ratios):
+            bx = x1 + scale * math.log(ratio) - box / 2
+            by = y0 + 26
+            cid = f"rung{n}{i}"
+            svg.add(
+                f'<clipPath id="{cid}"><rect x="{bx:.1f}" y="{by}" width="{box}" height="{box}" rx="8"/></clipPath>'
+            )
+            svg.add(
+                f'<rect x="{bx:.1f}" y="{by}" width="{box}" height="{box}" rx="8" fill="{BG}"/>'
+            )
+            svg.add(f'<g clip-path="url(#{cid})">')
+            ps = cs / math.sqrt(ratio)
+            cx, cy = bx + box / 2, by + box / 2
+            # Pixel grid offset so the cell does not sit on a pixel corner.
+            gx0 = cx - 0.37 * ps - ps * math.ceil(box / ps + 1)
+            gy0 = cy - 0.58 * ps - ps * math.ceil(box / ps + 1)
+            k = 0
+            while gx0 + k * ps < bx + box:
+                x = gx0 + k * ps
+                svg.add(
+                    f'<line x1="{x:.1f}" y1="{by}" x2="{x:.1f}" y2="{by + box}" stroke="{GRID}" stroke-width="1"/>'
+                )
+                k += 1
+            k = 0
+            while gy0 + k * ps < by + box:
+                y = gy0 + k * ps
+                svg.add(
+                    f'<line x1="{bx:.1f}" y1="{y:.1f}" x2="{bx + box:.1f}" y2="{y:.1f}" stroke="{GRID}" stroke-width="1"/>'
+                )
+                k += 1
+            if shape == "hex":
+                r = math.sqrt(cs * cs / 2.598)
+                poly = hexagon(cx, cy, r)
+            else:
+                h = cs / 2
+                poly = [
+                    (cx - h, cy - h),
+                    (cx + h, cy - h),
+                    (cx + h, cy + h),
+                    (cx - h, cy + h),
+                ]
+            fill = VIOLET if ratio < 1 else EMERALD
+            svg.add(
+                f'<polygon points="{pts(poly)}" fill="{fill}" fill-opacity="0.35" stroke="{TEXT}" stroke-width="2"/>'
+            )
+            svg.add("</g>")
+            is_auto = i == auto_i
+            svg.add(
+                f'<rect x="{bx:.1f}" y="{by}" width="{box}" height="{box}" rx="8" fill="none" '
+                f'stroke="{color if is_auto else EDGE}" stroke-width="{3 if is_auto else 1.5}"/>'
+            )
+            tx = bx + box / 2
+            svg.text(tx, by + box + 20, names[i], 13, TEXT, 700, "middle", mono=True)
+            svg.text(
+                tx, by + box + 37, f"cell = {ratio:.2g} px", 11, MUTED, 500, "middle"
+            )
+            mode = "interpolate" if ratio < 1 else "overlay"
+            svg.text(
+                tx,
+                by + box + 54,
+                mode,
+                11,
+                VIOLET if ratio < 1 else EMERALD,
+                700,
+                "middle",
+                mono=True,
+            )
+            if is_auto:
+                svg.add(
+                    f'<rect x="{tx - 24:.1f}" y="{by - 11}" width="48" height="20" rx="6" fill="{color}"/>'
+                )
+                svg.text(tx, by + 3, "auto", 12, BG, 800, "middle", mono=True)
+            # Ratio tick on the axis.
+            svg.add(
+                f'<line x1="{x1 + scale * math.log(ratio):.1f}" y1="{ay - 6}" x2="{x1 + scale * math.log(ratio):.1f}" '
+                f'y2="{ay + 6}" stroke="{TEXT}" stroke-width="1.5"/>'
+            )
+    svg.lines(
+        38,
+        H - 48,
+        [
+            f"{code('auto')} takes the resolution whose cells are closest to the pixel in ratio; {code('auto+1')} and {code('auto-1')} the closest on each side, "
+            f"so {code('auto')} always equals one of them.",
+            f"With {code('transfer = auto')}, continuous scans interpolate on the left and overlay on the right; categorical scans overlay everywhere.",
+        ],
+        12,
+        18,
+    )
+    svg.save("auto_resolution.svg")
+
+
+# ------------------------------------------------------------ figure 8: tracing curved edges
+
+
+def edge_tracing():
+    W, H = 1040, 470
+    svg = Svg(W, H, "How overlay traces curved cell edges in pixel space")
+    cw, ch, top = 320, 430, 20
+    tol = 1 / 64
+
+    # A side's parametric curve in pixel units: an S-bend, whose midpoint lies on its chord.
+    def curve(t):
+        return 6 * t, 1.2 + 0.55 * math.sin(2 * math.pi * t) + 0.25 * t
+
+    def dist(q, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        x, y = q[0] - a[0], q[1] - a[1]
+        l2 = dx * dx + dy * dy
+        t = max(0.0, min(1.0, (x * dx + y * dy) / l2)) if l2 else 0.0
+        return math.hypot(x - t * dx, y - t * dy)
+
+    def refine(t0, t1, depth, out, max_depth=12):
+        a, b = curve(t0), curve(t1)
+        mid = (t0 + t1) / 2
+        dev = max(dist(curve(t0 + f * (t1 - t0)), a, b) for f in (0.25, 0.5, 0.75))
+        if depth < max_depth and dev > tol:
+            refine(t0, mid, depth + 1, out, max_depth)
+            refine(mid, t1, depth + 1, out, max_depth)
+        else:
+            out.append((t0, depth))
+
+    final = []
+    refine(0.0, 1.0, 0, final)
+    final_ts = [t for t, _ in final] + [1.0]
+    depth_max = max(d for _, d in final)
+
+    p = 46  # screen px per pixel
+
+    def scene(x0, y0):
+        ox, oy = x0 + (cw - 6 * p) / 2, y0 + 108
+        pixel_grid(svg, ox, oy, 6, 3, p)
+
+        def S(q):
+            return ox + q[0] * p, oy + q[1] * p
+
+        return S
+
+    def curve_pts(S, t0=0.0, t1=1.0, n=200):
+        return [S(curve(t0 + (t1 - t0) * k / n)) for k in range(n + 1)]
+
+    # ---- (a) the problem
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "PIXEL SPACE",
+        CYAN,
+        "Cell edges bend",
+        "a straight chord would misplace slivers",
+    )
+    S = scene(x0, top)
+    a, b = S(curve(0)), S(curve(1))
+    sliver = curve_pts(S)
+    svg.add(f'<polygon points="{pts(sliver)}" fill="{ROSE}" fill-opacity="0.3"/>')
+    svg.add(
+        f'<polyline points="{pts(sliver)}" fill="none" stroke="{TEXT}" stroke-width="2.4"/>'
+    )
+    svg.add(
+        f'<line x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}" stroke="{AMBER}" stroke-width="2" stroke-dasharray="6,4"/>'
+    )
+    for q in (a, b):
+        dot(svg, *q, 4.5, TEXT, BG)
+    # Area between the curve and its chord, in pixels².
+    poly = [curve(k / 400) for k in range(401)]
+    gap = 0.0
+    for k in range(400):
+        (xa, ya), (xb, yb) = poly[k], poly[k + 1]
+        ca = ya - (curve(0)[1] + (curve(1)[1] - curve(0)[1]) * xa / 6)
+        cb = yb - (curve(0)[1] + (curve(1)[1] - curve(0)[1]) * xb / 6)
+        gap += (abs(ca) + abs(cb)) / 2 * (xb - xa)
+    svg.lines(
+        x0 + 16,
+        top + 270,
+        [
+            f'<tspan fill="{TEXT}">━</tspan> the side, projected into the raster',
+            f'<tspan fill="{AMBER}">╌</tspan> the straight chord between its corners',
+            f'<tspan fill="{ROSE}">■</tspan> {gap:.2f} px² the chord gives the wrong cell',
+            "",
+            "Sides are curves in most raster CRSs (great",
+            "circles on H3 and S2, native edges on A5 and",
+            "HEALPix), so each is traced before clipping.",
+        ],
+        12,
+        18,
+    )
+
+    # ---- (b) adaptive bisection
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "TOLERANCE 1/64 PX",
+        EMERALD,
+        "Split until the chord fits",
+        "test ¼, ½ and ¾ along each piece",
+    )
+    S = scene(x0, top)
+    svg.add(
+        f'<polyline points="{pts(curve_pts(S))}" fill="none" stroke="{TEXT}" stroke-width="1.2" stroke-dasharray="3,3"/>'
+    )
+    a, b = S(curve(0)), S(curve(1))
+    svg.add(
+        f'<line x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}" stroke="{AMBER}" stroke-width="1.6" stroke-dasharray="6,4"/>'
+    )
+    devs = []
+    for f, lab in ((0.25, "¼"), (0.5, "½"), (0.75, "¾")):
+        q = curve(f)
+        d = dist(q, curve(0), curve(1))
+        devs.append(d)
+        qs = S(q)
+        # Foot of the perpendicular on the chord.
+        (ax_, ay_), (bx_, by_) = curve(0), curve(1)
+        dx, dy = bx_ - ax_, by_ - ay_
+        t = ((q[0] - ax_) * dx + (q[1] - ay_) * dy) / (dx * dx + dy * dy)
+        foot = S((ax_ + t * dx, ay_ + t * dy))
+        svg.add(
+            f'<line x1="{qs[0]:.1f}" y1="{qs[1]:.1f}" x2="{foot[0]:.1f}" y2="{foot[1]:.1f}" stroke="{ROSE}" stroke-width="1.6"/>'
+        )
+        dot(svg, *qs, 4, ROSE if d > tol else MUTED, BG)
+        svg.text(
+            qs[0],
+            qs[1] + (-10 if q[1] < (ay_ + t * dy) else 18),
+            f"{lab}: {d:.2f}",
+            10.5,
+            ROSE if d > tol else MUTED,
+            700,
+            "middle",
+        )
+    fin = [S(curve(t)) for t in final_ts]
+    svg.add(
+        f'<polyline points="{pts(fin)}" fill="none" stroke="{EMERALD}" stroke-width="2.2"/>'
+    )
+    for q in fin:
+        dot(svg, *q, 2.2, EMERALD)
+    svg.lines(
+        x0 + 16,
+        top + 270,
+        [
+            f'<tspan fill="{AMBER}">╌</tspan> first chord: its midpoint is on the curve,',
+            f"   but ¼ and ¾ miss by {devs[0]:.2f} px, so it splits",
+            f'<tspan fill="{EMERALD}">━</tspan> result: {len(final)} pieces, at most {depth_max} splits deep,',
+            "   each within 1/64 px of the curve",
+            "",
+            "Splits stop at 12 levels (4,096 pieces a side).",
+            "Both cells on a side trace the same curve.",
+        ],
+        12,
+        18,
+    )
+
+    # ---- (c) shortcuts and fallbacks
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "WHEN IT DOESN'T TRACE",
+        AMBER,
+        "Shortcuts and fallbacks",
+        "exactness only where it matters",
+    )
+    ox, oy = x0 + (cw - 6 * p) / 2, top + 108
+    q = 23  # finer pixels for a very large cell
+    ncol, nrow = int(6 * p / q), int(3 * p / q)
+    big = [
+        (
+            ox + 138 + 120 * math.cos(math.radians(90 + 60 * k)) * 1.05,
+            oy + 69 + 82 * math.sin(math.radians(90 + 60 * k)),
+        )
+        for k in range(6)
+    ]
+    for j in range(nrow):
+        for i in range(ncol):
+            cxp, cyp = ox + (i + 0.5) * q, oy + (j + 0.5) * q
+            if inside(big, cxp, cyp):
+                svg.add(
+                    f'<rect x="{ox + i * q}" y="{oy + j * q}" width="{q}" height="{q}" fill="{AMBER}" fill-opacity="0.28"/>'
+                )
+    pixel_grid(svg, ox, oy, ncol, nrow, q)
+    svg.add(
+        f'<clipPath id="bigClip"><rect x="{ox}" y="{oy}" width="{ncol * q}" height="{nrow * q}"/></clipPath>'
+    )
+    svg.add(
+        f'<polygon points="{pts(big)}" fill="none" stroke="{TEXT}" stroke-width="2.2" clip-path="url(#bigClip)"/>'
+    )
+    for j in range(nrow):
+        for i in range(ncol):
+            cxp, cyp = ox + (i + 0.5) * q, oy + (j + 0.5) * q
+            if inside(big, cxp, cyp):
+                dot(svg, cxp, cyp, 1.8, AMBER)
+    svg.lines(
+        x0 + 16,
+        top + 270,
+        [
+            f'<tspan fill="{TEXT}" font-weight="700">Corners suffice</tspan>: short great-circle sides on',
+            "a north-up lon/lat raster, when a bound on",
+            "their bend is under 1/64 px, skip tracing.",
+            f'<tspan fill="{TEXT}" font-weight="700">Cells over 500 km</tspan> (shown) and cells',
+            "holding a pole take whole pixels by centre.",
+            f'<tspan fill="{TEXT}" font-weight="700">Overlaps under 1e-12 px</tspan> are rounding',
+            "noise and are skipped.",
+        ],
+        12,
+        18,
+    )
+    svg.save("edge_tracing.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
     kernels()
     subcell_benefit()
     overlay_modes()
+    poles_antimeridian()
+    auto_resolution()
+    edge_tracing()

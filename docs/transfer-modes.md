@@ -105,6 +105,8 @@ every grid ([Grids](grids.md#automatic-resolution)).
 The two combine: the offset's side is the same threshold `transfer = "auto"` decides by. A
 step is ×4 in area on A5, S2 and HEALPix and ×7 on H3.
 
+![Two ladders of resolutions around one pixel. On S2, A5 and HEALPix, cells grow ×4 per step: for an example raster the rungs are 0.075, 0.3, 1.2 and 4.8 pixels, and auto picks 1.2, which is auto-1. On H3, cells grow ×7 per step: the rungs are 0.086, 0.6, 4.2 and 29 pixels, and auto picks 0.6, which is auto+1. Rungs smaller than a pixel interpolate under transfer = auto; rungs at least a pixel overlay.](../assets/auto_resolution.svg)
+
 | Resolution | Cell area / pixel area | `transfer = "auto"` runs |
 | :--- | :--- | :--- |
 | `auto+1` | below 1, the closest such (¼–1; 1/7–1 on H3) | `interpolate` (continuous) |
@@ -423,10 +425,13 @@ filters apply. See [Spark partitioned weighted overlay](engines/spark.md#partiti
 
 ### Overlay geometry
 
+![Left: a cell side projected into the raster bends away from the straight chord between its corners, and the sliver between them would go to the wrong cell. Middle: the side is split at its midpoint whenever the point a quarter, half or three quarters along it misses the chord by more than 1/64 of a pixel; this S-shaped side, whose midpoint lies on the chord, ends as 12 pieces at most 4 splits deep. Right: short great-circle sides on a north-up lon/lat raster skip tracing when a bound shows they bend less than 1/64 px; cells over 500 km and cells holding a pole take whole pixels by centre.](../assets/edge_tracing.svg)
+
 - A `bbox` selects pixels by their centres, as in the default mode, so cells reaching outside the
   box are kept with the pixels inside it.
 - On a full-width WGS84 or Web Mercator raster, a cell crossing the longitude seam receives pixel
-  contributions from both edges, including when the raster uses 0–360° longitudes.
+  contributions from both edges, including when the raster uses 0–360° longitudes. How each grid
+  meets the poles and the seam is illustrated in [Grids](grids.md#poles-and-the-antimeridian).
 - Cell edges are traced in raster pixel coordinates before clipping: H3 and S2 great-circle edges
   and the native A5 and HEALPix face edges. A segment is subdivided when a quarter-, half- or
   three-quarter-point sample lies more than 1/64 of a pixel from the projected chord, to at most
