@@ -3844,28 +3844,39 @@ fn mass_preserving_overlay_conserves_selected_pixels_across_workers() {
 #[test]
 fn transfer_profile_reports_subphases_and_peak_bytes() {
     use dggs_stream_core::run_profile::RunProfile;
-    const NODATA: f32 = -9999.0;
+
     let (_tmp, path) = TestGeoTiffBuilder::new(128, 96)
         .origin(-122.5, 37.85)
         .pixel_size(0.002)
         .gdal_nodata("-9999")
-        .create_f32_tempfile(|c, r| if r < 32 { NODATA } else { (c + r) as f32 });
+        .create_f32_tempfile(|c, r| (c + r) as f32);
 
-    for (label, mode) in [
+    for (label, res, mode) in [
         (
             "overlay",
+            9,
             TransferMode::Overlay {
                 weighted: true,
                 mass_preserve: false,
             },
         ),
         (
+            "mass_preserve",
+            9,
+            TransferMode::Overlay {
+                weighted: true,
+                mass_preserve: true,
+            },
+        ),
+        ("coarse", 2, TransferMode::OVERLAY),
+        (
             "interpolate",
+            9,
             TransferMode::Interpolate(Interpolation::Bilinear),
         ),
     ] {
         let profile = RunProfile::new();
-        let mut cfg = config(GridKind::H3, 9, mode);
+        let mut cfg = config(GridKind::H3, res, mode);
         cfg.profile = Some(profile.clone());
         let cells = scan(&path, &cfg);
         assert!(!cells.is_empty(), "{label}");
@@ -3888,9 +3899,21 @@ fn transfer_profile_reports_subphases_and_peak_bytes() {
             "{label}"
         );
         assert!(report.peak_decoded_bytes > 0, "{label}");
-        if label == "overlay" {
+        assert_eq!(report.cells_skipped, 0, "{label}");
+        if label != "interpolate" {
             assert!(report.peak_active_bytes > 0, "{label}");
-            assert!(report.cells_skipped > 0, "{label}");
         }
     }
+
+    let (_tmp, path) = TestGeoTiffBuilder::new(128, 96)
+        .origin(-122.5, 37.85)
+        .pixel_size(0.002)
+        .gdal_nodata("-9999")
+        .create_f32_tempfile(|_, _| -9999.0);
+    let profile = RunProfile::new();
+    let mut cfg = config(GridKind::H3, 9, TransferMode::OVERLAY);
+    cfg.profile = Some(profile.clone());
+    assert!(scan(&path, &cfg).is_empty());
+    assert!(profile.report().cells_skipped > 0);
+    assert!(profile.report().peak_decoded_bytes > 0);
 }
