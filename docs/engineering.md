@@ -93,6 +93,8 @@ Every engine (DuckDB, DataFusion, PostgreSQL, Python/Polars, CLI) drives the sam
 
 ## 5. Bounded Prefetch & Decode Pipeline
 
+![Top (Pillar 2): 24 contiguous scanline pixels across three cells (9 in Cell A, 8 in Cell B, 7 in Cell C) update Welford statistics in CPU registers with zero hash lookups during each run, flushing only 3 batched updates into the active horizon FxHashMap. Bottom (Pillar 5): zero-copy memmap2 or S3 range inputs feed W parallel decode workers that push directly into an in-order ring buffer (OrderedPrefetchQueue, capacity C) with not_full backpressure; the consumer drains batches of size B and returns chunk vectors through DecodeBudget / DecodingBufferPool (idle pool P) under decode_budget_bytes.](../assets/run_accumulation_and_prefetch.svg)
+
 ### Zero-Copy `memmap2` Reads
 Local GeoTIFF files are accessed via virtual memory mapping rather than standard read syscalls:
 - **Userspace Virtual Memory**: `MmapFile` maps files into userspace virtual memory with `memmap2`. Chunk byte slices (`&[u8]`) are referenced directly from the memory map without intermediate kernel-to-userspace copying.
