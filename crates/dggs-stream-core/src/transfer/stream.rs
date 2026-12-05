@@ -35,8 +35,10 @@ use crate::scalar_ops::{
 use cell_clip::{
     project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, OverlapClipper, SeamRun,
 };
+#[cfg(test)]
+use geometry::cells_in_bbox;
 use geometry::{
-    cell_end_row, cells_in_bbox, last_overlapping_tile, periodic_longitude_bounds,
+    cell_end_row, cells_in_bboxes, last_overlapping_tile, periodic_longitude_bounds,
     to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
     ProjectedRings,
 };
@@ -223,12 +225,26 @@ impl OverlapParallelism {
     }
 
     #[inline]
-    pub(super) fn should_run_parallel(&self, len: usize, min_len: usize) -> bool {
-        len >= min_len && rayon::current_thread_index().is_none() && !matches!(self, Self::Serial)
+    pub(super) fn can_run_parallel(&self) -> bool {
+        rayon::current_thread_index().is_none() && !matches!(self, Self::Serial)
     }
 
     #[inline]
-    pub(super) fn install(&self, f: impl FnOnce() + Send) {
+    pub(super) fn should_run_parallel(&self, len: usize, min_len: usize) -> bool {
+        len >= min_len && self.can_run_parallel()
+    }
+
+    #[inline]
+    pub(super) fn num_threads(&self) -> usize {
+        match self {
+            Self::Serial => 1,
+            Self::Ambient => rayon::current_num_threads().max(1),
+            Self::Dedicated(pool) => pool.current_num_threads().max(1),
+        }
+    }
+
+    #[inline]
+    pub(super) fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
         match self {
             Self::Dedicated(pool) => pool.install(f),
             Self::Ambient => f(),
@@ -872,11 +888,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
             .profile
             .as_ref()
             .map(|_| crate::run_profile::PhaseTimer::start());
-        let cells = cells_in_bbox(
+        let cells = cells_in_bboxes(
             self.grid,
-            bbox,
+            &[bbox],
             resolution,
             ContainmentMode::ContainsCentroid,
+            &self.overlap_parallelism,
         )?;
         if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
             timer.stop(profile, crate::run_profile::Phase::TransferCellList);
@@ -1035,14 +1052,65 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let width = i64::from(window.width());
         let rows = (i64::from(block.rows.start), i64::from(block.rows.end));
         let band_width = window.width() as usize;
-        let cell_list_timer = self
-            .profile
-            .as_ref()
-            .map(|_| crate::run_profile::PhaseTimer::start());
-        let cells = cells_in_bbox(self.grid, bbox, resolution, ContainmentMode::Covers)?;
-        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
-            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
-        }
+        // Cells this large are assigned whole pixels by centre (see below).
+        let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
+        let prune_empty = !mass_preserve
+            && !coarse
+            && A::SUPPORTS_MERGE
+            && !self.emit_nodata
+            && self.coverage_filter.is_none()
+            && !A::NEEDS_COVER;
+        let cells = if coarse {
+            Vec::new()
+        } else {
+            let cell_list_timer = self
+                .profile
+                .as_ref()
+                .map(|_| crate::run_profile::PhaseTimer::start());
+            let run_bboxes_buf: Vec<[f64; 4]>;
+            let cell_bboxes: &[[f64; 4]] = if prune_empty {
+                match window.data_col_runs(&block.rows, &block.cols) {
+                    Some(runs) if runs.is_empty() => {
+                        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+                            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+                        }
+                        return Ok(());
+                    }
+                    Some(runs) if runs.len() == 1 && runs[0] == block.cols => {
+                        std::slice::from_ref(&bbox)
+                    }
+                    Some(runs) => {
+                        let mapped: Option<Vec<[f64; 4]>> = runs
+                            .iter()
+                            .map(|run| {
+                                raw_block_extent(tile, &block.rows, run)
+                                    .map(|ext| pad_block_extent(&ext, self.grid, resolution, true))
+                            })
+                            .collect();
+                        if let Some(bboxes) = mapped {
+                            run_bboxes_buf = bboxes;
+                            &run_bboxes_buf
+                        } else {
+                            std::slice::from_ref(&bbox)
+                        }
+                    }
+                    None => std::slice::from_ref(&bbox),
+                }
+            } else {
+                std::slice::from_ref(&bbox)
+            };
+            let cells = cells_in_bboxes(
+                self.grid,
+                cell_bboxes,
+                resolution,
+                ContainmentMode::Covers,
+                &self.overlap_parallelism,
+            )?;
+            if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+                timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+            }
+            cells
+        };
         let several_tiles = mosaic.tiles.len() > 1;
         let gt = &tile.reader.metadata.geotransform;
 
@@ -1057,8 +1125,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let mut cell_ends = Vec::new();
         let longitude_bounds = periodic_longitude_bounds(tile);
         let mut failures = 0;
-        // Cells this large are assigned whole pixels by centre (see below).
-        let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         // The cell holding each pixel centre of the block, built when first needed.
         let mut pixel_cells: Option<Vec<Option<u64>>> = None;
         let owners_of_block = || {

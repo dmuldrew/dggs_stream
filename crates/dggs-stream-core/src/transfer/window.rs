@@ -449,6 +449,76 @@ impl RowWindow {
         }
     }
 
+    /// Coalesced pixel column runs within `cols` where chunks intersecting `rows` may
+    /// hold valid data. Returns `None` for dense `f64` windows where chunk presence
+    /// cannot prune columns.
+    pub(super) fn data_col_runs(
+        &self,
+        rows: &Range<u32>,
+        cols: &Range<u32>,
+    ) -> Option<Vec<Range<u32>>> {
+        let WindowStorage::TiledNative(native) = &self.storage else {
+            return None;
+        };
+        let r0 = rows.start.max(self.first_row);
+        let r1 = rows.end.min(self.first_row + self.rows);
+        let c0 = cols.start;
+        let c1 = cols.end.min(self.width);
+        if r0 >= r1
+            || c0 >= c1
+            || native.chunk_rows == 0
+            || native.chunk_cols == 0
+            || self.rows == 0
+            || self.width == 0
+        {
+            return Some(Vec::new());
+        }
+        let cr0 = (r0 / native.chunk_height).max(native.first_chunk_row);
+        let cr1 =
+            ((r1 - 1) / native.chunk_height).min(native.first_chunk_row + native.chunk_rows - 1);
+        let cc0 = (c0 / native.chunk_width).max(native.first_chunk_col);
+        let cc1 =
+            ((c1 - 1) / native.chunk_width).min(native.first_chunk_col + native.chunk_cols - 1);
+        if cr0 > cr1 || cc0 > cc1 {
+            return Some(Vec::new());
+        }
+        let mut runs = Vec::new();
+        let mut active_start: Option<u32> = None;
+        let mut active_end: u32 = 0;
+        for cc in cc0..=cc1 {
+            let rel_col = (cc - native.first_chunk_col) as usize;
+            let has_data = (cr0..=cr1).any(|cr| {
+                let rel_row = (cr - native.first_chunk_row) as usize;
+                let slot = rel_row * native.chunk_cols as usize + rel_col;
+                native.chunks.get(slot).is_some_and(Option::is_some)
+            });
+            if has_data {
+                let px_start = (cc * native.chunk_width).max(c0);
+                let px_end = ((cc + 1).saturating_mul(native.chunk_width)).min(c1);
+                if px_start < px_end {
+                    match active_start {
+                        Some(_) if px_start <= active_end => {
+                            active_end = active_end.max(px_end);
+                        }
+                        Some(start) => {
+                            runs.push(start..active_end);
+                            active_start = Some(px_start);
+                            active_end = px_end;
+                        }
+                        None => {
+                            active_start = Some(px_start);
+                            active_end = px_end;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(start) = active_start {
+            runs.push(start..active_end);
+        }
+        Some(runs)
+    }
+
     /// The value of pixel `(col, row)`; `None` if it is NoData or outside the window.
     #[inline]
     pub fn get(&self, col: i64, row: i64) -> Option<f64> {
