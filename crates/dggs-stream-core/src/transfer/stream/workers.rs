@@ -346,8 +346,25 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     }
 }
 
+/// The decode budget a block's deferred reads may use, and the block's own window
+/// chunks they may share.
+pub(super) struct DeferredBudget<'a> {
+    /// The run's prefetcher: deferred windows are charged to its budget, which then
+    /// holds back lookahead until the block ends.
+    pub(super) prefetcher: Option<&'a PrefetchedChunkReader>,
+    /// Without a prefetcher, the budget the block's window leaves.
+    pub(super) serial_bytes_left: usize,
+    /// The block's tile ([`TileDescriptor::tile_idx`]) and the cache holding its window's
+    /// chunks.
+    pub(super) main_tile: usize,
+    pub(super) main_cache: &'a ChunkCache,
+}
+
 /// Windows and chunk caches for samples read outside a block's window, for the two
 /// tiles used most recently: a cell straddling a file edge alternates between two.
+/// They live for one block ([`Self::release`]) and draw on the decode budget the
+/// block's window leaves; a window of the block's own tile shares the chunks that
+/// window already decoded.
 #[derive(Default)]
 pub(super) struct OnDemandWindows {
     /// Least recently used first.
@@ -360,6 +377,9 @@ struct OnDemandTile {
     cache: ChunkCache,
     /// The last window read, reused while it covers the next request.
     window: Option<(Range<u32>, Range<u32>, RowWindow)>,
+    /// Bytes this tile's window and cache hold, beyond chunks shared with the block's
+    /// window; charged to the prefetcher's budget when there is one.
+    bytes: usize,
 }
 
 impl OnDemandWindows {
@@ -372,41 +392,102 @@ impl OnDemandWindows {
         }
     }
 
+    /// Drop every window, returning their bytes to `prefetcher`'s budget. Called at the
+    /// end of each block, before the next window waits for prefetched chunks.
+    pub(super) fn release(&mut self, prefetcher: Option<&PrefetchedChunkReader>) {
+        let bytes: usize = self.tiles.drain(..).map(|t| t.bytes).sum();
+        if let Some(pf) = prefetcher {
+            pf.release(bytes);
+        }
+    }
+
+    /// Bytes the deferred windows held now.
+    #[cfg(test)]
+    pub(super) fn held_bytes(&self) -> usize {
+        self.tiles.iter().map(|t| t.bytes).sum()
+    }
+
+    /// Budget bytes a window of `tile_idx` may hold: what is left, plus what that tile's
+    /// current window holds, since a new window replaces it.
+    fn bytes_left(&self, tile_idx: usize, budget: &DeferredBudget<'_>) -> usize {
+        let own = self
+            .tiles
+            .iter()
+            .find(|t| t.tile_idx == tile_idx)
+            .map_or(0, |t| t.bytes);
+        let left = match budget.prefetcher {
+            Some(pf) => pf
+                .decode_budget_limit()
+                .saturating_sub(pf.charged_decoded_bytes()),
+            None => {
+                let held: usize = self.tiles.iter().map(|t| t.bytes).sum();
+                budget.serial_bytes_left.saturating_sub(held)
+            }
+        };
+        left.saturating_add(own)
+    }
+
+    /// Most chunk rows a new window of `tile` may read within the decode budget left.
+    /// Counted at the full raster width, as block windows are (`plan_tile`).
+    pub(super) fn budget_chunk_rows(
+        &self,
+        tile: &TileDescriptor,
+        band_count: usize,
+        budget: &DeferredBudget<'_>,
+    ) -> usize {
+        let per_row = window_bytes_per_chunk_row(tile, band_count).max(1);
+        self.bytes_left(tile.tile_idx, budget) / per_row
+    }
+
     /// A window of `tile` covering `rows` and `cols`. Reads whole chunks where that stays
-    /// within the row budget, so neighbouring deferred cells usually reuse it. Tiles are
+    /// within the value cap, so neighbouring deferred cells usually reuse it; that reads
+    /// no more chunk rows than `rows` does. Tiles are
     /// told apart by [`TileDescriptor::tile_idx`], their position among the mosaic's
     /// inputs, which also identifies files outside the bbox.
-    fn window(
+    pub(super) fn window(
         &mut self,
         tile: &TileDescriptor,
         bands: &[usize],
         selection: BandSelection,
         rows: Range<u32>,
         cols: Range<u32>,
+        budget: &DeferredBudget<'_>,
     ) -> Result<&RowWindow> {
         let tile_idx = tile.tile_idx;
-        let slot = match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
+        let covered = self.tiles.iter().any(|t| {
+            t.tile_idx == tile_idx
+                && t.window.as_ref().is_some_and(|(r, c, _)| {
+                    r.start <= rows.start
+                        && rows.end <= r.end
+                        && c.start <= cols.start
+                        && cols.end <= c.end
+                })
+        });
+        // Move this tile's slot last, evicting the least recently used one for a new tile.
+        match self.tiles.iter().position(|t| t.tile_idx == tile_idx) {
             Some(pos) => {
                 let entry = self.tiles.remove(pos);
                 self.tiles.push(entry);
-                self.tiles.last_mut().expect("just pushed")
             }
             None => {
                 if self.tiles.len() == Self::TILES {
-                    self.tiles.remove(0);
+                    let evicted = self.tiles.remove(0);
+                    if let Some(pf) = budget.prefetcher {
+                        pf.release(evicted.bytes);
+                    }
                 }
                 self.tiles.push(OnDemandTile {
                     tile_idx,
                     cache: ChunkCache::default(),
                     window: None,
+                    bytes: 0,
                 });
-                self.tiles.last_mut().expect("just pushed")
             }
-        };
-        let covers = |(r, c, _): &(Range<u32>, Range<u32>, RowWindow)| {
-            r.start <= rows.start && rows.end <= r.end && c.start <= cols.start && cols.end <= c.end
-        };
-        if !slot.window.as_ref().is_some_and(covers) {
+        }
+        let cap =
+            (!covered).then(|| on_demand_row_cap(tile.reader.metadata.width, bands.len()) as usize);
+        let slot = self.tiles.last_mut().expect("selected above");
+        if let Some(cap) = cap {
             // Files outside a mosaic's bbox were not checked when the scan started.
             let available = usize::from(tile.reader.metadata.samples_per_pixel.max(1));
             if let Some(&band) = bands.iter().find(|&&b| b == 0 || b > available) {
@@ -423,7 +504,6 @@ impl OnDemandWindows {
                 (r.start / size * size)..r.end.div_ceil(size).saturating_mul(size).min(limit)
             };
             let snapped_rows = snap(&rows, layout.chunk_height, meta.height);
-            let cap = on_demand_row_cap(meta.width, bands.len()) as usize;
             let rows = if snapped_rows.len() <= cap.max(rows.len()) {
                 snapped_rows
             } else {
@@ -431,6 +511,12 @@ impl OnDemandWindows {
             };
             let cols = snap(&cols, layout.chunk_width, meta.width);
             slot.window = None;
+            // The block's window may already hold these chunks: share rather than decode.
+            let main = (tile_idx == budget.main_tile).then_some(budget.main_cache);
+            if let Some(main) = main {
+                slot.cache
+                    .share_from(main, &layout, meta.width, &rows, &cols);
+            }
             let window = RowWindow::load_bands(
                 tile,
                 bands,
@@ -441,8 +527,15 @@ impl OnDemandWindows {
                 None,
                 self.profile.as_deref(),
             )?;
+            let bytes = slot.cache.held_bytes_beyond(main) + window.dense_bytes();
+            if let Some(pf) = budget.prefetcher {
+                pf.release(slot.bytes);
+                pf.charge(bytes);
+            }
+            slot.bytes = bytes;
             slot.window = Some((rows, cols, window));
         }
+        let slot = self.tiles.last().expect("selected above");
         Ok(&slot.window.as_ref().expect("loaded above").2)
     }
 }
@@ -509,15 +602,20 @@ pub(super) fn sample_owner(
     Ok(owner.map(|i| candidates.swap_remove(i)))
 }
 
-/// Split samples sorted by row into runs whose kernel taps span fewer than `cap` rows,
-/// so each run fits one on-demand window. A single sample always forms a run.
-pub(super) fn row_bands(rows: &[f64], method: Interpolation, cap: i64) -> Vec<Range<usize>> {
+/// Split samples sorted by row into runs whose kernel taps, from the first tap row to
+/// the last, `fit` one on-demand window, so each run is read through one window. A
+/// single sample always forms a run.
+pub(super) fn row_bands(
+    rows: &[f64],
+    method: Interpolation,
+    fits: impl Fn(i64, i64) -> bool,
+) -> Vec<Range<usize>> {
     let mut bands = Vec::new();
     let mut start = 0;
     while start < rows.len() {
         let (r0, _) = tap_span(rows[start], method);
         let mut end = start + 1;
-        while end < rows.len() && tap_span(rows[end], method).1 - r0 < cap {
+        while end < rows.len() && fits(r0, tap_span(rows[end], method).1) {
             end += 1;
         }
         bands.push(start..end);
@@ -526,8 +624,26 @@ pub(super) fn row_bands(rows: &[f64], method: Interpolation, cap: i64) -> Vec<Ra
     bands
 }
 
-/// Most rows an on-demand window holds: the row budget of an ordinary block window
-/// (see `interpolate_reach`), so deferred cells never need more memory than blocks do.
+/// Whether taps from row `lo` to `hi` (clamped to a raster `height` rows tall) fit one
+/// on-demand window: fewer than `row_cap` rows, in at most `chunk_cap` chunk rows of
+/// `chunk_height`.
+pub(super) fn run_fits(
+    lo: i64,
+    hi: i64,
+    height: i64,
+    chunk_height: i64,
+    row_cap: i64,
+    chunk_cap: usize,
+) -> bool {
+    let last = (height - 1).max(0);
+    let (lo, hi) = (lo.clamp(0, last), hi.clamp(0, last));
+    let chunk_height = chunk_height.max(1);
+    let chunk_rows = (hi / chunk_height - lo / chunk_height + 1) as usize;
+    hi - lo < row_cap && chunk_rows <= chunk_cap
+}
+
+/// Most rows an on-demand window holds by value count: the row budget of an ordinary
+/// block window (see `interpolate_reach`).
 fn on_demand_row_cap(width: u32, band_count: usize) -> i64 {
     let rows = MAX_WINDOW_VALUES / band_count.max(1) / (width.max(1) as usize) / 4;
     rows.max(16) as i64
@@ -542,6 +658,7 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
     on_demand: &mut OnDemandWindows,
     bands: &[usize],
     selection: BandSelection,
+    budget: &DeferredBudget<'_>,
 ) -> Result<InterpOutcome<A>> {
     let Some((lat, lng)) = ctx.grid.center_lat_lng(cell) else {
         return Ok(InterpOutcome::Skip);
@@ -603,9 +720,14 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
             })
             .collect();
         here.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let cap = on_demand_row_cap(meta.width, bands.len());
+        // A window reads every chunk row its taps touch: a run must stay within the value
+        // cap in rows and within the decode budget left in chunk rows.
+        let row_cap = on_demand_row_cap(meta.width, bands.len());
+        let chunk_cap = on_demand.budget_chunk_rows(&tile, bands.len(), budget);
+        let chunk_height = i64::from(tile.reader.chunk_layout.chunk_height);
+        let fits = |lo, hi| run_fits(lo, hi, th, chunk_height, row_cap, chunk_cap);
         let sample_rows: Vec<f64> = here.iter().map(|s| s.2).collect();
-        for range in row_bands(&sample_rows, ctx.method, cap) {
+        for range in row_bands(&sample_rows, ctx.method, fits) {
             let band = &here[range];
             let r0 = tap_span(band[0].2, ctx.method).0;
             let r1 = band
@@ -625,7 +747,7 @@ pub(super) fn resolve_deferred_cell<A: TransferAccumulator>(
                 c0.clamp(0, tw - 1) as u32..(c1.clamp(0, tw - 1) + 1) as u32
             };
             let rows = r0.clamp(0, th - 1) as u32..(r1.clamp(0, th - 1) + 1) as u32;
-            let window = on_demand.window(&tile, bands, selection, rows, cols)?;
+            let window = on_demand.window(&tile, bands, selection, rows, cols, budget)?;
             for &(i, c, r) in band {
                 values[i] = interpolate_wrapping(window, ctx.method, c, r, wrap);
             }

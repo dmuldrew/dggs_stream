@@ -43,12 +43,12 @@ use geometry::{
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
     plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, spawn_run_prefetcher,
-    widened_window_bytes, PrefetchSettings, WindowCols,
+    widened_window_bytes, window_bytes_per_chunk_row, PrefetchSettings, WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
-    CellOutcome, CellWorkerScratch, InterpBlockCtx, InterpOutcome, OnDemandWindows, OverlapRun,
-    OverlayBlockCtx, OverlayGeometry,
+    CellOutcome, CellWorkerScratch, DeferredBudget, InterpBlockCtx, InterpOutcome, OnDemandWindows,
+    OverlapRun, OverlayBlockCtx, OverlayGeometry,
 };
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
@@ -748,6 +748,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
                                 res, block, bbox, &window, method, &cols,
                             )?;
                         }
+                        // Deferred windows end with the block, before the next window
+                        // waits for prefetched chunks their budget held back.
+                        self.on_demand.release(self.prefetcher.as_ref());
                     }
                     TransferMode::Overlay {
                         weighted,
@@ -885,12 +888,28 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let output = &mut self.output;
         let on_demand = &mut self.on_demand;
         let (bands, selection) = (&self.bands, self.selection);
+        // Deferred windows get the budget the block's window leaves (see `plan_tile`).
+        let window_rows = window.rows();
+        let chunk_height = tile.reader.chunk_layout.chunk_height.max(1);
+        let window_chunk_rows = if window_rows.is_empty() {
+            0
+        } else {
+            ((window_rows.end - 1) / chunk_height - window_rows.start / chunk_height + 1) as usize
+        };
+        let budget = DeferredBudget {
+            prefetcher: self.prefetcher.as_ref(),
+            serial_bytes_left: self.decode_budget_bytes.saturating_sub(
+                window_chunk_rows.saturating_mul(window_bytes_per_chunk_row(tile, bands.len())),
+            ),
+            main_tile: tile.tile_idx,
+            main_cache: &self.cache,
+        };
         // Cells needing samples outside the window are read on demand, serially and in
         // cell order, so results do not depend on the worker count.
         let mut apply_outcome = |cell: u64, outcome: InterpOutcome<A>| -> Result<()> {
             let outcome = match outcome {
                 InterpOutcome::Deferred => {
-                    resolve_deferred_cell(cell, &ctx, on_demand, bands, selection)?
+                    resolve_deferred_cell(cell, &ctx, on_demand, bands, selection, &budget)?
                 }
                 outcome => outcome,
             };

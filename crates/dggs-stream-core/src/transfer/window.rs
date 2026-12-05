@@ -17,6 +17,7 @@ use crate::raster::RasterChunk;
 
 use super::TransferAccumulator;
 
+#[derive(Clone)]
 enum CachedChunk {
     AllNoData {
         nodata_bits: Option<u64>,
@@ -33,7 +34,6 @@ enum CachedChunk {
 }
 
 impl CachedChunk {
-    #[cfg(test)]
     fn byte_size(&self) -> usize {
         match self {
             Self::AllNoData { .. } => 0,
@@ -85,6 +85,46 @@ impl ChunkCache {
         let mut indices: Vec<u32> = self.chunks.keys().copied().collect();
         indices.sort_unstable();
         indices
+    }
+
+    /// Share `from`'s decoded chunks that a window of `rows` and `cols` reads and this
+    /// cache lacks, so the window reads them without decoding them again. Both caches
+    /// must serve the same tile and bands. Returns how many were shared.
+    pub(in crate::transfer) fn share_from(
+        &mut self,
+        from: &ChunkCache,
+        layout: &ChunkLayout,
+        width: u32,
+        rows: &Range<u32>,
+        cols: &Range<u32>,
+    ) -> usize {
+        if rows.is_empty() || cols.is_empty() {
+            return 0;
+        }
+        let chunk_height = layout.chunk_height.max(1);
+        let chunk_width = layout.chunk_width.max(1);
+        let chunk_rows = rows.start / chunk_height..=(rows.end - 1) / chunk_height;
+        let chunk_cols = cols.start / chunk_width..cols.end.div_ceil(chunk_width);
+        let mut shared = 0;
+        for (&index, chunk) in &from.chunks {
+            if !self.chunks.contains_key(&index)
+                && chunk_in_window(layout, width, &chunk_rows, &chunk_cols, None, index)
+            {
+                self.chunks.insert(index, chunk.clone());
+                shared += 1;
+            }
+        }
+        shared
+    }
+
+    /// Bytes of decoded chunks held that `owner` (a cache of the same tile) does not
+    /// also hold.
+    pub(in crate::transfer) fn held_bytes_beyond(&self, owner: Option<&ChunkCache>) -> usize {
+        self.chunks
+            .iter()
+            .filter(|(index, _)| !owner.is_some_and(|o| o.chunks.contains_key(index)))
+            .map(|(_, chunk)| chunk.byte_size())
+            .sum()
     }
 
     /// Forget every chunk (when moving to another tile).
@@ -341,6 +381,15 @@ impl RowWindow {
     /// Height of the whole raster in rows (not of the window).
     pub fn raster_height(&self) -> u32 {
         self.raster_height
+    }
+
+    /// Bytes of `f64` values the window holds itself (zero for a native window, whose
+    /// chunks its cache holds).
+    pub(super) fn dense_bytes(&self) -> usize {
+        match &self.storage {
+            WindowStorage::DenseF64(values) => values.capacity() * size_of::<f64>(),
+            WindowStorage::TiledNative(_) => 0,
+        }
     }
 
     /// The rows the window holds.

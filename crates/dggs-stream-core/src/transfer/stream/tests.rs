@@ -1,5 +1,5 @@
 use super::planning::{widened_window_bytes, window_bytes_per_chunk_row};
-use super::workers::{row_bands, sample_owner};
+use super::workers::{row_bands, run_fits, sample_owner, DeferredBudget};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
@@ -1006,7 +1006,7 @@ fn deferred_samples_at_a_shared_file_edge_come_from_the_file_with_a_pixel_there(
 fn row_bands_keep_each_on_demand_window_within_the_row_budget() {
     let rows = [0.5, 3.2, 40.0, 41.7, 300.1, 300.9, 301.4];
     for (method, cap) in [(Interpolation::Nearest, 8), (Interpolation::Lanczos, 16)] {
-        let bands = row_bands(&rows, method, cap);
+        let bands = row_bands(&rows, method, |lo, hi| hi - lo < cap);
         // Distant samples never share a window.
         assert_eq!(bands, vec![0..2, 2..4, 4..7], "{method:?}");
         for band in bands {
@@ -1017,10 +1017,101 @@ fn row_bands_keep_each_on_demand_window_within_the_row_budget() {
     }
     // A cap narrower than one sample's taps still reads each sample once.
     assert_eq!(
-        row_bands(&rows[..2], Interpolation::Lanczos, 1),
+        row_bands(&rows[..2], Interpolation::Lanczos, |lo, hi| hi - lo < 1),
         vec![0..1, 1..2]
     );
-    assert!(row_bands(&[], Interpolation::Nearest, 8).is_empty());
+    assert!(row_bands(&[], Interpolation::Nearest, |_, _| true).is_empty());
+}
+
+#[test]
+fn deferred_windows_share_the_block_windows_chunks() {
+    // One strip: the block's window, rows 0-1, decodes all eight rows.
+    let raster = geographic_raster(8, 8, (0.0, 2.0), (0.25, 0.25), |c, r| (r * 8 + c) as f32);
+    let mosaic =
+        MosaicReader::open(&[raster.path().to_owned()], None, None, OverlapRule::First).unwrap();
+    let tile = &mosaic.tiles[0];
+    let sel = BandSelection {
+        band: 1,
+        nodata: None,
+        apply_scale_offset: false,
+    };
+    let mut main = ChunkCache::default();
+    RowWindow::load(tile, sel, 0..2, &mut main).unwrap();
+    let budget = |main_tile| DeferredBudget {
+        prefetcher: None,
+        serial_bytes_left: usize::MAX,
+        main_tile,
+        main_cache: &main,
+    };
+
+    // Rows 6-7 lie outside that window but inside its strip: no second decode.
+    let profile = crate::run_profile::RunProfile::new();
+    let mut on_demand = OnDemandWindows::new(Some(Arc::clone(&profile)));
+    let window = on_demand
+        .window(tile, &[1], sel, 6..8, 0..8, &budget(tile.tile_idx))
+        .unwrap();
+    assert_eq!(window.get(3, 7), Some(59.0));
+    assert_eq!(profile.report().decoded_bytes, 0);
+    assert_eq!(on_demand.held_bytes(), 0, "the shared strip is the block's");
+    on_demand.release(None);
+
+    // Without the block's chunks, the strip is decoded again and counted.
+    let window = on_demand
+        .window(tile, &[1], sel, 6..8, 0..8, &budget(usize::MAX))
+        .unwrap();
+    assert_eq!(window.get(3, 7), Some(59.0));
+    assert!(profile.report().decoded_bytes > 0);
+    assert!(on_demand.held_bytes() > 0);
+    on_demand.release(None);
+    assert_eq!(on_demand.held_bytes(), 0);
+}
+
+#[test]
+fn deferred_runs_read_no_more_chunk_rows_than_the_budget_left() {
+    let raster = geographic_raster(8, 128, (0.0, 32.0), (0.25, 0.25), |_, _| 1.0);
+    let mosaic =
+        MosaicReader::open(&[raster.path().to_owned()], None, None, OverlapRule::First).unwrap();
+    let tile = &mosaic.tiles[0];
+    let main = ChunkCache::default();
+    let on_demand = OnDemandWindows::new(None);
+    let chunk_rows = |bytes_left| {
+        on_demand.budget_chunk_rows(
+            tile,
+            1,
+            &DeferredBudget {
+                prefetcher: None,
+                serial_bytes_left: bytes_left,
+                main_tile: usize::MAX,
+                main_cache: &main,
+            },
+        )
+    };
+    let per_row = window_bytes_per_chunk_row(tile, 1);
+    assert_eq!(chunk_rows(0), 0);
+    assert_eq!(chunk_rows(per_row), 1);
+    assert_eq!(chunk_rows(2 * per_row + 1), 2);
+
+    // Two samples a row apart on either side of a 64-row strip boundary: with room for
+    // one strip they are read through separate windows, each holding one strip.
+    let rows = [63.2, 64.2];
+    let fits = |chunk_cap| move |lo, hi| run_fits(lo, hi, 128, 64, 1 << 20, chunk_cap);
+    assert_eq!(
+        row_bands(&rows, Interpolation::Nearest, fits(1)),
+        vec![0..1, 1..2]
+    );
+    assert_eq!(
+        row_bands(&rows, Interpolation::Nearest, fits(2)),
+        vec![0..2]
+    );
+    // Within one strip they share a window; taps past the raster edge are clamped.
+    assert_eq!(
+        row_bands(&[1.2, 60.5], Interpolation::Nearest, fits(1)),
+        vec![0..2]
+    );
+    assert!(run_fits(-3, 2, 128, 64, 1 << 20, 1));
+    assert!(run_fits(126, 130, 128, 64, 1 << 20, 1));
+    // The value cap in rows still applies.
+    assert!(!run_fits(0, 40, 128, 64, 40, 1));
 }
 
 #[test]

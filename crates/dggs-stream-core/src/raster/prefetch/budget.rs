@@ -145,6 +145,15 @@ impl DecodeBudget {
         self.changed.notify_all();
     }
 
+    /// Charge `bytes` the consumer holds outside the queue (for example, a window read
+    /// without the prefetcher). Reservations wait until [`Self::release`] returns them,
+    /// so the consumer must release them before waiting for the next chunk.
+    pub fn charge(&self, bytes: usize) {
+        let mut state = self.lock();
+        state.used = state.used.saturating_add(bytes);
+        state.peak = state.peak.max(state.used);
+    }
+
     /// Wake and refuse all waiting and future reservations.
     pub fn close(&self) {
         let mut state = self.lock();
@@ -180,6 +189,22 @@ mod tests {
 
     fn f32_buffer(len: usize) -> DecodingResult {
         DecodingResult::F32(vec![0.0; len])
+    }
+
+    #[test]
+    fn charges_hold_back_reservations_until_released() {
+        let budget = DecodeBudget::new(100, 0);
+        budget.charge(80);
+        assert_eq!((budget.used_bytes(), budget.peak_bytes()), (80, 80));
+        // 30 more would pass the limit while the charge is held.
+        thread::scope(|s| {
+            let waiter = s.spawn(|| budget.acquire(0, 30).map(|(_, charged)| charged));
+            thread::sleep(Duration::from_millis(20));
+            assert!(!waiter.is_finished());
+            budget.release(80);
+            assert_eq!(waiter.join().unwrap(), Some(30));
+        });
+        assert_eq!(budget.used_bytes(), 30);
     }
 
     #[test]
