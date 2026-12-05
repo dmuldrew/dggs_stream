@@ -4607,15 +4607,14 @@ def readme_example():
     joined = []
     for h in hx:
         if overlap_area(tract, h) > 1e-6:
-            sh = shares(h, lc_ij, pix)
-            maj = max(sh, key=sh.get)
-            joined.append((h, maj, sh[maj]))
+            f = shares(h, lc_ij, pix).get(FOREST, 0.0)
+            joined.append(f)
             svg.add(
-                f'<polygon class="cell" points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="{ccol[maj]}" fill-opacity="0.35" stroke="{TEXT}"/>'
+                f'<polygon class="cell" points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.6" stroke="{TEXT}"/>'
             )
             cxh = sum(q[0] for q in h) / 6
             cyh = sum(q[1] for q in h) / 6
-            tag(svg, ox + cxh * S, oy + cyh * S + 4, f"{sh[maj] * 100:.0f}%", 9.5, TEXT)
+            tag(svg, ox + cxh * S, oy + cyh * S + 4, f"{f * 100:.0f}%", 9.5, TEXT)
         else:
             svg.add(
                 f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="1" stroke-opacity="0.7"/>'
@@ -4630,12 +4629,12 @@ def readme_example():
         [
             f'<tspan fill="{AMBER}">╌</tspan> a census tract (median income, density)',
             f"Its hexagons ({code('covers')}: any overlap) join the",
-            "land-cover hexagons on h3_index. Each joined",
-            "row pairs the tract's figures with a hexagon's",
-            "majority class (fill) and its share (number).",
+            "land-cover hexagons on h3_index; each has a",
+            "forest share (shade and number), from about",
+            "820 pixels per 0.74 km² hexagon.",
             "",
-            f"About 820 pixels per 0.74 km² hexagon; {len(joined)} of",
-            "the hexagons shown join this tract.",
+            f'<tspan fill="{TEXT}" font-weight="700">canopy_share = {sum(joined) / len(joined):.2f}</tspan>: the mean over its',
+            f"{len(joined)} hexagons; kept if under 0.30.",
         ],
         12,
         17,

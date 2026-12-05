@@ -5396,35 +5396,35 @@
 <polygon points="317.02,96.27 263.98,65.65 263.98,4.40 317.02,-26.23 370.07,4.40 370.07,65.65" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="423.11,96.27 370.07,65.65 370.07,4.40 423.11,-26.23 476.16,4.40 476.16,65.65" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="-54.29,188.15 -107.33,157.53 -107.33,96.27 -54.29,65.65 -1.24,96.27 -1.24,157.53" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
-<polygon class="cell" points="51.80,188.15 -1.24,157.53 -1.24,96.27 51.80,65.65 104.84,96.27 104.84,157.53" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<polygon class="cell" points="51.80,188.15 -1.24,157.53 -1.24,96.27 51.80,65.65 104.84,96.27 104.84,157.53" fill="#3d5041" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="40.0" y="121.4" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="51.8" y="130.9" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">71%</text>
-<polygon class="cell" points="157.89,188.15 104.84,157.53 104.84,96.27 157.89,65.65 210.93,96.27 210.93,157.53" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<text x="51.8" y="130.9" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">14%</text>
+<polygon class="cell" points="157.89,188.15 104.84,157.53 104.84,96.27 157.89,65.65 210.93,96.27 210.93,157.53" fill="#3d5947" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="146.1" y="121.4" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="157.9" y="130.9" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">68%</text>
-<polygon class="cell" points="263.98,188.15 210.93,157.53 210.93,96.27 263.98,65.65 317.02,96.27 317.02,157.53" fill="#2f9e5b" fill-opacity="0.35" stroke="#f8fafc"/>
+<text x="157.9" y="130.9" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">20%</text>
+<polygon class="cell" points="263.98,188.15 210.93,157.53 210.93,96.27 263.98,65.65 317.02,96.27 317.02,157.53" fill="#37ad80" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="252.1" y="121.4" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
 <text x="264.0" y="130.9" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">75%</text>
 <polygon points="370.07,188.15 317.02,157.53 317.02,96.27 370.07,65.65 423.11,96.27 423.11,157.53" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="-1.24,280.03 -54.29,249.40 -54.29,188.15 -1.24,157.53 51.80,188.15 51.80,249.40" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
-<polygon class="cell" points="104.84,280.03 51.80,249.40 51.80,188.15 104.84,157.53 157.89,188.15 157.89,249.40" fill="#2f9e5b" fill-opacity="0.35" stroke="#f8fafc"/>
+<polygon class="cell" points="104.84,280.03 51.80,249.40 51.80,188.15 104.84,157.53 157.89,188.15 157.89,249.40" fill="#398766" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="93.0" y="213.3" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
 <text x="104.8" y="222.8" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">50%</text>
-<polygon class="cell" points="210.93,280.03 157.89,249.40 157.89,188.15 210.93,157.53 263.98,188.15 263.98,249.40" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<polygon class="cell" points="210.93,280.03 157.89,249.40 157.89,188.15 210.93,157.53 263.98,188.15 263.98,249.40" fill="#3d5544" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="199.1" y="213.3" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="210.9" y="222.8" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">70%</text>
+<text x="210.9" y="222.8" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">18%</text>
 <polygon points="317.02,280.03 263.98,249.40 263.98,188.15 317.02,157.53 370.07,188.15 370.07,249.40" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="423.11,280.03 370.07,249.40 370.07,188.15 423.11,157.53 476.16,188.15 476.16,249.40" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="-54.29,371.90 -107.33,341.28 -107.33,280.03 -54.29,249.40 -1.24,280.03 -1.24,341.28" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
-<polygon class="cell" points="51.80,371.90 -1.24,341.28 -1.24,280.03 51.80,249.40 104.84,280.03 104.84,341.28" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<polygon class="cell" points="51.80,371.90 -1.24,341.28 -1.24,280.03 51.80,249.40 104.84,280.03 104.84,341.28" fill="#3d5645" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="40.0" y="305.2" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="51.8" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">56%</text>
-<polygon class="cell" points="157.89,371.90 104.84,341.28 104.84,280.03 157.89,249.40 210.93,280.03 210.93,341.28" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<text x="51.8" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">18%</text>
+<polygon class="cell" points="157.89,371.90 104.84,341.28 104.84,280.03 157.89,249.40 210.93,280.03 210.93,341.28" fill="#3d5041" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="146.1" y="305.2" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="157.9" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">58%</text>
-<polygon class="cell" points="263.98,371.90 210.93,341.28 210.93,280.03 263.98,249.40 317.02,280.03 317.02,341.28" fill="#64748b" fill-opacity="0.35" stroke="#f8fafc"/>
+<text x="157.9" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">15%</text>
+<polygon class="cell" points="263.98,371.90 210.93,341.28 210.93,280.03 263.98,249.40 317.02,280.03 317.02,341.28" fill="#3d5242" fill-opacity="0.6" stroke="#f8fafc"/>
 <rect x="252.1" y="305.2" width="23.7" height="13.5" rx="3" fill="#0f172a" fill-opacity="0.8"/>
-<text x="264.0" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">61%</text>
+<text x="264.0" y="314.7" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle">15%</text>
 <polygon points="370.07,371.90 317.02,341.28 317.02,280.03 370.07,249.40 423.11,280.03 423.11,341.28" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="-1.24,463.78 -54.29,433.15 -54.29,371.90 -1.24,341.28 51.80,371.90 51.80,433.15" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
 <polygon points="104.84,463.78 51.80,433.15 51.80,371.90 104.84,341.28 157.89,371.90 157.89,433.15" fill="none" stroke="#94a3b8" stroke-width="1" stroke-opacity="0.7"/>
@@ -5435,12 +5435,12 @@
 </g>
 <text x="36.0" y="356.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#fbbf24">╌</tspan> a census tract (median income, density)</text>
 <text x="36.0" y="373.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Its hexagons (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">covers</tspan>: any overlap) join the</text>
-<text x="36.0" y="390.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">land-cover hexagons on h3_index. Each joined</text>
-<text x="36.0" y="407.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">row pairs the tract's figures with a hexagon's</text>
-<text x="36.0" y="424.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">majority class (fill) and its share (number).</text>
+<text x="36.0" y="390.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">land-cover hexagons on h3_index; each has a</text>
+<text x="36.0" y="407.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">forest share (shade and number), from about</text>
+<text x="36.0" y="424.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">820 pixels per 0.74 km² hexagon.</text>
 <text x="36.0" y="441.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
-<text x="36.0" y="458.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">About 820 pixels per 0.74 km² hexagon; 8 of</text>
-<text x="36.0" y="475.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">the hexagons shown join this tract.</text>
+<text x="36.0" y="458.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">canopy_share = 0.28</tspan>: the mean over its</text>
+<text x="36.0" y="475.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">8 hexagons; kept if under 0.30.</text>
 <rect x="36" y="487" width="10" height="10" rx="2" fill="#2f9e5b"/>
 <text x="50.0" y="496.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">forest</text>
 <rect x="105.0" y="487" width="10" height="10" rx="2" fill="#64748b"/>
