@@ -32,6 +32,13 @@ mean.
   │              │  cost of 4–38% per-cell area errors and some empty cells
 ```
 
+![The same pixels and hexagonal cell under each mode. assign_centers counts the pixels whose centres fall inside the cell, so a pixel 46% inside is dropped and one 58% inside is counted whole. interpolate gives each of many small cells a value blended from the four nearest pixel centres. overlay weights each edge pixel by the share of it inside the cell. A bar below shows interpolate below one pixel per cell and overlay above it.](../assets/transfer_modes_overview.svg)
+
+The three panels use the same pixels: centre assignment counts a pixel whole or not at all,
+overlay weights it by the part inside the cell, and interpolation serves cells too small to hold
+a pixel centre. The percentages are exact overlaps, computed by
+[`scripts/generate_transfer_figures.py`](../scripts/generate_transfer_figures.py).
+
 Within a mode, [choosing a kernel](#choosing-a-kernel) and
 [choosing an overlay mode](#choosing-an-overlay-mode) pick the options by what the pixel values
 mean.
@@ -98,6 +105,8 @@ every grid ([Grids](grids.md#automatic-resolution)).
 The two combine: the offset's side is the same threshold `transfer = "auto"` decides by. A
 step is ×4 in area on A5, S2 and HEALPix and ×7 on H3.
 
+![Two ladders of resolutions around one pixel. On S2, A5 and HEALPix, cells grow ×4 per step: for an example raster the rungs are 0.075, 0.3, 1.2 and 4.8 pixels, and auto picks 1.2, which is auto-1. On H3, cells grow ×7 per step: the rungs are 0.086, 0.6, 4.2 and 29 pixels, and auto picks 0.6, which is auto+1. Rungs smaller than a pixel interpolate under transfer = auto; rungs at least a pixel overlay.](../assets/auto_resolution.svg)
+
 | Resolution | Cell area / pixel area | `transfer = "auto"` runs |
 | :--- | :--- | :--- |
 | `auto+1` | below 1, the closest such (¼–1; 1/7–1 on H3) | `interpolate` (continuous) |
@@ -152,6 +161,14 @@ overlay from 1 to 8 pixels per cell. It does not help against overlay's pixel-ar
 fields with sharp edges, where overlay and sub-pixel sampling stay closer; see
 [sub-cell sampling](#sub-cell-sampling-and-the-two-references).
 
+![Left: a smooth peak sampled by pixels, with one cell two pixels wide. The true cell mean is 635.05. Bicubic at the centre gives 650.00 (+15.0), overlay, treating pixels as flat squares, gives 628.03 (−7.0), and bicubic averaged over four sub-cell samples gives 635.06 (+0.02). Right: a fine cell over forest and water pixels. Centre-only nearest labels it 100% forest; 16 sub-cell samples give 75% forest and 25% water, against overlay's exact 66% and 34%.](../assets/subcell_sampling_benefit.svg)
+
+On the left, the cell's centre sits on the peak, so a single centre value overstates the cell,
+while overlay's flat pixel squares understate it; averaging the bicubic surface at sub-cell
+points recovers the true mean. On the right, `nearest` with sub-cell samples turns a one-class
+answer into class shares. [Super-Sampling](super-sampling.md#where-each-mode-applies) contrasts
+these sub-cell samples with sub-pixel ones.
+
 `interpolation` picks the kernel:
 
 | `interpolation` | Kernel | Pixels read | Notes |
@@ -160,6 +177,11 @@ fields with sharp edges, where overlay and sub-pixel sampling stay closer; see
 | `bilinear` (default) | Linear in each direction | 2 × 2 | Smooth, never overshoots the neighbouring values |
 | `bicubic` | Catmull-Rom cubic convolution | 4 × 4 | Sharper; exact for values varying linearly or quadratically; can overshoot near steps |
 | `lanczos` | Lanczos windowed sinc, a = 3, normalised | 6 × 6 | Sharpest; most prone to ringing next to abrupt changes |
+
+![Four kernels. Top: the pixels each one reads around a sample point, shaded by weight, with negative weights in red for bicubic and lanczos. Bottom: each kernel reconstructing a step from 10 to 30. nearest is a staircase, bilinear a straight ramp, bicubic overshoots by 7% and lanczos rings with a 12% overshoot.](../assets/interpolation_kernels.svg)
+
+The stencils use the engine's own weights. `bicubic` and `lanczos` read some pixels at negative
+weight, which is what makes them sharper and also why they overshoot next to a step.
 
 ### Choosing a kernel
 
@@ -225,6 +247,11 @@ that one computation:
 
 Three modifiers apply on top: a [valid-coverage filter](#valid-coverage-valid_coverage_threshold),
 [several bands at once](#several-bands-at-once), and [partitioned scans](#partitioned-overlay).
+
+![Six panels on two neighbouring cells, A and B, whose shared edge splits one pixel 30/70. Weighted: the pixel weighs 0.3 in A and 0.7 in B, and each cell reports an area-weighted mean. Touch count: the pixel counts 1 in both cells, so 3 pixels count twice. Mass-preserving: a pixel of 100 people sends 30 to A and 70 to B. Ground area: a 0.1° lon/lat pixel covers 123 km² at the equator but 62 km² at 60°, so 50 people/km² means 6,150 or 3,100 people. Class areas: A is 76% forest and 24% water by overlapped area. Valid coverage: at threshold 0.5, A (94% valid) is kept and B (45% valid) is dropped.](../assets/overlay_modes.svg)
+
+All six panels clip the same two cells against the same pixels; only what a pixel's share is
+used for changes.
 
 ### Choosing an overlay mode
 
@@ -398,10 +425,13 @@ filters apply. See [Spark partitioned weighted overlay](engines/spark.md#partiti
 
 ### Overlay geometry
 
+![Left: a cell side projected into the raster bends away from the straight chord between its corners, and the sliver between them would go to the wrong cell. Middle: the side is split at its midpoint whenever the point a quarter, half or three quarters along it misses the chord by more than 1/64 of a pixel; this S-shaped side, whose midpoint lies on the chord, ends as 12 pieces at most 4 splits deep. Right: short great-circle sides on a north-up lon/lat raster skip tracing when a bound shows they bend less than 1/64 px; cells over 500 km and cells holding a pole take whole pixels by centre.](../assets/edge_tracing.svg)
+
 - A `bbox` selects pixels by their centres, as in the default mode, so cells reaching outside the
   box are kept with the pixels inside it.
 - On a full-width WGS84 or Web Mercator raster, a cell crossing the longitude seam receives pixel
-  contributions from both edges, including when the raster uses 0–360° longitudes.
+  contributions from both edges, including when the raster uses 0–360° longitudes. How each grid
+  meets the poles and the seam is illustrated in [Grids](grids.md#poles-and-the-antimeridian).
 - Cell edges are traced in raster pixel coordinates before clipping: H3 and S2 great-circle edges
   and the native A5 and HEALPix face edges. A segment is subdivided when a quarter-, half- or
   three-quarter-point sample lies more than 1/64 of a pixel from the projected chord, to at most
@@ -450,6 +480,8 @@ rejected, with a message asking for a coarser resolution.
 ### `transfer` vs. `sampling`
 
 `sampling` (`'rgss'`, `'8rooks'`, `'16point'`, ...) works as a quadrature pattern in `[0, 1]^2` and pairs with **two** transfer modes in opposite directions:
+
+![Left: sub-pixel sampling. One enlarged pixel with a cell edge through it; center sends it 100% to cell A, rgss sends 75% to A and 25% to B, against an exact 76/24 split. Right: sub-cell sampling. A cell smaller than the pixels gets four sample points, each interpolated from the surrounding pixel centres, giving the cell a spread (min 54, max 71) while its count stays 1.](../assets/subpixel_vs_subcell.svg)
 
 - **With `assign_centers` (sub-pixel sampling):** evaluates multiple points inside each **pixel** and assigns each sample's weight to the cell containing it. Useful when `assign_centers` features are required (`spectral_formula`, compaction, partitions, `> 500 km` cells); otherwise `overlay` computes pixel splitting analytically.
 - **With `interpolate` (sub-cell sampling):** maps the pattern inside each **cell** polygon and interpolates the raster at each sample point. Useful with `bicubic` from about one pixel per cell up when pixels sample a smooth field, for classes with `nearest` below one pixel per cell, and whenever intra-cell `stddev`/`min`/`max`/`quantiles` are needed ([sub-cell sampling](#sub-cell-sampling-and-the-two-references)).
@@ -649,6 +681,8 @@ marks overlay faster.
 | 64 | **2.90** | 0.92 | **5.58** | 0.64 | **2.73** | 0.80 | **5.63** | 0.65 |
 
 
+![Line charts, continuous and categorical, of centre assignment's scan time divided by overlay's against pixels per cell on a log scale, one line per grid. All lines start near 0.1 to 0.2 at a quarter of a pixel per cell. H3 and A5 cross 1, where overlay becomes faster, for good from about 12 pixels per cell (A5 briefly earlier) and reach 2.7 to 5.6 at 64; S2 and HEALPix stay below 1 throughout, ending at 0.64 to 0.92.](../assets/mode_speed_ratio.svg)
+
 **Centre assignment's accuracy against overlay**, as the range over the four grids and both kinds
 (class-fraction error over the four categorical sweeps, mean absolute error over the four
 continuous ones):
@@ -670,6 +704,8 @@ continuous ones):
 | 32 | 0.0–0.2% | 2.6–7.0% | 0.015–0.024 | 0.8–1.2 |
 | 64 | 0.0–0.1% | 1.9–2.8% | 0.011–0.017 | 0.6–0.8 |
 
+
+![Four line charts against pixels per cell on a log scale, each line the median over the four grids with a band for their range. Continuous mean absolute error against overlay: centre assignment peaks near 15 at one pixel per cell and falls to 0.6 at 64; 16point stays about ten times lower, down to 0.07; bilinear interpolation is lowest below one pixel per cell but rises to 16 at 64. Categorical class-fraction error follows the same pattern, ending at 0.0125 for centre assignment, 0.0015 for 16point and 0.39 for nearest. Centre assignment leaves out about 75% of cells at a quarter of a pixel per cell and almost none from 3 pixels per cell, and its cell areas are off by about 300% falling to 2%.](../assets/accuracy_vs_overlay.svg)
 
 The full tables follow. Each compares `center`, `16point` (the densest sampling preset),
 `overlay` and the interpolation `auto` would use, and names the mode `auto` ran.

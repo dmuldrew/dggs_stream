@@ -1,0 +1,274 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 714" width="100%" role="img" aria-label="Automatic resolution: auto, auto+N and auto-N against the pixel size" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Automatic resolution: auto, auto+N and auto-N against the pixel size</title>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="714" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<rect x="20" y="20" width="1000" height="282" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<text x="38.0" y="54.0" font-size="16" font-weight="700" fill="#fbbf24" text-anchor="start">S2 · A5 · HEALPix</text>
+<text x="38.0" y="78.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">×4 in area per step</text>
+<text x="38.0" y="96.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Example raster:</text>
+<text x="38.0" y="114.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">cells closest to a pixel</text>
+<text x="38.0" y="132.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">are ×1.2 its area,</text>
+<text x="38.0" y="150.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">so <tspan fill="#f8fafc" font-weight="700">auto = auto-1</tspan>.</text>
+<rect x="230" y="252" width="350" height="12" rx="3" fill="#a78bfa" fill-opacity="0.3"/>
+<rect x="580" y="252" width="420" height="12" rx="3" fill="#34d399" fill-opacity="0.28"/>
+<line x1="580" y1="244" x2="580" y2="272" stroke="#f8fafc" stroke-width="2"/>
+<text x="580.0" y="286.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="middle">1 : 1 (one pixel)</text>
+<text x="236.0" y="286.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">cells smaller than a pixel: auto+N</text>
+<text x="994.0" y="286.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="end">at least a pixel: auto-N</text>
+<clipPath id="rung00"><rect x="233.9" y="46" width="112" height="112" rx="8"/></clipPath>
+<rect x="233.9" y="46" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung00)">
+<line x1="-56.3" y1="46" x2="-56.3" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="89.8" y1="46" x2="89.8" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="235.8" y1="46" x2="235.8" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="233.9" y1="-274.8" x2="345.9" y2="-274.8" stroke="#475569" stroke-width="1"/>
+<line x1="233.9" y1="-128.8" x2="345.9" y2="-128.8" stroke="#475569" stroke-width="1"/>
+<line x1="233.9" y1="17.3" x2="345.9" y2="17.3" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="269.89,82.00 309.89,82.00 309.89,122.00 269.89,122.00" fill="#a78bfa" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="233.9" y="46" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="289.9" y="178.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto+2</text>
+<text x="289.9" y="195.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 0.075 px</text>
+<text x="289.9" y="212.0" font-size="11" font-weight="700" fill="#a78bfa" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">interpolate</text>
+<line x1="289.9" y1="252" x2="289.9" y2="264" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung01"><rect x="389.2" y="46" width="112" height="112" rx="8"/></clipPath>
+<rect x="389.2" y="46" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung01)">
+<line x1="199.0" y1="46" x2="199.0" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="272.1" y1="46" x2="272.1" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="345.1" y1="46" x2="345.1" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="418.1" y1="46" x2="418.1" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="491.2" y1="46" x2="491.2" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="389.2" y1="-159.4" x2="501.2" y2="-159.4" stroke="#475569" stroke-width="1"/>
+<line x1="389.2" y1="-86.4" x2="501.2" y2="-86.4" stroke="#475569" stroke-width="1"/>
+<line x1="389.2" y1="-13.4" x2="501.2" y2="-13.4" stroke="#475569" stroke-width="1"/>
+<line x1="389.2" y1="59.6" x2="501.2" y2="59.6" stroke="#475569" stroke-width="1"/>
+<line x1="389.2" y1="132.7" x2="501.2" y2="132.7" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="425.16,82.00 465.16,82.00 465.16,122.00 425.16,122.00" fill="#a78bfa" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="389.2" y="46" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="445.2" y="178.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto+1</text>
+<text x="445.2" y="195.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 0.3 px</text>
+<text x="445.2" y="212.0" font-size="11" font-weight="700" fill="#a78bfa" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">interpolate</text>
+<line x1="445.2" y1="252" x2="445.2" y2="264" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung02"><rect x="544.4" y="46" width="112" height="112" rx="8"/></clipPath>
+<rect x="544.4" y="46" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung02)">
+<line x1="404.3" y1="46" x2="404.3" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="440.9" y1="46" x2="440.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="477.4" y1="46" x2="477.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="513.9" y1="46" x2="513.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="550.4" y1="46" x2="550.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="586.9" y1="46" x2="586.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="623.4" y1="46" x2="623.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="-101.8" x2="656.4" y2="-101.8" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="-65.2" x2="656.4" y2="-65.2" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="-28.7" x2="656.4" y2="-28.7" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="7.8" x2="656.4" y2="7.8" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="44.3" x2="656.4" y2="44.3" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="80.8" x2="656.4" y2="80.8" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="117.3" x2="656.4" y2="117.3" stroke="#475569" stroke-width="1"/>
+<line x1="544.4" y1="153.9" x2="656.4" y2="153.9" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="580.42,82.00 620.42,82.00 620.42,122.00 580.42,122.00" fill="#34d399" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="544.4" y="46" width="112" height="112" rx="8" fill="none" stroke="#fbbf24" stroke-width="3"/>
+<text x="600.4" y="178.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto-1</text>
+<text x="600.4" y="195.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 1.2 px</text>
+<text x="600.4" y="212.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">overlay</text>
+<rect x="576.4" y="35" width="48" height="20" rx="6" fill="#fbbf24"/>
+<text x="600.4" y="49.0" font-size="12" font-weight="800" fill="#0f172a" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto</text>
+<line x1="600.4" y1="252" x2="600.4" y2="264" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung03"><rect x="699.7" y="46" width="112" height="112" rx="8"/></clipPath>
+<rect x="699.7" y="46" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung03)">
+<line x1="602.9" y1="46" x2="602.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="621.1" y1="46" x2="621.1" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="639.4" y1="46" x2="639.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="657.6" y1="46" x2="657.6" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="675.9" y1="46" x2="675.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="694.2" y1="46" x2="694.2" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="712.4" y1="46" x2="712.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="730.7" y1="46" x2="730.7" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="748.9" y1="46" x2="748.9" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="767.2" y1="46" x2="767.2" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="785.4" y1="46" x2="785.4" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="803.7" y1="46" x2="803.7" y2="158" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="-54.6" x2="811.7" y2="-54.6" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="-36.4" x2="811.7" y2="-36.4" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="-18.1" x2="811.7" y2="-18.1" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="0.1" x2="811.7" y2="0.1" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="18.4" x2="811.7" y2="18.4" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="36.6" x2="811.7" y2="36.6" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="54.9" x2="811.7" y2="54.9" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="73.2" x2="811.7" y2="73.2" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="91.4" x2="811.7" y2="91.4" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="109.7" x2="811.7" y2="109.7" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="127.9" x2="811.7" y2="127.9" stroke="#475569" stroke-width="1"/>
+<line x1="699.7" y1="146.2" x2="811.7" y2="146.2" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="735.68,82.00 775.68,82.00 775.68,122.00 735.68,122.00" fill="#34d399" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="699.7" y="46" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="755.7" y="178.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto-2</text>
+<text x="755.7" y="195.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 4.8 px</text>
+<text x="755.7" y="212.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">overlay</text>
+<line x1="755.7" y1="252" x2="755.7" y2="264" stroke="#f8fafc" stroke-width="1.5"/>
+<rect x="20" y="318" width="1000" height="282" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<text x="38.0" y="352.0" font-size="16" font-weight="700" fill="#38bdf8" text-anchor="start">H3</text>
+<text x="38.0" y="376.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">×7 in area per step</text>
+<text x="38.0" y="394.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Example raster:</text>
+<text x="38.0" y="412.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">cells closest to a pixel</text>
+<text x="38.0" y="430.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">are ×0.6 its area,</text>
+<text x="38.0" y="448.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">so <tspan fill="#f8fafc" font-weight="700">auto = auto+1</tspan>.</text>
+<rect x="230" y="550" width="350" height="12" rx="3" fill="#a78bfa" fill-opacity="0.3"/>
+<rect x="580" y="550" width="420" height="12" rx="3" fill="#34d399" fill-opacity="0.28"/>
+<line x1="580" y1="542" x2="580" y2="570" stroke="#f8fafc" stroke-width="2"/>
+<text x="580.0" y="584.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="middle">1 : 1 (one pixel)</text>
+<text x="236.0" y="584.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">cells smaller than a pixel: auto+N</text>
+<text x="994.0" y="584.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="end">at least a pixel: auto-N</text>
+<clipPath id="rung10"><rect x="248.8" y="344" width="112" height="112" rx="8"/></clipPath>
+<rect x="248.8" y="344" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung10)">
+<line x1="-19.0" y1="344" x2="-19.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="117.7" y1="344" x2="117.7" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="254.3" y1="344" x2="254.3" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="248.8" y1="47.5" x2="360.8" y2="47.5" stroke="#475569" stroke-width="1"/>
+<line x1="248.8" y1="184.1" x2="360.8" y2="184.1" stroke="#475569" stroke-width="1"/>
+<line x1="248.8" y1="320.8" x2="360.8" y2="320.8" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="304.85,424.82 283.35,412.41 283.35,387.59 304.85,375.18 326.34,387.59 326.34,412.41" fill="#a78bfa" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="248.8" y="344" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="304.8" y="476.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto+2</text>
+<text x="304.8" y="493.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 0.086 px</text>
+<text x="304.8" y="510.0" font-size="11" font-weight="700" fill="#a78bfa" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">interpolate</text>
+<line x1="304.8" y1="550" x2="304.8" y2="562" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung11"><rect x="466.8" y="344" width="112" height="112" rx="8"/></clipPath>
+<rect x="466.8" y="344" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung11)">
+<line x1="297.1" y1="344" x2="297.1" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="348.8" y1="344" x2="348.8" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="400.4" y1="344" x2="400.4" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="452.0" y1="344" x2="452.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="503.7" y1="344" x2="503.7" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="555.3" y1="344" x2="555.3" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="163.5" x2="578.8" y2="163.5" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="215.1" x2="578.8" y2="215.1" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="266.8" x2="578.8" y2="266.8" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="318.4" x2="578.8" y2="318.4" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="370.0" x2="578.8" y2="370.0" stroke="#475569" stroke-width="1"/>
+<line x1="466.8" y1="421.7" x2="578.8" y2="421.7" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="522.79,424.82 501.30,412.41 501.30,387.59 522.79,375.18 544.28,387.59 544.28,412.41" fill="#a78bfa" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="466.8" y="344" width="112" height="112" rx="8" fill="none" stroke="#38bdf8" stroke-width="3"/>
+<text x="522.8" y="476.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto+1</text>
+<text x="522.8" y="493.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 0.6 px</text>
+<text x="522.8" y="510.0" font-size="11" font-weight="700" fill="#a78bfa" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">interpolate</text>
+<rect x="498.8" y="333" width="48" height="20" rx="6" fill="#38bdf8"/>
+<text x="522.8" y="347.0" font-size="12" font-weight="800" fill="#0f172a" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto</text>
+<line x1="522.8" y1="550" x2="522.8" y2="562" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung12"><rect x="684.7" y="344" width="112" height="112" rx="8"/></clipPath>
+<rect x="684.7" y="344" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung12)">
+<line x1="596.9" y1="344" x2="596.9" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="616.4" y1="344" x2="616.4" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="635.9" y1="344" x2="635.9" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="655.4" y1="344" x2="655.4" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="675.0" y1="344" x2="675.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="694.5" y1="344" x2="694.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="714.0" y1="344" x2="714.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="733.5" y1="344" x2="733.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="753.0" y1="344" x2="753.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="772.5" y1="344" x2="772.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="792.1" y1="344" x2="792.1" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="252.1" x2="796.7" y2="252.1" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="271.6" x2="796.7" y2="271.6" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="291.1" x2="796.7" y2="291.1" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="310.6" x2="796.7" y2="310.6" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="330.1" x2="796.7" y2="330.1" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="349.6" x2="796.7" y2="349.6" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="369.2" x2="796.7" y2="369.2" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="388.7" x2="796.7" y2="388.7" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="408.2" x2="796.7" y2="408.2" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="427.7" x2="796.7" y2="427.7" stroke="#475569" stroke-width="1"/>
+<line x1="684.7" y1="447.2" x2="796.7" y2="447.2" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="740.73,424.82 719.24,412.41 719.24,387.59 740.73,375.18 762.22,387.59 762.22,412.41" fill="#34d399" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="684.7" y="344" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="740.7" y="476.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto-1</text>
+<text x="740.7" y="493.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 4.2 px</text>
+<text x="740.7" y="510.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">overlay</text>
+<line x1="740.7" y1="550" x2="740.7" y2="562" stroke="#f8fafc" stroke-width="1.5"/>
+<clipPath id="rung13"><rect x="902.7" y="344" width="112" height="112" rx="8"/></clipPath>
+<rect x="902.7" y="344" width="112" height="112" rx="8" fill="#0f172a"/>
+<g clip-path="url(#rung13)">
+<line x1="830.5" y1="344" x2="830.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="837.9" y1="344" x2="837.9" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="845.3" y1="344" x2="845.3" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="852.7" y1="344" x2="852.7" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="860.0" y1="344" x2="860.0" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="867.4" y1="344" x2="867.4" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="874.8" y1="344" x2="874.8" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="882.2" y1="344" x2="882.2" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="889.5" y1="344" x2="889.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="896.9" y1="344" x2="896.9" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="904.3" y1="344" x2="904.3" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="911.7" y1="344" x2="911.7" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="919.1" y1="344" x2="919.1" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="926.4" y1="344" x2="926.4" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="933.8" y1="344" x2="933.8" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="941.2" y1="344" x2="941.2" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="948.6" y1="344" x2="948.6" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="955.9" y1="344" x2="955.9" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="963.3" y1="344" x2="963.3" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="970.7" y1="344" x2="970.7" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="978.1" y1="344" x2="978.1" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="985.5" y1="344" x2="985.5" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="992.8" y1="344" x2="992.8" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="1000.2" y1="344" x2="1000.2" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="1007.6" y1="344" x2="1007.6" y2="456" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="270.3" x2="1014.7" y2="270.3" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="277.7" x2="1014.7" y2="277.7" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="285.1" x2="1014.7" y2="285.1" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="292.4" x2="1014.7" y2="292.4" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="299.8" x2="1014.7" y2="299.8" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="307.2" x2="1014.7" y2="307.2" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="314.6" x2="1014.7" y2="314.6" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="322.0" x2="1014.7" y2="322.0" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="329.3" x2="1014.7" y2="329.3" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="336.7" x2="1014.7" y2="336.7" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="344.1" x2="1014.7" y2="344.1" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="351.5" x2="1014.7" y2="351.5" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="358.8" x2="1014.7" y2="358.8" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="366.2" x2="1014.7" y2="366.2" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="373.6" x2="1014.7" y2="373.6" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="381.0" x2="1014.7" y2="381.0" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="388.3" x2="1014.7" y2="388.3" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="395.7" x2="1014.7" y2="395.7" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="403.1" x2="1014.7" y2="403.1" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="410.5" x2="1014.7" y2="410.5" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="417.9" x2="1014.7" y2="417.9" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="425.2" x2="1014.7" y2="425.2" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="432.6" x2="1014.7" y2="432.6" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="440.0" x2="1014.7" y2="440.0" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="447.4" x2="1014.7" y2="447.4" stroke="#475569" stroke-width="1"/>
+<line x1="902.7" y1="454.7" x2="1014.7" y2="454.7" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="958.67,424.82 937.18,412.41 937.18,387.59 958.67,375.18 980.16,387.59 980.16,412.41" fill="#34d399" fill-opacity="0.35" stroke="#f8fafc" stroke-width="2"/>
+</g>
+<rect x="902.7" y="344" width="112" height="112" rx="8" fill="none" stroke="#334155" stroke-width="1.5"/>
+<text x="958.7" y="476.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">auto-2</text>
+<text x="958.7" y="493.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="middle">cell = 29 px</text>
+<text x="958.7" y="510.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">overlay</text>
+<line x1="958.7" y1="550" x2="958.7" y2="562" stroke="#f8fafc" stroke-width="1.5"/>
+<text x="38.0" y="632.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">auto</tspan> takes the resolution whose cells are closest to the pixel in ratio; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">auto+1</tspan> and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">auto-1</tspan> the closest on each side, so <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">auto</tspan> always equals one of them.</text>
+<text x="38.0" y="650.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">With <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">transfer = auto</tspan>, continuous scans interpolate on the left and overlay on the right; categorical scans overlay everywhere.</text>
+<rect x="24" y="684" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="684" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="24" y="695" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="695" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<text x="54.0" y="699.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
+<polygon class="cell" points="324.00,706.00 314.47,700.50 314.47,689.50 324.00,684.00 333.53,689.50 333.53,700.50" fill="none" stroke="#f8fafc"/>
+<text x="344.0" y="699.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+</svg>

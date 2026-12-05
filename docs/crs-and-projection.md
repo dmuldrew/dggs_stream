@@ -61,6 +61,8 @@ latitudes in [-90, 90].
 
 ### Bounding boxes and pruning
 
+![Left: twelve chunks of a polar-stereographic raster drawn in lon/lat, where they are curved; against a query bbox, five are read and the rest are never decoded. Middle: one chunk whose top edge bulges toward the pole. A box from its four corners tops out at 75.99°N, but the edge's point nearest the pole reaches 76.57°N, so a query bbox north of 76.15° overlaps data that corner-only bounds would have pruned unread. Right: analytic bounds for EPSG:4326, Web Mercator and the Albers fast path; four corners plus the point nearest the pole for EPSG:3413 and 3031; 11×11 samples widened by the maximum bend for Transverse Mercator; whole-globe bounds, and so no pruning, for everything else.](../assets/bbox_pruning.svg)
+
 Tiles and chunks are pruned against a query `bbox`, and mosaic overlap is
 pre-filtered, using WGS84 bounds of each pixel rectangle
 (`CrsTransformer::transform_rect_bounds`). Data dropped by such a test never
