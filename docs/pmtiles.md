@@ -103,6 +103,8 @@ ORDER BY resolution ASC, dominance_pct DESC;
 
 ## H3 Resolution to PMTiles Zoom Level Mapping
 
+![Top: zoom bands across Z0 to Z16 comparing H3 raster pyramids (1 to 2 Mercator zooms per Aperture-7 resolution), a sparse H3 table export for resolutions 2, 4 and 8 (stretching Res 4 across Z6 to Z12 so no zooms are empty), and Aperture-4 grids A5, S2 and HEALPix mapping 1:1 to Z0 through Z16. Bottom: PMTiles v3 single-file binary layout showing the 16 KB initial HTTP Range fetch (127-byte header and compressed root directory), JSON metadata with resolution_stats, 4,096-entry gzipped leaf directories, and Hilbert-ordered gzipped MVT tile data fetched in three Range requests without a tile server.](../assets/pmtiles_architecture.svg)
+
 Because H3 uses an Aperture-7 hexagonal hierarchy (7x area reduction per step) while Web Mercator uses an Aperture-4 quadtree (4x area reduction per zoom level), the mathematical scaling ratio is:
 
 $$\Delta \text{Zoom} / \Delta \text{Resolution} = \log_4(7) \approx 1.4037$$

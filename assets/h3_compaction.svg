@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 480" width="100%" role="img" aria-label="H3 hierarchical compaction: complete 7-to-1 sibling merge, partial groups kept fine, and compaction_budget_mb early flush" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>H3 hierarchical compaction: complete 7-to-1 sibling merge, partial groups kept fine, and compaction_budget_mb early flush</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="480" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.30"/></pattern>
+</defs>
+<rect x="20" y="18" width="320" height="444" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="32" width="166" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="116.8" y="46.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">COMPLETE GROUP · 7 → 1</text>
+<text x="34.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Full sibling group compacts</text>
+<text x="34.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">7 present children merge into 1 parent row</text>
+<rect x="38" y="116" width="284" height="224" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<polygon points="111.05,244.29 101.15,232.86 106.10,218.57 120.95,215.71 130.85,227.14 125.90,241.43" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="116.0" y="233.5" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<polygon points="135.79,252.86 125.90,241.43 130.85,227.14 145.69,224.29 155.59,235.71 150.64,250.00" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="140.7" y="242.1" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<polygon points="116.00,270.00 106.10,258.57 111.05,244.29 125.90,241.43 135.79,252.86 130.85,267.14" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="120.9" y="259.2" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3</text>
+<polygon points="91.26,261.43 81.36,250.00 86.31,235.71 101.15,232.86 111.05,244.29 106.10,258.57" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="96.2" y="250.6" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
+<polygon points="86.31,235.71 76.41,224.29 81.36,210.00 96.21,207.14 106.10,218.57 101.15,232.86" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="91.3" y="224.9" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5</text>
+<polygon points="106.10,218.57 96.21,207.14 101.15,192.86 116.00,190.00 125.90,201.43 120.95,215.71" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="111.1" y="207.8" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">6</text>
+<polygon points="130.85,227.14 120.95,215.71 125.90,201.43 140.74,198.57 150.64,210.00 145.69,224.29" fill="#38bdf8" fill-opacity="0.24" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="135.8" y="216.4" font-size="8.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">7</text>
+<text x="116.0" y="142.0" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">7/7 children (res r)</text>
+<line x1="164.0" y1="230" x2="202.0" y2="230" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrowEmerald)"/>
+<rect x="163.0" y="207.3" width="38.1" height="16.0" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="182.0" y="218.0" font-size="9.5" font-weight="700" fill="#34d399" text-anchor="middle">merge</text>
+<polygon class="cell" points="248.00,270.00 213.36,250.00 213.36,210.00 248.00,190.00 282.64,210.00 282.64,250.00" fill="#34d399" fill-opacity="0.30" stroke="#34d399" stroke-width="2.2"/>
+<text x="248.0" y="234.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">res r−1</text>
+<text x="248.0" y="142.0" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">1 parent row</text>
+<text x="180.0" y="326.0" font-size="10" font-weight="500" fill="#94a3b8" text-anchor="middle">logical union of 7 children (not re-indexed)</text>
+<text x="38.0" y="364.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Cuts output rows up to <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">7×</tspan> in uniform interiors.</text>
+<text x="38.0" y="383.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Omits <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">h3_hex</tspan> and rejects adjacent requested</text>
+<text x="38.0" y="402.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">resolutions (which would duplicate parent ids).</text>
+<rect x="360" y="18" width="320" height="444" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="374" y="32" width="186" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="467.0" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">PARTIAL GROUP · KEPT FINE</text>
+<text x="374.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Incomplete group stays fine</text>
+<text x="374.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">coastline, NoData or bbox edge leaves &lt; 7 children</text>
+<rect x="378" y="116" width="284" height="224" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<polygon points="513.07,254.00 499.22,238.00 506.14,218.00 526.93,214.00 540.78,230.00 533.86,250.00" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="520.0" y="237.5" font-size="9" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ok</text>
+<polygon points="547.71,266.00 533.86,250.00 540.78,230.00 561.57,226.00 575.43,242.00 568.50,262.00" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="554.6" y="249.5" font-size="9" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ok</text>
+<polygon points="520.00,290.00 506.14,274.00 513.07,254.00 533.86,250.00 547.71,266.00 540.78,286.00" fill="url(#hatchMuted)" stroke="#475569" stroke-width="1.2" stroke-dasharray="3 2"/>
+<text x="526.9" y="273.5" font-size="11" font-weight="700" fill="#94a3b8" text-anchor="middle">∅</text>
+<polygon points="485.36,278.00 471.50,262.00 478.43,242.00 499.22,238.00 513.07,254.00 506.14,274.00" fill="url(#hatchMuted)" stroke="#475569" stroke-width="1.2" stroke-dasharray="3 2"/>
+<text x="492.3" y="261.5" font-size="11" font-weight="700" fill="#94a3b8" text-anchor="middle">∅</text>
+<polygon points="478.43,242.00 464.57,226.00 471.50,206.00 492.29,202.00 506.14,218.00 499.22,238.00" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="485.4" y="225.5" font-size="9" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ok</text>
+<polygon points="506.14,218.00 492.29,202.00 499.22,182.00 520.00,178.00 533.86,194.00 526.93,214.00" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="513.1" y="201.5" font-size="9" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ok</text>
+<polygon points="540.78,230.00 526.93,214.00 533.86,194.00 554.64,190.00 568.50,206.00 561.57,226.00" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="547.7" y="213.5" font-size="9" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ok</text>
+<polygon points="520.00,290.00 471.50,262.00 471.50,206.00 520.00,178.00 568.50,206.00 568.50,262.00" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="5 4"/>
+<rect x="400.0" y="129.0" width="240.0" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1"/>
+<text x="520.0" y="140.0" font-size="9.8" font-weight="700" fill="#38bdf8" text-anchor="middle">5 of 7 children present → emit 5 children</text>
+<text x="520.0" y="326.0" font-size="10" font-weight="500" fill="#94a3b8" text-anchor="middle">never fabricates coverage over NoData / ocean</text>
+<text x="378.0" y="364.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Missing siblings keep the group at fine resolution.</text>
+<text x="378.0" y="383.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Refused with <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">nodata_policy=emit</tspan> and with</text>
+<text x="378.0" y="402.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">partitioned scans (siblings may span partitions).</text>
+<rect x="700" y="18" width="320" height="444" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="714" y="32" width="179" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="803.6" y="46.5" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">OPT-IN CAP · BOUNDED RAM</text>
+<text x="714.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">compaction_budget_mb flush</text>
+<text x="714.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">caps pending sibling groups without data loss</text>
+<rect x="718" y="116" width="284" height="224" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="732.0" y="138.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="start">Pending sibling-group map</text>
+<rect x="732" y="146" width="256" height="16" rx="4" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<rect x="732" y="146" width="220.2" height="16" rx="4" fill="#fbbf24" fill-opacity="0.45"/>
+<line x1="936.8" y1="142" x2="936.8" y2="166" stroke="#fb7185" stroke-width="2"/>
+<text x="932.8" y="158.0" font-size="8.8" font-weight="700" fill="#fb7185" text-anchor="end">budget cap</text>
+<rect x="732" y="180" width="256" height="36" rx="6" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+<text x="742.0" y="195.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Group A</text>
+<circle cx="804" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="819" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="834" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="849" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="864" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="879" cy="192" r="4.5" fill="#fbbf24" fill-opacity="0.75" stroke="#fbbf24" stroke-width="1.1"/>
+<circle cx="894" cy="192" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<text x="742.0" y="209.0" font-size="9.4" font-weight="600" fill="#fbbf24" text-anchor="start">6/7 · nearest done → flush 6 children</text>
+<rect x="732" y="226" width="256" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="742.0" y="241.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Group B</text>
+<circle cx="804" cy="238" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="819" cy="238" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="834" cy="238" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="849" cy="238" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="864" cy="238" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="879" cy="238" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="894" cy="238" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<text x="742.0" y="255.0" font-size="9.4" font-weight="500" fill="#94a3b8" text-anchor="start">4/7 · wait for remaining 3</text>
+<rect x="732" y="272" width="256" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="742.0" y="287.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Group C</text>
+<circle cx="804" cy="284" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="819" cy="284" r="4.5" fill="#38bdf8" fill-opacity="0.75" stroke="#38bdf8" stroke-width="1.1"/>
+<circle cx="834" cy="284" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="849" cy="284" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="864" cy="284" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="879" cy="284" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<circle cx="894" cy="284" r="4.5" fill="#0f172a" fill-opacity="1.0" stroke="#475569" stroke-width="1.1"/>
+<text x="742.0" y="301.0" font-size="9.4" font-weight="500" fill="#94a3b8" text-anchor="start">2/7 · wait for remaining 5</text>
+<text x="860.0" y="326.0" font-size="10" font-weight="600" fill="#34d399" text-anchor="middle">zero samples dropped or duplicated on flush</text>
+<text x="718.0" y="364.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Past <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">compaction_budget_mb</tspan>, nearly full groups</text>
+<text x="718.0" y="383.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">emit as children so pending RAM stays capped.</text>
+<text x="718.0" y="402.0" font-size="11.4" font-weight="500" fill="#94a3b8" text-anchor="start">Unset = deterministic, unbounded pending map.</text>
+</svg>

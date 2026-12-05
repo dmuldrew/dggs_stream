@@ -22,6 +22,9 @@ dggs_stream's throughput and memory profile come from seven principles:
 Pixel coordinate handling, mosaic overlap rules, and the GeoParquet exporter are covered under [Correctness and Output Design](#correctness-and-output-design).
 
 ## 1. Southernmost Scan-Line Horizon Eviction
+
+![Left: north-up WGS84 scan moving south across chunks 0 to 7, with cells strictly north of the scan horizon (Lat_south > Lat_horizon) evicted in emerald, the one-cell frontier straddling the horizon retained in amber, and unread chunks below. Right: real EPSG:5070 CONUS Albers equal-area conic parallels curving across a horizontal raster row whose ends sit 3.0° further south than its 43.2°N centre; under a latitude rule east and west edge cells stay trapped for ~11,255 rows (at 30 m) and spill, whereas row-space eviction (eviction_space) seals every cell above the horizontal row horizon immediately.](../assets/horizon_eviction.svg)
+
 A cell is complete only when its certified south-latitude bound exceeds the
 maximum certified north-latitude bound of all remaining chunks. This supports
 rotated grids and curved cell edges without assuming scanline order alone is
@@ -93,6 +96,8 @@ Every engine (DuckDB, DataFusion, PostgreSQL, Python/Polars, CLI) drives the sam
 
 ## 5. Bounded Prefetch & Decode Pipeline
 
+![Top (Pillar 2): 24 contiguous scanline pixels across three cells (9 in Cell A, 8 in Cell B, 7 in Cell C) update Welford statistics in CPU registers with zero hash lookups during each run, flushing only 3 batched updates into the active horizon FxHashMap. Bottom (Pillar 5): zero-copy memmap2 or S3 range inputs feed W parallel decode workers that push directly into an in-order ring buffer (OrderedPrefetchQueue, capacity C) with not_full backpressure; the consumer drains batches of size B and returns chunk vectors through DecodeBudget / DecodingBufferPool (idle pool P) under decode_budget_bytes.](../assets/run_accumulation_and_prefetch.svg)
+
 ### Zero-Copy `memmap2` Reads
 Local GeoTIFF files are accessed via virtual memory mapping rather than standard read syscalls:
 - **Userspace Virtual Memory**: `MmapFile` maps files into userspace virtual memory with `memmap2`. Chunk byte slices (`&[u8]`) are referenced directly from the memory map without intermediate kernel-to-userspace copying.
@@ -122,6 +127,9 @@ High-resolution continental datasets (such as CONUS 30m) require decompressing t
 - **Strict Retention Bound & Minimized Allocation Churn**: Once the downstream consumer finishes processing a chunk batch, allocated buffers are returned to the pool via `recycle_batch()`. If the pool has reached its configured capacity, excess buffers are immediately dropped. The limit counts buffers, not bytes: differently sized chunks can retain different amounts of storage. Reuse minimizes allocation churn but does not guarantee zero allocations.
 
 ## 6. Coalesced Cloud Range Reads
+
+![Top: striped projected GeoTIFF versus a 512×512 tiled WGS84 COG over the same coastline and ROI bbox, showing wide strips forcing wasted ocean and out-of-ROI decoding with cold cache locality while tiled WGS84 reads only the 12 intersecting tiles, skips 30 sparse ocean tiles in 0 ms, and prunes 30 out-of-ROI tiles. Bottom: remote HTTP/S3 COG byte ribbon showing an initial 16 KB header/IFD request and adjacent needed tiles within the 32 KiB gap merged into two coalesced HTTP Range requests instead of five round trips.](../assets/raster_layout_locality.svg)
+
 Streams Cloud-Optimized GeoTIFFs directly from HTTP/HTTPS endpoints or AWS S3 buckets without copying the entire multi-gigabyte file to local disk:
 - **Sparse Header Indexing**: Reads the TIFF header, Image File Directories (IFDs), and embedded GeoKey tags in a single initial 16 KB byte-range request.
 - **Spatial Request Coalescing**: Consecutive or proximate chunk byte ranges within the same spatial region are automatically coalesced into single combined HTTP range requests, drastically cutting HTTP round-trip latency and AWS S3 request costs.
@@ -145,6 +153,9 @@ absolute pixel positions. Coordinates do not accumulate through repeated
 longitude additions, so changing run lengths cannot alter pixel coordinates.
 
 ### Multi-File Raster Mosaics & Voronoi Cutline Partitioning
+
+![Three panels over the same two overlapping GeoTIFF tiles (Tile A and Tile B, sharing 24 overlap pixels). Left (cutline, default): the perpendicular Voronoi bisector equidistant from both tile centres splits the 24 overlap pixels evenly (12 to A, 12 to B) with zero double-counting. Middle (first): Tile A takes all 24 overlap pixels by file-list order and Tile B's overlap pixels are skipped. Right (average): both tiles contribute all 24 overlap pixels to a running average. A bottom note highlights PrefetchedMosaicReader interleaving chunks from all tiles North to South to preserve horizon eviction.](../assets/mosaic_overlap_rules.svg)
+
 Large geospatial datasets are frequently distributed across tiled collections of adjacent or overlapping GeoTIFF files (e.g., Sentinel-2 granules, national DEM tiles, LANDFIRE map zones):
 - **Unified Stream Ingestion**: `h3_raster_continuous_aggregate` and `h3_raster_categorical_aggregate` accept glob patterns (e.g. `'tiles/*.tif'`), comma-delimited file lists, or GDAL VRT XML files.
 - **Globally Latitude-Interleaved Streaming**: `PrefetchedMosaicReader` coordinates chunks across all constituent tiles, yielding chunks in global North-to-South scanline order to maintain horizon eviction guarantees across the entire mosaic.
@@ -166,6 +177,9 @@ Exporting aggregated hexagonal grids to standard GIS formats traditionally requi
 This section outlines fundamental geodetic assumptions, error budgets, and numerical precision considerations across the dggs_stream processing pipeline.
 
 ### Pixel Counts vs. Physical Ground Area
+
+![Left: relative pixel ground area from 0° to 75°N comparing equal-area projections (constant 100%), EPSG:4326 (cos φ, dropping to 50% at 60°N), and EPSG:3857 Web Mercator (cos² φ, dropping to 25% at 60°N), plus true-scale 0.1° × 0.1° WGS84 footprints shrinking from 123.1 km² at 0°N to 62.2 km² at 60°N and 32.3 km² at 75°N. Right: how ground_area = true integrates densities over exact WGS84 ellipsoidal m² (10 pixels of 100 people/km² equals 123,091 people at 0°N vs 62,168 at 60°N) and emits retained_area_m2, area_weighted_sum, area_weighted_mean and pixel_count.](../assets/latitudinal_pixel_area.svg)
+
 The `count` and `sum` statistics emitted by all aggregators represent discrete counts of sampled raster pixels (or fractional sample weights when supersampling is enabled), **not physical surface areas** in square meters:
 - **EPSG:4326 (Plate Carrée / WGS84)**: Rasters with constant degree cell spacing exhibit a $\cos \phi$ ground area distortion (where $\phi$ is latitude). A $0.01^\circ \times 0.01^\circ$ pixel covers $\approx 1.23\text{ km}^2$ at the equator but only $\approx 0.61\text{ km}^2$ at $60^\circ\text{ N}$. Aggregated `sum` values on EPSG:4326 inputs reflect pixel sums rather than true surface integrals.
 - **EPSG:3857 (Web Mercator)**: Conformal planar grid cells expand by $1 / \cos \phi$ in linear dimensions, causing pixel ground area to scale as $\cos^2 \phi$ relative to projected planar area.

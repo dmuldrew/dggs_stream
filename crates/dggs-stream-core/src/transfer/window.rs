@@ -127,6 +127,25 @@ impl ChunkCache {
             .sum()
     }
 
+    /// Sample decoded memory alongside the prefetcher. Native cache entries
+    /// keep their prefetch charges, while widened planes are separate allocations.
+    pub(in crate::transfer) fn decoded_bytes(
+        &self,
+        prefetcher: Option<&PrefetchedChunkReader>,
+    ) -> usize {
+        let Some(pf) = prefetcher else {
+            return self.held_bytes_beyond(None);
+        };
+        let widened: usize = self
+            .chunks
+            .values()
+            .filter(|chunk| matches!(chunk, CachedChunk::DenseF64 { .. }))
+            .map(CachedChunk::byte_size)
+            .sum();
+        pf.peak_decoded_bytes()
+            .max(widened + pf.charged_decoded_bytes())
+    }
+
     /// Forget every chunk (when moving to another tile).
     pub fn clear(&mut self) {
         self.clear_and_recycle(None);
@@ -763,10 +782,10 @@ impl RowWindow {
                             crate::run_profile::Counter::Chunks,
                             tile.reader.physical_chunks_present(index),
                         );
-                        profile.count(
-                            crate::run_profile::Counter::DecodedBytes,
-                            decoded_buffer_bytes(&data) as u64,
-                        );
+                        let bytes = decoded_buffer_bytes(&data) as u64;
+                        profile.count(crate::run_profile::Counter::DecodedBytes, bytes);
+                        // Even a chunk immediately discarded as all-NoData was decoded.
+                        profile.peak(crate::run_profile::Counter::PeakDecodedBytes, bytes);
                     }
                     (bounds, data)
                 };

@@ -39,8 +39,9 @@ pub(super) struct CellCoverage {
 
 #[derive(Default)]
 pub(super) enum CellOutcome<A> {
-    NoDataOnly {
+    Skipped {
         end_row: i64,
+        nodata_fast_path: bool,
     },
     #[default]
     Failed,
@@ -913,8 +914,18 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     let mut rings = ProjectedRings::default();
     let (copies, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
         CellRings::Ready { copies, end_row } => (copies, end_row),
-        CellRings::NoData { end_row } => return CellOutcome::NoDataOnly { end_row },
-        CellRings::Empty => return CellOutcome::NoDataOnly { end_row: i64::MIN },
+        CellRings::NoData { end_row } => {
+            return CellOutcome::Skipped {
+                end_row,
+                nodata_fast_path: true,
+            }
+        }
+        CellRings::Empty { end_row } => {
+            return CellOutcome::Skipped {
+                end_row,
+                nodata_fast_path: false,
+            }
+        }
         CellRings::Pole => return CellOutcome::Pole,
         CellRings::Failed => return CellOutcome::Failed,
     };
@@ -949,7 +960,10 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     }
 
     if !state.touched || (check_data && !state.acc.has_samples()) {
-        return CellOutcome::NoDataOnly { end_row };
+        return CellOutcome::Skipped {
+            end_row,
+            nodata_fast_path: false,
+        };
     }
     CellOutcome::Accumulated {
         end_row,

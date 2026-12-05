@@ -96,6 +96,8 @@ table functions registered through its C API cannot take an optional positional 
 
 On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 
+![Three panels explaining H3 hierarchical compaction. Left: when all 7 children of a parent H3 cell are present, compact := true merges them into 1 parent row (up to 7× fewer rows in uniform interiors, omitting h3_hex). Middle: when a coastline, NoData, or bbox edge leaves fewer than 7 children (5 of 7), the group stays emitted as individual children without fabricating coverage. Right: when compaction_budget_mb is set and pending sibling groups hit the cap, the groups nearest completion flush early as individual children with zero samples dropped or duplicated.](../assets/h3_compaction.svg)
+
 ### Output Schema
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
@@ -148,6 +150,8 @@ polar caps closed along the map's top or bottom edge. Cells lying wholly beyond 
 Mercator's ±85.05° limit flatten onto that edge.
 
 ### Single-pass multi-band output
+
+![Left: multi-band overlay (bands := 'all') clips each cell–pixel intersection once with Edge-DDA (shared weight w = 0.62) and fans that weight out across Red, Green (independent NoData skip), and NIR accumulators in a single pass. Right: spectral index fusion (formula := 'ndvi') calibrates Red and NIR bands (scale and offset) and computes NDVI in CPU registers directly into cell accumulators without writing an intermediate GeoTIFF.](../assets/multiband_and_spectral.svg)
 
 ```sql
 SELECT h3_index, band_3_mean, band_1_count
@@ -235,6 +239,9 @@ On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can a
 | `histogram_normalize` | `VARCHAR` | `'none'` | `'none'`, `'fraction'` or `'density'` (bins only). |
 
 ### Wide Format Output Schema (`format := 'wide'`, Default)
+
+![Top: three 16-pixel land-cover hexagons showing homogeneous forest (majority_fraction 1.00, shannon_entropy 0.00), a two-class forest–grassland border (0.69, entropy 0.62), and a fragmented 4-class urban mosaic (0.25, max entropy 1.39). Bottom: how the two-class hexagon maps to 1 row in wide format (including a JSON histogram) versus 2 rows in long format (one row per class in the cell).](../assets/categorical_metrics_layouts.svg)
+
 | Column Name | Logical Type | Description |
 | :--- | :--- | :--- |
 | `h3_index` | `UBIGINT` | Native 64-bit unsigned integer H3 cell index. |
@@ -530,6 +537,8 @@ handling and limits below are the same, except that an out-of-range `resolution`
 | `contains_boundary` | `full` | its whole boundary lies inside the polygon | Never overshoots; leaves the most area uncovered | None |
 | `intersects_boundary` | — | any part of it overlaps the polygon | Covers the polygon completely and overshoots the edge | Possible |
 | `covers` | `overlapping` | same as `intersects_boundary` | Complete, even for polygons smaller than a cell | Possible |
+
+![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centres are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
 
 The result sets are nested: `contains_boundary` ⊆ `contains_centroid` ⊆ `intersects_boundary` ⊆
 `covers`. Since h3o 0.11, `intersects_boundary` tests overlap with the whole cell rather than with

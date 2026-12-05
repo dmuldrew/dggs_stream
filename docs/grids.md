@@ -16,6 +16,8 @@ every grid.
 The resolution scales don't line up across grids: "resolution 9" is a different cell size on
 each one. To ask for the same cell size on any grid, use [`auto`](#automatic-resolution).
 
+![Four-panel local comparison of H3, A5, S2 and HEALPix. Top of each panel shows parent-to-child nesting: H3 has 7 rotated hexagons that extend slightly past the parent boundary (approximate), A5 has 4 equal-area pentagons overlapping the parent boundary (approximate), S2 divides into 4 exact cube-face quads linked by a Hilbert curve, and HEALPix divides into 4 exact equal-area diamonds along an iso-latitude ring. Bottom of each panel shows neighbours: H3 has 6 equidistant edge neighbours, A5 has 5 edge-sharing neighbours in an equal-area pentagonal tiling, and S2 and HEALPix each have 4 edge neighbours plus 4 corner-only neighbours.](../assets/grid_nesting_neighbors.svg)
+
 ## A5 index version
 
 A5 uses the 1.0 cell-ID system. IDs generated with A5 0.x can refer to different cells
@@ -88,6 +90,8 @@ passed the cell's southernmost possible point. That bound comes from the edge mo
 pixel area, measured at the raster's centre through its geotransform and CRS. Because it
 targets a size rather than an index, `auto` gives comparable cells on every grid.
 
+![Two ladders of resolutions around one pixel. On S2, A5 and HEALPix, cells grow ×4 per step: for an example raster the rungs are 0.075, 0.3, 1.2 and 4.8 pixels, and auto picks 1.2, which is auto-1. On H3, cells grow ×7 per step: the rungs are 0.086, 0.6, 4.2 and 29 pixels, and auto picks 0.6, which is auto+1. Rungs smaller than a pixel interpolate under transfer = auto; rungs at least a pixel overlay.](../assets/auto_resolution.svg)
+
 Use `auto-finer` for the largest mean cell area at or below the ground pixel area, or
 `auto-coarser` for the smallest at or above it. Both select an exact match. If the grid
 cannot satisfy the requested bound, the error reports the pixel area and the grid’s mean
@@ -124,6 +128,12 @@ resolution and mode on stderr.
 
 ## Poles and the antimeridian
 
+Whether a pole falls inside a cell or on a cell's corner depends on the grid and, for A5 and S2,
+on the resolution. The two cases are handled differently, and every grid has cells crossing the
+antimeridian:
+
+![Top: north-polar views of each grid. H3 has a hexagon holding the pole at every resolution. A5 has a pentagon centred on the pole at resolution 0 and five cells meeting there from resolution 1. S2 has face 2 holding the pole at level 0 and four cells meeting there from level 1. HEALPix has four cells meeting at the pole at every depth. Bottom: a cell holding a pole is written as a polar cap spanning −180° to 180°; a pole vertex becomes two vertices joined along 90°; a cell crossing ±180° is split into two pieces and its bounding box has min_lon greater than max_lon.](../assets/poles_antimeridian.svg)
+
 - **Pole cells.** A pole can sit inside a cell (`GridKind::interior_pole`). That cell's
   bounding box spans every longitude, and its geometry is written as a polar cap.
 - **Pole vertices.** A vertex on a pole has no longitude of its own. `boundary_lng_lat` turns
@@ -149,6 +159,12 @@ grid:
 | `contains_boundary` (`full`) | the whole cell is inside |
 | `intersects_boundary` | the cell overlaps the polygon |
 | `covers` (`overlapping`) | the cell overlaps the polygon, plus the enclosing cell of a polygon smaller than one cell |
+
+![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centres are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
+
+The modes trade coverage against overshoot, and the sets nest: `contains_boundary` ⊆
+`contains_centroid` ⊆ `intersects_boundary` = `covers`. Only the centroid test gives each cell to
+exactly one of two polygons that share an edge.
 
 - **H3** uses `h3o`'s tiler, with geodesic containment.
 - **A5** uses the `a5` crate.

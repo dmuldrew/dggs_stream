@@ -91,6 +91,8 @@ exist in the selected schema fails before any raster is read.
 
 ## Approximate reads from COG overviews
 
+![Left: internal COG overview pyramid (IFD 0 native 30 m through IFD 3 240 m) overlaid to scale against a ~28,000 m² target cell; --overview auto selects IFD 2 (120 m, 6.25% I/O) as the coarsest overview pixel fitting inside the cell while rejecting IFD 3. Right: compatibility rules noting that assign_centers and interpolate read the selected overview, overlay and partitioned scans always stay on native IFD 0, auto resolution/transfer measure native pixels first, and categorical previews require nearest or mode overviews.](../../assets/cog_overview_selection.svg)
+
 ```sh
 dggs-stream-cli jsonl imagery.tif --grid h3 -r 8 --overview auto --columns h3_hex,count,mean
 ```

@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 585" width="100%" role="img" aria-label="Striped projected GeoTIFF versus tiled WGS84 COG locality, ROI pruning and coalesced range reads" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Striped projected GeoTIFF versus tiled WGS84 COG locality, ROI pruning and coalesced range reads</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="585" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.4" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.5" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.6" stroke-opacity="0.45"/></pattern>
+<pattern id="hatchDual" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="9" height="9" fill="#34d399" fill-opacity="0.16"/><line x1="0" y1="0" x2="0" y2="9" stroke="#38bdf8" stroke-width="2.2" stroke-opacity="0.55"/><line x1="4.5" y1="0" x2="4.5" y2="9" stroke="#fbbf24" stroke-width="2.2" stroke-opacity="0.55"/></pattern>
+</defs>
+<rect x="20" y="18" width="490" height="382" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="149" height="22" rx="6" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1"/>
+<text x="110.5" y="47.0" font-size="10.5" font-weight="700" fill="#fb7185" text-anchor="middle">BASELINE · 1× SPEED</text>
+<text x="36.0" y="76.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Striped projected GeoTIFF (e.g. Albers)</text>
+<text x="36.0" y="95.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">wide scanline strips defeat ROI pruning, cache locality and trig</text>
+<defs><clipPath id="clipStrip"><rect x="44.0" y="116.0" width="442.0" height="188.0" rx="8"/></clipPath></defs>
+<rect x="44" y="116" width="442" height="188" rx="8" fill="#0b1526" stroke="#334155" stroke-width="1.2"/>
+<g clip-path="url(#clipStrip)">
+<polygon points="79.36,161.12 141.24,142.32 242.90,138.56 344.56,149.84 415.28,168.64 446.22,206.24 406.44,240.08 326.88,251.36 256.16,266.40 167.76,255.12 105.88,221.28" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<rect x="44" y="116.0" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="44" y="134.8" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="44" y="153.6" width="442" height="18.8" fill="#fb7185" fill-opacity="0.22" stroke="#fb7185" stroke-width="0.9" stroke-opacity="0.7"/>
+<rect x="44" y="172.4" width="442" height="18.8" fill="#fb7185" fill-opacity="0.22" stroke="#fb7185" stroke-width="0.9" stroke-opacity="0.7"/>
+<circle cx="64.0" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="104.2" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="144.4" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="184.6" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="224.8" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="265.0" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="305.2" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="345.4" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="385.6" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="425.8" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<circle cx="466.0" cy="181.8" r="3" fill="#fb7185" fill-opacity="0.85"/>
+<rect x="44" y="191.2" width="442" height="18.8" fill="#fb7185" fill-opacity="0.22" stroke="#fb7185" stroke-width="0.9" stroke-opacity="0.7"/>
+<rect x="44" y="210.0" width="442" height="18.8" fill="#fb7185" fill-opacity="0.22" stroke="#fb7185" stroke-width="0.9" stroke-opacity="0.7"/>
+<rect x="44" y="228.8" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="44" y="247.6" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="44" y="266.4" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="44" y="285.2" width="442" height="18.8" fill="none" stroke="#475569" stroke-width="0.7" stroke-opacity="0.5"/>
+<rect x="247.3" y="168.6" width="123.8" height="56.4" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="6 3"/>
+<rect x="280.0" y="151.1" width="58.4" height="17.0" rx="4" fill="#0f172a" fill-opacity="0.9" stroke="#38bdf8" stroke-width="1"/>
+<text x="309.2" y="162.6" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">ROI bbox</text>
+<rect x="71.1" y="189.3" width="133.8" height="17.0" rx="4" fill="#0f172a" fill-opacity="0.9" stroke="#fb7185" stroke-width="1"/>
+<text x="138.0" y="200.8" font-size="10" font-weight="700" fill="#fb7185" text-anchor="middle">wasted decode &amp; ocean</text>
+<text x="54.0" y="296.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="start">ocean (still stored &amp; decoded in strip)</text>
+</g>
+<text x="44.0" y="326.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Each strip spans the full width: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">4/10 strips</tspan> decode wasted columns.</text>
+<text x="44.0" y="344.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Updates scatter across thousands of cells → <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">cold L1/L2 cache</tspan>.</text>
+<text x="44.0" y="362.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Projected CRS adds per-pixel <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">atan2 / sqrt</tspan> trig on every sample.</text>
+<rect x="530" y="18" width="490" height="382" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="546" y="32" width="184" height="22" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="637.8" y="47.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="middle">OPTIMAL · 4.5×–6× FASTER</text>
+<text x="546.0" y="76.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Tiled WGS84 COG (512 × 512, ZSTD)</text>
+<text x="546.0" y="95.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">localized cache residency, 0 ms sparse ocean skips, zero trig</text>
+<defs><clipPath id="clipTile"><rect x="554.0" y="116.0" width="442.0" height="188.0" rx="8"/></clipPath></defs>
+<rect x="554" y="116" width="442" height="188" rx="8" fill="#0b1526" stroke="#334155" stroke-width="1.2"/>
+<g clip-path="url(#clipTile)">
+<polygon points="589.36,161.12 651.24,142.32 752.90,138.56 854.56,149.84 925.28,168.64 956.22,206.24 916.44,240.08 836.88,251.36 766.16,266.40 677.76,255.12 615.88,221.28" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<rect x="554.0" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="627.7" y="116.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="664.5" y="116.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="701.3" y="116.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="738.2" y="116.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="775.0" y="116.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="811.8" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="848.7" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="885.5" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="922.3" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="959.2" y="116.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="554.0" y="147.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="627.7" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="664.5" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="701.3" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="738.2" y="147.3" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="775.0" y="147.3" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="811.8" y="147.3" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="848.7" y="147.3" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="885.5" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="922.3" y="147.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="959.2" y="147.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="554.0" y="178.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="627.7" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="664.5" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="701.3" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="738.2" y="178.7" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="775.0" y="178.7" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="811.8" y="178.7" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<polygon points="823.25,195.53 817.88,192.43 817.88,186.23 823.25,183.13 828.62,186.23 828.62,192.43" fill="#34d399" fill-opacity="0.5" stroke="#f8fafc" stroke-width="0.9"/>
+<polygon points="837.25,195.53 831.88,192.43 831.88,186.23 837.25,183.13 842.62,186.23 842.62,192.43" fill="#34d399" fill-opacity="0.5" stroke="#f8fafc" stroke-width="0.9"/>
+<polygon points="830.25,206.53 824.88,203.43 824.88,197.23 830.25,194.13 835.62,197.23 835.62,203.43" fill="#34d399" fill-opacity="0.5" stroke="#f8fafc" stroke-width="0.9"/>
+<rect x="848.7" y="178.7" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="885.5" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="922.3" y="178.7" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="959.2" y="178.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="554.0" y="210.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="627.7" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="664.5" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="701.3" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="738.2" y="210.0" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="775.0" y="210.0" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="811.8" y="210.0" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="848.7" y="210.0" width="36.8" height="31.3" fill="#34d399" fill-opacity="0.28" stroke="#34d399" stroke-width="1.4"/>
+<rect x="885.5" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="922.3" y="210.0" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="959.2" y="210.0" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="554.0" y="241.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="241.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="627.7" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="664.5" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="701.3" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="738.2" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="775.0" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="811.8" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="848.7" y="241.3" width="36.8" height="31.3" fill="url(#hatchMuted)" stroke="#475569" stroke-width="0.7" stroke-opacity="0.6"/>
+<rect x="885.5" y="241.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="922.3" y="241.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="959.2" y="241.3" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="554.0" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="590.8" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="627.7" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="664.5" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="701.3" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="738.2" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="775.0" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="811.8" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="848.7" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="885.5" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="922.3" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="959.2" y="272.7" width="36.8" height="31.3" fill="none" stroke="#475569" stroke-width="0.6" stroke-opacity="0.45"/>
+<rect x="757.3" y="168.6" width="123.8" height="56.4" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="6 3"/>
+<rect x="752.3" y="151.1" width="133.8" height="17.0" rx="4" fill="#0f172a" fill-opacity="0.9" stroke="#34d399" stroke-width="1"/>
+<text x="819.2" y="162.6" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">only 12/72 tiles read</text>
+<rect x="586.0" y="190.5" width="128.0" height="17.0" rx="4" fill="#0f172a" fill-opacity="0.9" stroke="#334155" stroke-width="0.8"/>
+<text x="650.0" y="202.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle">30 land tiles pruned</text>
+<text x="564.0" y="296.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="start">30 sparse ocean tiles = 0 bytes (0 ms skip)</text>
+</g>
+<text x="554.0" y="326.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Only <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">12 intersecting tiles</tspan> are read; 30 pruned + 30 sparse skipped.</text>
+<text x="554.0" y="344.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Each 512×512 tile hits a tight cell cluster → <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">L1/L2 cache resident</tspan>.</text>
+<text x="554.0" y="362.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Native WGS84 uses <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">lng += Δlng</tspan> (1-cycle affine step, zero trig).</text>
+<rect x="20" y="418" width="1000" height="152" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="432" width="163" height="22" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="117.5" y="447.0" font-size="10.5" font-weight="700" fill="#38bdf8" text-anchor="middle">REMOTE HTTP / S3 COGS</text>
+<text x="36.0" y="476.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Coalesced cloud range reads (sparse header + merged byte ranges)</text>
+<text x="36.0" y="495.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">adjacent tiles within the 32 KiB coalescing gap merge into single HTTP Range requests (≤ 2 MiB target, 32 MiB budget)</text>
+<rect x="42" y="518" width="956" height="26" rx="5" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+<rect x="42.0" y="518" width="76.5" height="26" rx="4" fill="#38bdf8" fill-opacity="0.32" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="80.2" y="535.0" font-size="9.5" font-weight="700" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Header/IFD</text>
+<rect x="118.5" y="518" width="124.3" height="26" fill="url(#hatchMuted)" stroke="#334155" stroke-width="0.8"/>
+<text x="180.6" y="535.0" font-size="9.5" font-weight="500" fill="#94a3b8" text-anchor="middle">pruned</text>
+<rect x="242.8" y="518" width="86.0" height="26" rx="3" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="1.2"/>
+<text x="285.8" y="535.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Tile 12</text>
+<rect x="328.8" y="520" width="19.1" height="22" fill="#fbbf24" fill-opacity="0.28"/>
+<text x="338.4" y="513.0" font-size="9.5" font-weight="700" fill="#fbbf24" text-anchor="middle">&lt; 32 KiB gap</text>
+<rect x="347.9" y="518" width="86.0" height="26" rx="3" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="1.2"/>
+<text x="390.9" y="535.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Tile 13</text>
+<rect x="434.0" y="520" width="19.1" height="22" fill="#fbbf24" fill-opacity="0.28"/>
+<rect x="453.1" y="518" width="86.0" height="26" rx="3" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="1.2"/>
+<text x="496.1" y="535.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Tile 14</text>
+<rect x="539.1" y="518" width="210.3" height="26" fill="url(#hatchMuted)" stroke="#334155" stroke-width="0.8"/>
+<text x="644.3" y="535.0" font-size="9.5" font-weight="500" fill="#94a3b8" text-anchor="middle">pruned / sparse ocean (skipped)</text>
+<rect x="749.4" y="518" width="86.0" height="26" rx="3" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="1.2"/>
+<text x="792.5" y="535.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Tile 28</text>
+<rect x="835.5" y="520" width="19.1" height="22" fill="#fbbf24" fill-opacity="0.28"/>
+<rect x="854.6" y="518" width="86.0" height="26" rx="3" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="1.2"/>
+<text x="897.6" y="535.0" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Tile 29</text>
+<rect x="940.6" y="518" width="57.4" height="26" fill="url(#hatchMuted)" stroke="#334155" stroke-width="0.8"/>
+<text x="969.3" y="535.0" font-size="9.5" font-weight="500" fill="#94a3b8" text-anchor="middle">EOF</text>
+<path d="M 44.0 549 L 44.0 555 L 116.5 555 L 116.5 549" fill="none" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="80.2" y="568.0" font-size="10.5" font-weight="700" fill="#38bdf8" text-anchor="middle">GET 1: 16 KB</text>
+<path d="M 244.8 549 L 244.8 555 L 537.1 555 L 537.1 549" fill="none" stroke="#34d399" stroke-width="1.5"/>
+<text x="390.9" y="568.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="middle">GET 2: coalesced range (3 tiles in 1 round trip)</text>
+<path d="M 751.4 549 L 751.4 555 L 938.6 555 L 938.6 549" fill="none" stroke="#34d399" stroke-width="1.5"/>
+<text x="845.0" y="568.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="middle">GET 3: coalesced (2 tiles)</text>
+</svg>

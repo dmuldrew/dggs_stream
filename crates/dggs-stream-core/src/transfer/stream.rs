@@ -715,14 +715,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 Counter::PixelsRead,
                 block.rows.len() as u64 * block.cols.len() as u64,
             );
-            let cached_bytes = self.cache.held_bytes_beyond(None) as u64;
-            let prefetcher_bytes = self
-                .prefetcher
-                .as_ref()
-                .map_or(0, |p| p.peak_decoded_bytes() as u64);
             profile.peak(
                 Counter::PeakDecodedBytes,
-                cached_bytes.max(prefetcher_bytes),
+                self.cache.decoded_bytes(self.prefetcher.as_ref()) as u64,
             );
         }
         outcome
@@ -1312,8 +1307,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let mut skipped = 0u64;
             let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| -> Result<()> {
                 match outcome {
-                    CellOutcome::NoDataOnly { end_row } => {
-                        skipped += 1;
+                    CellOutcome::Skipped {
+                        end_row,
+                        nodata_fast_path,
+                    } => {
+                        skipped += u64::from(nodata_fast_path);
                         if let Some(pending) = pending_map.get_mut(&cell) {
                             if block.tile == pending.last_tile {
                                 pending.end_row = Some(end_row);
@@ -1455,6 +1453,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
             return self.record_failures(failures);
         }
 
+        // Time the fused serial clip/accumulate work, pausing the caller's clock
+        // during parallel batches whose worker clocks are summed separately.
+        let profile = self.profile.as_deref();
+        let mut serial_worker = WorkerPhaseGuard::new(profile);
         // Coarse cells are exactly those holding a pixel centre.
         let cells = if coarse {
             let owners = owners_of_block();
@@ -1494,10 +1496,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
                 let batch = &cells[i..cells.len().min(i + OVERLAP_BATCH_CELLS)];
                 prepared.resize_with(batch.len(), Default::default);
+                drop(serial_worker);
                 let mut run_prep = || {
                     prepared.par_iter_mut().zip(batch).for_each_init(
-                        ClipScratch::default,
-                        |scratch, ((end, pixels), &id)| {
+                        || (ClipScratch::default(), WorkerPhaseGuard::new(profile)),
+                        |(scratch, _guard), ((end, pixels), &id)| {
                             pixels.clear();
                             *end = geometry.clip(id, pixels, MAX_PREPARED_OVERLAPS, scratch);
                         },
@@ -1508,6 +1511,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     OverlapParallelism::Ambient => run_prep(),
                     OverlapParallelism::Serial => unreachable!(),
                 }
+                serial_worker = WorkerPhaseGuard::new(profile);
             }
             let before = overlaps.len();
             let clipped_end = match prepared.get_mut(slot) {
@@ -1642,10 +1646,14 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     work.push((cell, pending, &overlaps[start..end]));
                     start = end;
                 }
+                drop(serial_worker);
                 self.overlap_parallelism.install(|| {
-                    work.par_iter_mut()
-                        .for_each(|(_, pending, runs)| accumulate(pending, runs));
+                    work.par_iter_mut().for_each_init(
+                        || WorkerPhaseGuard::new(profile),
+                        |_guard, (_, pending, runs)| accumulate(pending, runs),
+                    );
                 });
+                serial_worker = WorkerPhaseGuard::new(profile);
                 pending_map.extend(work.drain(..).map(|(cell, pending, _)| (cell, pending)));
             }
         } else {
@@ -1655,6 +1663,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 start = end;
             }
         }
+        drop(serial_worker);
         self.record_failures(failures)
     }
 

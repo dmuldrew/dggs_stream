@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="100%" role="img" aria-label="Local parent-child nesting and edge versus corner neighbours across H3, A5, S2 and HEALPix" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Local parent-child nesting and edge versus corner neighbours across H3, A5, S2 and HEALPix</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="580" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.30"/></pattern>
+</defs>
+<rect x="20" y="18" width="235" height="506" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="32" width="152" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="110.0" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">APERTURE 7 · HEXAGON</text>
+<text x="34.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">H3 · Hexagons</text>
+<text x="34.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">6 equidistant neighbours</text>
+<rect x="34" y="108" width="207" height="166" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="44.0" y="125.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NESTING</text>
+<polygon points="131.07,219.57 118.20,204.71 124.63,186.14 143.93,182.43 156.80,197.29 150.37,215.86" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="163.23,230.71 150.37,215.86 156.80,197.29 176.10,193.57 188.97,208.43 182.53,227.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="137.50,253.00 124.63,238.14 131.07,219.57 150.37,215.86 163.23,230.71 156.80,249.29" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="105.33,241.86 92.47,227.00 98.90,208.43 118.20,204.71 131.07,219.57 124.63,238.14" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="98.90,208.43 86.03,193.57 92.47,175.00 111.77,171.29 124.63,186.14 118.20,204.71" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="124.63,186.14 111.77,171.29 118.20,152.71 137.50,149.00 150.37,163.86 143.93,182.43" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="156.80,197.29 143.93,182.43 150.37,163.86 169.67,160.14 182.53,175.00 176.10,193.57" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon class="cell" points="137.50,253.00 92.47,227.00 92.47,175.00 137.50,149.00 182.53,175.00 182.53,227.00" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="5 3"/>
+<rect x="127.5" y="113.8" width="108.5" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1"/>
+<text x="231.0" y="124.0" font-size="9" font-weight="700" fill="#fbbf24" text-anchor="end">7 children · approx</text>
+<defs><clipPath id="clipNbr0"><rect x="34.0" y="286.0" width="207.0" height="154.0" rx="8"/></clipPath></defs>
+<rect x="34" y="286" width="207" height="154" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="44.0" y="303.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NEIGHBOURS</text>
+<g clip-path="url(#clipNbr0)">
+<polygon points="175.61,395.00 156.55,384.00 156.55,362.00 175.61,351.00 194.66,362.00 194.66,384.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="175.6" y2="373.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon points="156.55,428.00 137.50,417.00 137.50,395.00 156.55,384.00 175.61,395.00 175.61,417.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="156.6" y2="406.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon points="118.45,428.00 99.39,417.00 99.39,395.00 118.45,384.00 137.50,395.00 137.50,417.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="118.4" y2="406.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon points="99.39,395.00 80.34,384.00 80.34,362.00 99.39,351.00 118.45,362.00 118.45,384.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="99.4" y2="373.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon points="118.45,362.00 99.39,351.00 99.39,329.00 118.45,318.00 137.50,329.00 137.50,351.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="118.4" y2="340.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon points="156.55,362.00 137.50,351.00 137.50,329.00 156.55,318.00 175.61,329.00 175.61,351.00" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+<line x1="137.5" y1="373.0" x2="156.6" y2="340.0" stroke="#38bdf8" stroke-width="1.0" stroke-opacity="0.55"/>
+<polygon class="cell" points="137.50,395.00 118.45,384.00 118.45,362.00 137.50,351.00 156.55,362.00 156.55,384.00" fill="#38bdf8" fill-opacity="0.48" stroke="#f8fafc" stroke-width="2.0"/>
+<rect x="142.9" y="291.8" width="93.1" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="231.0" y="302.0" font-size="9" font-weight="700" fill="#38bdf8" text-anchor="end">6 edge · all d=1</text>
+</g>
+<text x="36.0" y="460.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Equal area:</text>
+<text x="239.0" y="460.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="end">No (~2× range)</text>
+<text x="36.0" y="478.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Roll-up:</text>
+<text x="239.0" y="478.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="end">Approximate (×7)</text>
+<text x="36.0" y="496.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Best for:</text>
+<text x="239.0" y="496.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="end">Joins &amp; distance</text>
+<rect x="275" y="18" width="235" height="506" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="289" y="32" width="159" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="368.4" y="46.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">APERTURE 4 · PENTAGON</text>
+<text x="289.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">A5 · Pentagons</text>
+<text x="289.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">equal area · 5 edge nbrs</text>
+<rect x="289" y="108" width="207" height="166" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="299.0" y="125.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NESTING</text>
+<polygon points="338.50,220.77 338.50,181.23 365.50,174.00 372.73,201.00 365.50,228.00" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.35" stroke-linejoin="round"/>
+<polygon points="372.73,201.00 412.27,201.00 419.50,174.00 392.50,166.77 365.50,174.00" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.35" stroke-linejoin="round"/>
+<polygon points="412.27,201.00 372.73,201.00 365.50,228.00 392.50,235.23 419.50,228.00" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.35" stroke-linejoin="round"/>
+<polygon points="446.50,181.23 446.50,220.77 419.50,228.00 412.27,201.00 419.50,174.00" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.35" stroke-linejoin="round"/>
+<polygon class="cell" points="352.97,236.29 432.03,236.29 446.50,182.29 392.50,167.82 338.50,182.29" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="5 3"/>
+<rect x="382.5" y="113.8" width="108.5" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1"/>
+<text x="486.0" y="124.0" font-size="9" font-weight="700" fill="#fbbf24" text-anchor="end">4 children · approx</text>
+<defs><clipPath id="clipNbr1"><rect x="289.0" y="286.0" width="207.0" height="154.0" rx="8"/></clipPath></defs>
+<rect x="289" y="286" width="207" height="154" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="299.0" y="303.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NEIGHBOURS</text>
+<g clip-path="url(#clipNbr1)">
+<polygon points="297.86,466.07 327.14,466.07 332.50,446.07 312.50,440.71 292.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="327.14,466.07 297.86,466.07 292.50,486.07 312.50,491.43 332.50,486.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="312.50,440.71 312.50,411.43 332.50,406.07 337.86,426.07 332.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="312.50,411.43 312.50,440.71 292.50,446.07 287.14,426.07 292.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="297.86,386.07 327.14,386.07 332.50,366.07 312.50,360.71 292.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="327.14,386.07 297.86,386.07 292.50,406.07 312.50,411.43 332.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="312.50,360.71 312.50,331.43 332.50,326.07 337.86,346.07 332.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="312.50,331.43 312.50,360.71 292.50,366.07 287.14,346.07 292.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="297.86,306.07 327.14,306.07 332.50,286.07 312.50,280.71 292.50,286.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="327.14,306.07 297.86,306.07 292.50,326.07 312.50,331.43 332.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="352.50,480.71 352.50,451.43 372.50,446.07 377.86,466.07 372.50,486.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="352.50,451.43 352.50,480.71 332.50,486.07 327.14,466.07 332.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="337.86,426.07 367.14,426.07 372.50,406.07 352.50,400.71 332.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="367.14,426.07 337.86,426.07 332.50,446.07 352.50,451.43 372.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="352.50,400.71 352.50,371.43 372.50,366.07 377.86,386.07 372.50,406.07" fill="#34d399" fill-opacity="0.25" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="352.50,371.43 352.50,400.71 332.50,406.07 327.14,386.07 332.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="337.86,346.07 367.14,346.07 372.50,326.07 352.50,320.71 332.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="367.14,346.07 337.86,346.07 332.50,366.07 352.50,371.43 372.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="352.50,320.71 352.50,291.43 372.50,286.07 377.86,306.07 372.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="352.50,291.43 352.50,320.71 332.50,326.07 327.14,306.07 332.50,286.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="377.86,466.07 407.14,466.07 412.50,446.07 392.50,440.71 372.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="407.14,466.07 377.86,466.07 372.50,486.07 392.50,491.43 412.50,486.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="392.50,440.71 392.50,411.43 412.50,406.07 417.86,426.07 412.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="392.50,411.43 392.50,440.71 372.50,446.07 367.14,426.07 372.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="407.14,386.07 377.86,386.07 372.50,406.07 392.50,411.43 412.50,406.07" fill="#34d399" fill-opacity="0.25" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="392.50,360.71 392.50,331.43 412.50,326.07 417.86,346.07 412.50,366.07" fill="#34d399" fill-opacity="0.25" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="392.50,331.43 392.50,360.71 372.50,366.07 367.14,346.07 372.50,326.07" fill="#34d399" fill-opacity="0.25" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="377.86,306.07 407.14,306.07 412.50,286.07 392.50,280.71 372.50,286.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="407.14,306.07 377.86,306.07 372.50,326.07 392.50,331.43 412.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,480.71 432.50,451.43 452.50,446.07 457.86,466.07 452.50,486.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,451.43 432.50,480.71 412.50,486.07 407.14,466.07 412.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="417.86,426.07 447.14,426.07 452.50,406.07 432.50,400.71 412.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="447.14,426.07 417.86,426.07 412.50,446.07 432.50,451.43 452.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,400.71 432.50,371.43 452.50,366.07 457.86,386.07 452.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,371.43 432.50,400.71 412.50,406.07 407.14,386.07 412.50,366.07" fill="#34d399" fill-opacity="0.25" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="417.86,346.07 447.14,346.07 452.50,326.07 432.50,320.71 412.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="447.14,346.07 417.86,346.07 412.50,366.07 432.50,371.43 452.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,320.71 432.50,291.43 452.50,286.07 457.86,306.07 452.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="432.50,291.43 432.50,320.71 412.50,326.07 407.14,306.07 412.50,286.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="457.86,466.07 487.14,466.07 492.50,446.07 472.50,440.71 452.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="487.14,466.07 457.86,466.07 452.50,486.07 472.50,491.43 492.50,486.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="472.50,440.71 472.50,411.43 492.50,406.07 497.86,426.07 492.50,446.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="472.50,411.43 472.50,440.71 452.50,446.07 447.14,426.07 452.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="457.86,386.07 487.14,386.07 492.50,366.07 472.50,360.71 452.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="487.14,386.07 457.86,386.07 452.50,406.07 472.50,411.43 492.50,406.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="472.50,360.71 472.50,331.43 492.50,326.07 497.86,346.07 492.50,366.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="472.50,331.43 472.50,360.71 452.50,366.07 447.14,346.07 452.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="457.86,306.07 487.14,306.07 492.50,286.07 472.50,280.71 452.50,286.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon points="487.14,306.07 457.86,306.07 452.50,326.07 472.50,331.43 492.50,326.07" fill="none" stroke="#475569" stroke-width="0.8" stroke-opacity="0.45"/>
+<polygon class="cell" points="377.86,386.07 407.14,386.07 412.50,366.07 392.50,360.71 372.50,366.07" fill="#34d399" fill-opacity="0.52" stroke="#f8fafc" stroke-width="2.0"/>
+<rect x="408.2" y="291.8" width="82.8" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="486.0" y="302.0" font-size="9" font-weight="700" fill="#34d399" text-anchor="end">5 edge-sharing</text>
+</g>
+<text x="291.0" y="460.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Equal area:</text>
+<text x="494.0" y="460.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="end">Yes, exact</text>
+<text x="291.0" y="478.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Roll-up:</text>
+<text x="494.0" y="478.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="end">Approximate (×4)</text>
+<text x="291.0" y="496.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Best for:</text>
+<text x="494.0" y="496.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="end">Unbiased totals</text>
+<rect x="530" y="18" width="235" height="506" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="544" y="32" width="166" height="21" rx="6" fill="#a78bfa" fill-opacity="0.18" stroke="#a78bfa" stroke-width="1"/>
+<text x="626.8" y="46.5" font-size="10" font-weight="700" fill="#a78bfa" text-anchor="middle">APERTURE 4 · CUBE QUAD</text>
+<text x="544.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">S2 · Cube quads</text>
+<text x="544.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">Hilbert-ordered exact tree</text>
+<rect x="544" y="108" width="207" height="166" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="554.0" y="125.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NESTING</text>
+<rect x="600.5" y="201.0" width="47.0" height="47.0" fill="#a78bfa" fill-opacity="0.22" stroke="#a78bfa" stroke-width="1.4"/>
+<text x="607.5" y="215.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<rect x="600.5" y="154.0" width="47.0" height="47.0" fill="#a78bfa" fill-opacity="0.22" stroke="#a78bfa" stroke-width="1.4"/>
+<text x="607.5" y="168.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<rect x="647.5" y="154.0" width="47.0" height="47.0" fill="#a78bfa" fill-opacity="0.22" stroke="#a78bfa" stroke-width="1.4"/>
+<text x="654.5" y="168.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<rect x="647.5" y="201.0" width="47.0" height="47.0" fill="#a78bfa" fill-opacity="0.22" stroke="#a78bfa" stroke-width="1.4"/>
+<text x="654.5" y="215.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3</text>
+<path d="M 624.0,224.5 L 624.0,177.5 L 671.0,177.5 L 671.0,224.5" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-dasharray="4 3" marker-end="url(#arrowCyan)"/>
+<rect class="cell" x="600.5" y="154.0" width="94.0" height="94.0" fill="none" stroke="#f8fafc" stroke-width="2.2"/>
+<rect x="642.7" y="113.8" width="103.3" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="741.0" y="124.0" font-size="9" font-weight="700" fill="#34d399" text-anchor="end">4 children · exact</text>
+<defs><clipPath id="clipNbr2"><rect x="544.0" y="286.0" width="207.0" height="154.0" rx="8"/></clipPath></defs>
+<rect x="544" y="286" width="207" height="154" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="554.0" y="303.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NEIGHBOURS</text>
+<g clip-path="url(#clipNbr2)">
+<rect x="599.5" y="325.0" width="32.0" height="32.0" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<rect x="599.5" y="357.0" width="32.0" height="32.0" fill="#a78bfa" fill-opacity="0.25" stroke="#a78bfa" stroke-width="1.4"/>
+<rect x="599.5" y="389.0" width="32.0" height="32.0" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<rect x="631.5" y="325.0" width="32.0" height="32.0" fill="#a78bfa" fill-opacity="0.25" stroke="#a78bfa" stroke-width="1.4"/>
+<rect x="631.5" y="389.0" width="32.0" height="32.0" fill="#a78bfa" fill-opacity="0.25" stroke="#a78bfa" stroke-width="1.4"/>
+<rect x="663.5" y="325.0" width="32.0" height="32.0" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<rect x="663.5" y="357.0" width="32.0" height="32.0" fill="#a78bfa" fill-opacity="0.25" stroke="#a78bfa" stroke-width="1.4"/>
+<rect x="663.5" y="389.0" width="32.0" height="32.0" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<rect class="cell" x="631.5" y="357.0" width="32.0" height="32.0" fill="#a78bfa" fill-opacity="0.50" stroke="#f8fafc" stroke-width="2.0"/>
+<rect x="647.8" y="291.8" width="98.2" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="741.0" y="302.0" font-size="9" font-weight="700" fill="#a78bfa" text-anchor="end">4 edge + 4 corner</text>
+</g>
+<text x="546.0" y="460.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Equal area:</text>
+<text x="749.0" y="460.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="end">No (~2.1× range)</text>
+<text x="546.0" y="478.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Roll-up:</text>
+<text x="749.0" y="478.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="end">Exact (×4)</text>
+<text x="546.0" y="496.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Best for:</text>
+<text x="749.0" y="496.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="end">Coverings &amp; roll-ups</text>
+<rect x="785" y="18" width="235" height="506" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="799" y="32" width="152" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="875.0" y="46.5" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">APERTURE 4 · DIAMOND</text>
+<text x="799.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">HEALPix · Diamonds</text>
+<text x="799.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">iso-latitude rings + exact</text>
+<rect x="799" y="108" width="207" height="166" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="809.0" y="125.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NESTING</text>
+<polygon points="902.50,201.00 930.50,226.00 902.50,251.00 874.50,226.00" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="902.5" y="230.0" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<polygon points="930.50,176.00 958.50,201.00 930.50,226.00 902.50,201.00" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="930.5" y="205.0" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<polygon points="874.50,176.00 902.50,201.00 874.50,226.00 846.50,201.00" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="874.5" y="205.0" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<polygon points="902.50,151.00 930.50,176.00 902.50,201.00 874.50,176.00" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="902.5" y="180.0" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3</text>
+<line x1="811" y1="201.0" x2="994" y2="201.0" stroke="#38bdf8" stroke-width="1.1" stroke-dasharray="3 3" stroke-opacity="0.7"/>
+<polygon class="cell" points="902.50,151.00 958.50,201.00 902.50,251.00 846.50,201.00" fill="none" stroke="#f8fafc" stroke-width="2.2"/>
+<rect x="897.7" y="113.8" width="103.3" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="996.0" y="124.0" font-size="9" font-weight="700" fill="#34d399" text-anchor="end">4 children · exact</text>
+<defs><clipPath id="clipNbr3"><rect x="799.0" y="286.0" width="207.0" height="154.0" rx="8"/></clipPath></defs>
+<rect x="799" y="286" width="207" height="154" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="809.0" y="303.0" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NEIGHBOURS</text>
+<g clip-path="url(#clipNbr3)">
+<polygon points="856.50,353.00 879.50,373.00 856.50,393.00 833.50,373.00" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<polygon points="948.50,353.00 971.50,373.00 948.50,393.00 925.50,373.00" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<polygon points="902.50,313.00 925.50,333.00 902.50,353.00 879.50,333.00" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<polygon points="902.50,393.00 925.50,413.00 902.50,433.00 879.50,413.00" fill="#94a3b8" fill-opacity="0.10" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="3 2"/>
+<polygon points="879.50,333.00 902.50,353.00 879.50,373.00 856.50,353.00" fill="#fbbf24" fill-opacity="0.25" stroke="#fbbf24" stroke-width="1.4"/>
+<polygon points="925.50,333.00 948.50,353.00 925.50,373.00 902.50,353.00" fill="#fbbf24" fill-opacity="0.25" stroke="#fbbf24" stroke-width="1.4"/>
+<polygon points="879.50,373.00 902.50,393.00 879.50,413.00 856.50,393.00" fill="#fbbf24" fill-opacity="0.25" stroke="#fbbf24" stroke-width="1.4"/>
+<polygon points="925.50,373.00 948.50,393.00 925.50,413.00 902.50,393.00" fill="#fbbf24" fill-opacity="0.25" stroke="#fbbf24" stroke-width="1.4"/>
+<polygon class="cell" points="902.50,353.00 925.50,373.00 902.50,393.00 879.50,373.00" fill="#fbbf24" fill-opacity="0.50" stroke="#f8fafc" stroke-width="2.0"/>
+<rect x="902.8" y="291.8" width="98.2" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="996.0" y="302.0" font-size="9" font-weight="700" fill="#fbbf24" text-anchor="end">4 edge + 4 corner</text>
+</g>
+<text x="801.0" y="460.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Equal area:</text>
+<text x="1004.0" y="460.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="end">Yes, exact</text>
+<text x="801.0" y="478.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Roll-up:</text>
+<text x="1004.0" y="478.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="end">Exact (×4)</text>
+<text x="801.0" y="496.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">Best for:</text>
+<text x="1004.0" y="496.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="end">Zonal / global</text>
+<rect x="24" y="544" width="13" height="13" rx="3" fill="#f8fafc" fill-opacity="0.28" stroke="#f8fafc" stroke-width="1.5"/>
+<text x="43.0" y="555.0" font-size="11.5" font-weight="600" fill="#94a3b8" text-anchor="start">Parent outline (dashed = non-exact child boundary)</text>
+<rect x="405.0" y="544" width="13" height="13" rx="3" fill="#38bdf8" fill-opacity="0.28" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="424.0" y="555.0" font-size="11.5" font-weight="600" fill="#94a3b8" text-anchor="start">Edge-sharing neighbours</text>
+<rect x="605.1" y="544" width="13" height="13" rx="3" fill="#94a3b8" fill-opacity="0.28" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="624.1" y="555.0" font-size="11.5" font-weight="600" fill="#94a3b8" text-anchor="start">Corner-only neighbours (dashed, d = √2)</text>
+</svg>

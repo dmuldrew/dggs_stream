@@ -450,9 +450,11 @@ pub struct ProfileReport {
     pub rows_serialized: u64,
     pub spill_runs: u64,
     pub forced_compaction_flushes: u64,
+    /// For transfer, estimated inline bytes in pending map entries before block finish.
     pub peak_active_bytes: u64,
     pub peak_decoded_bytes: u64,
     pub peak_compaction_bytes: u64,
+    /// Overlay candidates fast-skipped for all-NoData chunk bounds, counted per block.
     pub cells_skipped: u64,
 }
 

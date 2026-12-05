@@ -1,0 +1,352 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 824" width="100%" role="img" aria-label="Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Overlay modes: weighted, touch count, mass-preserving, ground area, categorical, valid coverage</title>
+<style>.cell { stroke-width: 3px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="824" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<defs><pattern id="nodata" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="#94a3b8" stroke-width="1.6" stroke-opacity="0.7"/></pattern></defs>
+<rect x="20" y="20" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="34" width="68" height="22" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="68.2" y="49.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">DEFAULT</text>
+<text x="34.0" y="80.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Weighted</text>
+<text x="34.0" y="99.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a pixel weighs the share of it inside the cell</text>
+<polygon points="96.00,162.00 64.21,162.00 64.21,158.06 96.00,139.71" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,162.00 96.00,162.00 96.00,139.71 107.41,133.12 138.00,150.79" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,162.00 138.00,150.79 150.60,158.06 150.60,162.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="96.00,162.00 96.00,204.00 64.21,204.00 64.21,162.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,162.00 138.00,204.00 96.00,204.00 96.00,162.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,204.00 138.00,162.00 150.60,162.00 150.60,204.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="96.00,204.00 96.00,226.29 64.21,207.94 64.21,204.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,204.00 138.00,215.21 107.41,232.88 96.00,226.29 96.00,204.00" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="138.00,215.21 138.00,204.00 150.60,204.00 150.60,207.94" fill="#38bdf8" fill-opacity="0.38"/>
+<polygon points="180.00,162.00 150.60,162.00 150.60,158.06 180.00,141.09" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,162.00 180.00,162.00 180.00,141.09 193.79,133.12 222.00,149.41" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,162.00 222.00,149.41 236.99,158.06 236.99,162.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="180.00,162.00 180.00,204.00 150.60,204.00 150.60,162.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,162.00 222.00,204.00 180.00,204.00 180.00,162.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,204.00 222.00,162.00 236.99,162.00 236.99,204.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="180.00,204.00 180.00,224.91 150.60,207.94 150.60,204.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,204.00 222.00,216.59 193.79,232.88 180.00,224.91 180.00,204.00" fill="#fbbf24" fill-opacity="0.38"/>
+<polygon points="222.00,216.59 222.00,204.00 236.99,204.00 236.99,207.94" fill="#fbbf24" fill-opacity="0.38"/>
+<rect x="54.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="138.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="222.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="96.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="180.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="264.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="54.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="138.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="222.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<line x1="54.0" y1="120" x2="54.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="96.0" y1="120" x2="96.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="138.0" y1="120" x2="138.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="180.0" y1="120" x2="180.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="222.0" y1="120" x2="222.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="264.0" y1="120" x2="264.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="306.0" y1="120" x2="306.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="54.0" y1="120.0" x2="306.0" y2="120.0" stroke="#475569" stroke-width="1"/>
+<line x1="54.0" y1="162.0" x2="306.0" y2="162.0" stroke="#475569" stroke-width="1"/>
+<line x1="54.0" y1="204.0" x2="306.0" y2="204.0" stroke="#475569" stroke-width="1"/>
+<line x1="54.0" y1="246.0" x2="306.0" y2="246.0" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="107.41,232.88 64.21,207.94 64.21,158.06 107.41,133.12 150.60,158.06 150.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="107.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
+<polygon class="cell" points="193.79,232.88 150.60,207.94 150.60,158.06 193.79,133.12 236.99,158.06 236.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="193.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
+<rect x="138.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
+<rect x="133.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="144.3" y="187.0" font-size="10" font-weight="800" fill="#38bdf8" text-anchor="middle">0.3</text>
+<rect x="154.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="165.3" y="187.0" font-size="10" font-weight="800" fill="#fbbf24" text-anchor="middle">0.7</text>
+<text x="36.0" y="272.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">16.0° pixel: weight 0.3 in A, 0.7 in B</text>
+<text x="36.0" y="291.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan fill="#38bdf8">A</tspan> count 3.66 px, mean 14.0° · <tspan fill="#fbbf24">B</tspan> 3.66 px, 17.3°</text>
+<text x="36.0" y="320.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">For values that don't scale with area:</text>
+<text x="36.0" y="337.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">temperature, elevation, depth. Read <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">mean</tspan>.</text>
+<text x="36.0" y="354.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#94a3b8">count</tspan> is the overlapped area in pixels.</text>
+<rect x="360" y="20" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="374" y="34" width="191" height="22" rx="6" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1"/>
+<text x="469.4" y="49.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="middle">OVERLAY_WEIGHTED = FALSE</text>
+<text x="374.0" y="80.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Touch count</text>
+<text x="374.0" y="99.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">every pixel touched counts once, whole</text>
+<rect x="394.0" y="120" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<rect x="436.0" y="120" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<polygon points="478.00,120.00 520.00,120.00 478.00,162.00" fill="#38bdf8" fill-opacity="0.4"/>
+<polygon points="520.00,120.00 520.00,162.00 478.00,162.00" fill="#fbbf24" fill-opacity="0.4"/>
+<rect x="520.0" y="120" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="562.0" y="120" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="394.0" y="162" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<rect x="436.0" y="162" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<polygon points="478.00,162.00 520.00,162.00 478.00,204.00" fill="#38bdf8" fill-opacity="0.4"/>
+<polygon points="520.00,162.00 520.00,204.00 478.00,204.00" fill="#fbbf24" fill-opacity="0.4"/>
+<rect x="520.0" y="162" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="562.0" y="162" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="394.0" y="204" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<rect x="436.0" y="204" width="42" height="42" fill="#38bdf8" fill-opacity="0.320"/>
+<polygon points="478.00,204.00 520.00,204.00 478.00,246.00" fill="#38bdf8" fill-opacity="0.4"/>
+<polygon points="520.00,204.00 520.00,246.00 478.00,246.00" fill="#fbbf24" fill-opacity="0.4"/>
+<rect x="520.0" y="204" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="562.0" y="204" width="42" height="42" fill="#fbbf24" fill-opacity="0.320"/>
+<rect x="394.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="436.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="520.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="604.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="394.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<line x1="394.0" y1="120" x2="394.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="436.0" y1="120" x2="436.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="478.0" y1="120" x2="478.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="520.0" y1="120" x2="520.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="562.0" y1="120" x2="562.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="604.0" y1="120" x2="604.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="646.0" y1="120" x2="646.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="120.0" x2="646.0" y2="120.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="162.0" x2="646.0" y2="162.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="204.0" x2="646.0" y2="204.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="246.0" x2="646.0" y2="246.0" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="447.41,232.88 404.21,207.94 404.21,158.06 447.41,133.12 490.60,158.06 490.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="447.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
+<polygon class="cell" points="533.79,232.88 490.60,207.94 490.60,158.06 533.79,133.12 576.99,158.06 576.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="533.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
+<rect x="478.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
+<rect x="473.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="484.3" y="187.0" font-size="11" font-weight="800" fill="#38bdf8" text-anchor="middle">1</text>
+<rect x="494.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="505.3" y="187.0" font-size="11" font-weight="800" fill="#fbbf24" text-anchor="middle">1</text>
+<text x="376.0" y="272.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan fill="#38bdf8">A</tspan> touches 9 pixels · <tspan fill="#fbbf24">B</tspan> touches 9</text>
+<text x="376.0" y="291.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">3 pixels (split squares) count in both cells</text>
+<text x="376.0" y="320.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Did any burned, built or flooded pixel reach</text>
+<text x="376.0" y="337.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">the cell? Read <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">count &gt; 0</tspan> or <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">max</tspan>.</text>
+<text x="376.0" y="354.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Don't add counts across cells: edges repeat.</text>
+<rect x="700" y="20" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="714" y="34" width="162" height="22" rx="6" fill="#a78bfa" fill-opacity="0.18" stroke="#a78bfa" stroke-width="1"/>
+<text x="795.0" y="49.0" font-size="11" font-weight="700" fill="#a78bfa" text-anchor="middle">MASS_PRESERVE = TRUE</text>
+<text x="714.0" y="80.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Mass-preserving</text>
+<text x="714.0" y="99.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a pixel's amount is shared out, not copied</text>
+<rect x="734.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.220"/>
+<rect x="776.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.300"/>
+<rect x="818.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.380"/>
+<rect x="860.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.340"/>
+<rect x="902.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.260"/>
+<rect x="944.0" y="120" width="42" height="42" fill="#a78bfa" fill-opacity="0.180"/>
+<rect x="734.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.280"/>
+<rect x="776.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.420"/>
+<rect x="818.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.460"/>
+<rect x="860.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.400"/>
+<rect x="902.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.300"/>
+<rect x="944.0" y="162" width="42" height="42" fill="#a78bfa" fill-opacity="0.200"/>
+<rect x="734.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.200"/>
+<rect x="776.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.260"/>
+<rect x="818.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.340"/>
+<rect x="860.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.320"/>
+<rect x="902.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.240"/>
+<rect x="944.0" y="204" width="42" height="42" fill="#a78bfa" fill-opacity="0.160"/>
+<rect x="734.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="120.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="776.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="860.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="944.0" y="162.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="734.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="204.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<line x1="734.0" y1="120" x2="734.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="776.0" y1="120" x2="776.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="818.0" y1="120" x2="818.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="860.0" y1="120" x2="860.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="902.0" y1="120" x2="902.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="944.0" y1="120" x2="944.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="986.0" y1="120" x2="986.0" y2="246" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="120.0" x2="986.0" y2="120.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="162.0" x2="986.0" y2="162.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="204.0" x2="986.0" y2="204.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="246.0" x2="986.0" y2="246.0" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="787.41,232.88 744.21,207.94 744.21,158.06 787.41,133.12 830.60,158.06 830.60,207.94" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="873.79,232.88 830.60,207.94 830.60,158.06 873.79,133.12 916.99,158.06 916.99,207.94" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/>
+<rect x="756.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">40</text>
+<rect x="798.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">60</text>
+<rect x="840.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="855.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">80</text>
+<rect x="882.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">70</text>
+<rect x="924.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">50</text>
+<rect x="966.8" y="147.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="156.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">30</text>
+<rect x="756.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">55</text>
+<rect x="798.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">90</text>
+<rect x="882.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">85</text>
+<rect x="924.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">60</text>
+<rect x="966.8" y="189.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="198.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">35</text>
+<rect x="756.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="771.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">35</text>
+<rect x="798.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="813.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">50</text>
+<rect x="840.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="855.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">70</text>
+<rect x="882.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="897.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">65</text>
+<rect x="924.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="939.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">45</text>
+<rect x="966.8" y="231.0" width="17.2" height="13" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="981.0" y="240.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="end">25</text>
+<rect x="780.4" y="114.1" width="14.1" height="17" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="787.4" y="127.1" font-size="13" font-weight="800" fill="#38bdf8" text-anchor="middle">A</text>
+<rect x="866.8" y="114.1" width="14.1" height="17" rx="3" fill="#0f172a" fill-opacity="0.8"/>
+<text x="873.8" y="127.1" font-size="13" font-weight="800" fill="#fbbf24" text-anchor="middle">B</text>
+<rect x="818.0" y="162" width="42" height="42" fill="none" stroke="#f8fafc" stroke-width="2.2" stroke-dasharray="4,3"/>
+<rect x="813.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="824.3" y="187.0" font-size="10" font-weight="800" fill="#38bdf8" text-anchor="middle">30</text>
+<rect x="834.3" y="175.0" width="22" height="15" rx="3" fill="#0f172a" fill-opacity="0.85"/>
+<text x="845.3" y="187.0" font-size="10" font-weight="800" fill="#fbbf24" text-anchor="middle">70</text>
+<text x="716.0" y="272.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">100 people: shares 0.30 + 0.70 = 1, so</text>
+<text x="716.0" y="291.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan fill="#38bdf8">30 go to A</tspan>, <tspan fill="#fbbf24">70 to B</tspan>; none lost, none twice</text>
+<text x="716.0" y="320.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">For amounts per pixel: counts, biomass.</text>
+<text x="716.0" y="337.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Every pixel's shares add to exactly 1, so <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#a78bfa">sum</tspan></text>
+<text x="716.0" y="354.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">over all cells equals the raster's total.</text>
+<rect x="20" y="405" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="419" width="148" height="22" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="107.8" y="434.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="middle">GROUND_AREA = TRUE</text>
+<text x="34.0" y="465.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Ground area</text>
+<text x="34.0" y="484.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">lon/lat pixels shrink toward the poles</text>
+<text x="71.0" y="501.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="middle">in the raster</text>
+<text x="194.0" y="501.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="middle">on the ground (WGS84)</text>
+<rect x="44" y="509" width="54" height="54" fill="#38bdf8" fill-opacity="0.25" stroke="#475569"/>
+<text x="71.0" y="540.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="middle">0.1°</text>
+<line x1="106" y1="536.0" x2="132" y2="536.0" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3,3"/>
+<rect x="140" y="509" width="27.2" height="54" fill="#34d399" fill-opacity="0.3" stroke="#34d399"/>
+<text x="206.0" y="533.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="start">62 km²</text>
+<text x="206.0" y="550.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">at 60° lat</text>
+<rect x="44" y="585" width="54" height="54" fill="#38bdf8" fill-opacity="0.25" stroke="#475569"/>
+<text x="71.0" y="616.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="middle">0.1°</text>
+<line x1="106" y1="612.0" x2="132" y2="612.0" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3,3"/>
+<rect x="140" y="585" width="54.0" height="54" fill="#34d399" fill-opacity="0.3" stroke="#34d399"/>
+<text x="206.0" y="609.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="start">123 km²</text>
+<text x="206.0" y="626.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">at 0° lat</text>
+<text x="36.0" y="657.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">50 people/km² × true area: 6,150 people at</text>
+<text x="36.0" y="676.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">the equator, 3,100 at 60°, from the same pixel value</text>
+<text x="36.0" y="705.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Weights every overlap by its m² on the ellipsoid.</text>
+<text x="36.0" y="722.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">For densities on lon/lat rasters: read <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">area_weighted_sum</tspan></text>
+<text x="36.0" y="739.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">(÷ 10⁶ for per-km²) and <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">area_weighted_mean</tspan>.</text>
+<rect x="360" y="405" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="374" y="419" width="133" height="22" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="440.6" y="434.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">CATEGORICAL SCAN</text>
+<text x="374.0" y="465.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Class areas</text>
+<text x="374.0" y="484.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">each pixel adds its share to its class</text>
+<rect x="394.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="436.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="478.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="520.0" y="505" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="562.0" y="505" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="604.0" y="505" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="394.0" y="547" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="436.0" y="547" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="478.0" y="547" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="520.0" y="547" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="562.0" y="547" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="604.0" y="547" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="394.0" y="589" width="42" height="42" fill="#34d399" fill-opacity="0.280"/>
+<rect x="436.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="478.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="520.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="562.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="604.0" y="589" width="42" height="42" fill="#38bdf8" fill-opacity="0.280"/>
+<rect x="394.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="436.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="520.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="604.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="394.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="478.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="562.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<line x1="394.0" y1="505" x2="394.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="436.0" y1="505" x2="436.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="478.0" y1="505" x2="478.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="520.0" y1="505" x2="520.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="562.0" y1="505" x2="562.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="604.0" y1="505" x2="604.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="646.0" y1="505" x2="646.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="505.0" x2="646.0" y2="505.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="547.0" x2="646.0" y2="547.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="589.0" x2="646.0" y2="589.0" stroke="#475569" stroke-width="1"/>
+<line x1="394.0" y1="631.0" x2="646.0" y2="631.0" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="447.41,617.88 404.21,592.94 404.21,543.06 447.41,518.12 490.60,543.06 490.60,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon class="cell" points="533.79,617.88 490.60,592.94 490.60,543.06 533.79,518.12 576.99,543.06 576.99,592.94" fill="none" stroke="#f8fafc" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="447.4" y="512.1" font-size="13" font-weight="800" fill="#f8fafc" text-anchor="middle">A</text>
+<text x="533.8" y="512.1" font-size="13" font-weight="800" fill="#f8fafc" text-anchor="middle">B</text>
+<text x="376.0" y="657.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">A: <tspan fill="#34d399">forest 2.80 px (76%)</tspan> · <tspan fill="#38bdf8">water 0.87 (24%)</tspan></text>
+<text x="376.0" y="676.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">B: <tspan fill="#34d399">forest 0.21 px (6%)</tspan> · <tspan fill="#38bdf8">water 3.46 (94%)</tspan></text>
+<text x="376.0" y="705.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Class counts become overlapped areas in pixels;</text>
+<text x="376.0" y="722.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">fraction</tspan> is each class's share of the cell.</text>
+<text x="376.0" y="739.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#34d399">■</tspan> forest  <tspan fill="#38bdf8">■</tspan> water pixels · same clip as weighted.</text>
+<rect x="700" y="405" width="320" height="365" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="714" y="419" width="191" height="22" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="809.4" y="434.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="middle">VALID_COVERAGE_THRESHOLD</text>
+<text x="714.0" y="465.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Valid coverage</text>
+<text x="714.0" y="484.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">drop cells mostly covered by NoData</text>
+<rect x="734.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="776.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="818.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="860.0" y="505" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="902.0" y="505" width="42" height="42" fill="url(#nodata)"/>
+<rect x="944.0" y="505" width="42" height="42" fill="url(#nodata)"/>
+<rect x="734.0" y="547" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="776.0" y="547" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="818.0" y="547" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="860.0" y="547" width="42" height="42" fill="url(#nodata)"/>
+<rect x="902.0" y="547" width="42" height="42" fill="url(#nodata)"/>
+<rect x="944.0" y="547" width="42" height="42" fill="url(#nodata)"/>
+<rect x="734.0" y="589" width="42" height="42" fill="url(#nodata)"/>
+<rect x="776.0" y="589" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="818.0" y="589" width="42" height="42" fill="#34d399" fill-opacity="0.180"/>
+<rect x="860.0" y="589" width="42" height="42" fill="url(#nodata)"/>
+<rect x="902.0" y="589" width="42" height="42" fill="url(#nodata)"/>
+<rect x="944.0" y="589" width="42" height="42" fill="url(#nodata)"/>
+<rect x="734.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="505.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="776.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="860.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="944.0" y="547.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="734.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="818.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<rect x="902.0" y="589.0" width="42.0" height="42.0" fill="#f8fafc" fill-opacity="0.055"/>
+<line x1="734.0" y1="505" x2="734.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="776.0" y1="505" x2="776.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="818.0" y1="505" x2="818.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="860.0" y1="505" x2="860.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="902.0" y1="505" x2="902.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="944.0" y1="505" x2="944.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="986.0" y1="505" x2="986.0" y2="631" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="505.0" x2="986.0" y2="505.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="547.0" x2="986.0" y2="547.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="589.0" x2="986.0" y2="589.0" stroke="#475569" stroke-width="1"/>
+<line x1="734.0" y1="631.0" x2="986.0" y2="631.0" stroke="#475569" stroke-width="1"/>
+<polygon class="cell" points="787.41,617.88 744.21,592.94 744.21,543.06 787.41,518.12 830.60,543.06 830.60,592.94" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="787.4" y="512.1" font-size="13" font-weight="800" fill="#34d399" text-anchor="middle">A</text>
+<polygon class="cell" points="873.79,617.88 830.60,592.94 830.60,543.06 873.79,518.12 916.99,543.06 916.99,592.94" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6,4"/>
+<text x="873.8" y="512.1" font-size="13" font-weight="800" fill="#fb7185" text-anchor="middle">B</text>
+<text x="716.0" y="657.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">threshold 0.5: <tspan fill="#34d399">A 94% valid, kept</tspan> · <tspan fill="#fb7185">B 45%, dropped</tspan></text>
+<text x="716.0" y="676.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan fill="#94a3b8">▨</tspan> NoData counts in the denominator only</text>
+<text x="716.0" y="705.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Without it, a cell that is mostly NoData reports</text>
+<text x="716.0" y="722.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a mean from a sliver. Applies on top of any</text>
+<text x="716.0" y="739.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">overlay mode; coverage is measured by area.</text>
+<rect x="24" y="794" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="794" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="24" y="805" width="11" height="11" fill="#f8fafc" fill-opacity="0.02" stroke="#475569" stroke-width="1"/>
+<rect x="35" y="805" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
+<text x="54.0" y="809.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
+<polygon class="cell" points="324.00,816.00 314.47,810.50 314.47,799.50 324.00,794.00 333.53,799.50 333.53,810.50" fill="none" stroke="#f8fafc"/>
+<text x="344.0" y="809.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+</svg>
