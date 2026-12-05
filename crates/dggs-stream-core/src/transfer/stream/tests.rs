@@ -1501,3 +1501,288 @@ fn widened_windows_leave_the_prefetcher_only_the_rest_of_the_budget() {
     assert!(spawn(resident + 3 * chunk, resident));
     assert!(!spawn(resident + 2 * chunk, resident));
 }
+
+fn reference_h3_tiler_bbox(bbox: [f64; 4], resolution: u8, mode: ContainmentMode) -> Vec<u64> {
+    let [west, south, east, north] = bbox;
+    let spans: Vec<(f64, f64)> = if west <= east {
+        vec![(west, east)]
+    } else {
+        vec![(west, 180.0), (-180.0, east)]
+    };
+    let mut cells = Vec::new();
+    let mut part = Vec::new();
+    for (span_west, span_east) in spans {
+        let slices = ((span_east - span_west) / MAX_FILL_LON_SPAN)
+            .ceil()
+            .max(1.0) as u32;
+        for slice in 0..slices {
+            let w = span_west + (span_east - span_west) * f64::from(slice) / f64::from(slices);
+            let e = span_west + (span_east - span_west) * f64::from(slice + 1) / f64::from(slices);
+            if e - w < 1e-12 || north - south < 1e-12 {
+                continue;
+            }
+            if mode == ContainmentMode::Covers {
+                for (lon, lat) in [(w, south), (e, south), (e, north), (w, north)] {
+                    cells.extend(GridKind::H3.cell_at(lat, lon, resolution));
+                }
+            }
+            let wkb = geometry::densified_rectangle_wkb(w, south, e, north, 1);
+            grid_polygon_to_cells_wkb_into(
+                GridKind::H3,
+                &wkb,
+                i64::from(resolution),
+                mode,
+                &mut part,
+            )
+            .unwrap();
+            cells.extend_from_slice(&part);
+        }
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    cells
+}
+
+#[test]
+fn h3_fill_rect_matches_h3o_tiler() {
+    // Pick a pentagon at res 2 and res 5 so pentagon neighborhoods are tested too.
+    let pent = h3o::CellIndex::base_cells()
+        .find(|c| c.is_pentagon())
+        .unwrap();
+    let pent_ll = h3o::LatLng::from(pent);
+
+    let cases: &[(u8, [f64; 4], &str)] = &[
+        (2, [-110.0, 25.0, -70.0, 48.0], "res2_conus"),
+        (
+            2,
+            [
+                pent_ll.lng() - 3.0,
+                (pent_ll.lat() - 3.0).max(-80.0),
+                pent_ll.lng() + 3.0,
+                (pent_ll.lat() + 3.0).min(80.0),
+            ],
+            "res2_pent",
+        ),
+        (5, [-105.5, 39.2, -104.2, 40.3], "res5_colorado"),
+        (8, [-125.0, 39.8, -67.0, 40.0], "res8_wide_thin_conus_strip"),
+        (8, [-100.0001, 40.0001, -100.0000, 40.0002], "res8_subcell"),
+        (8, [179.5, 20.0, -179.5, 20.5], "res8_antimeridian"),
+        (8, [-10.0, 79.5, -9.0, 80.2], "res8_high_lat"),
+        (9, [-105.12, 39.68, -104.92, 39.82], "res9_tile"),
+        (11, [-105.02, 39.73, -104.99, 39.75], "res11_fine"),
+    ];
+
+    for &(res, bbox, label) in cases {
+        for mode in [ContainmentMode::ContainsCentroid, ContainmentMode::Covers] {
+            let got = cells_in_bbox(GridKind::H3, bbox, res, mode).unwrap();
+            let want = reference_h3_tiler_bbox(bbox, res, mode);
+            if got != want {
+                let extra: Vec<u64> = got.iter().filter(|c| !want.contains(c)).copied().collect();
+                let missing: Vec<u64> = want.iter().filter(|c| !got.contains(c)).copied().collect();
+                panic!(
+                    "mismatch for {label} res={res} mode={mode:?}: \
+                     got={} want={} missing={} ({:?}) extra={} ({:?})",
+                    got.len(),
+                    want.len(),
+                    missing.len(),
+                    &missing[..missing.len().min(5)],
+                    extra.len(),
+                    &extra[..extra.len().min(5)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn h3_centroids_on_rectangle_edges_match_tiler() {
+    let cell = h3o::LatLng::new(40.0, -105.0)
+        .unwrap()
+        .to_cell(h3o::Resolution::Nine);
+    let centre = h3o::LatLng::from(cell);
+    let (x, y) = (centre.lng(), centre.lat());
+    for bbox in [
+        [x - 0.01, y - 0.01, x + 0.01, y],
+        [x - 0.01, y, x + 0.01, y + 0.01],
+        [x, y - 0.01, x + 0.01, y + 0.01],
+        [x - 0.01, y - 0.01, x, y + 0.01],
+    ] {
+        let mode = ContainmentMode::ContainsCentroid;
+        assert_eq!(
+            cells_in_bbox(GridKind::H3, bbox, 9, mode).unwrap(),
+            reference_h3_tiler_bbox(bbox, 9, mode),
+            "{bbox:?}"
+        );
+    }
+}
+
+#[test]
+fn long_thin_transfer_box_is_checked_before_subdivision() {
+    for parallelism in [
+        OverlapParallelism::Serial,
+        OverlapParallelism::from_workers(Some(2)).unwrap(),
+    ] {
+        let result = cells_in_bboxes(
+            GridKind::H3,
+            &[[-90.0, 0.0, 90.0, 1e-9]],
+            15,
+            ContainmentMode::Covers,
+            &parallelism,
+        );
+        assert!(
+            matches!(result, Err(DggsStreamError::InvalidParameter(message)) if message.contains("limit"))
+        );
+    }
+}
+
+#[test]
+fn cells_in_bboxes_parallel_matches_serial() {
+    let pool = OverlapParallelism::from_workers(Some(4)).unwrap();
+    let cases: &[(GridKind, u8, &[[f64; 4]])] = &[
+        (
+            GridKind::H3,
+            8,
+            &[[-125.0, 38.0, -100.0, 39.0], [-95.0, 38.0, -70.0, 39.0]],
+        ),
+        (GridKind::S2, 12, &[[-106.0, 39.0, -103.0, 40.5]]),
+        (GridKind::Healpix, 12, &[[-106.0, 39.0, -103.0, 40.5]]),
+        (GridKind::A5, 10, &[[-125.0, 39.8, -67.0, 40.0]]),
+    ];
+
+    for &(grid, res, bboxes) in cases {
+        for mode in [ContainmentMode::ContainsCentroid, ContainmentMode::Covers] {
+            let serial =
+                cells_in_bboxes(grid, bboxes, res, mode, &OverlapParallelism::Serial).unwrap();
+            let ambient =
+                cells_in_bboxes(grid, bboxes, res, mode, &OverlapParallelism::Ambient).unwrap();
+            let dedicated = cells_in_bboxes(grid, bboxes, res, mode, &pool).unwrap();
+            assert!(!serial.is_empty(), "{grid} {res} {mode:?}");
+            assert_eq!(ambient, serial, "ambient mismatch {grid} {res} {mode:?}");
+            assert_eq!(
+                dedicated, serial,
+                "dedicated mismatch {grid} {res} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overlay_skips_nodata_chunks_with_identical_results() {
+    use std::io::Write;
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    // 4 chunk cols x 3 chunk rows (128x96 pixels, 32x32 tiles):
+    // - chunk row 0: completely absent/NoData (sparse + all-NoData)
+    // - chunk row 1: cols 0 and 3 are data; col 1 is sparse absent, col 2 is AllNoData
+    // - chunk row 2: col 0 is AllNoData, cols 1..=2 are data, col 3 is absent
+    let tile = 32u32;
+    let width = 128u32;
+    let height = 96u32;
+    let nodata = -9999.0f32;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+    let mut ifd = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for cr in 0..3u32 {
+        for cc in 0..4u32 {
+            let is_sparse_absent =
+                (cr == 0 && cc < 2) || (cr == 1 && cc == 1) || (cr == 2 && cc == 3);
+            let is_all_nodata =
+                (cr == 0 && cc >= 2) || (cr == 1 && cc == 2) || (cr == 2 && cc == 0);
+            if is_sparse_absent {
+                offsets.push(0u32);
+                counts.push(0u32);
+            } else {
+                let mut payload = Vec::with_capacity((tile * tile * 4) as usize);
+                for lr in 0..tile {
+                    for lc in 0..tile {
+                        let v = if is_all_nodata || (cr == 2 && cc == 2 && lr % 5 == 0) {
+                            nodata
+                        } else {
+                            ((cr * 32 + lr) * 3 + (cc * 32 + lc) + 1) as f32
+                        };
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
+                counts.push(u32::try_from(payload.len()).unwrap());
+            }
+        }
+    }
+    ifd.write_tag(Tag::ImageWidth, width).unwrap();
+    ifd.write_tag(Tag::ImageLength, height).unwrap();
+    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+    ifd.write_tag(Tag::Compression, 1u16).unwrap();
+    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    ifd.write_tag(Tag::TileWidth, tile).unwrap();
+    ifd.write_tag(Tag::TileLength, tile).unwrap();
+    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
+    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
+        .unwrap();
+    ifd.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    ifd.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -122.5, 37.85, 0.0][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::Unknown(42113), "-9999").unwrap();
+    ifd.finish().unwrap();
+    file.flush().unwrap();
+
+    let mosaic = Arc::new(
+        MosaicReader::open(&[file.path().to_path_buf()], None, None, OverlapRule::First).unwrap(),
+    );
+    let mut cfg = MultiResolutionConfig::single(9);
+    cfg.transfer = TransferMode::OVERLAY;
+
+    let mut pruned_stream =
+        TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+    let mut pruned = BTreeMap::new();
+    while pruned_stream
+        .drain_into(256, |_, _, id, acc| {
+            assert!(pruned.insert(id, acc).is_none());
+        })
+        .unwrap()
+        > 0
+    {}
+
+    // Compare against forcing DenseF64 cache so chunk-run pruning is disabled.
+    let mut dense_stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
+    dense_stream.cache = ChunkCache::dense_only();
+    let mut dense = BTreeMap::new();
+    while dense_stream
+        .drain_into(256, |_, _, id, acc| {
+            assert!(dense.insert(id, acc).is_none());
+        })
+        .unwrap()
+        > 0
+    {}
+
+    assert!(!pruned.is_empty());
+    assert!(pruned.keys().eq(dense.keys()));
+    for (id, a) in &pruned {
+        let b = &dense[id];
+        assert!(
+            (a.count - b.count).abs() < 1e-10,
+            "{id:x}: {} vs {}",
+            a.count,
+            b.count
+        );
+        assert!(
+            (a.sum - b.sum).abs() < 1e-8 * b.sum.abs().max(1.0),
+            "{id:x}: {} vs {}",
+            a.sum,
+            b.sum
+        );
+    }
+}
