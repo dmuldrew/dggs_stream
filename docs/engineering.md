@@ -22,6 +22,9 @@ dggs_stream's throughput and memory profile come from seven principles:
 Pixel coordinate handling, mosaic overlap rules, and the GeoParquet exporter are covered under [Correctness and Output Design](#correctness-and-output-design).
 
 ## 1. Southernmost Scan-Line Horizon Eviction
+
+![Left: north-up WGS84 scan moving south across chunks 0 to 7, with cells strictly north of the scan horizon (Lat_south > Lat_horizon) evicted in emerald, the one-cell frontier straddling the horizon retained in amber, and unread chunks below. Right: real EPSG:5070 CONUS Albers equal-area conic parallels curving across a horizontal raster row whose ends sit 3.0° further south than its 43.2°N centre; under a latitude rule east and west edge cells stay trapped for ~11,255 rows (at 30 m) and spill, whereas row-space eviction (eviction_space) seals every cell above the horizontal row horizon immediately.](../assets/horizon_eviction.svg)
+
 A cell is complete only when its certified south-latitude bound exceeds the
 maximum certified north-latitude bound of all remaining chunks. This supports
 rotated grids and curved cell edges without assuming scanline order alone is
@@ -122,6 +125,9 @@ High-resolution continental datasets (such as CONUS 30m) require decompressing t
 - **Strict Retention Bound & Minimized Allocation Churn**: Once the downstream consumer finishes processing a chunk batch, allocated buffers are returned to the pool via `recycle_batch()`. If the pool has reached its configured capacity, excess buffers are immediately dropped. The limit counts buffers, not bytes: differently sized chunks can retain different amounts of storage. Reuse minimizes allocation churn but does not guarantee zero allocations.
 
 ## 6. Coalesced Cloud Range Reads
+
+![Top: striped projected GeoTIFF versus a 512×512 tiled WGS84 COG over the same coastline and ROI bbox, showing wide strips forcing wasted ocean and out-of-ROI decoding with cold cache locality while tiled WGS84 reads only the 12 intersecting tiles, skips 30 sparse ocean tiles in 0 ms, and prunes 30 out-of-ROI tiles. Bottom: remote HTTP/S3 COG byte ribbon showing an initial 16 KB header/IFD request and adjacent needed tiles within the 32 KiB gap merged into two coalesced HTTP Range requests instead of five round trips.](../assets/raster_layout_locality.svg)
+
 Streams Cloud-Optimized GeoTIFFs directly from HTTP/HTTPS endpoints or AWS S3 buckets without copying the entire multi-gigabyte file to local disk:
 - **Sparse Header Indexing**: Reads the TIFF header, Image File Directories (IFDs), and embedded GeoKey tags in a single initial 16 KB byte-range request.
 - **Spatial Request Coalescing**: Consecutive or proximate chunk byte ranges within the same spatial region are automatically coalesced into single combined HTTP range requests, drastically cutting HTTP round-trip latency and AWS S3 request costs.
@@ -145,6 +151,9 @@ absolute pixel positions. Coordinates do not accumulate through repeated
 longitude additions, so changing run lengths cannot alter pixel coordinates.
 
 ### Multi-File Raster Mosaics & Voronoi Cutline Partitioning
+
+![Three panels over the same two overlapping GeoTIFF tiles (Tile A and Tile B, sharing 24 overlap pixels). Left (cutline, default): the perpendicular Voronoi bisector equidistant from both tile centres splits the 24 overlap pixels evenly (12 to A, 12 to B) with zero double-counting. Middle (first): Tile A takes all 24 overlap pixels by file-list order and Tile B's overlap pixels are skipped. Right (average): both tiles contribute all 24 overlap pixels to a running average. A bottom note highlights PrefetchedMosaicReader interleaving chunks from all tiles North to South to preserve horizon eviction.](../assets/mosaic_overlap_rules.svg)
+
 Large geospatial datasets are frequently distributed across tiled collections of adjacent or overlapping GeoTIFF files (e.g., Sentinel-2 granules, national DEM tiles, LANDFIRE map zones):
 - **Unified Stream Ingestion**: `h3_raster_continuous_aggregate` and `h3_raster_categorical_aggregate` accept glob patterns (e.g. `'tiles/*.tif'`), comma-delimited file lists, or GDAL VRT XML files.
 - **Globally Latitude-Interleaved Streaming**: `PrefetchedMosaicReader` coordinates chunks across all constituent tiles, yielding chunks in global North-to-South scanline order to maintain horizon eviction guarantees across the entire mosaic.
