@@ -1052,6 +1052,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let prune_empty = !mass_preserve
             && !coarse
             && A::SUPPORTS_MERGE
+            // These modes must inspect boundaries even where the raster is NoData.
+            && !self.strict_transforms
+            && !A::GROUND_AREA
             && !self.emit_nodata
             && self.coverage_filter.is_none()
             && !A::NEEDS_COVER;
@@ -1456,18 +1459,22 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Time the fused serial clip/accumulate work, pausing the caller's clock
         // during parallel batches whose worker clocks are summed separately.
         let profile = self.profile.as_deref();
-        let mut serial_worker = WorkerPhaseGuard::new(profile);
         // Coarse cells are exactly those holding a pixel centre.
         let cells = if coarse {
+            let timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
             let owners = owners_of_block();
             let mut cells: Vec<u64> = owners.iter().flatten().copied().collect();
             cells.sort_unstable();
             cells.dedup();
+            if let (Some(profile), Some(timer)) = (profile, timer) {
+                timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+            }
             pixel_cells = Some(owners);
             cells
         } else {
             cells
         };
+        let mut serial_worker = WorkerPhaseGuard::new(profile);
         let geometry = OverlayGeometry {
             grid,
             tile,

@@ -170,13 +170,15 @@ struct H3RectPred {
     e: f64,
     n: f64,
     mid_lon: f64,
+    centroid_rect_rad: [f64; 4],
+    span_rad: [f64; 2],
     r_lat: f64,
     r_lon: f64,
     mode: ContainmentMode,
 }
 
 impl H3RectPred {
-    fn new(rect: [f64; 4], resolution: u8, mode: ContainmentMode) -> Self {
+    fn new(rect: [f64; 4], span: [f64; 2], resolution: u8, mode: ContainmentMode) -> Self {
         let [w, s, e, n] = rect;
         let mid_lon = 0.5 * (w + e);
         let r_lat = 1.5 * GridKind::H3.spec().max_cell_radius_deg(resolution);
@@ -188,6 +190,8 @@ impl H3RectPred {
             e,
             n,
             mid_lon,
+            centroid_rect_rad: rect.map(f64::to_radians),
+            span_rad: span.map(f64::to_radians),
             r_lat,
             r_lon,
             mode,
@@ -200,11 +204,15 @@ impl H3RectPred {
         let lat = ll.lat();
         match self.mode {
             ContainmentMode::ContainsCentroid => {
-                if lat < self.s || lat > self.n {
-                    return false;
-                }
-                let lon = unwrap_lon_near(ll.lng(), self.mid_lon);
-                lon >= self.w && lon <= self.e
+                // h3o resolves an exact boundary hit by moving the centroid north
+                // by one epsilon in radians. Internal slice seams stay included.
+                let [w, s, e, n] = self.centroid_rect_rad;
+                let (x, y) = (ll.lng_radians(), ll.lat_radians());
+                x >= w
+                    && x <= e
+                    && x > self.span_rad[0]
+                    && x < self.span_rad[1]
+                    && ((y > s && y < n) || (y == s && y + f64::EPSILON < n))
             }
             ContainmentMode::Covers => {
                 let lon = unwrap_lon_near(ll.lng(), self.mid_lon);
@@ -257,10 +265,11 @@ impl H3RectPred {
     }
 }
 
-/// Zero-allocation H3 rectangle fill matching `h3o::geom::Tiler` without constructing a
+/// Direct H3 rectangle fill matching `h3o::geom::Tiler` without constructing a
 /// WKB `Polygon` or `geo::PreparedGeometry` DE-9IM topology graph.
 fn fill_h3_rect(
     rect: [f64; 4],
+    span: [f64; 2],
     resolution: u8,
     mode: ContainmentMode,
     out: &mut Vec<u64>,
@@ -328,7 +337,7 @@ fn fill_h3_rect(
     }
 
     seen.clear();
-    let pred = H3RectPred::new(rect, resolution, mode);
+    let pred = H3RectPred::new(rect, span, resolution, mode);
     let mut buf = [h3o::CellIndex::first(h3_res); 7];
     let mut outlines: Vec<h3o::CellIndex> = Vec::new();
 
@@ -395,6 +404,7 @@ fn fill_h3_rect(
 }
 
 struct RectFillTask {
+    span: [f64; 2],
     w: f64,
     s: f64,
     e: f64,
@@ -413,6 +423,7 @@ fn fill_rect_task(
 ) -> Result<()> {
     out.clear();
     let RectFillTask {
+        span,
         w,
         s,
         e,
@@ -421,13 +432,6 @@ fn fill_rect_task(
         wkb_north,
         lon_segments,
     } = *task;
-    // A cell that holds the whole rectangle has neither its centre nor an edge
-    // crossing in it, so the fill can miss it; the rectangle's corners are in it.
-    if mode == ContainmentMode::Covers {
-        for (lon, lat) in [(w, s), (e, s), (e, n), (w, n)] {
-            out.extend(grid.cell_at(lat, lon, resolution));
-        }
-    }
     let fill_result = if grid == GridKind::H3
         && resolution >= 2
         && wkb_south > -85.0
@@ -438,37 +442,30 @@ fn fill_rect_task(
             mode,
             ContainmentMode::ContainsCentroid | ContainmentMode::Covers
         ) {
-        let mut h3_part = Vec::new();
-        let res = fill_h3_rect([w, wkb_south, e, wkb_north], resolution, mode, &mut h3_part);
-        if res.is_ok() {
-            out.extend_from_slice(&h3_part);
-        }
-        res
+        fill_h3_rect([w, wkb_south, e, wkb_north], span, resolution, mode, out)
     } else if grid.spec().polygon_fill == PolygonFill::NestedDescent {
-        let mut nested_part = Vec::new();
-        let res = crate::polygon_fill::fill_nested_grid_rect(
+        crate::polygon_fill::fill_nested_grid_rect(
             grid,
             [w, wkb_south, e, wkb_north],
             resolution,
             mode,
-            &mut nested_part,
-        );
-        if res.is_ok() {
-            out.extend_from_slice(&nested_part);
-        }
-        res
+            out,
+        )
     } else {
-        let mut wkb_part = Vec::new();
         let wkb = densified_rectangle_wkb(w, wkb_south, e, wkb_north, lon_segments);
-        let res =
-            grid_polygon_to_cells_wkb_into(grid, &wkb, i64::from(resolution), mode, &mut wkb_part);
-        if res.is_ok() {
-            out.extend_from_slice(&wkb_part);
-        }
-        res
+        grid_polygon_to_cells_wkb_into(grid, &wkb, i64::from(resolution), mode, out)
     };
     match fill_result {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // A cell that holds the whole rectangle has neither its centre nor an edge
+            // crossing in it, so the fill can miss it; the rectangle's corners are in it.
+            if mode == ContainmentMode::Covers {
+                for (lon, lat) in [(w, s), (e, s), (e, n), (w, n)] {
+                    out.extend(grid.cell_at(lat, lon, resolution));
+                }
+            }
+            Ok(())
+        }
         Err(PolygonToCellsError::TooManyCells { estimate, limit }) => {
             Err(DggsStreamError::InvalidParameter(format!(
                 "transfer: a block of the raster holds about {estimate} cells at \
@@ -509,7 +506,7 @@ pub(super) fn cells_in_bboxes(
     }
     let a5_native = grid.spec().polygon_fill == PolygonFill::A5Native;
     let can_parallel = parallelism.can_run_parallel();
-    let max_threads = (parallelism.num_threads() * 2).clamp(4, 32) as u32;
+
     let mut a5_total_slices = 0u64;
     let mut tasks: Vec<RectFillTask> = Vec::new();
 
@@ -537,30 +534,26 @@ pub(super) fn cells_in_bboxes(
         };
         let lat_slices = ((north - south) / max_lat_span).ceil().max(1.0) as u64;
         if a5_native {
-            let lon_total: f64 = spans.iter().map(|(w, e)| e - w).sum();
-            a5_total_slices = a5_total_slices.saturating_add(
-                ((lon_total / max_lon_span).ceil().max(1.0) as u64).saturating_mul(lat_slices),
-            );
+            for &(w, e) in spans {
+                let lon_slices = ((e - w) / max_lon_span).ceil().max(1.0) as u64;
+                a5_total_slices =
+                    a5_total_slices.saturating_add(lon_slices.saturating_mul(lat_slices));
+            }
             if a5_total_slices > MAX_A5_FILL_SLICES {
                 return Err(DggsStreamError::InvalidParameter(format!(
                     "transfer: a block of the raster needs {a5_total_slices} A5 fill slices at \
                      resolution {resolution} (limit {MAX_A5_FILL_SLICES}); use a coarser resolution"
                 )));
             }
-        } else if can_parallel {
-            let min_abs_lat = if south <= 0.0 && north >= 0.0 {
-                0.0
-            } else {
-                south.abs().min(north.abs())
-            };
-            let lon_total: f64 = spans.iter().map(|(w, e)| (e - w).max(0.0)).sum();
-            let est_area_m2 = lon_total
-                * (north - south).max(0.0)
-                * min_abs_lat.to_radians().cos()
-                * (111_320.0_f64 * 111_320.0_f64);
-            let est_cells = est_area_m2 / grid.area_m2(resolution).max(1e-9);
-            if est_cells > (POLYGON_TO_CELLS_MAX_CELLS as f64) * 1.25 {
-                let estimate = est_cells.ceil() as usize;
+        } else {
+            let estimate = spans.iter().fold(0usize, |sum, &(w, e)| {
+                sum.saturating_add(crate::polygon_fill::estimate_cells(
+                    grid,
+                    resolution,
+                    &[w, south, e, north],
+                ))
+            });
+            if estimate > POLYGON_TO_CELLS_MAX_CELLS * 5 / 4 {
                 return Err(DggsStreamError::InvalidParameter(format!(
                     "transfer: a block of the raster holds about {estimate} cells at \
                      resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution"
@@ -586,15 +579,16 @@ pub(super) fn cells_in_bboxes(
 
         for &(span_west, span_east) in spans {
             let base_slices = ((span_east - span_west) / max_lon_span).ceil().max(1.0) as u32;
-            let slices = if !a5_native && can_parallel {
+            let slices = if !a5_native
+                && (grid != GridKind::H3 || (resolution >= 2 && south > -85.0 && north < 85.0))
+            {
                 let est_cells = (span_east - span_west).max(0.0)
                     * (north - south).max(0.0)
                     * cos_min_lat
                     * (111_320.0_f64 * 111_320.0_f64)
                     / grid.area_m2(resolution).max(1e-9);
                 if est_cells >= 4096.0 {
-                    let parallel_slices =
-                        ((est_cells / 2048.0).floor() as u32).clamp(1, max_threads);
+                    let parallel_slices = ((est_cells / 2048.0).floor() as u32).clamp(1, 32);
                     base_slices.max(parallel_slices)
                 } else {
                     base_slices
@@ -628,6 +622,7 @@ pub(super) fn cells_in_bboxes(
                     (s, n, 1)
                 };
                 tasks.push(RectFillTask {
+                    span: [span_west, span_east],
                     w,
                     s,
                     e,
@@ -640,33 +635,44 @@ pub(super) fn cells_in_bboxes(
         }
     }
 
-    let mut cells = if tasks.len() > 1 && can_parallel {
-        let parts: Vec<Vec<u64>> = parallelism.install(|| {
-            tasks
-                .par_iter()
-                .map(|task| {
-                    let mut out = Vec::new();
-                    fill_rect_task(grid, resolution, mode, task, &mut out)?;
-                    Ok(out)
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let total: usize = parts.iter().map(Vec::len).sum();
-        let mut merged = Vec::with_capacity(total);
-        for part in parts {
-            merged.extend_from_slice(&part);
-        }
-        merged
+    let mut cells = Vec::new();
+    let mut part = Vec::new();
+    // Bound the number of live task results, including when pruning yields
+    // thousands of overlapping candidate boxes.
+    let batch_size = if can_parallel {
+        parallelism.num_threads().clamp(1, 32)
     } else {
-        let mut merged = Vec::new();
-        let mut part = Vec::new();
-        for task in &tasks {
-            fill_rect_task(grid, resolution, mode, task, &mut part)?;
-            merged.extend_from_slice(&part);
-        }
-        merged
+        1
     };
-
+    for batch in tasks.chunks(batch_size) {
+        if batch.len() == 1 {
+            fill_rect_task(grid, resolution, mode, &batch[0], &mut part)?;
+            cells.extend_from_slice(&part);
+        } else {
+            let parts = parallelism.install(|| {
+                batch
+                    .par_iter()
+                    .map(|task| {
+                        let mut part = Vec::new();
+                        fill_rect_task(grid, resolution, mode, task, &mut part)?;
+                        Ok(part)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            for part in parts {
+                cells.extend(part);
+            }
+        }
+        if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+            cells.sort_unstable();
+            cells.dedup();
+            if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "transfer: a block of the raster holds {} cells at resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution", cells.len()
+                )));
+            }
+        }
+    }
     cells.sort_unstable();
     cells.dedup();
     Ok(cells)

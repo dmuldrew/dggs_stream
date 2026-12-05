@@ -3914,6 +3914,15 @@ fn transfer_profile_reports_subphases_and_peak_bytes() {
     let mut cfg = config(GridKind::H3, 9, TransferMode::OVERLAY);
     cfg.profile = Some(profile.clone());
     assert!(scan(&path, &cfg).is_empty());
-    assert!(profile.report().cells_skipped > 0);
+    // The entire NoData window was pruned before any candidate was enumerated.
+    assert_eq!(profile.report().cells_skipped, 0);
+    assert_eq!(profile.report().phase("worker").unwrap().wall_ms, 0.0);
     assert!(profile.report().peak_decoded_bytes > 0);
+
+    // Strict scans still project the candidates so boundary errors can surface.
+    cfg.strict_transforms = true;
+    let strict_profile = RunProfile::new();
+    cfg.profile = Some(strict_profile.clone());
+    assert!(scan(&path, &cfg).is_empty());
+    assert!(strict_profile.report().cells_skipped > 0);
 }

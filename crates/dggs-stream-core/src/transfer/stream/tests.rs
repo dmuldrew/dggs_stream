@@ -1595,6 +1595,47 @@ fn h3_fill_rect_matches_h3o_tiler() {
 }
 
 #[test]
+fn h3_centroids_on_rectangle_edges_match_tiler() {
+    let cell = h3o::LatLng::new(40.0, -105.0)
+        .unwrap()
+        .to_cell(h3o::Resolution::Nine);
+    let centre = h3o::LatLng::from(cell);
+    let (x, y) = (centre.lng(), centre.lat());
+    for bbox in [
+        [x - 0.01, y - 0.01, x + 0.01, y],
+        [x - 0.01, y, x + 0.01, y + 0.01],
+        [x, y - 0.01, x + 0.01, y + 0.01],
+        [x - 0.01, y - 0.01, x, y + 0.01],
+    ] {
+        let mode = ContainmentMode::ContainsCentroid;
+        assert_eq!(
+            cells_in_bbox(GridKind::H3, bbox, 9, mode).unwrap(),
+            reference_h3_tiler_bbox(bbox, 9, mode),
+            "{bbox:?}"
+        );
+    }
+}
+
+#[test]
+fn long_thin_transfer_box_is_checked_before_subdivision() {
+    for parallelism in [
+        OverlapParallelism::Serial,
+        OverlapParallelism::from_workers(Some(2)).unwrap(),
+    ] {
+        let result = cells_in_bboxes(
+            GridKind::H3,
+            &[[-90.0, 0.0, 90.0, 1e-9]],
+            15,
+            ContainmentMode::Covers,
+            &parallelism,
+        );
+        assert!(
+            matches!(result, Err(DggsStreamError::InvalidParameter(message)) if message.contains("limit"))
+        );
+    }
+}
+
+#[test]
 fn cells_in_bboxes_parallel_matches_serial() {
     let pool = OverlapParallelism::from_workers(Some(4)).unwrap();
     let cases: &[(GridKind, u8, &[[f64; 4]])] = &[
