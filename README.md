@@ -120,6 +120,8 @@ A city planning department has two datasets:
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
+![Three panels of a made-up city. Steps 1–3: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each showing its majority class and that class's share. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](assets/readme_example.svg)
+
 Without a shared spatial index, answering this requires an expensive GIS overlay: reprojecting rasters, clipping polygons, rasterizing geometries, and managing gigabytes of temporary scratch files. With dggs_stream, both datasets meet on the H3 hexagonal grid. In DuckDB:
 
 ```sql

@@ -15,7 +15,7 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/auto_resolution.svg``, ``assets/edge_tracing.svg``,
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
-``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``,
+``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``, ``assets/readme_example.svg``,
 ``assets/mode_speed_ratio.svg`` and
 ``assets/accuracy_vs_overlay.svg`` (whose data it reads
 from the tables in ``docs/transfer-modes.md``).
@@ -4493,6 +4493,350 @@ def example_a5_wetland():
     svg.save("example_a5_wetland.svg")
 
 
+# ------------------------------------------------- figure 17: the README's worked example
+
+
+def readme_example():
+    W, H = 1040, 540
+    svg = Svg(
+        W,
+        H,
+        "README worked example: land cover meets census tracts on H3, then canopy near each home",
+        key=True,
+    )
+    cw, ch, top = 320, 500, 20
+    gw, gh = 284, 214
+    pix = 30.0
+    FOREST, DEVELOPED, GRASS, WATER = 41, 22, 71, 11
+    ccol = {FOREST: "#2f9e5b", DEVELOPED: "#64748b", GRASS: "#b5a642", WATER: "#2563eb"}
+    cname = {
+        FOREST: "forest",
+        DEVELOPED: "developed",
+        GRASS: "grassland",
+        WATER: "water",
+    }
+
+    def hashf(i, j):
+        v = math.sin(i * 12.9898 + j * 78.233) * 43758.5453
+        return v - math.floor(v)
+
+    def landcover(x, y):
+        """A made-up city: a river, a wooded park and ridge, streets of developed land."""
+        if abs(y - (0.25 * x + 1500 + 120 * math.sin(x / 300))) < 70:
+            return WATER
+        park = math.hypot(x - 700, y - 650) < 380 or (
+            y < 520 and x > 1500 + 200 * math.sin(y / 260)
+        )
+        trees = math.sin(x / 140) * math.cos(y / 110) > 0.55
+        if park:
+            return FOREST if hashf(int(x // pix), int(y // pix)) < 0.8 else GRASS
+        if trees:
+            return FOREST
+        return GRASS if hashf(int(x // pix) + 7, int(y // pix)) < 0.15 else DEVELOPED
+
+    def shares(poly, classes_at, size):
+        out = {}
+        xs = [q[0] for q in poly]
+        ys = [q[1] for q in poly]
+        for j in range(int(min(ys) // size), int(max(ys) // size) + 1):
+            for i in range(int(min(xs) // size), int(max(xs) // size) + 1):
+                c = clip(poly, i * size, j * size, (i + 1) * size, (j + 1) * size)
+                if len(c) >= 3:
+                    k = classes_at(i, j)
+                    out[k] = out.get(k, 0.0) + area(c)
+        tot = sum(out.values())
+        return {k: v / tot for k, v in out.items()}
+
+    def lc_ij(i, j):
+        return landcover((i + 0.5) * pix, (j + 0.5) * pix)
+
+    def frame(x0, k):
+        ox, oy = x0 + (cw - gw) / 2, top + 100
+        svg.add(
+            f'<clipPath id="rm{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(
+            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+        )
+        svg.add(f'<g clip-path="url(#rm{k})">')
+        return ox, oy
+
+    def draw_landcover(ox, oy, S, x_lo, y_lo, opacity, grid=True):
+        i0, j0 = int(x_lo // pix), int(y_lo // pix)
+        ni, nj = int(gw / S / pix) + 2, int(gh / S / pix) + 2
+        for j in range(j0, j0 + nj):
+            for i in range(i0, i0 + ni):
+                x, y = ox + (i * pix - x_lo) * S, oy + (j * pix - y_lo) * S
+                svg.add(
+                    f'<rect x="{x:.2f}" y="{y:.2f}" width="{pix * S + 0.05:.2f}" height="{pix * S + 0.05:.2f}" fill="{ccol[lc_ij(i, j)]}" fill-opacity="{opacity}"/>'
+                )
+        if grid:
+            gx = ox + (i0 * pix - x_lo) * S
+            gy = oy + (j0 * pix - y_lo) * S
+            pixel_grid(
+                svg, gx, gy, ni, nj, pix * S, stroke=BG, width=0.6, checker=False
+            )
+
+    # ---- (a) steps 1-3: tracts meet land cover on resolution-8 hexagons
+    x0 = 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEPS 1–3",
+        CYAN,
+        "Tracts meet land cover",
+        "both indexed on H3 resolution 8, then joined",
+    )
+    S = 0.115  # px per metre: the panel spans about 2.5 x 1.9 km
+    ox, oy = frame(x0, 0)
+    draw_landcover(ox, oy, S, 0, 0, 0.55, grid=False)
+    R8 = math.sqrt(737_000 / 2.598)  # a resolution-8 hexagon is about 0.74 km²
+    hx = []
+    for row in range(-1, int(gh / S / (1.5 * R8)) + 2):
+        for col in range(-1, int(gw / S / (math.sqrt(3) * R8)) + 2):
+            cx = (
+                120
+                + col * math.sqrt(3) * R8
+                + (math.sqrt(3) * R8 / 2 if row % 2 else 0)
+            )
+            cy = 60 + row * 1.5 * R8
+            hx.append(hexagon(cx, cy, R8))
+    tract = [(420, 260), (1560, 140), (1880, 900), (1320, 1650), (520, 1480)]
+    joined = []
+    for h in hx:
+        if overlap_area(tract, h) > 1e-6:
+            sh = shares(h, lc_ij, pix)
+            maj = max(sh, key=sh.get)
+            joined.append((h, maj, sh[maj]))
+            svg.add(
+                f'<polygon class="cell" points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="{ccol[maj]}" fill-opacity="0.35" stroke="{TEXT}"/>'
+            )
+            cxh = sum(q[0] for q in h) / 6
+            cyh = sum(q[1] for q in h) / 6
+            tag(svg, ox + cxh * S, oy + cyh * S + 4, f"{sh[maj] * 100:.0f}%", 9.5, TEXT)
+        else:
+            svg.add(
+                f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="1" stroke-opacity="0.7"/>'
+            )
+    svg.add(
+        f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in tract])}" fill="none" stroke="{AMBER}" stroke-width="2.4" stroke-dasharray="6,3"/>'
+    )
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 336,
+        [
+            f'<tspan fill="{AMBER}">╌</tspan> a census tract (median income, density)',
+            f"Its hexagons ({code('covers')}: any overlap) join the",
+            "land-cover hexagons on h3_index. Each joined",
+            "row pairs the tract's figures with a hexagon's",
+            "majority class (fill) and its share (number).",
+            "",
+            f"About 820 pixels per 0.74 km² hexagon; {len(joined)} of",
+            "the hexagons shown join this tract.",
+        ],
+        12,
+        17,
+    )
+    y = top + 476
+    lx = x0 + 16
+    for k in (FOREST, DEVELOPED, GRASS, WATER):
+        svg.add(
+            f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
+        )
+        svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
+        lx += 22 + 6.5 * len(cname[k]) + 8
+
+    # ---- (b) step 4: forest share on resolution-12 hexagons by overlay
+    x0 = 20 + cw + 20
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEP 4",
+        EMERALD,
+        "Forest share, a third of a pixel",
+        "resolution-12 hexagons of 307 m², by overlay",
+    )
+    S = 2.3  # px per metre: about 123 x 93 m
+
+    def forest_frac(x_lo, y_lo, w, h):
+        cells = [
+            lc_ij(i, j)
+            for j in range(int(y_lo // pix), int((y_lo + h) // pix) + 1)
+            for i in range(int(x_lo // pix), int((x_lo + w) // pix) + 1)
+        ]
+        return sum(c == FOREST for c in cells) / len(cells)
+
+    # A window on a forest edge, so the shares span 0 to 1.
+    x_lo, y_lo = min(
+        ((x, y) for x in range(0, 2400, 30) for y in range(0, 1800, 30)),
+        key=lambda q: abs(forest_frac(q[0], q[1], gw / S, gh / S) - 0.5),
+    )
+    ox, oy = frame(x0, 1)
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.55)
+    R12 = math.sqrt(307 / 2.598)
+    with_centre = total = 0
+    for row in range(-1, int(gh / S / (1.5 * R12)) + 2):
+        for col in range(-1, int(gw / S / (math.sqrt(3) * R12)) + 2):
+            cx = (
+                x_lo
+                + col * math.sqrt(3) * R12
+                + (math.sqrt(3) * R12 / 2 if row % 2 else 0)
+            )
+            cy = y_lo + row * 1.5 * R12
+            h = hexagon(cx, cy, R12)
+            sh = shares(h, lc_ij, pix)
+            f = sum(v for k, v in sh.items() if k == FOREST)
+            pp = [(ox + (x - x_lo) * S, oy + (y - y_lo) * S) for x, y in h]
+            svg.add(
+                f'<polygon points="{pts(pp)}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.85" stroke="{BG}" stroke-width="1.2"/>'
+            )
+            if 0 <= (cx - x_lo) * S <= gw and 0 <= (cy - y_lo) * S <= gh:
+                total += 1
+                has_centre = any(
+                    inside(h, (i + 0.5) * pix, (j + 0.5) * pix)
+                    for i in range(int((cx - R12) // pix), int((cx + R12) // pix) + 1)
+                    for j in range(int((cy - R12) // pix), int((cy + R12) // pix) + 1)
+                )
+                with_centre += has_centre
+    i0, j0 = int(x_lo // pix), int(y_lo // pix)
+    pixel_grid(
+        svg,
+        ox + (i0 * pix - x_lo) * S,
+        oy + (j0 * pix - y_lo) * S,
+        7,
+        6,
+        pix * S,
+        stroke=TEXT,
+        width=1.4,
+        checker=False,
+    )
+    for j in range(j0, j0 + 6):
+        for i in range(i0, i0 + 7):
+            dot(
+                svg,
+                ox + ((i + 0.5) * pix - x_lo) * S,
+                oy + ((j + 0.5) * pix - y_lo) * S,
+                2.4,
+                TEXT,
+                BG,
+            )
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 336,
+        [
+            "30 m pixels (white lines, centres dotted) under",
+            "hexagons a third of their size, shaded by forest",
+            "share: dark none, green all.",
+            "",
+            "Overlay gives every hexagon its exact class",
+            f"areas. By pixel centres, only {with_centre} of these {total}",
+            "hexagons would hold one; the rest would drop",
+            "out of the join, and every share would be 0 or 1.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (c) steps 5-7: canopy within 100 m of a home
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(
+        x0,
+        top,
+        cw,
+        ch,
+        "STEPS 5–7",
+        AMBER,
+        "Canopy within 100 m of a home",
+        "buffer, polyfill by centre, average",
+    )
+    S = 0.95
+
+    def near_forest(c):
+        ring = [
+            (c[0] + dx, c[1] + dy)
+            for dx in range(-100, 101, 10)
+            for dy in range(-100, 101, 10)
+            if dx * dx + dy * dy <= 10_000
+        ]
+        return sum(landcover(x, y) == FOREST for x, y in ring) / len(ring)
+
+    # A home on a developed street with some trees within 100 m (about a fifth canopy).
+    home_c = min(
+        (
+            (x, y)
+            for x in range(200, 2300, 40)
+            for y in range(200, 1700, 40)
+            if landcover(x, y) == DEVELOPED
+        ),
+        key=lambda c: abs(near_forest(c) - 0.2),
+    )
+    x_lo, y_lo = home_c[0] - gw / S / 2, home_c[1] - gh / S / 2
+    ox, oy = frame(x0, 2)
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.3)
+    buf = [
+        (
+            home_c[0] + 100 * math.cos(math.radians(a)),
+            home_c[1] + 100 * math.sin(math.radians(a)),
+        )
+        for a in range(0, 360, 4)
+    ]
+    forest_vals = []
+    for row in range(-1, int(gh / S / (1.5 * R12)) + 2):
+        for col in range(-1, int(gw / S / (math.sqrt(3) * R12)) + 2):
+            cx = (
+                x_lo
+                + col * math.sqrt(3) * R12
+                + (math.sqrt(3) * R12 / 2 if row % 2 else 0)
+            )
+            cy = y_lo + row * 1.5 * R12
+            if math.hypot(cx - home_c[0], cy - home_c[1]) <= 100:
+                h = hexagon(cx, cy, R12)
+                f = shares(h, lc_ij, pix).get(FOREST, 0.0)
+                forest_vals.append(f)
+                pp = [(ox + (x - x_lo) * S, oy + (y - y_lo) * S) for x, y in h]
+                svg.add(
+                    f'<polygon points="{pts(pp)}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.9" stroke="{BG}" stroke-width="0.8"/>'
+                )
+    svg.add(
+        f'<polygon points="{pts([(ox + (x - x_lo) * S, oy + (y - y_lo) * S) for x, y in buf])}" fill="none" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="6,3"/>'
+    )
+    hb = [
+        (home_c[0] - 9, home_c[1] - 6),
+        (home_c[0] + 9, home_c[1] - 6),
+        (home_c[0] + 9, home_c[1] + 6),
+        (home_c[0] - 9, home_c[1] + 6),
+    ]
+    svg.add(
+        f'<polygon points="{pts([(ox + (x - x_lo) * S, oy + (y - y_lo) * S) for x, y in hb])}" fill="{TEXT}" stroke="{BG}" stroke-width="1.5"/>'
+    )
+    svg.add("</g>")
+    mean_f = sum(forest_vals) / len(forest_vals)
+    svg.lines(
+        x0 + 16,
+        top + 336,
+        [
+            f'<tspan fill="{TEXT}">■</tspan> a home  <tspan fill="{AMBER}">╌</tspan> its 100 m buffer (made in EPSG:5070)',
+            f"The {len(forest_vals)} resolution-12 hexagons whose centre lies",
+            "in the buffer ('contains_centroid'), shaded by",
+            "the forest share from step 4.",
+            "",
+            f'<tspan fill="{TEXT}" font-weight="700">canopy_near_home = {mean_f:.2f}</tspan>, the mean of their',
+            f"shares{' (under 10%: flagged)' if mean_f < 0.10 else ''}; step 7 then averages homes",
+            "per tract. Equal-sized cells make the plain",
+            "mean effectively area-weighted.",
+        ],
+        12,
+        17,
+    )
+    svg.save("readme_example.svg")
+
+
 if __name__ == "__main__":
     overview()
     subpixel_vs_subcell()
@@ -4510,3 +4854,4 @@ if __name__ == "__main__":
     accuracy_chart()
     example_h3_flood()
     example_a5_wetland()
+    readme_example()
