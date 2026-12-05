@@ -1378,7 +1378,7 @@ def raster_layout_locality() -> None:
         (0.85, 0.94, "Tile 29", EMERALD, "read"),
         (0.94, 1.00, "EOF", GRID, "skip"),
     ]
-    for s0, s1, lbl, col, kind in segs:
+    for s0, s1, lbl, _col, kind in segs:
         sx = rx + s0 * rw_bar
         sw = (s1 - s0) * rw_bar
         if kind == "hdr":
