@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 565" width="100%" role="img" aria-label="In-register sequential run accumulation and bounded single-hop prefetch ring buffer" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>In-register sequential run accumulation and bounded single-hop prefetch ring buffer</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="565" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.30"/></pattern>
+</defs>
+<rect x="20" y="18" width="1000" height="232" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="32" width="281" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="174.6" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">PILLAR 2 · IN-REGISTER RUN ACCUMULATION</text>
+<text x="34.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Contiguous equal-cell pixels accumulate in CPU registers (~98% fewer map updates)</text>
+<text x="34.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">every pixel is indexed exactly; Welford stats stay in registers until the cell id changes, then flush once</text>
+<rect x="48.0" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="67.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<rect x="87.3" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="107.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<rect x="126.7" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="146.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<rect x="166.0" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="185.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3</text>
+<rect x="205.3" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="225.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
+<rect x="244.7" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="264.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5</text>
+<rect x="284.0" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="303.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">6</text>
+<rect x="323.3" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="343.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">7</text>
+<rect x="362.7" y="118" width="39.3" height="28" fill="#38bdf8" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.0"/>
+<text x="382.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">8</text>
+<path d="M 50.0 114 L 50.0 109 L 400.0 109 L 400.0 114" fill="none" stroke="#38bdf8" stroke-width="1.6"/>
+<text x="225.0" y="105.0" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">Cell A · 9 contiguous px</text>
+<rect x="54.0" y="162" width="342.0" height="32" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="225.0" y="176.0" font-size="9.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">CPU registers: n=9, mean, M₂, min/max</text>
+<text x="225.0" y="188.5" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="middle">0 hash lookups during run</text>
+<line x1="382.0" y1="194" x2="382.0" y2="205" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+<rect x="316.5" y="193.8" width="46.9" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1"/>
+<text x="340.0" y="204.0" font-size="9" font-weight="700" fill="#38bdf8" text-anchor="middle">1 flush</text>
+<rect x="402.0" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="421.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">9</text>
+<rect x="441.3" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="461.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10</text>
+<rect x="480.7" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="500.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">11</text>
+<rect x="520.0" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="539.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">12</text>
+<rect x="559.3" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="579.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">13</text>
+<rect x="598.7" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="618.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">14</text>
+<rect x="638.0" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="657.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">15</text>
+<rect x="677.3" y="118" width="39.3" height="28" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.0"/>
+<text x="697.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">16</text>
+<path d="M 404.0 114 L 404.0 109 L 714.7 109 L 714.7 114" fill="none" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="559.3" y="105.0" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">Cell B · 8 contiguous px</text>
+<rect x="408.0" y="162" width="302.7" height="32" rx="6" fill="#0f172a" stroke="#fbbf24" stroke-width="1.2"/>
+<text x="559.3" y="176.0" font-size="9.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">CPU registers: n=8, mean, M₂, min/max</text>
+<text x="559.3" y="188.5" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="middle">0 hash lookups during run</text>
+<line x1="696.7" y1="194" x2="696.7" y2="205" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrowAmber)"/>
+<rect x="631.2" y="193.8" width="46.9" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1"/>
+<text x="654.7" y="204.0" font-size="9" font-weight="700" fill="#fbbf24" text-anchor="middle">1 flush</text>
+<rect x="716.7" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="736.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">17</text>
+<rect x="756.0" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="775.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">18</text>
+<rect x="795.3" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="815.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">19</text>
+<rect x="834.7" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="854.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">20</text>
+<rect x="874.0" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="893.7" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">21</text>
+<rect x="913.3" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="933.0" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">22</text>
+<rect x="952.7" y="118" width="39.3" height="28" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.0"/>
+<text x="972.3" y="136.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">23</text>
+<path d="M 718.7 114 L 718.7 109 L 990.0 109 L 990.0 114" fill="none" stroke="#34d399" stroke-width="1.6"/>
+<text x="854.3" y="105.0" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">Cell C · 7 contiguous px</text>
+<rect x="722.7" y="162" width="263.3" height="32" rx="6" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="854.3" y="176.0" font-size="9.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">CPU registers: n=7, mean, M₂, min/max</text>
+<text x="854.3" y="188.5" font-size="9.3" font-weight="500" fill="#94a3b8" text-anchor="middle">0 hash lookups during run</text>
+<line x1="972.0" y1="194" x2="972.0" y2="205" stroke="#34d399" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+<rect x="906.5" y="193.8" width="46.9" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="930.0" y="204.0" font-size="9" font-weight="700" fill="#34d399" text-anchor="middle">1 flush</text>
+<rect x="48" y="208" width="944" height="28" rx="6" fill="#1e293b" stroke="#334155" stroke-width="1.3"/>
+<text x="62.0" y="226.0" font-size="11.2" font-weight="600" fill="#94a3b8" text-anchor="start">Active horizon <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">FxHashMap&lt;u64, CellAccumulator&gt;</tspan> — receives only 3 batched updates for 24 pixels (real 30 m spans: ~98% fewer updates)</text>
+<rect x="20" y="268" width="1000" height="282" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="282" width="281" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="174.6" y="296.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">PILLAR 5 · BOUNDED PREFETCH &amp; RECYCLING</text>
+<text x="34.0" y="324.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Single-hop OrderedPrefetchQueue&lt;T&gt; &amp; byte-budgeted buffer reuse</text>
+<text x="34.0" y="342.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">decoders deposit straight into an in-order ring (no collector thread); owned buffers stay bounded by C + W + B + P under decode_budget_bytes</text>
+<rect x="40" y="378" width="138" height="84" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="109.0" y="402.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="middle">Zero-Copy Source</text>
+<text x="109.0" y="422.0" font-size="9.8" font-weight="500" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">memmap2 (&amp;[u8])</text>
+<text x="109.0" y="438.0" font-size="9.8" font-weight="500" fill="#94a3b8" text-anchor="middle">or S3 / HTTP range</text>
+<text x="109.0" y="452.0" font-size="9.2" font-weight="500" fill="#94a3b8" text-anchor="middle">(32 MiB net budget)</text>
+<rect x="204" y="378" width="152" height="84" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="280.0" y="400.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="middle">W Decode Workers</text>
+<rect x="216" y="411" width="128" height="11" rx="3" fill="#fbbf24" fill-opacity="0.20" stroke="#fbbf24" stroke-width="0.9"/>
+<text x="280.0" y="419.5" font-size="8.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">worker 0: decode</text>
+<rect x="216" y="426" width="128" height="11" rx="3" fill="#fbbf24" fill-opacity="0.20" stroke="#fbbf24" stroke-width="0.9"/>
+<text x="280.0" y="434.5" font-size="8.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">worker 1: decode</text>
+<rect x="216" y="441" width="128" height="11" rx="3" fill="#fbbf24" fill-opacity="0.20" stroke="#fbbf24" stroke-width="0.9"/>
+<text x="280.0" y="449.5" font-size="8.8" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">worker 2: decode</text>
+<line x1="178" y1="420.0" x2="201" y2="420.0" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+<rect x="438" y="378" width="276" height="84" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+<text x="576.0" y="398.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">OrderedPrefetchQueue (cap C)</text>
+<text x="576.0" y="412.0" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">direct slot deposit: job_id % C</text>
+<rect x="453.5" y="420" width="28.0" height="24" rx="4" fill="#34d399" fill-opacity="0.30" stroke="#34d399" stroke-width="1.1"/>
+<text x="467.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<rect x="484.5" y="420" width="28.0" height="24" rx="4" fill="#34d399" fill-opacity="0.30" stroke="#34d399" stroke-width="1.1"/>
+<text x="498.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1</text>
+<rect x="515.5" y="420" width="28.0" height="24" rx="4" fill="#34d399" fill-opacity="0.30" stroke="#34d399" stroke-width="1.1"/>
+<text x="529.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2</text>
+<rect x="546.5" y="420" width="28.0" height="24" rx="4" fill="#34d399" fill-opacity="0.30" stroke="#34d399" stroke-width="1.1"/>
+<text x="560.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3</text>
+<rect x="577.5" y="420" width="28.0" height="24" rx="4" fill="#fbbf24" fill-opacity="0.30" stroke="#fbbf24" stroke-width="1.1"/>
+<text x="591.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
+<rect x="608.5" y="420" width="28.0" height="24" rx="4" fill="#fbbf24" fill-opacity="0.30" stroke="#fbbf24" stroke-width="1.1"/>
+<text x="622.5" y="435.5" font-size="9.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5</text>
+<rect x="639.5" y="420" width="28.0" height="24" rx="4" fill="#475569" fill-opacity="0.08" stroke="#475569" stroke-width="1.1"/>
+<text x="653.5" y="435.5" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">6</text>
+<rect x="670.5" y="420" width="28.0" height="24" rx="4" fill="#475569" fill-opacity="0.08" stroke="#475569" stroke-width="1.1"/>
+<text x="684.5" y="435.5" font-size="9.5" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">7</text>
+<text x="452.0" y="455.0" font-size="8.8" font-weight="600" fill="#34d399" text-anchor="start">ready (drain in order)</text>
+<text x="700.0" y="455.0" font-size="8.8" font-weight="600" fill="#94a3b8" text-anchor="end">in-flight / free</text>
+<line x1="356" y1="404" x2="435" y2="404" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrowAmber)"/>
+<text x="397.0" y="396.0" font-size="9" font-weight="700" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">push()</text>
+<line x1="438" y1="432" x2="359" y2="432" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowRose)"/>
+<rect x="358.9" y="441.0" width="76.2" height="15.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="397.0" y="451.0" font-size="8.8" font-weight="700" fill="#fb7185" text-anchor="middle">not_full wait</text>
+<rect x="746" y="378" width="214" height="84" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="853.0" y="400.0" font-size="11.5" font-weight="700" fill="#a78bfa" text-anchor="middle">Consumer (batch B)</text>
+<text x="853.0" y="420.0" font-size="10" font-weight="600" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">drain_into() bulk pull</text>
+<text x="853.0" y="436.0" font-size="10" font-weight="500" fill="#94a3b8" text-anchor="middle">Rayon kernel windows</text>
+<text x="853.0" y="451.0" font-size="10" font-weight="500" fill="#94a3b8" text-anchor="middle">→ horizon merge &amp; emit</text>
+<line x1="714" y1="420.0" x2="743" y2="420.0" stroke="#34d399" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+<rect x="375.5" y="486" width="382" height="42" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.3" stroke-dasharray="5 3"/>
+<text x="566.5" y="503.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="middle">DecodeBudget / DecodingBufferPool (idle pool P)</text>
+<text x="566.5" y="519.0" font-size="9.8" font-weight="500" fill="#94a3b8" text-anchor="middle">recycles chunk Vecs under decode_budget_bytes (256 MiB)</text>
+<path d="M 853.0 462 L 853.0 507 L 760.5 507" fill="none" stroke="#34d399" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrowEmerald)"/>
+<path d="M 375.5 507 L 280.0 507 L 280.0 465" fill="none" stroke="#34d399" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrowEmerald)"/>
+<rect x="756.9" y="491.0" width="96.8" height="15.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="805.2" y="501.0" font-size="8.8" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">recycle_batch()</text>
+<rect x="291.5" y="490.8" width="72.6" height="15.5" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="0.8"/>
+<text x="327.8" y="501.0" font-size="9" font-weight="700" fill="#34d399" text-anchor="middle">reuse buffer</text>
+</svg>

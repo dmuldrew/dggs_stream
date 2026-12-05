@@ -8,7 +8,11 @@
 
 A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF, Cloud-Optimized GeoTIFFs) in a single pass and aggregates them into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. It also generates cloud-native **PMTiles v3** vector pyramids for instant web visualization. Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed. The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)).
 
-![Global cell boundaries on four Equal Earth maps: H3 hexagons and pentagons, A5 pentagons, S2 quadrilaterals, and HEALPix curved-edge quadrilaterals.](assets/global-grid-comparison.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/global-grid-comparison.svg">
+  <img alt="Global cell boundaries on four Equal Earth maps: H3 hexagons and pentagons, A5 pentagons, S2 quadrilaterals, and HEALPix curved-edge quadrilaterals." src="assets/global-grid-comparison.svg">
+</picture>
 
 Each panel shows every cell at the indicated level. Cell counts give a common reference because each grid defines its own resolution scale. [Compare grid properties](docs/grids.md).
 
@@ -30,6 +34,8 @@ The modes differ in which side does the looking:
 - **Exactly, both ways.** `overlay` intersects each cell with each pixel, which is what sampling approximates. Prefer it whenever edges or totals matter. Sub-pixel sampling stays useful where only the default kernel runs: compaction, spectral formulas, and partitioned scans other than single-band continuous overlay. Sub-cell sampling gives interpolated cells a spread and class shares, and with `bicubic` comes closest when pixels are point samples of a smooth field ([comparison](docs/transfer-modes.md#sub-cell-sampling-and-the-two-references)).
 
 `sampling` works with `assign_centers` (points inside each pixel) and `interpolate` (points inside each cell); `overlay` refuses it, since it already integrates each pixel's exact share. `transfer = "sample"` is rejected with a pointer to both.
+
+![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
 CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; NAD83 and ETRS89 paths include documented approximations. See [accuracy and weighting contracts](docs/testing.md#accuracy-and-weighting-contracts) for interpretation and regression coverage.
 
@@ -80,6 +86,8 @@ Aggregating rasters into DGGS cells solves four fundamental challenges of workin
 * **Preserves Rich Surface Distributions**: Rather than losing nuance to a simple average, the engine captures the full distribution per cell—including mean, variance/ruggedness, and min/max for continuous terrain, plus class purity and Shannon entropy (landscape fragmentation) for categorical maps.
 * **Unlocks Relational Joins**: Every cell is addressed by a 64-bit integer (`UBIGINT` / `UInt64` / hex string). Once pixels become cells, rigid 2D raster matrices become standard relational tables joinable directly with tabular business data: `JOIN ON r.h3_index = v.h3_index` (or `a5_index`, `s2_index`, `healpix_index`).
 
+![Three-panel real-data output over Kauai, Hawaii from CFL_HI_wgs84_cog.tif (30 m wildfire flame length in feet). Left: 1.86 million raw 30 m float32 pixels. Middle: 292 exact H3 resolution-7 hexagons from dggs-stream-cli jsonl -r 7 --transfer overlay coloured by area-weighted mean (~6,371 pixels per cell). Right: the same 292 hexagons coloured by intra-cell stddev, highlighting steep ridge and valley variability preserved alongside min, max, and optional quantiles.](assets/real_raster_to_dggs.svg)
+
 ### Choosing a grid
 
 Every engine supports all four grids, so the choice depends on the question, not the engine. Changing grids changes one argument (`raster_to_cells(..., grid := 's2')` in DuckDB, `grid="s2"` in Python, `.option("grid", "s2")` in Spark, `--grid s2` on the CLI) and the name of the cell column.
@@ -118,18 +126,25 @@ A city planning department has two datasets:
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
+![Three panels of a made-up city. Steps 1–3: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](assets/readme_example.svg)
+
 Without a shared spatial index, answering this requires an expensive GIS overlay: reprojecting rasters, clipping polygons, rasterizing geometries, and managing gigabytes of temporary scratch files. With dggs_stream, both datasets meet on the H3 hexagonal grid. In DuckDB:
 
 ```sql
 -- Reading and polyfilling the tracts uses DuckDB's spatial extension alongside dggs_stream:
 -- INSTALL spatial; LOAD spatial;
 
--- 1. Aggregate the 30m land cover raster into H3 hexagons (with budgeted aggregation)
+-- 1. Forest share of every H3 resolution-8 hexagon (about 0.74 km², ~820 NLCD pixels). In the
+--    long layout each class in a hexagon is its own row; summing over all of them keeps
+--    hexagons with no forest (0).
 CREATE TABLE canopy_h3 AS
-SELECT h3_index, majority_class, majority_fraction AS canopy_purity
+SELECT h3_index,
+       sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
+                THEN fraction ELSE 0 END) AS forest_share
 FROM h3_raster_categorical_aggregate(
-    'nlcd_landcover_2021.tif', resolution := 8
-);
+    'nlcd_landcover_2021.tif', resolution := 8, format := 'long'
+)
+GROUP BY h3_index;
 
 -- 2. Polyfill vector census tracts into H3 cells & compute population density
 -- 'covers' returns every hexagon that overlaps the tract, plus the enclosing hexagon for tracts
@@ -145,21 +160,21 @@ SELECT
         AS h3_index
 FROM ST_Read('census_tracts.geojson');
 
--- 3. JOIN raster results with census tracts on the shared H3 index
+-- 3. JOIN on the shared H3 index, then average each tract's hexagons. Neighbouring H3 cells
+--    are almost exactly the same size, so the plain mean is effectively area-weighted.
 SELECT
     c.tract_name,
     c.median_income,
     c.pop_density_per_sqkm,
-    t.majority_class AS dominant_landcover,
-    t.canopy_purity
+    round(avg(t.forest_share), 3) AS canopy_share
 FROM census_tracts_h3 AS c
-JOIN canopy_h3 AS t 
+JOIN canopy_h3 AS t
   ON c.h3_index = t.h3_index
-WHERE t.majority_class = 41          -- Deciduous forest (NLCD code)
-  AND t.canopy_purity  < 0.30        -- Less than 30% tree canopy
-  AND c.median_income  < 45000       -- Low-income tracts
-  AND c.pop_density_per_sqkm > 3000  -- Densely populated urban neighborhoods
-ORDER BY t.canopy_purity ASC;
+WHERE c.median_income < 45000         -- Low-income tracts
+  AND c.pop_density_per_sqkm > 3000   -- Densely populated urban neighborhoods
+GROUP BY c.tract_name, c.median_income, c.pop_density_per_sqkm
+HAVING avg(t.forest_share) < 0.30     -- Less than 30% tree canopy
+ORDER BY canopy_share;
 ```
 
 DuckDB's advantage is reach: the same SQL runs from the DuckDB CLI or from Python, Node.js and

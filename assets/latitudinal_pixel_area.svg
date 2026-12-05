@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 535" width="100%" role="img" aria-label="Pixel ground area distortion by latitude across equal-area, EPSG:4326 and Web Mercator, plus ground_area weighting" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Pixel ground area distortion by latitude across equal-area, EPSG:4326 and Web Mercator, plus ground_area weighting</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="535" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="575" height="498" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="172" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="122.2" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">PIXEL AREA VS. LATITUDE</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Same nominal pixel, very different km²</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">relative ground area of one pixel as latitude rises from 0° to 75°N</text>
+<rect x="78" y="122" width="491" height="212" rx="6" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<line x1="78" y1="326.0" x2="569" y2="326.0" stroke="#475569" stroke-width="0.7" stroke-opacity="0.45"/>
+<text x="70.0" y="329.5" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0%</text>
+<line x1="78" y1="277.5" x2="569" y2="277.5" stroke="#475569" stroke-width="0.7" stroke-opacity="0.45"/>
+<text x="70.0" y="281.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">25%</text>
+<line x1="78" y1="229.0" x2="569" y2="229.0" stroke="#475569" stroke-width="0.7" stroke-opacity="0.45"/>
+<text x="70.0" y="232.5" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">50%</text>
+<line x1="78" y1="180.5" x2="569" y2="180.5" stroke="#475569" stroke-width="0.7" stroke-opacity="0.45"/>
+<text x="70.0" y="184.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">75%</text>
+<line x1="78" y1="132.0" x2="569" y2="132.0" stroke="#475569" stroke-width="0.7" stroke-opacity="0.45"/>
+<text x="70.0" y="135.5" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">100%</text>
+<line x1="78.0" y1="122" x2="78.0" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="78.0" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0°</text>
+<line x1="172.4" y1="122" x2="172.4" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="172.4" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">15°</text>
+<line x1="266.8" y1="122" x2="266.8" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="266.8" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30°</text>
+<line x1="361.3" y1="122" x2="361.3" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="361.3" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">45°</text>
+<line x1="455.7" y1="122" x2="455.7" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="455.7" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">60°</text>
+<line x1="550.1" y1="122" x2="550.1" y2="334" stroke="#475569" stroke-width="0.7" stroke-opacity="0.35"/>
+<text x="550.1" y="350.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">75°</text>
+<path d="M 78.0,132.0 L 87.4,132.0 L 96.9,132.0 L 106.3,132.0 L 115.8,132.0 L 125.2,132.0 L 134.7,132.0 L 144.1,132.0 L 153.5,132.0 L 163.0,132.0 L 172.4,132.0 L 181.9,132.0 L 191.3,132.0 L 200.8,132.0 L 210.2,132.0 L 219.6,132.0 L 229.1,132.0 L 238.5,132.0 L 248.0,132.0 L 257.4,132.0 L 266.8,132.0 L 276.3,132.0 L 285.7,132.0 L 295.2,132.0 L 304.6,132.0 L 314.1,132.0 L 323.5,132.0 L 332.9,132.0 L 342.4,132.0 L 351.8,132.0 L 361.3,132.0 L 370.7,132.0 L 380.2,132.0 L 389.6,132.0 L 399.0,132.0 L 408.5,132.0 L 417.9,132.0 L 427.4,132.0 L 436.8,132.0 L 446.2,132.0 L 455.7,132.0 L 465.1,132.0 L 474.6,132.0 L 484.0,132.0 L 493.5,132.0 L 502.9,132.0 L 512.3,132.0 L 521.8,132.0 L 531.2,132.0 L 540.7,132.0 L 550.1,132.0" fill="none" stroke="#34d399" stroke-width="2.6"/>
+<path d="M 78.0,132.0 L 87.4,132.1 L 96.9,132.3 L 106.3,132.6 L 115.8,133.0 L 125.2,133.6 L 134.7,134.3 L 144.1,135.2 L 153.5,136.1 L 163.0,137.2 L 172.4,138.4 L 181.9,139.8 L 191.3,141.3 L 200.8,142.9 L 210.2,144.6 L 219.6,146.4 L 229.1,148.4 L 238.5,150.5 L 248.0,152.7 L 257.4,155.0 L 266.8,157.4 L 276.3,160.0 L 285.7,162.6 L 295.2,165.4 L 304.6,168.3 L 314.1,171.3 L 323.5,174.4 L 332.9,177.6 L 342.4,181.0 L 351.8,184.4 L 361.3,187.9 L 370.7,191.5 L 380.2,195.2 L 389.6,199.0 L 399.0,202.9 L 408.5,206.9 L 417.9,211.0 L 427.4,215.1 L 436.8,219.3 L 446.2,223.6 L 455.7,228.0 L 465.1,232.5 L 474.6,237.0 L 484.0,241.6 L 493.5,246.2 L 502.9,250.9 L 512.3,255.7 L 521.8,260.5 L 531.2,265.3 L 540.7,270.2 L 550.1,275.2" fill="none" stroke="#fbbf24" stroke-width="2.6"/>
+<path d="M 78.0,132.0 L 87.4,132.1 L 96.9,132.5 L 106.3,133.2 L 115.8,134.1 L 125.2,135.3 L 134.7,136.7 L 144.1,138.4 L 153.5,140.4 L 163.0,142.6 L 172.4,145.0 L 181.9,147.6 L 191.3,150.5 L 200.8,153.6 L 210.2,156.9 L 219.6,160.4 L 229.1,164.1 L 238.5,168.0 L 248.0,172.0 L 257.4,176.2 L 266.8,180.5 L 276.3,185.0 L 285.7,189.5 L 295.2,194.2 L 304.6,199.0 L 314.1,203.9 L 323.5,208.8 L 332.9,213.8 L 342.4,218.9 L 351.8,223.9 L 361.3,229.0 L 370.7,234.1 L 380.2,239.1 L 389.6,244.2 L 399.0,249.2 L 408.5,254.1 L 417.9,259.0 L 427.4,263.8 L 436.8,268.5 L 446.2,273.0 L 455.7,277.5 L 465.1,281.8 L 474.6,286.0 L 484.0,290.0 L 493.5,293.9 L 502.9,297.6 L 512.3,301.1 L 521.8,304.4 L 531.2,307.5 L 540.7,310.4 L 550.1,313.0" fill="none" stroke="#fb7185" stroke-width="2.6"/>
+<circle cx="455.7" cy="132.0" r="4.5" fill="#34d399" stroke="#0f172a" stroke-width="1.5"/>
+<circle cx="455.7" cy="228.0" r="4.5" fill="#fbbf24" stroke="#0f172a" stroke-width="1.5"/>
+<circle cx="455.7" cy="277.5" r="4.5" fill="#fb7185" stroke="#0f172a" stroke-width="1.5"/>
+<rect x="181.0" y="139.0" width="206.5" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="284.2" y="150.0" font-size="9.8" font-weight="700" fill="#34d399" text-anchor="middle">Equal-area (EPSG:5070 / 6933): 100%</text>
+<rect x="361.2" y="203.0" width="173.0" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1"/>
+<text x="447.7" y="214.0" font-size="9.8" font-weight="700" fill="#fbbf24" text-anchor="middle">EPSG:4326 (cos φ): 50% at 60°</text>
+<rect x="338.4" y="288.5" width="178.6" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="427.7" y="299.5" font-size="9.8" font-weight="700" fill="#fb7185" text-anchor="middle">EPSG:3857 (cos² φ): 25% at 60°</text>
+<text x="44.0" y="368.0" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">0.1° × 0.1° EPSG:4326 pixel footprint (true ground shape &amp; WGS84 km²):</text>
+<rect x="73.7" y="382.0" width="46.0" height="46.0" rx="3" fill="#fbbf24" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="96.7" y="444.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0°N</text>
+<text x="96.7" y="459.0" font-size="10" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">123.1 km²</text>
+<rect x="182.2" y="382.0" width="39.8" height="46.0" rx="3" fill="#fbbf24" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="202.1" y="444.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30°N</text>
+<text x="202.1" y="459.0" font-size="10" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">107.0 km²</text>
+<rect x="291.2" y="382.0" width="32.5" height="46.0" rx="3" fill="#fbbf24" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="307.5" y="444.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">45°N</text>
+<text x="307.5" y="459.0" font-size="10" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">87.6 km²</text>
+<rect x="401.4" y="382.0" width="23.0" height="46.0" rx="3" fill="#fbbf24" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="412.9" y="444.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">60°N</text>
+<text x="412.9" y="459.0" font-size="10" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">62.2 km²</text>
+<rect x="512.3" y="382.0" width="11.9" height="46.0" rx="3" fill="#fbbf24" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="518.3" y="444.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">75°N</text>
+<text x="518.3" y="459.0" font-size="10" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">32.3 km²</text>
+<text x="44.0" y="502.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Pixel counts treat all 5 footprints as equal weight (1.0) unless ground_area = true.</text>
+<rect x="615" y="18" width="405" height="498" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="631" y="32" width="159" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="710.4" y="46.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">ELLIPSOIDAL WEIGHTING</text>
+<text x="631.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">ground_area = true</text>
+<text x="631.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">integrates densities over true WGS84 m²</text>
+<rect x="635" y="118" width="365" height="162" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+<text x="649.0" y="140.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="start">Example: 10 pixels × 100 people/km² (0.1° grid)</text>
+<rect x="647" y="158" width="341" height="44" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.1"/>
+<text x="657.0" y="176.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="start">Equator (0°N)</text>
+<text x="978.0" y="176.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">pixel count: 10 px</text>
+<text x="657.0" y="193.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ground area: 1,231 km²</text>
+<text x="978.0" y="193.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">123,091 people</text>
+<rect x="647" y="212" width="341" height="44" rx="6" fill="#1e293b" stroke="#fbbf24" stroke-width="1.1"/>
+<text x="657.0" y="230.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="start">Oslo (60°N)</text>
+<text x="978.0" y="230.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">pixel count: 10 px</text>
+<text x="657.0" y="247.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ground area: 622 km²</text>
+<text x="978.0" y="247.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">62,168 people</text>
+<rect x="635" y="296" width="365" height="134" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="649.0" y="318.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start">Output columns (WGS84 ellipsoid):</text>
+<text x="649.0" y="342.0" font-size="10.2" font-weight="700" fill="#38bdf8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">retained_area_m2</text>
+<text x="986.0" y="342.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Σ Aᵢ  (true m²)</text>
+<text x="649.0" y="365.0" font-size="10.2" font-weight="700" fill="#34d399" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">area_weighted_sum</text>
+<text x="986.0" y="365.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Σ valueᵢ × Aᵢ</text>
+<text x="649.0" y="388.0" font-size="10.2" font-weight="700" fill="#fbbf24" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">area_weighted_mean</text>
+<text x="986.0" y="388.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Σ(valᵢ × Aᵢ) / Σ Aᵢ</text>
+<text x="649.0" y="411.0" font-size="10.2" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">pixel_count</text>
+<text x="986.0" y="411.0" font-size="10.2" font-weight="500" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">valid overlapped px</text>
+<text x="635.0" y="448.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Works with center assignment &amp; weighted overlay</text>
+<text x="635.0" y="466.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">on north-up <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">EPSG:4326</tspan> (continuous &amp; categorical).</text>
+<text x="635.0" y="484.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">For <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">EPSG:3857</tspan> densities, reproject first.</text>
+</svg>

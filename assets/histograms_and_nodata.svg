@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 545" width="100%" role="img" aria-label="NoData policies and valid_coverage_threshold alongside histogram normalisation modes none, fraction and density" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>NoData policies and valid_coverage_threshold alongside histogram normalisation modes none, fraction and density</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="545" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="490" height="508" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="179" height="21" rx="6" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1"/>
+<text x="125.6" y="46.5" font-size="10" font-weight="700" fill="#fb7185" text-anchor="middle">NODATA, MASKS &amp; COVERAGE</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">nodata_policy &amp; valid_coverage_threshold</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">1-bit TIFF masks exclude masked pixels across all bands before policies run</text>
+<text x="52.0" y="120.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="start">Cell valid share</text>
+<text x="246.0" y="120.0" font-size="9.8" font-weight="700" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">omit (def.)</text>
+<text x="338.0" y="120.0" font-size="9.8" font-weight="700" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">emit</text>
+<text x="434.0" y="120.0" font-size="9.8" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">cov ≥ 0.5</text>
+<rect x="40" y="132" width="450" height="70" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.1"/>
+<defs><clipPath id="ndHex0"><polygon points="72.00,189.00 52.95,178.00 52.95,156.00 72.00,145.00 91.05,156.00 91.05,178.00"/></clipPath></defs>
+<g clip-path="url(#ndHex0)">
+<rect x="50" y="145" width="44" height="44" fill="url(#hatchRose)"/>
+<rect x="50" y="145.0" width="44" height="44.0" fill="#34d399" fill-opacity="0.45"/>
+</g>
+<polygon points="72.00,189.00 52.95,178.00 52.95,156.00 72.00,145.00 91.05,156.00 91.05,178.00" fill="none" stroke="#34d399" stroke-width="1.8"/>
+<text x="102.0" y="158.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="start">Cell A · 100% valid</text>
+<text x="102.0" y="177.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">valid overlap: 100%</text>
+<rect x="228.5" y="178.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="246.0" y="189.0" font-size="9.2" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">keep</text>
+<rect x="320.5" y="178.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="338.0" y="189.0" font-size="9.2" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">keep</text>
+<rect x="416.5" y="178.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="434.0" y="189.0" font-size="9.2" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">keep</text>
+<rect x="40" y="214" width="450" height="70" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.1"/>
+<defs><clipPath id="ndHex1"><polygon points="72.00,271.00 52.95,260.00 52.95,238.00 72.00,227.00 91.05,238.00 91.05,260.00"/></clipPath></defs>
+<g clip-path="url(#ndHex1)">
+<rect x="50" y="227" width="44" height="44" fill="url(#hatchRose)"/>
+<rect x="50" y="255.6" width="44" height="15.4" fill="#34d399" fill-opacity="0.45"/>
+</g>
+<polygon points="72.00,271.00 52.95,260.00 52.95,238.00 72.00,227.00 91.05,238.00 91.05,260.00" fill="none" stroke="#fbbf24" stroke-width="1.8"/>
+<text x="102.0" y="240.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="start">Cell B · 35% valid / 65% NoData</text>
+<text x="102.0" y="259.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">valid overlap: 35%</text>
+<rect x="228.5" y="260.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="246.0" y="271.0" font-size="9.2" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">keep</text>
+<rect x="320.5" y="260.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="338.0" y="271.0" font-size="9.2" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">keep</text>
+<rect x="392.6" y="260.6" width="82.8" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="434.0" y="271.0" font-size="9.2" font-weight="700" fill="#fb7185" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">drop (&lt; 0.5)</text>
+<rect x="40" y="296" width="450" height="70" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.1"/>
+<defs><clipPath id="ndHex2"><polygon points="72.00,353.00 52.95,342.00 52.95,320.00 72.00,309.00 91.05,320.00 91.05,342.00"/></clipPath></defs>
+<g clip-path="url(#ndHex2)">
+<rect x="50" y="309" width="44" height="44" fill="url(#hatchRose)"/>
+</g>
+<polygon points="72.00,353.00 52.95,342.00 52.95,320.00 72.00,309.00 91.05,320.00 91.05,342.00" fill="none" stroke="#fb7185" stroke-width="1.8"/>
+<text x="102.0" y="322.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="start">Cell C · 0% valid (masked / NoData)</text>
+<text x="102.0" y="341.0" font-size="9.8" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">valid overlap: 0%</text>
+<rect x="228.5" y="342.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="246.0" y="353.0" font-size="9.2" font-weight="700" fill="#fb7185" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">drop</text>
+<rect x="290.6" y="342.6" width="94.7" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1"/>
+<text x="338.0" y="353.0" font-size="9.2" font-weight="700" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">count=0, NULL*</text>
+<rect x="416.5" y="342.6" width="34.9" height="15.7" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#fb7185" stroke-width="1"/>
+<text x="434.0" y="353.0" font-size="9.2" font-weight="700" fill="#fb7185" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">drop</text>
+<rect x="40" y="386" width="450" height="118" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="54.0" y="408.0" font-size="11" font-weight="700" fill="#f8fafc" text-anchor="start">Key rules:</text>
+<text x="54.0" y="430.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">* <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">emit_nodata_value</tspan> replaces NULL with a finite sentinel.</text>
+<text x="54.0" y="449.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">1-bit TIFF masks (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">bit=0</tspan>) exclude pixels even if stored finite.</text>
+<text x="54.0" y="468.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">valid_coverage_threshold</tspan> measures valid / total raster overlap</text>
+<text x="54.0" y="487.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">by area (or m² with ground_area) once a cell finishes.</text>
+<rect x="530" y="18" width="490" height="508" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="546" y="32" width="172" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="632.2" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">HISTOGRAM NORMALISATION</text>
+<text x="546.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Uneven bins: none vs. fraction vs. density</text>
+<text x="546.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">edges [0, 10, 30, 100] (widths 10, 20, 70) · weights [10, 6, 4] (total 20)</text>
+<rect x="552" y="116" width="446" height="104" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="564.0" y="135.0" font-size="10.5" font-weight="700" fill="#38bdf8" text-anchor="start">none (raw count or area)</text>
+<text x="986.0" y="135.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">sum = 20.0</text>
+<line x1="568" y1="200" x2="982" y2="200" stroke="#475569" stroke-width="1"/>
+<rect x="569.0" y="152.0" width="39.4" height="48.0" rx="2" fill="#38bdf8" fill-opacity="0.34" stroke="#38bdf8" stroke-width="1.4"/>
+<text x="588.7" y="148.0" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10</text>
+<rect x="610.4" y="171.2" width="80.8" height="28.8" rx="2" fill="#38bdf8" fill-opacity="0.34" stroke="#38bdf8" stroke-width="1.4"/>
+<text x="650.8" y="167.2" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">6</text>
+<rect x="693.2" y="180.8" width="287.8" height="19.2" rx="2" fill="#38bdf8" fill-opacity="0.34" stroke="#38bdf8" stroke-width="1.4"/>
+<text x="837.1" y="176.8" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
+<text x="568.0" y="213.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<text x="609.4" y="213.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10</text>
+<text x="692.2" y="213.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30</text>
+<text x="982.0" y="213.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">100</text>
+<rect x="552" y="234" width="446" height="104" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="564.0" y="253.0" font-size="10.5" font-weight="700" fill="#fbbf24" text-anchor="start">fraction (sum of heights = 1)</text>
+<text x="986.0" y="253.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Σ h = 1.00</text>
+<line x1="568" y1="318" x2="982" y2="318" stroke="#475569" stroke-width="1"/>
+<rect x="569.0" y="270.0" width="39.4" height="48.0" rx="2" fill="#fbbf24" fill-opacity="0.34" stroke="#fbbf24" stroke-width="1.4"/>
+<text x="588.7" y="266.0" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.50</text>
+<rect x="610.4" y="289.2" width="80.8" height="28.8" rx="2" fill="#fbbf24" fill-opacity="0.34" stroke="#fbbf24" stroke-width="1.4"/>
+<text x="650.8" y="285.2" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.30</text>
+<rect x="693.2" y="298.8" width="287.8" height="19.2" rx="2" fill="#fbbf24" fill-opacity="0.34" stroke="#fbbf24" stroke-width="1.4"/>
+<text x="837.1" y="294.8" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.20</text>
+<text x="568.0" y="331.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<text x="609.4" y="331.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10</text>
+<text x="692.2" y="331.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30</text>
+<text x="982.0" y="331.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">100</text>
+<rect x="552" y="352" width="446" height="104" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+<text x="564.0" y="371.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="start">density (fraction / width → Σ area = 1)</text>
+<text x="986.0" y="371.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Σ (h·Δ) = 1.00</text>
+<line x1="568" y1="436" x2="982" y2="436" stroke="#475569" stroke-width="1"/>
+<rect x="569.0" y="388.0" width="39.4" height="48.0" rx="2" fill="#34d399" fill-opacity="0.34" stroke="#34d399" stroke-width="1.4"/>
+<text x="588.7" y="384.0" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.050</text>
+<rect x="610.4" y="421.6" width="80.8" height="14.4" rx="2" fill="#34d399" fill-opacity="0.34" stroke="#34d399" stroke-width="1.4"/>
+<text x="650.8" y="417.6" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.015</text>
+<rect x="693.2" y="433.3" width="287.8" height="2.7" rx="2" fill="#34d399" fill-opacity="0.34" stroke="#34d399" stroke-width="1.4"/>
+<text x="837.1" y="429.3" font-size="9.2" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.003</text>
+<text x="568.0" y="449.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0</text>
+<text x="609.4" y="449.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10</text>
+<text x="692.2" y="449.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30</text>
+<text x="982.0" y="449.0" font-size="9" font-weight="600" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">100</text>
+<text x="552.0" y="490.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Bins hold <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">lower &lt;= v &lt; upper</tspan> (last bin closed); outside values dropped.</text>
+<text x="552.0" y="509.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">histogram_weight = area</tspan> runs weighted overlay automatically.</text>
+</svg>

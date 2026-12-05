@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 595" width="100%" role="img" aria-label="PMTiles v3 resolution-to-zoom bands and 16 KB root plus leaf directory binary layout" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>PMTiles v3 resolution-to-zoom bands and 16 KB root plus leaf directory binary layout</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="595" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.30"/></pattern>
+</defs>
+<rect x="20" y="18" width="1000" height="260" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="32" width="213" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="140.6" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">MULTI-RESOLUTION ZOOM MAPPING</text>
+<text x="34.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Resolution-to-zoom bands: Aperture-7 (H3) vs. Aperture-4 (A5, S2, HEALPix)</text>
+<text x="34.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">H3 shrinks ×7 per step against Mercator's ×4 (log₄ 7 ≈ 1.40 zooms/res); table exports stretch bands to leave no empty zooms</text>
+<text x="221.5" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z0</text>
+<line x1="198.0" y1="130" x2="198.0" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="268.4" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z1</text>
+<line x1="244.9" y1="130" x2="244.9" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="315.4" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z2</text>
+<line x1="291.9" y1="130" x2="291.9" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="362.3" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z3</text>
+<line x1="338.8" y1="130" x2="338.8" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="409.2" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z4</text>
+<line x1="385.8" y1="130" x2="385.8" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="456.2" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z5</text>
+<line x1="432.7" y1="130" x2="432.7" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="503.1" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z6</text>
+<line x1="479.6" y1="130" x2="479.6" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="550.1" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z7</text>
+<line x1="526.6" y1="130" x2="526.6" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="597.0" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z8</text>
+<line x1="573.5" y1="130" x2="573.5" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="643.9" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z9</text>
+<line x1="620.5" y1="130" x2="620.5" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="690.9" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z10</text>
+<line x1="667.4" y1="130" x2="667.4" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="737.8" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z11</text>
+<line x1="714.4" y1="130" x2="714.4" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="784.8" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z12</text>
+<line x1="761.3" y1="130" x2="761.3" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="831.7" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z13</text>
+<line x1="808.2" y1="130" x2="808.2" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="878.6" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z14</text>
+<line x1="855.2" y1="130" x2="855.2" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="925.6" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z15</text>
+<line x1="902.1" y1="130" x2="902.1" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="972.5" y="122.0" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Z16</text>
+<line x1="949.1" y1="130" x2="949.1" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<line x1="996.0" y1="130" x2="996.0" y2="254" stroke="#475569" stroke-width="0.7" stroke-opacity="0.4"/>
+<text x="38.0" y="154.0" font-size="11.5" font-weight="700" fill="#38bdf8" text-anchor="start">H3 raster pyramid</text>
+<rect x="200.0" y="138.0" width="89.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="244.9" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R0</text>
+<rect x="293.9" y="138.0" width="89.9" height="24" rx="5" fill="#a78bfa" fill-opacity="0.26" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="338.8" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1</text>
+<rect x="387.8" y="138.0" width="42.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="409.2" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R2</text>
+<rect x="434.7" y="138.0" width="89.9" height="24" rx="5" fill="#a78bfa" fill-opacity="0.26" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="479.6" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R3</text>
+<rect x="528.6" y="138.0" width="42.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="550.1" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R4</text>
+<rect x="575.5" y="138.0" width="89.9" height="24" rx="5" fill="#a78bfa" fill-opacity="0.26" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="620.5" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R5</text>
+<rect x="669.4" y="138.0" width="42.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="690.9" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R6</text>
+<rect x="716.4" y="138.0" width="89.9" height="24" rx="5" fill="#a78bfa" fill-opacity="0.26" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="761.3" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R7</text>
+<rect x="810.2" y="138.0" width="42.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="831.7" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R8</text>
+<rect x="857.2" y="138.0" width="89.9" height="24" rx="5" fill="#a78bfa" fill-opacity="0.26" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="902.1" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R9</text>
+<rect x="951.1" y="138.0" width="42.9" height="24" rx="5" fill="#38bdf8" fill-opacity="0.26" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="972.5" y="153.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R10</text>
+<text x="38.0" y="192.0" font-size="11.5" font-weight="700" fill="#fbbf24" text-anchor="start">H3 table [2, 4, 8]</text>
+<rect x="200.0" y="176.0" width="183.8" height="24" rx="5" fill="url(#hatchMuted)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="291.9" y="191.5" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle">empty</text>
+<rect x="387.8" y="176.0" width="89.9" height="24" rx="5" fill="#fbbf24" fill-opacity="0.26" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="432.7" y="191.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Res 2 (Z4–5)</text>
+<rect x="481.6" y="176.0" width="324.6" height="24" rx="5" fill="#fbbf24" fill-opacity="0.26" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="643.9" y="191.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Res 4 stretched across Z6–Z12 (no gap)</text>
+<rect x="810.2" y="176.0" width="42.9" height="24" rx="5" fill="#fbbf24" fill-opacity="0.26" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="831.7" y="191.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R8</text>
+<rect x="857.2" y="176.0" width="136.8" height="24" rx="5" fill="url(#hatchMuted)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="925.6" y="191.5" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle">empty</text>
+<text x="38.0" y="230.0" font-size="11.5" font-weight="700" fill="#34d399" text-anchor="start">A5 / S2 / HEALPix</text>
+<rect x="200.0" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="221.5" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R0</text>
+<rect x="246.9" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="268.4" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1</text>
+<rect x="293.9" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="315.4" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R2</text>
+<rect x="340.8" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="362.3" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R3</text>
+<rect x="387.8" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="409.2" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R4</text>
+<rect x="434.7" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="456.2" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R5</text>
+<rect x="481.6" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="503.1" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R6</text>
+<rect x="528.6" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="550.1" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R7</text>
+<rect x="575.5" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="597.0" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R8</text>
+<rect x="622.5" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="643.9" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R9</text>
+<rect x="669.4" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="690.9" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R10</text>
+<rect x="716.4" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="737.8" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R11</text>
+<rect x="763.3" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="784.8" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R12</text>
+<rect x="810.2" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="831.7" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R13</text>
+<rect x="857.2" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="878.6" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R14</text>
+<rect x="904.1" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="925.6" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R15</text>
+<rect x="951.1" y="214.0" width="42.9" height="24" rx="5" fill="#34d399" fill-opacity="0.26" stroke="#34d399" stroke-width="1.3"/>
+<text x="972.5" y="229.5" font-size="10" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R16</text>
+<text x="38.0" y="266.0" font-size="11.2" font-weight="500" fill="#94a3b8" text-anchor="start">Single-pass streaming writes every requested resolution simultaneously — no parent roll-up distortion on H3.</text>
+<rect x="20" y="296" width="1000" height="280" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="34" y="310" width="193" height="21" rx="6" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1"/>
+<text x="130.4" y="324.5" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">PMTILES V3 ARCHIVE ANATOMY</text>
+<text x="34.0" y="352.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Single-file serverless lookup: 16 KB root → leaf directory → MVT tile</text>
+<text x="34.0" y="370.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">web clients (MapLibre / pmtiles.js) read only the bytes needed for the current viewport via HTTP Range requests</text>
+<rect x="44" y="410" width="952" height="48" rx="6" fill="#0f172a" stroke="#334155" stroke-width="1.3"/>
+<rect x="45.0" y="411" width="74.2" height="46" rx="4" fill="#38bdf8" fill-opacity="0.20" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="82.1" y="427.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle">Header</text>
+<text x="82.1" y="441.0" font-size="9.5" font-weight="600" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">127 B</text>
+<rect x="121.2" y="411" width="83.7" height="46" rx="4" fill="#38bdf8" fill-opacity="0.20" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="163.0" y="427.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle">Root Dir</text>
+<text x="163.0" y="441.0" font-size="9.5" font-weight="600" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">&lt; 150 B*</text>
+<rect x="206.8" y="411" width="112.2" height="46" rx="4" fill="#a78bfa" fill-opacity="0.20" stroke="#a78bfa" stroke-width="1.3"/>
+<text x="263.0" y="427.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle">JSON Metadata</text>
+<text x="263.0" y="441.0" font-size="9.5" font-weight="600" fill="#a78bfa" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">grid + stats</text>
+<rect x="321.1" y="411" width="197.9" height="46" rx="4" fill="#fbbf24" fill-opacity="0.20" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="420.0" y="427.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle">Leaf Directories</text>
+<text x="420.0" y="441.0" font-size="9.5" font-weight="600" fill="#fbbf24" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4,096-entry gzip (~4–8 KB)</text>
+<rect x="521.0" y="411" width="474.0" height="46" rx="4" fill="#34d399" fill-opacity="0.20" stroke="#34d399" stroke-width="1.3"/>
+<text x="758.0" y="427.0" font-size="10.5" font-weight="700" fill="#f8fafc" text-anchor="middle">Hilbert-Ordered Gzip MVT Tile Data (Z0 … Z16)</text>
+<text x="758.0" y="441.0" font-size="9.5" font-weight="600" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">millions of tiles</text>
+<path d="M 46 406 L 46 400 L 203.8 400 L 203.8 406" fill="none" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="124.9" y="396.0" font-size="9.5" font-weight="700" fill="#38bdf8" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">first 16 KB (bytes 0–16383)</text>
+<rect x="404.8" y="447" width="40" height="8" rx="2" fill="#fbbf24" fill-opacity="0.85"/>
+<rect x="751.5" y="447" width="32" height="8" rx="2" fill="#34d399" fill-opacity="0.85"/>
+<rect x="44.0" y="486.0" width="292" height="74" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="56.0" y="507.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1. Init: GET Range 0–16383</text>
+<text x="56.0" y="527.0" font-size="11" font-weight="500" fill="#f8fafc" text-anchor="start">Loads header + compressed root directory</text>
+<text x="56.0" y="544.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">plus resolution_stats for color ramps.</text>
+<path d="M 190.0 486.0 C 190.0 472.0, 163.0 472.0, 163.0 461.0" fill="none" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+<rect x="374.0" y="486.0" width="292" height="74" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="386.0" y="507.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2. Leaf: GET Range (4–8 KB)</text>
+<text x="386.0" y="527.0" font-size="11" font-weight="500" fill="#f8fafc" text-anchor="start">Root pointer (run_length = 0) jumps to</text>
+<text x="386.0" y="544.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">the leaf block holding the viewport tile ID.</text>
+<path d="M 520.0 486.0 C 520.0 472.0, 424.8 472.0, 424.8 461.0" fill="none" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrowAmber)"/>
+<rect x="704.0" y="486.0" width="292" height="74" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.3"/>
+<text x="716.0" y="507.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3. Tile: GET Range (MVT gzip)</text>
+<text x="716.0" y="527.0" font-size="11" font-weight="500" fill="#f8fafc" text-anchor="start">Leaf gives exact (offset, length); MapLibre</text>
+<text x="716.0" y="544.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">renders vector cells directly — zero server.</text>
+<path d="M 850.0 486.0 C 850.0 472.0, 767.5 472.0, 767.5 461.0" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrowEmerald)"/>
+</svg>

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 490" width="100%" role="img" aria-label="Automatic COG overview selection: choosing the coarsest internal TIFF IFD whose pixel area fits inside the target DGGS cell" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>Automatic COG overview selection: choosing the coarsest internal TIFF IFD whose pixel area fits inside the target DGGS cell</title>
+<style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
+<rect width="1040" height="490" fill="#0f172a"/>
+<defs>
+<linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+<filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.3" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker>
+<marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/></marker>
+<marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<pattern id="hatchMuted" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" stroke-width="1.4" stroke-opacity="0.32"/></pattern>
+<pattern id="hatchRose" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#fb7185" stroke-width="1.5" stroke-opacity="0.45"/></pattern>
+</defs>
+<rect x="20" y="18" width="585" height="454" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="36" y="32" width="274" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
+<text x="173.2" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">COG INTERNAL PYRAMID · --overview auto</text>
+<text x="36.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Coarsest overview pixel ≤ target cell area</text>
+<text x="36.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">example: 30 m native COG scanned onto a ~28,000 m² cell (~180 m across)</text>
+<rect x="42" y="116" width="541" height="64" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.0"/>
+<text x="56.0" y="141.0" font-size="11.2" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">IFD 0 (native)</text>
+<text x="56.0" y="161.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">30 m · 900 m²</text>
+<polygon points="270.00,173.00 248.35,160.50 248.35,135.50 270.00,123.00 291.65,135.50 291.65,160.50" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="265.0" y="143.0" width="10.0" height="10.0" rx="2" fill="#94a3b8" fill-opacity="0.38" stroke="#94a3b8" stroke-width="1.6"/>
+<rect x="331.0" y="141.0" width="62.0" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="1"/>
+<text x="362.0" y="152.0" font-size="9.8" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">100% I/O</text>
+<text x="569.0" y="152.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="end">skipped (finer than needed)</text>
+<rect x="42" y="192" width="541" height="64" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.0"/>
+<text x="56.0" y="217.0" font-size="11.2" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">IFD 1 (2×)</text>
+<text x="56.0" y="237.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">60 m · 3,600 m²</text>
+<polygon points="270.00,249.00 248.35,236.50 248.35,211.50 270.00,199.00 291.65,211.50 291.65,236.50" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="261.0" y="215.0" width="18.0" height="18.0" rx="2" fill="#94a3b8" fill-opacity="0.38" stroke="#94a3b8" stroke-width="1.6"/>
+<rect x="334.2" y="217.0" width="55.6" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="1"/>
+<text x="362.0" y="228.0" font-size="9.8" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">25% I/O</text>
+<text x="569.0" y="228.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="end">skipped (finer than needed)</text>
+<rect x="42" y="268" width="541" height="64" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.8"/>
+<rect x="42" y="268" width="541" height="64" rx="8" fill="#34d399" fill-opacity="0.10"/>
+<text x="56.0" y="293.0" font-size="11.2" font-weight="700" fill="#34d399" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">IFD 2 (4×)</text>
+<text x="56.0" y="313.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">120 m · 14,400 m²</text>
+<polygon points="270.00,325.00 248.35,312.50 248.35,287.50 270.00,275.00 291.65,287.50 291.65,312.50" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="254.0" y="284.0" width="32.0" height="32.0" rx="2" fill="#34d399" fill-opacity="0.38" stroke="#34d399" stroke-width="1.6"/>
+<rect x="327.8" y="293.0" width="68.3" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-width="1"/>
+<text x="362.0" y="304.0" font-size="9.8" font-weight="700" fill="#34d399" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">6.25% I/O</text>
+<text x="569.0" y="304.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="end">SELECTED (coarsest ≤ cell)</text>
+<rect x="42" y="344" width="541" height="64" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.0"/>
+<text x="56.0" y="369.0" font-size="11.2" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">IFD 3 (8×)</text>
+<text x="56.0" y="389.0" font-size="10" font-weight="600" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">240 m · 57,600 m²</text>
+<polygon points="270.00,401.00 248.35,388.50 248.35,363.50 270.00,351.00 291.65,363.50 291.65,388.50" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="244.0" y="350.0" width="52.0" height="52.0" rx="2" fill="#fb7185" fill-opacity="0.38" stroke="#fb7185" stroke-width="1.6"/>
+<rect x="327.8" y="369.0" width="68.3" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="1"/>
+<text x="362.0" y="380.0" font-size="9.8" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.56% I/O</text>
+<text x="569.0" y="380.0" font-size="10.5" font-weight="500" fill="#fb7185" text-anchor="end">rejected (pixel &gt; cell)</text>
+<text x="42.0" y="436.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Legend: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">cyan hex</tspan> = target cell (~28,000 m²); coloured square = overview pixel.</text>
+<text x="42.0" y="455.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">stderr reports the chosen TIFF IFD and dimensions per tile (IFD 0 = native).</text>
+<rect x="625" y="18" width="395" height="454" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
+<rect x="641" y="32" width="186" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
+<text x="734.0" y="46.5" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle">WHEN IT RUNS &amp; TRADE-OFFS</text>
+<text x="641.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Fast approximate previews</text>
+<text x="641.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">exact modes automatically stay on native IFD 0</text>
+<rect x="645" y="116" width="355" height="72" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+<text x="659.0" y="136.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="start">Supported modes</text>
+<text x="659.0" y="156.0" font-size="10.5" font-weight="500" fill="#f8fafc" text-anchor="start">assign_centers &amp; interpolate read the selected</text>
+<text x="659.0" y="173.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="start">overview directly (up to 16×–64× less remote I/O).</text>
+<rect x="645" y="200" width="355" height="72" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+<text x="659.0" y="220.0" font-size="11" font-weight="700" fill="#38bdf8" text-anchor="start">Native-only modes</text>
+<text x="659.0" y="240.0" font-size="10.5" font-weight="500" fill="#f8fafc" text-anchor="start">transfer = overlay &amp; partitioned scans always</text>
+<text x="659.0" y="257.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="start">read native IFD 0 to keep exact area &amp; plans.</text>
+<rect x="645" y="284" width="355" height="72" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.2"/>
+<text x="659.0" y="304.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="start">Auto resolution &amp; masks</text>
+<text x="659.0" y="324.0" font-size="10.5" font-weight="500" fill="#f8fafc" text-anchor="start">resolutions = auto &amp; transfer = auto measure</text>
+<text x="659.0" y="341.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="start">native pixels first; masked base needs mask IFD.</text>
+<rect x="645" y="368" width="355" height="72" rx="8" fill="#0f172a" stroke="#fb7185" stroke-width="1.2"/>
+<text x="659.0" y="388.0" font-size="11" font-weight="700" fill="#fb7185" text-anchor="start">Approximation caveat</text>
+<text x="659.0" y="408.0" font-size="10.5" font-weight="500" fill="#f8fafc" text-anchor="start">Each overview pixel counts as 1 observation;</text>
+<text x="659.0" y="425.0" font-size="10.5" font-weight="500" fill="#94a3b8" text-anchor="start">categorical previews need nearest/mode overviews.</text>
+</svg>

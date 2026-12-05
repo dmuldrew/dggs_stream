@@ -41,6 +41,8 @@ wholly for one cell, so each cell's wetland area is off by up to a ring of pixel
 every cell's wetland area is exact. At about 140 pixels per cell, `transfer="auto"` would pick
 overlay too.
 
+![Three panels drawn to scale, 30 m pixels under equal-area pentagonal cells of 0.127 km², about 141 pixels each (a Cairo tiling standing in for A5's pentagons). Left: wetland in 2001, with each cell's wetland area in km², edge pixels counted by the share inside. Middle: wetland kept and lost by 2021, with each cell's lost area as a share of its 0.127 km², a fair density map because every cell has the same area. Right: cells whose centre lies inside a protected area are grouped apart from the rest; in this made-up landscape, protected cells lose 3% of their wetland and the rest 36%.](../assets/example_a5_wetland.svg)
+
 ```python
 # pip install "./crates/dggs-stream-python[polars]" geopandas
 import geopandas as gpd
@@ -137,6 +139,8 @@ pixel even when its centre lies in the next hexagon. Because dry ground is NoDat
 is the flooded area of each hexagon. Fed a 30 m flood model, the same call would still pick
 `overlay` (about 2.4 pixels per hexagon), and at resolution 13, with cells finer than the
 pixels, `interpolate`.
+
+![Three panels drawn to scale, 3 m flood pixels under resolution-11 hexagons of about 2,150 m². Left: hexagons whose deepest water reaches 0.3 m are kept; one is kept only because overlay counts edge pixels centred in the next hexagon, where its water reaches 0.345 m against 0.297 m by centres alone. Middle: three parcels, polyfilled with covers, join the kept hexagons on h3_index, and each takes the deepest 90th-percentile depth among them; a 240 m² parcel smaller than a hexagon still gets cells. Right: roads are intersected with the kept hexagons, giving 78 m of an arterial and 66 m of a residential street impassable; since hexagons don't overlap, no length counts twice.](../assets/example_h3_flood.svg)
 
 ```sql
 INSTALL spatial; LOAD spatial;
@@ -252,6 +256,8 @@ to the whole pixel, the level-9 roll-up in step 4 is the same weighted mean a di
 overlay would give. (`transfer="auto"` picks overlay here too; it is spelled out because the
 roll-up depends on it.)
 
+![Three panels. Left: level-13 cells touching the basin's box are scanned; level-9 parents wholly inside the box have all 256 children, so their mean equals a direct level-9 overlay, while parents cut by the box are left out. Middle: each level-13 cell joins the one sub-basin holding its centre, so the sub-basins' cell counts add up to the basin's. Right: cells whose minimum snow water is above zero are all snow and give a lower bound on snow cover; cells whose maximum is above zero include every snowy pixel and give an upper bound.](../assets/example_s2_snowpack.svg)
+
 ```python
 # Build the bindings: cd crates/dggs-stream-sedona/python && maturin develop --release
 # pip install "sedonadb==0.5.0" geoarrow-pyarrow pandas pyogrio pyproj geopandas
@@ -361,6 +367,8 @@ exactly, coastal cells included.
 **Why `-r auto`**: it picks the resolution whose cells are closest in area to a pixel at the
 raster's centre: depth 8 here (786,432 cells of about 649 km²), without looking up either
 number.
+
+![Three panels. Left: HEALPix at depth 2 drawn exactly, every cell the same area and arranged in rings of constant latitude, shaded by latitude band. Middle: a coastal cell that is 80% land over land and NoData ocean pixels, so its retained area is about 522 of its 649 km². Right: cells at depth 11, 24 per 10-arc-minute pixel, valued by nearest, where every cell in a pixel shares one value, and by bicubic, which varies smoothly; a city just inside a pixel edge reads 10.0 °C nearest and 8.5 °C bicubic.](../assets/example_healpix_temperature.svg)
 
 ```bash
 # 1. Ground-area overlay on HEALPix, at the depth that matches the pixel size.
