@@ -22,10 +22,10 @@ pub(super) enum CellRings {
     /// `copies` rings (one per longitude copy) reaching the window; the cell's
     /// polygons end at `end_row`.
     Ready { copies: usize, end_row: i64 },
-    /// No ring reaches the window, or (when checked) none reaches valid data in it.
+    /// At least one ring bounds a region in the window, all of it NoData.
     NoData { end_row: i64 },
-    /// No copy of the cell lies in the raster's longitude range.
-    Empty,
+    /// No ring reaches the window.
+    Empty { end_row: i64 },
     /// The cell encloses a pole.
     Pole,
     /// The cell's boundary could not be projected.
@@ -47,9 +47,10 @@ pub(super) fn project_cell(
             ProjectedCell::Failed => return CellRings::Failed,
         };
     if copies == 0 {
-        return CellRings::Empty;
+        return CellRings::Empty { end_row: i64::MIN };
     }
     let mut last_row = f64::NEG_INFINITY;
+    let mut any_overlap = false;
     let mut any_data = false;
     for copy in 0..copies {
         let poly = rings.ring(copy);
@@ -69,19 +70,19 @@ pub(super) fn project_cell(
             let bx1 = max_x.min(f64::from(view.cols.end));
             let by0 = min_y.max(view.rows.0 as f64);
             let by1 = max_y.min(view.rows.1 as f64);
-            if bx0 < bx1
-                && by0 < by1
-                && (!check_data || view.window.bbox_has_any_data(bx0, bx1, by0, by1))
-            {
-                any_data = true;
+            if bx0 < bx1 && by0 < by1 {
+                any_overlap = true;
+                any_data = !check_data || view.window.bbox_has_any_data(bx0, bx1, by0, by1);
             }
         }
     }
     let end_row = last_row.ceil() as i64;
     if any_data {
         CellRings::Ready { copies, end_row }
-    } else {
+    } else if any_overlap {
         CellRings::NoData { end_row }
+    } else {
+        CellRings::Empty { end_row }
     }
 }
 
