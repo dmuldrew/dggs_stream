@@ -16,6 +16,8 @@ every grid.
 The resolution scales don't line up across grids: "resolution 9" is a different cell size on
 each one. To ask for the same cell size on any grid, use [`auto`](#automatic-resolution).
 
+![Four-panel local comparison of H3, A5, S2 and HEALPix. Top of each panel shows parent-to-child nesting: H3 has 7 rotated hexagons that extend slightly past the parent boundary (approximate), A5 has 4 equal-area pentagons overlapping the parent boundary (approximate), S2 divides into 4 exact cube-face quads linked by a Hilbert curve, and HEALPix divides into 4 exact equal-area diamonds along an iso-latitude ring. Bottom of each panel shows neighbours: H3 has 6 equidistant edge neighbours, A5 has 5 edge-sharing neighbours in an equal-area pentagonal tiling, and S2 and HEALPix each have 4 edge neighbours plus 4 corner-only neighbours.](../assets/grid_nesting_neighbors.svg)
+
 ## A5 index version
 
 A5 uses the 1.0 cell-ID system. IDs generated with A5 0.x can refer to different cells
