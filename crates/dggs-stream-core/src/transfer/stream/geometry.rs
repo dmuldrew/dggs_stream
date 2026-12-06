@@ -1,6 +1,9 @@
 //! Raster and cell geometry helpers used by transfer streams.
 
+use std::collections::HashSet;
+
 use super::*;
+use crate::aggregator::cell_hash::CellIdBuildHasher;
 
 /// Widest slice handed to A5's spherical great-circle polygon fill, in degrees of
 /// longitude: shorter slices limit inward chord bowing along parallels.
@@ -297,14 +300,23 @@ fn fill_h3_rect(
         });
     }
 
-    let step = 0.5 * H3_PENT_DIAMETER_RADS[res_idx];
+    out.reserve(est.min(65_536));
+
+    let step = H3_PENT_DIAMETER_RADS[res_idx];
     let steps_lon = ((d_lon * min_abs_lat.to_radians().cos().max(0.05)) / step)
         .ceil()
         .max(1.0) as u64;
     let steps_lat = (d_lat / step).ceil().max(1.0) as u64;
 
-    let mut seen: FxHashSet<u64> = FxHashSet::default();
-    let mut edge_cells: Vec<h3o::CellIndex> = Vec::new();
+    let perim_cap = ((steps_lon + steps_lat) as usize)
+        .saturating_mul(6)
+        .clamp(32, 65_536);
+    let edge_cap = ((steps_lon + steps_lat) as usize)
+        .saturating_mul(2)
+        .clamp(16, 65_536);
+    let mut seen: HashSet<u64, CellIdBuildHasher> =
+        HashSet::with_capacity_and_hasher(perim_cap, CellIdBuildHasher);
+    let mut edge_cells: Vec<h3o::CellIndex> = Vec::with_capacity(edge_cap);
     let mut record_point = |lat: f64, lon: f64| -> std::result::Result<(), PolygonToCellsError> {
         let ll = h3o::LatLng::new(lat, lon)
             .map_err(|_| PolygonToCellsError::InvalidGeometry("non-finite coordinates"))?;
@@ -378,26 +390,35 @@ fn fill_h3_rect(
         });
     }
 
-    let mut next_frontier: Vec<h3o::CellIndex> = Vec::new();
-    while !frontier.is_empty() {
-        for &c in &frontier {
-            let count = h3_neighbors(c, &mut buf);
-            for &cand in &buf[..count] {
-                let id = u64::from(cand);
-                if seen.insert(id) {
-                    next_frontier.push(cand);
-                    out.push(id);
+    if !frontier.is_empty() {
+        // Track only the active wave boundary so `seen` and `next_seen` stay
+        // O(perimeter) instead of retaining every visited interior cell.
+        let mut next_seen: HashSet<u64, CellIdBuildHasher> =
+            HashSet::with_capacity_and_hasher(seen.len(), CellIdBuildHasher);
+        let mut next_frontier: Vec<h3o::CellIndex> = Vec::with_capacity(frontier.len() * 2);
+        while !frontier.is_empty() {
+            for &c in &frontier {
+                let count = h3_neighbors(c, &mut buf);
+                for &cand in &buf[..count] {
+                    let id = u64::from(cand);
+                    next_seen.insert(id);
+                    if seen.insert(id) {
+                        next_frontier.push(cand);
+                        out.push(id);
+                    }
                 }
             }
+            if out.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                return Err(PolygonToCellsError::TooManyCells {
+                    estimate: out.len(),
+                    limit: POLYGON_TO_CELLS_MAX_CELLS,
+                });
+            }
+            std::mem::swap(&mut frontier, &mut next_frontier);
+            next_frontier.clear();
+            std::mem::swap(&mut seen, &mut next_seen);
+            next_seen.clear();
         }
-        if out.len() > POLYGON_TO_CELLS_MAX_CELLS {
-            return Err(PolygonToCellsError::TooManyCells {
-                estimate: out.len(),
-                limit: POLYGON_TO_CELLS_MAX_CELLS,
-            });
-        }
-        std::mem::swap(&mut frontier, &mut next_frontier);
-        next_frontier.clear();
     }
 
     Ok(())
@@ -580,6 +601,7 @@ pub(super) fn cells_in_bboxes(
         for &(span_west, span_east) in spans {
             let base_slices = ((span_east - span_west) / max_lon_span).ceil().max(1.0) as u32;
             let slices = if !a5_native
+                && can_parallel
                 && (grid != GridKind::H3 || (resolution >= 2 && south > -85.0 && north < 85.0))
             {
                 let est_cells = (span_east - span_west).max(0.0)
@@ -636,33 +658,8 @@ pub(super) fn cells_in_bboxes(
     }
 
     let mut cells = Vec::new();
-    let mut part = Vec::new();
-    // Bound the number of live task results, including when pruning yields
-    // thousands of overlapping candidate boxes.
-    let batch_size = if can_parallel {
-        parallelism.num_threads().clamp(1, 32)
-    } else {
-        1
-    };
-    for batch in tasks.chunks(batch_size) {
-        if batch.len() == 1 {
-            fill_rect_task(grid, resolution, mode, &batch[0], &mut part)?;
-            cells.extend_from_slice(&part);
-        } else {
-            let parts = parallelism.install(|| {
-                batch
-                    .par_iter()
-                    .map(|task| {
-                        let mut part = Vec::new();
-                        fill_rect_task(grid, resolution, mode, task, &mut part)?;
-                        Ok(part)
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?;
-            for part in parts {
-                cells.extend(part);
-            }
-        }
+    if tasks.len() == 1 {
+        fill_rect_task(grid, resolution, mode, &tasks[0], &mut cells)?;
         if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
             cells.sort_unstable();
             cells.dedup();
@@ -670,6 +667,44 @@ pub(super) fn cells_in_bboxes(
                 return Err(DggsStreamError::InvalidParameter(format!(
                     "transfer: a block of the raster holds {} cells at resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution", cells.len()
                 )));
+            }
+        }
+    } else {
+        let mut part = Vec::new();
+        // Bound the number of live task results, including when pruning yields
+        // thousands of overlapping candidate boxes.
+        let batch_size = if can_parallel {
+            parallelism.num_threads().clamp(1, 32)
+        } else {
+            1
+        };
+        for batch in tasks.chunks(batch_size) {
+            if batch.len() == 1 {
+                fill_rect_task(grid, resolution, mode, &batch[0], &mut part)?;
+                cells.extend_from_slice(&part);
+            } else {
+                let parts = parallelism.install(|| {
+                    batch
+                        .par_iter()
+                        .map(|task| {
+                            let mut part = Vec::new();
+                            fill_rect_task(grid, resolution, mode, task, &mut part)?;
+                            Ok(part)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                for part in parts {
+                    cells.extend(part);
+                }
+            }
+            if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                cells.sort_unstable();
+                cells.dedup();
+                if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "transfer: a block of the raster holds {} cells at resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution", cells.len()
+                    )));
+                }
             }
         }
     }
