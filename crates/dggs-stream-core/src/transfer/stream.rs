@@ -18,6 +18,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::aggregator::cell_hash::CellIdBuildHasher;
 use crate::aggregator::multi_horizon::coordinates::is_point_in_bbox;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::output_policy::NodataPolicy;
@@ -204,7 +205,7 @@ struct BandCoverage {
 
 struct CoverageFilter {
     minimum: f64,
-    cells: Vec<HashMap<u64, BandCoverage>>,
+    cells: Vec<HashMap<u64, BandCoverage, CellIdBuildHasher>>,
 }
 
 pub(super) enum OverlapParallelism {
@@ -311,7 +312,7 @@ pub struct TransferStream<A: TransferAccumulator> {
     cache_tile: usize,
     /// Chunks read for interpolation samples outside a block's window.
     on_demand: OnDemandWindows,
-    pending: Vec<HashMap<u64, Pending<A>>>,
+    pending: Vec<HashMap<u64, Pending<A>, CellIdBuildHasher>>,
     output: VecDeque<(u8, u64, A)>,
     transform_failures: u64,
     /// Set when a block fails, so later reads cannot mistake the failed scan for EOF.
@@ -538,7 +539,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .filter(|&t| t > 0.0)
                     .map(|minimum| CoverageFilter {
                         minimum,
-                        cells: (0..res_count).map(|_| HashMap::new()).collect(),
+                        cells: (0..res_count)
+                            .map(|_| HashMap::with_hasher(CellIdBuildHasher))
+                            .collect(),
                     }),
                 _ => None,
             },
@@ -562,7 +565,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
             cache: ChunkCache::default(),
             cache_tile: usize::MAX,
             on_demand: OnDemandWindows::new(config.profile.clone()),
-            pending: (0..res_count).map(|_| HashMap::new()).collect(),
+            pending: (0..res_count)
+                .map(|_| HashMap::with_hasher(CellIdBuildHasher))
+                .collect(),
             output: VecDeque::new(),
             transform_failures: 0,
             failure: None,
@@ -724,6 +729,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
     }
 
     fn process_block(&mut self, block_idx: usize, block: &Block) -> Result<()> {
+        let block_output_start = self.output.len();
         if block_idx >= self.prefetch_run_end || self.cache_tile != block.tile {
             self.cache.clear_and_recycle(self.prefetcher.as_ref());
             self.prefetcher = None;
@@ -804,6 +810,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                             let bbox = pad_block_extent(extent, self.grid, res, true);
                             self.overlay_block_for_res(
                                 finest_idx,
+                                block_idx,
                                 block,
                                 bbox,
                                 &window,
@@ -816,6 +823,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                                 let bbox = pad_block_extent(extent, self.grid, res, true);
                                 self.overlay_block_for_res(
                                     res_idx,
+                                    block_idx,
                                     block,
                                     bbox,
                                     &window,
@@ -844,7 +852,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             .profile
             .as_ref()
             .map(|_| crate::run_profile::PhaseTimer::start());
+        let pending_output_start = self.output.len();
         self.finish_cells(block);
+        if block_output_start < pending_output_start && pending_output_start < self.output.len() {
+            self.merge_finished_rows(block_output_start, pending_output_start);
+        }
         if let (Some(profile), Some(timer)) = (&self.profile, finish_timer) {
             timer.stop(profile, crate::run_profile::Phase::TransferReduceFinish);
         }
@@ -1028,9 +1040,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
         self.record_failures(failures)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn overlay_block_for_res(
         &mut self,
         res_idx: usize,
+        block_idx: usize,
         block: &Block,
         bbox: [f64; 4],
         window: &RowWindow,
@@ -1305,7 +1319,27 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let use_parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
                 && rayon::current_thread_index().is_none()
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
+            let is_first_of_tile = block_idx == 0 || self.blocks[block_idx - 1].tile != block.tile;
+            let prev_disjoint =
+                is_first_of_tile || self.blocks[block_idx - 1].rows.end <= block.rows.start;
+            let next_block_start = self
+                .blocks
+                .get(self.next_block)
+                .filter(|b| b.tile == block.tile)
+                .map(|b| b.rows.start);
+            let next_disjoint =
+                block.last_of_tile || next_block_start.is_none_or(|start| start >= block.rows.end);
+            let next_row_floor = i64::from(next_block_start.unwrap_or(block.rows.end));
+            // Cells wholly inside a single isolated row band on a single-tile raster can
+            // emit straight to `output` without round-tripping through `pending`.
+            let can_bypass_pending = !several_tiles
+                && self.nested_rollup_finest.is_none()
+                && self.coverage_filter.is_none()
+                && prev_disjoint
+                && next_disjoint;
             let pending_map = &mut self.pending[res_idx];
+            let output = &mut self.output;
+            let filters = self.filters;
             let mut cov_map = self.coverage_filter.as_mut().map(|f| &mut f.cells[res_idx]);
             let mut skipped = 0u64;
             let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| -> Result<()> {
@@ -1315,9 +1349,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         nodata_fast_path,
                     } => {
                         skipped += u64::from(nodata_fast_path);
-                        if let Some(pending) = pending_map.get_mut(&cell) {
-                            if block.tile == pending.last_tile {
-                                pending.end_row = Some(end_row);
+                        if several_tiles && !pending_map.is_empty() {
+                            if let Some(pending) = pending_map.get_mut(&cell) {
+                                if block.tile == pending.last_tile {
+                                    pending.end_row = Some(end_row);
+                                }
                             }
                         }
                     }
@@ -1363,11 +1399,23 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         }
                     }
                     CellOutcome::Accumulated {
+                        start_row,
                         end_row,
                         acc,
                         touched,
                         coverage: cell_cov,
                     } => {
+                        if can_bypass_pending
+                            && (is_first_of_tile || start_row >= rows.0)
+                            && (block.last_of_tile || end_row <= next_row_floor)
+                        {
+                            debug_assert!(!pending_map.contains_key(&cell));
+                            let keep = acc.has_samples() || (emit_nodata && touched);
+                            if keep && acc.passes(&filters) {
+                                output.push_back((resolution, cell, acc));
+                            }
+                            return Ok(());
+                        }
                         let last_tile = if several_tiles {
                             last_overlapping_tile(&mosaic, grid, cell, block.tile)
                         } else {
@@ -1674,6 +1722,27 @@ impl<A: TransferAccumulator> TransferStream<A> {
         self.record_failures(failures)
     }
 
+    /// Merge this block's two sorted runs in scan resolution and cell order.
+    /// Only rows flushed from pending need a temporary buffer.
+    fn merge_finished_rows(&mut self, block_start: usize, pending_start: usize) {
+        let mut rank = [0usize; 256];
+        for (i, &res) in self.resolutions.iter().enumerate() {
+            rank[usize::from(res)] = i;
+        }
+        let key = |row: &(u8, u64, A)| (rank[usize::from(row.0)], row.1);
+        let mut pending = self.output.split_off(pending_start);
+        self.output.rotate_left(block_start);
+        for _ in block_start..pending_start {
+            let direct = self.output.pop_front().expect("direct row");
+            while pending.front().is_some_and(|row| key(row) < key(&direct)) {
+                self.output
+                    .push_back(pending.pop_front().expect("pending row"));
+            }
+            self.output.push_back(direct);
+        }
+        self.output.append(&mut pending);
+    }
+
     /// Move the cells no later pixel can reach from `pending` to the output.
     fn finish_cells(&mut self, block: &Block) {
         let last_overall = self.next_block >= self.blocks.len();
@@ -1724,10 +1793,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // start a second row for the same parent.
         if let Some(finest_idx) = self.nested_rollup_finest.filter(|&f| f != res_idx) {
             if !done.is_empty() && !self.pending[finest_idx].is_empty() {
-                let waiting: std::collections::HashSet<u64> = self.pending[finest_idx]
-                    .keys()
-                    .filter_map(|&child| self.grid.parent(child, resolution))
-                    .collect();
+                let mut waiting = std::collections::HashSet::with_capacity_and_hasher(
+                    self.pending[finest_idx].len(),
+                    CellIdBuildHasher,
+                );
+                waiting.extend(
+                    self.pending[finest_idx]
+                        .keys()
+                        .filter_map(|&child| self.grid.parent(child, resolution)),
+                );
                 done.retain(|parent| !waiting.contains(parent));
             }
         }

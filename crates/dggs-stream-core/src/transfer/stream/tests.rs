@@ -1786,3 +1786,122 @@ fn overlay_skips_nodata_chunks_with_identical_results() {
         );
     }
 }
+
+#[test]
+fn direct_overlay_bypasses_pending_for_block_interior_cells() {
+    use crate::run_profile::RunProfile;
+
+    let raster = geographic_multi_strip_raster(128, 96, 16, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::open(
+            &[raster.path().to_path_buf()],
+            None,
+            None,
+            OverlapRule::First,
+        )
+        .unwrap(),
+    );
+    let drain = |mut stream: TransferStream<ContinuousAccumulator>| {
+        let mut cells = BTreeMap::new();
+        while stream
+            .drain_into(256, |_, _, id, acc| {
+                assert!(cells.insert(id, acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        cells
+    };
+
+    for (emit_nodata, min_count, min_mean) in [
+        (false, None, None),
+        (true, None, None),
+        (false, Some(0.2), Some(5.0)),
+    ] {
+        let mut single_cfg = MultiResolutionConfig::single(10);
+        single_cfg.transfer = TransferMode::OVERLAY;
+        single_cfg.nodata_policy = if emit_nodata {
+            NodataPolicy::Emit
+        } else {
+            NodataPolicy::default()
+        };
+        single_cfg.min_count = min_count;
+        single_cfg.min_mean = min_mean;
+        let single_profile = RunProfile::new();
+        single_cfg.profile = Some(single_profile.clone());
+        let single_stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &single_cfg).unwrap();
+        assert_eq!(single_stream.blocks.len(), 1);
+        let single = drain(single_stream);
+        assert!(!single.is_empty());
+        assert_eq!(
+            single_profile.report().peak_active_bytes,
+            0,
+            "single-block direct overlay must bypass pending"
+        );
+
+        let mut multi_cfg = single_cfg.clone();
+        multi_cfg.decode_budget_bytes = 128 * 16 * 4;
+        let multi_profile = RunProfile::new();
+        multi_cfg.profile = Some(multi_profile.clone());
+        let mut multi_stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &multi_cfg).unwrap();
+        assert!(multi_stream.blocks.len() > 1);
+        // Process the first block and confirm only seam cells entered `pending`.
+        multi_stream.advance_until_completed(1).unwrap();
+        let pending_after_first = multi_stream.pending[0].len();
+        let emitted_after_first = multi_stream.output.len();
+        assert!(pending_after_first > 0, "seam cells must remain pending");
+        assert!(
+            emitted_after_first > 0,
+            "block-interior cells must emit directly without waiting in pending"
+        );
+        let mut multi = BTreeMap::new();
+        while multi_stream
+            .drain_into(256, |_, _, id, acc| {
+                assert!(multi.insert(id, acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        assert!(multi_profile.report().peak_active_bytes > 0);
+        assert!(single.keys().eq(multi.keys()));
+        for (id, a) in &single {
+            let b = &multi[id];
+            assert!((a.count - b.count).abs() < 1e-9, "{id:x}");
+            assert!(
+                (a.sum - b.sum).abs() < 1e-7 * b.sum.abs().max(1.0),
+                "{id:x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn direct_overlay_emits_interior_and_seam_cells_in_block_order() {
+    let raster = geographic_multi_strip_raster(32, 64, 8, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::open(
+            &[raster.path().to_path_buf()],
+            None,
+            None,
+            OverlapRule::First,
+        )
+        .unwrap(),
+    );
+    let mut cfg = MultiResolutionConfig::new(vec![10, 9]);
+    cfg.transfer = TransferMode::OVERLAY;
+    cfg.decode_budget_bytes = 32 * 8 * 4;
+    let mut stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
+    assert!(stream.blocks.len() > 1);
+    for _ in 0..stream.blocks.len() {
+        let queued = stream.output.len();
+        stream.process_next().unwrap();
+        assert!(stream
+            .output
+            .iter()
+            .skip(queued)
+            .map(|(res, id, _)| { (cfg.resolutions.iter().position(|r| r == res).unwrap(), id) })
+            .is_sorted());
+    }
+}
