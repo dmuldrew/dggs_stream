@@ -342,6 +342,7 @@ pub(super) fn plan_tile(
     tile: &TileDescriptor,
     band_count: usize,
     allow_chunk_row_window: bool,
+    allow_col_split: bool,
     decode_budget_bytes: usize,
     blocks: &mut Vec<Block>,
 ) {
@@ -365,58 +366,108 @@ pub(super) fn plan_tile(
         .saturating_sub(margin)
         .max(1);
     // Whole chunk rows where the budgets allow, so chunks are not decoded twice.
-    let chunk_height = tile.reader.chunk_layout.chunk_height.max(1);
-    let window_rows = if allow_chunk_row_window
-        && !any_coarse
-        && supports_native_tiled_window(tile, band_count)
-    {
+    let layout = tile.reader.chunk_layout;
+    let chunk_height = layout.chunk_height.max(1);
+    let chunk_width = layout.chunk_width.max(1);
+    let native_tiled = supports_native_tiled_window(tile, band_count);
+    let window_rows = if allow_chunk_row_window && !any_coarse && native_tiled {
         base_window_rows.max(chunk_height.min(MAX_NATIVE_CHUNK_ROW_WINDOW))
     } else {
         base_window_rows
     };
+    let overlay = matches!(mode, TransferMode::Overlay { .. });
     let window_rows = window_rows.min(budget_window_rows(
         tile,
         band_count,
         decode_budget_bytes,
         margin,
-        matches!(mode, TransferMode::Overlay { .. }),
+        overlay,
     ));
-    let mut rows = ((block_pixels / f64::from(width)).floor() as u32).clamp(1, window_rows);
-    if rows > chunk_height {
-        rows -= rows % chunk_height;
-    }
-    let overlay = matches!(mode, TransferMode::Overlay { .. });
-    // An interpolation block may also be narrower than the raster; an overlay band is not, as
-    // every pixel's weights are totalled within its band.
-    let cols = if overlay || rows > 1 {
-        width
-    } else {
-        (block_pixels.floor() as u32).clamp(1, width)
-    };
+    let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
+    let chunks_across = layout.chunks_across as usize;
+    let one_row_needs = chunks_across.saturating_add(1).saturating_mul(chunk_bytes);
+    // When a single full chunk row plus one lookahead chunk exceeds the decode budget,
+    // split direct merge-capable overlay tiles horizontally into chunk-aligned column bands
+    // so parallel prefetch stays active and peak decoded memory stays within budget.
+    let split_cols = overlay
+        && allow_col_split
+        && !any_coarse
+        && native_tiled
+        && chunks_across > 1
+        && one_row_needs > decode_budget_bytes;
     let first = blocks.len();
-    let mut row = 0;
-    while row < height {
-        let row_end = if overlay && rows < chunk_height {
-            let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
-            (row + rows).min(next_chunk_row).min(height)
-        } else {
-            (row + rows).min(height)
-        };
-        let mut col = 0;
-        while col < width {
-            let col_end = (col + cols).min(width);
-            let block_rows = row..row_end;
-            let block_cols = col..col_end;
-            blocks.push(Block {
-                tile: tile_idx,
-                rows: block_rows,
-                cols: block_cols,
-                extent: None,
-                last_of_tile: false,
-            });
-            col = col_end;
+    if split_cols {
+        let total_budget_chunks = decode_budget_bytes / chunk_bytes;
+        let lookahead = (total_budget_chunks / 8).clamp(1, 16);
+        let max_band_chunks = total_budget_chunks.saturating_sub(lookahead).max(1);
+        let col_bands = chunks_across.div_ceil(max_band_chunks);
+        let band_chunks = chunks_across.div_ceil(col_bands);
+        let cols = (band_chunks as u64)
+            .saturating_mul(u64::from(chunk_width))
+            .min(u64::from(width)) as u32;
+        let band_window_rows = window_rows.min(chunk_height).max(1);
+        let rows =
+            ((block_pixels / f64::from(cols.max(1))).floor() as u32).clamp(1, band_window_rows);
+        // Visit all sub-row bands of each `(chunk_row, col_band)` consecutively so every
+        // chunk in the band is decoded once and hits the chunk cache across sub-rows.
+        let mut chunk_row_start = 0;
+        while chunk_row_start < height {
+            let chunk_row_end = chunk_row_start.saturating_add(chunk_height).min(height);
+            let mut col = 0;
+            while col < width {
+                let col_end = col.saturating_add(cols).min(width);
+                let mut row = chunk_row_start;
+                while row < chunk_row_end {
+                    let row_end = row.saturating_add(rows).min(chunk_row_end);
+                    blocks.push(Block {
+                        tile: tile_idx,
+                        rows: row..row_end,
+                        cols: col..col_end,
+                        extent: None,
+                        last_of_tile: false,
+                    });
+                    row = row_end;
+                }
+                col = col_end;
+            }
+            chunk_row_start = chunk_row_end;
         }
-        row = row_end;
+    } else {
+        let mut rows = ((block_pixels / f64::from(width)).floor() as u32).clamp(1, window_rows);
+        if rows > chunk_height {
+            rows -= rows % chunk_height;
+        }
+        // An interpolation block may also be narrower than the raster; a full-width overlay
+        // band stays whole when one chunk row fits the decode budget.
+        let cols = if overlay || rows > 1 {
+            width
+        } else {
+            (block_pixels.floor() as u32).clamp(1, width)
+        };
+        let mut row = 0;
+        while row < height {
+            let row_end = if overlay && rows < chunk_height {
+                let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
+                (row + rows).min(next_chunk_row).min(height)
+            } else {
+                (row + rows).min(height)
+            };
+            let mut col = 0;
+            while col < width {
+                let col_end = (col + cols).min(width);
+                let block_rows = row..row_end;
+                let block_cols = col..col_end;
+                blocks.push(Block {
+                    tile: tile_idx,
+                    rows: block_rows,
+                    cols: block_cols,
+                    extent: None,
+                    last_of_tile: false,
+                });
+                col = col_end;
+            }
+            row = row_end;
+        }
     }
     if let Some(last) = blocks[first..].last_mut() {
         last.last_of_tile = true;

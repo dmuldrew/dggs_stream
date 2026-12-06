@@ -1906,3 +1906,181 @@ fn direct_overlay_emits_interior_and_seam_cells_in_block_order() {
             .is_sorted());
     }
 }
+
+#[test]
+fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full_width() {
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    // 128x64 f32 tiled as 16x16 (8 chunks across x 4 chunk rows = 32 chunks, 1 KiB/chunk).
+    // One full chunk row is 8 KiB; a 4 KiB budget forces horizontal column bands so parallel
+    // prefetch stays enabled, peak decoded bytes stay within budget, every chunk is decoded
+    // once, and cells straddling vertical/horizontal seams match full-width output exactly.
+    let (width, height, tile_dim) = (128u32, 64u32, 16u32);
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+    let mut ifd = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for cr in 0..(height / tile_dim) {
+        for cc in 0..(width / tile_dim) {
+            let mut payload = Vec::with_capacity((tile_dim * tile_dim * 4) as usize);
+            for lr in 0..tile_dim {
+                for lc in 0..tile_dim {
+                    let r = cr * tile_dim + lr;
+                    let c = cc * tile_dim + lc;
+                    let v = if cr == 0 && cc == 3 {
+                        -9999.0f32
+                    } else {
+                        ((r * 7 + c * 3) % 29 + 1) as f32
+                    };
+                    payload.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
+            counts.push(u32::try_from(payload.len()).unwrap());
+        }
+    }
+    ifd.write_tag(Tag::ImageWidth, width).unwrap();
+    ifd.write_tag(Tag::ImageLength, height).unwrap();
+    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+    ifd.write_tag(Tag::Compression, 1u16).unwrap();
+    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    ifd.write_tag(Tag::TileWidth, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileLength, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
+    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
+        .unwrap();
+    ifd.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    ifd.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -122.5, 37.85, 0.0][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::Unknown(42113), "-9999").unwrap();
+    ifd.finish().unwrap();
+
+    let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    let chunk_bytes = reader.decoded_chunk_bytes();
+    assert_eq!(chunk_bytes, (tile_dim * tile_dim * 4) as usize);
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+
+    let mut base_cfg = MultiResolutionConfig::new(vec![10, 9]);
+    base_cfg.transfer = TransferMode::OVERLAY;
+    base_cfg.decode_workers = 4;
+    base_cfg.decode_budget_bytes = usize::MAX;
+
+    let mut tight_cfg = base_cfg.clone();
+    // Smaller than a full 8-chunk row (8 * chunk_bytes), forcing horizontal column bands.
+    tight_cfg.decode_budget_bytes = 4 * chunk_bytes;
+    let profile = crate::run_profile::RunProfile::new();
+    tight_cfg.profile = Some(profile.clone());
+
+    let base_stream =
+        TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &base_cfg).unwrap();
+    let mut tight_stream =
+        TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
+    assert!(
+        tight_stream
+            .blocks
+            .iter()
+            .any(|b| b.cols.len() < width as usize),
+        "tight budget must split wide tiled overlay into column bands"
+    );
+
+    // Every chunk must be scheduled once in a single prefetch run, keeping the prefetcher active.
+    let tile = &mosaic.tiles[0];
+    let (misses, covered, max_window_chunks) = plan_run_chunk_misses(
+        tile,
+        &tight_stream.blocks,
+        &[1],
+        TransferMode::OVERLAY,
+        tight_cfg.grid,
+        9,
+        &SamplingPattern::default(),
+    );
+    assert_eq!(covered, tight_stream.blocks.len());
+    assert_eq!(misses.len(), 32);
+    assert!(
+        (max_window_chunks + 1) * chunk_bytes <= tight_cfg.decode_budget_bytes,
+        "column-banded window ({max_window_chunks} chunks) must fit budget with lookahead"
+    );
+
+    let drain_cont = |mut s: TransferStream<ContinuousAccumulator>| {
+        let mut out = BTreeMap::new();
+        while s
+            .drain_into(256, |_, res, id, acc| {
+                assert!(
+                    out.insert((res, id), acc).is_none(),
+                    "duplicate cell {id:x}"
+                );
+            })
+            .unwrap()
+            > 0
+        {}
+        out
+    };
+    let expected = drain_cont(base_stream);
+    // Step the first block and confirm the parallel prefetcher actually spawned.
+    tight_stream.process_next().unwrap();
+    assert!(
+        tight_stream.prefetcher.is_some(),
+        "parallel prefetcher must stay active on column-banded wide tiles"
+    );
+    let actual = drain_cont(tight_stream);
+    let report = profile.report();
+    assert_eq!(report.chunks, 32, "each chunk must be decoded exactly once");
+    assert!(
+        report.peak_decoded_bytes as usize <= tight_cfg.decode_budget_bytes,
+        "peak decoded bytes {} exceeded budget {}",
+        report.peak_decoded_bytes,
+        tight_cfg.decode_budget_bytes
+    );
+    assert!(expected.keys().eq(actual.keys()));
+    for (key, want) in &expected {
+        let got = &actual[key];
+        assert!((got.count - want.count).abs() < 1e-9, "{key:?}");
+        assert!(
+            (got.sum - want.sum).abs() < 1e-7 * want.sum.abs().max(1.0),
+            "{key:?}"
+        );
+        assert_eq!((got.min, got.max), (want.min, want.max), "{key:?}");
+        assert!(
+            (got.m2 - want.m2).abs() < 1e-6 * want.m2.abs().max(1.0),
+            "{key:?}"
+        );
+    }
+
+    // Also verify categorical overlay parity under column-band splitting.
+    let base_cat_stream =
+        TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &base_cfg).unwrap();
+    let tight_cat_stream =
+        TransferStream::<CategoricalAccumulator>::new(mosaic, &tight_cfg).unwrap();
+    let drain_cat = |mut s: TransferStream<CategoricalAccumulator>| {
+        let mut out = BTreeMap::new();
+        while s
+            .drain_into(256, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        out
+    };
+    let exp_cat = drain_cat(base_cat_stream);
+    let got_cat = drain_cat(tight_cat_stream);
+    assert!(exp_cat.keys().eq(got_cat.keys()));
+    for (key, want) in &exp_cat {
+        let got = &got_cat[key];
+        assert!((got.total_count - want.total_count).abs() < 1e-9, "{key:?}");
+        assert_eq!(got.majority().0, want.majority().0, "{key:?}");
+    }
+}

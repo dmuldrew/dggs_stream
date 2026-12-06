@@ -431,6 +431,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let any_coarse = resolutions
                 .iter()
                 .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
+            let allow_col_split = !any_coarse
+                && A::SUPPORTS_MERGE
+                && matches!(
+                    mode,
+                    TransferMode::Overlay {
+                        mass_preserve: false,
+                        ..
+                    }
+                );
             for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
                 plan_tile(
                     grid,
@@ -443,6 +452,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     tile,
                     bands.len(),
                     allow_chunk_row_window,
+                    allow_col_split,
                     config.decode_budget_bytes,
                     &mut blocks,
                 );
@@ -751,11 +761,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 &self.sampling,
             );
             self.prefetch_run_end = block_idx + blocks_covered;
+            let chunk_width = tile.reader.chunk_layout.chunk_width.max(1);
+            let run_row_chunks = self.blocks[block_idx..self.prefetch_run_end]
+                .iter()
+                .map(|b| (b.cols.end.div_ceil(chunk_width) - b.cols.start / chunk_width) as usize)
+                .max()
+                .unwrap_or(tile.reader.chunk_layout.chunks_across as usize);
             self.prefetcher = spawn_run_prefetcher(
                 tile,
                 misses,
                 max_window_chunks,
-                tile.reader.chunk_layout.chunks_across as usize,
+                run_row_chunks,
                 &PrefetchSettings {
                     decode_budget_bytes: self.decode_budget_bytes,
                     resident_bytes: widened_window_bytes(tile, self.bands.len(), max_window_chunks),
@@ -1349,24 +1365,44 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let use_parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
                 && rayon::current_thread_index().is_none()
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
-            let is_first_of_tile = block_idx == 0 || self.blocks[block_idx - 1].tile != block.tile;
-            let prev_disjoint =
-                is_first_of_tile || self.blocks[block_idx - 1].rows.end <= block.rows.start;
-            let next_block_start = self
-                .blocks
-                .get(self.next_block)
-                .filter(|b| b.tile == block.tile)
-                .map(|b| b.rows.start);
-            let next_disjoint =
-                block.last_of_tile || next_block_start.is_none_or(|start| start >= block.rows.end);
-            let next_row_floor = i64::from(next_block_start.unwrap_or(block.rows.end));
-            // Cells wholly inside a single isolated row band on a single-tile raster can
-            // emit straight to `output` without round-tripping through `pending`.
+            let mut any_above = false;
+            let mut any_below = false;
+            let mut any_left = false;
+            let mut any_right = false;
+            let mut overlaps_other = false;
+            for (i, other) in self.blocks.iter().enumerate() {
+                if i == block_idx || other.tile != block.tile {
+                    continue;
+                }
+                if other.rows.start < block.rows.end
+                    && other.rows.end > block.rows.start
+                    && other.cols.start < block.cols.end
+                    && other.cols.end > block.cols.start
+                {
+                    overlaps_other = true;
+                    break;
+                }
+                if other.rows.start < block.rows.start {
+                    any_above = true;
+                }
+                if other.rows.end > block.rows.end {
+                    any_below = true;
+                }
+                if other.cols.start < block.cols.start {
+                    any_left = true;
+                }
+                if other.cols.end > block.cols.end {
+                    any_right = true;
+                }
+            }
+            let cols_start = i64::from(block.cols.start);
+            let cols_end = i64::from(block.cols.end);
+            // Cells wholly inside a single isolated block rectangle on a single-tile
+            // raster can emit straight to `output` without round-tripping through `pending`.
             let can_bypass_pending = !several_tiles
                 && self.nested_rollup_finest.is_none()
                 && self.coverage_filter.is_none()
-                && prev_disjoint
-                && next_disjoint;
+                && !overlaps_other;
             let pending_map = &mut self.pending[res_idx];
             let output = &mut self.output;
             let filters = self.filters;
@@ -1431,13 +1467,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     CellOutcome::Accumulated {
                         start_row,
                         end_row,
+                        start_col,
+                        end_col,
                         acc,
                         touched,
                         coverage: cell_cov,
                     } => {
                         if can_bypass_pending
-                            && (is_first_of_tile || start_row >= rows.0)
-                            && (block.last_of_tile || end_row <= next_row_floor)
+                            && (!any_above || start_row >= rows.0)
+                            && (!any_below || end_row <= rows.1)
+                            && (!any_left || start_col >= cols_start)
+                            && (!any_right || end_col <= cols_end)
                         {
                             debug_assert!(!pending_map.contains_key(&cell));
                             let keep = acc.has_samples() || (emit_nodata && touched);
@@ -1780,10 +1820,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
     fn finish_cells(&mut self, block: &Block) {
         let last_overall = self.next_block >= self.blocks.len();
         let end = i64::from(
-            self.blocks
-                .get(self.next_block)
-                .filter(|b| b.tile == block.tile)
-                .map_or(block.rows.end, |b| b.rows.start),
+            self.blocks[self.next_block..]
+                .iter()
+                .take_while(|b| b.tile == block.tile)
+                .map(|b| b.rows.start)
+                .min()
+                .unwrap_or(block.rows.end),
         );
         if let Some(finest_idx) = self.nested_rollup_finest {
             self.finish_resolution_cells(finest_idx, block, last_overall, end, true);

@@ -364,29 +364,32 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage;
     let mut rings = ProjectedRings::default();
-    let (copies, start_row, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
-        CellRings::Ready {
-            copies,
-            start_row,
-            end_row,
-            ..
-        } => (copies, start_row, end_row),
-        CellRings::NoData { end_row } => {
-            return CellOutcome::Skipped {
+    let (copies, start_row, end_row, start_col, end_col) =
+        match project_cell(&view, cell, check_data, &mut rings) {
+            CellRings::Ready {
+                copies,
+                start_row,
                 end_row,
-                nodata_fast_path: true,
+                start_col,
+                end_col,
+                ..
+            } => (copies, start_row, end_row, start_col, end_col),
+            CellRings::NoData { end_row } => {
+                return CellOutcome::Skipped {
+                    end_row,
+                    nodata_fast_path: true,
+                }
             }
-        }
-        CellRings::Empty { end_row } => {
-            return CellOutcome::Skipped {
-                end_row,
-                nodata_fast_path: false,
+            CellRings::Empty { end_row } => {
+                return CellOutcome::Skipped {
+                    end_row,
+                    nodata_fast_path: false,
+                }
             }
-        }
-        CellRings::Pole | CellRings::Failed => {
-            return CellOutcome::Invalid(unrepresentable_boundary(cell))
-        }
-    };
+            CellRings::Pole | CellRings::Failed => {
+                return CellOutcome::Invalid(unrepresentable_boundary(cell))
+            }
+        };
 
     let gt = &ctx.tile.reader.metadata.geotransform;
     let mut acc = A::empty(false);
@@ -470,6 +473,8 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     CellOutcome::Accumulated {
         start_row,
         end_row,
+        start_col,
+        end_col,
         acc,
         touched,
         coverage: ctx.need_coverage.then(|| CellCoverage {

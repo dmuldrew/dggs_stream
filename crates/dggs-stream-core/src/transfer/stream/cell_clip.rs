@@ -21,11 +21,14 @@ pub(super) struct CellView<'a> {
 /// A cell's polygons projected into the window's pixel space.
 pub(super) enum CellRings {
     /// `copies` rings (one per longitude copy) reaching the window; the cell's
-    /// polygons span `start_row..end_row` on the tile and intersect `clipped_cols x clipped_rows`.
+    /// polygons span `start_row..end_row` and `start_col..end_col` on the tile and
+    /// intersect `clipped_cols x clipped_rows`.
     Ready {
         copies: usize,
         start_row: i64,
         end_row: i64,
+        start_col: i64,
+        end_col: i64,
         clipped_cols: Range<u32>,
         clipped_rows: Range<u32>,
     },
@@ -64,6 +67,8 @@ pub(super) fn project_cell(
     }
     let mut first_row = f64::INFINITY;
     let mut last_row = f64::NEG_INFINITY;
+    let mut first_col = f64::INFINITY;
+    let mut last_col = f64::NEG_INFINITY;
     let mut any_overlap = false;
     let mut any_data = false;
     let mut clipped_c0 = u32::MAX;
@@ -83,6 +88,8 @@ pub(super) fn project_cell(
             max_y = max_y.max(y);
             first_row = first_row.min(y);
             last_row = last_row.max(y);
+            first_col = first_col.min(x);
+            last_col = last_col.max(x);
         }
         let bx0 = min_x.max(f64::from(view.cols.start));
         let bx1 = max_x.min(f64::from(view.cols.end));
@@ -101,11 +108,15 @@ pub(super) fn project_cell(
     }
     let start_row = first_row.floor() as i64;
     let end_row = last_row.ceil() as i64;
+    let start_col = first_col.floor() as i64;
+    let end_col = last_col.ceil() as i64;
     if any_data {
         CellRings::Ready {
             copies,
             start_row,
             end_row,
+            start_col,
+            end_col,
             clipped_cols: clipped_c0..clipped_c1,
             clipped_rows: clipped_r0..clipped_r1,
         }
