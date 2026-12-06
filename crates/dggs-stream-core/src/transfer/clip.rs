@@ -650,6 +650,293 @@ fn visit_overlap_spans_chunk(
     )
 }
 
+const MAX_SMALL_POLY_EDGES: usize = 10;
+const SMALL_ROW_INLINE_EVENTS: usize = 16;
+
+#[derive(Clone, Copy)]
+struct ScanEdge {
+    xa: f64,
+    ya: f64,
+    xb: f64,
+    yb: f64,
+    dx: f64,
+    dy_edge: f64,
+    x_min_edge: f64,
+    x_max_edge: f64,
+    dir: f64,
+    r_start: i64,
+    r_end: i64,
+    y_cur: f64,
+    x_cur: f64,
+}
+
+impl ScanEdge {
+    const EMPTY: Self = Self {
+        xa: 0.0,
+        ya: 0.0,
+        xb: 0.0,
+        yb: 0.0,
+        dx: 0.0,
+        dy_edge: 1.0,
+        x_min_edge: 0.0,
+        x_max_edge: 0.0,
+        dir: 0.0,
+        r_start: 0,
+        r_end: 0,
+        y_cur: 0.0,
+        x_cur: 0.0,
+    };
+
+    #[inline(always)]
+    fn x_at_y(&self, y: f64) -> f64 {
+        if y <= self.ya {
+            self.xa
+        } else if y >= self.yb {
+            self.xb
+        } else {
+            let t = (y - self.ya) / self.dy_edge;
+            (self.xa + t * self.dx).clamp(self.x_min_edge, self.x_max_edge)
+        }
+    }
+}
+
+/// Row-by-row stack-buffered scanline DDA for small polygons (`polygon.len() <= 10`,
+/// covering un-traced H3, S2, A5, and HEALPix cells). Emits the exact same Green's
+/// theorem events as [`visit_overlap_spans_chunk`] while sorting only the 2–6 events
+/// belonging to each pixel row instead of materializing and sorting the whole polygon.
+fn visit_overlap_spans_small(
+    polygon: &[(f64, f64)],
+    prep: &PreparedClip,
+    scratch: &mut ClipScratch,
+    visit_span: &mut impl FnMut(i64, i64, i64, f64) -> bool,
+) -> bool {
+    let first_row = prep.first_row;
+    let last_row = prep.last_row;
+    let first_col = prep.first_col;
+    let last_col = prep.last_col;
+    let first_col_f = first_col as f64;
+    let last_col_f = last_col as f64;
+    let n = polygon.len();
+
+    let mut edges = [ScanEdge::EMPTY; MAX_SMALL_POLY_EDGES];
+    let mut edge_count = 0usize;
+    let mut min_r = last_row;
+    let mut max_r = first_row;
+
+    for i in 0..n {
+        let p0 = polygon[i];
+        let p1 = polygon[(i + 1) % n];
+        if p0.1 == p1.1 {
+            continue;
+        }
+        let (xa, ya, xb, yb, dir) = if p0.1 < p1.1 {
+            (p0.0, p0.1, p1.0, p1.1, prep.orient_sign)
+        } else {
+            (p1.0, p1.1, p0.0, p0.1, -prep.orient_sign)
+        };
+        let r_start = (ya.floor() as i64).max(first_row);
+        let r_end = (yb.ceil() as i64).min(last_row);
+        if r_start >= r_end {
+            continue;
+        }
+        let dx = xb - xa;
+        let dy_edge = yb - ya;
+        let (x_min_edge, x_max_edge) = if xa <= xb { (xa, xb) } else { (xb, xa) };
+        let y_cur = ya.max(r_start as f64);
+        let mut edge = ScanEdge {
+            xa,
+            ya,
+            xb,
+            yb,
+            dx,
+            dy_edge,
+            x_min_edge,
+            x_max_edge,
+            dir,
+            r_start,
+            r_end,
+            y_cur,
+            x_cur: 0.0,
+        };
+        edge.x_cur = edge.x_at_y(y_cur);
+        edges[edge_count] = edge;
+        edge_count += 1;
+        min_r = min_r.min(r_start);
+        max_r = max_r.max(r_end);
+    }
+
+    if edge_count == 0 {
+        return true;
+    }
+
+    let row_lo = if prep.has_left_clip() {
+        first_row
+    } else {
+        min_r
+    };
+    let row_hi = if prep.has_left_clip() {
+        last_row
+    } else {
+        max_r
+    };
+
+    for r in row_lo..row_hi {
+        let r_f = r as f64;
+        let r_next = (r + 1) as f64;
+        let mut row_cover = 0.0_f64;
+        let mut inline_events = [CellEvent {
+            key: 0,
+            local: 0.0,
+            carry: 0.0,
+        }; SMALL_ROW_INLINE_EVENTS];
+        let mut inline_len = 0usize;
+        let mut spilled = false;
+
+        let mut push_event = |rel_col: usize, rx_a: f64, rx_b: f64, dy: f64| {
+            let ev = CellEvent {
+                key: rel_col as u64,
+                local: (0.5 * (rx_a + rx_b) - 1.0) * dy,
+                carry: -dy,
+            };
+            if !spilled {
+                if inline_len < SMALL_ROW_INLINE_EVENTS {
+                    inline_events[inline_len] = ev;
+                    inline_len += 1;
+                    return;
+                }
+                scratch.events.clear();
+                scratch
+                    .events
+                    .extend_from_slice(&inline_events[..inline_len]);
+                spilled = true;
+            }
+            scratch.events.push(ev);
+        };
+
+        for edge in &mut edges[..edge_count] {
+            if r < edge.r_start || r >= edge.r_end {
+                continue;
+            }
+            let y_next = edge.yb.min(r_next);
+            let x_next = edge.x_at_y(y_next);
+            let ry0 = (edge.y_cur - r_f).clamp(0.0, 1.0);
+            let ry1 = (y_next - r_f).clamp(0.0, 1.0);
+            let row_h = ry1 - ry0;
+            if row_h > 0.0 {
+                let x_cur = edge.x_cur;
+                let dir = edge.dir;
+                let (x_lo, x_hi) = if x_cur <= x_next {
+                    (x_cur, x_next)
+                } else {
+                    (x_next, x_cur)
+                };
+                if x_hi <= first_col_f {
+                    row_cover -= dir * row_h;
+                } else if x_lo < last_col_f {
+                    let c0 = x_lo.floor() as i64;
+                    if c0 >= first_col && x_hi <= (c0 + 1) as f64 {
+                        let cf = c0 as f64;
+                        push_event(
+                            (c0 - first_col) as usize,
+                            (x_cur - cf).clamp(0.0, 1.0),
+                            (x_next - cf).clamp(0.0, 1.0),
+                            dir * row_h,
+                        );
+                    } else {
+                        let x_span = x_hi - x_lo;
+                        if x_span > 0.0 {
+                            let h_per_x = row_h / x_span;
+                            let pos_slope = x_cur < x_next;
+                            let mut x_prev = x_lo.max(first_col_f);
+                            let mut h_prev = if x_lo < first_col_f {
+                                let h_clip = ((first_col_f - x_lo) * h_per_x).min(row_h);
+                                if h_clip > 0.0 {
+                                    row_cover -= dir * h_clip;
+                                }
+                                h_clip
+                            } else {
+                                0.0
+                            };
+                            let c_start = (x_prev.floor() as i64).max(first_col);
+                            let c_end = (x_hi.ceil() as i64).min(last_col);
+                            for c in c_start..c_end {
+                                let cf = c as f64;
+                                let x_next_c = x_hi.min((c + 1) as f64);
+                                let h_next = if x_next_c >= x_hi {
+                                    row_h
+                                } else {
+                                    ((x_next_c - x_lo) * h_per_x).min(row_h)
+                                };
+                                let dh = h_next - h_prev;
+                                if dh > 0.0 {
+                                    let rx_prev = (x_prev - cf).clamp(0.0, 1.0);
+                                    let rx_next = (x_next_c - cf).clamp(0.0, 1.0);
+                                    let (rx_a, rx_b) = if pos_slope {
+                                        (rx_prev, rx_next)
+                                    } else {
+                                        (rx_next, rx_prev)
+                                    };
+                                    push_event((c - first_col) as usize, rx_a, rx_b, dir * dh);
+                                }
+                                x_prev = x_next_c;
+                                h_prev = h_next;
+                            }
+                        }
+                    }
+                }
+            }
+            edge.y_cur = y_next;
+            edge.x_cur = x_next;
+        }
+
+        let mut emit = |row: i64, c0: i64, c1: i64, acc: f64| {
+            if acc > AREA_EPS {
+                visit_span(row, c0, c1, snap_unit(acc))
+            } else {
+                true
+            }
+        };
+        if !spilled {
+            if inline_len == 0 {
+                if !emit(r, first_col, last_col, row_cover) {
+                    return false;
+                }
+            } else {
+                if inline_len == 2 {
+                    if inline_events[0].key > inline_events[1].key {
+                        inline_events.swap(0, 1);
+                    }
+                } else if inline_len > 2 {
+                    insertion_sort_by_key(&mut inline_events[..inline_len]);
+                }
+                if !sweep_single_row(
+                    r,
+                    first_col,
+                    last_col,
+                    row_cover,
+                    &inline_events[..inline_len],
+                    &mut emit,
+                ) {
+                    return false;
+                }
+            }
+        } else {
+            scratch.events.sort_unstable_by_key(|e| e.key);
+            if !sweep_single_row(
+                r,
+                first_col,
+                last_col,
+                row_cover,
+                &scratch.events,
+                &mut emit,
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Visit every pixel and horizontal interior span covered by `polygon` within
 /// `0 <= c < width` and `rows.0 <= r < rows.1`.
 ///
@@ -667,6 +954,14 @@ pub(super) fn visit_overlap_spans_into(
     let Some(prep) = prepare_clip(polygon, rows, width) else {
         return true;
     };
+    if polygon.len() <= MAX_SMALL_POLY_EDGES
+        && scratch.event_limit.is_none()
+        && (prep.last_col - prep.first_col) <= 256
+    {
+        return for_each_packed_chunk(&prep, |chunk| {
+            visit_overlap_spans_small(polygon, chunk, scratch, &mut visit)
+        });
+    }
     for_each_packed_chunk(&prep, |chunk| {
         visit_overlap_spans_chunk(polygon, chunk, scratch, &mut visit)
     })

@@ -770,8 +770,7 @@ impl GridKind {
         let [north, south] = match self {
             Self::H3 => {
                 let res = CellIndex::try_from(cell).ok()?.resolution();
-                [90.0, -90.0]
-                    .map(|lat| u64::from(LatLng::new(lat, 0.0).expect("pole").to_cell(res)))
+                h3_pole_cells(res)
             }
             Self::A5 => a5_pole_cells(),
             // The +z and -z cube faces; finer cells meet at the pole as a vertex.
@@ -878,6 +877,19 @@ impl FromStr for GridKind {
 
 /// The resolution-0 A5 cells containing the north and south poles, in that order
 /// (finer cells meet at a pole as a vertex).
+/// Cached H3 cell IDs enclosing the north and south poles at every resolution `0..=15`.
+fn h3_pole_cells(res: Resolution) -> [u64; 2] {
+    static H3_POLES: OnceLock<[[u64; 2]; 16]> = OnceLock::new();
+    let table = H3_POLES.get_or_init(|| {
+        std::array::from_fn(|r| {
+            let h3_res = Resolution::try_from(r as u8).expect("valid H3 resolution");
+            [90.0, -90.0].map(|lat| u64::from(LatLng::new(lat, 0.0).expect("pole").to_cell(h3_res)))
+        })
+    });
+    table[usize::from(u8::from(res))]
+}
+
+/// Resolution-0 A5 cells enclosing the north and south poles.
 pub fn a5_pole_cells() -> [u64; 2] {
     static A5_POLES: OnceLock<[u64; 2]> = OnceLock::new();
     *A5_POLES.get_or_init(|| {

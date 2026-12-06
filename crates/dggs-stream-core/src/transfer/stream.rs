@@ -40,8 +40,7 @@ use cell_clip::{
 use geometry::cells_in_bbox;
 use geometry::{
     cell_end_row, cells_in_bboxes, last_overlapping_tile, periodic_longitude_bounds,
-    to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, visit_cell_polygons, wraps_longitude,
-    ProjectedRings,
+    to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, wraps_longitude, ProjectedRings,
 };
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
@@ -1297,6 +1296,33 @@ impl<A: TransferAccumulator> TransferStream<A> {
             } else {
                 Vec::new()
             };
+            let corners_always_suffice =
+                edges::window_corners_suffice(grid, resolution, tile, bbox[1], bbox[3]);
+            // When the block's exact WGS84 extent lies wholly inside the query bbox,
+            // every pixel in the block is selected so per-pixel bbox checks can be skipped.
+            let block_bbox = bbox_filter.filter(|&[bw, bs, be, bn]| {
+                if !matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity)
+                    || gt.b != 0.0
+                    || gt.d != 0.0
+                    || bw > be
+                {
+                    return true;
+                }
+                let x0 = gt.c0 + f64::from(block.cols.start) * gt.a;
+                let x1 = gt.c0 + f64::from(block.cols.end) * gt.a;
+                let y0 = gt.f0 + f64::from(block.rows.start) * gt.e;
+                let y1 = gt.f0 + f64::from(block.rows.end) * gt.e;
+                let (min_x, max_x) = (x0.min(x1), x0.max(x1));
+                let (min_y, max_y) = (y0.min(y1), y0.max(y1));
+                let enclosed = min_x >= -180.0
+                    && max_x <= 180.0
+                    && (max_x < 180.0 || be >= 180.0)
+                    && min_x >= bw
+                    && max_x <= be
+                    && min_y >= bs
+                    && max_y <= bn;
+                !enclosed
+            });
             let ctx = OverlayBlockCtx {
                 grid,
                 mosaic: &mosaic,
@@ -1305,6 +1331,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 several_tiles,
                 window,
                 longitude_bounds,
+                corners_always_suffice,
                 rows,
                 cols: block.cols.clone(),
                 width,
@@ -1313,7 +1340,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 track_quantiles,
                 need_coverage: self.coverage_filter.is_some(),
                 emit_nodata,
-                bbox: bbox_filter,
+                bbox: block_bbox,
                 histogram_bins,
                 remapper,
                 mean_filtered,
@@ -1530,6 +1557,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
             grid,
             tile,
             longitude_bounds,
+            corners_always_suffice: edges::window_corners_suffice(
+                grid, resolution, tile, bbox[1], bbox[3],
+            ),
             rows,
             width,
         };
