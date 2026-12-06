@@ -18,7 +18,7 @@ use dggs_stream_core::error::Result;
 /// Run `f` on a buffered writer for `path`, or stdout when `None`.
 fn with_output<T>(path: Option<String>, f: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
     let buffered = |out: &mut dyn Write| {
-        let mut writer = BufWriter::new(out);
+        let mut writer = BufWriter::with_capacity(256 * 1024, out);
         let value = f(&mut writer)?;
         writer.flush()?;
         Ok(value)

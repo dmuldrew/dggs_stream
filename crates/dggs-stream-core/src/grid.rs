@@ -617,10 +617,7 @@ impl GridKind {
                 count
             }
             Self::A5 => {
-                if !a5_is_valid_cell(cell) {
-                    return 0;
-                }
-                let Ok(id) = a5::core::serialization::deserialize(cell) else {
+                let Some(id) = a5_deserialize_valid(cell) else {
                     return 0;
                 };
                 if id.resolution >= 1 {
@@ -1016,35 +1013,42 @@ pub fn wrap_lon_180(lon: f64) -> f64 {
     }
 }
 
+thread_local! {
+    /// The last A5 cell this thread found valid (0 is never valid). Callers ask for a
+    /// cell's centre, boundary and resolution in turn, each of which validates it.
+    static A5_LAST_VALID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Check whether `cell` is a valid, canonical A5 cell index at resolution `0..=30`.
 #[inline]
 pub fn a5_is_valid_cell(cell: u64) -> bool {
-    thread_local! {
-        /// The last cell this thread found valid (0 is never valid). Callers ask for a
-        /// cell's centre, boundary and resolution in turn, each of which validates it.
-        static LAST_VALID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    }
     if cell == 0 {
         return false;
     }
-    if LAST_VALID.get() == cell {
+    if A5_LAST_VALID.get() == cell {
         return true;
     }
-    let valid = a5_decodes_canonically(cell);
-    if valid {
-        LAST_VALID.set(cell);
-    }
-    valid
+    a5_deserialize_valid(cell).is_some()
 }
 
-fn a5_decodes_canonically(cell: u64) -> bool {
-    let Ok(parsed) = a5::core::serialization::deserialize(cell) else {
-        return false;
-    };
-    if !(0..=a5::MAX_RESOLUTION).contains(&parsed.resolution) {
-        return false;
+/// Deserialize `cell` as a canonical A5 cell at resolution `0..=30`, validating once.
+#[inline]
+fn a5_deserialize_valid(cell: u64) -> Option<a5::A5Cell> {
+    if cell == 0 {
+        return None;
     }
-    a5::core::serialization::serialize(&parsed) == Ok(cell)
+    let parsed = a5::core::serialization::deserialize(cell).ok()?;
+    if A5_LAST_VALID.get() == cell {
+        return Some(parsed);
+    }
+    if !(0..=a5::MAX_RESOLUTION).contains(&parsed.resolution) {
+        return None;
+    }
+    if a5::core::serialization::serialize(&parsed) != Ok(cell) {
+        return None;
+    }
+    A5_LAST_VALID.set(cell);
+    Some(parsed)
 }
 
 /// Static dispatch backend for the inner pixel scanline walker (`walker.rs`).

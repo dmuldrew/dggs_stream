@@ -13,13 +13,15 @@ pub mod partitioned;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use crate::aggregator::multi_horizon::{
     CategoricalLongCursor, CategoricalLongRow, MultiCategoricalHorizonStreamer,
     MultiCategoricalRecord, MultiContinuousRecord, MultiResolutionConfig, MultiScanHorizonStreamer,
     QuantilePlan, QuantileTarget, RecordStreamer,
 };
 use crate::aggregator::output_policy::{CategoricalStats, ContinuousStats, OutputPolicy};
-use crate::encoding::{cell_index_to_wkb, fast_hex_u64, WkbBuf, WKB_BUF_LEN};
+use crate::encoding::{cell_index_to_wkb, fast_hex_string, WkbBuf, WKB_BUF_LEN};
 use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
@@ -700,6 +702,24 @@ impl RecordBatch {
         quantiles: &[QuantileTarget],
         projection: Option<&[usize]>,
     ) -> Result<Self> {
+        Self::from_continuous_records_with_parallel(
+            grid,
+            policy,
+            records,
+            quantiles,
+            projection,
+            rayon::current_thread_index().is_none(),
+        )
+    }
+
+    fn from_continuous_records_with_parallel(
+        grid: GridKind,
+        policy: &OutputPolicy,
+        records: &[MultiContinuousRecord],
+        quantiles: &[QuantileTarget],
+        projection: Option<&[usize]>,
+        parallel: bool,
+    ) -> Result<Self> {
         let output_columns = continuous_output_columns(grid, quantiles);
         let full_schema = schema_from_output_columns(&output_columns).with_output_policy(policy);
         let output_role = |idx: usize| output_columns[idx].role;
@@ -708,6 +728,7 @@ impl RecordBatch {
             None => (0..full_schema.fields.len()).collect(),
         };
         let schema = Arc::new(full_schema.project(&active_indices)?);
+        let n = records.len();
         let needs_stats = active_indices.iter().any(|&i| {
             matches!(
                 output_role(i),
@@ -719,14 +740,21 @@ impl RecordBatch {
             )
         });
         let stats: Vec<ContinuousStats> = if needs_stats {
-            records
-                .iter()
-                .map(|r| policy.continuous(&r.accumulator))
-                .collect()
+            if parallel && n >= PARALLEL_STATS_MIN_ROWS {
+                records
+                    .par_iter()
+                    .with_min_len(512)
+                    .map(|r| policy.continuous(&r.accumulator))
+                    .collect()
+            } else {
+                records
+                    .iter()
+                    .map(|r| policy.continuous(&r.accumulator))
+                    .collect()
+            }
         } else {
             Vec::new()
         };
-        let n = records.len();
 
         // Evaluate every projected quantile column with one sketch sweep per
         // record, rather than one sweep per (record, column).
@@ -755,9 +783,6 @@ impl RecordBatch {
             columns
         };
 
-        let mut hex_buf = [0u8; 16];
-        let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
-
         let mut columns = Vec::with_capacity(active_indices.len());
         for &col_idx in &active_indices {
             let col = match output_role(col_idx) {
@@ -766,12 +791,7 @@ impl RecordBatch {
                     validity: None,
                 },
                 OutputColumn::CellHex => {
-                    let mut values = Vec::with_capacity(n);
-                    for r in records {
-                        let bytes = fast_hex_u64(r.cell_id, &mut hex_buf);
-                        let s = std::str::from_utf8(bytes).unwrap_or_default().to_owned();
-                        values.push(s);
-                    }
+                    let values = encode_hex_column(records, |r| r.cell_id, parallel);
                     ColumnArray::Utf8 {
                         values,
                         validity: None,
@@ -794,14 +814,7 @@ impl RecordBatch {
                     validity: None,
                 },
                 OutputColumn::Wkb => {
-                    let mut values = Vec::with_capacity(n);
-                    for r in records {
-                        if let Some(len) = cell_index_to_wkb(grid, r.cell_id, &mut wkb_buf) {
-                            values.push(wkb_buf[..len].to_vec());
-                        } else {
-                            values.push(Vec::new());
-                        }
-                    }
+                    let values = encode_wkb_column(grid, records, |r| r.cell_id, parallel);
                     ColumnArray::Binary {
                         values,
                         validity: None,
@@ -877,6 +890,24 @@ impl RecordBatch {
         records: &[MultiCategoricalRecord],
         projection: Option<&[usize]>,
     ) -> Result<Self> {
+        Self::from_categorical_wide_records_hist_parallel(
+            grid,
+            policy,
+            histogram,
+            records,
+            projection,
+            rayon::current_thread_index().is_none(),
+        )
+    }
+
+    fn from_categorical_wide_records_hist_parallel(
+        grid: GridKind,
+        policy: &OutputPolicy,
+        histogram: Option<&crate::histogram::HistogramSpec>,
+        records: &[MultiCategoricalRecord],
+        projection: Option<&[usize]>,
+        parallel: bool,
+    ) -> Result<Self> {
         let output_columns = categorical_wide_output_columns(grid);
         let full_schema = schema_from_output_columns(&output_columns)
             .with_output_policy(policy)
@@ -889,9 +920,6 @@ impl RecordBatch {
         let schema = Arc::new(full_schema.project(&active_indices)?);
         let n = records.len();
 
-        let mut hex_buf = [0u8; 16];
-        let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
-
         // Majority and entropy are computed once per record, and only if projected.
         let needs_stats = active_indices.iter().any(|&i| {
             matches!(
@@ -903,10 +931,18 @@ impl RecordBatch {
             )
         });
         let stats: Vec<CategoricalStats> = if needs_stats {
-            records
-                .iter()
-                .map(|r| policy.categorical(&r.accumulator))
-                .collect()
+            if parallel && n >= PARALLEL_STATS_MIN_ROWS {
+                records
+                    .par_iter()
+                    .with_min_len(512)
+                    .map(|r| policy.categorical(&r.accumulator))
+                    .collect()
+            } else {
+                records
+                    .iter()
+                    .map(|r| policy.categorical(&r.accumulator))
+                    .collect()
+            }
         } else {
             Vec::new()
         };
@@ -918,17 +954,10 @@ impl RecordBatch {
                     values: records.iter().map(|r| r.cell_id).collect(),
                     validity: None,
                 },
-                OutputColumn::CellHex => {
-                    let mut values = Vec::with_capacity(n);
-                    for r in records {
-                        let bytes = fast_hex_u64(r.cell_id, &mut hex_buf);
-                        values.push(std::str::from_utf8(bytes).unwrap_or_default().to_owned());
-                    }
-                    ColumnArray::Utf8 {
-                        values,
-                        validity: None,
-                    }
-                }
+                OutputColumn::CellHex => ColumnArray::Utf8 {
+                    values: encode_hex_column(records, |r| r.cell_id, parallel),
+                    validity: None,
+                },
                 OutputColumn::MajorityClass => {
                     optional_i64_column(stats.iter().map(|s| s.majority_class))
                 }
@@ -969,10 +998,18 @@ impl RecordBatch {
                         ColumnArray::Histogram(column)
                     }
                     None => ColumnArray::Utf8 {
-                        values: records
-                            .iter()
-                            .map(|r| r.accumulator.histogram_json())
-                            .collect(),
+                        values: if parallel && n >= PARALLEL_HIST_MIN_ROWS {
+                            records
+                                .par_iter()
+                                .with_min_len(128)
+                                .map(|r| r.accumulator.histogram_json())
+                                .collect()
+                        } else {
+                            records
+                                .iter()
+                                .map(|r| r.accumulator.histogram_json())
+                                .collect()
+                        },
                         validity: None,
                     },
                 },
@@ -984,20 +1021,10 @@ impl RecordBatch {
                     values: stats.iter().map(|s| s.shannon_entropy).collect(),
                     validity: None,
                 },
-                OutputColumn::Wkb => {
-                    let mut values = Vec::with_capacity(n);
-                    for r in records {
-                        if let Some(len) = cell_index_to_wkb(grid, r.cell_id, &mut wkb_buf) {
-                            values.push(wkb_buf[..len].to_vec());
-                        } else {
-                            values.push(Vec::new());
-                        }
-                    }
-                    ColumnArray::Binary {
-                        values,
-                        validity: None,
-                    }
-                }
+                OutputColumn::Wkb => ColumnArray::Binary {
+                    values: encode_wkb_column(grid, records, |r| r.cell_id, parallel),
+                    validity: None,
+                },
                 _ => unreachable!(),
             };
             columns.push(col);
@@ -1011,31 +1038,119 @@ impl RecordBatch {
     }
 }
 
+const PARALLEL_WKB_MIN_ROWS: usize = 128;
+const PARALLEL_HEX_MIN_ROWS: usize = 512;
+const PARALLEL_HIST_MIN_ROWS: usize = 256;
+const PARALLEL_STATS_MIN_ROWS: usize = 2048;
+
+fn encode_wkb_column<T: Sync>(
+    grid: GridKind,
+    records: &[T],
+    cell_id: impl Fn(&T) -> u64 + Sync,
+    parallel: bool,
+) -> Vec<Vec<u8>> {
+    if parallel && records.len() >= PARALLEL_WKB_MIN_ROWS {
+        records
+            .par_iter()
+            .with_min_len(64)
+            .map_init(
+                || [0u8; WKB_BUF_LEN],
+                |wkb_buf, r| match cell_index_to_wkb(grid, cell_id(r), wkb_buf) {
+                    Some(len) => wkb_buf[..len].to_vec(),
+                    None => Vec::new(),
+                },
+            )
+            .collect()
+    } else {
+        let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
+        let mut values = Vec::with_capacity(records.len());
+        for r in records {
+            if let Some(len) = cell_index_to_wkb(grid, cell_id(r), &mut wkb_buf) {
+                values.push(wkb_buf[..len].to_vec());
+            } else {
+                values.push(Vec::new());
+            }
+        }
+        values
+    }
+}
+
+fn encode_hex_column<T: Sync>(
+    records: &[T],
+    cell_id: impl Fn(&T) -> u64 + Sync,
+    parallel: bool,
+) -> Vec<String> {
+    if parallel && records.len() >= PARALLEL_HEX_MIN_ROWS {
+        records
+            .par_iter()
+            .with_min_len(256)
+            .map(|r| fast_hex_string(cell_id(r)))
+            .collect()
+    } else {
+        records
+            .iter()
+            .map(|r| fast_hex_string(cell_id(r)))
+            .collect()
+    }
+}
+
 /// A `Float64` column from optional values, with a validity bitmap only if one is `None`.
 fn optional_f64_column(values: impl Iterator<Item = Option<f64>>) -> ColumnArray {
-    let (mut out, mut validity, mut has_null) = (Vec::new(), Vec::new(), false);
+    let cap = values.size_hint().0;
+    let mut out = Vec::with_capacity(cap);
+    let mut validity: Option<Vec<bool>> = None;
     for value in values {
-        has_null |= value.is_none();
-        validity.push(value.is_some());
-        out.push(value.unwrap_or(0.0));
+        match value {
+            Some(v) => {
+                if let Some(valid) = &mut validity {
+                    valid.push(true);
+                }
+                out.push(v);
+            }
+            None => {
+                let valid = validity.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(cap.max(out.len() + 1));
+                    v.resize(out.len(), true);
+                    v
+                });
+                valid.push(false);
+                out.push(0.0);
+            }
+        }
     }
     ColumnArray::Float64 {
         values: out,
-        validity: has_null.then_some(validity),
+        validity,
     }
 }
 
 /// An `Int64` column from optional values, with a validity bitmap only if one is `None`.
 fn optional_i64_column(values: impl Iterator<Item = Option<i64>>) -> ColumnArray {
-    let (mut out, mut validity, mut has_null) = (Vec::new(), Vec::new(), false);
+    let cap = values.size_hint().0;
+    let mut out = Vec::with_capacity(cap);
+    let mut validity: Option<Vec<bool>> = None;
     for value in values {
-        has_null |= value.is_none();
-        validity.push(value.is_some());
-        out.push(value.unwrap_or(0));
+        match value {
+            Some(v) => {
+                if let Some(valid) = &mut validity {
+                    valid.push(true);
+                }
+                out.push(v);
+            }
+            None => {
+                let valid = validity.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(cap.max(out.len() + 1));
+                    v.resize(out.len(), true);
+                    v
+                });
+                valid.push(false);
+                out.push(0);
+            }
+        }
     }
     ColumnArray::Int64 {
         values: out,
-        validity: has_null.then_some(validity),
+        validity,
     }
 }
 
@@ -1214,14 +1329,15 @@ impl Iterator for ContinuousBatchReader {
     fn next(&mut self) -> Option<Self::Item> {
         self.core
             .next_record_batch(|streamer, records, projection| {
+                let grid = streamer.grid();
+                let policy = streamer.output_policy();
+                let quantiles = &self.quantiles;
                 let build = || {
-                    RecordBatch::from_continuous_records_with(
-                        streamer.grid(),
-                        &streamer.output_policy(),
-                        records,
-                        &self.quantiles,
-                        projection,
-                    )
+                    streamer.run_serialize(|parallel| {
+                        RecordBatch::from_continuous_records_with_parallel(
+                            grid, &policy, records, quantiles, projection, parallel,
+                        )
+                    })
                 };
                 match streamer.run_profile() {
                     Some(profile) => {
@@ -1348,85 +1464,83 @@ impl CategoricalBatchReader {
         self.core.account_rows(n);
 
         let grid = self.core.streamer.grid();
-        let output_columns = categorical_long_output_columns(grid);
-        let full_schema = schema_from_output_columns(&output_columns).with_output_policy(&policy);
-        let output_role = |idx: usize| output_columns[idx].role;
-        let null_class = policy.nodata_class().is_none();
-        let active_indices: Vec<usize> = match &self.core.projection {
-            Some(indices) => indices.clone(),
-            None => (0..full_schema.fields.len()).collect(),
+        let schema = Arc::clone(&self.core.schema);
+        let projection = self.core.projection.as_deref();
+        let build = || {
+            self.core.streamer.run_serialize(|parallel| {
+                let output_columns = categorical_long_output_columns(grid);
+                let full_schema =
+                    schema_from_output_columns(&output_columns).with_output_policy(&policy);
+                let output_role = |idx: usize| output_columns[idx].role;
+                let null_class = policy.nodata_class().is_none();
+                let active_indices: Vec<usize> = match projection {
+                    Some(indices) => indices.to_vec(),
+                    None => (0..full_schema.fields.len()).collect(),
+                };
+
+                let mut columns = Vec::with_capacity(active_indices.len());
+                for &col_idx in &active_indices {
+                    let col = match output_role(col_idx) {
+                        OutputColumn::CellIndex => ColumnArray::UInt64 {
+                            values: rows.iter().map(|r| r.cell_u64).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::CellHex => ColumnArray::Utf8 {
+                            values: encode_hex_column(&rows, |r| r.cell_u64, parallel),
+                            validity: None,
+                        },
+                        OutputColumn::Category => optional_i64_column(rows.iter().map(|r| {
+                            // A row without samples carries the NoData class, or NULL.
+                            (r.total_count > 0.0 || !null_class).then_some(r.category)
+                        })),
+                        OutputColumn::CategoryCount => ColumnArray::Float64 {
+                            values: rows.iter().map(|r| r.count).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::Fraction => ColumnArray::Float64 {
+                            values: rows.iter().map(|r| policy.round(r.fraction)).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::TotalCount => ColumnArray::Float64 {
+                            values: rows.iter().map(|r| r.total_count).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::Resolution => ColumnArray::UInt8 {
+                            values: rows.iter().map(|r| r.resolution).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::Entropy => ColumnArray::Float64 {
+                            values: rows.iter().map(|r| policy.round(r.entropy)).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::DistinctClassCount => ColumnArray::Int64 {
+                            values: rows.iter().map(|r| r.distinct_classes).collect(),
+                            validity: None,
+                        },
+                        OutputColumn::Wkb => ColumnArray::Binary {
+                            values: encode_wkb_column(grid, &rows, |r| r.cell_u64, parallel),
+                            validity: None,
+                        },
+                        _ => unreachable!(),
+                    };
+                    columns.push(col);
+                }
+
+                Ok(RecordBatch {
+                    schema,
+                    columns,
+                    num_rows: n,
+                })
+            })
         };
-        let mut hex_buf = [0u8; 16];
-        let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
-
-        let mut columns = Vec::with_capacity(active_indices.len());
-        for &col_idx in &active_indices {
-            let col = match output_role(col_idx) {
-                OutputColumn::CellIndex => ColumnArray::UInt64 {
-                    values: rows.iter().map(|r| r.cell_u64).collect(),
-                    validity: None,
-                },
-                OutputColumn::CellHex => ColumnArray::Utf8 {
-                    values: rows
-                        .iter()
-                        .map(|r| {
-                            let bytes = fast_hex_u64(r.cell_u64, &mut hex_buf);
-                            std::str::from_utf8(bytes).unwrap_or_default().to_owned()
-                        })
-                        .collect(),
-                    validity: None,
-                },
-                OutputColumn::Category => optional_i64_column(rows.iter().map(|r| {
-                    // A row without samples carries the NoData class, or NULL.
-                    (r.total_count > 0.0 || !null_class).then_some(r.category)
-                })),
-                OutputColumn::CategoryCount => ColumnArray::Float64 {
-                    values: rows.iter().map(|r| r.count).collect(),
-                    validity: None,
-                },
-                OutputColumn::Fraction => ColumnArray::Float64 {
-                    values: rows.iter().map(|r| policy.round(r.fraction)).collect(),
-                    validity: None,
-                },
-                OutputColumn::TotalCount => ColumnArray::Float64 {
-                    values: rows.iter().map(|r| r.total_count).collect(),
-                    validity: None,
-                },
-                OutputColumn::Resolution => ColumnArray::UInt8 {
-                    values: rows.iter().map(|r| r.resolution).collect(),
-                    validity: None,
-                },
-                OutputColumn::Entropy => ColumnArray::Float64 {
-                    values: rows.iter().map(|r| policy.round(r.entropy)).collect(),
-                    validity: None,
-                },
-                OutputColumn::DistinctClassCount => ColumnArray::Int64 {
-                    values: rows.iter().map(|r| r.distinct_classes).collect(),
-                    validity: None,
-                },
-                OutputColumn::Wkb => ColumnArray::Binary {
-                    values: rows
-                        .iter()
-                        .map(|r| {
-                            if let Some(len) = cell_index_to_wkb(grid, r.cell_u64, &mut wkb_buf) {
-                                wkb_buf[..len].to_vec()
-                            } else {
-                                Vec::new()
-                            }
-                        })
-                        .collect(),
-                    validity: None,
-                },
-                _ => unreachable!(),
-            };
-            columns.push(col);
-        }
-
-        Some(Ok(RecordBatch {
-            schema: Arc::clone(&self.core.schema),
-            columns,
-            num_rows: n,
-        }))
+        let batch = match self.core.streamer.run_profile() {
+            Some(profile) => {
+                profile.count(crate::run_profile::Counter::RowsSerialized, n as u64);
+                profile.time(crate::run_profile::Phase::Serialize, build)
+            }
+            None => build(),
+        };
+        Some(batch)
     }
 }
 
@@ -1438,19 +1552,114 @@ impl Iterator for CategoricalBatchReader {
             CategoricalFormat::Wide => {
                 self.core
                     .next_record_batch(|streamer, records, projection| {
-                        RecordBatch::from_categorical_wide_records_hist(
-                            streamer.grid(),
-                            &streamer.output_policy(),
-                            streamer.histogram(),
-                            records,
-                            projection,
-                        )
+                        let grid = streamer.grid();
+                        let policy = streamer.output_policy();
+                        let histogram = streamer.histogram();
+                        let build = || {
+                            streamer.run_serialize(|parallel| {
+                                RecordBatch::from_categorical_wide_records_hist_parallel(
+                                    grid, &policy, histogram, records, projection, parallel,
+                                )
+                            })
+                        };
+                        match streamer.run_profile() {
+                            Some(profile) => {
+                                profile.count(
+                                    crate::run_profile::Counter::RowsSerialized,
+                                    records.len() as u64,
+                                );
+                                profile.time(crate::run_profile::Phase::Serialize, build)
+                            }
+                            None => build(),
+                        }
                     })
             }
             CategoricalFormat::Long => {
                 let target = self.core.batch_target()?;
                 self.next_long_batch(target)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aggregator::accumulator::ContinuousAccumulator;
+    use crate::aggregator::categorical::CategoricalAccumulator;
+
+    #[test]
+    fn parallel_record_batch_matches_serial_across_all_grids() {
+        let policy = OutputPolicy::default();
+        for grid in GridKind::ALL {
+            let res = 4u8;
+            let mut cont_records = Vec::with_capacity(2100);
+            let mut cat_records = Vec::with_capacity(2100);
+            for i in 0..2100usize {
+                let lat = -60.0 + (i % 120) as f64;
+                let lon = -170.0 + ((i / 120) * 18) as f64;
+                let cell_id = grid.cell_at(lat, lon, res).unwrap();
+
+                let mut acc = ContinuousAccumulator::default();
+                acc.update(i as f64);
+                if i % 3 != 0 {
+                    acc.update((i as f64) * 2.0 + 1.0);
+                }
+                cont_records.push(MultiContinuousRecord {
+                    resolution: res,
+                    cell_id,
+                    accumulator: acc,
+                });
+
+                let mut cacc = CategoricalAccumulator::default();
+                cacc.update(if i == 0 { i64::MIN } else { -(i as i64) });
+                cacc.update(if i == 1 { i64::MAX } else { (i % 5) as i64 });
+                cat_records.push(MultiCategoricalRecord {
+                    resolution: res,
+                    cell_id,
+                    accumulator: cacc,
+                });
+            }
+
+            let serial_cont = RecordBatch::from_continuous_records_with_parallel(
+                grid,
+                &policy,
+                &cont_records,
+                &[],
+                None,
+                false,
+            )
+            .unwrap();
+            let parallel_cont = RecordBatch::from_continuous_records_with_parallel(
+                grid,
+                &policy,
+                &cont_records,
+                &[],
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(serial_cont, parallel_cont, "continuous parity for {grid:?}");
+
+            let serial_cat = RecordBatch::from_categorical_wide_records_hist_parallel(
+                grid,
+                &policy,
+                None,
+                &cat_records,
+                None,
+                false,
+            )
+            .unwrap();
+            let parallel_cat = RecordBatch::from_categorical_wide_records_hist_parallel(
+                grid,
+                &policy,
+                None,
+                &cat_records,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(serial_cat, parallel_cat, "categorical parity for {grid:?}");
         }
     }
 }

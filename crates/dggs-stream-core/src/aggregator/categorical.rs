@@ -309,8 +309,21 @@ impl CategoricalAccumulator {
             let frac_i = (frac * 10000.0 + 0.5) as u32;
             let int_part = frac_i / 10000;
             let dec_part = frac_i % 10000;
-            use std::fmt::Write;
-            let _ = write!(s, "\"{}\": {}.{:04}", k, int_part, dec_part);
+            s.push('"');
+            push_i64_ascii(s, k);
+            let frac_bytes = [
+                b'"',
+                b':',
+                b' ',
+                b'0' + int_part as u8,
+                b'.',
+                b'0' + (dec_part / 1000) as u8,
+                b'0' + ((dec_part / 100) % 10) as u8,
+                b'0' + ((dec_part / 10) % 10) as u8,
+                b'0' + (dec_part % 10) as u8,
+            ];
+            // SAFETY: `frac_bytes` contains only ASCII punctuation and digits `'0'..='9'`.
+            s.push_str(unsafe { std::str::from_utf8_unchecked(&frac_bytes) });
         }
         s.push('}');
     }
@@ -337,6 +350,27 @@ impl CategoricalAccumulator {
         });
         entropy
     }
+}
+
+/// Append a base-10 signed integer directly as ASCII bytes, avoiding `core::fmt` overhead.
+#[inline]
+fn push_i64_ascii(s: &mut String, v: i64) {
+    if v < 0 {
+        s.push('-');
+    }
+    let mut n = v.unsigned_abs();
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // SAFETY: `buf[i..]` contains only ASCII digits `'0'..='9'`.
+    s.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
 }
 
 use crate::aggregator::nodata::NativeNoData;

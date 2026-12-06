@@ -12,10 +12,171 @@ use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, Rec
 use crate::error::{DggsStreamError, Result};
 
 const IPC_MAGIC: &[u8; 8] = b"DGGSIPC1";
+const IPC_STAGING_CAPACITY: usize = 256 * 1024;
 
-fn write_u8<W: Write>(w: &mut W, v: u8) -> Result<()> {
-    w.write_all(&[v])?;
-    Ok(())
+/// Reusable staging buffer that batches small IPC writes into 256 KiB chunks before
+/// writing to `W`, eliminating per-element virtual `Write::write_all` calls.
+struct IpcStagingBuf<'a, W: Write> {
+    writer: &'a mut W,
+    buf: Vec<u8>,
+}
+
+impl<'a, W: Write> IpcStagingBuf<'a, W> {
+    fn new(writer: &'a mut W) -> Self {
+        Self {
+            writer,
+            buf: Vec::with_capacity(IPC_STAGING_CAPACITY),
+        }
+    }
+
+    #[inline]
+    fn flush_staging(&mut self) -> Result<()> {
+        if !self.buf.is_empty() {
+            self.writer.write_all(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn flush_if_full(&mut self) -> Result<()> {
+        if self.buf.len() >= IPC_STAGING_CAPACITY {
+            self.flush_staging()?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn put_u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+
+    #[inline]
+    fn put_u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn put_i64(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn put_f64(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn put_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() >= IPC_STAGING_CAPACITY {
+            self.flush_staging()?;
+            self.writer.write_all(bytes)?;
+        } else {
+            if self.buf.len() + bytes.len() > IPC_STAGING_CAPACITY {
+                self.flush_staging()?;
+            }
+            self.buf.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn put_len_prefixed(&mut self, bytes: &[u8]) -> Result<()> {
+        let needed = 4 + bytes.len();
+        if self.buf.len() + needed > IPC_STAGING_CAPACITY {
+            self.flush_staging()?;
+        }
+        if needed > IPC_STAGING_CAPACITY {
+            self.put_u32(bytes.len() as u32);
+            self.flush_staging()?;
+            self.writer.write_all(bytes)?;
+        } else {
+            self.put_u32(bytes.len() as u32);
+            self.buf.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    fn write_validity(&mut self, validity: Option<&[bool]>) -> Result<()> {
+        match validity {
+            None => {
+                self.put_u8(0);
+                self.flush_if_full()
+            }
+            Some(v) => {
+                self.put_u8(1);
+                self.put_u32(v.len() as u32);
+                self.write_bools(v)
+            }
+        }
+    }
+
+    fn write_bools(&mut self, values: &[bool]) -> Result<()> {
+        for chunk in values.chunks(IPC_STAGING_CAPACITY / 4) {
+            if self.buf.len() + chunk.len() > IPC_STAGING_CAPACITY {
+                self.flush_staging()?;
+            }
+            self.buf.extend(chunk.iter().map(|&b| u8::from(b)));
+        }
+        Ok(())
+    }
+
+    fn write_le_u64s(&mut self, values: &[u64]) -> Result<()> {
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: `u64` has no padding or uninitialized bytes and native layout is little-endian.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values))
+            };
+            self.put_bytes(bytes)
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            for &v in values {
+                self.buf.extend_from_slice(&v.to_le_bytes());
+                self.flush_if_full()?;
+            }
+            Ok(())
+        }
+    }
+
+    fn write_le_i64s(&mut self, values: &[i64]) -> Result<()> {
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: `i64` has no padding or uninitialized bytes and native layout is little-endian.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values))
+            };
+            self.put_bytes(bytes)
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            for &v in values {
+                self.put_i64(v);
+                self.flush_if_full()?;
+            }
+            Ok(())
+        }
+    }
+
+    fn write_le_f64s(&mut self, values: &[f64]) -> Result<()> {
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: `f64` has no padding or uninitialized bytes and native layout is little-endian.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values))
+            };
+            self.put_bytes(bytes)
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            for &v in values {
+                self.put_f64(v);
+                self.flush_if_full()?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn read_u8<R: Read>(r: &mut R) -> Result<u8> {
@@ -24,26 +185,38 @@ fn read_u8<R: Read>(r: &mut R) -> Result<u8> {
     Ok(b[0])
 }
 
-fn write_u32<W: Write>(w: &mut W, v: u32) -> Result<()> {
-    w.write_all(&v.to_le_bytes())?;
-    Ok(())
-}
-
 fn read_u32<R: Read>(r: &mut R) -> Result<u32> {
     let mut b = [0u8; 4];
     r.read_exact(&mut b)?;
     Ok(u32::from_le_bytes(b))
 }
 
-fn write_u64<W: Write>(w: &mut W, v: u64) -> Result<()> {
-    w.write_all(&v.to_le_bytes())?;
-    Ok(())
-}
-
 fn read_u64<R: Read>(r: &mut R) -> Result<u64> {
     let mut b = [0u8; 8];
     r.read_exact(&mut b)?;
     Ok(u64::from_le_bytes(b))
+}
+
+fn read_le_chunks<R: Read, T>(
+    r: &mut R,
+    num_rows: usize,
+    decode: impl Fn([u8; 8]) -> T,
+) -> Result<Vec<T>> {
+    const CHUNK_ELEMS: usize = 512;
+    let mut values = Vec::with_capacity(num_rows.min(MAX_ROW_PREALLOC));
+    let mut chunk_buf = [0u8; CHUNK_ELEMS * 8];
+    let mut remaining = num_rows;
+    while remaining > 0 {
+        let take = remaining.min(CHUNK_ELEMS);
+        let bytes = &mut chunk_buf[..take * 8];
+        r.read_exact(bytes)?;
+        let (chunks, _) = bytes.as_chunks::<8>();
+        for &slot in chunks {
+            values.push(decode(slot));
+        }
+        remaining -= take;
+    }
+    Ok(values)
 }
 
 fn encode_dtype(dt: ArrowDataType) -> u8 {
@@ -75,19 +248,6 @@ fn decode_dtype(tag: u8) -> Result<ArrowDataType> {
             "Unknown IPC data type tag: {}",
             other
         ))),
-    }
-}
-
-fn write_validity<W: Write>(w: &mut W, validity: &Option<Vec<bool>>) -> Result<()> {
-    match validity {
-        None => write_u8(w, 0),
-        Some(v) => {
-            write_u8(w, 1)?;
-            write_u32(w, v.len() as u32)?;
-            let bytes: Vec<u8> = v.iter().map(|&b| u8::from(b)).collect();
-            w.write_all(&bytes)?;
-            Ok(())
-        }
     }
 }
 
@@ -127,14 +287,13 @@ where
     W: Write,
     I: IntoIterator<Item = Result<RecordBatch>>,
 {
-    writer.write_all(IPC_MAGIC)?;
-    write_u32(writer, schema.fields.len() as u32)?;
+    let mut out = IpcStagingBuf::new(writer);
+    out.put_bytes(IPC_MAGIC)?;
+    out.put_u32(schema.fields.len() as u32);
     for field in &schema.fields {
-        let name_bytes = field.name.as_bytes();
-        write_u32(writer, name_bytes.len() as u32)?;
-        writer.write_all(name_bytes)?;
-        write_u8(writer, encode_dtype(field.data_type))?;
-        write_u8(writer, u8::from(field.nullable))?;
+        out.put_len_prefixed(field.name.as_bytes())?;
+        out.put_u8(encode_dtype(field.data_type));
+        out.put_u8(u8::from(field.nullable));
     }
 
     let mut total_rows = 0usize;
@@ -143,61 +302,48 @@ where
         if batch.num_rows == 0 {
             continue;
         }
-        write_u8(writer, 1)?; // RecordBatch marker
-        write_u32(writer, batch.num_rows as u32)?;
+        out.put_u8(1); // RecordBatch marker
+        out.put_u32(batch.num_rows as u32);
         for col in &batch.columns {
-            write_validity(writer, &col.validity().map(|s| s.to_vec()))?;
+            out.write_validity(col.validity())?;
             match col {
-                ColumnArray::UInt64 { values, .. } => {
-                    for &v in values {
-                        write_u64(writer, v)?;
-                    }
-                }
-                ColumnArray::Int64 { values, .. } => {
-                    for &v in values {
-                        writer.write_all(&v.to_le_bytes())?;
-                    }
-                }
-                ColumnArray::UInt8 { values, .. } => {
-                    writer.write_all(values)?;
-                }
-                ColumnArray::Float64 { values, .. } => {
-                    for &v in values {
-                        writer.write_all(&v.to_le_bytes())?;
-                    }
-                }
-                ColumnArray::Boolean { values, .. } => {
-                    let bytes: Vec<u8> = values.iter().map(|&b| u8::from(b)).collect();
-                    writer.write_all(&bytes)?;
-                }
+                ColumnArray::UInt64 { values, .. } => out.write_le_u64s(values)?,
+                ColumnArray::Int64 { values, .. } => out.write_le_i64s(values)?,
+                ColumnArray::UInt8 { values, .. } => out.put_bytes(values)?,
+                ColumnArray::Float64 { values, .. } => out.write_le_f64s(values)?,
+                ColumnArray::Boolean { values, .. } => out.write_bools(values)?,
                 ColumnArray::Utf8 { values, .. } => {
                     for s in values {
-                        let b = s.as_bytes();
-                        write_u32(writer, b.len() as u32)?;
-                        writer.write_all(b)?;
+                        out.put_len_prefixed(s.as_bytes())?;
                     }
                 }
                 ColumnArray::Binary { values, .. } => {
                     for b in values {
-                        write_u32(writer, b.len() as u32)?;
-                        writer.write_all(b)?;
+                        out.put_len_prefixed(b)?;
                     }
                 }
                 // Per row: an entry count, then `class, weight` or `lower, upper,
                 // weight` per entry.
                 ColumnArray::Histogram(column) => {
                     for row in 0..column.len() {
-                        let entries = column.row(row);
-                        write_u32(writer, entries.len() as u32)?;
-                        for e in entries {
-                            if column.binned {
-                                writer.write_all(&e.lower.to_le_bytes())?;
-                                writer.write_all(&e.upper.to_le_bytes())?;
-                            } else {
-                                writer.write_all(&e.class.to_le_bytes())?;
+                        let start = column.offsets[row] as usize;
+                        let end = column.offsets[row + 1] as usize;
+                        out.put_u32((end - start) as u32);
+                        if column.binned {
+                            for i in start..end {
+                                out.put_f64(column.lower[i]);
+                                out.put_f64(column.upper[i]);
+                                out.put_f64(column.weights[i]);
+                                out.flush_if_full()?;
                             }
-                            writer.write_all(&e.weight.to_le_bytes())?;
+                        } else {
+                            for i in start..end {
+                                out.put_i64(column.classes[i]);
+                                out.put_f64(column.weights[i]);
+                                out.flush_if_full()?;
+                            }
                         }
+                        out.flush_if_full()?;
                     }
                 }
             }
@@ -205,8 +351,9 @@ where
         total_rows += batch.num_rows;
     }
 
-    write_u8(writer, 0)?; // End-of-stream marker
-    writer.flush()?;
+    out.put_u8(0); // End-of-stream marker
+    out.flush_staging()?;
+    out.writer.flush()?;
     Ok(total_rows)
 }
 
@@ -283,35 +430,22 @@ impl<R: Read> IpcStreamReader<R> {
         for field in &schema.fields {
             let validity = read_validity(reader)?;
             let col = match field.data_type {
-                ArrowDataType::UInt64 => {
-                    let mut values = Vec::with_capacity(num_rows.min(MAX_ROW_PREALLOC));
-                    for _ in 0..num_rows {
-                        values.push(read_u64(reader)?);
-                    }
-                    ColumnArray::UInt64 { values, validity }
-                }
-                ArrowDataType::Int64 => {
-                    let mut values = Vec::with_capacity(num_rows.min(MAX_ROW_PREALLOC));
-                    for _ in 0..num_rows {
-                        let mut b = [0u8; 8];
-                        reader.read_exact(&mut b)?;
-                        values.push(i64::from_le_bytes(b));
-                    }
-                    ColumnArray::Int64 { values, validity }
-                }
+                ArrowDataType::UInt64 => ColumnArray::UInt64 {
+                    values: read_le_chunks(reader, num_rows, u64::from_le_bytes)?,
+                    validity,
+                },
+                ArrowDataType::Int64 => ColumnArray::Int64 {
+                    values: read_le_chunks(reader, num_rows, i64::from_le_bytes)?,
+                    validity,
+                },
                 ArrowDataType::UInt8 => {
                     let values = read_exact_vec(reader, num_rows)?;
                     ColumnArray::UInt8 { values, validity }
                 }
-                ArrowDataType::Float64 => {
-                    let mut values = Vec::with_capacity(num_rows.min(MAX_ROW_PREALLOC));
-                    for _ in 0..num_rows {
-                        let mut b = [0u8; 8];
-                        reader.read_exact(&mut b)?;
-                        values.push(f64::from_le_bytes(b));
-                    }
-                    ColumnArray::Float64 { values, validity }
-                }
+                ArrowDataType::Float64 => ColumnArray::Float64 {
+                    values: read_le_chunks(reader, num_rows, f64::from_le_bytes)?,
+                    validity,
+                },
                 ArrowDataType::Boolean => {
                     let bytes = read_exact_vec(reader, num_rows)?;
                     let values = bytes.into_iter().map(|b| b != 0).collect();
@@ -550,5 +684,98 @@ mod tests {
         buf.extend_from_slice(b"s");
 
         assert!(IpcStreamReader::new(buf.as_slice()).is_err());
+    }
+
+    #[test]
+    fn test_ipc_large_staged_roundtrip_all_column_types() {
+        use crate::columnar::HistogramColumn;
+        use crate::histogram::HistogramEntry;
+
+        // Large enough to cross multiple 256 KiB staging-buffer flushes and > 512-row
+        // chunk reads across every fixed- and variable-width column type.
+        let n = 4096usize;
+        let schema = Arc::new(ColumnSchema::new(vec![
+            ColumnField::new("u64_col", ArrowDataType::UInt64, false),
+            ColumnField::new("i64_col", ArrowDataType::Int64, true),
+            ColumnField::new("u8_col", ArrowDataType::UInt8, false),
+            ColumnField::new("f64_col", ArrowDataType::Float64, true),
+            ColumnField::new("bool_col", ArrowDataType::Boolean, false),
+            ColumnField::new("utf8_col", ArrowDataType::Utf8, false),
+            ColumnField::new("bin_col", ArrowDataType::Binary, false),
+            ColumnField::new("val_hist", ArrowDataType::ValueHistogram, false),
+            ColumnField::new("bin_hist", ArrowDataType::BinHistogram, false),
+        ]));
+
+        let mut val_hist = HistogramColumn::new(false);
+        let mut bin_hist = HistogramColumn::new(true);
+        for i in 0..n {
+            val_hist.push(&[
+                HistogramEntry {
+                    class: -(i as i64),
+                    lower: -(i as f64),
+                    upper: -(i as f64),
+                    weight: 1.5,
+                },
+                HistogramEntry {
+                    class: (i as i64) * 3,
+                    lower: (i as f64) * 3.0,
+                    upper: (i as f64) * 3.0,
+                    weight: 2.25,
+                },
+            ]);
+            bin_hist.push(&[HistogramEntry {
+                class: 0,
+                lower: i as f64,
+                upper: (i + 1) as f64,
+                weight: 0.75,
+            }]);
+        }
+
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                ColumnArray::UInt64 {
+                    values: (0..n as u64).map(|i| 0x8928_3082_8000_0000 ^ i).collect(),
+                    validity: None,
+                },
+                ColumnArray::Int64 {
+                    values: (0..n as i64).map(|i| i - 2000).collect(),
+                    validity: Some((0..n).map(|i| i % 7 != 0).collect()),
+                },
+                ColumnArray::UInt8 {
+                    values: (0..n).map(|i| (i % 16) as u8).collect(),
+                    validity: None,
+                },
+                ColumnArray::Float64 {
+                    values: (0..n).map(|i| i as f64 * 0.125).collect(),
+                    validity: Some((0..n).map(|i| i % 11 != 0).collect()),
+                },
+                ColumnArray::Boolean {
+                    values: (0..n).map(|i| i % 2 == 0).collect(),
+                    validity: None,
+                },
+                ColumnArray::Utf8 {
+                    values: (0..n).map(|i| format!("cell-{i:016x}")).collect(),
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: (0..n).map(|i| vec![(i & 0xff) as u8; 125]).collect(),
+                    validity: None,
+                },
+                ColumnArray::Histogram(val_hist),
+                ColumnArray::Histogram(bin_hist),
+            ],
+        )
+        .unwrap();
+
+        let mut buf = Vec::new();
+        let rows = write_ipc_stream(&mut buf, &schema, vec![Ok(batch.clone())]).unwrap();
+        assert_eq!(rows, n);
+        assert!(buf.len() > IPC_STAGING_CAPACITY * 2);
+
+        let mut cursor = std::io::Cursor::new(buf);
+        let (out_schema, out_batches) = read_ipc_stream(&mut cursor).unwrap();
+        assert_eq!(*out_schema, *schema);
+        assert_eq!(out_batches, vec![batch]);
     }
 }
