@@ -20,8 +20,12 @@ pub(super) struct CellView<'a> {
 /// A cell's polygons projected into the window's pixel space.
 pub(super) enum CellRings {
     /// `copies` rings (one per longitude copy) reaching the window; the cell's
-    /// polygons end at `end_row`.
-    Ready { copies: usize, end_row: i64 },
+    /// polygons span `start_row..end_row` on the tile.
+    Ready {
+        copies: usize,
+        start_row: i64,
+        end_row: i64,
+    },
     /// At least one ring bounds a region in the window, all of it NoData.
     NoData { end_row: i64 },
     /// No ring reaches the window.
@@ -49,6 +53,7 @@ pub(super) fn project_cell(
     if copies == 0 {
         return CellRings::Empty { end_row: i64::MIN };
     }
+    let mut first_row = f64::INFINITY;
     let mut last_row = f64::NEG_INFINITY;
     let mut any_overlap = false;
     let mut any_data = false;
@@ -63,6 +68,7 @@ pub(super) fn project_cell(
             max_x = max_x.max(x);
             min_y = min_y.min(y);
             max_y = max_y.max(y);
+            first_row = first_row.min(y);
             last_row = last_row.max(y);
         }
         if !any_data {
@@ -76,9 +82,14 @@ pub(super) fn project_cell(
             }
         }
     }
+    let start_row = first_row.floor() as i64;
     let end_row = last_row.ceil() as i64;
     if any_data {
-        CellRings::Ready { copies, end_row }
+        CellRings::Ready {
+            copies,
+            start_row,
+            end_row,
+        }
     } else if any_overlap {
         CellRings::NoData { end_row }
     } else {

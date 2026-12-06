@@ -363,8 +363,12 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage;
     let mut rings = ProjectedRings::default();
-    let (copies, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
-        CellRings::Ready { copies, end_row } => (copies, end_row),
+    let (copies, start_row, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
+        CellRings::Ready {
+            copies,
+            start_row,
+            end_row,
+        } => (copies, start_row, end_row),
         CellRings::NoData { end_row } => {
             return CellOutcome::Skipped {
                 end_row,
@@ -462,6 +466,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
         };
     }
     CellOutcome::Accumulated {
+        start_row,
         end_row,
         acc,
         touched,

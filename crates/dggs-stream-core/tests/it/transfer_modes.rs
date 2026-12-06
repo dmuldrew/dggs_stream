@@ -3900,10 +3900,36 @@ fn transfer_profile_reports_subphases_and_peak_bytes() {
         );
         assert!(report.peak_decoded_bytes > 0, "{label}");
         assert_eq!(report.cells_skipped, 0, "{label}");
-        if label != "interpolate" {
-            assert!(report.peak_active_bytes > 0, "{label}");
+        match label {
+            // Single-block direct overlay and interpolate bypass `pending` completely.
+            "overlay" | "interpolate" => assert_eq!(report.peak_active_bytes, 0, "{label}"),
+            _ => assert!(report.peak_active_bytes > 0, "{label}"),
         }
     }
+
+    // Multi-block overlay still holds seam cells in `pending` across window boundaries.
+    let multi_dir = tempfile::tempdir().unwrap();
+    let multi_path = multi_dir.path().join("multi.tif");
+    crate::helpers::write_tiled(
+        &multi_path,
+        (128, 96),
+        (64, 16),
+        crate::helpers::Crs::Geographic {
+            lon: -122.5,
+            lat: 37.85,
+            pixel_deg: 0.002,
+        },
+        "-9999",
+        |c, r| (c + r) as f32,
+    );
+    let profile = RunProfile::new();
+    let mut cfg = config(GridKind::H3, 9, TransferMode::OVERLAY);
+    cfg.decode_budget_bytes = 128 * 16 * 4;
+    cfg.profile = Some(profile.clone());
+    assert!(!scan(&multi_path, &cfg).is_empty());
+    let report = profile.report();
+    assert!(report.windows > 1);
+    assert!(report.peak_active_bytes > 0);
 
     let (_tmp, path) = TestGeoTiffBuilder::new(128, 96)
         .origin(-122.5, 37.85)
