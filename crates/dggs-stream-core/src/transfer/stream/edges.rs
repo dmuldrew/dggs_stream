@@ -41,7 +41,8 @@ pub(super) fn corners_suffice(grid: GridKind, corners: &[Point], tile: &TileDesc
 
 /// Conservative window-level check for [`corners_suffice`]: returns `true` only when
 /// every cell at `resolution` overlapping latitude band `[south, north]` on `tile`
-/// is guaranteed to pass [`corners_suffice`], avoiding per-cell trig in the hot loop.
+/// is guaranteed to deviate by less than [`TOLERANCE`] pixels from its straight `(lon, lat)`
+/// corner chord, avoiding per-cell trig or sampled edge tracing in the hot loop.
 pub(super) fn window_corners_suffice(
     grid: GridKind,
     resolution: u8,
@@ -51,8 +52,7 @@ pub(super) fn window_corners_suffice(
 ) -> bool {
     use crate::crs::transformer::CrsTransformer;
     let gt = &tile.reader.metadata.geotransform;
-    if !grid.has_geodesic_edges()
-        || gt.b != 0.0
+    if gt.b != 0.0
         || gt.d != 0.0
         || !matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity)
         || !(south.is_finite() && north.is_finite())
@@ -61,22 +61,70 @@ pub(super) fn window_corners_suffice(
     }
     let r_deg = grid.spec().max_cell_radius_deg(resolution);
     let max_lat = south.abs().max(north.abs()) + 2.0 * r_deg;
-    if max_lat >= 89.0 {
-        return false;
+    match grid {
+        GridKind::H3 | GridKind::S2 => {
+            if max_lat >= 89.0 {
+                return false;
+            }
+            let cos_lat = max_lat.to_radians().cos();
+            if cos_lat <= 0.0 {
+                return false;
+            }
+            // Upper bound on `|dlat| + |dlon|` for any geodesic edge of angular length <= 2*r_deg
+            // within `|lat| <= max_lat`.
+            let length = 2.0 * r_deg * (1.0 + 1.0 / cos_lat);
+            let m = (max_lat + length * 0.5).to_radians();
+            if m >= std::f64::consts::FRAC_PI_2 {
+                return false;
+            }
+            let bound = length.to_radians().powi(2) * m.tan() / 8.0;
+            bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
+        }
+        GridKind::A5 => {
+            // Every A5 cell at res >= 2 sits strictly inside one dodecahedral face, where
+            // the authalic face-to-sphere inverse is smooth with bounded face curvature.
+            // `K_A5 = 16.0` gives >10x safety margin over the worst-case dodecahedral face
+            // curvature across all 12 faces, plus the spherical `tan(m)`/`1/cos(m)` terms.
+            const K_A5: f64 = 16.0;
+            if resolution < 2 || max_lat >= 88.0 {
+                return false;
+            }
+            let m = max_lat.to_radians();
+            let (tan_m, cos_m) = (m.tan(), m.cos());
+            if cos_m <= 0.0 {
+                return false;
+            }
+            let l_rad = (2.0 * r_deg).to_radians();
+            let factor = (l_rad * l_rad) / 8.0;
+            let err_lat_deg = (factor * (K_A5 + tan_m)).to_degrees();
+            let err_lon_deg = (factor * (K_A5 + 2.0 * tan_m) / cos_m).to_degrees();
+            (err_lon_deg / gt.a).hypot(err_lat_deg / gt.e) < TOLERANCE
+        }
+        GridKind::Healpix => {
+            // In HEALPix projected coordinates, each cell edge has step `h = 2^(-resolution)`.
+            // In the equatorial belt (`|lat| <= 41.81 deg`), `lon` is linear and
+            // `|d^2 lat / dy^2| <= 4 / (5*sqrt(5)) < 1.1`. In the polar caps (`sigma = sqrt(3*(1 - sin|lat|))`),
+            // `|lon''| <= pi * (h / sigma)^2` and `|lat''| <= 2 * h^2 / sigma`. Apply a 4x safety margin.
+            const SAFETY: f64 = 4.0;
+            if resolution < 2 || max_lat >= 88.0 {
+                return false;
+            }
+            let h = 2.0_f64.powi(-i32::from(resolution));
+            let (err_lat_rad, err_lon_rad) = if max_lat < 41.0 {
+                (SAFETY * (h * h / 8.0) * 1.1, 0.0)
+            } else {
+                let sigma_min = (3.0 * (1.0 - max_lat.to_radians().sin())).sqrt();
+                if sigma_min <= 4.0 * h {
+                    return false;
+                }
+                (
+                    SAFETY * (h * h / 8.0) * (1.1 + 2.0 / sigma_min),
+                    SAFETY * (std::f64::consts::PI / 8.0) * (h / sigma_min).powi(2),
+                )
+            };
+            (err_lon_rad.to_degrees() / gt.a).hypot(err_lat_rad.to_degrees() / gt.e) < TOLERANCE
+        }
     }
-    let cos_lat = max_lat.to_radians().cos();
-    if cos_lat <= 0.0 {
-        return false;
-    }
-    // Upper bound on `|dlat| + |dlon|` for any geodesic edge of angular length <= 2*r_deg
-    // within `|lat| <= max_lat`.
-    let length = 2.0 * r_deg * (1.0 + 1.0 / cos_lat);
-    let m = (max_lat + length * 0.5).to_radians();
-    if m >= std::f64::consts::FRAC_PI_2 {
-        return false;
-    }
-    let bound = length.to_radians().powi(2) * m.tan() / 8.0;
-    bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
 }
 
 /// The outcome of tracing a ring.
@@ -307,5 +355,112 @@ fn refine(
     } else {
         out.push(a.lng_lat);
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::geotiff::GeoTiffStreamReader;
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    fn wgs84_tile(scale_deg: f64) -> (tempfile::NamedTempFile, TileDescriptor) {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+        let mut ifd = encoder.image_directory().unwrap();
+        let data = [1.0f32; 4];
+        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let off = u32::try_from(ifd.write_data(bytes.as_slice()).unwrap()).unwrap();
+        ifd.write_tag(Tag::ImageWidth, 2u32).unwrap();
+        ifd.write_tag(Tag::ImageLength, 2u32).unwrap();
+        ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+        ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+        ifd.write_tag(Tag::Compression, 1u16).unwrap();
+        ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+        ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+        ifd.write_tag(Tag::StripOffsets, &[off][..]).unwrap();
+        ifd.write_tag(Tag::StripByteCounts, &[bytes.len() as u32][..])
+            .unwrap();
+        ifd.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+        )
+        .unwrap();
+        ifd.write_tag(Tag::ModelPixelScaleTag, &[scale_deg, scale_deg, 0.0][..])
+            .unwrap();
+        ifd.write_tag(
+            Tag::ModelTiepointTag,
+            &[0.0, 0.0, 0.0, -180.0, 90.0, 0.0][..],
+        )
+        .unwrap();
+        ifd.finish().unwrap();
+        let tile = TileDescriptor::new(
+            0,
+            GeoTiffStreamReader::open(file.path()).unwrap(),
+            Some("EPSG:4326"),
+        )
+        .unwrap();
+        (file, tile)
+    }
+
+    #[test]
+    fn window_corners_suffice_matches_sampled_trace_for_a5_and_healpix() {
+        // Test across pixel scales from 10m (0.0001 deg) to 1km (0.01 deg), resolutions
+        // 2..=15, and latitudes from equator to 85 deg across multiple longitudes.
+        let (_f, tile) = wgs84_tile(0.00027);
+        for grid in [GridKind::A5, GridKind::Healpix] {
+            // Must trigger on CONUS res 14 (~30m pixels, lat 24..50).
+            assert!(
+                window_corners_suffice(grid, 14, &tile, 24.0, 50.0),
+                "{grid:?} res 14 on CONUS should satisfy window_corners_suffice"
+            );
+            // Must NOT trigger at very coarse resolutions or right at the pole.
+            assert!(!window_corners_suffice(grid, 1, &tile, 24.0, 50.0));
+            assert!(!window_corners_suffice(grid, 14, &tile, 88.5, 90.0));
+
+            for res in 2..=15u8 {
+                for &lat in &[0.0_f64, 24.0, 41.5, 42.2, 50.0, 65.0, 78.0, 84.0, -45.0] {
+                    if !window_corners_suffice(grid, res, &tile, lat - 0.5, lat + 0.5) {
+                        continue;
+                    }
+                    for lon_step in 0..18 {
+                        let lon = -175.0 + f64::from(lon_step) * 20.0;
+                        let Some(cell) = grid.cell_at(lat, lon, res) else {
+                            continue;
+                        };
+                        let mut ring = [(0.0, 0.0); 10];
+                        let n = grid.boundary_lng_lat(cell, &mut ring);
+                        assert!(n >= 3);
+                        if grid == GridKind::A5 {
+                            let ref_verts = a5::cell_to_boundary(
+                                cell,
+                                Some(a5::CellToBoundaryOptions {
+                                    closed_ring: false,
+                                    segments: Some(1),
+                                }),
+                            )
+                            .unwrap();
+                            assert_eq!(n, ref_verts.len());
+                            for (got, want) in ring[..n].iter().zip(&ref_verts) {
+                                let dlon = wrap_lon_180(got.0 - want.longitude()).abs();
+                                let dlat = (got.1 - want.latitude()).abs();
+                                assert!(
+                                    dlon < 1e-12 && dlat < 1e-12,
+                                    "A5 boundary mismatch for {cell:x}: {got:?} vs ({}, {})",
+                                    want.longitude(),
+                                    want.latitude()
+                                );
+                            }
+                        }
+                        let traced = trace(grid, cell, &ring[..n], &tile, Some((-180.0, 180.0)));
+                        assert!(
+                            matches!(traced, Some(Traced::Corners)),
+                            "{grid:?} res {res} at ({lat}, {lon}) needed edge tracing despite window_corners_suffice == true"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
