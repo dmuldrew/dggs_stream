@@ -495,7 +495,7 @@ fn too_many(estimate: usize) -> PolygonToCellsError {
 }
 
 /// Cells of `grid` at `res` whose area could fall inside `bbox`, as an upper estimate.
-fn estimate_cells(grid: GridKind, res: u8, bbox: &LonLatBox) -> usize {
+pub(crate) fn estimate_cells(grid: GridKind, res: u8, bbox: &LonLatBox) -> usize {
     const EARTH_RADIUS_M: f64 = 6_371_007.2;
     let lon_span = (bbox[2] - bbox[0]).clamp(0.0, 360.0).to_radians();
     let band = bbox[3].to_radians().sin() - bbox[1].to_radians().sin();
