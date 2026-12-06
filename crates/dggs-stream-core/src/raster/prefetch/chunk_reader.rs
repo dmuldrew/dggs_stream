@@ -18,6 +18,51 @@ use super::worker::WorkerPanicGuard;
 /// Item yielded by the chunk prefetch worker
 pub type PrefetchItem = Result<(u32, RasterChunk, DecodingResult)>;
 
+/// Decoded chunk delivered by [`PrefetchedChunkReader::next_chunk_classified`].
+#[derive(Debug)]
+pub(crate) enum PrefetchedChunk {
+    /// Decoded buffer charged to the decode budget until recycled or released.
+    Data(DecodingResult),
+    /// Decoded chunk verified to contain only NoData for the reader's configured
+    /// NoData filter; its buffer was already recycled on the decode worker thread.
+    AllNoData,
+}
+
+/// Classified item yielded by [`PrefetchedChunkReader::next_chunk_classified`].
+pub(crate) type ClassifiedPrefetchItem = Result<(u32, RasterChunk, PrefetchedChunk)>;
+
+fn has_valid_single_band_stride(bounds: &RasterChunk, data: &DecodingResult) -> bool {
+    let samples_len = match data {
+        DecodingResult::U8(v) => v.len(),
+        DecodingResult::U16(v) => v.len(),
+        DecodingResult::U32(v) => v.len(),
+        DecodingResult::U64(v) => v.len(),
+        DecodingResult::I8(v) => v.len(),
+        DecodingResult::I16(v) => v.len(),
+        DecodingResult::I32(v) => v.len(),
+        DecodingResult::I64(v) => v.len(),
+        DecodingResult::F32(v) => v.len(),
+        DecodingResult::F64(v) => v.len(),
+        DecodingResult::F16(v) => v.len(),
+    };
+    let width = bounds.width as usize;
+    let height = bounds.height as usize;
+    let Some(min_len) = width.checked_mul(height) else {
+        return false;
+    };
+    let row_stride = samples_len.checked_div(height).unwrap_or(width).max(width);
+    samples_len >= min_len && (height == 0 || (height - 1) * row_stride + width <= samples_len)
+}
+
+fn into_prefetch_item(item: ClassifiedPrefetchItem) -> PrefetchItem {
+    item.and_then(|(idx, bounds, chunk)| match chunk {
+        PrefetchedChunk::Data(data) => Ok((idx, bounds, data)),
+        PrefetchedChunk::AllNoData => Err(DggsStreamError::StreamFailed(
+            "all-NoData chunk pulled via unclassified next_chunk".into(),
+        )),
+    })
+}
+
 /// Asynchronous double-buffered chunk prefetcher that reuses persistent decoders
 /// across one or more background threads with byte-budgeted buffer reuse and bounded
 /// in-order delivery.
@@ -27,8 +72,9 @@ pub type PrefetchItem = Result<(u32, RasterChunk, DecodingResult)>;
 /// [`Self::release`] when it is dropped instead); an unreturned buffer stays charged
 /// until the reader is dropped.
 pub struct PrefetchedChunkReader {
-    queue: Arc<OrderedPrefetchQueue<PrefetchItem>>,
+    queue: Arc<OrderedPrefetchQueue<ClassifiedPrefetchItem>>,
     budget: Arc<DecodeBudget>,
+    nodata_filter: Option<Option<f64>>,
     _remote_queue: Option<Arc<RemoteChunkPrefetchQueue>>,
     _worker_handles: Vec<JoinHandle<()>>,
 }
@@ -119,6 +165,33 @@ impl PrefetchedChunkReader {
         decode_budget_bytes: usize,
         profile: Option<Arc<crate::run_profile::RunProfile>>,
     ) -> Self {
+        Self::spawn_with_budget_and_nodata(
+            reader,
+            chunk_indices,
+            buffer_capacity,
+            num_workers,
+            fetch_workers,
+            decode_budget_bytes,
+            profile,
+            None,
+        )
+    }
+
+    /// [`Self::spawn_with_budget`] with optional worker-side all-NoData detection for
+    /// single-band native chunks. When `nodata_filter` is `Some(nodata)`, decode workers
+    /// scan each decoded buffer while it is hot in cache, immediately recycle all-NoData
+    /// buffers, and queue [`PrefetchedChunk::AllNoData`] instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_with_budget_and_nodata(
+        reader: GeoTiffStreamReader,
+        chunk_indices: Vec<u32>,
+        buffer_capacity: usize,
+        num_workers: usize,
+        fetch_workers: usize,
+        decode_budget_bytes: usize,
+        profile: Option<Arc<crate::run_profile::RunProfile>>,
+        nodata_filter: Option<Option<f64>>,
+    ) -> Self {
         let remote_queue = if reader.is_remote() {
             let remote_config = crate::raster::remote_prefetch::RemotePrefetchConfig {
                 num_workers: fetch_workers,
@@ -145,6 +218,7 @@ impl PrefetchedChunkReader {
             return Self {
                 queue,
                 budget,
+                nodata_filter,
                 _remote_queue: remote_queue,
                 _worker_handles: Vec::new(),
             };
@@ -228,6 +302,26 @@ impl PrefetchedChunkReader {
                                 )
                             })
                             .map(|(bounds, data)| (chunk_idx, bounds, data));
+
+                        let actual_bytes = item
+                            .as_ref()
+                            .map_or(0, |(_, _, data)| decoded_buffer_bytes(data));
+
+                        let (classified, recycled_nodata) = match (item, nodata_filter) {
+                            (Ok((idx, bounds, data)), Some(nodata))
+                                if has_valid_single_band_stride(&bounds, &data)
+                                    && crate::aggregator::nodata::is_decoding_result_all_nodata(
+                                        &data, nodata,
+                                    ) =>
+                            {
+                                (Ok((idx, bounds, PrefetchedChunk::AllNoData)), Some(data))
+                            }
+                            (Ok((idx, bounds, data)), _) => {
+                                (Ok((idx, bounds, PrefetchedChunk::Data(data))), None)
+                            }
+                            (Err(err), _) => (Err(err), None),
+                        };
+
                         if let (Some(profile), Some(timer)) = (worker_profile.as_deref(), timer) {
                             use crate::run_profile::{Counter, Phase};
                             timer.stop(profile, Phase::Decode);
@@ -235,21 +329,17 @@ impl PrefetchedChunkReader {
                                 Counter::Chunks,
                                 worker_reader.physical_chunks_present(chunk_idx),
                             );
-                            if let Ok((_, _, ref data)) = item {
-                                profile.count(
-                                    Counter::DecodedBytes,
-                                    decoded_buffer_bytes(data) as u64,
-                                );
+                            if actual_bytes > 0 {
+                                profile.count(Counter::DecodedBytes, actual_bytes as u64);
                             }
                         }
 
-                        worker_budget.settle(
-                            charged,
-                            item.as_ref()
-                                .map_or(0, |(_, _, data)| decoded_buffer_bytes(data)),
-                        );
+                        worker_budget.settle(charged, actual_bytes);
+                        if let Some(buf) = recycled_nodata {
+                            worker_budget.recycle(buf);
+                        }
 
-                        if !worker_queue.push(job_id, item) {
+                        if !worker_queue.push(job_id, classified) {
                             break;
                         }
                     }
@@ -268,6 +358,7 @@ impl PrefetchedChunkReader {
         Self {
             queue,
             budget,
+            nodata_filter,
             _remote_queue: remote_queue,
             _worker_handles: handles,
         }
@@ -312,9 +403,19 @@ impl PrefetchedChunkReader {
         self.budget.peak_bytes()
     }
 
+    /// Configured worker-side all-NoData filter, if enabled.
+    pub(crate) fn nodata_filter(&self) -> Option<Option<f64>> {
+        self.nodata_filter
+    }
+
+    /// Pull the next classified chunk (blocks if next chunk is still decoding).
+    pub(crate) fn next_chunk_classified(&self) -> Option<ClassifiedPrefetchItem> {
+        self.queue.next()
+    }
+
     /// Pull the next prefetched chunk (blocks if next chunk is still decoding)
     pub fn next_chunk(&self) -> Option<PrefetchItem> {
-        self.queue.next()
+        self.queue.next().map(into_prefetch_item)
     }
 
     /// Pull next batch of ready chunks directly into `batch`.
@@ -324,7 +425,10 @@ impl PrefetchedChunkReader {
         min_batch: usize,
         max_batch: usize,
     ) -> usize {
-        self.queue.drain_into(batch, min_batch, max_batch)
+        let mut classified = Vec::with_capacity(max_batch);
+        let pulled = self.queue.drain_into(&mut classified, min_batch, max_batch);
+        batch.extend(classified.into_iter().map(into_prefetch_item));
+        pulled
     }
 
     /// Pull next batch of ready chunks (pulls up to `max_batch` chunks or until EOF)

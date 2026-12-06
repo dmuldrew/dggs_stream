@@ -118,7 +118,17 @@ macro_rules! impl_integer_native_nodata {
                         if slice[0] != nd || slice[len / 2] != nd || slice[len - 1] != nd {
                             return false;
                         }
-                        slice.iter().all(|&val| val == nd)
+                        let (chunks, rem) = slice.as_chunks::<16>();
+                        for chunk in chunks {
+                            let mut all = true;
+                            for &val in chunk {
+                                all &= val == nd;
+                            }
+                            if !all {
+                                return false;
+                            }
+                        }
+                        rem.iter().all(|&val| val == nd)
                     }
                     None => false,
                 }
@@ -155,9 +165,36 @@ impl NativeNoData for f32 {
                 if !is_nd(slice[0]) || !is_nd(slice[len / 2]) || !is_nd(slice[len - 1]) {
                     return false;
                 }
-                slice.iter().all(|&v| is_nd(v))
+                let (chunks, rem) = slice.as_chunks::<16>();
+                for chunk in chunks {
+                    let mut all = true;
+                    for &v in chunk {
+                        all &= is_nd(v);
+                    }
+                    if !all {
+                        return false;
+                    }
+                }
+                rem.iter().all(|&v| is_nd(v))
             }
-            None => slice.iter().all(|&v| !v.is_finite()),
+            None => {
+                let len = slice.len();
+                if slice[0].is_finite() || slice[len / 2].is_finite() || slice[len - 1].is_finite()
+                {
+                    return false;
+                }
+                let (chunks, rem) = slice.as_chunks::<16>();
+                for chunk in chunks {
+                    let mut all = true;
+                    for &v in chunk {
+                        all &= !v.is_finite();
+                    }
+                    if !all {
+                        return false;
+                    }
+                }
+                rem.iter().all(|&v| !v.is_finite())
+            }
         }
     }
 }
@@ -188,9 +225,36 @@ impl NativeNoData for f64 {
                 if !is_nd(slice[0]) || !is_nd(slice[len / 2]) || !is_nd(slice[len - 1]) {
                     return false;
                 }
-                slice.iter().all(|&v| is_nd(v))
+                let (chunks, rem) = slice.as_chunks::<16>();
+                for chunk in chunks {
+                    let mut all = true;
+                    for &v in chunk {
+                        all &= is_nd(v);
+                    }
+                    if !all {
+                        return false;
+                    }
+                }
+                rem.iter().all(|&v| is_nd(v))
             }
-            None => slice.iter().all(|&v| !v.is_finite()),
+            None => {
+                let len = slice.len();
+                if slice[0].is_finite() || slice[len / 2].is_finite() || slice[len - 1].is_finite()
+                {
+                    return false;
+                }
+                let (chunks, rem) = slice.as_chunks::<16>();
+                for chunk in chunks {
+                    let mut all = true;
+                    for &v in chunk {
+                        all &= !v.is_finite();
+                    }
+                    if !all {
+                        return false;
+                    }
+                }
+                rem.iter().all(|&v| !v.is_finite())
+            }
         }
     }
 }

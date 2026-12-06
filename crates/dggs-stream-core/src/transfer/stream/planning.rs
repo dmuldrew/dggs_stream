@@ -368,7 +368,7 @@ pub(super) fn plan_tile(
     let chunk_height = tile.reader.chunk_layout.chunk_height.max(1);
     let window_rows = if allow_chunk_row_window
         && !any_coarse
-        && super::super::window::supports_native_tiled_window(tile, band_count)
+        && supports_native_tiled_window(tile, band_count)
     {
         base_window_rows.max(chunk_height.min(MAX_NATIVE_CHUNK_ROW_WINDOW))
     } else {
@@ -430,7 +430,7 @@ pub(super) fn plan_tile(
 pub(super) fn window_bytes_per_chunk_row(tile: &TileDescriptor, band_count: usize) -> usize {
     let layout = tile.reader.chunk_layout;
     let across = layout.chunks_across as usize;
-    if super::super::window::supports_native_tiled_window(tile, band_count) {
+    if supports_native_tiled_window(tile, band_count) {
         return across.saturating_mul(tile.reader.decoded_chunk_bytes());
     }
     let chunk_height = layout.chunk_height as usize;
@@ -454,7 +454,7 @@ pub(super) fn widened_window_bytes(
     band_count: usize,
     max_window_chunks: usize,
 ) -> usize {
-    if super::super::window::supports_native_tiled_window(tile, band_count) {
+    if supports_native_tiled_window(tile, band_count) {
         return 0;
     }
     let across = (tile.reader.chunk_layout.chunks_across as usize).max(1);
@@ -501,6 +501,9 @@ pub(super) struct PrefetchSettings<'a> {
     pub(super) fetch_workers: usize,
     pub(super) prefetch_chunks: usize,
     pub(super) profile: Option<&'a Arc<crate::run_profile::RunProfile>>,
+    /// Worker-side single-band all-NoData filter (`Some(nodata)` when the tile uses
+    /// native single-band windows).
+    pub(super) skip_all_nodata: Option<Option<f64>>,
 }
 
 /// A prefetcher for a run's chunk `misses` (from [`plan_run_chunk_misses`]), or
@@ -541,7 +544,7 @@ pub(super) fn spawn_run_prefetcher(
         .min(budget_chunks)
         .min(misses.len())
         .max(16);
-    Some(PrefetchedChunkReader::spawn_with_budget(
+    Some(PrefetchedChunkReader::spawn_with_budget_and_nodata(
         tile.reader.clone(),
         misses,
         queue_cap,
@@ -549,6 +552,7 @@ pub(super) fn spawn_run_prefetcher(
         settings.fetch_workers,
         budget,
         settings.profile.cloned(),
+        settings.skip_all_nodata,
     ))
 }
 
