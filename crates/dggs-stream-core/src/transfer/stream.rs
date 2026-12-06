@@ -730,6 +730,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
     }
 
     fn process_block(&mut self, block_idx: usize, block: &Block) -> Result<()> {
+        let block_output_start = self.output.len();
         if block_idx >= self.prefetch_run_end || self.cache_tile != block.tile {
             self.cache.clear_and_recycle(self.prefetcher.as_ref());
             self.prefetcher = None;
@@ -854,7 +855,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             .profile
             .as_ref()
             .map(|_| crate::run_profile::PhaseTimer::start());
+        let pending_output_start = self.output.len();
         self.finish_cells(block);
+        if block_output_start < pending_output_start && pending_output_start < self.output.len() {
+            self.merge_finished_rows(block_output_start, pending_output_start);
+        }
         if let (Some(profile), Some(timer)) = (&self.profile, finish_timer) {
             timer.stop(profile, crate::run_profile::Phase::TransferReduceFinish);
         }
@@ -1718,6 +1723,27 @@ impl<A: TransferAccumulator> TransferStream<A> {
         }
         drop(serial_worker);
         self.record_failures(failures)
+    }
+
+    /// Merge this block's two sorted runs in scan resolution and cell order.
+    /// Only rows flushed from pending need a temporary buffer.
+    fn merge_finished_rows(&mut self, block_start: usize, pending_start: usize) {
+        let mut rank = [0usize; 256];
+        for (i, &res) in self.resolutions.iter().enumerate() {
+            rank[usize::from(res)] = i;
+        }
+        let key = |row: &(u8, u64, A)| (rank[usize::from(row.0)], row.1);
+        let mut pending = self.output.split_off(pending_start);
+        self.output.rotate_left(block_start);
+        for _ in block_start..pending_start {
+            let direct = self.output.pop_front().expect("direct row");
+            while pending.front().is_some_and(|row| key(row) < key(&direct)) {
+                self.output
+                    .push_back(pending.pop_front().expect("pending row"));
+            }
+            self.output.push_back(direct);
+        }
+        self.output.append(&mut pending);
     }
 
     /// Move the cells no later pixel can reach from `pending` to the output.

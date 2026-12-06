@@ -600,8 +600,9 @@ pub(super) fn cells_in_bboxes(
 
         for &(span_west, span_east) in spans {
             let base_slices = ((span_east - span_west) / max_lon_span).ceil().max(1.0) as u32;
+            // Plan identical tasks for all worker counts: each fill backend checks
+            // its own size estimate before visiting the cells of a task.
             let slices = if !a5_native
-                && can_parallel
                 && (grid != GridKind::H3 || (resolution >= 2 && south > -85.0 && north < 85.0))
             {
                 let est_cells = (span_east - span_west).max(0.0)
