@@ -1876,3 +1876,32 @@ fn direct_overlay_bypasses_pending_for_block_interior_cells() {
         }
     }
 }
+
+#[test]
+fn direct_overlay_emits_interior_and_seam_cells_in_block_order() {
+    let raster = geographic_multi_strip_raster(32, 64, 8, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::open(
+            &[raster.path().to_path_buf()],
+            None,
+            None,
+            OverlapRule::First,
+        )
+        .unwrap(),
+    );
+    let mut cfg = MultiResolutionConfig::new(vec![10, 9]);
+    cfg.transfer = TransferMode::OVERLAY;
+    cfg.decode_budget_bytes = 32 * 8 * 4;
+    let mut stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
+    assert!(stream.blocks.len() > 1);
+    for _ in 0..stream.blocks.len() {
+        let queued = stream.output.len();
+        stream.process_next().unwrap();
+        assert!(stream
+            .output
+            .iter()
+            .skip(queued)
+            .map(|(res, id, _)| { (cfg.resolutions.iter().position(|r| r == res).unwrap(), id) })
+            .is_sorted());
+    }
+}
