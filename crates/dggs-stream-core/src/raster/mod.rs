@@ -42,6 +42,41 @@ pub struct RasterChunk {
 }
 
 impl RasterChunk {
+    /// Row stride of a decoded single-band window, including any row padding.
+    pub(crate) fn validated_native_stride(
+        &self,
+        data: &tiff::decoder::DecodingResult,
+    ) -> crate::error::Result<usize> {
+        use crate::error::DggsStreamError;
+        use tiff::decoder::DecodingResult;
+        let samples_len = match data {
+            DecodingResult::U8(v) => v.len(),
+            DecodingResult::U16(v) => v.len(),
+            DecodingResult::U32(v) => v.len(),
+            DecodingResult::U64(v) => v.len(),
+            DecodingResult::I8(v) => v.len(),
+            DecodingResult::I16(v) => v.len(),
+            DecodingResult::I32(v) => v.len(),
+            DecodingResult::I64(v) => v.len(),
+            DecodingResult::F32(v) => v.len(),
+            DecodingResult::F64(v) => v.len(),
+            DecodingResult::F16(v) => v.len(),
+        };
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let min_len = width
+            .checked_mul(height)
+            .ok_or_else(|| DggsStreamError::InvalidMetadata("sample window overflow".into()))?;
+        let row_stride = samples_len.checked_div(height).unwrap_or(width).max(width);
+        if samples_len < min_len || (height > 0 && (height - 1) * row_stride + width > samples_len)
+        {
+            return Err(DggsStreamError::InvalidMetadata(
+                "decoded chunk shorter than its declared dimensions".into(),
+            ));
+        }
+        Ok(row_stride)
+    }
+
     /// Generate a list of non-overlapping chunks covering width x height
     ///
     /// Panics on `chunk_size == 0`, which would otherwise loop forever.

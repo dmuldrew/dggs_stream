@@ -810,7 +810,7 @@ impl RowWindow {
                 };
 
                 if let Some(ref mut grid) = native_chunks {
-                    let row_stride = validated_native_stride(&bounds, &data)?;
+                    let row_stride = bounds.validated_native_stride(&data)?;
                     if !already_checked_non_empty && BorrowedSamples::from(&data).all_nodata(nodata)
                     {
                         if let Some(pf) = prefetcher {
@@ -937,34 +937,6 @@ impl RowWindow {
             }
         }
     }
-}
-
-fn validated_native_stride(bounds: &RasterChunk, data: &DecodingResult) -> Result<usize> {
-    let samples_len = match data {
-        DecodingResult::U8(v) => v.len(),
-        DecodingResult::U16(v) => v.len(),
-        DecodingResult::U32(v) => v.len(),
-        DecodingResult::U64(v) => v.len(),
-        DecodingResult::I8(v) => v.len(),
-        DecodingResult::I16(v) => v.len(),
-        DecodingResult::I32(v) => v.len(),
-        DecodingResult::I64(v) => v.len(),
-        DecodingResult::F32(v) => v.len(),
-        DecodingResult::F64(v) => v.len(),
-        DecodingResult::F16(v) => v.len(),
-    };
-    let width = bounds.width as usize;
-    let height = bounds.height as usize;
-    let min_len = width
-        .checked_mul(height)
-        .ok_or_else(|| DggsStreamError::InvalidMetadata("sample window overflow".into()))?;
-    let row_stride = samples_len.checked_div(height).unwrap_or(width).max(width);
-    if samples_len < min_len || (height > 0 && (height - 1) * row_stride + width > samples_len) {
-        return Err(DggsStreamError::InvalidMetadata(
-            "decoded chunk shorter than its declared dimensions".into(),
-        ));
-    }
-    Ok(row_stride)
 }
 
 fn convert_chunk_to_dense(

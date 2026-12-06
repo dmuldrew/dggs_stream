@@ -31,29 +31,6 @@ pub(crate) enum PrefetchedChunk {
 /// Classified item yielded by [`PrefetchedChunkReader::next_chunk_classified`].
 pub(crate) type ClassifiedPrefetchItem = Result<(u32, RasterChunk, PrefetchedChunk)>;
 
-fn has_valid_single_band_stride(bounds: &RasterChunk, data: &DecodingResult) -> bool {
-    let samples_len = match data {
-        DecodingResult::U8(v) => v.len(),
-        DecodingResult::U16(v) => v.len(),
-        DecodingResult::U32(v) => v.len(),
-        DecodingResult::U64(v) => v.len(),
-        DecodingResult::I8(v) => v.len(),
-        DecodingResult::I16(v) => v.len(),
-        DecodingResult::I32(v) => v.len(),
-        DecodingResult::I64(v) => v.len(),
-        DecodingResult::F32(v) => v.len(),
-        DecodingResult::F64(v) => v.len(),
-        DecodingResult::F16(v) => v.len(),
-    };
-    let width = bounds.width as usize;
-    let height = bounds.height as usize;
-    let Some(min_len) = width.checked_mul(height) else {
-        return false;
-    };
-    let row_stride = samples_len.checked_div(height).unwrap_or(width).max(width);
-    samples_len >= min_len && (height == 0 || (height - 1) * row_stride + width <= samples_len)
-}
-
 fn into_prefetch_item(item: ClassifiedPrefetchItem) -> PrefetchItem {
     item.and_then(|(idx, bounds, chunk)| match chunk {
         PrefetchedChunk::Data(data) => Ok((idx, bounds, data)),
@@ -309,7 +286,7 @@ impl PrefetchedChunkReader {
 
                         let (classified, recycled_nodata) = match (item, nodata_filter) {
                             (Ok((idx, bounds, data)), Some(nodata))
-                                if has_valid_single_band_stride(&bounds, &data)
+                                if bounds.validated_native_stride(&data).is_ok()
                                     && crate::aggregator::nodata::is_decoding_result_all_nodata(
                                         &data, nodata,
                                     ) =>
@@ -425,15 +402,13 @@ impl PrefetchedChunkReader {
         min_batch: usize,
         max_batch: usize,
     ) -> usize {
-        let mut classified = Vec::with_capacity(max_batch);
-        let pulled = self.queue.drain_into(&mut classified, min_batch, max_batch);
-        batch.extend(classified.into_iter().map(into_prefetch_item));
-        pulled
+        self.queue
+            .drain_into_mapped(batch, min_batch, max_batch, into_prefetch_item)
     }
 
     /// Pull next batch of ready chunks (pulls up to `max_batch` chunks or until EOF)
     pub fn next_chunk_batch(&self, max_batch: usize) -> Vec<PrefetchItem> {
-        let mut batch = Vec::with_capacity(max_batch);
+        let mut batch = Vec::new();
         self.drain_chunk_batch_into(&mut batch, 1, max_batch);
         batch
     }
