@@ -328,6 +328,10 @@ let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmti
 
 Upload `landcover_canopy.pmtiles` to S3, R2, or GitHub Pages, open it in MapLibre GL JS, and zoom from state level to city block.
 
+<img src="assets/viewer_island_terrain_zoom.webp" width="640" alt="PMTiles Grid Studio zooming into an H3 elevation pyramid over a synthetic volcanic island: coarse resolution-6 hexagons give way to resolution 7 and then resolution-10 cells, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
+
+The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover (synthetic island terrain; [how to record it](pmtiles_viewer/README.md#recording-the-previews)).
+
 A web map needs tiles at every zoom level — from hemispheric overview down to street-level detail. dggs_stream builds this entire multi-resolution pyramid in a single pass over the raster, aggregating pixels simultaneously across all requested H3 resolutions. See [PMTiles & Multi-Resolution](docs/pmtiles.md) for the full deep dive.
 
 ### Design Principles

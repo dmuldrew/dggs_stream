@@ -4,6 +4,18 @@
 
 A lightweight, GPU-accelerated web studio built on [MapLibre GL JS](https://maplibre.org/) and the [PMTiles v3 specification](https://github.com/protomaps/PMTiles) for visual inspection of multi-resolution H3, A5, S2, and HEALPix vector tile pyramids.
 
+<img src="../assets/viewer_island_terrain_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid over a synthetic volcanic island: resolution-6 hexagons give way to resolution 7 and then resolution 10 as the zoom deepens, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its statistics.">
+
+*A continuous H3 pyramid (elevation, resolutions 6–10). The legend's ramp re-calibrates at each resolution, the HUD tracks zoom, active resolution and pitch, and 3D extrusion scales each cell by its mean.*
+
+![Three views of the same continuous pyramid: the whole island at resolution 6, resolution-10 cells at zoom 15.4, and the cells extruded in 3D with one cell's statistics shown on hover.](../assets/viewer_island_terrain_triptych.webp)
+
+![The same three views of a categorical pyramid of LANDFIRE FBFM40 fuel models: majority classes in the built-in FBFM40 palette at resolutions 6 and 10, then extruded by majority fraction with the hover showing the dominant fuel model, its purity, distinct classes, Shannon entropy and pixel count.](../assets/viewer_island_fbfm40_triptych.webp)
+
+*Left to right: overview, finest resolution, 3D extrusion with the hover readout. Top: continuous elevation. Bottom: categorical LANDFIRE FBFM40 fuel models in the built-in palette.*
+
+Both archives are a made-up island that [`debug/make_showcase.py`](debug/make_showcase.py) generates, filmed offline, so no basemap is drawn. To record your own, see [Recording the previews](#recording-the-previews).
+
 ## Highlights
 
 - **Zero Backend Services** — Runs entirely client-side via HTTP byte-range queries (`pmtiles.FetchSource`) or 100% offline via drag-and-drop (`pmtiles.FileSource`).
@@ -113,6 +125,42 @@ Generated from classification rasters (LANDFIRE, ESA WorldCover, NLCD).
 
 ---
 
+## Recording the Previews
+
+`debug/capture.js` films the studio in headless Chromium, with no network, and writes
+`<name>_zoom.webp` (a looping animated WebP) and `<name>_triptych.webp` to `assets/`.
+It needs ffmpeg with libwebp. Each frame is placed with `map.jumpTo` and taken once
+the map is idle, so the motion is smooth however slow the software renderer is.
+
+```bash
+cargo build --release -p dggs-stream-cli
+python3 pmtiles_viewer/debug/make_showcase.py target/release/dggs-stream-cli
+cd pmtiles_viewer/debug && npm ci
+node capture.js --bbox -157.25,21.38,-156.78,21.70 --focus -157.048,21.534 --height 10
+node capture.js --file /pmtiles_viewer/debug/showcase/island_fbfm40.pmtiles \
+  --bbox -157.25,21.38,-156.78,21.70 --focus -157.10,21.50
+```
+
+Any archive under the repository root works, the Hawaii pyramids in `data/` included:
+
+```bash
+node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.255,22.275
+```
+
+| Option | Default | Purpose |
+|---|---|---|
+| `--file` | `showcase/island_terrain.pmtiles` | Archive path under the repository root |
+| `--bbox` | the archive header's bounds | Opening view, `minLon,minLat,maxLon,maxLat`. Pass it for small archives: the header's bounds include the coarse parent cells of low zooms |
+| `--focus` | centre of `--bbox` | `lon,lat` the camera zooms into and hovers |
+| `--height` | the studio's slider (250×) | 3D extrusion multiplier |
+| `--name` | `viewer_<archive name>` | Output file prefix |
+| `--out` | `assets/` | Output directory |
+| `--fps` | 12 | Frames per second |
+| `--gif` | off | Also write a GIF, about three times the WebP's size |
+| `--frames` | a temporary directory | Keep the PNG frames here |
+
+---
+
 ## Directory Structure
 
 ```
@@ -120,10 +168,13 @@ pmtiles_viewer/
 ├── index.html        # Single-page MapLibre GL JS + PMTiles Studio
 ├── server.py         # Python HTTP server with Range and CORS headers
 ├── README.md         # This file
-└── debug/            # Headless browser test
-    ├── README.md     # How to run it
+└── debug/            # Headless browser test and preview recorder
+    ├── README.md     # How to run them
+    ├── harness.js    # Shared: serves the repo and opens the viewer offline
     ├── test.js       # Playwright test: loads the viewer on the fixture archive
-    ├── make_fixture.py  # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── capture.js    # Records the animated WebP and triptych previews
+    ├── make_fixture.py   # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── make_showcase.py  # Builds the synthetic island archives capture.js films
     ├── fixtures/     # Small committed PMTiles archive
     └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```

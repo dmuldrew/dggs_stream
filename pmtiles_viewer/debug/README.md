@@ -43,3 +43,10 @@ python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
 ```
 
 `make_fixture.py` needs only the Python standard library.
+
+## Preview recorder
+
+`capture.js` uses the same offline setup (`harness.js`) to record the animated WebP
+and triptych previews in `assets/`. `make_showcase.py` builds the synthetic island
+archives it films by default (into `showcase/`, which git ignores). See
+[Recording the Previews](../README.md#recording-the-previews).
