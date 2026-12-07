@@ -420,7 +420,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             TransferMode::Overlay {
                 mass_preserve: false,
                 ..
-            }
+            } | TransferMode::Interpolate(_)
         );
         let grid = config.grid;
         let resolutions = config.resolutions.clone();
@@ -438,7 +438,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     TransferMode::Overlay {
                         mass_preserve: false,
                         ..
-                    }
+                    } | TransferMode::Interpolate(_)
                 );
             for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
                 plan_tile(
@@ -898,6 +898,75 @@ impl<A: TransferAccumulator> TransferStream<A> {
         }
     }
 
+    /// Narrow `block`'s cell-lookup bounds to contiguous non-NoData chunk runs inside `probe_cols`,
+    /// returning `None` when the probed window contains only all-NoData chunks.
+    #[allow(clippy::too_many_arguments)]
+    fn pruned_cell_bboxes<'a>(
+        &self,
+        tile: &TileDescriptor,
+        resolution: u8,
+        block: &Block,
+        bbox: &'a [f64; 4],
+        window: &RowWindow,
+        probe_rows: Range<u32>,
+        probe_cols: Range<u32>,
+        col_pad: u32,
+        pad_for_overlap: bool,
+        can_prune: bool,
+        run_bboxes_buf: &'a mut Vec<[f64; 4]>,
+    ) -> Option<&'a [[f64; 4]]> {
+        let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
+        let prune_empty = can_prune
+            && !coarse
+            && A::SUPPORTS_MERGE
+            // These modes must inspect boundaries even where the raster is NoData.
+            && !self.strict_transforms
+            && !A::GROUND_AREA
+            && !self.emit_nodata
+            && self.coverage_filter.is_none()
+            && !A::NEEDS_COVER;
+        if !prune_empty {
+            return Some(std::slice::from_ref(bbox));
+        }
+        let Some(runs) = window.data_col_runs(&probe_rows, &probe_cols) else {
+            return Some(std::slice::from_ref(bbox));
+        };
+        let mut clamped: Vec<Range<u32>> = Vec::with_capacity(runs.len());
+        for run in runs {
+            let start = run.start.saturating_sub(col_pad).max(block.cols.start);
+            let end = run.end.saturating_add(col_pad).min(block.cols.end);
+            if start >= end {
+                continue;
+            }
+            if let Some(prev) = clamped.last_mut() {
+                if start <= prev.end {
+                    prev.end = prev.end.max(end);
+                    continue;
+                }
+            }
+            clamped.push(start..end);
+        }
+        if clamped.is_empty() {
+            return None;
+        }
+        if clamped.len() == 1 && clamped[0] == block.cols {
+            return Some(std::slice::from_ref(bbox));
+        }
+        let mapped: Option<Vec<[f64; 4]>> = clamped
+            .iter()
+            .map(|run| {
+                raw_block_extent(tile, &block.rows, run)
+                    .map(|ext| pad_block_extent(&ext, self.grid, resolution, pad_for_overlap))
+            })
+            .collect();
+        if let Some(bboxes) = mapped {
+            *run_bboxes_buf = bboxes;
+            Some(run_bboxes_buf.as_slice())
+        } else {
+            Some(std::slice::from_ref(bbox))
+        }
+    }
+
     fn interpolate_block_for_res(
         &mut self,
         resolution: u8,
@@ -909,25 +978,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
     ) -> Result<()> {
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
-        let cell_list_timer = self
-            .profile
-            .as_ref()
-            .map(|_| crate::run_profile::PhaseTimer::start());
-        let cells = cells_in_bboxes(
-            self.grid,
-            &[bbox],
-            resolution,
-            ContainmentMode::ContainsCentroid,
-            &self.overlap_parallelism,
-        )?;
-        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
-            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
-        }
-        let periodic_lon = periodic_longitude_bounds(tile).is_some();
-        let histogram_bins_arc = self.histogram_bins.clone();
-        let remapper_arc = self.remapper.clone();
+        let single_owner = single_owner_mosaic(&mosaic);
         // Other retained tiles, and files outside the bbox, whose bounds meet the window.
-        let (shared_bounds, context_bounds) = if single_owner_mosaic(&mosaic) {
+        let (shared_bounds, context_bounds) = if single_owner {
             let rows = window.rows();
             let retained = mosaic
                 .tiles
@@ -948,6 +1001,45 @@ impl<A: TransferAccumulator> TransferStream<A> {
         } else {
             (Vec::new(), Vec::new())
         };
+        let cell_list_timer = self
+            .profile
+            .as_ref()
+            .map(|_| crate::run_profile::PhaseTimer::start());
+        let mut run_bboxes_buf = Vec::new();
+        let Some(cell_bboxes) = self.pruned_cell_bboxes(
+            tile,
+            resolution,
+            block,
+            &bbox,
+            window,
+            window.rows(),
+            window_cols.cols.clone(),
+            method.margin().saturating_add(1),
+            false,
+            self.sampling.is_single_point()
+                && window_cols.gap.is_none()
+                && shared_bounds.is_empty()
+                && context_bounds.is_empty(),
+            &mut run_bboxes_buf,
+        ) else {
+            if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+                timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+            }
+            return Ok(());
+        };
+        let cells = cells_in_bboxes(
+            self.grid,
+            cell_bboxes,
+            resolution,
+            ContainmentMode::ContainsCentroid,
+            &self.overlap_parallelism,
+        )?;
+        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
+        }
+        let periodic_lon = periodic_longitude_bounds(tile).is_some();
+        let histogram_bins_arc = self.histogram_bins.clone();
+        let remapper_arc = self.remapper.clone();
         let all_bounds: Vec<[f64; 4]> = shared_bounds
             .iter()
             .chain(&context_bounds)
@@ -1086,15 +1178,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let band_width = window.width() as usize;
         // Cells this large are assigned whole pixels by centre (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
-        let prune_empty = !mass_preserve
-            && !coarse
-            && A::SUPPORTS_MERGE
-            // These modes must inspect boundaries even where the raster is NoData.
-            && !self.strict_transforms
-            && !A::GROUND_AREA
-            && !self.emit_nodata
-            && self.coverage_filter.is_none()
-            && !A::NEEDS_COVER;
         let cells = if coarse {
             Vec::new()
         } else {
@@ -1102,37 +1185,24 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 .profile
                 .as_ref()
                 .map(|_| crate::run_profile::PhaseTimer::start());
-            let run_bboxes_buf: Vec<[f64; 4]>;
-            let cell_bboxes: &[[f64; 4]] = if prune_empty {
-                match window.data_col_runs(&block.rows, &block.cols) {
-                    Some(runs) if runs.is_empty() => {
-                        if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
-                            timer.stop(profile, crate::run_profile::Phase::TransferCellList);
-                        }
-                        return Ok(());
-                    }
-                    Some(runs) if runs.len() == 1 && runs[0] == block.cols => {
-                        std::slice::from_ref(&bbox)
-                    }
-                    Some(runs) => {
-                        let mapped: Option<Vec<[f64; 4]>> = runs
-                            .iter()
-                            .map(|run| {
-                                raw_block_extent(tile, &block.rows, run)
-                                    .map(|ext| pad_block_extent(&ext, self.grid, resolution, true))
-                            })
-                            .collect();
-                        if let Some(bboxes) = mapped {
-                            run_bboxes_buf = bboxes;
-                            &run_bboxes_buf
-                        } else {
-                            std::slice::from_ref(&bbox)
-                        }
-                    }
-                    None => std::slice::from_ref(&bbox),
+            let mut run_bboxes_buf = Vec::new();
+            let Some(cell_bboxes) = self.pruned_cell_bboxes(
+                tile,
+                resolution,
+                block,
+                &bbox,
+                window,
+                block.rows.clone(),
+                block.cols.clone(),
+                0,
+                true,
+                !mass_preserve,
+                &mut run_bboxes_buf,
+            ) else {
+                if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
+                    timer.stop(profile, crate::run_profile::Phase::TransferCellList);
                 }
-            } else {
-                std::slice::from_ref(&bbox)
+                return Ok(());
             };
             let cells = cells_in_bboxes(
                 self.grid,

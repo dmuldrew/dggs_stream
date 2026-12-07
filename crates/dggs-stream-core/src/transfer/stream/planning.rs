@@ -356,12 +356,13 @@ pub(super) fn plan_tile(
         .unwrap_or(1.0)
         .max(1e-9);
     let block_pixels = (TARGET_BLOCK_CELLS / cells_per_pixel).max(1.0);
-    let margin = match mode {
+    let (row_margin, col_margin) = match mode {
         TransferMode::Interpolate(method) => {
-            2 * interpolate_margins(tile, grid, coarsest_res, method, sampling, band_count).0
+            interpolate_margins(tile, grid, coarsest_res, method, sampling, band_count)
         }
-        _ => 0,
+        _ => (0, 0),
     };
+    let margin = 2 * row_margin;
     let base_window_rows = ((MAX_WINDOW_VALUES / band_count / width as usize) as u32)
         .saturating_sub(margin)
         .max(1);
@@ -376,6 +377,7 @@ pub(super) fn plan_tile(
         base_window_rows
     };
     let overlay = matches!(mode, TransferMode::Overlay { .. });
+    let interp = matches!(mode, TransferMode::Interpolate(_));
     let window_rows = window_rows.min(budget_window_rows(
         tile,
         band_count,
@@ -385,52 +387,93 @@ pub(super) fn plan_tile(
     ));
     let chunk_bytes = tile.reader.decoded_chunk_bytes().max(1);
     let chunks_across = layout.chunks_across as usize;
-    let one_row_needs = chunks_across.saturating_add(1).saturating_mul(chunk_bytes);
-    // When a single full chunk row plus one lookahead chunk exceeds the decode budget,
-    // split direct merge-capable overlay tiles horizontally into chunk-aligned column bands
-    // so parallel prefetch stays active and peak decoded memory stays within budget.
-    let split_cols = overlay
+    let shift_rows = if interp { row_margin % chunk_height } else { 0 };
+    let band_chunk_rows = if interp {
+        1 + (2 * row_margin).div_ceil(chunk_height) as usize
+    } else {
+        1
+    };
+    let margin_chunk_cols = if interp {
+        (col_margin as usize).div_ceil(chunk_width as usize)
+    } else {
+        0
+    };
+    let full_width_needs = band_chunk_rows
+        .saturating_mul(chunks_across)
+        .saturating_add(1)
+        .saturating_mul(chunk_bytes);
+    // When full-width row bands plus one lookahead chunk exceed the decode budget, split
+    // direct merge-capable tiles horizontally into chunk-aligned column bands so parallel
+    // prefetch stays active and peak decoded memory stays within budget.
+    let split_cols = (overlay || interp)
         && allow_col_split
         && !any_coarse
         && native_tiled
         && chunks_across > 1
-        && one_row_needs > decode_budget_bytes;
+        && full_width_needs > decode_budget_bytes;
     let first = blocks.len();
     if split_cols {
         let total_budget_chunks = decode_budget_bytes / chunk_bytes;
         let lookahead = (total_budget_chunks / 8).clamp(1, 16);
-        let max_band_chunks = total_budget_chunks.saturating_sub(lookahead).max(1);
+        let max_band_chunks = (total_budget_chunks.saturating_sub(lookahead) / band_chunk_rows)
+            .saturating_sub(2 * margin_chunk_cols)
+            .max(1);
         let col_bands = chunks_across.div_ceil(max_band_chunks);
         let band_chunks = chunks_across.div_ceil(col_bands);
         let cols = (band_chunks as u64)
             .saturating_mul(u64::from(chunk_width))
             .min(u64::from(width)) as u32;
-        let band_window_rows = window_rows.min(chunk_height).max(1);
+        let band_window_rows = chunk_height.clamp(1, MAX_NATIVE_CHUNK_ROW_WINDOW);
         let rows =
             ((block_pixels / f64::from(cols.max(1))).floor() as u32).clamp(1, band_window_rows);
-        // Visit all sub-row bands of each `(chunk_row, col_band)` consecutively so every
-        // chunk in the band is decoded once and hits the chunk cache across sub-rows.
-        let mut chunk_row_start = 0;
-        while chunk_row_start < height {
-            let chunk_row_end = chunk_row_start.saturating_add(chunk_height).min(height);
+        let mut push_sub_rows = |band_start: u32, band_end: u32, col: u32, col_end: u32| {
+            let mut row = band_start;
+            while row < band_end {
+                let row_end = row.saturating_add(rows).min(band_end);
+                blocks.push(Block {
+                    tile: tile_idx,
+                    rows: row..row_end,
+                    cols: col..col_end,
+                    extent: None,
+                    last_of_tile: false,
+                });
+                row = row_end;
+            }
+        };
+        if interp {
+            // Column-band-major order with margin-shifted row bands reuses top-overlap
+            // chunk rows across consecutive bands instead of re-decoding seam chunks.
             let mut col = 0;
             while col < width {
                 let col_end = col.saturating_add(cols).min(width);
-                let mut row = chunk_row_start;
-                while row < chunk_row_end {
-                    let row_end = row.saturating_add(rows).min(chunk_row_end);
-                    blocks.push(Block {
-                        tile: tile_idx,
-                        rows: row..row_end,
-                        cols: col..col_end,
-                        extent: None,
-                        last_of_tile: false,
-                    });
-                    row = row_end;
+                let mut band_start = 0;
+                let mut next_band_end = if shift_rows > 0 {
+                    chunk_height - shift_rows
+                } else {
+                    chunk_height
+                };
+                while band_start < height {
+                    let band_end = next_band_end.min(height);
+                    next_band_end = band_end.saturating_add(chunk_height);
+                    push_sub_rows(band_start, band_end, col, col_end);
+                    band_start = band_end;
                 }
                 col = col_end;
             }
-            chunk_row_start = chunk_row_end;
+        } else {
+            // Visit all sub-row bands of each `(chunk_row, col_band)` consecutively so every
+            // chunk in the band is decoded once and hits the chunk cache across sub-rows.
+            let mut chunk_row_start = 0;
+            while chunk_row_start < height {
+                let chunk_row_end = chunk_row_start.saturating_add(chunk_height).min(height);
+                let mut col = 0;
+                while col < width {
+                    let col_end = col.saturating_add(cols).min(width);
+                    push_sub_rows(chunk_row_start, chunk_row_end, col, col_end);
+                    col = col_end;
+                }
+                chunk_row_start = chunk_row_end;
+            }
         }
     } else {
         let mut rows = ((block_pixels / f64::from(width)).floor() as u32).clamp(1, window_rows);
@@ -529,11 +572,11 @@ fn budget_window_rows(
     let per_row = window_bytes_per_chunk_row(tile, band_count).max(1);
     // Leave one chunk of the budget for a prefetcher's lookahead.
     let available = decode_budget_bytes.saturating_sub(tile.reader.decoded_chunk_bytes());
-    let chunk_rows = (available / per_row).max(1);
-    let chunk_rows = if overlay {
-        chunk_rows
+    let raw_chunk_rows = (available / per_row).max(1);
+    let chunk_rows = if overlay || raw_chunk_rows < 2 {
+        raw_chunk_rows
     } else {
-        chunk_rows.saturating_sub(1)
+        raw_chunk_rows - 1
     };
     let chunk_height = tile.reader.chunk_layout.chunk_height.max(1) as usize;
     let rows = chunk_rows

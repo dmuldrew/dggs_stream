@@ -2084,3 +2084,206 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         assert_eq!(got.majority().0, want.majority().0, "{key:?}");
     }
 }
+
+#[test]
+fn wide_tiled_interpolate_splits_column_bands_keeps_prefetch_active_and_matches_full_width() {
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+
+    // 128x64 f32 tiled as 16x16 (8 chunks across x 4 chunk rows = 32 chunks, 1 KiB/chunk).
+    // Include an isolated NoData chunk (0, 3) and a mostly-NoData chunk row (row 2) to test
+    // all-NoData pruning across seam boundaries under column-band splitting.
+    let (width, height, tile_dim) = (128u32, 64u32, 16u32);
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+    let mut ifd = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for cr in 0..(height / tile_dim) {
+        for cc in 0..(width / tile_dim) {
+            let mut payload = Vec::with_capacity((tile_dim * tile_dim * 4) as usize);
+            for lr in 0..tile_dim {
+                for lc in 0..tile_dim {
+                    let r = cr * tile_dim + lr;
+                    let c = cc * tile_dim + lc;
+                    let is_nodata = (cr == 0 && cc == 3) || (cr == 2 && cc != 7);
+                    let v = if is_nodata {
+                        -9999.0f32
+                    } else {
+                        ((r * 7 + c * 3) % 29 + 1) as f32
+                    };
+                    payload.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
+            counts.push(u32::try_from(payload.len()).unwrap());
+        }
+    }
+    ifd.write_tag(Tag::ImageWidth, width).unwrap();
+    ifd.write_tag(Tag::ImageLength, height).unwrap();
+    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+    ifd.write_tag(Tag::Compression, 1u16).unwrap();
+    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    ifd.write_tag(Tag::TileWidth, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileLength, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
+    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
+        .unwrap();
+    ifd.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    ifd.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, -122.5, 37.85, 0.0][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::Unknown(42113), "-9999").unwrap();
+    ifd.finish().unwrap();
+
+    let drain_cont = |mut s: TransferStream<ContinuousAccumulator>| {
+        let mut out = BTreeMap::new();
+        while s
+            .drain_into(256, |_, res, id, acc| {
+                assert!(
+                    out.insert((res, id), acc).is_none(),
+                    "duplicate cell {id:x}"
+                );
+            })
+            .unwrap()
+            > 0
+        {}
+        out
+    };
+    let drain_cat = |mut s: TransferStream<CategoricalAccumulator>| {
+        let mut out = BTreeMap::new();
+        while s
+            .drain_into(256, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none());
+            })
+            .unwrap()
+            > 0
+        {}
+        out
+    };
+
+    let cases = [
+        (
+            "bilinear-center-full",
+            Interpolation::Bilinear,
+            SamplingPattern::center(),
+            None,
+        ),
+        (
+            "bicubic-center-full",
+            Interpolation::Bicubic,
+            SamplingPattern::center(),
+            None,
+        ),
+        (
+            "nearest-center-full",
+            Interpolation::Nearest,
+            SamplingPattern::center(),
+            None,
+        ),
+        (
+            "bilinear-5point-full",
+            Interpolation::Bilinear,
+            SamplingPattern::five_point(),
+            None,
+        ),
+        (
+            "bicubic-center-subbbox",
+            Interpolation::Bicubic,
+            SamplingPattern::center(),
+            Some([-122.48, 37.74, -122.26, 37.84]),
+        ),
+    ];
+
+    for (label, method, sampling, bbox) in cases {
+        let reader = GeoTiffStreamReader::open(file.path()).unwrap();
+        let chunk_bytes = reader.decoded_chunk_bytes();
+        let mosaic = Arc::new(MosaicReader::from_single_reader(reader, bbox, None).unwrap());
+
+        let mut base_cfg = MultiResolutionConfig::new(vec![10, 9]);
+        base_cfg.transfer = TransferMode::Interpolate(method);
+        base_cfg.sampling = sampling;
+        base_cfg.decode_workers = 4;
+        base_cfg.decode_budget_bytes = usize::MAX;
+
+        let mut tight_cfg = base_cfg.clone();
+        tight_cfg.decode_budget_bytes = 8 * chunk_bytes;
+        let profile = crate::run_profile::RunProfile::new();
+        tight_cfg.profile = Some(profile.clone());
+
+        let base_stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &base_cfg).unwrap();
+        let mut tight_stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
+        assert!(
+            tight_stream
+                .blocks
+                .iter()
+                .any(|b| b.cols.len() < width as usize),
+            "{label}: tight budget must split wide tiled interpolate into column bands"
+        );
+
+        let expected = drain_cont(base_stream);
+        tight_stream.process_next().unwrap();
+        assert!(
+            tight_stream.prefetcher.is_some(),
+            "{label}: parallel prefetcher must stay active on column-banded wide tiles"
+        );
+        let actual = drain_cont(tight_stream);
+        let report = profile.report();
+        assert!(
+            report.peak_decoded_bytes as usize <= tight_cfg.decode_budget_bytes,
+            "{label}: peak decoded bytes {} exceeded budget {}",
+            report.peak_decoded_bytes,
+            tight_cfg.decode_budget_bytes
+        );
+        assert!(
+            expected.keys().eq(actual.keys()),
+            "{label}: cell key mismatch"
+        );
+        for (key, want) in &expected {
+            let got = &actual[key];
+            assert!((got.count - want.count).abs() < 1e-9, "{label} {key:?}");
+            assert!(
+                (got.sum - want.sum).abs() < 1e-7 * want.sum.abs().max(1.0),
+                "{label} {key:?}"
+            );
+            assert_eq!((got.min, got.max), (want.min, want.max), "{label} {key:?}");
+            assert!(
+                (got.m2 - want.m2).abs() < 1e-6 * want.m2.abs().max(1.0),
+                "{label} {key:?}"
+            );
+        }
+
+        if bbox.is_none() && matches!(method, Interpolation::Nearest) {
+            let exp_cat = drain_cat(
+                TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &base_cfg).unwrap(),
+            );
+            let got_cat = drain_cat(
+                TransferStream::<CategoricalAccumulator>::new(mosaic, &tight_cfg).unwrap(),
+            );
+            assert!(
+                exp_cat.keys().eq(got_cat.keys()),
+                "{label}: categorical key mismatch"
+            );
+            for (key, want) in &exp_cat {
+                let got = &got_cat[key];
+                assert!(
+                    (got.total_count - want.total_count).abs() < 1e-9,
+                    "{label} {key:?}"
+                );
+                assert_eq!(got.majority().0, want.majority().0, "{label} {key:?}");
+            }
+        }
+    }
+}
