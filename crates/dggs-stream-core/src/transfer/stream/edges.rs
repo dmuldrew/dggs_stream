@@ -40,17 +40,17 @@ pub(super) fn corners_suffice(grid: GridKind, corners: &[Point], tile: &TileDesc
 }
 
 /// Conservative window-level check for [`corners_suffice`]: returns `true` only when
-/// every cell at `resolution` overlapping latitude band `[south, north]` on `tile`
+/// every cell at `resolution` overlapping `bbox = [west, south, east, north]` on `tile`
 /// is guaranteed to deviate by less than [`TOLERANCE`] pixels from its straight `(lon, lat)`
 /// corner chord, avoiding per-cell trig or sampled edge tracing in the hot loop.
 pub(super) fn window_corners_suffice(
     grid: GridKind,
     resolution: u8,
     tile: &TileDescriptor,
-    south: f64,
-    north: f64,
+    bbox: [f64; 4],
 ) -> bool {
     use crate::crs::transformer::CrsTransformer;
+    let [_, south, _, north] = bbox;
     let gt = &tile.reader.metadata.geotransform;
     if gt.b != 0.0
         || gt.d != 0.0
@@ -80,11 +80,35 @@ pub(super) fn window_corners_suffice(
             let bound = length.to_radians().powi(2) * m.tan() / 8.0;
             bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
         }
-        // A5 edges are straight in the planar dodecahedron face, and near a face centre
-        // the inverse projection is nonlinear in direction, so an edge's chord error
-        // shrinks only linearly with its length. No constant-curvature bound holds;
-        // keep adaptive tracing.
-        GridKind::A5 => false,
+        GridKind::A5 => {
+            // A5 edges are straight in the planar dodecahedron face. Away from a face
+            // centre the inverse projection is smooth, so an edge of ground length `L`
+            // (degrees) leaves its chord by at most `L^2 * (C1 + C2 / d)`, where `d` is
+            // the edge's distance from the nearest face centre: towards a centre the map
+            // turns polar and its azimuthal warp curves edges like `1 / d`. Through a
+            // centre the error is only linear, `C_LIN * L`. Dense sampling of every
+            // face at resolutions 12..=18 measured `C1 = 0.047`, `C2 = 0.048`,
+            // `C_LIN = 0.017` and edges of at most `0.93 r`; the constants below double
+            // the curvature terms and use `L <= r`.
+            const C1: f64 = 0.1;
+            const C2: f64 = 0.1;
+            const C_LIN: f64 = 0.035;
+            if resolution < 2 || max_lat >= 88.0 {
+                return false;
+            }
+            let cos_m = max_lat.to_radians().cos();
+            let length = r_deg;
+            // Cells reach at most `2 r` beyond the window.
+            let d = a5_face_centre_distance(bbox) - 2.0 * r_deg;
+            let linear = C_LIN * length;
+            let dev = if d > 0.0 {
+                linear.min(length * length * (C1 + C2 / d))
+            } else {
+                linear
+            };
+            // `dev` is in ground degrees: longitude stretches by `1 / cos(lat)`.
+            dev * (1.0 / (cos_m * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
+        }
         GridKind::Healpix => {
             // In HEALPix projected coordinates, each cell edge has step `h = 2^(-resolution)`.
             // In the equatorial belt (`|lat| <= 41.81 deg`), `lon` is linear and
@@ -110,6 +134,68 @@ pub(super) fn window_corners_suffice(
             (err_lon_rad.to_degrees() / gt.a).hypot(err_lat_rad.to_degrees() / gt.e) < TOLERANCE
         }
     }
+}
+
+/// The centres of the twelve A5 dodecahedron faces as `(lat, lon)` degrees (the
+/// centres of the resolution-0 cells).
+const A5_FACE_CENTRES: [(f64, f64); 12] = {
+    const L: f64 = 26.667847646556126;
+    [
+        (90.0, -93.0),
+        (-90.0, -93.0),
+        (L, -165.0),
+        (L, -93.0),
+        (L, -21.0),
+        (L, 51.0),
+        (L, 123.0),
+        (-L, -129.0),
+        (-L, -57.0),
+        (-L, 15.0),
+        (-L, 87.0),
+        (-L, 159.0),
+    ]
+};
+
+/// Great-circle distance in degrees between two `(lat, lon)` points.
+fn great_circle_deg(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (p1, p2) = (a.0.to_radians(), b.0.to_radians());
+    let dl = (a.1 - b.1).to_radians();
+    let h = ((p2 - p1) * 0.5).sin().powi(2) + p1.cos() * p2.cos() * (dl * 0.5).sin().powi(2);
+    (2.0 * h.sqrt().min(1.0).asin()).to_degrees()
+}
+
+/// Lower bound on the great-circle distance (degrees) from any point of the
+/// longitude/latitude box `[west, south, east, north]` to the nearest A5 face centre.
+fn a5_face_centre_distance([west, south, east, north]: [f64; 4]) -> f64 {
+    let full_circle =
+        !(west.is_finite() && east.is_finite()) || west > east || east - west >= 360.0;
+    A5_FACE_CENTRES
+        .iter()
+        .map(|&(lat, lon)| {
+            if full_circle || (lon - west).rem_euclid(360.0) <= east - west {
+                // Within the longitude range the nearest point is on the centre's meridian.
+                return (lat - lat.clamp(south, north)).abs();
+            }
+            // Otherwise it lies on a bounding meridian. Distance along a meridian is
+            // unimodal, so its minimum is at the clamped foot of the perpendicular or
+            // at an end of the segment.
+            [west, east]
+                .into_iter()
+                .map(|m| {
+                    let dl = (lon - m).to_radians();
+                    let foot = lat
+                        .to_radians()
+                        .sin()
+                        .atan2(lat.to_radians().cos() * dl.cos())
+                        .to_degrees();
+                    [foot.clamp(south, north), south, north]
+                        .into_iter()
+                        .map(|q| great_circle_deg((lat, lon), (q, m)))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The outcome of tracing a ring.
@@ -389,83 +475,140 @@ mod tests {
         (file, tile)
     }
 
+    /// Assert every cell around `(lat, lon)` at `res` traces as plain corners whenever
+    /// the window bound accepts, and return whether it accepted.
+    fn check_window(grid: GridKind, res: u8, tile: &TileDescriptor, lat: f64, lon: f64) -> bool {
+        let bbox = [lon - 0.5, lat - 0.5, lon + 0.5, lat + 0.5];
+        if !window_corners_suffice(grid, res, tile, bbox) {
+            return false;
+        }
+        let r = grid.spec().max_cell_radius_deg(res);
+        for (dy, dx) in [
+            (0.0, 0.0),
+            (0.5, 0.5),
+            (-0.5, -0.5),
+            (0.5, -0.5),
+            (-0.5, 0.5),
+        ] {
+            let (la, lo) = (lat + dy, lon + dx);
+            for k in 0..4 {
+                let off = f64::from(k) * r * 0.7;
+                let Some(cell) = grid.cell_at(la + off, lo - off, res) else {
+                    continue;
+                };
+                let mut ring = [(0.0, 0.0); 10];
+                let n = grid.boundary_lng_lat(cell, &mut ring);
+                let traced = trace(grid, cell, &ring[..n], tile, Some((-180.0, 180.0)));
+                assert!(
+                    matches!(traced, Some(Traced::Corners)),
+                    "{grid:?} res {res} at ({la}, {lo}) needed edge tracing despite window_corners_suffice == true"
+                );
+            }
+        }
+        true
+    }
+
     #[test]
     fn window_corners_suffice_matches_sampled_trace_for_a5_and_healpix() {
-        // Test across pixel scales from 10m (0.0001 deg) to 1km (0.01 deg), resolutions
-        // 2..=15, and latitudes from equator to 85 deg across multiple longitudes.
+        // Pixel scale ~30 m; resolutions 2..=15; latitudes from the equator to 85 deg
+        // across longitudes, including A5 face-centre latitudes.
         let (_f, tile) = wgs84_tile(0.00027);
         for grid in [GridKind::A5, GridKind::Healpix] {
-            // HEALPix must trigger on CONUS res 14 (~30m pixels, lat 24..50); A5 never does.
-            assert_eq!(
-                window_corners_suffice(grid, 14, &tile, 24.0, 50.0),
-                grid == GridKind::Healpix,
-                "{grid:?} res 14 on CONUS"
+            // Triggers on a res-14 window over the US East Coast, far from A5 face centres.
+            assert!(
+                window_corners_suffice(grid, 14, &tile, [-80.0, 35.0, -79.0, 36.0]),
+                "{grid:?} res 14"
             );
             // Must NOT trigger at very coarse resolutions or right at the pole.
-            assert!(!window_corners_suffice(grid, 1, &tile, 24.0, 50.0));
-            assert!(!window_corners_suffice(grid, 14, &tile, 88.5, 90.0));
-
+            assert!(!window_corners_suffice(
+                grid,
+                1,
+                &tile,
+                [-80.0, 24.0, -70.0, 50.0]
+            ));
+            assert!(!window_corners_suffice(
+                grid,
+                14,
+                &tile,
+                [-80.0, 88.5, -70.0, 90.0]
+            ));
+            let mut accepted = 0;
             for res in 2..=15u8 {
-                for &lat in &[0.0_f64, 24.0, 41.5, 42.2, 50.0, 65.0, 78.0, 84.0, -45.0] {
-                    let suffices = window_corners_suffice(grid, res, &tile, lat - 0.5, lat + 0.5);
-                    if !suffices && grid != GridKind::A5 {
-                        continue;
-                    }
+                for &lat in &[
+                    0.0_f64, 24.0, 26.6, 41.5, 42.2, 50.0, 65.0, 78.0, 84.0, -26.7, -45.0,
+                ] {
                     for lon_step in 0..18 {
                         let lon = -175.0 + f64::from(lon_step) * 20.0;
-                        let Some(cell) = grid.cell_at(lat, lon, res) else {
-                            continue;
-                        };
-                        let mut ring = [(0.0, 0.0); 10];
-                        let n = grid.boundary_lng_lat(cell, &mut ring);
-                        assert!(n >= 3);
-                        if grid == GridKind::A5 {
-                            let ref_verts = a5::cell_to_boundary(
-                                cell,
-                                Some(a5::CellToBoundaryOptions {
-                                    closed_ring: false,
-                                    segments: Some(1),
-                                }),
-                            )
-                            .unwrap();
-                            // `boundary_lng_lat` splits a vertex on a pole into two.
-                            let on_pole =
-                                ref_verts.iter().any(|v| v.latitude().abs() >= 90.0 - 1e-9);
-                            if on_pole {
-                                continue;
-                            }
-                            assert_eq!(n, ref_verts.len());
-                            for (got, want) in ring[..n].iter().zip(&ref_verts) {
-                                let dlon = wrap_lon_180(got.0 - want.longitude()).abs();
-                                let dlat = (got.1 - want.latitude()).abs();
-                                assert!(
-                                    dlon < 1e-12 && dlat < 1e-12,
-                                    "A5 boundary mismatch for {cell:x}: {got:?} vs ({}, {})",
-                                    want.longitude(),
-                                    want.latitude()
-                                );
-                            }
+                        accepted += usize::from(check_window(grid, res, &tile, lat, lon));
+                    }
+                }
+            }
+            assert!(accepted > 100, "{grid:?}: {accepted}");
+        }
+    }
+
+    /// The A5 bound tightens towards face centres, where edges curve like `1 / d`:
+    /// sweep every centre at geometrically shrinking distances.
+    #[test]
+    fn a5_window_bound_holds_around_face_centres() {
+        let mut accepted = 0;
+        for scale in [0.00027, 0.00005, 0.000009] {
+            let (_f, tile) = wgs84_tile(scale);
+            for &(clat, clon) in &A5_FACE_CENTRES {
+                if clat.abs() > 80.0 {
+                    continue;
+                }
+                for k in 0..14 {
+                    let d = 8.0 * 0.6f64.powi(k);
+                    for j in 0..8 {
+                        let az = f64::from(j) * std::f64::consts::FRAC_PI_4 + 0.2;
+                        let lat = clat + d * az.cos();
+                        let lon = clon + d * az.sin() / clat.to_radians().cos();
+                        for res in [10u8, 13, 16, 18] {
+                            accepted +=
+                                usize::from(check_window(GridKind::A5, res, &tile, lat, lon));
                         }
-                        if !suffices {
-                            continue;
-                        }
-                        let traced = trace(grid, cell, &ring[..n], &tile, Some((-180.0, 180.0)));
-                        assert!(
-                            matches!(traced, Some(Traced::Corners)),
-                            "{grid:?} res {res} at ({lat}, {lon}) needed edge tracing despite window_corners_suffice == true"
-                        );
                     }
                 }
             }
         }
+        assert!(accepted > 100, "{accepted}");
+    }
+
+    #[test]
+    fn a5_face_centres_match_resolution_zero_cells() {
+        for &(lat, lon) in &A5_FACE_CENTRES {
+            let cell = GridKind::A5
+                .cell_at(lat.clamp(-89.9, 89.9), lon, 0)
+                .unwrap();
+            let (clat, clon) = GridKind::A5.center_lat_lng(cell).unwrap();
+            assert!(
+                great_circle_deg((lat, lon), (clat, clon)) < 1e-6,
+                "{lat} {lon}"
+            );
+        }
+        // A box containing a centre is at distance zero; one across the antimeridian
+        // from a centre measures the short way round, to the box corner nearest the pole
+        // (the great circle bulges poleward).
+        assert_eq!(a5_face_centre_distance([-94.0, 26.0, -92.0, 27.0]), 0.0);
+        let d = a5_face_centre_distance([166.0, 26.667847646556126, 170.0, 27.0]);
+        assert!(
+            (d - great_circle_deg((26.667847646556126, -165.0), (27.0, 170.0))).abs() < 1e-3,
+            "{d}"
+        );
     }
 
     /// Near an A5 face centre an edge can miss its corner chord by more than a pixel
-    /// even when a constant-curvature bound says it cannot, so A5 always traces.
+    /// (it bends linearly, not quadratically), so the window bound must refuse there.
     #[test]
     fn a5_face_centre_edges_need_tracing() {
         let (_f, tile) = wgs84_tile(0.000009);
-        assert!(!window_corners_suffice(GridKind::A5, 16, &tile, 26.6, 26.7));
+        assert!(!window_corners_suffice(
+            GridKind::A5,
+            16,
+            &tile,
+            [-93.1, 26.6, -92.9, 26.7]
+        ));
         let cell = GridKind::A5.cell_at(26.667, -93.0, 16).unwrap();
         let mut ring = [(0.0, 0.0); 10];
         let n = GridKind::A5.boundary_lng_lat(cell, &mut ring);

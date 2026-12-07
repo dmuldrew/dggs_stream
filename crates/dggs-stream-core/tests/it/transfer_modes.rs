@@ -1642,6 +1642,51 @@ fn adaptive_overlay_per_cell_area_matches_dense_edges() {
     }
 }
 
+/// Near an A5 face centre, cell edges bend about linearly in their length (the inverse
+/// projection turns polar there), so a fine raster must still trace them: per-cell
+/// overlay area matches the densely sampled edges.
+#[test]
+fn a5_overlay_near_face_centre_matches_dense_edges() {
+    const STEPS: u32 = 1024;
+    const SIZE: u32 = 96;
+    let grid = GridKind::A5;
+    let res = 16;
+    let pixel = 0.000009;
+    let id = grid.cell_at(26.667, -93.0, res).unwrap();
+    let mut vertices = [(0., 0.); 10];
+    let n = grid.boundary_lng_lat(id, &mut vertices);
+    let corners = &vertices[..n];
+    let dense = reference_ring(grid, id, corners, STEPS);
+    let span = f64::from(SIZE) * pixel;
+    let center = dense[STEPS as usize / 2];
+    let (west, north) = (center.0 - span * 0.5, center.1 + span * 0.5);
+    let fraction = |ring: &[(f64, f64)]| {
+        let unit: Vec<_> = ring
+            .iter()
+            .map(|&(lon, lat)| ((lon - west) / span, (north - lat) / span))
+            .collect();
+        let mut area = 0.0;
+        dggs_stream_core::transfer::pixel_overlaps(&unit, (0, 1), 1, |_, _, v| area += v);
+        area
+    };
+    let expected = fraction(&dense);
+    let baseline = (fraction(corners) - expected).abs();
+    let (_dir, path) = TestGeoTiffBuilder::new(SIZE, SIZE)
+        .origin(west, north)
+        .pixel_size(pixel)
+        .create_f32_tempfile(|_, _| 1.0);
+    let result = scan(&path, &config(grid, res, TransferMode::OVERLAY));
+    let actual = result.get(&id).map_or(0., |a| a.count) / f64::from(SIZE).powi(2);
+    let error = (actual - expected).abs();
+    eprintln!("expected={expected:.8} corner_error={baseline:.8} adaptive_error={error:.8}");
+    assert!(expected > 0.0 && expected < 1.0);
+    assert!(
+        baseline > 1e-4,
+        "corners alone must be visibly off: {baseline}"
+    );
+    assert!(error < baseline * 0.25, "{error} vs {baseline}");
+}
+
 /// Mean of `n` unit-weight observations of `value`, accumulated one pixel at a time.
 fn sequential_mean(value: f64, n: f64) -> f64 {
     let mut sum = 0.0;

@@ -1358,7 +1358,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 Vec::new()
             };
             let corners_always_suffice =
-                edges::window_corners_suffice(grid, resolution, tile, bbox[1], bbox[3]);
+                edges::window_corners_suffice(grid, resolution, tile, bbox);
             // When the block's exact WGS84 extent lies wholly inside the query bbox,
             // every pixel in the block is selected so per-pixel bbox checks can be skipped.
             let block_bbox = bbox_filter.filter(|&[bw, bs, be, bn]| {
@@ -1612,9 +1612,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             grid,
             tile,
             longitude_bounds,
-            corners_always_suffice: edges::window_corners_suffice(
-                grid, resolution, tile, bbox[1], bbox[3],
-            ),
+            corners_always_suffice: edges::window_corners_suffice(grid, resolution, tile, bbox),
             rows,
             width,
         };
