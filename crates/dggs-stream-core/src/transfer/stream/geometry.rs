@@ -11,12 +11,12 @@ const MAX_A5_FILL_LON_SPAN: f64 = 10.0;
 /// Conservative upper bound (degrees / deg²) on the latitude sagitta of a great-circle
 /// chord spanning `d_deg` degrees of longitude (`pi / 1440`, ~2x the small-angle
 /// maximum `pi / 2880`).
-const A5_CHORD_SAGITTA_COEFF: f64 = std::f64::consts::PI / 1440.0;
+pub(super) const A5_CHORD_SAGITTA_COEFF: f64 = std::f64::consts::PI / 1440.0;
 
 /// Maximum longitude slice width (degrees) for `PolygonFill::A5Native`, kept short
 /// enough that both chord bowing and `check_a5_fill_budget`'s circular spherical cap
 /// stay bounded on wide, thin raster strips.
-fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolution: u8) -> f64 {
+pub(super) fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolution: u8) -> f64 {
     let max_cap_diam_m = a5_max_cap_diameter_m(grid, resolution);
     let min_abs_lat = if south <= 0.0 && north >= 0.0 {
         0.0
@@ -39,7 +39,7 @@ fn a5_max_cap_diameter_m(grid: GridKind, resolution: u8) -> f64 {
 }
 
 /// Tallest latitude slice (degrees) that keeps the enclosing cap inside the fill budget.
-fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
+pub(super) fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
     const METRES_PER_DEG_LAT: f64 = 110_000.0;
     (a5_max_cap_diameter_m(grid, resolution) / METRES_PER_DEG_LAT).clamp(MIN_A5_FILL_SPAN, 180.0)
 }
@@ -47,7 +47,7 @@ fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
 /// Narrowest slice (degrees) the A5 fill planner will cut.
 const MIN_A5_FILL_SPAN: f64 = 1e-7;
 /// Most slices one box may be cut into before asking for a coarser resolution.
-const MAX_A5_FILL_SLICES: u64 = 200_000;
+pub(super) const MAX_A5_FILL_SLICES: u64 = 200_000;
 
 const EARTH_RADIUS_M: f64 = 6_371_007.2;
 
