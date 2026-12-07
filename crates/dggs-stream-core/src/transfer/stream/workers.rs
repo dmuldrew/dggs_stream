@@ -1,6 +1,7 @@
 //! Interpolation and overlay cell workers used by transfer streams.
 
 use super::*;
+use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
 
 /// A contiguous horizontal run of pixels within one row sharing the same overlap area.
 #[derive(Clone, Copy)]
@@ -951,13 +952,22 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         && (!A::CATEGORICAL || ctx.remapper.is_none())
         && !A::NEEDS_COVER
     {
-        if let Some((chunk_bounds, row_stride, samples, nodata)) =
-            ctx.window.single_native_chunk_for(
+        if let Some((chunk_bounds, row_stride, samples, nodata)) = ctx
+            .window
+            .single_native_chunk_for(
                 clipped_cols.start,
                 clipped_cols.end,
                 clipped_rows.start,
                 clipped_rows.end,
             )
+            // 64-bit integer class codes are not exactly representable through the
+            // general path's `f64` sample read (which saturates UInt64 codes above
+            // `i64::MAX` to `i64::MAX`), whereas the native class conversion drops
+            // them. Keep the general path for these so both workers agree.
+            .filter(|(_, _, samples, _)| {
+                !A::CATEGORICAL
+                    || !matches!(samples, BorrowedSamples::U64(_) | BorrowedSamples::I64(_))
+            })
         {
             let mut acc = A::empty_bands(false, 1);
             let driver = cell_clip::DirectSpanDriver {
