@@ -2059,6 +2059,52 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         );
     }
 
+    // Scans that keep cells pending (coverage filter) or whose inclusive mean bounds
+    // depend on reduction order keep full-width blocks even under a tight budget.
+    for tweak in [
+        (|c: &mut MultiResolutionConfig| c.valid_coverage_threshold = Some(0.5))
+            as fn(&mut MultiResolutionConfig),
+        |c| c.min_mean = Some(1.0),
+        |c| c.max_mean = Some(100.0),
+    ] {
+        let mut cfg = tight_cfg.clone();
+        cfg.profile = None;
+        tweak(&mut cfg);
+        let stream = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        assert!(
+            stream.blocks.iter().all(|b| b.cols.len() == width as usize),
+            "filtered scans must not split column bands"
+        );
+    }
+
+    // The precomputed block layout matches a direct scan of the plan.
+    let banded = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
+    let layout = BlockLayout::new(&banded.blocks);
+    for (i, block) in banded.blocks.iter().enumerate() {
+        let mut want = BlockNeighbors::default();
+        for (j, other) in banded.blocks.iter().enumerate() {
+            if i == j || other.tile != block.tile {
+                continue;
+            }
+            want.overlaps |= other.rows.start < block.rows.end
+                && other.rows.end > block.rows.start
+                && other.cols.start < block.cols.end
+                && other.cols.end > block.cols.start;
+            want.above |= other.rows.start < block.rows.start;
+            want.below |= other.rows.end > block.rows.end;
+            want.left |= other.cols.start < block.cols.start;
+            want.right |= other.cols.end > block.cols.end;
+        }
+        assert_eq!(layout.neighbors[i], want, "block {i}");
+        let floor = banded.blocks[i..]
+            .iter()
+            .take_while(|b| b.tile == block.tile)
+            .map(|b| b.rows.start)
+            .min()
+            .unwrap();
+        assert_eq!(layout.row_floor[i], floor, "block {i}");
+    }
+
     // Also verify categorical overlay parity under column-band splitting.
     let base_cat_stream =
         TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &base_cfg).unwrap();
