@@ -22,10 +22,12 @@
 use h3o::{CellIndex, LatLng};
 
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
-use crate::crs::transformer::{wrap_lon, AlbersConicFast, CrsTransformer};
+use crate::crs::transformer::{
+    web_mercator_lat, web_mercator_lon, wrap_lon, AlbersConicFast, CrsTransformer,
+};
 use crate::grid::GridKind;
 use crate::raster::geotransform::GeoTransform;
-use crate::raster::mosaic::MosaicReader;
+use crate::raster::mosaic::{MosaicChunkRef, MosaicReader};
 use crate::raster::RasterChunk;
 
 use super::coordinates::eviction_north_bound;
@@ -64,6 +66,19 @@ pub enum EvictionSpace {
     Latitude,
     /// Keys are negated rows of a reference grid in a shared Albers projection.
     Rows(Box<RowSpace>),
+    /// Keys partition wide north-up geographic/Web Mercator tiles into column bands
+    /// scanned north-to-south per band so active memory stays bounded by band width.
+    ColumnBands(Box<ColumnBandSpace>),
+}
+
+/// Column-band partitioning over a single-tile north-up WGS84 or Web Mercator raster.
+#[derive(Debug, Clone)]
+pub struct ColumnBandSpace {
+    chunk_width: u32,
+    min_tx: u32,
+    band_tiles: u32,
+    /// Conservative minimum longitude (degrees) reachable by any chunk in band `b`.
+    band_min_lons: Vec<f64>,
 }
 
 /// Row coordinates of a reference grid in an Albers projection.
@@ -137,6 +152,12 @@ impl EvictionSpace {
         matches!(self, Self::Rows(_))
     }
 
+    /// Whether eviction keys are in a non-latitude key space and require separate
+    /// south-latitude tracking (`LatHistogram`) for `current_lat_horizon`.
+    pub fn uses_custom_keys(&self) -> bool {
+        !matches!(self, Self::Latitude)
+    }
+
     /// H3 keys of `cell_u64`. Never larger than the value of any point of the
     /// cell; non-finite geometry yields `-inf`, so the cell stays until the end.
     /// Grid-aware callers use [`Self::cell_keys_for`].
@@ -155,6 +176,7 @@ impl EvictionSpace {
                 }
             }
             Self::Rows(rows) => rows.cell_keys(cell_u64),
+            Self::ColumnBands(bands) => bands.cell_keys(grid, cell_u64),
         }
     }
 
@@ -164,6 +186,7 @@ impl EvictionSpace {
         match self {
             Self::Latitude => eviction_north_bound(chunk, gt, crs),
             Self::Rows(rows) => rows.chunk_bound(chunk, gt),
+            Self::ColumnBands(bands) => bands.chunk_bound(chunk, gt, crs),
         }
     }
 }
@@ -438,6 +461,262 @@ fn k_argmin(p: &AlbersConicFast) -> Option<f64> {
     }
     let argmin = 0.5 * (lo + hi);
     argmin.is_finite().then_some(argmin)
+}
+
+const BAND_KEY_STRIDE: f64 = 256.0;
+
+impl ColumnBandSpace {
+    /// Plan column-banded chunk traversal when a single-tile north-up WGS84 or Web
+    /// Mercator raster is wide enough that one full tile-row of active cells would
+    /// approach or exceed `map_budget`.
+    pub(crate) fn try_plan(
+        mosaic: &MosaicReader,
+        grid: GridKind,
+        resolution_u8s: &[u8],
+        map_budget: usize,
+        accumulator_bytes: usize,
+    ) -> Option<(Self, Vec<MosaicChunkRef>)> {
+        if mosaic.tiles.len() != 1
+            || mosaic.chunk_refs.len() < 16
+            || resolution_u8s.is_empty()
+            || map_budget == 0
+        {
+            return None;
+        }
+        let tile = &mosaic.tiles[0];
+        let layout = &tile.reader.chunk_layout;
+        let meta = &tile.reader.metadata;
+        let gt = &meta.geotransform;
+        if layout.chunks_across < 16
+            || layout.chunks_down < 2
+            || layout.chunk_width == 0
+            || layout.chunk_height == 0
+        {
+            return None;
+        }
+        if gt.b != 0.0 || gt.d != 0.0 || gt.a <= 0.0 || gt.e >= 0.0 {
+            return None;
+        }
+        let is_mercator = match &tile.crs_transformer {
+            CrsTransformer::Wgs84Identity => false,
+            CrsTransformer::WebMercatorFast => true,
+            _ => return None,
+        };
+        if [gt.a, gt.b, gt.c0, gt.d, gt.e, gt.f0]
+            .iter()
+            .any(|v| !v.is_finite())
+        {
+            return None;
+        }
+        let col_to_lon = |col: f64| {
+            let x = gt.c0 + col * gt.a;
+            if is_mercator {
+                web_mercator_lon(x)
+            } else {
+                x
+            }
+        };
+        let row_to_lat = |row: f64| {
+            let y = gt.f0 + row * gt.e;
+            if is_mercator {
+                web_mercator_lat(y)
+            } else {
+                y
+            }
+        };
+        let raster_west = col_to_lon(0.0);
+        let raster_east = col_to_lon(f64::from(meta.width));
+        if !raster_west.is_finite()
+            || !raster_east.is_finite()
+            || raster_west < -180.0
+            || raster_east > 180.0
+            || raster_west >= raster_east
+        {
+            return None;
+        }
+
+        let mut min_tx = u32::MAX;
+        let mut max_tx = 0u32;
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        for chunk_ref in &mosaic.chunk_refs {
+            let chunk = layout.get_chunk_bounds(chunk_ref.chunk_idx, meta.width, meta.height);
+            let tx = chunk.col_offset / layout.chunk_width;
+            min_tx = min_tx.min(tx);
+            max_tx = max_tx.max(tx);
+            min_lat = min_lat.min(chunk_ref.south_lat);
+            max_lat = max_lat.max(chunk_ref.north_lat);
+        }
+        if min_tx > max_tx {
+            return None;
+        }
+        let active_tile_cols = max_tx - min_tx + 1;
+        if active_tile_cols < 8 {
+            return None;
+        }
+        if !min_lat.is_finite() || !max_lat.is_finite() {
+            return None;
+        }
+
+        let max_res = *resolution_u8s.iter().max()?;
+        let mid_lat = 0.5 * (min_lat + max_lat);
+        let tile_dlon = (col_to_lon(f64::from(layout.chunk_width)) - col_to_lon(0.0)).abs();
+        let tile_dlat = (row_to_lat(0.0) - row_to_lat(f64::from(layout.chunk_height))).abs();
+        if !tile_dlon.is_finite() || !tile_dlat.is_finite() {
+            return None;
+        }
+        let tile_area_m2 =
+            (tile_dlon * 111_320.0 * mid_lat.to_radians().cos().max(0.1)) * (tile_dlat * 111_320.0);
+        let est_cells_per_tile = (tile_area_m2 / grid.area_m2(max_res)).max(1.0);
+        let est_cell_bytes = 2.0 * (accumulator_bytes + 8) as f64 + 64.0;
+        let est_row_bytes = est_cells_per_tile * est_cell_bytes * f64::from(active_tile_cols);
+        if !est_row_bytes.is_finite() || est_row_bytes <= (map_budget as f64) * 0.5 {
+            return None;
+        }
+
+        let band_tiles = (((map_budget as f64) * 0.25 / (est_cells_per_tile * est_cell_bytes))
+            .floor() as u32)
+            .clamp(1, 16);
+        let num_bands = active_tile_cols.div_ceil(band_tiles) as usize;
+        if num_bands < 2 {
+            return None;
+        }
+
+        let mut band_min_lons = Vec::with_capacity(num_bands);
+        for b in 0..num_bands {
+            let tx_start = min_tx + (b as u32) * band_tiles;
+            let col_start = f64::from(tx_start.saturating_mul(layout.chunk_width));
+            let lon = (col_to_lon(col_start) - 1e-7).next_down();
+            if !lon.is_finite() {
+                return None;
+            }
+            if let Some(&prev) = band_min_lons.last() {
+                if lon <= prev {
+                    return None;
+                }
+            }
+            band_min_lons.push(lon);
+        }
+
+        let space = Self {
+            chunk_width: layout.chunk_width,
+            min_tx,
+            band_tiles,
+            band_min_lons,
+        };
+        let mut reordered = mosaic.chunk_refs.clone();
+        reordered.sort_by(|a, b| {
+            let ca = layout.get_chunk_bounds(a.chunk_idx, meta.width, meta.height);
+            let cb = layout.get_chunk_bounds(b.chunk_idx, meta.width, meta.height);
+            let ba = space.band_for_tx(ca.col_offset / layout.chunk_width);
+            let bb = space.band_for_tx(cb.col_offset / layout.chunk_width);
+            ba.cmp(&bb)
+                .then_with(|| b.north_lat.total_cmp(&a.north_lat))
+                .then_with(|| a.chunk_idx.cmp(&b.chunk_idx))
+        });
+
+        Some((space, reordered))
+    }
+
+    #[inline(always)]
+    fn band_for_tx(&self, tx: u32) -> usize {
+        let idx = (tx.saturating_sub(self.min_tx) / self.band_tiles) as usize;
+        idx.min(self.band_min_lons.len().saturating_sub(1))
+    }
+
+    fn chunk_bound(&self, chunk: &RasterChunk, gt: &GeoTransform, crs: &CrsTransformer) -> f64 {
+        let north = eviction_north_bound(chunk, gt, crs);
+        if !north.is_finite() || north > 90.0 + 1e-3 {
+            return f64::INFINITY;
+        }
+        let band = self.band_for_tx(chunk.col_offset / self.chunk_width);
+        (-(band as f64) * BAND_KEY_STRIDE + north).next_up()
+    }
+
+    fn cell_keys(&self, grid: GridKind, cell_u64: u64) -> CellKeys {
+        let never = CellKeys {
+            key: f64::NEG_INFINITY,
+            south_lat_upper: 90.0,
+        };
+        if grid.is_south_pole_cell(cell_u64) {
+            return never;
+        }
+        let spec = grid.spec();
+        let mut verts = [(0.0, 0.0); 10];
+        let n = grid.boundary_lng_lat_trusted(cell_u64, &mut verts);
+        if n == 0 {
+            return never;
+        }
+        let mut south = 90.0_f64;
+        let mut min_vert_lat = 90.0_f64;
+        let mut min_lng = f64::INFINITY;
+        let mut max_lng = f64::NEG_INFINITY;
+        let mut max_abs_lat = 0.0_f64;
+        let mut max_edge_lon_pad = 0.0_f64;
+
+        for i in 0..n {
+            let (p_lng, p_lat) = verts[i];
+            let (q_lng, q_lat) = verts[(i + 1) % n];
+            if !p_lng.is_finite() || !p_lat.is_finite() || !q_lng.is_finite() || !q_lat.is_finite()
+            {
+                return never;
+            }
+            min_vert_lat = min_vert_lat.min(p_lat);
+            min_lng = min_lng.min(p_lng);
+            max_lng = max_lng.max(p_lng);
+            max_abs_lat = max_abs_lat.max(p_lat.abs());
+
+            if spec.has_pole_vertices() && (p_lat <= -89.0 || q_lat <= -89.0) {
+                return never;
+            }
+            let mut edge_south = p_lat.min(q_lat).next_down();
+            let direct_lo = (p_lng - q_lng).abs();
+            let direct_hi = direct_lo.next_up();
+            let wrapped_hi = (360.0_f64 - direct_lo.next_down()).next_up();
+            let delta_lon = direct_hi.min(wrapped_hi);
+            let delta_lat = (p_lat - q_lat).abs().next_up();
+            if spec.edge_dips_south(p_lat, q_lat) {
+                let half_length = ((delta_lat + delta_lon).next_up() * 0.5).next_up();
+                edge_south = (edge_south - half_length).next_down();
+            }
+            if !edge_south.is_finite() {
+                return never;
+            }
+            south = south.min(edge_south);
+
+            let edge_lat_max = p_lat.abs().max(q_lat.abs());
+            let cos_edge = edge_lat_max.to_radians().cos().max(0.05);
+            max_edge_lon_pad = max_edge_lon_pad.max(0.5 * (delta_lon + delta_lat / cos_edge));
+        }
+
+        let south = south.max(-90.0);
+        let south_lat_upper = min_vert_lat.next_up().min(90.0);
+        if max_abs_lat >= MAX_CERTIFIED_LAT_DEG
+            || max_lng - min_lng > 180.0
+            || min_lng <= -179.0
+            || max_lng >= 179.0
+        {
+            return CellKeys {
+                key: f64::NEG_INFINITY,
+                south_lat_upper,
+            };
+        }
+        let east_lon_upper = (max_lng + max_edge_lon_pad + 1e-5).next_up();
+        if !east_lon_upper.is_finite() {
+            return CellKeys {
+                key: f64::NEG_INFINITY,
+                south_lat_upper,
+            };
+        }
+        let last_band = self
+            .band_min_lons
+            .partition_point(|&min_lon| min_lon <= east_lon_upper)
+            .saturating_sub(1);
+        CellKeys {
+            key: (-(last_band as f64) * BAND_KEY_STRIDE + south).next_down(),
+            south_lat_upper,
+        }
+    }
 }
 
 #[cfg(test)]

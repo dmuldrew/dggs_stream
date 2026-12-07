@@ -384,42 +384,10 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
             debug_assert_eq!(spp, 1);
             let sp = ctx.sampling.points[0];
             let col_offset = chunk.col_offset as usize;
-            // H3 requires direct indexing at each requested resolution. Only the
-            // coordinate transform is shared across this single-sample row.
-            if ctx.grid == GridKind::H3 && ctx.bbox.is_none() {
-                if let Some((lat, _, _)) = projector.constant_lat_affine_lon(ctx, col_offset, sp) {
-                    if (-90.0..=90.0).contains(&lat) {
-                        let exact = projector.exact_lon(col_offset, sp);
-                        for c in cols.clone() {
-                            if read(&row[c..c + 1]).is_none() {
-                                continue;
-                            }
-                            // Counted like the scalar path's per-sample transform.
-                            let lon = super::profile::measure_transform(|| exact.at(c));
-                            let Some(point) = B::make_point(lon, lat) else {
-                                super::profile::transform_failed();
-                                if let Some(s) = span_start.take() {
-                                    runs.add_span(&row[s..c], engine);
-                                }
-                                continue;
-                            };
-                            runs.advance_cells(
-                                point,
-                                res_u8s,
-                                &row[..c],
-                                &mut span_start,
-                                engine,
-                                maps,
-                            );
-                        }
-                        if let Some(s) = span_start {
-                            runs.add_span(&row[s..cols.end], engine);
-                        }
-                        continue;
-                    }
-                }
-            }
-            if B::SUPPORTS_ROW_BATCH && !res_u8s.is_empty() {
+            if B::SUPPORTS_ROW_BATCH
+                && !res_u8s.is_empty()
+                && (B::SUPPORTS_MULTI_RES_ROW_BATCH || res_u8s.len() == 1)
+            {
                 if let Some((lat_deg, lon_col0, dlon)) =
                     projector.constant_lat_affine_lon(ctx, col_offset, sp)
                 {
@@ -487,6 +455,7 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
                         };
                         if let Some(active_cols) = active_cols {
                             if let Some(row_state) = B::prepare_row(
+                                &mut runs.indexer,
                                 lat_deg,
                                 lon_col0,
                                 dlon,
@@ -503,7 +472,12 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
                                         c += n;
                                         continue;
                                     }
-                                    B::index_row_batch(&row_state, c, &mut fine_cells[..n]);
+                                    B::index_row_batch(
+                                        &mut runs.indexer,
+                                        &row_state,
+                                        c,
+                                        &mut fine_cells[..n],
+                                    );
                                     for (k, &cell) in fine_cells[..n].iter().enumerate() {
                                         if Some(cell) == cur_fine {
                                             continue;
@@ -531,6 +505,41 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
                                 continue;
                             }
                         }
+                    }
+                }
+            }
+            // Fallback for multi-res H3 or when row-batching does not apply: share
+            // the coordinate transform across this single-sample row.
+            if ctx.grid == GridKind::H3 && ctx.bbox.is_none() {
+                if let Some((lat, _, _)) = projector.constant_lat_affine_lon(ctx, col_offset, sp) {
+                    if (-90.0..=90.0).contains(&lat) {
+                        let exact = projector.exact_lon(col_offset, sp);
+                        for c in cols.clone() {
+                            if read(&row[c..c + 1]).is_none() {
+                                continue;
+                            }
+                            // Counted like the scalar path's per-sample transform.
+                            let lon = super::profile::measure_transform(|| exact.at(c));
+                            let Some(point) = B::make_point(lon, lat) else {
+                                super::profile::transform_failed();
+                                if let Some(s) = span_start.take() {
+                                    runs.add_span(&row[s..c], engine);
+                                }
+                                continue;
+                            };
+                            runs.advance_cells(
+                                point,
+                                res_u8s,
+                                &row[..c],
+                                &mut span_start,
+                                engine,
+                                maps,
+                            );
+                        }
+                        if let Some(s) = span_start {
+                            runs.add_span(&row[s..cols.end], engine);
+                        }
+                        continue;
                     }
                 }
             }

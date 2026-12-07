@@ -190,7 +190,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
     /// a held cell can lie north of the remaining chunks, so the held cells'
     /// latitudes are included. Compaction and tilers rely on this bound.
     fn lat_guard(&self) -> f64 {
-        if !self.eviction_space.is_rows() {
+        if !self.eviction_space.uses_custom_keys() {
             return self.eviction_horizon;
         }
         self.resolution_shards

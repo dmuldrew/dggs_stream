@@ -1088,6 +1088,19 @@ impl MosaicReader {
         }
     }
 
+    /// Return a shallow clone sharing the tile readers and context while replacing `chunk_refs`.
+    pub(crate) fn with_chunk_refs(&self, chunk_refs: Vec<MosaicChunkRef>) -> Self {
+        Self {
+            tiles: self.tiles.clone(),
+            mosaic_bounds_wgs84: self.mosaic_bounds_wgs84,
+            overlap_rule: self.overlap_rule,
+            chunk_refs,
+            max_samples_per_pixel: self.max_samples_per_pixel,
+            bbox: self.bbox,
+            context: Arc::clone(&self.context),
+        }
+    }
+
     /// Select preview images after resolving auto transfer against the native raster.
     pub(crate) fn for_overview_scan(
         self: Arc<Self>,

@@ -8,7 +8,7 @@ use h3o::Resolution;
 use super::super::compaction::HierarchicalCompactor;
 use super::super::config::MultiResolutionConfig;
 use super::super::coordinates::eviction_north_bound;
-use super::super::eviction_space::EvictionSpace;
+use super::super::eviction_space::{ColumnBandSpace, EvictionSpace};
 use super::super::lifecycle::{OutputBuffer, StreamLifecycle};
 use super::super::partition::{restrict_mosaic, BoundaryClassifier};
 use super::super::sharded_map::ShardedResolutionMap;
@@ -94,7 +94,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         let should_compact = config.should_compact_children();
         // A partition streams only its own chunks; cells that chunks outside it may also
         // reach are classified against the full mosaic's chunk list.
-        let (mosaic, partition) = match &config.partition {
+        let (mut mosaic, partition) = match &config.partition {
             Some(spec) => {
                 let restricted = Arc::new(restrict_mosaic(&mosaic, spec)?);
                 let output = PartitionOutput {
@@ -122,6 +122,29 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             resolution_u8s.push(res_u8);
         }
 
+        let num_res = resolution_u8s.len();
+        // Leave room for sorted-run construction, merge heads, and bounded output.
+        let map_budget = config.aggregation_budget_bytes / num_res / 4;
+        // Cells are evicted by `eviction_space`; latitude bounds still guard
+        // compaction and the horizon published to tilers.
+        let mut eviction_space = EvictionSpace::for_mosaic_with_grid(&mosaic, config.grid);
+        if matches!(eviction_space, EvictionSpace::Latitude)
+            && start_prefetch
+            && config.partition.is_none()
+            && !should_compact
+        {
+            if let Some((space, reordered)) = ColumnBandSpace::try_plan(
+                &mosaic,
+                config.grid,
+                &resolution_u8s,
+                map_budget,
+                size_of::<K::Accumulator>(),
+            ) {
+                mosaic = Arc::new(mosaic.with_chunk_refs(reordered));
+                eviction_space = EvictionSpace::ColumnBands(Box::new(space));
+            }
+        }
+
         let prefetcher = start_prefetch.then(|| {
             PrefetchedMosaicReader::spawn_with_profile(
                 Arc::clone(&mosaic),
@@ -132,7 +155,6 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                 config.profile.clone(),
             )
         });
-        let num_res = resolution_u8s.len();
         let mut resolution_shards: Vec<_> =
             (0..num_res).map(|_| ShardedResolutionMap::new()).collect();
         // Past an opt-in limit, pending sibling groups are decomposed before completion.
@@ -162,10 +184,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             );
             suffix_max_north_lat[k] = suffix_max_north_lat[k + 1].max(north);
         }
-        // Cells are evicted by `eviction_space`; latitude bounds still guard
-        // compaction and the horizon published to tilers.
-        let eviction_space = EvictionSpace::for_mosaic_with_grid(&mosaic, config.grid);
-        let suffix_eviction_bound = eviction_space.is_rows().then(|| {
+        let suffix_eviction_bound = eviction_space.uses_custom_keys().then(|| {
             let mut suffix = vec![f64::NEG_INFINITY; n_chunks + 1];
             for k in (0..n_chunks).rev() {
                 let reference = mosaic.chunk_refs[k];
@@ -191,10 +210,8 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             .any(|v| v.is_finite());
         for map in &mut resolution_shards {
             map.set_eviction_enabled(can_evict_early);
-            map.set_lat_tracking(eviction_space.is_rows());
+            map.set_lat_tracking(eviction_space.uses_custom_keys());
         }
-        // Leave room for sorted-run construction, merge heads, and bounded output.
-        let map_budget = config.aggregation_budget_bytes / num_res / 4;
         let accumulator_limit = config.aggregation_budget_bytes / num_res / 8;
         let spill_runs = (0..num_res)
             .map(|_| SpillRuns::new(accumulator_limit, config.spill_directory.as_deref()))

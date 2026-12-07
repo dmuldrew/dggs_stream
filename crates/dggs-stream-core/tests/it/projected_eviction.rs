@@ -593,3 +593,135 @@ fn albers_raster_beyond_the_cut_aggregates_each_cell_once() {
         assert_eq!((act.min, act.max), (exp.min, exp.max), "min/max of {key:x}");
     }
 }
+
+/// Wide single-tile WGS84 GeoTIFFs partition their traversal into north-to-south
+/// column bands when a full tile-row of active cells would exceed half of
+/// `map_budget`, eliminating horizon spills across all four DGGSs while preserving
+/// exact cell values and conservative `current_lat_horizon()` bounds.
+#[test]
+fn wide_tiled_wgs84_evicts_by_column_band_across_all_grids() {
+    use crate::helpers::{write_tiled, Crs};
+    use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat_for;
+    use dggs_stream_core::grid::GridKind;
+
+    let width = 512u32;
+    let height = 128u32;
+    let pixel_deg = 0.01_f64;
+    let crs = Crs::Geographic {
+        lon: -115.0,
+        lat: 40.0,
+        pixel_deg,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide_tiled_wgs84.tif");
+    write_tiled(&path, (width, height), (32, 32), crs, "-9999", |c, r| {
+        ((c * 7 + r * 13) % 29) as f32 + 1.0
+    });
+
+    let cases = [
+        (GridKind::H3, 7u8),
+        (GridKind::A5, 11u8),
+        (GridKind::S2, 12u8),
+        (GridKind::Healpix, 11u8),
+    ];
+
+    for (grid, res) in cases {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let gt = reader.metadata.geotransform;
+        let mut config = MultiResolutionConfig::single(res);
+        config.grid = grid;
+        config.aggregation_budget_bytes = 2 * 1024 * 1024; // 2 MiB -> 512 KiB map_budget
+        let kernel = ContinuousKernel {
+            band: 1,
+            spectral_formula: None,
+            min_count: None,
+            min_mean: None,
+            max_mean: None,
+            track_quantiles: false,
+        };
+        let mut stream = MultiHorizonStreamer::new(reader, &config, kernel).unwrap();
+        assert!(
+            stream.can_evict_early(),
+            "{grid:?}: expected early eviction"
+        );
+        // Verify chunk_refs switched to column-banded traversal rather than strict global North-to-South.
+        let chunk_refs = &stream.mosaic().chunk_refs;
+        assert!(
+            chunk_refs
+                .windows(2)
+                .any(|w| w[1].north_lat > w[0].north_lat),
+            "{grid:?}: expected ColumnBands to reorder chunk_refs into north-to-south bands"
+        );
+
+        let mut actual = HashMap::new();
+        let mut strictest = f64::INFINITY;
+        loop {
+            let batch = stream.fetch_next_batch(128).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            let horizon_before = strictest;
+            for rec in batch {
+                let south = compute_cell_south_lat_for(grid, rec.cell_id);
+                assert!(
+                    south <= horizon_before,
+                    "{grid:?}: cell {:x} (south {south}) emitted after horizon {horizon_before}",
+                    rec.cell_id
+                );
+                assert!(
+                    actual.insert(rec.cell_id, rec.accumulator).is_none(),
+                    "{grid:?}: cell {:x} emitted twice",
+                    rec.cell_id
+                );
+            }
+            strictest = strictest.min(stream.current_lat_horizon());
+        }
+        assert!(stream.is_finished(), "{grid:?}: stream not finished");
+        assert_eq!(
+            stream.spill_run_count(),
+            0,
+            "{grid:?}: ColumnBands should eliminate horizon spills"
+        );
+
+        let mut expected = HashMap::<u64, ContinuousAccumulator>::new();
+        for r in 0..height {
+            for c in 0..width {
+                let val = ((c * 7 + r * 13) % 29) as f64 + 1.0;
+                let (lon, lat) = gt.pixel_center_to_coord(c as usize, r as usize);
+                let key = grid.cell_at(lat, lon, res).unwrap();
+                expected.entry(key).or_default().update(val);
+            }
+        }
+        assert_eq!(actual.len(), expected.len(), "{grid:?}: cell sets differ");
+        for (key, exp) in &expected {
+            let act = &actual[key];
+            assert_eq!(act.count, exp.count, "{grid:?}: count of {key:x}");
+            assert!(
+                (act.sum - exp.sum).abs() <= 1e-9 * exp.sum.abs(),
+                "{grid:?}: sum of {key:x}"
+            );
+        }
+    }
+
+    // With a generous budget where one tile-row fits comfortably, standard north-to-south
+    // latitude order is preserved without activating ColumnBands.
+    let reader = GeoTiffStreamReader::open(&path).unwrap();
+    let config = MultiResolutionConfig::single(5);
+    let kernel = ContinuousKernel {
+        band: 1,
+        spectral_formula: None,
+        min_count: None,
+        min_mean: None,
+        max_mean: None,
+        track_quantiles: false,
+    };
+    let stream = MultiHorizonStreamer::new(reader, &config, kernel).unwrap();
+    assert!(
+        stream
+            .mosaic()
+            .chunk_refs
+            .windows(2)
+            .all(|w| w[1].north_lat <= w[0].north_lat),
+        "coarse resolution within budget should stay in global north-to-south order"
+    );
+}

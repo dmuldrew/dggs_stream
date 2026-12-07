@@ -1158,11 +1158,15 @@ pub(crate) trait RowBatchBackend: GridBackend {
     /// Whether this backend implements fast row-hoisted batch indexing.
     const SUPPORTS_ROW_BATCH: bool = false;
 
+    /// Whether [`Self::parents_from_finest`] can derive multiple resolutions from `finest_cell`.
+    const SUPPORTS_MULTI_RES_ROW_BATCH: bool = true;
+
     /// Precompute row-invariant constants for a row at `lat_deg` with column `0` at
     /// `lon_col0_deg` and per-column longitude step `dlon_deg`, indexing at `max_res`.
     /// Returns `None` for singular rows (e.g. near poles or projection transitions).
     #[inline(always)]
     fn prepare_row(
+        _indexer: &mut Self::Indexer,
         _lat_deg: f64,
         _lon_col0_deg: f64,
         _dlon_deg: f64,
@@ -1175,7 +1179,13 @@ pub(crate) trait RowBatchBackend: GridBackend {
     /// Index consecutive columns `start_col .. start_col + out.len()` into `out`
     /// at the `max_res` given to [`Self::prepare_row`].
     #[inline(always)]
-    fn index_row_batch(_state: &Self::RowState, _start_col: usize, _out: &mut [u64]) {}
+    fn index_row_batch(
+        _indexer: &mut Self::Indexer,
+        _state: &Self::RowState,
+        _start_col: usize,
+        _out: &mut [u64],
+    ) {
+    }
 
     /// Derive cell IDs for all sorted/arbitrary `resolutions` from `finest_cell`
     /// (which is at `max_res`), writing into `out`.
@@ -1185,7 +1195,7 @@ pub(crate) trait RowBatchBackend: GridBackend {
 }
 
 mod backends;
-pub use backends::{A5Backend, H3Backend, HealpixBackend, S2Backend};
+pub use backends::{A5Backend, A5Indexer, H3Backend, H3Indexer, HealpixBackend, S2Backend};
 
 #[cfg(test)]
 mod tests;

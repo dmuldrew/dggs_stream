@@ -2,13 +2,324 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+struct CachedSpanPoly {
+    cell: u64,
+    n: u8,
+    min_lon: f64,
+    max_lon: f64,
+    min_lat: f64,
+    max_lat: f64,
+    verts: [(f64, f64); 6],
+    edge_dx: [f64; 6],
+    edge_dy: [f64; 6],
+    edge_rhs: [f64; 6],
+}
+
+impl CachedSpanPoly {
+    /// Build a strictly convex CCW polygon with inward-shrunken half-plane offsets
+    /// `edge_rhs[i] = margin * len` so any point `(lon, lat)` satisfying every half-plane
+    /// is safely inside `cell`'s true spherical/projected boundary.
+    fn from_ring(
+        cell: u64,
+        ring: &[(f64, f64)],
+        rel_margin: f64,
+        quad_margin: f64,
+        abs_margin: f64,
+    ) -> Option<Self> {
+        let n = ring.len();
+        if n != 5 && n != 6 {
+            return None;
+        }
+        let mut verts = [(0.0, 0.0); 6];
+        let (mut min_lon, mut max_lon) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_lat, mut max_lat) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (i, &(lon, lat)) in ring.iter().enumerate() {
+            if !lon.is_finite() || !lat.is_finite() {
+                return None;
+            }
+            verts[i] = (lon, lat);
+            min_lon = min_lon.min(lon);
+            max_lon = max_lon.max(lon);
+            min_lat = min_lat.min(lat);
+            max_lat = max_lat.max(lat);
+        }
+        if min_lon <= -179.0 || max_lon >= 179.0 || max_lon - min_lon > 30.0 {
+            return None;
+        }
+        if min_lat <= -80.5 || max_lat >= 80.5 {
+            return None;
+        }
+
+        let mut area2 = 0.0;
+        for i in 0..n {
+            let (x1, y1) = verts[i];
+            let (x2, y2) = verts[(i + 1) % n];
+            area2 += x1 * y2 - x2 * y1;
+        }
+        if !area2.is_finite() || area2.abs() < 1e-18 {
+            return None;
+        }
+        if area2 < 0.0 {
+            verts[..n].reverse();
+        }
+
+        // Verify strict CCW convexity before precomputing inward half-planes.
+        for i in 0..n {
+            let p0 = verts[i];
+            let p1 = verts[(i + 1) % n];
+            let p2 = verts[(i + 2) % n];
+            let cross = (p1.0 - p0.0) * (p2.1 - p1.1) - (p1.1 - p0.1) * (p2.0 - p1.0);
+            if !cross.is_finite() || cross <= 0.0 {
+                return None;
+            }
+        }
+
+        let mut edge_dx = [0.0; 6];
+        let mut edge_dy = [0.0; 6];
+        let mut edge_rhs = [0.0; 6];
+        for i in 0..n {
+            let p = verts[i];
+            let q = verts[(i + 1) % n];
+            let dx = q.0 - p.0;
+            let dy = q.1 - p.1;
+            let len = dx.hypot(dy);
+            if !len.is_finite() || len <= 0.0 {
+                return None;
+            }
+            let margin = rel_margin * len + quad_margin * len * len + abs_margin;
+            let rhs = margin * len;
+            if !rhs.is_finite() {
+                return None;
+            }
+            edge_dx[i] = dx;
+            edge_dy[i] = dy;
+            edge_rhs[i] = rhs;
+        }
+
+        Some(Self {
+            cell,
+            n: n as u8,
+            min_lon,
+            max_lon,
+            min_lat,
+            max_lat,
+            verts,
+            edge_dx,
+            edge_dy,
+            edge_rhs,
+        })
+    }
+
+    /// Return the horizontal longitude interval `[lon_lo, lon_hi]` along `lat` guaranteed
+    /// to lie strictly inside the polygon by each edge's inward margin.
+    #[inline]
+    fn horizontal_span(&self, lat: f64) -> Option<(f64, f64)> {
+        if lat < self.min_lat || lat > self.max_lat {
+            return None;
+        }
+        let mut lon_lo = self.min_lon;
+        let mut lon_hi = self.max_lon;
+        for i in 0..self.n as usize {
+            let dy = self.edge_dy[i];
+            let p = self.verts[i];
+            let c = self.edge_dx[i] * (lat - p.1) - self.edge_rhs[i];
+            if dy == 0.0 {
+                if c < 0.0 {
+                    return None;
+                }
+            } else if dy > 0.0 {
+                lon_hi = lon_hi.min(p.0 + c / dy);
+            } else {
+                lon_lo = lon_lo.max(p.0 + c / dy);
+            }
+        }
+        (lon_lo <= lon_hi).then_some((lon_lo, lon_hi))
+    }
+}
+
+/// Two-row scanline cache of convex cell polygons for exact interior run skipping.
+struct PolygonSpanCache {
+    res: u8,
+    prev_row: Vec<CachedSpanPoly>,
+    curr_row: Vec<CachedSpanPoly>,
+    prev_cursor: usize,
+    active: Option<(u64, f64, f64)>,
+    last_uncacheable: u64,
+}
+
+impl PolygonSpanCache {
+    fn new(res: u8) -> Self {
+        Self {
+            res,
+            prev_row: Vec::with_capacity(64),
+            curr_row: Vec::with_capacity(64),
+            prev_cursor: 0,
+            active: None,
+            last_uncacheable: 0,
+        }
+    }
+
+    fn begin_row(&mut self, max_res: u8) {
+        if self.res != max_res {
+            self.prev_row.clear();
+            self.curr_row.clear();
+            self.res = max_res;
+        } else if !self.curr_row.is_empty() {
+            std::mem::swap(&mut self.prev_row, &mut self.curr_row);
+            self.curr_row.clear();
+        }
+        self.prev_cursor = 0;
+        self.active = None;
+        self.last_uncacheable = 0;
+    }
+
+    #[inline]
+    fn push_curr(&mut self, poly: CachedSpanPoly) {
+        if self.curr_row.last().map(|p| p.cell) != Some(poly.cell) && self.curr_row.len() < 256 {
+            self.curr_row.push(poly);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn index_batch(
+        &mut self,
+        lat_deg: f64,
+        lon_col0: f64,
+        dlon: f64,
+        start_col: usize,
+        out: &mut [u64],
+        mut fallback: impl FnMut(usize) -> u64,
+        mut build_poly: impl FnMut(u64) -> Option<CachedSpanPoly>,
+    ) {
+        let mut k = 0;
+        while k < out.len() {
+            let col = start_col + k;
+            let lon = lon_col0 + col as f64 * dlon;
+            if let Some((cell, span_lo, span_hi)) = self.active {
+                if lon >= span_lo && lon <= span_hi {
+                    let remaining_steps = ((span_hi - lon) / dlon).floor().max(0.0);
+                    let max_rem = out.len() - k;
+                    let step_count = if remaining_steps < max_rem as f64 {
+                        (remaining_steps as usize) + 1
+                    } else {
+                        max_rem
+                    };
+                    let mut end_k = (k + step_count).min(out.len());
+                    while end_k > k + 1
+                        && lon_col0 + (start_col + end_k - 1) as f64 * dlon > span_hi
+                    {
+                        end_k -= 1;
+                    }
+                    out[k..end_k].fill(cell);
+                    k = end_k;
+                    continue;
+                }
+                if lon > span_hi {
+                    self.active = None;
+                }
+            }
+
+            if !(-179.0..=179.0).contains(&lon) {
+                out[k] = fallback(col);
+                k += 1;
+                continue;
+            }
+
+            while self.prev_cursor < self.prev_row.len()
+                && self.prev_row[self.prev_cursor].max_lon < lon
+            {
+                self.prev_cursor += 1;
+            }
+            let probe_end = (self.prev_cursor + 4).min(self.prev_row.len());
+            let mut matched_prev = None;
+            for poly in &self.prev_row[self.prev_cursor..probe_end] {
+                if lon >= poly.min_lon && lon <= poly.max_lon {
+                    if let Some((span_lo, span_hi)) = poly.horizontal_span(lat_deg) {
+                        if lon >= span_lo && lon <= span_hi {
+                            matched_prev = Some((*poly, span_lo, span_hi));
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((poly, span_lo, span_hi)) = matched_prev {
+                self.push_curr(poly);
+                self.active = Some((poly.cell, span_lo, span_hi));
+                let remaining_steps = ((span_hi - lon) / dlon).floor().max(0.0);
+                let max_rem = out.len() - k;
+                let step_count = if remaining_steps < max_rem as f64 {
+                    (remaining_steps as usize) + 1
+                } else {
+                    max_rem
+                };
+                let mut end_k = (k + step_count).min(out.len());
+                while end_k > k + 1 && lon_col0 + (start_col + end_k - 1) as f64 * dlon > span_hi {
+                    end_k -= 1;
+                }
+                out[k..end_k].fill(poly.cell);
+                k = end_k;
+                continue;
+            }
+
+            let cell = fallback(col);
+            out[k] = cell;
+            k += 1;
+            if cell == 0 || cell == self.last_uncacheable {
+                continue;
+            }
+
+            let poly = if let Some(&last) = self.curr_row.last().filter(|p| p.cell == cell) {
+                Some(last)
+            } else if let Some(&prev) = self.prev_row[self.prev_cursor..probe_end]
+                .iter()
+                .find(|p| p.cell == cell)
+            {
+                self.push_curr(prev);
+                Some(prev)
+            } else if let Some(built) = build_poly(cell) {
+                self.push_curr(built);
+                Some(built)
+            } else {
+                self.last_uncacheable = cell;
+                None
+            };
+            if let Some(poly) = poly {
+                if let Some((span_lo, span_hi)) = poly.horizontal_span(lat_deg) {
+                    if lon <= span_hi {
+                        self.active = Some((cell, span_lo, span_hi));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Per-window indexer state for [`H3Backend`].
+pub struct H3Indexer {
+    lat_lng: LatLngIndexer,
+    resolutions: Vec<Resolution>,
+    span_cache: Option<PolygonSpanCache>,
+}
+
+/// Precomputed row constants for [`H3Backend`] polygon-span batch indexing.
+#[derive(Clone, Copy)]
+pub(crate) struct H3RowState {
+    lat_deg: f64,
+    lon_col0: f64,
+    dlon: f64,
+    exact: ExactLon,
+    res: Resolution,
+}
+
 /// Static [`GridBackend`] implementation for Uber H3 (`h3o`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct H3Backend;
 
 impl GridBackend for H3Backend {
     type Point = LatLng;
-    type Indexer = (LatLngIndexer, Vec<Resolution>);
+    type Indexer = H3Indexer;
 
     #[inline]
     fn new_indexer(resolutions: &[u8]) -> Self::Indexer {
@@ -16,7 +327,11 @@ impl GridBackend for H3Backend {
             .iter()
             .map(|&r| Resolution::try_from(r).expect("validated H3 resolution"))
             .collect();
-        (LatLngIndexer::default(), h3_res)
+        H3Indexer {
+            lat_lng: LatLngIndexer::default(),
+            resolutions: h3_res,
+            span_cache: None,
+        }
     }
 
     #[inline(always)]
@@ -32,16 +347,121 @@ impl GridBackend for H3Backend {
         out: &mut [u64],
     ) {
         crate::aggregator::multi_horizon::profile::index_all(
-            &mut indexer.0,
+            &mut indexer.lat_lng,
             point,
-            &indexer.1,
+            &indexer.resolutions,
             out,
         );
     }
 }
 
 impl RowBatchBackend for H3Backend {
-    type RowState = ();
+    type RowState = H3RowState;
+    const SUPPORTS_ROW_BATCH: bool = true;
+    const SUPPORTS_MULTI_RES_ROW_BATCH: bool = false;
+
+    #[inline]
+    fn prepare_row(
+        indexer: &mut Self::Indexer,
+        lat_deg: f64,
+        lon_col0_deg: f64,
+        dlon_deg: f64,
+        exact: ExactLon,
+        max_res: u8,
+    ) -> Option<Self::RowState> {
+        if !lat_deg.is_finite()
+            || !lon_col0_deg.is_finite()
+            || !dlon_deg.is_finite()
+            || dlon_deg <= 0.0
+            || lat_deg.abs() > 80.0
+            || !(4..=15).contains(&max_res)
+        {
+            return None;
+        }
+        let res = Resolution::try_from(max_res).ok()?;
+        let cell_width_deg = (2.0 * res.edge_length_km() / 111.32) / lat_deg.to_radians().cos();
+        if !cell_width_deg.is_finite() || cell_width_deg < 3.5 * dlon_deg {
+            return None;
+        }
+        let cache = indexer
+            .span_cache
+            .get_or_insert_with(|| PolygonSpanCache::new(max_res));
+        cache.begin_row(max_res);
+        Some(H3RowState {
+            lat_deg,
+            lon_col0: lon_col0_deg,
+            dlon: dlon_deg,
+            exact,
+            res,
+        })
+    }
+
+    #[inline(always)]
+    fn index_row_batch(
+        indexer: &mut Self::Indexer,
+        state: &Self::RowState,
+        start_col: usize,
+        out: &mut [u64],
+    ) {
+        let lat_lng = &mut indexer.lat_lng;
+        let cache = indexer
+            .span_cache
+            .get_or_insert_with(|| PolygonSpanCache::new(u8::from(state.res)));
+        let res = state.res;
+        let lat_deg = state.lat_deg;
+        let exact = state.exact;
+        cache.index_batch(
+            lat_deg,
+            state.lon_col0,
+            state.dlon,
+            start_col,
+            out,
+            |col| {
+                let lon = exact.at(col);
+                LatLng::new(lat_deg, lon)
+                    .ok()
+                    .and_then(|ll| lat_lng.to_cells(ll, std::iter::once(res)).next())
+                    .map(u64::from)
+                    .unwrap_or(0)
+            },
+            |cell| {
+                let idx = CellIndex::try_from(cell).ok()?;
+                if idx.is_pentagon() {
+                    return None;
+                }
+                let boundary = idx.boundary();
+                if boundary.len() != 6 {
+                    return None;
+                }
+                let mut ring = [(0.0, 0.0); 6];
+                for (dst, v) in ring.iter_mut().zip(boundary.iter()) {
+                    *dst = (v.lng(), v.lat());
+                }
+                CachedSpanPoly::from_ring(cell, &ring, 0.005, 0.05, 1e-6)
+            },
+        );
+    }
+
+    #[inline(always)]
+    fn parents_from_finest(finest_cell: u64, _max_res: u8, resolutions: &[u8], out: &mut [u64]) {
+        debug_assert_eq!(resolutions.len(), 1);
+        out[0] = finest_cell;
+    }
+}
+
+/// Per-window indexer state for [`A5Backend`].
+pub struct A5Indexer {
+    span_cache: Option<PolygonSpanCache>,
+}
+
+/// Precomputed row constants for [`A5Backend`] polygon-span batch indexing.
+#[derive(Clone, Copy)]
+pub(crate) struct A5RowState {
+    lat_deg: f64,
+    lon_col0: f64,
+    dlon: f64,
+    exact: ExactLon,
+    max_res: u8,
 }
 
 /// Static [`GridBackend`] implementation for A5 pentagons (`a5`).
@@ -51,10 +471,12 @@ pub struct A5Backend;
 impl GridBackend for A5Backend {
     /// The point on the sphere, and whether it is within [`A5_POLE_GUARD_DEG`] of a pole.
     type Point = (a5::coordinate_systems::Spherical, bool);
-    type Indexer = ();
+    type Indexer = A5Indexer;
 
     #[inline]
-    fn new_indexer(_resolutions: &[u8]) -> Self::Indexer {}
+    fn new_indexer(_resolutions: &[u8]) -> Self::Indexer {
+        A5Indexer { span_cache: None }
+    }
 
     #[inline(always)]
     fn make_point(lon: f64, lat: f64) -> Option<Self::Point> {
@@ -90,7 +512,99 @@ impl GridBackend for A5Backend {
 }
 
 impl RowBatchBackend for A5Backend {
-    type RowState = ();
+    type RowState = A5RowState;
+    const SUPPORTS_ROW_BATCH: bool = true;
+    const SUPPORTS_MULTI_RES_ROW_BATCH: bool = false;
+
+    #[inline]
+    fn prepare_row(
+        indexer: &mut Self::Indexer,
+        lat_deg: f64,
+        lon_col0_deg: f64,
+        dlon_deg: f64,
+        exact: ExactLon,
+        max_res: u8,
+    ) -> Option<Self::RowState> {
+        if !lat_deg.is_finite()
+            || !lon_col0_deg.is_finite()
+            || !dlon_deg.is_finite()
+            || dlon_deg <= 0.0
+            || lat_deg.abs() > 80.0
+            || !(5..=25).contains(&max_res)
+        {
+            return None;
+        }
+        let cell_width_deg =
+            (GridKind::A5.area_m2(max_res).sqrt() / 111_320.0) / lat_deg.to_radians().cos();
+        if !cell_width_deg.is_finite() || cell_width_deg < 3.5 * dlon_deg {
+            return None;
+        }
+        let cache = indexer
+            .span_cache
+            .get_or_insert_with(|| PolygonSpanCache::new(max_res));
+        cache.begin_row(max_res);
+        Some(A5RowState {
+            lat_deg,
+            lon_col0: lon_col0_deg,
+            dlon: dlon_deg,
+            exact,
+            max_res,
+        })
+    }
+
+    #[inline(always)]
+    fn index_row_batch(
+        indexer: &mut Self::Indexer,
+        state: &Self::RowState,
+        start_col: usize,
+        out: &mut [u64],
+    ) {
+        let cache = indexer
+            .span_cache
+            .get_or_insert_with(|| PolygonSpanCache::new(state.max_res));
+        let max_res = state.max_res;
+        let lat_deg = state.lat_deg;
+        let exact = state.exact;
+        cache.index_batch(
+            lat_deg,
+            state.lon_col0,
+            state.dlon,
+            start_col,
+            out,
+            |col| {
+                let lon = wrap_lon_180(exact.at(col));
+                let spherical =
+                    a5::core::coordinate_transforms::from_lon_lat(a5::LonLat::new(lon, lat_deg));
+                crate::aggregator::multi_horizon::profile::index_a5(spherical, max_res).unwrap_or(0)
+            },
+            |cell| {
+                let id = a5::core::serialization::deserialize(cell).ok()?;
+                if id.resolution < 5 {
+                    return None;
+                }
+                let pentagon = a5::core::cell::get_pentagon(&id).ok()?;
+                let verts = pentagon.get_vertices();
+                if verts.len() != 5 {
+                    return None;
+                }
+                let proj =
+                    a5::projections::dodecahedron::DodecahedronProjection::get_thread_local();
+                let mut ring = [(0.0, 0.0); 5];
+                for (dst, &face) in ring.iter_mut().zip(verts[..5].iter().rev()) {
+                    let spherical = proj.inverse(face, id.origin_id).ok()?;
+                    let ll = a5::core::coordinate_transforms::to_lon_lat(spherical);
+                    *dst = (wrap_lon_180(ll.longitude()), ll.latitude());
+                }
+                CachedSpanPoly::from_ring(cell, &ring, 0.015, 0.10, 1e-6)
+            },
+        );
+    }
+
+    #[inline(always)]
+    fn parents_from_finest(finest_cell: u64, _max_res: u8, resolutions: &[u8], out: &mut [u64]) {
+        debug_assert_eq!(resolutions.len(), 1);
+        out[0] = finest_cell;
+    }
 }
 
 /// 4-bit S2 Hilbert lookup table mapping `(i_nib << 6) | (j_nib << 2) | orientation`
@@ -251,6 +765,7 @@ impl RowBatchBackend for S2Backend {
 
     #[inline]
     fn prepare_row(
+        _indexer: &mut Self::Indexer,
         lat_deg: f64,
         lon_col0_deg: f64,
         dlon_deg: f64,
@@ -295,7 +810,12 @@ impl RowBatchBackend for S2Backend {
     }
 
     #[inline(always)]
-    fn index_row_batch(state: &Self::RowState, start_col: usize, out: &mut [u64]) {
+    fn index_row_batch(
+        _indexer: &mut Self::Indexer,
+        state: &Self::RowState,
+        start_col: usize,
+        out: &mut [u64],
+    ) {
         let z = state.sin_phi;
         let az = z.abs();
         let mut off = 0usize;
@@ -486,6 +1006,7 @@ impl RowBatchBackend for HealpixBackend {
 
     #[inline]
     fn prepare_row(
+        _indexer: &mut Self::Indexer,
         lat_deg: f64,
         lon_col0_deg: f64,
         dlon_deg: f64,
@@ -534,7 +1055,12 @@ impl RowBatchBackend for HealpixBackend {
     }
 
     #[inline(always)]
-    fn index_row_batch(state: &Self::RowState, start_col: usize, out: &mut [u64]) {
+    fn index_row_batch(
+        _indexer: &mut Self::Indexer,
+        state: &Self::RowState,
+        start_col: usize,
+        out: &mut [u64],
+    ) {
         for (k, slot) in out.iter_mut().enumerate() {
             let col = start_col + k;
             let x_raw = state.x_col0 + col as f64 * state.dx_step;
