@@ -142,15 +142,10 @@ impl_integer_native_nodata!(u8, u16, u32, u64, i8, i16, i32, i64);
 impl NativeNoData for f32 {
     #[inline(always)]
     fn is_valid_pixel(self, marker: Option<Self>) -> bool {
-        if !self.is_finite() {
-            return false;
+        match marker {
+            Some(nd) if nd.is_finite() => self.is_finite() & ((self - nd).abs() >= 1e-6),
+            _ => self.is_finite(),
         }
-        if let Some(nd) = marker {
-            if self == nd || (self - nd).abs() < 1e-6 {
-                return false;
-            }
-        }
-        true
     }
 
     #[inline(always)]
@@ -202,15 +197,10 @@ impl NativeNoData for f32 {
 impl NativeNoData for f64 {
     #[inline(always)]
     fn is_valid_pixel(self, marker: Option<Self>) -> bool {
-        if !self.is_finite() {
-            return false;
+        match marker {
+            Some(nd) if nd.is_finite() => self.is_finite() & ((self - nd).abs() >= 1e-6),
+            _ => self.is_finite(),
         }
-        if let Some(nd) = marker {
-            if self == nd || (self - nd).abs() < 1e-6 {
-                return false;
-            }
-        }
-        true
     }
 
     #[inline(always)]

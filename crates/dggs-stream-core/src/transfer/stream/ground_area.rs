@@ -3,7 +3,7 @@
 use super::workers::{CellCoverage, CellOutcome, CellWorkerScratch, OverlayBlockCtx};
 use super::{
     project_cell, visit_cell_spans, Block, CellRings, CellView, Filters, GroundAreaClipper,
-    ProjectedRings, TransferAccumulator, TransferStream, COARSE_CELL_DIAMETER_KM,
+    TransferAccumulator, TransferStream, COARSE_CELL_DIAMETER_KM,
 };
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
@@ -363,9 +363,8 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
         cols: ctx.cols.clone(),
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage;
-    let mut rings = ProjectedRings::default();
     let (copies, start_row, end_row, start_col, end_col) =
-        match project_cell(&view, cell, check_data, &mut rings) {
+        match project_cell(&view, cell, check_data, &mut scratch.rings) {
             CellRings::Ready {
                 copies,
                 start_row,
@@ -405,7 +404,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     };
     let completed = visit_cell_spans(
         &mut clipper,
-        &rings,
+        &scratch.rings,
         copies,
         ctx.rows.0,
         &mut scratch.ground_seam_runs,

@@ -604,6 +604,24 @@ impl GridKind {
     /// (`lng` in `[-180, 180]`) into `out` and return the vertex count (`<= 10`).
     #[inline]
     pub fn boundary_lng_lat(self, cell: u64, out: &mut [(f64, f64); 10]) -> usize {
+        self.boundary_lng_lat_inner(cell, out, true)
+    }
+
+    /// Variant of [`Self::boundary_lng_lat`] for cell IDs already produced by internal
+    /// grid enumeration (`cells_in_bboxes`), skipping redundant A5 canonical round-trip
+    /// re-serialization while keeping identical output.
+    #[inline]
+    pub(crate) fn boundary_lng_lat_trusted(self, cell: u64, out: &mut [(f64, f64); 10]) -> usize {
+        self.boundary_lng_lat_inner(cell, out, false)
+    }
+
+    #[inline]
+    fn boundary_lng_lat_inner(
+        self,
+        cell: u64,
+        out: &mut [(f64, f64); 10],
+        validate_a5_canonical: bool,
+    ) -> usize {
         match self {
             Self::H3 => {
                 let Ok(idx) = CellIndex::try_from(cell) else {
@@ -617,7 +635,15 @@ impl GridKind {
                 count
             }
             Self::A5 => {
-                let Some(id) = a5_deserialize_valid(cell) else {
+                let Some(id) = (if validate_a5_canonical {
+                    a5_deserialize_valid(cell)
+                } else if cell == 0 {
+                    None
+                } else {
+                    a5::core::serialization::deserialize(cell)
+                        .ok()
+                        .filter(|parsed| (0..=a5::MAX_RESOLUTION).contains(&parsed.resolution))
+                }) else {
                     return 0;
                 };
                 if id.resolution >= 1 {
@@ -964,35 +990,43 @@ fn write_lng_lat_ring(ring: &[(f64, f64)], out: &mut [(f64, f64); 10]) -> usize 
     let m = ring.len().min(9);
     let mut count = 0;
     let mut pole_expanded = false;
+    let mut has_antimeridian = false;
     for i in 0..m {
         let lat = ring[i].1.clamp(-90.0, 90.0);
         if !pole_expanded && lat.abs() >= 90.0 - 1e-9 {
-            out[count] = (wrap_lon_180(ring[(i + m - 1) % m].0), lat);
-            out[count + 1] = (wrap_lon_180(ring[(i + 1) % m].0), lat);
+            let lng_prev = wrap_lon_180(ring[(i + m - 1) % m].0);
+            let lng_next = wrap_lon_180(ring[(i + 1) % m].0);
+            has_antimeridian |= lng_prev.abs() == 180.0 || lng_next.abs() == 180.0;
+            out[count] = (lng_prev, lat);
+            out[count + 1] = (lng_next, lat);
             count += 2;
             pole_expanded = true;
         } else {
-            out[count] = (wrap_lon_180(ring[i].0), lat);
+            let lng = wrap_lon_180(ring[i].0);
+            has_antimeridian |= lng.abs() == 180.0;
+            out[count] = (lng, lat);
             count += 1;
         }
     }
-    // A vertex on the antimeridian is at both -180 and 180. Put it on the side the
-    // rest of the cell is on, so a cell that only touches the antimeridian is not
-    // taken for one that crosses it.
-    let side = |lng: f64| {
-        if lng.abs() == 180.0 {
-            0.0
-        } else {
-            lng.signum()
-        }
-    };
-    let east = out[..count].iter().any(|v| side(v.0) > 0.0);
-    let west = out[..count].iter().any(|v| side(v.0) < 0.0);
-    if east != west {
-        let edge = if east { 180.0 } else { -180.0 };
-        for v in &mut out[..count] {
-            if v.0.abs() == 180.0 {
-                v.0 = edge;
+    if has_antimeridian {
+        // A vertex on the antimeridian is at both -180 and 180. Put it on the side the
+        // rest of the cell is on, so a cell that only touches the antimeridian is not
+        // taken for one that crosses it.
+        let side = |lng: f64| {
+            if lng.abs() == 180.0 {
+                0.0
+            } else {
+                lng.signum()
+            }
+        };
+        let east = out[..count].iter().any(|v| side(v.0) > 0.0);
+        let west = out[..count].iter().any(|v| side(v.0) < 0.0);
+        if east != west {
+            let edge = if east { 180.0 } else { -180.0 };
+            for v in &mut out[..count] {
+                if v.0.abs() == 180.0 {
+                    v.0 = edge;
+                }
             }
         }
     }
