@@ -117,6 +117,7 @@ impl_test_tiff_sample!(u8, Gray8);
 impl_test_tiff_sample!(u16, Gray16);
 impl_test_tiff_sample!(u32, Gray32);
 impl_test_tiff_sample!(u64, Gray64);
+impl_test_tiff_sample!(i64, GrayI64);
 impl_test_tiff_sample!(f32, Gray32Float);
 impl_test_tiff_sample!(f64, Gray64Float);
 

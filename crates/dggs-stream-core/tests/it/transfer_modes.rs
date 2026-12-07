@@ -709,34 +709,49 @@ fn categorical_transfers_keep_class_codes() {
     }
 }
 
-/// UInt64 class codes above `i64::MAX` saturate to `i64::MAX` when a pixel is read
-/// through the general overlay worker (short or fractional spans). The specialized
-/// single-chunk worker must not silently drop those cells instead.
+/// 64-bit integer class codes map to the same class on every path (exact within
+/// ±2^53, the nearest `f64` beyond, saturating at `i64::MAX`), so no pixel is dropped
+/// and overlay area is conserved whichever worker handles a cell.
 #[test]
-fn categorical_overlay_keeps_fractional_uint64_codes_above_i64_max() {
-    const CODE: u64 = 1 << 63;
-    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
-        .origin(ORIGIN.0, ORIGIN.1)
-        .pixel_size(PIXEL)
-        .create_tempfile(|_, _| CODE);
-    for grid in GridKind::ALL {
-        let reader = GeoTiffStreamReader::open(&path).unwrap();
-        let cfg = config(grid, matched(grid, -2), TransferMode::OVERLAY);
-        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
-        let mut cells = BTreeMap::new();
-        while streamer
-            .drain_completed_into(500, |_, rec| {
-                cells.insert(rec.cell_id, rec.accumulator);
-            })
-            .unwrap()
-            > 0
-        {}
-        assert!(
-            cells.values().any(|a| a.total_count.fract() != 0.0),
-            "{grid}: fractionally covered cells were dropped"
-        );
-        assert!(cells.values().all(|a| a.majority().0 == i64::MAX), "{grid}");
+fn categorical_overlay_maps_64_bit_codes_consistently() {
+    fn check<T: crate::helpers::TestTiffSample + Copy>(code: T, want: i64) {
+        let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+            .origin(ORIGIN.0, ORIGIN.1)
+            .pixel_size(PIXEL)
+            .create_tempfile(|_, _| code);
+        for grid in GridKind::ALL {
+            for offset in [-2, 0] {
+                let reader = GeoTiffStreamReader::open(&path).unwrap();
+                let cfg = config(grid, matched(grid, offset), TransferMode::OVERLAY);
+                let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+                let mut cells = BTreeMap::new();
+                while streamer
+                    .drain_completed_into(500, |_, rec| {
+                        cells.insert(rec.cell_id, rec.accumulator);
+                    })
+                    .unwrap()
+                    > 0
+                {}
+                let area: f64 = cells.values().map(|a| a.total_count).sum();
+                assert!(
+                    (area / f64::from(W * H) - 1.0).abs() < 1e-6,
+                    "{grid} {offset}: {area}"
+                );
+                assert!(
+                    cells
+                        .values()
+                        .all(|a| a.majority().0 == want && a.unique_classes() == 1),
+                    "{grid} {offset}"
+                );
+            }
+        }
     }
+    check(1u64 << 63, i64::MAX);
+    check(u64::MAX, i64::MAX);
+    check((1u64 << 53) + 7, 1i64 << 53 | 8);
+    check(42u64, 42);
+    check(-((1i64 << 53) + 7), -((1i64 << 53) | 8));
+    check(i64::MIN, i64::MIN);
 }
 
 #[test]

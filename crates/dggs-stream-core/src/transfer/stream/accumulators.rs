@@ -2,6 +2,7 @@
 
 use super::cell_clip::DirectSpanDriver;
 use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::categorical::category_via_f64;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
@@ -449,7 +450,7 @@ impl TransferAccumulator for CategoricalAccumulator {
     }
 
     fn add(&mut self, value: f64, weight: f64) {
-        self.update_weighted(value.round() as i64, weight);
+        self.update_weighted(category_via_f64(value), weight);
     }
 
     fn add_band_unit_slice(&mut self, slot: usize, slice: &[f64]) -> usize {
@@ -457,7 +458,7 @@ impl TransferAccumulator for CategoricalAccumulator {
         let mut valid = 0;
         for &value in slice {
             if value.is_finite() {
-                self.update(value.round() as i64);
+                self.update(category_via_f64(value));
                 valid += 1;
             }
         }

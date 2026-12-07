@@ -375,6 +375,15 @@ fn push_i64_ascii(s: &mut String, v: i64) {
 
 use crate::aggregator::nodata::NativeNoData;
 
+/// The class of a sample read as `f64`: rounded to an integer, saturating at the `i64`
+/// range. This is the one rule every categorical path applies (the general overlay
+/// worker reads samples as `f64`), so a pixel gets the same class whichever path
+/// handles it; 64-bit integer codes beyond ±2^53 therefore land on the nearest `f64`.
+#[inline(always)]
+pub(crate) fn category_via_f64(value: f64) -> i64 {
+    value.round() as i64
+}
+
 /// Trait for numeric raster pixel types that support high-throughput SIMD / branchless span uniformity detection.
 pub trait CategoricalUniformity: NativeNoData {
     /// Return true if all values in the slice are identical to `slice[0]`, or if slice is empty.
@@ -570,13 +579,12 @@ impl CategoricalUniformity for u64 {
         self as f64
     }
 
+    /// Classes travel through `f64` on the general overlay path, so every path maps a
+    /// 64-bit code the same way: exact up to 2^53, rounded to the nearest `f64` above,
+    /// and saturated at `i64::MAX` (see [`category_via_f64`]).
     #[inline(always)]
     fn to_category(self) -> Option<i64> {
-        if self <= i64::MAX as u64 {
-            Some(self as i64)
-        } else {
-            None
-        }
+        Some(category_via_f64(self as f64))
     }
 
     #[inline(always)]
@@ -611,9 +619,10 @@ impl CategoricalUniformity for i64 {
         self as f64
     }
 
+    /// As for `u64`: exact within ±2^53, the nearest `f64` beyond.
     #[inline(always)]
     fn to_category(self) -> Option<i64> {
-        Some(self)
+        Some(category_via_f64(self as f64))
     }
 
     #[inline(always)]
