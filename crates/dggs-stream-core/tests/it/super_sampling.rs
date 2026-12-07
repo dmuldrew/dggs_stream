@@ -9,6 +9,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use helpers::{create_fn_f32_geotiff as create_test_geotiff, TestGeoTiffBuilder};
 
 #[test]
@@ -49,7 +50,8 @@ fn web_mercator_samples_match_exact_projection() {
                         }
                     }
                 }
-                let mut config = MultiResolutionConfig::single(resolution);
+                let mut config = MultiResolutionConfig::single(resolution)
+                    .with_transfer(TransferMode::AssignCenters);
                 config.sampling = pattern.clone();
                 config.bbox = bbox;
                 let mut continuous = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -493,7 +495,8 @@ fn custom_single_samples_preserve_offsets_and_weights() {
                     }
                 }
             }
-            let mut config = MultiResolutionConfig::new(resolutions);
+            let mut config =
+                MultiResolutionConfig::new(resolutions).with_transfer(TransferMode::AssignCenters);
             config.sampling = SamplingPattern {
                 points: vec![SamplePoint { dx, dy, weight }],
             };

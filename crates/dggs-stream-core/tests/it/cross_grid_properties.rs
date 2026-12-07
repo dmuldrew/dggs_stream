@@ -10,11 +10,13 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use tempfile::NamedTempFile;
 
 fn continuous_mass(path: &std::path::Path, grid: GridKind, res: u8) -> f64 {
-    let mut config = MultiResolutionConfig::single(res);
-    config.grid = grid;
+    let config = MultiResolutionConfig::single(res)
+        .with_grid(grid)
+        .with_transfer(TransferMode::AssignCenters);
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let mut total = 0.0;
@@ -29,8 +31,9 @@ fn continuous_mass(path: &std::path::Path, grid: GridKind, res: u8) -> f64 {
 }
 
 fn categorical_mass(path: &std::path::Path, grid: GridKind, res: u8) -> f64 {
-    let mut config = MultiResolutionConfig::single(res);
-    config.grid = grid;
+    let config = MultiResolutionConfig::single(res)
+        .with_grid(grid)
+        .with_transfer(TransferMode::AssignCenters);
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
     let mut total = 0.0;

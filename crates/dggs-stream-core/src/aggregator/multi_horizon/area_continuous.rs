@@ -373,7 +373,10 @@ impl GroundAreaKernel {
         config.validate()?;
         validate_ground_area_raster(reader, config)?;
         if !matches!(config.sampling.points.as_slice(), [p] if p.dx == 0.5 && p.dy == 0.5 && p.weight == 1.0)
-            || config.transfer != crate::transfer::TransferMode::AssignCenters
+            || !matches!(
+                config.transfer,
+                crate::transfer::TransferMode::AssignCenters | crate::transfer::TransferMode::Auto
+            )
             || config.track_quantiles()
             || config.histogram.is_some()
             || config.spectral_formula.is_some()

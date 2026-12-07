@@ -7,13 +7,14 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
 use dggs_stream_core::pmtiles::tiler::PmtilesTiler;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 use crate::helpers::{corrupt_strip_geotiff as corrupt_payload, TestGeoTiffBuilder};
 
 #[test]
 fn corrupt_chunk_errors_are_latched_for_both_streamers() {
     let file = corrupt_payload();
-    let config = MultiResolutionConfig::single(8);
+    let config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     let mut continuous =
         MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(file.path()).unwrap(), &config)
             .unwrap();
@@ -174,7 +175,7 @@ fn premature_prefetch_termination_is_an_error() {
     let file = corrupt_payload();
     let mut streamer = MultiScanHorizonStreamer::new(
         GeoTiffStreamReader::open(file.path()).unwrap(),
-        &MultiResolutionConfig::single(8),
+        &MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters),
     )
     .unwrap();
     streamer.abort_prefetch_for_testing();
@@ -188,7 +189,8 @@ fn premature_prefetch_termination_is_an_error() {
 /// A low budget over many res-8 cells, so the stream spills within its
 /// first few chunks.
 fn spilling_config(spill_directory: std::path::PathBuf) -> MultiResolutionConfig {
-    let mut config = MultiResolutionConfig::new(vec![6, 8]);
+    let mut config =
+        MultiResolutionConfig::new(vec![6, 8]).with_transfer(TransferMode::AssignCenters);
     config.aggregation_budget_bytes = 1 << 20;
     config.aggregation_workers = Some(4);
     config.spill_directory = Some(spill_directory);

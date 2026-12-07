@@ -871,6 +871,7 @@ fn cropped_edge_tiles_match_reference_in_both_streaming_paths() {
     use dggs_stream_core::aggregator::multi_horizon::{
         MultiResolutionConfig, MultiScanHorizonStreamer,
     };
+    use dggs_stream_core::transfer::TransferMode;
     use h3o::{LatLng, Resolution};
     use std::collections::HashMap;
     let file = NamedTempFile::new().unwrap();
@@ -890,7 +891,8 @@ fn cropped_edge_tiles_match_reference_in_both_streaming_paths() {
                 acc.1 += data[(r * width + c) as usize] as f64;
             }
         }
-        let mut config = MultiResolutionConfig::single(10);
+        let mut config =
+            MultiResolutionConfig::single(10).with_transfer(TransferMode::AssignCenters);
         config.custom_crs = Some("EPSG:4326".into());
         config.aggregation_budget_bytes = budget;
         let mut stream = MultiScanHorizonStreamer::new(reader, &config).unwrap();

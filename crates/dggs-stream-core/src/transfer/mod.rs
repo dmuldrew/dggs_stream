@@ -1,9 +1,14 @@
 //! How raster pixels are transferred onto grid cells, independent of the grid.
 //!
-//! - [`TransferMode::AssignCenters`](crate::transfer::TransferMode::AssignCenters) (the default): each pixel (or sub-pixel sample) is
-//!   indexed to the cell holding its centre and aggregated there. This is the
-//!   single-pass horizon kernel in [`crate::aggregator::multi_horizon`]; nothing in
-//!   this module runs for it.
+//! - [`TransferMode::Auto`](crate::transfer::TransferMode::Auto) (the default): resolves on
+//!   the open raster from `cell_area / pixel_area` (bilinear `Interpolate` for continuous
+//!   scans below 1:1, weighted `Overlay` otherwise) while respecting scan options such as
+//!   compaction, sampling, count-weighted histograms and partitions, which need
+//!   `AssignCenters`.
+//! - [`TransferMode::AssignCenters`](crate::transfer::TransferMode::AssignCenters): each pixel
+//!   (or sub-pixel sample) is indexed to the cell holding its centre and aggregated there.
+//!   This is the single-pass horizon kernel in [`crate::aggregator::multi_horizon`];
+//!   nothing in this module runs for it.
 //! - [`TransferMode::Interpolate`](crate::transfer::TransferMode::Interpolate): each cell whose centre lies on the raster takes the raster
 //!   value interpolated at its centre, or across a sub-cell quadrature [`SamplingPattern`](crate::aggregator::SamplingPattern)
 //!   inside its projected cell polygon. For cells finer than or comparable to the pixels,
@@ -12,10 +17,6 @@
 //!   the overlapped fraction of each pixel, computed exactly from the cell's polygon in
 //!   pixel space. With `mass_preserve`, every pixel's weights are normalised to sum to
 //!   one, so the cells' `sum` column adds up to the raster's total.
-//! - [`TransferMode::Auto`](crate::transfer::TransferMode::Auto): resolves on the open raster from `cell_area / pixel_area`
-//!   (bilinear `Interpolate` for continuous scans below 1:1, weighted `Overlay` otherwise)
-//!   while respecting scan options such as compaction, sampling and partitions, which
-//!   need `AssignCenters`.
 //!
 //! Both non-default modes walk the raster in bands of rows, list the cells of each band
 //! from the band's bounding box, and hold only that band's pixels and the cells still
@@ -44,17 +45,18 @@ use crate::grid::GridKind;
 use crate::histogram::HistogramWeight;
 use crate::raster::mosaic::MosaicReader;
 
-/// `cell_area / pixel_area` below which `transfer = "auto"` interpolates a continuous
-/// scan at cell centres (bilinear): cells smaller than pixels would mostly hold no pixel
-/// centre, and interpolation gives a smooth value per cell at a fraction of overlay's
-/// cost. At and above it, and for categorical scans at every ratio, `auto` runs weighted
-/// `Overlay`.
+/// `cell_area / pixel_area` below which `transfer = "auto"` (the default) interpolates a
+/// continuous scan at cell centres (bilinear): cells smaller than pixels would mostly hold
+/// no pixel centre, and interpolation gives a smooth value per cell at a fraction of
+/// overlay's cost. At and above it, and for categorical scans at every ratio, `auto` runs
+/// weighted `Overlay`.
 ///
-/// Centre assignment is never chosen by ratio. Measured with
-/// `benchmarks/benchmark_transfer_modes.py` (see `docs/transfer-modes.md`), it was 2.2-3.9x
-/// faster than overlay at about 1:1, where it left 9-26% of the cells empty and put their
-/// areas 16-35% off, and still 1.7-2.7x faster at 16:1 on S2 and HEALPix; on H3 and A5
-/// overlay was also faster from about 12:1.
+/// Centre assignment is never chosen by ratio (above ~20:1, `overlay` is both more
+/// accurate and faster across all four grids — e.g., on CONUS 30 m at ~100 px/cell,
+/// `overlay` is 1.29x faster on H3 r9, 2.23x on A5 r14, 1.07x on S2 r15, and tied on
+/// HEALPix r14, and 1.38–1.49x faster on H3 r7/r8 at ~785–5,500 px/cell; in the ~1:1–16:1
+/// band, `assign_centers` can be faster — e.g., 1.18x at ~16:1 on H3 r10 — at the cost of
+/// edge/area accuracy).
 pub const AUTO_INTERPOLATE_MAX_RATIO: f64 = 1.0;
 
 /// Above this cell diameter bound (`GridSpec::max_cell_diameter_km`, about four times a
@@ -67,7 +69,6 @@ pub(crate) const COARSE_CELL_DIAMETER_KM: f64 = 500.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TransferMode {
     /// Aggregate each pixel into the cell holding its centre.
-    #[default]
     AssignCenters,
     /// Give each cell the raster value interpolated at its centre.
     Interpolate(Interpolation),
@@ -82,6 +83,7 @@ pub enum TransferMode {
     },
     /// Choose between [`Self::Interpolate`], [`Self::AssignCenters`], and
     /// [`Self::OVERLAY`] automatically from cell-to-pixel area ratio and scan options.
+    #[default]
     Auto,
 }
 
@@ -95,11 +97,11 @@ impl TransferMode {
         mass_preserve: false,
     };
 
-    /// Build a mode from the user-facing options: `transfer` (`assign_centers`,
-    /// `interpolate`, `overlay`, `auto`; `None` is the default `assign_centers`),
-    /// `interpolation` (`nearest`, `bilinear`, `bicubic`, `lanczos`; default `bilinear`),
-    /// `overlay_weighted` (default `true`) and `mass_preserve` (default `false`). An
-    /// option that does not belong to the chosen mode is an error.
+    /// Build a mode from the user-facing options: `transfer` (`auto` when `None`, or
+    /// `assign_centers`, `interpolate`, `overlay`), `interpolation` (`nearest`, `bilinear`,
+    /// `bicubic`, `lanczos`; default `bilinear`), `overlay_weighted` (default `true`) and
+    /// `mass_preserve` (default `false`). An option that does not belong to the chosen
+    /// mode is an error.
     pub fn from_options(
         transfer: Option<&str>,
         interpolation: Option<&str>,
@@ -109,8 +111,8 @@ impl TransferMode {
         let invalid = |message: String| DggsStreamError::InvalidParameter(message);
         let name = transfer.map(|t| t.trim().to_ascii_lowercase().replace('-', "_"));
         let mode = match name.as_deref() {
-            None | Some("assign_centers" | "assign" | "centers" | "centres") => Self::AssignCenters,
-            Some("auto") => Self::Auto,
+            None | Some("auto") => Self::Auto,
+            Some("assign_centers" | "assign" | "centers" | "centres") => Self::AssignCenters,
             Some("interpolate" | "interpolation" | "resample") => {
                 Self::Interpolate(match interpolation {
                     None => Interpolation::Bilinear,
@@ -172,7 +174,7 @@ impl TransferMode {
         Ok(mode)
     }
 
-    /// Whether this is the default centre assignment.
+    /// Whether this is pixel-centre assignment (`AssignCenters`).
     pub fn is_assign_centers(&self) -> bool {
         matches!(self, Self::AssignCenters)
     }
@@ -224,7 +226,10 @@ impl TransferMode {
         if !self.is_auto() {
             return *self;
         }
-        if config.should_compact_children() || config.spectral_formula.is_some() {
+        if config.should_compact_children()
+            || config.spectral_formula.is_some()
+            || config.strict_transforms
+        {
             return Self::AssignCenters;
         }
         if config.valid_coverage_threshold.is_some()
@@ -235,6 +240,13 @@ impl TransferMode {
         {
             return Self::OVERLAY;
         }
+        if config
+            .histogram
+            .as_ref()
+            .is_some_and(|h| h.weight == HistogramWeight::Count)
+        {
+            return Self::AssignCenters;
+        }
         if config.partition.is_some() {
             return Self::AssignCenters;
         }
@@ -243,6 +255,18 @@ impl TransferMode {
         else {
             return Self::AssignCenters;
         };
+        if config.auto_overview {
+            if allow_interpolate
+                && !categorical
+                && !config.resolutions.is_empty()
+                && pixel_area_m2.is_finite()
+                && pixel_area_m2 > 0.0
+                && cells_finer_than_pixels(config.grid, &config.resolutions, pixel_area_m2)
+            {
+                return Self::Interpolate(Interpolation::Bilinear);
+            }
+            return Self::AssignCenters;
+        }
         let resolve = if config.sampling.is_single_point() {
             resolve_auto_transfer
         } else {
@@ -373,10 +397,7 @@ mod tests {
     #[test]
     fn options_build_modes() {
         let build = TransferMode::from_options;
-        assert_eq!(
-            build(None, None, None, None).unwrap(),
-            TransferMode::AssignCenters
-        );
+        assert_eq!(build(None, None, None, None).unwrap(), TransferMode::Auto);
         assert_eq!(
             build(Some("Assign-Centers"), None, None, None).unwrap(),
             TransferMode::AssignCenters
@@ -447,12 +468,126 @@ mod tests {
             err.contains("'interpolate'") && err.contains("sampling"),
             "{err}"
         );
-        assert!(TransferMode::default().is_assign_centers());
+        assert!(TransferMode::default().is_auto());
         assert_eq!(
             TransferMode::Interpolate(Interpolation::Bicubic).as_str(),
             "interpolate"
         );
         assert_eq!(TransferMode::OVERLAY.as_str(), "overlay");
+    }
+
+    #[test]
+    fn resolve_auto_respects_histogram_weight() {
+        use crate::histogram::{HistogramBins, HistogramSpec};
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let file = std::fs::File::create(tmp.path()).unwrap();
+        let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::Gray32Float>(8, 8)
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(
+                tiff::tags::Tag::ModelPixelScaleTag,
+                &[0.001, 0.001, 0.0][..],
+            )
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(
+                tiff::tags::Tag::ModelTiepointTag,
+                &[0.0, 0.0, 0.0, -122.0, 38.0, 0.0][..],
+            )
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(
+                tiff::tags::Tag::Unknown(34735),
+                &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+            )
+            .unwrap();
+        image.write_data(&[1.0f32; 64]).unwrap();
+        let mosaic = MosaicReader::open(
+            &[tmp.path().to_path_buf()],
+            None,
+            None,
+            crate::raster::mosaic::OverlapRule::Cutline,
+        )
+        .unwrap();
+
+        let mut count_cfg = MultiResolutionConfig::single(8);
+        count_cfg
+            .set_histogram(HistogramSpec {
+                bins: HistogramBins::Values,
+                weight: HistogramWeight::Count,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            count_cfg
+                .transfer
+                .resolve_for_mosaic(&mosaic, &count_cfg, true),
+            TransferMode::AssignCenters
+        );
+
+        let mut area_cfg = MultiResolutionConfig::single(8);
+        area_cfg
+            .set_histogram(HistogramSpec {
+                bins: HistogramBins::Values,
+                weight: HistogramWeight::Area,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            area_cfg
+                .transfer
+                .resolve_for_mosaic(&mosaic, &area_cfg, true),
+            TransferMode::OVERLAY
+        );
+
+        let mut strict_cfg = MultiResolutionConfig::single(8);
+        strict_cfg.strict_transforms = true;
+        assert_eq!(
+            strict_cfg
+                .transfer
+                .resolve_for_mosaic(&mosaic, &strict_cfg, false),
+            TransferMode::AssignCenters
+        );
+
+        let mut overview_coarse = MultiResolutionConfig::single(8);
+        overview_coarse.auto_overview = true;
+        assert_eq!(
+            overview_coarse
+                .transfer
+                .resolve_for_mosaic(&mosaic, &overview_coarse, false),
+            TransferMode::AssignCenters
+        );
+
+        let mut overview_fine = MultiResolutionConfig::single(15);
+        overview_fine.auto_overview = true;
+        assert_eq!(
+            overview_fine
+                .transfer
+                .resolve_for_mosaic(&mosaic, &overview_fine, false),
+            TransferMode::Interpolate(Interpolation::Bilinear)
+        );
+        assert_eq!(
+            overview_fine
+                .transfer
+                .resolve_for_mosaic(&mosaic, &overview_fine, true),
+            TransferMode::AssignCenters
+        );
+
+        let mut conflict = MultiResolutionConfig::single(8);
+        conflict.strict_transforms = true;
+        conflict.valid_coverage_threshold = Some(0.5);
+        assert!(conflict.validate().is_err());
+
+        let mut overview_conflict = MultiResolutionConfig::single(8);
+        overview_conflict.auto_overview = true;
+        overview_conflict.valid_coverage_threshold = Some(0.5);
+        assert!(overview_conflict.validate().is_err());
     }
 
     #[test]

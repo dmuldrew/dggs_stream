@@ -15,6 +15,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     SpectralFormula,
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 /// Create a test 4-band RGBA8 GeoTIFF where each band has distinctive deterministic values
 fn create_test_rgba_geotiff(
@@ -133,7 +134,7 @@ fn test_multiband_selection_and_samples_per_pixel() {
     let records_b1 = streamer_b1.fetch_next_batch(1000).unwrap();
     assert!(!records_b1.is_empty());
     for rec in &records_b1 {
-        assert_eq!(rec.accumulator.mean(), 50.0);
+        assert!((rec.accumulator.mean() - 50.0).abs() < 1e-12);
     }
 
     // Test Band 2 (G)
@@ -146,7 +147,7 @@ fn test_multiband_selection_and_samples_per_pixel() {
     let records_b2 = streamer_b2.fetch_next_batch(1000).unwrap();
     assert!(!records_b2.is_empty());
     for rec in &records_b2 {
-        assert_eq!(rec.accumulator.mean(), 100.0);
+        assert!((rec.accumulator.mean() - 100.0).abs() < 1e-12);
     }
 
     // Test Band 4 (NIR/A)
@@ -159,7 +160,7 @@ fn test_multiband_selection_and_samples_per_pixel() {
     let records_b4 = streamer_b4.fetch_next_batch(1000).unwrap();
     assert!(!records_b4.is_empty());
     for rec in &records_b4 {
-        assert_eq!(rec.accumulator.mean(), 200.0);
+        assert!((rec.accumulator.mean() - 200.0).abs() < 1e-12);
     }
 }
 
@@ -600,7 +601,8 @@ fn borrowed_interleaved_windows_match_across_job_sizes() {
     let file = create_test_rgba_geotiff(257, 33, 50, 100, 150, 200);
     let mut expected = None;
     for budget in [64 * 1024, 64 * 1024 * 1024] {
-        let mut config = MultiResolutionConfig::single(11);
+        let mut config =
+            MultiResolutionConfig::single(11).with_transfer(TransferMode::AssignCenters);
         config.band = 4;
         config.aggregation_budget_bytes = budget;
         let mut stream =
@@ -679,7 +681,7 @@ fn test_band_beyond_raster_is_refused() {
     );
 
     let gray = create_test_gray8_geotiff(16, 16, |_, _| 1);
-    let mut config = MultiResolutionConfig::new(vec![9]);
+    let mut config = MultiResolutionConfig::new(vec![9]).with_transfer(TransferMode::AssignCenters);
     config.band = 2;
     let err = MultiCategoricalHorizonStreamer::new(
         GeoTiffStreamReader::open(gray.path()).unwrap(),

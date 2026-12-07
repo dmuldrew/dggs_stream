@@ -9,6 +9,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer,
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::CellIndex;
 
 const NODATA: f32 = -9999.0;
@@ -100,7 +101,8 @@ fn assert_same(expected: &HashMap<(u8, u64), (f64, f64)>, actual: &HashMap<(u8, 
 #[test]
 fn decode_budget_bounds_held_chunks_without_changing_results() {
     let file = fixture();
-    let mut config = MultiResolutionConfig::new(vec![8, 9]);
+    let mut config =
+        MultiResolutionConfig::new(vec![8, 9]).with_transfer(TransferMode::AssignCenters);
     config.decode_workers = 4;
     let reference = run(file.path(), &config);
     assert!(
@@ -126,7 +128,11 @@ fn decode_budget_bounds_held_chunks_without_changing_results() {
 #[test]
 fn compaction_limit_decomposes_groups_without_losing_or_duplicating_samples() {
     let file = fixture();
-    let plain = run(file.path(), &MultiResolutionConfig::new(vec![8])).cells;
+    let plain = run(
+        file.path(),
+        &MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters),
+    )
+    .cells;
 
     let mut config = MultiResolutionConfig::new(vec![8]);
     config.compact_children = true;
@@ -193,7 +199,8 @@ fn parallel_spills_match_serial_spills_and_the_in_memory_scan() {
     let file = fixture();
     let dir = tempfile::tempdir().unwrap();
     let scan = |budget: usize, workers: usize| {
-        let mut config = MultiResolutionConfig::new(vec![11]);
+        let mut config =
+            MultiResolutionConfig::new(vec![11]).with_transfer(TransferMode::AssignCenters);
         config.aggregation_budget_bytes = budget;
         config.aggregation_workers = Some(workers);
         config.decode_workers = 2;

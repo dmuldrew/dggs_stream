@@ -113,13 +113,13 @@ fn print_help() {
           --decimals <N>             Round output statistics to N decimals (0..=15)\n  \
           --ground-area              Weight center or overlay stats by pixel area in square metres; with -c, class areas (ipc/jsonl)\n  \
           --bands <LIST|all>         Wide continuous IPC/JSONL/Parquet statistics, e.g. --bands 3,1\n  \
-          --transfer <MODE>          How pixels map onto cells: assign_centers (default,\n                                     \
-                                     each pixel into the cell holding its centre),\n                                     \
+          --transfer <MODE>          How pixels map onto cells: auto (default, pick from\n                                     \
+                                     cell-to-pixel area ratio and options), assign_centers\n                                     \
+                                     (each pixel into the cell holding its centre),\n                                     \
                                      interpolate (each cell takes the value interpolated\n                                     \
-                                     at its centre; for cells finer than pixels),\n                                     \
+                                     at its centre; for cells finer than pixels), or\n                                     \
                                      overlay (each cell aggregates the pixels it\n                                     \
-                                     overlaps, weighted by overlap area), or auto\n                                     \
-                                     (pick from cell-to-pixel area ratio and options)\n  \
+                                     overlaps, weighted by overlap area)\n  \
           --interpolation <M>        nearest, bilinear (default), bicubic or lanczos\n  \
           --sampling <PRESET>        Quadrature preset for assign_centers (sub-pixel) or\n                                     \
                                      interpolate (sub-cell): center (default), rgss,\n                                     \

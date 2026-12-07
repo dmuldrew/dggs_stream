@@ -9,6 +9,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 use helpers::TestGeoTiffBuilder;
 use std::fs::File;
@@ -65,8 +66,9 @@ fn grid_config(
     bbox: [f64; 4],
     sampling: SamplingPattern,
 ) -> MultiResolutionConfig {
-    let mut config = MultiResolutionConfig::single(5);
-    config.grid = grid_kind;
+    let mut config = MultiResolutionConfig::single(5)
+        .with_grid(grid_kind)
+        .with_transfer(TransferMode::AssignCenters);
     config.resolutions = vec![4, 6];
     config.bbox = Some(bbox);
     config.sampling = sampling;

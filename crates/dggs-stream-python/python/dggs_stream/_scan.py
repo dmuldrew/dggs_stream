@@ -167,11 +167,16 @@ def scan_raster(
       integer for categorical scans). Not combinable with `min_count`.
     - `decimals`: round the floating-point statistics (not counts or class codes) to
       this many decimals, 0 to 15.
-    - `transfer`: how pixels map onto cells. `"assign_centers"` (default) aggregates
-      each pixel into the cell holding its centre. `"interpolate"` gives each cell whose
-      centre lies on the raster the value interpolated there with `interpolation`
-      (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use it when the
-      cells are finer than the pixels, where centre assignment leaves most cells empty.
+    - `transfer`: how pixels map onto cells. `"auto"` (default) chooses `"interpolate"`
+      for continuous scans when cells are finer than pixels, weighted `"overlay"` when
+      cells are at least pixel-sized (or for categorical scans), and `"assign_centers"` for
+      features that require it (`spectral_formula`, compaction, partitions, sub-pixel
+      `sampling`, count-weighted histograms, or `> 500 km` cells). `"assign_centers"`
+      aggregates each pixel into the cell holding its centre. `"interpolate"` gives each
+      cell whose centre lies on the raster the value interpolated there with
+      `interpolation` (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use
+      it when the cells are finer than the pixels, where centre assignment leaves most
+      cells empty.
       `"overlay"` aggregates, for each cell, the pixels it overlaps, weighted by the
       overlapped fraction of each pixel (`overlay_weighted=False` counts every touched
       pixel once); `count` is then the overlapped area in pixels. With

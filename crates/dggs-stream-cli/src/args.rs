@@ -333,6 +333,9 @@ fn parse_export_args(
         }
     }
 
+    let explicit_auto = transfer
+        .as_deref()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("auto"));
     opts.transfer = TransferMode::from_options(
         transfer.as_deref(),
         interpolation.as_deref(),
@@ -370,12 +373,19 @@ fn parse_export_args(
     }
     // `auto` resolution and transfer are measured on the raster, once path and CRS are known.
     if auto.is_some() || opts.transfer.is_auto() {
-        let paths = resolve_raster_sources(&opts.input_path)?;
+        let resolved_paths = if auto.is_some() {
+            Some(resolve_raster_sources(&opts.input_path)?)
+        } else {
+            resolve_raster_sources(&opts.input_path).ok()
+        };
         if let Some(spec) = auto {
+            let paths = resolved_paths
+                .as_deref()
+                .expect("auto resolution already checked input paths");
             // The resolution is measured on every tile, as before `--transfer auto`:
             // a bbox must not move it to a coarser grid.
             let mosaic = MosaicReader::open(
-                &paths,
+                paths,
                 None,
                 opts.source_crs.as_deref(),
                 OverlapRule::default(),
@@ -388,34 +398,38 @@ fn parse_export_args(
             );
         }
         if opts.transfer.is_auto() {
-            // The transfer mode is measured where the scan will read.
-            let mosaic = MosaicReader::open(
-                &paths,
-                opts.bbox,
-                opts.source_crs.as_deref(),
-                OverlapRule::default(),
-            );
-            let mut cfg = opts.scan_config();
-            cfg.partition = opts.partition.clone();
-            cfg.histogram = opts.histogram.clone();
-            opts.transfer = match &mosaic {
-                Ok(mosaic) if opts.ground_area => {
-                    opts.transfer.resolve_for_ground_area(mosaic, &cfg)
+            if let Some(paths) = resolved_paths.as_deref() {
+                // The transfer mode is measured where the scan will read.
+                let mosaic = MosaicReader::open(
+                    paths,
+                    opts.bbox,
+                    opts.source_crs.as_deref(),
+                    OverlapRule::default(),
+                );
+                let mut cfg = opts.scan_config();
+                cfg.partition = opts.partition.clone();
+                cfg.histogram = opts.histogram.clone();
+                opts.transfer = match &mosaic {
+                    Ok(mosaic) if opts.ground_area => {
+                        opts.transfer.resolve_for_ground_area(mosaic, &cfg)
+                    }
+                    Ok(mosaic) if opts.bands.is_some() => {
+                        opts.transfer.resolve_for_multiband(mosaic, &cfg)
+                    }
+                    Ok(mosaic) => opts
+                        .transfer
+                        .resolve_for_mosaic(mosaic, &cfg, opts.categorical),
+                    // No tile meets the bbox (or the source cannot be opened): the scan
+                    // reports its own error or returns no rows, so just pick the fallback.
+                    Err(_) => TransferMode::AssignCenters,
+                };
+                if explicit_auto {
+                    eprintln!(
+                        "dggs-stream: --transfer auto selected {}",
+                        opts.transfer.as_str()
+                    );
                 }
-                Ok(mosaic) if opts.bands.is_some() => {
-                    opts.transfer.resolve_for_multiband(mosaic, &cfg)
-                }
-                Ok(mosaic) => opts
-                    .transfer
-                    .resolve_for_mosaic(mosaic, &cfg, opts.categorical),
-                // No tile meets the bbox (or the source cannot be opened): the scan
-                // reports its own error or returns no rows, so just pick the default.
-                Err(_) => TransferMode::AssignCenters,
-            };
-            eprintln!(
-                "dggs-stream: --transfer auto selected {}",
-                opts.transfer.as_str()
-            );
+            }
         }
     }
 

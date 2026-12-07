@@ -7,6 +7,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use std::path::Path;
 
 fn config(sampling: SamplingPattern, bbox: Option<[f64; 4]>) -> MultiResolutionConfig {
@@ -14,6 +15,7 @@ fn config(sampling: SamplingPattern, bbox: Option<[f64; 4]>) -> MultiResolutionC
         resolutions: vec![3],
         sampling,
         bbox,
+        transfer: TransferMode::AssignCenters,
         ..Default::default()
     }
 }
@@ -158,7 +160,7 @@ fn strict_mode_fails_the_stream_instead_of_dropping_samples() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("past_pole.tif");
     create_constant_f32_geotiff(&path, 10, 20, 0.0, 95.0, 1.0, 3.0);
-    let mut cfg = config(SamplingPattern::center(), None);
+    let mut cfg = config(SamplingPattern::center(), None).with_transfer(TransferMode::Auto);
     cfg.strict_transforms = true;
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
@@ -202,7 +204,7 @@ fn strict_mode_accepts_rasters_without_failures() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("valid.tif");
     create_constant_f32_geotiff(&path, 10, 20, 0.0, 60.0, 1.0, 3.0);
-    let mut cfg = config(SamplingPattern::center(), None);
+    let mut cfg = config(SamplingPattern::center(), None).with_transfer(TransferMode::Auto);
     cfg.strict_transforms = true;
     assert_eq!(continuous(&path, &cfg), (0, 200.0));
 }

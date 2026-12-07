@@ -7,6 +7,7 @@ use std::ptr;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::{ColumnArray, ContinuousBatchReader};
+use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_core::GridKind;
 use dggs_stream_python::{
     dggs_stream_py_export_parquet_v2, dggs_stream_py_export_pmtiles_v2, dggs_stream_py_free_cells,
@@ -74,8 +75,10 @@ fn scan_json(
 }
 
 /// `(cell, count, sum)` of every cell the core reader emits, sorted by cell.
-fn core_cells(tif: &Path, grid: GridKind) -> Vec<(u64, f64, f64)> {
-    let cfg = MultiResolutionConfig::single(res_of(grid)).with_grid(grid);
+fn core_cells_with(tif: &Path, grid: GridKind, transfer: TransferMode) -> Vec<(u64, f64, f64)> {
+    let cfg = MultiResolutionConfig::single(res_of(grid))
+        .with_grid(grid)
+        .with_transfer(transfer);
     let mut rows = Vec::new();
     for batch in ContinuousBatchReader::open(&[PathBuf::from(tif)], &cfg, None, 2048, None).unwrap()
     {
@@ -93,6 +96,10 @@ fn core_cells(tif: &Path, grid: GridKind) -> Vec<(u64, f64, f64)> {
     }
     rows.sort_by_key(|r| r.0);
     rows
+}
+
+fn core_cells(tif: &Path, grid: GridKind) -> Vec<(u64, f64, f64)> {
+    core_cells_with(tif, grid, TransferMode::Auto)
 }
 
 #[test]
@@ -116,7 +123,19 @@ fn v2_scans_take_the_grid_from_options() {
             .collect();
         rows.sort_by_key(|r| r.0);
         assert!(rows.len() > 4, "{grid}");
-        assert_eq!(rows, core_cells(&tif, grid), "{grid}");
+        let expected = core_cells(&tif, grid);
+        assert_eq!(rows.len(), expected.len(), "{grid}");
+        for ((cell, count, sum), (e_cell, e_count, e_sum)) in rows.iter().zip(&expected) {
+            assert_eq!(cell, e_cell, "{grid}");
+            assert!(
+                (count - e_count).abs() <= 1e-12 * e_count.abs().max(1.0),
+                "{grid} cell {cell:x} count: {count} vs {e_count}"
+            );
+            assert!(
+                (sum - e_sum).abs() <= 1e-12 * e_sum.abs().max(1.0),
+                "{grid} cell {cell:x} sum: {sum} vs {e_sum}"
+            );
+        }
         // Only this grid's cell columns are present.
         for other in GridKind::ALL.into_iter().filter(|g| *g != grid) {
             assert!(!json.contains_key(other.index_column_name()));
@@ -127,11 +146,12 @@ fn v2_scans_take_the_grid_from_options() {
 #[test]
 fn v2_scan_accepts_budgets_and_rejects_invalid_sizes() {
     let (_tmp, tif) = gradient_tif();
-    let options = c"{\"aggregation_budget_mb\":1,\"decode_budget_mb\":1}";
+    let options =
+        c"{\"transfer\":\"assign_centers\",\"aggregation_budget_mb\":1,\"decode_budget_mb\":1}";
     let result = scan_json(&tif, "9", options).unwrap();
     assert_eq!(
         result["count"].as_array().unwrap().len(),
-        core_cells(&tif, GridKind::H3).len()
+        core_cells_with(&tif, GridKind::H3, TransferMode::AssignCenters).len()
     );
     for name in ["aggregation_budget_mb", "decode_budget_mb"] {
         let invalid = CString::new(format!(r#"{{"{name}":0}}"#)).unwrap();
@@ -540,7 +560,7 @@ fn v2_ground_area_overlay_validates_its_options() {
     for (options, message) in [
         // A coverage threshold needs weighted overlay and a fraction.
         (
-            r#"{"ground_area":true,"valid_coverage_threshold":0.5}"#,
+            r#"{"ground_area":true,"transfer":"assign_centers","valid_coverage_threshold":0.5}"#,
             "valid_coverage_threshold",
         ),
         (
@@ -565,7 +585,13 @@ fn v2_ground_area_overlay_validates_its_options() {
         let error = scan_json(&tif, "9", &options).unwrap_err();
         assert!(error.contains(message), "{options:?}: {error}");
     }
-    // Weighted overlay is accepted.
-    let ok = CString::new(r#"{"ground_area":true,"transfer":"overlay"}"#).unwrap();
-    assert!(scan_json(&tif, "9", &ok).is_ok());
+    // `auto` resolves `valid_coverage_threshold` to weighted overlay, and explicit
+    // weighted overlay is accepted.
+    for options in [
+        r#"{"ground_area":true,"valid_coverage_threshold":0.5}"#,
+        r#"{"ground_area":true,"transfer":"overlay"}"#,
+    ] {
+        let ok = CString::new(options).unwrap();
+        assert!(scan_json(&tif, "9", &ok).is_ok(), "{options:?}");
+    }
 }

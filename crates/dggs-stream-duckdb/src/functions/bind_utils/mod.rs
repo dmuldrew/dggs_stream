@@ -12,8 +12,8 @@ pub mod record_queue;
 pub mod registration;
 
 pub use bind_helper::{
-    cell_wgs84_bbox, cell_wgs84_bbox_for, BindHelper, CommonRasterBindParams, CommonRasterParams,
-    ExecutionParams, OwnedValue,
+    cell_wgs84_bbox, cell_wgs84_bbox_for, pad_cell_bbox_for_overlay, BindHelper,
+    CommonRasterBindParams, CommonRasterParams, ExecutionParams, OwnedValue,
 };
 pub use chunk_writer::ChunkWriter;
 pub use lifecycle::{

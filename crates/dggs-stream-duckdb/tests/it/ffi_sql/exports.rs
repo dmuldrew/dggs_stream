@@ -265,6 +265,10 @@ fn test_raster_to_parquet_reports_transform_failures() {
 
     let mut named = HashMap::new();
     named.insert("resolution".to_string(), MockVal::Int(3));
+    named.insert(
+        "transfer".to_string(),
+        MockVal::Str("assign_centers".to_string()),
+    );
     let mut bind = MockBindContext::new(
         vec![
             MockVal::Str(tif_path.to_string_lossy().into_owned()),

@@ -12,8 +12,8 @@ mode in depth; in short:
 
 | Mode | What a cell gets | When to use it |
 | :--- | :--- | :--- |
-| `auto` | One of the three below, chosen from the cell-to-pixel area ratio and the other options | You'd rather not choose |
-| `assign_centers` (default) | Every pixel whose centre it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells about the size of pixels, where it is the fastest kernel ([comparison](transfer-modes.md#comparing-the-modes)) |
+| `auto` (default) | One of the three below, chosen from the cell-to-pixel area ratio and the other options | General use (`interpolate` below 1:1, `overlay` from 1:1 up, `assign_centers` where needed) |
+| `assign_centers` | Every pixel whose centre it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells ~1–16× pixel size where speed beats edges, or when using `compact` / `formula` / count histograms |
 | `interpolate` | The value interpolated at its centre (`interpolation`: `nearest`, `bilinear`, `bicubic`, `lanczos`), or across sub-cell [`sampling`](super-sampling.md) points inside the cell | Cells finer than or comparable to the pixels; sub-cell sampling adds intra-cell spread |
 | `overlay` | Every pixel it overlaps, weighted by the fraction it covers | Many pixels per cell, exact edges, conserved totals |
 

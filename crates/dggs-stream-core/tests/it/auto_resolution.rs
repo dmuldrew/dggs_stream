@@ -143,7 +143,9 @@ fn auto_picks_the_area_matched_resolution_on_every_grid() {
         assert_eq!(fixed.resolve_paths(grid, &paths, None).unwrap(), vec![2, 5]);
 
         // A scan at the auto resolution has about one pixel per cell.
-        let config = MultiResolutionConfig::single(matched).with_grid(grid);
+        let config = MultiResolutionConfig::single(matched)
+            .with_grid(grid)
+            .with_transfer(TransferMode::AssignCenters);
         let reader =
             dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open(&paths[0]).unwrap();
         let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();

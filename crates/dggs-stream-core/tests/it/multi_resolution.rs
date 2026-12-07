@@ -16,6 +16,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use helpers::create_wave_test_geotiff as create_test_geotiff;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::RowAccessor;
@@ -31,6 +32,7 @@ fn test_multi_resolution_direct_ground_truth_exact_match() {
     // 1. Run single-pass multi-resolution streaming on [7, 8, 9]
     let multi_config = MultiResolutionConfig {
         resolutions: vec![7, 8, 9],
+        transfer: TransferMode::AssignCenters,
         ..Default::default()
     };
     let reader = GeoTiffStreamReader::open(raster_path).unwrap();
@@ -57,7 +59,8 @@ fn test_multi_resolution_direct_ground_truth_exact_match() {
 
     // 2. Run standalone single-resolution streaming for 7, 8, and 9
     for &target_res in &[7, 8, 9] {
-        let single_config = MultiResolutionConfig::single(target_res);
+        let single_config =
+            MultiResolutionConfig::single(target_res).with_transfer(TransferMode::AssignCenters);
         let single_reader = GeoTiffStreamReader::open(raster_path).unwrap();
         let mut single_streamer =
             MultiScanHorizonStreamer::new(single_reader, &single_config).unwrap();

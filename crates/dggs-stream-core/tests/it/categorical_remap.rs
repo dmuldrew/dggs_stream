@@ -14,6 +14,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::remap::CategoryRemapper;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 #[test]
 fn test_remapper_syntax_parsing() {
@@ -153,7 +154,7 @@ fn test_categorical_streamer_with_remapping() {
     let remapper =
         Arc::new(CategoryRemapper::parse("{101..103: 1, 121..122: 2, 99: null}").unwrap());
 
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.remapper = Some(remapper);
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
@@ -208,7 +209,8 @@ fn test_multi_categorical_horizon_streamer_with_remapping() {
     let remapper =
         Arc::new(CategoryRemapper::parse("{101..103: 1, 121..122: 2, else: null}").unwrap());
 
-    let mut multi_config = MultiResolutionConfig::new(vec![7, 8]);
+    let mut multi_config =
+        MultiResolutionConfig::new(vec![7, 8]).with_transfer(TransferMode::AssignCenters);
     multi_config.remapper = Some(remapper);
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &multi_config).unwrap();
@@ -247,7 +249,7 @@ fn test_multi_categorical_horizon_streamer_with_remapping() {
 fn stream_class_counts(spec: &str) -> (f64, HashMap<i64, f64>) {
     let raster_file = create_categorical_test_raster(50, 100);
     let reader = GeoTiffStreamReader::open(raster_file.path()).unwrap();
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.remapper = Some(Arc::new(CategoryRemapper::parse(spec).unwrap()));
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();

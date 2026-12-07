@@ -22,10 +22,10 @@ Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) a
 
 | `transfer` | Each cell gets | Best when |
 | :--- | :--- | :--- |
-| `assign_centers` (default) | The pixels whose centres it holds | Cells about a pixel in size, where it is fastest |
+| `auto` (default) | `interpolate` for continuous rasters with cells finer than pixels, `overlay` from 1:1 up (or `assign_centers` where required) | General use; pair with `resolutions="auto"` for pixel-sized cells |
+| `assign_centers` | The pixels whose centres it holds | Speed in the ~1:1–16:1 px/cell band or horizon-only options (`compact`, `formula`, count histograms) |
 | `interpolate` | The value interpolated at its centre | Cells finer than the pixels |
-| `overlay` | Every pixel it overlaps, weighted by the part inside it, with modes that [conserve totals](docs/transfer-modes.md#mass-preserving-mass_preserve), [weight by true ground area](docs/transfer-modes.md#ground-area-overlay-ground_area) on lon/lat rasters, or [measure class areas](docs/transfer-modes.md#categorical-overlay-class-areas) | Cells larger than the pixels, or when edge pixels, totals or km² must be exact; with many pixels per cell it can also be the [fastest](docs/transfer-modes.md#comparing-the-modes) |
-| `auto` | `interpolate` for continuous rasters with cells finer than the pixels, `overlay` otherwise | You'd rather not choose; pair it with `resolutions="auto"` for pixel-sized cells |
+| `overlay` | Every pixel it overlaps, weighted by the part inside it, with modes that [conserve totals](docs/transfer-modes.md#mass-preserving-mass_preserve), [weight by true ground area](docs/transfer-modes.md#ground-area-overlay-ground_area) on lon/lat rasters, or [measure class areas](docs/transfer-modes.md#categorical-overlay-class-areas) | Cells ≥ pixel size (`≥ 20` px/cell is also the fastest mode across all grids), or when edges, totals, or km² must be exact |
 
 The modes differ in which side does the looking:
 

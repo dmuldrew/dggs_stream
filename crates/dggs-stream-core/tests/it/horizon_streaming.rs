@@ -8,6 +8,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::crs::CrsTransformer;
 use dggs_stream_core::error::DggsStreamError;
 use dggs_stream_core::raster::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 use std::path::Path;
 use tempfile::NamedTempFile;
@@ -19,7 +20,7 @@ fn test_scan_horizon_streamer_with_prefetch_and_coherence() {
     create_constant_f32_geotiff(&path, 100, 100, -122.45, 37.85, 0.001, 75.0);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
 
@@ -58,7 +59,7 @@ fn test_web_mercator_streaming() {
         .unwrap();
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.custom_crs = Some("EPSG:3857".to_string());
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -84,7 +85,7 @@ fn test_categorical_horizon_streaming() {
         .create_tempfile(|_c, r| if r < 25 { 10u8 } else { 50u8 });
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
     let mut all_yielded = Vec::new();
@@ -117,7 +118,7 @@ fn test_u16_raster_streaming() {
         .create_constant_tempfile(1250u16);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let mut total_pixels = 0.0;
@@ -145,7 +146,7 @@ fn test_f64_raster_streaming() {
         .create_constant_tempfile(273.15f64);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let mut total_pixels = 0.0;
@@ -173,7 +174,7 @@ fn test_nodata_filtering_preserves_statistics() {
     let reader = GeoTiffStreamReader::open(&path).unwrap();
     assert_eq!(reader.metadata.nodata, Some(-9999.0));
 
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let mut total_pixels = 0.0;
@@ -207,7 +208,7 @@ fn test_nan_filtering_in_streaming() {
         .create_tempfile(|_c, r| if r < 10 { 50.0f32 } else { f32::NAN });
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let mut total_pixels = 0.0;
@@ -237,7 +238,7 @@ fn test_custom_nodata_override() {
         .create_tempfile(|c, r| if r * 30 + c < 100 { 100.0f32 } else { 0.0f32 });
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let mut config = MultiResolutionConfig::single(9);
+    let mut config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
     config.custom_nodata = Some(0.0);
 
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -266,7 +267,7 @@ fn test_categorical_homogeneous_raster() {
         .create_constant_tempfile(40u8);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(9);
+    let config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
     let mut all_yielded = Vec::new();
@@ -302,7 +303,7 @@ fn test_all_nodata_full_stream_scan_and_categorical() {
         .create_constant_tempfile(-9999.0f32);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let mut config = MultiResolutionConfig::single(7);
+    let mut config = MultiResolutionConfig::single(7).with_transfer(TransferMode::AssignCenters);
     config.custom_nodata = Some(-9999.0);
 
     // Test MultiScanHorizonStreamer on 100% nodata raster
@@ -366,7 +367,7 @@ fn test_categorical_rle_alternating_and_interspersed_nodata() {
         });
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.custom_nodata = Some(255.0);
 
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
@@ -575,7 +576,7 @@ fn test_parallel_chunk_aggregation_hawaii_dataset() {
         acc.3 = acc.3.max(value);
     });
     assert!(!expected.is_empty());
-    let config = MultiResolutionConfig::single(8);
+    let config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     let mut stream =
         MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(path).unwrap(), &config).unwrap();
     while !stream.is_finished() {

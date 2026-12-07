@@ -7,6 +7,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 use helpers::TestGeoTiffBuilder;
 use std::collections::HashMap;
@@ -91,7 +92,8 @@ fn short_scanline_reentry_and_boundary_match_every_pixel() {
                     expected_classes.insert((res, cell, (col + 1) as i64), 1.0);
                 }
             }
-            let config = MultiResolutionConfig::new(resolutions);
+            let config =
+                MultiResolutionConfig::new(resolutions).with_transfer(TransferMode::AssignCenters);
             let mut reader = GeoTiffStreamReader::open(&path).unwrap();
             reader.metadata.geotransform = gt;
             let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -212,7 +214,8 @@ fn supersampling_matches_direct_h3_per_cell_and_per_class() {
                             }
                         }
                     }
-                    let mut config = MultiResolutionConfig::new(resolutions);
+                    let mut config = MultiResolutionConfig::new(resolutions)
+                        .with_transfer(TransferMode::AssignCenters);
                     config.sampling = pattern.clone();
                     config.bbox = bbox;
                     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -374,7 +377,7 @@ fn bbox_keeps_subpixel_samples_when_center_is_outside() {
         .origin(0.0, 1.0)
         .pixel_size(1.0)
         .create_f32_tempfile(|_, _| 7.0);
-    let mut config = MultiResolutionConfig::single(5);
+    let mut config = MultiResolutionConfig::single(5).with_transfer(TransferMode::AssignCenters);
     config.sampling = SamplingPattern::five_point();
     config.bbox = Some([0.1, 0.7, 0.3, 0.9]);
 
@@ -423,7 +426,8 @@ fn boundary_assignments_do_not_depend_on_worker_partitioning() {
             }
         }
         for budget in [64 * 1024, 64 * 1024 * 1024] {
-            let mut config = MultiResolutionConfig::new(resolutions.clone());
+            let mut config = MultiResolutionConfig::new(resolutions.clone())
+                .with_transfer(TransferMode::AssignCenters);
             config.aggregation_budget_bytes = budget * resolutions.len();
             let mut stream = MultiScanHorizonStreamer::new(reader.clone(), &config).unwrap();
             let mut actual = HashMap::new();

@@ -12,6 +12,7 @@ use dggs_stream_core::raster::mosaic::{
     glob_match, resolve_raster_sources, MosaicReader, OverlapRule,
 };
 use dggs_stream_core::raster::prefetch::{PrefetchedMosaicReader, MAX_OPEN_DECODERS_PER_WORKER};
+use dggs_stream_core::transfer::TransferMode;
 use helpers::{create_constant_gray8_geotiff as create_test_geotiff, TestGeoTiffBuilder};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -129,7 +130,7 @@ fn test_mosaic_adjacent_tiles_conservation() {
         MosaicReader::open(&paths, None, None, OverlapRule::Cutline).expect("open mosaic"),
     );
 
-    let config = MultiResolutionConfig::new(vec![8, 9]);
+    let config = MultiResolutionConfig::new(vec![8, 9]).with_transfer(TransferMode::AssignCenters);
     let mut streamer =
         MultiScanHorizonStreamer::new_mosaic(mosaic, &config).expect("init streamer");
 
@@ -219,7 +220,8 @@ fn cylindrical_datum_shift_period_preserves_branch_overlap() {
         );
 
         let mosaic = Arc::new(mosaic);
-        let mut config = MultiResolutionConfig::new(vec![9]);
+        let mut config =
+            MultiResolutionConfig::new(vec![9]).with_transfer(TransferMode::AssignCenters);
         config.overlap_rule = OverlapRule::First;
         let count = total_count(MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap());
         assert!(
@@ -626,7 +628,7 @@ fn total_count(mut streamer: MultiScanHorizonStreamer) -> f64 {
 
 fn mosaic_count(paths: &[PathBuf], bbox: Option<[f64; 4]>, rule: OverlapRule) -> f64 {
     let mosaic = Arc::new(MosaicReader::open(paths, bbox, None, rule).unwrap());
-    let mut config = MultiResolutionConfig::new(vec![9]);
+    let mut config = MultiResolutionConfig::new(vec![9]).with_transfer(TransferMode::AssignCenters);
     config.bbox = bbox;
     config.overlap_rule = rule;
     total_count(MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap())
@@ -640,7 +642,7 @@ fn antimeridian_bbox_keeps_tile_through_mosaic_open() {
         .create_constant_tempfile(1.0f32);
     let fiji = [178.0, -20.0, -178.0, -15.0];
 
-    let mut config = MultiResolutionConfig::new(vec![9]);
+    let mut config = MultiResolutionConfig::new(vec![9]).with_transfer(TransferMode::AssignCenters);
     config.bbox = Some(fiji);
     let single =
         MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &config).unwrap();
@@ -789,7 +791,7 @@ fn parquet_source_export_honours_the_overlap_rule() {
     // Identical footprints: First keeps only `low` (100 x 1), Average keeps
     // both (100 x 1 + 100 x 3).
     for (rule, expected_sum) in [(OverlapRule::First, 100.0), (OverlapRule::Average, 400.0)] {
-        let mut cfg = MultiResolutionConfig::single(7);
+        let mut cfg = MultiResolutionConfig::single(7).with_transfer(TransferMode::AssignCenters);
         cfg.overlap_rule = rule;
         let rows = ParquetWriter::process_raster_source_to_parquet(
             &sources,

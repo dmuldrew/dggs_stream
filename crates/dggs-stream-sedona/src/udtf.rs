@@ -332,7 +332,7 @@ fn parse_args(name: &str, default_grid: GridKind, exprs: &[Expr]) -> Result<Args
         crs: None,
         partition: None,
         output: OutputPolicy::default(),
-        transfer: TransferMode::AssignCenters,
+        transfer: TransferMode::Auto,
         histogram: None,
         bands: None,
         valid_coverage_threshold: None,

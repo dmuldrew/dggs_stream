@@ -31,6 +31,10 @@ fn test_continuous_table_function_full_scan_and_projection_pushdown() {
     named.insert("quantiles".to_string(), MockVal::Str("p50,iqr".to_string()));
     named.insert("min_count".to_string(), MockVal::Double(0.5));
     named.insert("workers".to_string(), MockVal::UInt(2));
+    named.insert(
+        "transfer".to_string(),
+        MockVal::Str("assign_centers".to_string()),
+    );
 
     let mut bind_ctx = MockBindContext::new(
         vec![MockVal::Str(path.to_string_lossy().into_owned())],
@@ -658,7 +662,17 @@ fn test_s2_and_healpix_continuous_table_scans_and_cell_filters() {
             for (cell, count) in &rows {
                 if children.contains(cell) {
                     // Cells inside the filter cell keep all their pixels.
-                    assert!(filtered.contains(&(*cell, *count)), "{grid}");
+                    let got = filtered
+                        .iter()
+                        .find(|(c, _)| c == cell)
+                        .map(|&(_, g)| g)
+                        .unwrap_or_else(|| {
+                            panic!("{grid}: missing cell {cell:x} (expected {count})")
+                        });
+                    assert!(
+                        (got - *count).abs() <= 1e-12 * count.max(1.0),
+                        "{grid}: cell {cell:x} got {got} != expected {count}"
+                    );
                 }
             }
         }
@@ -949,12 +963,18 @@ fn test_transfer_modes() {
                 (area + r.2, mass + r.2 * r.1.unwrap())
             })
         };
-        let centres = scan(matched - 1, vec![]).unwrap();
+        let centres = scan(
+            matched - 1,
+            vec![("transfer", MockVal::Str("assign_centers".into()))],
+        )
+        .unwrap();
+        let auto_coarse = scan(matched - 1, vec![]).unwrap();
         let overlay = scan(
             matched - 1,
             vec![("transfer", MockVal::Str("overlay".into()))],
         )
         .unwrap();
+        assert_eq!(auto_coarse, overlay, "{grid}");
         assert!(overlay.len() >= centres.len(), "{grid}");
         let (area, mass) = totals(&overlay);
         assert!((area / 1280.0 - 1.0).abs() < 1e-6, "{grid}: {area}");
@@ -974,7 +994,21 @@ fn test_transfer_modes() {
         );
 
         // Sampling two steps finer than the pixels fills every cell on the raster.
-        let fine_centres = scan(matched + 2, vec![]).unwrap();
+        let fine_centres = scan(
+            matched + 2,
+            vec![("transfer", MockVal::Str("assign_centers".into()))],
+        )
+        .unwrap();
+        let auto_fine = scan(matched + 2, vec![]).unwrap();
+        let bilinear = scan(
+            matched + 2,
+            vec![
+                ("transfer", MockVal::Str("interpolate".into())),
+                ("interpolation", MockVal::Str("bilinear".into())),
+            ],
+        )
+        .unwrap();
+        assert_eq!(auto_fine, bilinear, "{grid}");
         let sampled = scan(
             matched + 2,
             vec![
@@ -1018,12 +1052,20 @@ fn test_profile_named_parameter() {
         .origin(-122.45, 37.80)
         .pixel_size(0.001)
         .create_f32_tempfile(|c, r| (c + r) as f32);
-    let plain = scan_stats(&path, vec![("resolution", MockVal::Int(9))]).unwrap();
+    let plain = scan_stats(
+        &path,
+        vec![
+            ("resolution", MockVal::Int(9)),
+            ("transfer", MockVal::Str("assign_centers".into())),
+        ],
+    )
+    .unwrap();
     assert!(dggs_stream_core::run_profile::last_report().is_none());
     let profiled = scan_stats(
         &path,
         vec![
             ("resolution", MockVal::Int(9)),
+            ("transfer", MockVal::Str("assign_centers".into())),
             ("profile", MockVal::Bool(true)),
         ],
     )
