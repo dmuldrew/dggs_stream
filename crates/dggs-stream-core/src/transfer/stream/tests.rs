@@ -2130,3 +2130,28 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         assert_eq!(got.majority().0, want.majority().0, "{key:?}");
     }
 }
+
+#[test]
+fn run_serialize_honours_aggregation_workers() {
+    let raster = geographic_raster(8, 8, (-122.45, 37.80), (0.001, 0.001), |c, r| {
+        (c + r) as f32
+    });
+    let reader = GeoTiffStreamReader::open(raster.path()).unwrap();
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+    let stream = |workers: Option<usize>| {
+        let mut config = MultiResolutionConfig::single(9);
+        config.transfer = TransferMode::OVERLAY;
+        config.aggregation_workers = workers;
+        TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &config).unwrap()
+    };
+    let probe = |s: &TransferStream<ContinuousAccumulator>| {
+        s.run_serialize(|parallel| (parallel, rayon::current_thread_index().is_some()))
+    };
+    assert_eq!(probe(&stream(Some(1))), (false, false));
+    assert_eq!(probe(&stream(None)), (true, false));
+    // A dedicated pool runs the step on one of its own workers.
+    assert_eq!(probe(&stream(Some(2))), (true, true));
+    // Already inside Rayon: never nest.
+    let nested = stream(None);
+    rayon::scope(|_| assert_eq!(probe(&nested), (false, true)));
+}
