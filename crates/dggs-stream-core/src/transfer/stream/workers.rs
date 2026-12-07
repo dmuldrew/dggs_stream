@@ -50,6 +50,8 @@ pub(super) enum CellOutcome<A> {
     Accumulated {
         start_row: i64,
         end_row: i64,
+        start_col: i64,
+        end_col: i64,
         acc: A,
         touched: bool,
         coverage: Option<CellCoverage>,
@@ -916,15 +918,25 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
     let mut rings = ProjectedRings::default();
-    let (copies, start_row, end_row, clipped_cols, clipped_rows) =
+    let (copies, start_row, end_row, start_col, end_col, clipped_cols, clipped_rows) =
         match project_cell(&view, cell, check_data, &mut rings) {
             CellRings::Ready {
                 copies,
                 start_row,
                 end_row,
+                start_col,
+                end_col,
                 clipped_cols,
                 clipped_rows,
-            } => (copies, start_row, end_row, clipped_cols, clipped_rows),
+            } => (
+                copies,
+                start_row,
+                end_row,
+                start_col,
+                end_col,
+                clipped_cols,
+                clipped_rows,
+            ),
             CellRings::NoData { end_row } => {
                 return CellOutcome::Skipped {
                     end_row,
@@ -1006,6 +1018,8 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
                 return CellOutcome::Accumulated {
                     start_row,
                     end_row,
+                    start_col,
+                    end_col,
                     acc,
                     touched,
                     coverage: None,
@@ -1052,6 +1066,8 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     CellOutcome::Accumulated {
         start_row,
         end_row,
+        start_col,
+        end_col,
         acc: state.acc,
         touched: state.touched,
         coverage: state.coverage,
