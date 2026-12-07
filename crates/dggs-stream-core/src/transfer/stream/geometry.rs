@@ -911,7 +911,7 @@ pub(super) fn project_cell_polygons_with_hint(
     rings: &mut ProjectedRings,
 ) -> ProjectedCell {
     let mut ring = [(0.0, 0.0); 10];
-    let n = grid.boundary_lng_lat(cell, &mut ring);
+    let n = grid.boundary_lng_lat_trusted(cell, &mut ring);
     if n < 3 || (longitude_bounds.is_some() && grid.interior_pole(cell).is_some()) {
         return if grid.interior_pole(cell).is_some() {
             ProjectedCell::Pole
@@ -955,14 +955,21 @@ pub(super) fn project_cell_polygons_with_hint(
             left = left.min(*lon);
             right = right.max(*lon);
         }
-        // Anchor at the tile's longitude convention. On a single globe the
-        // ring and its immediate neighbours cover both possible seam pieces.
-        let centre_shift = (((west + east) * 0.5 - first) / 360.0).round() * 360.0;
-        copies = 0;
-        for shift in [centre_shift - 360.0, centre_shift, centre_shift + 360.0] {
-            if right + shift > west && left + shift < east {
-                shifts[copies] = shift;
-                copies += 1;
+        if right > west && left < east && left >= west && right <= east && east - west < 360.0 {
+            // Fast path: non-global tile and cell ring sits strictly inside `[west, east]`,
+            // so neither `±360°` periodic copy can reach the tile.
+            shifts[0] = 0.0;
+            copies = 1;
+        } else {
+            // Anchor at the tile's longitude convention. On a single globe the
+            // ring and its immediate neighbours cover both possible seam pieces.
+            let centre_shift = (((west + east) * 0.5 - first) / 360.0).round() * 360.0;
+            copies = 0;
+            for shift in [centre_shift - 360.0, centre_shift, centre_shift + 360.0] {
+                if right + shift > west && left + shift < east {
+                    shifts[copies] = shift;
+                    copies += 1;
+                }
             }
         }
     }

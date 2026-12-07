@@ -75,7 +75,7 @@ const OVERLAP_BATCH_CELLS: usize = 128;
 const MAX_PREPARED_OVERLAPS: usize = 1024;
 const MAX_MEAN_PIXELS_PER_CELL: f64 = 512.0;
 /// Batch size and threshold for end-to-end parallel clip + accumulate workers.
-pub(super) const DIRECT_BATCH_CELLS: usize = 4096;
+pub(super) const DIRECT_BATCH_CELLS: usize = 16384;
 pub(super) const MIN_PARALLEL_DIRECT_CELLS: usize = 16;
 const MIN_PARALLEL_INTERPOLATE_CELLS: usize = 64;
 /// Shortest unit-weight run routed through the vectorized slice accumulator;
@@ -1089,12 +1089,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
                 outcomes.resize_with(batch.len(), InterpOutcome::default);
                 self.overlap_parallelism.install(|| {
-                    outcomes.par_iter_mut().zip(batch).for_each_init(
-                        || WorkerPhaseGuard::new(profile),
-                        |_guard, (out, &cell)| {
-                            *out = interpolate_cell(cell, &ctx);
-                        },
-                    );
+                    outcomes
+                        .par_chunks_mut(16)
+                        .zip(batch.par_chunks(16))
+                        .for_each_init(
+                            || WorkerPhaseGuard::new(profile),
+                            |_guard, (out_chunk, cell_chunk)| {
+                                for (out, &cell) in out_chunk.iter_mut().zip(cell_chunk) {
+                                    *out = interpolate_cell(cell, &ctx);
+                                }
+                            },
+                        );
                 });
                 let reduce_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
                 for (&cell, outcome) in batch.iter().zip(outcomes.drain(..)) {
@@ -1575,12 +1580,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     }
                     outcomes.resize_with(batch.len(), CellOutcome::default);
                     let mut run_batch = || {
-                        outcomes.par_iter_mut().zip(batch).for_each_init(
-                            || (CellWorkerScratch::default(), WorkerPhaseGuard::new(profile)),
-                            |(scratch, _guard), (out, &cell)| {
-                                *out = clip_and_accumulate_cell(cell, &ctx, scratch);
-                            },
-                        );
+                        outcomes
+                            .par_chunks_mut(16)
+                            .zip(batch.par_chunks(16))
+                            .for_each_init(
+                                || (CellWorkerScratch::default(), WorkerPhaseGuard::new(profile)),
+                                |(scratch, _guard), (out_chunk, cell_chunk)| {
+                                    for (out, &cell) in out_chunk.iter_mut().zip(cell_chunk) {
+                                        *out = clip_and_accumulate_cell(cell, &ctx, scratch);
+                                    }
+                                },
+                            );
                     };
                     match &self.overlap_parallelism {
                         OverlapParallelism::Dedicated(pool) => pool.install(run_batch),
@@ -1664,13 +1674,19 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 prepared.resize_with(batch.len(), Default::default);
                 drop(serial_worker);
                 let mut run_prep = || {
-                    prepared.par_iter_mut().zip(batch).for_each_init(
-                        || (ClipScratch::default(), WorkerPhaseGuard::new(profile)),
-                        |(scratch, _guard), ((end, pixels), &id)| {
-                            pixels.clear();
-                            *end = geometry.clip(id, pixels, MAX_PREPARED_OVERLAPS, scratch);
-                        },
-                    );
+                    prepared
+                        .par_chunks_mut(8)
+                        .zip(batch.par_chunks(8))
+                        .for_each_init(
+                            || (ClipScratch::default(), WorkerPhaseGuard::new(profile)),
+                            |(scratch, _guard), (prep_chunk, id_chunk)| {
+                                for ((end, pixels), &id) in prep_chunk.iter_mut().zip(id_chunk) {
+                                    pixels.clear();
+                                    *end =
+                                        geometry.clip(id, pixels, MAX_PREPARED_OVERLAPS, scratch);
+                                }
+                            },
+                        );
                 };
                 match &self.overlap_parallelism {
                     OverlapParallelism::Dedicated(pool) => pool.install(run_prep),
@@ -1816,9 +1832,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 }
                 drop(serial_worker);
                 self.overlap_parallelism.install(|| {
-                    work.par_iter_mut().for_each_init(
+                    work.par_chunks_mut(16).for_each_init(
                         || WorkerPhaseGuard::new(profile),
-                        |_guard, (_, pending, runs)| accumulate(pending, runs),
+                        |_guard, chunk| {
+                            for (_, pending, runs) in chunk {
+                                accumulate(pending, runs);
+                            }
+                        },
                     );
                 });
                 serial_worker = WorkerPhaseGuard::new(profile);

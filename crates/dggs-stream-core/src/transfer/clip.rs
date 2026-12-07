@@ -363,6 +363,8 @@ fn walk_polygon_dda(
         }
         let dx = xb - xa;
         let dy_edge = yb - ya;
+        let inv_dy = 1.0 / dy_edge;
+        let abs_dy_per_dx = if dx != 0.0 { dy_edge / dx.abs() } else { 0.0 };
         let (x_min_edge, x_max_edge) = if xa <= xb { (xa, xb) } else { (xb, xa) };
         let x_at_y = |y: f64| -> f64 {
             if y <= ya {
@@ -370,7 +372,7 @@ fn walk_polygon_dda(
             } else if y >= yb {
                 xb
             } else {
-                let t = (y - ya) / dy_edge;
+                let t = (y - ya) * inv_dy;
                 (xa + t * dx).clamp(x_min_edge, x_max_edge)
             }
         };
@@ -426,7 +428,11 @@ fn walk_polygon_dda(
                 } else {
                     let x_span = x_hi - x_lo;
                     if x_span > 0.0 {
-                        let h_per_x = row_h / x_span;
+                        let h_per_x = if abs_dy_per_dx.is_finite() && abs_dy_per_dx > 0.0 {
+                            abs_dy_per_dx
+                        } else {
+                            row_h / x_span
+                        };
                         let pos_slope = x_cur < x_next;
                         let mut x_prev = x_lo.max(first_col_f);
                         let mut h_prev = if x_lo < first_col_f {
@@ -660,7 +666,8 @@ struct ScanEdge {
     xb: f64,
     yb: f64,
     dx: f64,
-    dy_edge: f64,
+    inv_dy: f64,
+    abs_dy_per_dx: f64,
     x_min_edge: f64,
     x_max_edge: f64,
     dir: f64,
@@ -677,7 +684,8 @@ impl ScanEdge {
         xb: 0.0,
         yb: 0.0,
         dx: 0.0,
-        dy_edge: 1.0,
+        inv_dy: 1.0,
+        abs_dy_per_dx: 0.0,
         x_min_edge: 0.0,
         x_max_edge: 0.0,
         dir: 0.0,
@@ -694,7 +702,7 @@ impl ScanEdge {
         } else if y >= self.yb {
             self.xb
         } else {
-            let t = (y - self.ya) / self.dy_edge;
+            let t = (y - self.ya) * self.inv_dy;
             (self.xa + t * self.dx).clamp(self.x_min_edge, self.x_max_edge)
         }
     }
@@ -741,6 +749,8 @@ fn visit_overlap_spans_small(
         }
         let dx = xb - xa;
         let dy_edge = yb - ya;
+        let inv_dy = 1.0 / dy_edge;
+        let abs_dy_per_dx = if dx != 0.0 { dy_edge / dx.abs() } else { 0.0 };
         let (x_min_edge, x_max_edge) = if xa <= xb { (xa, xb) } else { (xb, xa) };
         let y_cur = ya.max(r_start as f64);
         let mut edge = ScanEdge {
@@ -749,7 +759,8 @@ fn visit_overlap_spans_small(
             xb,
             yb,
             dx,
-            dy_edge,
+            inv_dy,
+            abs_dy_per_dx,
             x_min_edge,
             x_max_edge,
             dir,
@@ -780,15 +791,16 @@ fn visit_overlap_spans_small(
         max_r
     };
 
+    let mut inline_events = [CellEvent {
+        key: 0,
+        local: 0.0,
+        carry: 0.0,
+    }; SMALL_ROW_INLINE_EVENTS];
+
     for r in row_lo..row_hi {
         let r_f = r as f64;
         let r_next = (r + 1) as f64;
         let mut row_cover = 0.0_f64;
-        let mut inline_events = [CellEvent {
-            key: 0,
-            local: 0.0,
-            carry: 0.0,
-        }; SMALL_ROW_INLINE_EVENTS];
         let mut inline_len = 0usize;
         let mut spilled = false;
 
@@ -817,11 +829,15 @@ fn visit_overlap_spans_small(
             if r < edge.r_start || r >= edge.r_end {
                 continue;
             }
-            let y_next = edge.yb.min(r_next);
+            let (y_next, row_h) = if edge.y_cur == r_f && edge.yb >= r_next {
+                (r_next, 1.0)
+            } else {
+                let yn = edge.yb.min(r_next);
+                let ry0 = (edge.y_cur - r_f).clamp(0.0, 1.0);
+                let ry1 = (yn - r_f).clamp(0.0, 1.0);
+                (yn, ry1 - ry0)
+            };
             let x_next = edge.x_at_y(y_next);
-            let ry0 = (edge.y_cur - r_f).clamp(0.0, 1.0);
-            let ry1 = (y_next - r_f).clamp(0.0, 1.0);
-            let row_h = ry1 - ry0;
             if row_h > 0.0 {
                 let x_cur = edge.x_cur;
                 let dir = edge.dir;
@@ -845,7 +861,12 @@ fn visit_overlap_spans_small(
                     } else {
                         let x_span = x_hi - x_lo;
                         if x_span > 0.0 {
-                            let h_per_x = row_h / x_span;
+                            let h_per_x =
+                                if edge.abs_dy_per_dx.is_finite() && edge.abs_dy_per_dx > 0.0 {
+                                    edge.abs_dy_per_dx
+                                } else {
+                                    row_h / x_span
+                                };
                             let pos_slope = x_cur < x_next;
                             let mut x_prev = x_lo.max(first_col_f);
                             let mut h_prev = if x_lo < first_col_f {
@@ -859,27 +880,62 @@ fn visit_overlap_spans_small(
                             };
                             let c_start = (x_prev.floor() as i64).max(first_col);
                             let c_end = (x_hi.ceil() as i64).min(last_col);
-                            for c in c_start..c_end {
-                                let cf = c as f64;
-                                let x_next_c = x_hi.min((c + 1) as f64);
-                                let h_next = if x_next_c >= x_hi {
-                                    row_h
-                                } else {
-                                    ((x_next_c - x_lo) * h_per_x).min(row_h)
-                                };
-                                let dh = h_next - h_prev;
-                                if dh > 0.0 {
-                                    let rx_prev = (x_prev - cf).clamp(0.0, 1.0);
-                                    let rx_next = (x_next_c - cf).clamp(0.0, 1.0);
+                            if x_lo >= first_col_f && x_hi <= c_end as f64 && c_start + 2 == c_end {
+                                let c0_f = c_start as f64;
+                                let x_mid = (c_start + 1) as f64;
+                                let h_mid = ((x_mid - x_lo) * h_per_x).min(row_h);
+                                if h_mid > 0.0 {
+                                    let rx_prev = (x_lo - c0_f).clamp(0.0, 1.0);
                                     let (rx_a, rx_b) = if pos_slope {
-                                        (rx_prev, rx_next)
+                                        (rx_prev, 1.0)
                                     } else {
-                                        (rx_next, rx_prev)
+                                        (1.0, rx_prev)
                                     };
-                                    push_event((c - first_col) as usize, rx_a, rx_b, dir * dh);
+                                    push_event(
+                                        (c_start - first_col) as usize,
+                                        rx_a,
+                                        rx_b,
+                                        dir * h_mid,
+                                    );
                                 }
-                                x_prev = x_next_c;
-                                h_prev = h_next;
+                                let dh1 = row_h - h_mid;
+                                if dh1 > 0.0 {
+                                    let rx_next = (x_hi - x_mid).clamp(0.0, 1.0);
+                                    let (rx_a, rx_b) = if pos_slope {
+                                        (0.0, rx_next)
+                                    } else {
+                                        (rx_next, 0.0)
+                                    };
+                                    push_event(
+                                        (c_start + 1 - first_col) as usize,
+                                        rx_a,
+                                        rx_b,
+                                        dir * dh1,
+                                    );
+                                }
+                            } else {
+                                for c in c_start..c_end {
+                                    let cf = c as f64;
+                                    let x_next_c = x_hi.min((c + 1) as f64);
+                                    let h_next = if x_next_c >= x_hi {
+                                        row_h
+                                    } else {
+                                        ((x_next_c - x_lo) * h_per_x).min(row_h)
+                                    };
+                                    let dh = h_next - h_prev;
+                                    if dh > 0.0 {
+                                        let rx_prev = (x_prev - cf).clamp(0.0, 1.0);
+                                        let rx_next = (x_next_c - cf).clamp(0.0, 1.0);
+                                        let (rx_a, rx_b) = if pos_slope {
+                                            (rx_prev, rx_next)
+                                        } else {
+                                            (rx_next, rx_prev)
+                                        };
+                                        push_event((c - first_col) as usize, rx_a, rx_b, dir * dh);
+                                    }
+                                    x_prev = x_next_c;
+                                    h_prev = h_next;
+                                }
                             }
                         }
                     }
@@ -901,12 +957,48 @@ fn visit_overlap_spans_small(
                 if !emit(r, first_col, last_col, row_cover) {
                     return false;
                 }
-            } else {
-                if inline_len == 2 {
-                    if inline_events[0].key > inline_events[1].key {
-                        inline_events.swap(0, 1);
+            } else if inline_len == 2 {
+                let (e0, e1) = if inline_events[0].key <= inline_events[1].key {
+                    (inline_events[0], inline_events[1])
+                } else {
+                    (inline_events[1], inline_events[0])
+                };
+                if row_cover == 0.0 && e0.key != e1.key {
+                    let col0 = first_col + e0.key as i64;
+                    let col1 = first_col + e1.key as i64;
+                    if !emit(r, col0, col0 + 1, e0.local) {
+                        return false;
                     }
-                } else if inline_len > 2 {
+                    let cover1 = e0.carry;
+                    if col0 + 1 < col1 && !emit(r, col0 + 1, col1, cover1) {
+                        return false;
+                    }
+                    if !emit(r, col1, col1 + 1, cover1 + e1.local) {
+                        return false;
+                    }
+                    let cover2 = cover1 + e1.carry;
+                    if col1 + 1 < last_col
+                        && cover2 > AREA_EPS
+                        && !emit(r, col1 + 1, last_col, cover2)
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                inline_events[0] = e0;
+                inline_events[1] = e1;
+                if !sweep_single_row(
+                    r,
+                    first_col,
+                    last_col,
+                    row_cover,
+                    &inline_events[..2],
+                    &mut emit,
+                ) {
+                    return false;
+                }
+            } else {
+                if inline_len > 2 {
                     insertion_sort_by_key(&mut inline_events[..inline_len]);
                 }
                 if !sweep_single_row(

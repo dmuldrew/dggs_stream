@@ -62,6 +62,7 @@ pub(super) enum CellOutcome<A> {
 #[derive(Default)]
 pub(super) struct CellWorkerScratch {
     pub(super) clip: ClipScratch,
+    pub(super) rings: ProjectedRings,
     seam_runs: Vec<SeamRun<f64>>,
     pub(super) ground_seam_runs: Vec<SeamRun<(f64, f64)>>,
 }
@@ -916,9 +917,8 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         cols: ctx.cols.clone(),
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
-    let mut rings = ProjectedRings::default();
     let (copies, start_row, end_row, start_col, end_col, clipped_cols, clipped_rows) =
-        match project_cell(&view, cell, check_data, &mut rings) {
+        match project_cell(&view, cell, check_data, &mut scratch.rings) {
             CellRings::Ready {
                 copies,
                 start_row,
@@ -975,7 +975,7 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
             let driver = cell_clip::DirectSpanDriver {
                 rows: ctx.rows,
                 width: ctx.width,
-                rings: &rings,
+                rings: &scratch.rings,
                 copies,
                 scratch: &mut scratch.clip,
                 seam: &mut scratch.seam_runs,
@@ -1033,7 +1033,7 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
     };
     let completed = visit_cell_spans(
         &mut clipper,
-        &rings,
+        &scratch.rings,
         copies,
         ctx.rows.0,
         &mut scratch.seam_runs,

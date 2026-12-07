@@ -208,14 +208,18 @@ impl TransferAccumulator for ContinuousAccumulator {
             touched = true;
             let row_base = (r - chunk_row_offset) as usize * row_stride;
             let local_c0 = (cc0 - chunk_col_offset) as usize;
-            let local_c1 = (cc1 - chunk_col_offset) as usize;
-            let span = &slice[row_base + local_c0..row_base + local_c1];
             let weight = if weighted { area } else { 1.0 };
-            if weight == 1.0 && span.len() >= 2 {
-                cell.add_unit_slice(span, nd);
+            if cc0 + 1 == cc1 {
+                cell.add_weighted(slice[row_base + local_c0], nd, weight);
             } else {
-                for &raw in span {
-                    cell.add_weighted(raw, nd, weight);
+                let local_c1 = (cc1 - chunk_col_offset) as usize;
+                let span = &slice[row_base + local_c0..row_base + local_c1];
+                if weight == 1.0 {
+                    cell.add_unit_slice(span, nd);
+                } else {
+                    for &raw in span {
+                        cell.add_weighted(raw, nd, weight);
+                    }
                 }
             }
             true
@@ -426,16 +430,25 @@ impl TransferAccumulator for CategoricalAccumulator {
             touched = true;
             let row_base = (r - chunk_row_offset) as usize * row_stride;
             let local_c0 = (cc0 - chunk_col_offset) as usize;
-            let local_c1 = (cc1 - chunk_col_offset) as usize;
-            let span = &slice[row_base + local_c0..row_base + local_c1];
             let weight = if weighted { area } else { 1.0 };
-            if weight == 1.0 && span.len() >= 2 {
-                accumulate_categorical_native(self, span, nd);
+            if cc0 + 1 == cc1 {
+                let raw = slice[row_base + local_c0];
+                if raw.is_valid(nd) {
+                    if let Some(cat) = raw.to_category() {
+                        self.update_weighted(cat, weight);
+                    }
+                }
             } else {
-                for &raw in span {
-                    if raw.is_valid(nd) {
-                        if let Some(cat) = raw.to_category() {
-                            self.update_weighted(cat, weight);
+                let local_c1 = (cc1 - chunk_col_offset) as usize;
+                let span = &slice[row_base + local_c0..row_base + local_c1];
+                if weight == 1.0 {
+                    accumulate_categorical_native(self, span, nd);
+                } else {
+                    for &raw in span {
+                        if raw.is_valid(nd) {
+                            if let Some(cat) = raw.to_category() {
+                                self.update_weighted(cat, weight);
+                            }
                         }
                     }
                 }
@@ -562,10 +575,11 @@ fn accumulate_categorical_native<T: SimdSpanAccumulate + CategoricalUniformity>(
 struct ShiftedContinuousCell {
     anchor: f64,
     has_anchor: bool,
+    unit_count: usize,
     count: f64,
     sum_w2: f64,
-    sum_d: f64,
-    sum_d2: f64,
+    sd: [f64; 2],
+    s2: [f64; 2],
     min: f64,
     max: f64,
 }
@@ -576,10 +590,11 @@ impl Default for ShiftedContinuousCell {
         Self {
             anchor: 0.0,
             has_anchor: false,
+            unit_count: 0,
             count: 0.0,
             sum_w2: 0.0,
-            sum_d: 0.0,
-            sum_d2: 0.0,
+            sd: [0.0; 2],
+            s2: [0.0; 2],
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
         }
@@ -606,8 +621,8 @@ impl ShiftedContinuousCell {
         let wd = weight * d;
         self.count += weight;
         self.sum_w2 += weight * weight;
-        self.sum_d += wd;
-        self.sum_d2 += wd * d;
+        self.sd[0] += wd;
+        self.s2[0] += wd * d;
         self.min = self.min.min(v);
         self.max = self.max.max(v);
     }
@@ -621,8 +636,7 @@ impl ShiftedContinuousCell {
             let v = slice[pos].to_f64_val();
             self.anchor = v;
             self.has_anchor = true;
-            self.count = 1.0;
-            self.sum_w2 = 1.0;
+            self.unit_count = 1;
             self.min = v;
             self.max = v;
             slice = &slice[pos + 1..];
@@ -630,78 +644,16 @@ impl ShiftedContinuousCell {
                 return;
             }
         }
-        let anchor = self.anchor;
-        let mut cnt = 0usize;
-        let mut sd0 = 0.0f64;
-        let mut sd1 = 0.0f64;
-        let mut sd2 = 0.0f64;
-        let mut sd3 = 0.0f64;
-        let mut s2_0 = 0.0f64;
-        let mut s2_1 = 0.0f64;
-        let mut s2_2 = 0.0f64;
-        let mut s2_3 = 0.0f64;
-        let mut mn = self.min;
-        let mut mx = self.max;
-        let (chunks, rem) = slice.as_chunks::<4>();
-        for c in chunks {
-            let ok0 = c[0].is_valid(nd);
-            let ok1 = c[1].is_valid(nd);
-            let ok2 = c[2].is_valid(nd);
-            let ok3 = c[3].is_valid(nd);
-            if ok0 & ok1 & ok2 & ok3 {
-                let v0 = c[0].to_f64_val();
-                let v1 = c[1].to_f64_val();
-                let v2 = c[2].to_f64_val();
-                let v3 = c[3].to_f64_val();
-                let d0 = v0 - anchor;
-                let d1 = v1 - anchor;
-                let d2 = v2 - anchor;
-                let d3 = v3 - anchor;
-                sd0 += d0;
-                sd1 += d1;
-                sd2 += d2;
-                sd3 += d3;
-                s2_0 += d0 * d0;
-                s2_1 += d1 * d1;
-                s2_2 += d2 * d2;
-                s2_3 += d3 * d3;
-                mn = mn.min(v0.min(v1).min(v2.min(v3)));
-                mx = mx.max(v0.max(v1).max(v2.max(v3)));
-                cnt += 4;
-            } else if ok0 | ok1 | ok2 | ok3 {
-                for &raw in c {
-                    if raw.is_valid(nd) {
-                        let v = raw.to_f64_val();
-                        let d = v - anchor;
-                        sd0 += d;
-                        s2_0 += d * d;
-                        mn = mn.min(v);
-                        mx = mx.max(v);
-                        cnt += 1;
-                    }
-                }
-            }
-        }
-        for &raw in rem {
-            if raw.is_valid(nd) {
-                let v = raw.to_f64_val();
-                let d = v - anchor;
-                sd0 += d;
-                s2_0 += d * d;
-                mn = mn.min(v);
-                mx = mx.max(v);
-                cnt += 1;
-            }
-        }
-        if cnt > 0 {
-            let c = cnt as f64;
-            self.count += c;
-            self.sum_w2 += c;
-            self.sum_d += (sd0 + sd1) + (sd2 + sd3);
-            self.sum_d2 += (s2_0 + s2_1) + (s2_2 + s2_3);
-            self.min = mn;
-            self.max = mx;
-        }
+        T::accumulate_shifted_unit(
+            slice,
+            nd,
+            self.anchor,
+            &mut self.unit_count,
+            &mut self.sd,
+            &mut self.s2,
+            &mut self.min,
+            &mut self.max,
+        );
     }
 
     #[inline(always)]
@@ -709,29 +661,29 @@ impl ShiftedContinuousCell {
         if !self.has_anchor {
             return Some(ContinuousAccumulator::default());
         }
-        let sum = self.anchor * self.count + self.sum_d;
-        if !sum.is_finite() || !self.sum_d2.is_finite() {
+        let unit = self.unit_count as f64;
+        let count = self.count + unit;
+        let sum_w2 = self.sum_w2 + unit;
+        let sum_d = self.sd[0] + self.sd[1];
+        let sum_d2 = self.s2[0] + self.s2[1];
+        let sum = self.anchor * count + sum_d;
+        if !sum.is_finite() || !sum_d2.is_finite() {
             return None;
         }
         let m2 = if self.min == self.max {
             0.0
         } else {
-            let shift_sq = (self.sum_d * self.sum_d) / self.count;
-            let raw_m2 = self.sum_d2 - shift_sq;
+            let shift_sq = (sum_d * sum_d) / count;
+            let raw_m2 = sum_d2 - shift_sq;
             // Require at least ~12 decimal digits of f64 precision in m2; otherwise
             // fall back to exact per-pixel Welford accumulation.
-            if raw_m2 < self.sum_d2 * 1e-4 {
+            if raw_m2 < sum_d2 * 1e-4 {
                 return None;
             }
             raw_m2.max(0.0)
         };
         Some(ContinuousAccumulator::from_weighted_stats(
-            sum,
-            self.count,
-            self.sum_w2,
-            self.min,
-            self.max,
-            m2,
+            sum, count, sum_w2, self.min, self.max, m2,
         ))
     }
 }

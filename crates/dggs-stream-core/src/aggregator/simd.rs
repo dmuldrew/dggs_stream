@@ -11,6 +11,119 @@ pub trait SimdSpanAccumulate: NativeNoData {
 
     /// Fast test if value is valid (finite and not NoData).
     fn is_valid(self, nodata: Option<Self>) -> bool;
+
+    /// Accumulate unit-weight shifted observations `(v - anchor)` and `(v - anchor)^2`
+    /// into persistent two-lane accumulators `(cnt, sd, s2, mn, mx)`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn accumulate_shifted_unit(
+        slice: &[Self],
+        nodata: Option<Self>,
+        anchor: f64,
+        cnt: &mut usize,
+        sd: &mut [f64; 2],
+        s2: &mut [f64; 2],
+        mn: &mut f64,
+        mx: &mut f64,
+    ) {
+        match nodata {
+            Some(marker) => accumulate_shifted_unit_scalar(
+                slice,
+                |v: Self| v.is_valid(Some(marker)),
+                anchor,
+                cnt,
+                sd,
+                s2,
+                mn,
+                mx,
+            ),
+            None => accumulate_shifted_unit_scalar(
+                slice,
+                |v: Self| v.is_valid(None),
+                anchor,
+                cnt,
+                sd,
+                s2,
+                mn,
+                mx,
+            ),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn accumulate_shifted_unit_scalar<T: SimdSpanAccumulate>(
+    slice: &[T],
+    is_valid: impl Fn(T) -> bool + Copy,
+    anchor: f64,
+    cnt: &mut usize,
+    sd: &mut [f64; 2],
+    s2: &mut [f64; 2],
+    mn: &mut f64,
+    mx: &mut f64,
+) {
+    let mut local_cnt = 0usize;
+    let mut sd0 = sd[0];
+    let mut sd1 = sd[1];
+    let mut s2_0 = s2[0];
+    let mut s2_1 = s2[1];
+    let mut lmn = *mn;
+    let mut lmx = *mx;
+    let (chunks, rem) = slice.as_chunks::<4>();
+    for c in chunks {
+        let ok0 = is_valid(c[0]);
+        let ok1 = is_valid(c[1]);
+        let ok2 = is_valid(c[2]);
+        let ok3 = is_valid(c[3]);
+        if ok0 & ok1 & ok2 & ok3 {
+            let v0 = c[0].to_f64_val();
+            let v1 = c[1].to_f64_val();
+            let v2 = c[2].to_f64_val();
+            let v3 = c[3].to_f64_val();
+            let d0 = v0 - anchor;
+            let d1 = v1 - anchor;
+            let d2 = v2 - anchor;
+            let d3 = v3 - anchor;
+            sd0 += d0 + d2;
+            sd1 += d1 + d3;
+            s2_0 += d0 * d0 + d2 * d2;
+            s2_1 += d1 * d1 + d3 * d3;
+            lmn = lmn.min(v0.min(v1).min(v2.min(v3)));
+            lmx = lmx.max(v0.max(v1).max(v2.max(v3)));
+            local_cnt += 4;
+        } else if ok0 | ok1 | ok2 | ok3 {
+            for &raw in c {
+                if is_valid(raw) {
+                    let v = raw.to_f64_val();
+                    let d = v - anchor;
+                    sd0 += d;
+                    s2_0 += d * d;
+                    lmn = lmn.min(v);
+                    lmx = lmx.max(v);
+                    local_cnt += 1;
+                }
+            }
+        }
+    }
+    for &raw in rem {
+        if is_valid(raw) {
+            let v = raw.to_f64_val();
+            let d = v - anchor;
+            sd0 += d;
+            s2_0 += d * d;
+            lmn = lmn.min(v);
+            lmx = lmx.max(v);
+            local_cnt += 1;
+        }
+    }
+    *cnt += local_cnt;
+    sd[0] = sd0;
+    sd[1] = sd1;
+    s2[0] = s2_0;
+    s2[1] = s2_1;
+    *mn = lmn;
+    *mx = lmx;
 }
 
 // =========================================================================
@@ -28,6 +141,22 @@ impl SimdSpanAccumulate for f32 {
         PixelValidity::new(nodata).is_valid(self)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn accumulate_shifted_unit(
+        slice: &[Self],
+        nodata: Option<Self>,
+        anchor: f64,
+        cnt: &mut usize,
+        sd: &mut [f64; 2],
+        s2: &mut [f64; 2],
+        mn: &mut f64,
+        mx: &mut f64,
+    ) {
+        accumulate_shifted_unit_f32_neon(slice, nodata, anchor, cnt, sd, s2, mn, mx);
+    }
+
     fn accumulate_span(slice: &[Self], nodata: Option<Self>) -> ContinuousAccumulator {
         if slice.is_empty() {
             return ContinuousAccumulator::default();
@@ -40,6 +169,143 @@ impl SimdSpanAccumulate for f32 {
             Some(nd) => accumulate_span_f32_by(slice, move |v| {
                 v.is_finite() && v != nd && (v - nd).abs() >= 1e-6
             }),
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn accumulate_shifted_unit_f32_neon(
+    slice: &[f32],
+    nodata: Option<f32>,
+    anchor: f64,
+    cnt: &mut usize,
+    sd: &mut [f64; 2],
+    s2: &mut [f64; 2],
+    mn: &mut f64,
+    mx: &mut f64,
+) {
+    use std::arch::aarch64::*;
+    let (chunks, rem) = slice.as_chunks::<4>();
+    let finite_nd = nodata.filter(|v| v.is_finite());
+    if !chunks.is_empty() {
+        // SAFETY: `aarch64` always provides NEON; each chunk is `[f32; 4]` (16 bytes),
+        // and `sd`/`s2` are `[f64; 2]` (16 bytes).
+        unsafe {
+            let abs_mask = vdupq_n_u32(0x7fff_ffff);
+            let exp_inf = vdupq_n_u32(0x7f80_0000);
+            let vanchor = vdupq_n_f64(anchor);
+            let mut vsd = vld1q_f64(sd.as_ptr());
+            let mut vs2 = vld1q_f64(s2.as_ptr());
+            let mut vmn = vdupq_n_f64(*mn);
+            let mut vmx = vdupq_n_f64(*mx);
+            let mut local_cnt = 0usize;
+
+            match finite_nd {
+                Some(nd_val) => {
+                    let vnd = vdupq_n_f32(nd_val);
+                    let veps = vdupq_n_f32(1e-6);
+                    for c in chunks {
+                        let v = vld1q_f32(c.as_ptr());
+                        let finite =
+                            vcltq_u32(vandq_u32(vreinterpretq_u32_f32(v), abs_mask), exp_inf);
+                        let not_nd = vcgeq_f32(vabdq_f32(v, vnd), veps);
+                        let ok = vandq_u32(finite, not_nd);
+                        if vminvq_u32(ok) != 0 {
+                            let vlo = vcvt_f64_f32(vget_low_f32(v));
+                            let vhi = vcvt_high_f64_f32(v);
+                            let dlo = vsubq_f64(vlo, vanchor);
+                            let dhi = vsubq_f64(vhi, vanchor);
+                            vsd = vaddq_f64(vsd, vaddq_f64(dlo, dhi));
+                            vs2 = vfmaq_f64(vs2, dlo, dlo);
+                            vs2 = vfmaq_f64(vs2, dhi, dhi);
+                            vmn = vminq_f64(vmn, vminq_f64(vlo, vhi));
+                            vmx = vmaxq_f64(vmx, vmaxq_f64(vlo, vhi));
+                            local_cnt += 4;
+                        } else if vmaxvq_u32(ok) != 0 {
+                            let mut s0 = vgetq_lane_f64::<0>(vsd);
+                            let mut q0 = vgetq_lane_f64::<0>(vs2);
+                            let mut lmn = vgetq_lane_f64::<0>(vmn).min(vgetq_lane_f64::<1>(vmn));
+                            let mut lmx = vgetq_lane_f64::<0>(vmx).max(vgetq_lane_f64::<1>(vmx));
+                            for &raw in c {
+                                if raw.is_finite() & ((raw - nd_val).abs() >= 1e-6) {
+                                    let vf = raw as f64;
+                                    let d = vf - anchor;
+                                    s0 += d;
+                                    q0 += d * d;
+                                    lmn = lmn.min(vf);
+                                    lmx = lmx.max(vf);
+                                    local_cnt += 1;
+                                }
+                            }
+                            vsd = vsetq_lane_f64::<0>(s0, vsd);
+                            vs2 = vsetq_lane_f64::<0>(q0, vs2);
+                            vmn = vdupq_n_f64(lmn);
+                            vmx = vdupq_n_f64(lmx);
+                        }
+                    }
+                }
+                None => {
+                    for c in chunks {
+                        let v = vld1q_f32(c.as_ptr());
+                        let ok = vcltq_u32(vandq_u32(vreinterpretq_u32_f32(v), abs_mask), exp_inf);
+                        if vminvq_u32(ok) != 0 {
+                            let vlo = vcvt_f64_f32(vget_low_f32(v));
+                            let vhi = vcvt_high_f64_f32(v);
+                            let dlo = vsubq_f64(vlo, vanchor);
+                            let dhi = vsubq_f64(vhi, vanchor);
+                            vsd = vaddq_f64(vsd, vaddq_f64(dlo, dhi));
+                            vs2 = vfmaq_f64(vs2, dlo, dlo);
+                            vs2 = vfmaq_f64(vs2, dhi, dhi);
+                            vmn = vminq_f64(vmn, vminq_f64(vlo, vhi));
+                            vmx = vmaxq_f64(vmx, vmaxq_f64(vlo, vhi));
+                            local_cnt += 4;
+                        } else if vmaxvq_u32(ok) != 0 {
+                            let mut s0 = vgetq_lane_f64::<0>(vsd);
+                            let mut q0 = vgetq_lane_f64::<0>(vs2);
+                            let mut lmn = vgetq_lane_f64::<0>(vmn).min(vgetq_lane_f64::<1>(vmn));
+                            let mut lmx = vgetq_lane_f64::<0>(vmx).max(vgetq_lane_f64::<1>(vmx));
+                            for &raw in c {
+                                if raw.is_finite() {
+                                    let vf = raw as f64;
+                                    let d = vf - anchor;
+                                    s0 += d;
+                                    q0 += d * d;
+                                    lmn = lmn.min(vf);
+                                    lmx = lmx.max(vf);
+                                    local_cnt += 1;
+                                }
+                            }
+                            vsd = vsetq_lane_f64::<0>(s0, vsd);
+                            vs2 = vsetq_lane_f64::<0>(q0, vs2);
+                            vmn = vdupq_n_f64(lmn);
+                            vmx = vdupq_n_f64(lmx);
+                        }
+                    }
+                }
+            }
+
+            vst1q_f64(sd.as_mut_ptr(), vsd);
+            vst1q_f64(s2.as_mut_ptr(), vs2);
+            *mn = vgetq_lane_f64::<0>(vmn).min(vgetq_lane_f64::<1>(vmn));
+            *mx = vgetq_lane_f64::<0>(vmx).max(vgetq_lane_f64::<1>(vmx));
+            *cnt += local_cnt;
+        }
+    }
+    for &raw in rem {
+        let valid = match finite_nd {
+            Some(nd_val) => raw.is_finite() & ((raw - nd_val).abs() >= 1e-6),
+            None => raw.is_finite(),
+        };
+        if valid {
+            let v = raw as f64;
+            let d = v - anchor;
+            sd[0] += d;
+            s2[0] += d * d;
+            *mn = (*mn).min(v);
+            *mx = (*mx).max(v);
+            *cnt += 1;
         }
     }
 }
