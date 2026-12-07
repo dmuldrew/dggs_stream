@@ -1374,6 +1374,50 @@ fn wrapped_windows_hold_only_the_chunks_the_planner_counts() {
 /// A small `decode_budget_bytes` caps the chunk rows every window reads (native windows
 /// at their sample size, several bands at the widened `f64` size), and the scan's
 /// cells match the default budget's.
+/// With no interpolation margin and one chunk row in the decode budget, nearest-
+/// neighbour blocks stop at chunk-row boundaries as overlay blocks do: a block across
+/// one would hold two chunk rows and fall back from prefetch.
+#[test]
+fn nearest_blocks_stay_within_one_chunk_row_on_a_one_row_budget() {
+    use crate::transfer::Interpolation;
+
+    let raster = geographic_multi_strip_raster(128, 96, 32, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::from_single_reader(
+            GeoTiffStreamReader::open(raster.path()).unwrap(),
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let tile = &mosaic.tiles[0];
+    let chunk_height = tile.reader.chunk_layout.chunk_height;
+    let budget = window_bytes_per_chunk_row(tile, 1) + tile.reader.decoded_chunk_bytes();
+    let mut straddlers_possible = false;
+    for res in [10u8, 12] {
+        let mut config = MultiResolutionConfig::single(res);
+        config.transfer = TransferMode::Interpolate(Interpolation::Nearest);
+        config.decode_budget_bytes = budget;
+        let stream = TransferStream::<Vec<ContinuousAccumulator>>::new_bands(
+            mosaic.clone(),
+            &config,
+            vec![1],
+        )
+        .unwrap();
+        for block in &stream.blocks {
+            let rows = block.rows.len() as u32;
+            straddlers_possible |= rows > 1 && !chunk_height.is_multiple_of(rows);
+            assert_eq!(
+                block.rows.start / chunk_height,
+                (block.rows.end - 1) / chunk_height,
+                "res {res}: rows {:?} cross a chunk row",
+                block.rows
+            );
+        }
+    }
+    assert!(straddlers_possible, "no block height leaves a remainder");
+}
+
 #[test]
 fn windows_are_planned_within_the_decode_budget() {
     use crate::transfer::Interpolation;

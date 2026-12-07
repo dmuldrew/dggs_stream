@@ -487,9 +487,13 @@ pub(super) fn plan_tile(
         } else {
             (block_pixels.floor() as u32).clamp(1, width)
         };
+        // Blocks whose windows start on their first row (overlay, and interpolation
+        // without a margin) stop at chunk rows, so each reads one chunk row and the
+        // prefetcher can serve it.
+        let clip_to_chunk_rows = overlay || (interp && row_margin == 0);
         let mut row = 0;
         while row < height {
-            let row_end = if overlay && rows < chunk_height {
+            let row_end = if clip_to_chunk_rows && rows < chunk_height {
                 let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
                 (row + rows).min(next_chunk_row).min(height)
             } else {

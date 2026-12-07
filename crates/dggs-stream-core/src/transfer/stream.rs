@@ -1016,7 +1016,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
             window_cols.cols.clone(),
             method.margin().saturating_add(1),
             false,
+            // Wrapped taps reach across the seam modulo the width; run expansion is linear.
             self.sampling.is_single_point()
+                && !window_cols.wraps
                 && window_cols.gap.is_none()
                 && shared_bounds.is_empty()
                 && context_bounds.is_empty(),
