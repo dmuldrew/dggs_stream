@@ -45,7 +45,8 @@ use geometry::{
 use planning::{
     interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
     plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, spawn_run_prefetcher,
-    widened_window_bytes, window_bytes_per_chunk_row, PrefetchSettings, WindowCols,
+    widened_window_bytes, window_bytes_per_chunk_row, BlockLayout, BlockNeighbors,
+    PrefetchSettings, WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
@@ -299,6 +300,8 @@ pub struct TransferStream<A: TransferAccumulator> {
     /// Bins of a binned histogram scan: a value's class is the index of its bin.
     histogram_bins: Option<Arc<crate::histogram::HistogramBins>>,
     blocks: Vec<Block>,
+    /// Neighbor and completion lookups over `blocks`, built on first use.
+    block_layout: Option<BlockLayout>,
     /// `horizon[i]`: the northernmost latitude any cell of blocks `i..` can reach.
     horizon: Vec<f64>,
     next_block: usize,
@@ -424,6 +427,28 @@ impl<A: TransferAccumulator> TransferStream<A> {
         );
         let grid = config.grid;
         let resolutions = config.resolutions.clone();
+        let res_count = resolutions.len();
+        let nested_rollup_finest = (res_count > 1
+            && super::nested_overlay_rollup(grid, mode, A::CATEGORICAL)
+            && A::NESTED_ROLLUP
+            && A::SUPPORTS_MERGE
+            && !resolutions
+                .iter()
+                .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM))
+        .then(|| {
+            let mut sorted = resolutions.clone();
+            sorted.sort_unstable();
+            let all_distinct = sorted.windows(2).all(|w| w[0] != w[1]);
+            all_distinct.then(|| {
+                resolutions
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|&(_, &r)| r)
+                    .map(|(idx, _)| idx)
+            })
+        })
+        .flatten()
+        .flatten();
         let mut blocks = Vec::new();
         if !resolutions.is_empty() {
             let finest_res = resolutions.iter().copied().max().unwrap_or(0);
@@ -431,6 +456,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let any_coarse = resolutions
                 .iter()
                 .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
+            // Column bands only pay off when cells away from a seam can still emit
+            // directly: a coverage filter, nested rollup or several tiles keep every cell
+            // pending until the last band of a chunk row, which defeats the memory bound.
+            // Inclusive mean bounds compare a sum whose rounding depends on the band
+            // shape, so they keep the full-width (row-order) reduction too.
             let allow_col_split = !any_coarse
                 && A::SUPPORTS_MERGE
                 && matches!(
@@ -439,7 +469,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         mass_preserve: false,
                         ..
                     } | TransferMode::Interpolate(_)
-                );
+                )
+                && mosaic.tiles.len() == 1
+                && nested_rollup_finest.is_none()
+                && !config.valid_coverage_threshold.is_some_and(|t| t > 0.0)
+                && config.min_mean.is_none()
+                && config.max_mean.is_none();
             for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
                 plan_tile(
                     grid,
@@ -498,28 +533,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
             };
             horizon[i] = horizon[i + 1].max(reach);
         }
-        let res_count = resolutions.len();
-        let nested_rollup_finest = (res_count > 1
-            && super::nested_overlay_rollup(grid, mode, A::CATEGORICAL)
-            && A::NESTED_ROLLUP
-            && A::SUPPORTS_MERGE
-            && !resolutions
-                .iter()
-                .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM))
-        .then(|| {
-            let mut sorted = resolutions.clone();
-            sorted.sort_unstable();
-            let all_distinct = sorted.windows(2).all(|w| w[0] != w[1]);
-            all_distinct.then(|| {
-                resolutions
-                    .iter()
-                    .enumerate()
-                    .max_by_key(|&(_, &r)| r)
-                    .map(|(idx, _)| idx)
-            })
-        })
-        .flatten()
-        .flatten();
         Ok(Self {
             mosaic,
             grid,
@@ -564,6 +577,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             remapper: config.remapper.clone(),
             histogram_bins,
             blocks,
+            block_layout: None,
             horizon,
             next_block: 0,
             decode_workers: config.decode_workers,
@@ -593,6 +607,30 @@ impl<A: TransferAccumulator> TransferStream<A> {
             #[cfg(test)]
             overlay_passes: 0,
         })
+    }
+
+    /// The plan's neighbor and completion lookups, built once on first use (after any
+    /// test has finished editing `blocks`).
+    fn layout(&mut self) -> &BlockLayout {
+        if self
+            .block_layout
+            .as_ref()
+            .is_none_or(|l| l.row_floor.len() != self.blocks.len())
+        {
+            self.block_layout = Some(BlockLayout::new(&self.blocks));
+        }
+        self.block_layout.as_ref().expect("built above")
+    }
+
+    /// Run a serialization step under this stream's `aggregation_workers` budget:
+    /// `f` receives whether it may use Rayon, and runs on the dedicated pool when one
+    /// is configured.
+    pub(crate) fn run_serialize<R: Send>(&self, f: impl FnOnce(bool) -> R + Send) -> R {
+        match &self.overlap_parallelism {
+            _ if !self.overlap_parallelism.can_run_parallel() => f(false),
+            OverlapParallelism::Dedicated(pool) => pool.install(|| f(true)),
+            _ => f(true),
+        }
     }
 
     /// Whether every cell has been drained.
@@ -1016,7 +1054,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
             window_cols.cols.clone(),
             method.margin().saturating_add(1),
             false,
+            // Wrapped taps reach across the seam modulo the width; run expansion is linear.
             self.sampling.is_single_point()
+                && !window_cols.wraps
                 && window_cols.gap.is_none()
                 && shared_bounds.is_empty()
                 && context_bounds.is_empty(),
@@ -1170,6 +1210,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
         {
             self.overlay_passes += 1;
         }
+        let BlockNeighbors {
+            above: any_above,
+            below: any_below,
+            left: any_left,
+            right: any_right,
+            overlaps: overlaps_other,
+        } = self.layout().neighbors[block_idx];
         let resolution = self.resolutions[res_idx];
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
@@ -1440,36 +1487,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let use_parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
                 && rayon::current_thread_index().is_none()
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
-            let mut any_above = false;
-            let mut any_below = false;
-            let mut any_left = false;
-            let mut any_right = false;
-            let mut overlaps_other = false;
-            for (i, other) in self.blocks.iter().enumerate() {
-                if i == block_idx || other.tile != block.tile {
-                    continue;
-                }
-                if other.rows.start < block.rows.end
-                    && other.rows.end > block.rows.start
-                    && other.cols.start < block.cols.end
-                    && other.cols.end > block.cols.start
-                {
-                    overlaps_other = true;
-                    break;
-                }
-                if other.rows.start < block.rows.start {
-                    any_above = true;
-                }
-                if other.rows.end > block.rows.end {
-                    any_below = true;
-                }
-                if other.cols.start < block.cols.start {
-                    any_left = true;
-                }
-                if other.cols.end > block.cols.end {
-                    any_right = true;
-                }
-            }
             let cols_start = i64::from(block.cols.start);
             let cols_end = i64::from(block.cols.end);
             // Cells wholly inside a single isolated block rectangle on a single-tile
@@ -1909,14 +1926,16 @@ impl<A: TransferAccumulator> TransferStream<A> {
     /// Move the cells no later pixel can reach from `pending` to the output.
     fn finish_cells(&mut self, block: &Block) {
         let last_overall = self.next_block >= self.blocks.len();
-        let end = i64::from(
-            self.blocks[self.next_block..]
-                .iter()
-                .take_while(|b| b.tile == block.tile)
-                .map(|b| b.rows.start)
-                .min()
-                .unwrap_or(block.rows.end),
-        );
+        let next_block = self.next_block;
+        let same_tile_next = self
+            .blocks
+            .get(next_block)
+            .is_some_and(|b| b.tile == block.tile);
+        let end = i64::from(if same_tile_next {
+            self.layout().row_floor[next_block]
+        } else {
+            block.rows.end
+        });
         if let Some(finest_idx) = self.nested_rollup_finest {
             self.finish_resolution_cells(finest_idx, block, last_overall, end, true);
         }

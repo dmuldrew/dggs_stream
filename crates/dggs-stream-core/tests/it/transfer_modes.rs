@@ -709,6 +709,36 @@ fn categorical_transfers_keep_class_codes() {
     }
 }
 
+/// UInt64 class codes above `i64::MAX` saturate to `i64::MAX` when a pixel is read
+/// through the general overlay worker (short or fractional spans). The specialized
+/// single-chunk worker must not silently drop those cells instead.
+#[test]
+fn categorical_overlay_keeps_fractional_uint64_codes_above_i64_max() {
+    const CODE: u64 = 1 << 63;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_tempfile(|_, _| CODE);
+    for grid in GridKind::ALL {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let cfg = config(grid, matched(grid, -2), TransferMode::OVERLAY);
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+        let mut cells = BTreeMap::new();
+        while streamer
+            .drain_completed_into(500, |_, rec| {
+                cells.insert(rec.cell_id, rec.accumulator);
+            })
+            .unwrap()
+            > 0
+        {}
+        assert!(
+            cells.values().any(|a| a.total_count.fract() != 0.0),
+            "{grid}: fractionally covered cells were dropped"
+        );
+        assert!(cells.values().all(|a| a.majority().0 == i64::MAX), "{grid}");
+    }
+}
+
 #[test]
 fn transfer_modes_refuse_options_of_the_centre_kernel() {
     let (_tmp, path) = TestGeoTiffBuilder::new(8, 8)
@@ -3259,6 +3289,65 @@ fn interpolate_wraps_samples_and_taps_across_a_global_seam() {
                 assert!(seam.iter().all(|&n| n > 0), "{what}: no seam cells");
             }
         }
+    }
+}
+
+/// On a 360° raster whose only data is the last column (a one-column tile), bilinear
+/// taps of cells just west of the seam wrap to that column: NoData pruning must not
+/// drop those cells. The same raster rotated by half a turn holds that column in its
+/// interior and gives the expected cells independently of any wrapping.
+#[test]
+fn interpolate_pruning_keeps_cells_fed_across_the_seam() {
+    // 353 columns in 16-pixel tiles leave a one-column tile at the east edge.
+    const WIDTH: u32 = 353;
+    let pixel = 360.0 / f64::from(WIDTH);
+    let target = -180.0 + (f64::from(WIDTH) - 0.5) * pixel;
+    let dir = tempfile::tempdir().unwrap();
+    let raster = |west: f64| {
+        let path = dir.path().join(format!("edge{west}.tif"));
+        let crs = crate::helpers::Crs::Geographic {
+            lon: west,
+            lat: 2.0,
+            pixel_deg: pixel,
+        };
+        let field = move |col: u32, _row: u32| {
+            let lon = west + (f64::from(col) + 0.5) * pixel;
+            if ((lon - target).rem_euclid(360.0) + 1e-9) % 360.0 < 2e-9 {
+                5.0f32
+            } else {
+                -9999.0
+            }
+        };
+        // A thin equatorial strip, so cells can be far smaller than a pixel.
+        crate::helpers::write_tiled(&path, (WIDTH, 4), (16, 4), crs, "-9999", field);
+        path
+    };
+    let seam = raster(-180.0);
+    let interior = raster(-180.0 + 176.0 * pixel);
+    for grid in [GridKind::H3, GridKind::Healpix] {
+        let res = if grid == GridKind::H3 { 5 } else { 9 };
+        let cfg = config(
+            grid,
+            res,
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        );
+        let a = scan(&seam, &cfg);
+        let b = scan(&interior, &cfg);
+        let beyond = |cells: &BTreeMap<u64, ContinuousAccumulator>| {
+            cells
+                .keys()
+                .filter(|&&c| grid.center_lat_lng(c).unwrap().1 < -179.0)
+                .count()
+        };
+        assert!(beyond(&b) > 0, "{grid}: no cells beyond the seam");
+        assert_eq!(beyond(&a), beyond(&b), "{grid}: cells beyond the seam");
+        assert!(
+            a.keys().eq(b.keys()),
+            "{grid}: {} vs {} cells",
+            a.len(),
+            b.len()
+        );
+        assert!(a.values().all(|x| (x.mean() - 5.0).abs() < 1e-9), "{grid}");
     }
 }
 
