@@ -292,9 +292,11 @@ impl PartitionedBatchReader {
                     })?;
                 self.finished = n == 0;
                 if !records.is_empty() {
-                    let batch = RecordBatch::from_continuous_records_with(
-                        *grid, policy, &records, quantiles, projection,
-                    )?;
+                    let batch = streamer.run_serialize(|parallel| {
+                        RecordBatch::from_continuous_records_with_parallel(
+                            *grid, policy, &records, quantiles, projection, parallel,
+                        )
+                    })?;
                     let states = ColumnArray::Binary {
                         values: states,
                         validity: Some(validity),
@@ -329,17 +331,22 @@ impl PartitionedBatchReader {
                 let policy = streamer.output_policy();
                 let finals = (!records.is_empty())
                     .then(|| {
-                        RecordBatch::from_continuous_records_with(
-                            grid, &policy, &records, quantiles, projection,
-                        )
+                        streamer.run_serialize(|parallel| {
+                            RecordBatch::from_continuous_records_with_parallel(
+                                grid, &policy, &records, quantiles, projection, parallel,
+                            )
+                        })
                     })
                     .transpose()?;
                 let partials = (!partials.is_empty())
                     .then(|| {
-                        RecordBatch::from_continuous_records_with(
-                            grid, &policy, &partials, quantiles, projection,
-                        )
-                        .map(|b| (b, states))
+                        streamer
+                            .run_serialize(|parallel| {
+                                RecordBatch::from_continuous_records_with_parallel(
+                                    grid, &policy, &partials, quantiles, projection, parallel,
+                                )
+                            })
+                            .map(|b| (b, states))
                     })
                     .transpose()?;
                 (finals, partials)
@@ -366,17 +373,22 @@ impl PartitionedBatchReader {
                 let policy = streamer.output_policy();
                 let finals = (!records.is_empty())
                     .then(|| {
-                        RecordBatch::from_categorical_wide_records_with(
-                            grid, &policy, &records, projection,
-                        )
+                        streamer.run_serialize(|parallel| {
+                            RecordBatch::from_categorical_wide_records_hist_parallel(
+                                grid, &policy, None, &records, projection, parallel,
+                            )
+                        })
                     })
                     .transpose()?;
                 let partials = (!partials.is_empty())
                     .then(|| {
-                        RecordBatch::from_categorical_wide_records_with(
-                            grid, &policy, &partials, projection,
-                        )
-                        .map(|b| (b, states))
+                        streamer
+                            .run_serialize(|parallel| {
+                                RecordBatch::from_categorical_wide_records_hist_parallel(
+                                    grid, &policy, None, &partials, projection, parallel,
+                                )
+                            })
+                            .map(|b| (b, states))
                     })
                     .transpose()?;
                 (finals, partials)

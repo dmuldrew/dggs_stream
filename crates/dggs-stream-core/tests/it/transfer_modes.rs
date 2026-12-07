@@ -709,6 +709,36 @@ fn categorical_transfers_keep_class_codes() {
     }
 }
 
+/// UInt64 class codes above `i64::MAX` saturate to `i64::MAX` when a pixel is read
+/// through the general overlay worker (short or fractional spans). The specialized
+/// single-chunk worker must not silently drop those cells instead.
+#[test]
+fn categorical_overlay_keeps_fractional_uint64_codes_above_i64_max() {
+    const CODE: u64 = 1 << 63;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_tempfile(|_, _| CODE);
+    for grid in GridKind::ALL {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let cfg = config(grid, matched(grid, -2), TransferMode::OVERLAY);
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+        let mut cells = BTreeMap::new();
+        while streamer
+            .drain_completed_into(500, |_, rec| {
+                cells.insert(rec.cell_id, rec.accumulator);
+            })
+            .unwrap()
+            > 0
+        {}
+        assert!(
+            cells.values().any(|a| a.total_count.fract() != 0.0),
+            "{grid}: fractionally covered cells were dropped"
+        );
+        assert!(cells.values().all(|a| a.majority().0 == i64::MAX), "{grid}");
+    }
+}
+
 #[test]
 fn transfer_modes_refuse_options_of_the_centre_kernel() {
     let (_tmp, path) = TestGeoTiffBuilder::new(8, 8)
