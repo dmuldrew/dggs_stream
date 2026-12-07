@@ -1281,26 +1281,39 @@ fn test_pmtiles_coarse_zoom_parent_aggregates_all_children() {
     };
     assert!((stddev - (5600.0_f64 / 13.0).sqrt()).abs() < 1e-10);
 
-    // Header bounds must cover the overview parent polygon, not just the detail cells.
-    let header_deg =
-        |off: usize| i32::from_le_bytes(full[off..off + 4].try_into().unwrap()) as f64 / 1e7;
-    let (min_lon, min_lat, max_lon, max_lat) = (
-        header_deg(102),
-        header_deg(106),
-        header_deg(110),
-        header_deg(114),
-    );
-    for v in expected_parent.boundary().iter() {
+    // Header bounds cover the detail cells, not the much larger res-0 overview
+    // parent: clients fit their camera to the header bounds.
+    let check_header_bounds = |archive: &[u8], label: &str| {
+        let deg =
+            |off: usize| i32::from_le_bytes(archive[off..off + 4].try_into().unwrap()) as f64 / 1e7;
+        let (min_lon, min_lat, max_lon, max_lat) = (deg(102), deg(106), deg(110), deg(114));
+        let inside = |lng: f64, lat: f64| {
+            lng >= min_lon - 1e-6
+                && lng <= max_lon + 1e-6
+                && lat >= min_lat - 1e-6
+                && lat <= max_lat + 1e-6
+        };
+        for c in &children {
+            for v in c.boundary().iter() {
+                assert!(
+                    inside(v.lng(), v.lat()),
+                    "{label}: detail vertex ({}, {}) outside header bbox \
+                     [{min_lon}, {min_lat}, {max_lon}, {max_lat}]",
+                    v.lng(),
+                    v.lat()
+                );
+            }
+        }
         assert!(
-            v.lng() >= min_lon - 1e-6
-                && v.lng() <= max_lon + 1e-6
-                && v.lat() >= min_lat - 1e-6
-                && v.lat() <= max_lat + 1e-6,
-            "overview vertex ({}, {}) outside header bbox [{min_lon}, {min_lat}, {max_lon}, {max_lat}]",
-            v.lng(),
-            v.lat()
+            expected_parent
+                .boundary()
+                .iter()
+                .any(|v| !inside(v.lng(), v.lat())),
+            "{label}: header bbox [{min_lon}, {min_lat}, {max_lon}, {max_lat}] \
+             must not grow to the overview parent"
         );
-    }
+    };
+    check_header_bounds(&full, "continuous");
 
     // 2. Categorical: child 0 has class 1 (count 1), children 1..7 have class 2 (count 10 each -> 60 total)
     // If only child 0 were used, majority would be 1 and count would be 1.0; merged parent has majority 2 and count 61.0!
@@ -1350,23 +1363,8 @@ fn test_pmtiles_coarse_zoom_parent_aggregates_all_children() {
     assert_eq!(props["majority"], MvtValue::Int(2));
     assert_eq!(props["majority_fraction"], MvtValue::Double(60.0 / 61.0));
 
-    // The categorical tiler shares the overview bounds accumulator: its header
-    // bounds must cover the overview parent polygon too.
-    let cat_deg =
-        |off: usize| i32::from_le_bytes(cat_full[off..off + 4].try_into().unwrap()) as f64 / 1e7;
-    let (min_lon, min_lat, max_lon, max_lat) =
-        (cat_deg(102), cat_deg(106), cat_deg(110), cat_deg(114));
-    for v in expected_parent.boundary().iter() {
-        assert!(
-            v.lng() >= min_lon - 1e-6
-                && v.lng() <= max_lon + 1e-6
-                && v.lat() >= min_lat - 1e-6
-                && v.lat() <= max_lat + 1e-6,
-            "categorical overview vertex ({}, {}) outside header bbox [{min_lon}, {min_lat}, {max_lon}, {max_lat}]",
-            v.lng(),
-            v.lat()
-        );
-    }
+    // The categorical tiler shares the overview code: same header bounds rule.
+    check_header_bounds(&cat_full, "categorical");
 }
 
 #[test]
