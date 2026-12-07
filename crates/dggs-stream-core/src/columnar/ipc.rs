@@ -298,7 +298,17 @@ where
 
     let mut total_rows = 0usize;
     for batch_res in batches {
-        let batch = batch_res?;
+        let batch = match batch_res {
+            Ok(batch) => batch,
+            Err(err) => {
+                // Hand the header and every completed batch to the writer, as an
+                // unstaged writer would have, but leave out the end-of-stream marker
+                // so readers still see the stream as truncated.
+                out.flush_staging()?;
+                out.writer.flush()?;
+                return Err(err);
+            }
+        };
         if batch.num_rows == 0 {
             continue;
         }
@@ -582,6 +592,24 @@ mod tests {
         let (out_schema, out_batches) = read_ipc_stream(&mut cursor).expect("read ipc");
         assert_eq!(*out_schema, *schema);
         assert_eq!(out_batches, vec![batch.clone()]);
+
+        // A producer error after a completed batch still leaves that batch readable,
+        // followed by a truncated stream (no end-of-stream marker).
+        let mut buf = Vec::new();
+        let err = write_ipc_stream(
+            &mut buf,
+            &schema,
+            vec![
+                Ok(batch.clone()),
+                Err(DggsStreamError::InvalidParameter("corrupt strip".into())),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("corrupt strip"), "{err}");
+        let mut cursor = std::io::Cursor::new(buf);
+        let mut reader = IpcStreamReader::new(&mut cursor).expect("header written");
+        assert_eq!(reader.next().unwrap().unwrap(), batch);
+        assert!(matches!(reader.next(), Some(Err(_))));
 
         let mut jsonl_buf = Vec::new();
         let jrows = write_jsonl_stream(&mut jsonl_buf, vec![Ok(batch)]).expect("write jsonl");

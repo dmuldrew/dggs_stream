@@ -1907,6 +1907,212 @@ fn direct_overlay_emits_interior_and_seam_cells_in_block_order() {
     }
 }
 
+fn pre_349_cells_in_bbox(
+    grid: GridKind,
+    bbox: [f64; 4],
+    resolution: u8,
+    mode: ContainmentMode,
+) -> Result<Vec<u64>> {
+    let [west, south, east, north] = bbox;
+    let spans: Vec<(f64, f64)> = if west <= east {
+        vec![(west, east)]
+    } else {
+        vec![(west, 180.0), (-180.0, east)]
+    };
+    let a5_native = grid.spec().polygon_fill == PolygonFill::A5Native;
+    let max_lon_span = if a5_native {
+        geometry::a5_fill_lon_span(grid, south, north, resolution)
+    } else {
+        MAX_FILL_LON_SPAN
+    };
+    let max_lat_span = if a5_native {
+        geometry::a5_fill_lat_span(grid, resolution)
+    } else {
+        f64::INFINITY
+    };
+    let lat_slices = ((north - south) / max_lat_span).ceil().max(1.0) as u64;
+    if a5_native {
+        let lon_total: f64 = spans.iter().map(|(w, e)| e - w).sum();
+        let total = ((lon_total / max_lon_span).ceil().max(1.0) as u64).saturating_mul(lat_slices);
+        if total > geometry::MAX_A5_FILL_SLICES {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "transfer: a block of the raster needs {total} A5 fill slices at \
+                 resolution {resolution} (limit {}); use a coarser resolution",
+                geometry::MAX_A5_FILL_SLICES
+            )));
+        }
+    }
+    let max_seg_deg = if a5_native {
+        let tol = (0.05 * (north - south))
+            .min(0.05 * grid.spec().max_cell_radius_deg(resolution))
+            .max(1e-5);
+        (tol / geometry::A5_CHORD_SAGITTA_COEFF).sqrt()
+    } else {
+        0.0
+    };
+    let mut cells = Vec::new();
+    let mut part = Vec::new();
+    for (span_west, span_east) in spans {
+        let slices = ((span_east - span_west) / max_lon_span).ceil().max(1.0) as u32;
+        for (slice, lat_slice) in (0..slices).flat_map(|i| (0..lat_slices).map(move |j| (i, j))) {
+            let w = span_west + (span_east - span_west) * f64::from(slice) / f64::from(slices);
+            let e = span_west + (span_east - span_west) * f64::from(slice + 1) / f64::from(slices);
+            let (south, north) = (
+                south + (north - south) * lat_slice as f64 / lat_slices as f64,
+                south + (north - south) * (lat_slice + 1) as f64 / lat_slices as f64,
+            );
+            if e - w < 1e-12 || north - south < 1e-12 {
+                continue;
+            }
+            // A cell that holds the whole rectangle has neither its centre nor an edge
+            // crossing in it, so the fill can miss it; the rectangle's corners are in it.
+            if mode == ContainmentMode::Covers {
+                for (lon, lat) in [(w, south), (e, south), (e, north), (w, north)] {
+                    cells.extend(grid.cell_at(lat, lon, resolution));
+                }
+            }
+            // A5 connects polygon vertices along great-circle arcs rather than parallels.
+            // Densify and slightly pad north/south by the residual chord sagitta so wide,
+            // thin strips do not bow inside the target parallel band.
+            let (wkb_south, wkb_north, lon_segments) = if a5_native {
+                let lon_segments = ((e - w) / max_seg_deg).ceil().clamp(1.0, 256.0) as usize;
+                let actual_seg_deg = (e - w) / (lon_segments as f64);
+                let sagitta = geometry::A5_CHORD_SAGITTA_COEFF * actual_seg_deg * actual_seg_deg;
+                (
+                    (south - sagitta).max(-90.0),
+                    (north + sagitta).min(90.0),
+                    lon_segments,
+                )
+            } else {
+                (south, north, 1)
+            };
+            let fill_result = if grid.spec().polygon_fill == PolygonFill::NestedDescent {
+                crate::polygon_fill::fill_nested_grid_rect(
+                    grid,
+                    [w, wkb_south, e, wkb_north],
+                    resolution,
+                    mode,
+                    &mut part,
+                )
+            } else {
+                let wkb =
+                    geometry::densified_rectangle_wkb(w, wkb_south, e, wkb_north, lon_segments);
+                grid_polygon_to_cells_wkb_into(grid, &wkb, i64::from(resolution), mode, &mut part)
+            };
+            match fill_result {
+                Ok(()) => cells.extend_from_slice(&part),
+                Err(PolygonToCellsError::TooManyCells { estimate, limit }) => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "transfer: a block of the raster holds about {estimate} cells at \
+                         resolution {resolution} (limit {limit}); use a coarser resolution"
+                    )))
+                }
+                Err(e) => {
+                    return Err(DggsStreamError::StreamFailed(format!(
+                        "transfer: listing cells of [{w}, {south}, {e}, {north}] failed: {e}"
+                    )))
+                }
+            }
+        }
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    Ok(cells)
+}
+
+/// The candidate cells of #349's sliced, parallel fill equal the pre-#349 fill on
+/// random boxes for every grid and both modes, including antimeridian boxes, H3's
+/// +-85 deg switch-over and boxes whose slice seams fall on HEALPix cell centres.
+#[test]
+fn sliced_parallel_cell_fill_matches_pre_349_fill() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let parallel = OverlapParallelism::Dedicated(
+        crate::aggregator::multi_horizon::controller::shared_aggregation_pool(4).unwrap(),
+    );
+    let mut compared = 0;
+    for grid in GridKind::ALL {
+        for _ in 0..40 {
+            // Cells a few hundred metres to tens of km across; boxes 1..~60k cells.
+            let res = (0..=grid.max_resolution())
+                .find(|&r| grid.spec().max_cell_diameter_km(r) <= 2.0 + 40.0 * rnd())
+                .unwrap();
+            let cell_deg = grid.spec().max_cell_radius_deg(res) * 2.0;
+            let target = 1.0 + 60_000.0 * rnd().powi(3);
+            let aspect = 0.05 + 20.0 * rnd();
+            let h = (target / aspect).sqrt() * cell_deg;
+            let w = (target * aspect).sqrt() * cell_deg;
+            let lat = -86.0 + 172.0 * rnd();
+            let (south, north) = ((lat - h / 2.0).max(-89.0), (lat + h / 2.0).min(89.0));
+            let mut west = -180.0 + 360.0 * rnd();
+            if rnd() < 0.2 {
+                west = 180.0 - w * rnd(); // straddle the antimeridian
+            }
+            let w = w.min(300.0);
+            let east = west + w;
+            let east = if east > 180.0 { east - 360.0 } else { east };
+            if (north - south) < 1e-9 || w < 1e-9 {
+                continue;
+            }
+            let bbox = [west, south, east, north];
+            for mode in [ContainmentMode::ContainsCentroid, ContainmentMode::Covers] {
+                let want = pre_349_cells_in_bbox(grid, bbox, res, mode);
+                let got = cells_in_bboxes(grid, &[bbox], res, mode, &parallel);
+                match (want, got) {
+                    (Ok(want), Ok(got)) => {
+                        let missing: Vec<_> = want
+                            .iter()
+                            .filter(|c| got.binary_search(c).is_err())
+                            .collect();
+                        let extra: Vec<_> = got
+                            .iter()
+                            .filter(|c| want.binary_search(c).is_err())
+                            .collect();
+                        assert!(
+                            missing.is_empty() && extra.is_empty(),
+                            "{grid:?} res {res} {mode:?} {bbox:?}: want {} got {}; missing {} {:?}; extra {} {:?}",
+                            want.len(), got.len(), missing.len(), &missing[..missing.len().min(4)],
+                            extra.len(), &extra[..extra.len().min(4)]
+                        );
+                        compared += 1;
+                    }
+                    (Err(_), Err(_)) => {}
+                    (w, g) => panic!(
+                        "{grid:?} res {res} {mode:?} {bbox:?}: want {:?} got {:?}",
+                        w.map(|v| v.len()),
+                        g.map(|v| v.len())
+                    ),
+                }
+            }
+        }
+        // HEALPix/S2 centres on 11.25 deg meridians: a whole-world-wide band sliced 32 ways.
+        for res in [3u8, 5] {
+            let bbox = [
+                -180.0,
+                10.0,
+                180.0,
+                10.0 + 4.0 * grid.spec().max_cell_radius_deg(res),
+            ];
+            for mode in [ContainmentMode::ContainsCentroid, ContainmentMode::Covers] {
+                if let (Ok(want), Ok(got)) = (
+                    pre_349_cells_in_bbox(grid, bbox, res, mode),
+                    cells_in_bboxes(grid, &[bbox], res, mode, &parallel),
+                ) {
+                    assert_eq!(want, got, "{grid:?} res {res} {mode:?} world band");
+                    compared += 1;
+                }
+            }
+        }
+    }
+    eprintln!("compared {compared} fills");
+    assert!(compared > 200, "{compared}");
+}
+
 #[test]
 fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full_width() {
     use tiff::encoder::TiffEncoder;
@@ -2059,6 +2265,52 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         );
     }
 
+    // Scans that keep cells pending (coverage filter) or whose inclusive mean bounds
+    // depend on reduction order keep full-width blocks even under a tight budget.
+    for tweak in [
+        (|c: &mut MultiResolutionConfig| c.valid_coverage_threshold = Some(0.5))
+            as fn(&mut MultiResolutionConfig),
+        |c| c.min_mean = Some(1.0),
+        |c| c.max_mean = Some(100.0),
+    ] {
+        let mut cfg = tight_cfg.clone();
+        cfg.profile = None;
+        tweak(&mut cfg);
+        let stream = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        assert!(
+            stream.blocks.iter().all(|b| b.cols.len() == width as usize),
+            "filtered scans must not split column bands"
+        );
+    }
+
+    // The precomputed block layout matches a direct scan of the plan.
+    let banded = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
+    let layout = BlockLayout::new(&banded.blocks);
+    for (i, block) in banded.blocks.iter().enumerate() {
+        let mut want = BlockNeighbors::default();
+        for (j, other) in banded.blocks.iter().enumerate() {
+            if i == j || other.tile != block.tile {
+                continue;
+            }
+            want.overlaps |= other.rows.start < block.rows.end
+                && other.rows.end > block.rows.start
+                && other.cols.start < block.cols.end
+                && other.cols.end > block.cols.start;
+            want.above |= other.rows.start < block.rows.start;
+            want.below |= other.rows.end > block.rows.end;
+            want.left |= other.cols.start < block.cols.start;
+            want.right |= other.cols.end > block.cols.end;
+        }
+        assert_eq!(layout.neighbors[i], want, "block {i}");
+        let floor = banded.blocks[i..]
+            .iter()
+            .take_while(|b| b.tile == block.tile)
+            .map(|b| b.rows.start)
+            .min()
+            .unwrap();
+        assert_eq!(layout.row_floor[i], floor, "block {i}");
+    }
+
     // Also verify categorical overlay parity under column-band splitting.
     let base_cat_stream =
         TransferStream::<CategoricalAccumulator>::new(mosaic.clone(), &base_cfg).unwrap();
@@ -2083,4 +2335,29 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         assert!((got.total_count - want.total_count).abs() < 1e-9, "{key:?}");
         assert_eq!(got.majority().0, want.majority().0, "{key:?}");
     }
+}
+
+#[test]
+fn run_serialize_honours_aggregation_workers() {
+    let raster = geographic_raster(8, 8, (-122.45, 37.80), (0.001, 0.001), |c, r| {
+        (c + r) as f32
+    });
+    let reader = GeoTiffStreamReader::open(raster.path()).unwrap();
+    let mosaic = Arc::new(MosaicReader::from_single_reader(reader, None, None).unwrap());
+    let stream = |workers: Option<usize>| {
+        let mut config = MultiResolutionConfig::single(9);
+        config.transfer = TransferMode::OVERLAY;
+        config.aggregation_workers = workers;
+        TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &config).unwrap()
+    };
+    let probe = |s: &TransferStream<ContinuousAccumulator>| {
+        s.run_serialize(|parallel| (parallel, rayon::current_thread_index().is_some()))
+    };
+    assert_eq!(probe(&stream(Some(1))), (false, false));
+    assert_eq!(probe(&stream(None)), (true, false));
+    // A dedicated pool runs the step on one of its own workers.
+    assert_eq!(probe(&stream(Some(2))), (true, true));
+    // Already inside Rayon: never nest.
+    let nested = stream(None);
+    rayon::scope(|_| assert_eq!(probe(&nested), (false, true)));
 }

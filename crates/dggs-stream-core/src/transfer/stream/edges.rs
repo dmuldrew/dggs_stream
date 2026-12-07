@@ -80,26 +80,11 @@ pub(super) fn window_corners_suffice(
             let bound = length.to_radians().powi(2) * m.tan() / 8.0;
             bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
         }
-        GridKind::A5 => {
-            // Every A5 cell at res >= 2 sits strictly inside one dodecahedral face, where
-            // the authalic face-to-sphere inverse is smooth with bounded face curvature.
-            // `K_A5 = 16.0` gives >10x safety margin over the worst-case dodecahedral face
-            // curvature across all 12 faces, plus the spherical `tan(m)`/`1/cos(m)` terms.
-            const K_A5: f64 = 16.0;
-            if resolution < 2 || max_lat >= 88.0 {
-                return false;
-            }
-            let m = max_lat.to_radians();
-            let (tan_m, cos_m) = (m.tan(), m.cos());
-            if cos_m <= 0.0 {
-                return false;
-            }
-            let l_rad = (2.0 * r_deg).to_radians();
-            let factor = (l_rad * l_rad) / 8.0;
-            let err_lat_deg = (factor * (K_A5 + tan_m)).to_degrees();
-            let err_lon_deg = (factor * (K_A5 + 2.0 * tan_m) / cos_m).to_degrees();
-            (err_lon_deg / gt.a).hypot(err_lat_deg / gt.e) < TOLERANCE
-        }
+        // A5 edges are straight in the planar dodecahedron face, and near a face centre
+        // the inverse projection is nonlinear in direction, so an edge's chord error
+        // shrinks only linearly with its length. No constant-curvature bound holds;
+        // keep adaptive tracing.
+        GridKind::A5 => false,
         GridKind::Healpix => {
             // In HEALPix projected coordinates, each cell edge has step `h = 2^(-resolution)`.
             // In the equatorial belt (`|lat| <= 41.81 deg`), `lon` is linear and
@@ -410,10 +395,11 @@ mod tests {
         // 2..=15, and latitudes from equator to 85 deg across multiple longitudes.
         let (_f, tile) = wgs84_tile(0.00027);
         for grid in [GridKind::A5, GridKind::Healpix] {
-            // Must trigger on CONUS res 14 (~30m pixels, lat 24..50).
-            assert!(
+            // HEALPix must trigger on CONUS res 14 (~30m pixels, lat 24..50); A5 never does.
+            assert_eq!(
                 window_corners_suffice(grid, 14, &tile, 24.0, 50.0),
-                "{grid:?} res 14 on CONUS should satisfy window_corners_suffice"
+                grid == GridKind::Healpix,
+                "{grid:?} res 14 on CONUS"
             );
             // Must NOT trigger at very coarse resolutions or right at the pole.
             assert!(!window_corners_suffice(grid, 1, &tile, 24.0, 50.0));
@@ -421,7 +407,8 @@ mod tests {
 
             for res in 2..=15u8 {
                 for &lat in &[0.0_f64, 24.0, 41.5, 42.2, 50.0, 65.0, 78.0, 84.0, -45.0] {
-                    if !window_corners_suffice(grid, res, &tile, lat - 0.5, lat + 0.5) {
+                    let suffices = window_corners_suffice(grid, res, &tile, lat - 0.5, lat + 0.5);
+                    if !suffices && grid != GridKind::A5 {
                         continue;
                     }
                     for lon_step in 0..18 {
@@ -441,6 +428,12 @@ mod tests {
                                 }),
                             )
                             .unwrap();
+                            // `boundary_lng_lat` splits a vertex on a pole into two.
+                            let on_pole =
+                                ref_verts.iter().any(|v| v.latitude().abs() >= 90.0 - 1e-9);
+                            if on_pole {
+                                continue;
+                            }
                             assert_eq!(n, ref_verts.len());
                             for (got, want) in ring[..n].iter().zip(&ref_verts) {
                                 let dlon = wrap_lon_180(got.0 - want.longitude()).abs();
@@ -453,6 +446,9 @@ mod tests {
                                 );
                             }
                         }
+                        if !suffices {
+                            continue;
+                        }
                         let traced = trace(grid, cell, &ring[..n], &tile, Some((-180.0, 180.0)));
                         assert!(
                             matches!(traced, Some(Traced::Corners)),
@@ -462,5 +458,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Near an A5 face centre an edge can miss its corner chord by more than a pixel
+    /// even when a constant-curvature bound says it cannot, so A5 always traces.
+    #[test]
+    fn a5_face_centre_edges_need_tracing() {
+        let (_f, tile) = wgs84_tile(0.000009);
+        assert!(!window_corners_suffice(GridKind::A5, 16, &tile, 26.6, 26.7));
+        let cell = GridKind::A5.cell_at(26.667, -93.0, 16).unwrap();
+        let mut ring = [(0.0, 0.0); 10];
+        let n = GridKind::A5.boundary_lng_lat(cell, &mut ring);
+        let traced = trace(GridKind::A5, cell, &ring[..n], &tile, Some((-180.0, 180.0)));
+        assert!(!matches!(traced, Some(Traced::Corners)));
     }
 }
