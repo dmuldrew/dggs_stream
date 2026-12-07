@@ -581,7 +581,7 @@ impl CategoricalUniformity for u64 {
 
     /// Classes travel through `f64` on the general overlay path, so every path maps a
     /// 64-bit code the same way: exact up to 2^53, rounded to the nearest `f64` above,
-    /// and saturated at `i64::MAX` (see [`category_via_f64`]).
+    /// and saturated at `i64::MAX`.
     #[inline(always)]
     fn to_category(self) -> Option<i64> {
         Some(category_via_f64(self as f64))
