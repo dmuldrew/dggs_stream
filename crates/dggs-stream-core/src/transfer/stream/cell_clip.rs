@@ -2,7 +2,7 @@
 //! and ground-area overlay. They differ only in what a clipped span reports (its
 //! planar overlap, or that plus its ellipsoidal area) and in what they accumulate.
 
-use super::geometry::{project_cell_polygons, ProjectedCell, ProjectedRings};
+use super::geometry::{project_cell_polygons_with_hint, ProjectedCell, ProjectedRings};
 use super::*;
 use crate::raster::geotransform::GeoTransform;
 use crate::transfer::clip::visit_ground_area_spans_into;
@@ -13,6 +13,7 @@ pub(super) struct CellView<'a> {
     pub(super) tile: &'a TileDescriptor,
     pub(super) window: &'a RowWindow,
     pub(super) longitude_bounds: Option<(f64, f64)>,
+    pub(super) corners_always_suffice: bool,
     pub(super) rows: (i64, i64),
     pub(super) cols: Range<u32>,
 }
@@ -20,11 +21,13 @@ pub(super) struct CellView<'a> {
 /// A cell's polygons projected into the window's pixel space.
 pub(super) enum CellRings {
     /// `copies` rings (one per longitude copy) reaching the window; the cell's
-    /// polygons span `start_row..end_row` on the tile.
+    /// polygons span `start_row..end_row` on the tile and intersect `clipped_cols x clipped_rows`.
     Ready {
         copies: usize,
         start_row: i64,
         end_row: i64,
+        clipped_cols: Range<u32>,
+        clipped_rows: Range<u32>,
     },
     /// At least one ring bounds a region in the window, all of it NoData.
     NoData { end_row: i64 },
@@ -44,12 +47,18 @@ pub(super) fn project_cell(
     check_data: bool,
     rings: &mut ProjectedRings,
 ) -> CellRings {
-    let copies =
-        match project_cell_polygons(view.grid, cell, view.tile, view.longitude_bounds, rings) {
-            ProjectedCell::Polygons { count } => count,
-            ProjectedCell::Pole => return CellRings::Pole,
-            ProjectedCell::Failed => return CellRings::Failed,
-        };
+    let copies = match project_cell_polygons_with_hint(
+        view.grid,
+        cell,
+        view.tile,
+        view.longitude_bounds,
+        view.corners_always_suffice,
+        rings,
+    ) {
+        ProjectedCell::Polygons { count } => count,
+        ProjectedCell::Pole => return CellRings::Pole,
+        ProjectedCell::Failed => return CellRings::Failed,
+    };
     if copies == 0 {
         return CellRings::Empty { end_row: i64::MIN };
     }
@@ -57,6 +66,10 @@ pub(super) fn project_cell(
     let mut last_row = f64::NEG_INFINITY;
     let mut any_overlap = false;
     let mut any_data = false;
+    let mut clipped_c0 = u32::MAX;
+    let mut clipped_c1 = 0u32;
+    let mut clipped_r0 = u32::MAX;
+    let mut clipped_r1 = 0u32;
     for copy in 0..copies {
         let poly = rings.ring(copy);
         let mut min_x = f64::INFINITY;
@@ -71,15 +84,19 @@ pub(super) fn project_cell(
             first_row = first_row.min(y);
             last_row = last_row.max(y);
         }
-        if !any_data {
-            let bx0 = min_x.max(f64::from(view.cols.start));
-            let bx1 = max_x.min(f64::from(view.cols.end));
-            let by0 = min_y.max(view.rows.0 as f64);
-            let by1 = max_y.min(view.rows.1 as f64);
-            if bx0 < bx1 && by0 < by1 {
-                any_overlap = true;
+        let bx0 = min_x.max(f64::from(view.cols.start));
+        let bx1 = max_x.min(f64::from(view.cols.end));
+        let by0 = min_y.max(view.rows.0 as f64);
+        let by1 = max_y.min(view.rows.1 as f64);
+        if bx0 < bx1 && by0 < by1 {
+            any_overlap = true;
+            if !any_data {
                 any_data = !check_data || view.window.bbox_has_any_data(bx0, bx1, by0, by1);
             }
+            clipped_c0 = clipped_c0.min(bx0.floor() as u32);
+            clipped_c1 = clipped_c1.max((bx1.ceil() as u32).min(view.cols.end));
+            clipped_r0 = clipped_r0.min(by0.floor() as u32);
+            clipped_r1 = clipped_r1.max((by1.ceil() as u32).min(view.rows.1 as u32));
         }
     }
     let start_row = first_row.floor() as i64;
@@ -89,6 +106,8 @@ pub(super) fn project_cell(
             copies,
             start_row,
             end_row,
+            clipped_cols: clipped_c0..clipped_c1,
+            clipped_rows: clipped_r0..clipped_r1,
         }
     } else if any_overlap {
         CellRings::NoData { end_row }
@@ -271,6 +290,37 @@ pub(super) fn visit_cell_spans<C: SpanClipper>(
         }
     }
     true
+}
+
+/// Statically dispatched driver for visiting one cell's planar overlap spans inside
+/// a typed single-chunk accumulator fast path.
+#[doc(hidden)]
+pub struct DirectSpanDriver<'a> {
+    pub(super) rows: (i64, i64),
+    pub(super) width: i64,
+    pub(super) rings: &'a ProjectedRings,
+    pub(super) copies: usize,
+    pub(super) scratch: &'a mut ClipScratch,
+    pub(super) seam: &'a mut Vec<SeamRun<f64>>,
+}
+
+impl DirectSpanDriver<'_> {
+    #[inline(always)]
+    pub(super) fn drive(self, visit: impl FnMut(i64, i64, i64, f64) -> bool) -> bool {
+        let mut clipper = OverlapClipper {
+            rows: self.rows,
+            width: self.width,
+            scratch: self.scratch,
+        };
+        visit_cell_spans(
+            &mut clipper,
+            self.rings,
+            self.copies,
+            self.rows.0,
+            self.seam,
+            visit,
+        )
+    }
 }
 
 #[cfg(test)]

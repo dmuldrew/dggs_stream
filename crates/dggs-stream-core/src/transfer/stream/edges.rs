@@ -39,6 +39,46 @@ pub(super) fn corners_suffice(grid: GridKind, corners: &[Point], tile: &TileDesc
     bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
 }
 
+/// Conservative window-level check for [`corners_suffice`]: returns `true` only when
+/// every cell at `resolution` overlapping latitude band `[south, north]` on `tile`
+/// is guaranteed to pass [`corners_suffice`], avoiding per-cell trig in the hot loop.
+pub(super) fn window_corners_suffice(
+    grid: GridKind,
+    resolution: u8,
+    tile: &TileDescriptor,
+    south: f64,
+    north: f64,
+) -> bool {
+    use crate::crs::transformer::CrsTransformer;
+    let gt = &tile.reader.metadata.geotransform;
+    if !grid.has_geodesic_edges()
+        || gt.b != 0.0
+        || gt.d != 0.0
+        || !matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity)
+        || !(south.is_finite() && north.is_finite())
+    {
+        return false;
+    }
+    let r_deg = grid.spec().max_cell_radius_deg(resolution);
+    let max_lat = south.abs().max(north.abs()) + 2.0 * r_deg;
+    if max_lat >= 89.0 {
+        return false;
+    }
+    let cos_lat = max_lat.to_radians().cos();
+    if cos_lat <= 0.0 {
+        return false;
+    }
+    // Upper bound on `|dlat| + |dlon|` for any geodesic edge of angular length <= 2*r_deg
+    // within `|lat| <= max_lat`.
+    let length = 2.0 * r_deg * (1.0 + 1.0 / cos_lat);
+    let m = (max_lat + length * 0.5).to_radians();
+    if m >= std::f64::consts::FRAC_PI_2 {
+        return false;
+    }
+    let bound = length.to_radians().powi(2) * m.tan() / 8.0;
+    bound.to_degrees() * (2.0 / (m.cos() * gt.a)).hypot(1.0 / gt.e) < TOLERANCE
+}
+
 /// The outcome of tracing a ring.
 pub(super) enum Traced {
     /// No side deviates from its chord: use the corners as they are, without a copy.

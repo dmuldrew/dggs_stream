@@ -1,6 +1,7 @@
 //! Interpolation and overlay cell workers used by transfer streams.
 
 use super::*;
+use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
 
 /// A contiguous horizontal run of pixels within one row sharing the same overlap area.
 #[derive(Clone, Copy)]
@@ -787,6 +788,7 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) several_tiles: bool,
     pub(super) window: &'a RowWindow,
     pub(super) longitude_bounds: Option<(f64, f64)>,
+    pub(super) corners_always_suffice: bool,
     pub(super) rows: (i64, i64),
     pub(super) cols: Range<u32>,
     pub(super) width: i64,
@@ -908,32 +910,109 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         tile: ctx.tile,
         window: ctx.window,
         longitude_bounds: ctx.longitude_bounds,
+        corners_always_suffice: ctx.corners_always_suffice,
         rows: ctx.rows,
         cols: ctx.cols.clone(),
     };
     let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
     let mut rings = ProjectedRings::default();
-    let (copies, start_row, end_row) = match project_cell(&view, cell, check_data, &mut rings) {
-        CellRings::Ready {
-            copies,
-            start_row,
-            end_row,
-        } => (copies, start_row, end_row),
-        CellRings::NoData { end_row } => {
-            return CellOutcome::Skipped {
+    let (copies, start_row, end_row, clipped_cols, clipped_rows) =
+        match project_cell(&view, cell, check_data, &mut rings) {
+            CellRings::Ready {
+                copies,
+                start_row,
                 end_row,
-                nodata_fast_path: true,
+                clipped_cols,
+                clipped_rows,
+            } => (copies, start_row, end_row, clipped_cols, clipped_rows),
+            CellRings::NoData { end_row } => {
+                return CellOutcome::Skipped {
+                    end_row,
+                    nodata_fast_path: true,
+                }
+            }
+            CellRings::Empty { end_row } => {
+                return CellOutcome::Skipped {
+                    end_row,
+                    nodata_fast_path: false,
+                }
+            }
+            CellRings::Pole => return CellOutcome::Pole,
+            CellRings::Failed => return CellOutcome::Failed,
+        };
+
+    if A::SUPPORTS_TYPED_FAST_PATH
+        && ctx.band_count == 1
+        && !ctx.need_coverage
+        && !ctx.mean_filtered
+        && !ctx.track_quantiles
+        && ctx.bbox.is_none()
+        && !ctx.several_tiles
+        && ctx.histogram_bins.is_none()
+        && (!A::CATEGORICAL || ctx.remapper.is_none())
+        && !A::NEEDS_COVER
+    {
+        if let Some((chunk_bounds, row_stride, samples, nodata)) = ctx
+            .window
+            .single_native_chunk_for(
+                clipped_cols.start,
+                clipped_cols.end,
+                clipped_rows.start,
+                clipped_rows.end,
+            )
+            // 64-bit integer class codes are not exactly representable through the
+            // general path's `f64` sample read (which saturates UInt64 codes above
+            // `i64::MAX` to `i64::MAX`), whereas the native class conversion drops
+            // them. Keep the general path for these so both workers agree.
+            .filter(|(_, _, samples, _)| {
+                !A::CATEGORICAL
+                    || !matches!(samples, BorrowedSamples::U64(_) | BorrowedSamples::I64(_))
+            })
+        {
+            let mut acc = A::empty_bands(false, 1);
+            let driver = cell_clip::DirectSpanDriver {
+                rows: ctx.rows,
+                width: ctx.width,
+                rings: &rings,
+                copies,
+                scratch: &mut scratch.clip,
+                seam: &mut scratch.seam_runs,
+            };
+            let cols = i64::from(ctx.cols.start)..i64::from(ctx.cols.end);
+            let chunk_row_offset = i64::from(chunk_bounds.row_offset);
+            let chunk_col_offset = i64::from(chunk_bounds.col_offset);
+            let fast = crate::dispatch_samples!(samples, nodata, |slice, nd| {
+                acc.accumulate_typed_single_chunk(
+                    slice,
+                    nd,
+                    row_stride,
+                    chunk_row_offset,
+                    chunk_col_offset,
+                    cols,
+                    ctx.weighted,
+                    driver,
+                )
+            });
+            if let Some((completed, touched)) = fast {
+                if !completed {
+                    return CellOutcome::Failed;
+                }
+                if !touched || (check_data && !acc.has_samples()) {
+                    return CellOutcome::Skipped {
+                        end_row,
+                        nodata_fast_path: false,
+                    };
+                }
+                return CellOutcome::Accumulated {
+                    start_row,
+                    end_row,
+                    acc,
+                    touched,
+                    coverage: None,
+                };
             }
         }
-        CellRings::Empty { end_row } => {
-            return CellOutcome::Skipped {
-                end_row,
-                nodata_fast_path: false,
-            }
-        }
-        CellRings::Pole => return CellOutcome::Pole,
-        CellRings::Failed => return CellOutcome::Failed,
-    };
+    }
 
     let mut state = DirectState {
         acc: A::empty_bands(ctx.track_quantiles, ctx.band_count),
@@ -984,6 +1063,7 @@ pub(super) struct OverlayGeometry<'a> {
     pub(super) grid: GridKind,
     pub(super) tile: &'a TileDescriptor,
     pub(super) longitude_bounds: Option<(f64, f64)>,
+    pub(super) corners_always_suffice: bool,
     pub(super) rows: (i64, i64),
     pub(super) width: i64,
 }
@@ -1006,39 +1086,48 @@ impl OverlayGeometry<'_> {
         scratch.set_event_limit((limit != usize::MAX).then(|| limit.saturating_mul(2)));
         let mut pieces = 0;
         let mut last_row = f64::NEG_INFINITY;
-        let completed = visit_cell_polygons(
+        let mut rings = ProjectedRings::default();
+        let geometry::ProjectedCell::Polygons { count } = geometry::project_cell_polygons_with_hint(
             self.grid,
             cell,
             self.tile,
             self.longitude_bounds,
-            |polygon| {
-                pieces += 1;
-                for &(_, row) in polygon {
-                    last_row = last_row.max(row);
-                }
-                visit_overlap_spans_into(
-                    polygon,
-                    self.rows,
-                    self.width,
-                    scratch,
-                    |r, c0, c1, area| {
-                        if area > 1e-12 {
-                            if overlaps.len() == limit {
-                                return false;
-                            }
-                            let pixel =
-                                (r - self.rows.0) as usize * self.width as usize + c0 as usize;
-                            overlaps.push(OverlapRun {
-                                pixel: pixel as u32,
-                                len: (c1 - c0) as u32,
-                                area,
-                            });
+            self.corners_always_suffice,
+            &mut rings,
+        ) else {
+            return None;
+        };
+        let mut completed = true;
+        for copy in 0..count {
+            let polygon = rings.ring(copy);
+            pieces += 1;
+            for &(_, row) in polygon {
+                last_row = last_row.max(row);
+            }
+            if !visit_overlap_spans_into(
+                polygon,
+                self.rows,
+                self.width,
+                scratch,
+                |r, c0, c1, area| {
+                    if area > 1e-12 {
+                        if overlaps.len() == limit {
+                            return false;
                         }
-                        true
-                    },
-                )
-            },
-        );
+                        let pixel = (r - self.rows.0) as usize * self.width as usize + c0 as usize;
+                        overlaps.push(OverlapRun {
+                            pixel: pixel as u32,
+                            len: (c1 - c0) as u32,
+                            area,
+                        });
+                    }
+                    true
+                },
+            ) {
+                completed = false;
+                break;
+            }
+        }
         if !completed {
             return None;
         }

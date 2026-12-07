@@ -581,3 +581,101 @@ fn merging_runs_sums_only_shared_pixels_and_keeps_spans() {
     let total: f64 = runs[1..].iter().map(|r| (r.1 - r.0) as f64 * r.2).sum();
     assert!((total - (10.0 * 0.25 + 12.0 * 0.5 + 0.125)).abs() < 1e-12);
 }
+
+#[test]
+fn small_polygon_scanline_matches_general_dda_bit_for_bit() {
+    let mut rng = 0x517c_c1b7_2722_0a95_u64;
+    let mut next_f64 = || {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((rng >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let mut shapes: Vec<Vec<(f64, f64)>> = vec![
+        // Wide nearly-horizontal sliver spanning > 20 columns on a single row (triggers row event spill).
+        vec![(-2.5, 1.1), (25.4, 1.9), (25.1, 2.8), (-1.7, 2.2)],
+        // Left-clipped hexagon.
+        vec![
+            (-3.2, 2.1),
+            (4.7, 0.9),
+            (6.4, 4.8),
+            (4.9, 8.6),
+            (-2.1, 8.9),
+            (-4.3, 5.0),
+        ],
+        // Concave star/arrow.
+        vec![
+            (1.2, 0.5),
+            (9.8, 3.1),
+            (4.1, 4.5),
+            (8.7, 8.2),
+            (0.4, 6.4),
+            (2.8, 4.0),
+        ],
+        // Sub-pixel triangle.
+        vec![(3.15, 2.25), (3.85, 2.4), (3.4, 2.9)],
+    ];
+    for case in 0..120 {
+        let n = 3 + (case % 8); // 3..=10 vertices
+        let cx = -3.0 + next_f64() * 24.0;
+        let cy = -2.0 + next_f64() * 18.0;
+        let mut angles: Vec<f64> = (0..n).map(|_| next_f64() * std::f64::consts::TAU).collect();
+        angles.sort_by(|a, b| a.total_cmp(b));
+        let poly: Vec<(f64, f64)> = angles
+            .into_iter()
+            .map(|a| {
+                let rad = 0.2 + next_f64() * 9.0;
+                (cx + rad * a.cos(), cy + rad * a.sin())
+            })
+            .collect();
+        shapes.push(poly);
+    }
+
+    let mut scratch_small = ClipScratch::default();
+    let mut scratch_general = ClipScratch::default();
+    for shape in &shapes {
+        for &(rows, width) in &[((0, 20), 20), ((2, 9), 15), ((0, 12), 8)] {
+            let Some(prep) = prepare_clip(shape, rows, width) else {
+                continue;
+            };
+            let mut got_small = Vec::new();
+            let mut got_general = Vec::new();
+            assert!(visit_overlap_spans_small(
+                shape,
+                &prep,
+                &mut scratch_small,
+                &mut |r, c0, c1, a| {
+                    got_small.push((r, c0, c1, a));
+                    true
+                },
+            ));
+            assert!(visit_overlap_spans_chunk(
+                shape,
+                &prep,
+                &mut scratch_general,
+                &mut |r, c0, c1, a| {
+                    got_general.push((r, c0, c1, a));
+                    true
+                },
+            ));
+            assert_eq!(
+                got_small.len(),
+                got_general.len(),
+                "span count mismatch for shape {shape:?}"
+            );
+            for (s, g) in got_small.iter().zip(&got_general) {
+                assert_eq!(
+                    (s.0, s.1, s.2),
+                    (g.0, g.1, g.2),
+                    "span mismatch for {shape:?}"
+                );
+                assert!(
+                    (s.3 - g.3).abs() <= 1e-14,
+                    "area mismatch for {shape:?}: {} vs {}",
+                    s.3,
+                    g.3
+                );
+            }
+        }
+    }
+}

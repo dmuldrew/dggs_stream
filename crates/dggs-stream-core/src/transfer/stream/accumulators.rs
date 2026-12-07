@@ -1,5 +1,6 @@
 //! Accumulator abstraction and implementations used by transfer streams.
 
+use super::cell_clip::DirectSpanDriver;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
@@ -138,6 +139,31 @@ pub trait TransferAccumulator: Send + 'static {
     fn check_finite(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Whether this accumulator implements [`Self::accumulate_typed_single_chunk`].
+    #[doc(hidden)]
+    const SUPPORTS_TYPED_FAST_PATH: bool = false;
+
+    /// Fast typed accumulation for one cell whose clipped pixel bounds lie inside a single
+    /// identity-scaled native chunk (single band, no coverage/bbox/quantile/remapper).
+    ///
+    /// Returns `Some((completed, touched))` when handled directly, or `None` to fall back
+    /// to the general span-by-span accumulator path.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_typed_single_chunk<T: SimdSpanAccumulate + CategoricalUniformity>(
+        &mut self,
+        _slice: &[T],
+        _nd: Option<T>,
+        _row_stride: usize,
+        _chunk_row_offset: i64,
+        _chunk_col_offset: i64,
+        _cols: Range<i64>,
+        _weighted: bool,
+        _driver: DirectSpanDriver<'_>,
+    ) -> Option<(bool, bool)> {
+        None
+    }
 }
 
 /// The cell filters of a scan (`min_count`, `min_mean`, `max_mean`,
@@ -153,8 +179,52 @@ pub struct Filters {
 impl TransferAccumulator for ContinuousAccumulator {
     const CATEGORICAL: bool = false;
     const SUPPORTS_MERGE: bool = true;
+    const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_typed_single_chunk<T: SimdSpanAccumulate + CategoricalUniformity>(
+        &mut self,
+        slice: &[T],
+        nd: Option<T>,
+        row_stride: usize,
+        chunk_row_offset: i64,
+        chunk_col_offset: i64,
+        cols: Range<i64>,
+        weighted: bool,
+        driver: DirectSpanDriver<'_>,
+    ) -> Option<(bool, bool)> {
+        let mut cell = ShiftedContinuousCell::default();
+        let mut touched = false;
+        let completed = driver.drive(|r, c0, c1, area| {
+            let cc0 = c0.max(cols.start);
+            let cc1 = c1.min(cols.end);
+            if cc0 >= cc1 {
+                return true;
+            }
+            touched = true;
+            let row_base = (r - chunk_row_offset) as usize * row_stride;
+            let local_c0 = (cc0 - chunk_col_offset) as usize;
+            let local_c1 = (cc1 - chunk_col_offset) as usize;
+            let span = &slice[row_base + local_c0..row_base + local_c1];
+            let weight = if weighted { area } else { 1.0 };
+            if weight == 1.0 && span.len() >= 2 {
+                cell.add_unit_slice(span, nd);
+            } else {
+                for &raw in span {
+                    cell.add_weighted(raw, nd, weight);
+                }
+            }
+            true
+        });
+        if !completed {
+            return Some((false, touched));
+        }
+        let acc = cell.finish()?;
+        *self = acc;
+        Some((true, touched))
     }
 
     fn empty(track_quantiles: bool) -> Self {
@@ -328,8 +398,50 @@ impl TransferAccumulator for CategoricalAccumulator {
     const SUPPORTS_MERGE: bool = true;
     // Class weights are plain sums of overlap areas, so children add up exactly.
     const NESTED_ROLLUP: bool = true;
+    const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_typed_single_chunk<T: SimdSpanAccumulate + CategoricalUniformity>(
+        &mut self,
+        slice: &[T],
+        nd: Option<T>,
+        row_stride: usize,
+        chunk_row_offset: i64,
+        chunk_col_offset: i64,
+        cols: Range<i64>,
+        weighted: bool,
+        driver: DirectSpanDriver<'_>,
+    ) -> Option<(bool, bool)> {
+        let mut touched = false;
+        let completed = driver.drive(|r, c0, c1, area| {
+            let cc0 = c0.max(cols.start);
+            let cc1 = c1.min(cols.end);
+            if cc0 >= cc1 {
+                return true;
+            }
+            touched = true;
+            let row_base = (r - chunk_row_offset) as usize * row_stride;
+            let local_c0 = (cc0 - chunk_col_offset) as usize;
+            let local_c1 = (cc1 - chunk_col_offset) as usize;
+            let span = &slice[row_base + local_c0..row_base + local_c1];
+            let weight = if weighted { area } else { 1.0 };
+            if weight == 1.0 && span.len() >= 2 {
+                accumulate_categorical_native(self, span, nd);
+            } else {
+                for &raw in span {
+                    if raw.is_valid(nd) {
+                        if let Some(cat) = raw.to_category() {
+                            self.update_weighted(cat, weight);
+                        }
+                    }
+                }
+            }
+            true
+        });
+        Some((completed, touched))
     }
 
     fn empty(_track_quantiles: bool) -> Self {
@@ -437,4 +549,235 @@ fn accumulate_categorical_native<T: SimdSpanAccumulate + CategoricalUniformity>(
         acc.update_weighted(last, curr_count as f64);
     }
     valid
+}
+
+/// Single-pass shifted moment accumulator for one continuous overlay cell.
+///
+/// Shifting all observations by the cell's first valid value `anchor` avoids per-pixel
+/// Welford divisions and per-span parallel merges while keeping `m2` numerically stable
+/// across arbitrary means. If catastrophic cancellation is detected at finalization
+/// (e.g. an outlier first pixel far from a tightly clustered cell), [`Self::finish`]
+/// returns `None` so the caller falls back to exact Welford accumulation.
+struct ShiftedContinuousCell {
+    anchor: f64,
+    has_anchor: bool,
+    count: f64,
+    sum_w2: f64,
+    sum_d: f64,
+    sum_d2: f64,
+    min: f64,
+    max: f64,
+}
+
+impl Default for ShiftedContinuousCell {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            anchor: 0.0,
+            has_anchor: false,
+            count: 0.0,
+            sum_w2: 0.0,
+            sum_d: 0.0,
+            sum_d2: 0.0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+        }
+    }
+}
+
+impl ShiftedContinuousCell {
+    #[inline(always)]
+    fn add_weighted<T: SimdSpanAccumulate>(&mut self, raw: T, nd: Option<T>, weight: f64) {
+        if !raw.is_valid(nd) {
+            return;
+        }
+        let v = raw.to_f64_val();
+        if !self.has_anchor {
+            self.anchor = v;
+            self.has_anchor = true;
+            self.count = weight;
+            self.sum_w2 = weight * weight;
+            self.min = v;
+            self.max = v;
+            return;
+        }
+        let d = v - self.anchor;
+        let wd = weight * d;
+        self.count += weight;
+        self.sum_w2 += weight * weight;
+        self.sum_d += wd;
+        self.sum_d2 += wd * d;
+        self.min = self.min.min(v);
+        self.max = self.max.max(v);
+    }
+
+    #[inline(always)]
+    fn add_unit_slice<T: SimdSpanAccumulate>(&mut self, mut slice: &[T], nd: Option<T>) {
+        if !self.has_anchor {
+            let Some(pos) = slice.iter().position(|&raw| raw.is_valid(nd)) else {
+                return;
+            };
+            let v = slice[pos].to_f64_val();
+            self.anchor = v;
+            self.has_anchor = true;
+            self.count = 1.0;
+            self.sum_w2 = 1.0;
+            self.min = v;
+            self.max = v;
+            slice = &slice[pos + 1..];
+            if slice.is_empty() {
+                return;
+            }
+        }
+        let anchor = self.anchor;
+        let mut cnt = 0usize;
+        let mut sd0 = 0.0f64;
+        let mut sd1 = 0.0f64;
+        let mut sd2 = 0.0f64;
+        let mut sd3 = 0.0f64;
+        let mut s2_0 = 0.0f64;
+        let mut s2_1 = 0.0f64;
+        let mut s2_2 = 0.0f64;
+        let mut s2_3 = 0.0f64;
+        let mut mn = self.min;
+        let mut mx = self.max;
+        let (chunks, rem) = slice.as_chunks::<4>();
+        for c in chunks {
+            let ok0 = c[0].is_valid(nd);
+            let ok1 = c[1].is_valid(nd);
+            let ok2 = c[2].is_valid(nd);
+            let ok3 = c[3].is_valid(nd);
+            if ok0 & ok1 & ok2 & ok3 {
+                let v0 = c[0].to_f64_val();
+                let v1 = c[1].to_f64_val();
+                let v2 = c[2].to_f64_val();
+                let v3 = c[3].to_f64_val();
+                let d0 = v0 - anchor;
+                let d1 = v1 - anchor;
+                let d2 = v2 - anchor;
+                let d3 = v3 - anchor;
+                sd0 += d0;
+                sd1 += d1;
+                sd2 += d2;
+                sd3 += d3;
+                s2_0 += d0 * d0;
+                s2_1 += d1 * d1;
+                s2_2 += d2 * d2;
+                s2_3 += d3 * d3;
+                mn = mn.min(v0.min(v1).min(v2.min(v3)));
+                mx = mx.max(v0.max(v1).max(v2.max(v3)));
+                cnt += 4;
+            } else if ok0 | ok1 | ok2 | ok3 {
+                for &raw in c {
+                    if raw.is_valid(nd) {
+                        let v = raw.to_f64_val();
+                        let d = v - anchor;
+                        sd0 += d;
+                        s2_0 += d * d;
+                        mn = mn.min(v);
+                        mx = mx.max(v);
+                        cnt += 1;
+                    }
+                }
+            }
+        }
+        for &raw in rem {
+            if raw.is_valid(nd) {
+                let v = raw.to_f64_val();
+                let d = v - anchor;
+                sd0 += d;
+                s2_0 += d * d;
+                mn = mn.min(v);
+                mx = mx.max(v);
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            let c = cnt as f64;
+            self.count += c;
+            self.sum_w2 += c;
+            self.sum_d += (sd0 + sd1) + (sd2 + sd3);
+            self.sum_d2 += (s2_0 + s2_1) + (s2_2 + s2_3);
+            self.min = mn;
+            self.max = mx;
+        }
+    }
+
+    #[inline(always)]
+    fn finish(self) -> Option<ContinuousAccumulator> {
+        if !self.has_anchor {
+            return Some(ContinuousAccumulator::default());
+        }
+        let sum = self.anchor * self.count + self.sum_d;
+        if !sum.is_finite() || !self.sum_d2.is_finite() {
+            return None;
+        }
+        let m2 = if self.min == self.max {
+            0.0
+        } else {
+            let shift_sq = (self.sum_d * self.sum_d) / self.count;
+            let raw_m2 = self.sum_d2 - shift_sq;
+            // Require at least ~12 decimal digits of f64 precision in m2; otherwise
+            // fall back to exact per-pixel Welford accumulation.
+            if raw_m2 < self.sum_d2 * 1e-4 {
+                return None;
+            }
+            raw_m2.max(0.0)
+        };
+        Some(ContinuousAccumulator::from_weighted_stats(
+            sum,
+            self.count,
+            self.sum_w2,
+            self.min,
+            self.max,
+            m2,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shifted_continuous_cell_matches_welford_and_falls_back_on_cancellation() {
+        // Normal mixed weighted + unit spans with high offset (e.g. DEM elevation ~2000 m).
+        let mut shifted = ShiftedContinuousCell::default();
+        let mut exact = ContinuousAccumulator::default();
+        let boundary = [(2000.25f32, 0.35), (2001.5f32, 0.65), (-9999.0f32, 0.5)];
+        for &(v, w) in &boundary {
+            shifted.add_weighted(v, Some(-9999.0f32), w);
+            if v != -9999.0 {
+                exact.update_weighted(f64::from(v), w);
+            }
+        }
+        let span = [
+            2000.5f32, 2001.0, 2002.25, -9999.0, 1999.75, 2000.0, 2001.75,
+        ];
+        shifted.add_unit_slice(&span, Some(-9999.0f32));
+        for &v in &span {
+            if v != -9999.0 {
+                exact.update(f64::from(v));
+            }
+        }
+        let got = shifted
+            .finish()
+            .expect("well-conditioned cell must not fall back");
+        assert!((got.count - exact.count).abs() < 1e-12);
+        assert!((got.sum - exact.sum).abs() < 1e-10);
+        assert!((got.sum_w2 - exact.sum_w2).abs() < 1e-12);
+        assert_eq!(got.min, exact.min);
+        assert_eq!(got.max, exact.max);
+        assert!((got.m2 - exact.m2).abs() < 1e-10);
+
+        // Adversarial tiny-weight outlier anchor far from a tightly clustered cell triggers fallback (`None`).
+        let mut bad = ShiftedContinuousCell::default();
+        bad.add_weighted(0.0f64, None, 1e-6);
+        let clustered = [1e9f64 + 1e-3, 1e9 + 2e-3, 1e9 + 3e-3, 1e9 + 4e-3];
+        bad.add_unit_slice(&clustered, None);
+        assert!(
+            bad.finish().is_none(),
+            "catastrophic cancellation must trigger exact Welford fallback"
+        );
+    }
 }

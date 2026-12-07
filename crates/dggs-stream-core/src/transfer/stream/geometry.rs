@@ -899,6 +899,17 @@ pub(super) fn project_cell_polygons(
     longitude_bounds: Option<(f64, f64)>,
     rings: &mut ProjectedRings,
 ) -> ProjectedCell {
+    project_cell_polygons_with_hint(grid, cell, tile, longitude_bounds, false, rings)
+}
+
+pub(super) fn project_cell_polygons_with_hint(
+    grid: GridKind,
+    cell: u64,
+    tile: &TileDescriptor,
+    longitude_bounds: Option<(f64, f64)>,
+    corners_always_suffice: bool,
+    rings: &mut ProjectedRings,
+) -> ProjectedCell {
     let mut ring = [(0.0, 0.0); 10];
     let n = grid.boundary_lng_lat(cell, &mut ring);
     if n < 3 || (longitude_bounds.is_some() && grid.interior_pole(cell).is_some()) {
@@ -912,7 +923,7 @@ pub(super) fn project_cell_polygons(
     // touching the pole straight and traces the rest, so a polar cell follows the
     // same curve as its neighbour along a shared side.
     let mut traced;
-    let ring = if edges::corners_suffice(grid, &ring[..n], tile) {
+    let ring = if corners_always_suffice || edges::corners_suffice(grid, &ring[..n], tile) {
         &mut ring[..n]
     } else {
         match edges::trace(grid, cell, &ring[..n], tile, longitude_bounds) {
@@ -937,7 +948,10 @@ pub(super) fn project_cell_polygons(
         let mut left = first;
         let mut right = first;
         for (lon, _) in ring.iter_mut() {
-            *lon = first + ((*lon - first + 540.0).rem_euclid(360.0) - 180.0);
+            let d = *lon - first;
+            if d.abs() > 180.0 {
+                *lon = first + ((d + 540.0).rem_euclid(360.0) - 180.0);
+            }
             left = left.min(*lon);
             right = right.max(*lon);
         }
@@ -953,17 +967,41 @@ pub(super) fn project_cell_polygons(
         }
     }
     let len = ring.len();
-    for (copy_idx, &shift) in shifts[..copies].iter().enumerate() {
-        let points = rings.prepare(copy_idx, len);
-        for (point, &(lon, lat)) in points.iter_mut().zip(ring.iter()) {
-            let Some(pixel) = to_pixel_raw(tile, lon + shift, lat) else {
-                return if grid.interior_pole(cell).is_some() {
-                    ProjectedCell::Pole
-                } else {
-                    ProjectedCell::Failed
+    let gt = &tile.reader.metadata.geotransform;
+    let fast_wgs84_north_up = matches!(tile.crs_transformer, CrsTransformer::Wgs84Identity)
+        && gt.b == 0.0
+        && gt.d == 0.0
+        && gt.is_invertible();
+    if fast_wgs84_north_up {
+        let (c0, f0, inv_a, inv_e) = (gt.c0, gt.f0, 1.0 / gt.a, 1.0 / gt.e);
+        for (copy_idx, &shift) in shifts[..copies].iter().enumerate() {
+            let points = rings.prepare(copy_idx, len);
+            for (point, &(lon, lat)) in points.iter_mut().zip(ring.iter()) {
+                let col = (lon + shift - c0) * inv_a;
+                let row = (lat - f0) * inv_e;
+                if !(col.is_finite() && row.is_finite()) {
+                    return if grid.interior_pole(cell).is_some() {
+                        ProjectedCell::Pole
+                    } else {
+                        ProjectedCell::Failed
+                    };
+                }
+                *point = (col, row);
+            }
+        }
+    } else {
+        for (copy_idx, &shift) in shifts[..copies].iter().enumerate() {
+            let points = rings.prepare(copy_idx, len);
+            for (point, &(lon, lat)) in points.iter_mut().zip(ring.iter()) {
+                let Some(pixel) = to_pixel_raw(tile, lon + shift, lat) else {
+                    return if grid.interior_pole(cell).is_some() {
+                        ProjectedCell::Pole
+                    } else {
+                        ProjectedCell::Failed
+                    };
                 };
-            };
-            *point = pixel;
+                *point = pixel;
+            }
         }
     }
     ProjectedCell::Polygons { count: copies }
@@ -997,29 +1035,6 @@ pub(super) fn cell_end_row(
     } else {
         tile_height
     }
-}
-
-/// Visit the cell polygon on each longitude branch touching the raster. A
-/// straddling cell uses the same accumulator for the pieces at its two edges.
-pub(super) fn visit_cell_polygons(
-    grid: GridKind,
-    cell: u64,
-    tile: &TileDescriptor,
-    longitude_bounds: Option<(f64, f64)>,
-    mut visit: impl FnMut(&[(f64, f64)]) -> bool,
-) -> bool {
-    let mut rings = ProjectedRings::default();
-    let ProjectedCell::Polygons { count } =
-        project_cell_polygons(grid, cell, tile, longitude_bounds, &mut rings)
-    else {
-        return false;
-    };
-    for copy in 0..count {
-        if !visit(rings.ring(copy)) {
-            return false;
-        }
-    }
-    true
 }
 
 /// The highest tile index from `from` on whose footprint may overlap `cell`.

@@ -905,6 +905,58 @@ impl RowWindow {
         }
     }
 
+    /// If `[col_start, col_end) x [row_start, row_end)` falls inside a single resident
+    /// single-band native chunk with identity scaling, return its bounds, row stride,
+    /// typed sample buffer, and NoData marker.
+    #[inline]
+    pub(super) fn single_native_chunk_for(
+        &self,
+        col_start: u32,
+        col_end: u32,
+        row_start: u32,
+        row_end: u32,
+    ) -> Option<(RasterChunk, usize, BorrowedSamples<'_>, Option<f64>)> {
+        if col_start >= col_end || row_start >= row_end {
+            return None;
+        }
+        let WindowStorage::TiledNative(native) = &self.storage else {
+            return None;
+        };
+        if !native.scaling.is_identity() {
+            return None;
+        }
+        let r0 = row_start / native.chunk_height;
+        let r1 = (row_end - 1) / native.chunk_height;
+        if r0 != r1 {
+            return None;
+        }
+        let c0 = col_start / native.chunk_width;
+        let c1 = (col_end - 1) / native.chunk_width;
+        if c0 != c1 {
+            return None;
+        }
+        let rel_row = r0.checked_sub(native.first_chunk_row)?;
+        let rel_col = c0.checked_sub(native.first_chunk_col)?;
+        if rel_row >= native.chunk_rows || rel_col >= native.chunk_cols {
+            return None;
+        }
+        let slot = rel_row as usize * native.chunk_cols as usize + rel_col as usize;
+        let chunk = native.chunks.get(slot)?.as_ref()?;
+        let tile_c0 = chunk.bounds.col_offset;
+        let tile_c1 = tile_c0 + chunk.bounds.width;
+        let tile_r0 = chunk.bounds.row_offset;
+        let tile_r1 = tile_r0 + chunk.bounds.height;
+        if col_start < tile_c0 || col_end > tile_c1 || row_start < tile_r0 || row_end > tile_r1 {
+            return None;
+        }
+        Some((
+            chunk.bounds,
+            chunk.row_stride,
+            BorrowedSamples::from(chunk.data.as_ref()),
+            native.nodata,
+        ))
+    }
+
     /// Accumulate a contiguous horizontal unit-weight pixel span (`col_start..col_end`)
     /// at window row `row_off` into `acc`, returning the number of valid observations.
     #[inline]

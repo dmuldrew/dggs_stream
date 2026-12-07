@@ -358,6 +358,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
         tile: ctx.tile,
         window: ctx.window,
         longitude_bounds: ctx.longitude_bounds,
+        corners_always_suffice: ctx.corners_always_suffice,
         rows: ctx.rows,
         cols: ctx.cols.clone(),
     };
@@ -368,6 +369,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
             copies,
             start_row,
             end_row,
+            ..
         } => (copies, start_row, end_row),
         CellRings::NoData { end_row } => {
             return CellOutcome::Skipped {
