@@ -505,3 +505,150 @@ fn evicted_prefetch_buffers_are_returned_to_the_decode_budget() {
     assert_eq!(pf.charged_decoded_bytes(), 2 * chunk_bytes);
     assert!(pf.peak_decoded_bytes() <= 2 * chunk_bytes);
 }
+
+#[test]
+fn prefetcher_worker_skips_and_recycles_all_nodata_chunks_under_tight_budget() {
+    use crate::aggregator::accumulator::ContinuousAccumulator;
+
+    // 64x8 tiled as four 16x8 tiles: tiles 0, 1, 2 are all-NoData (-9999 / NaN),
+    // tile 3 has valid f32 values. With worker-side all-NoData skipping enabled and a
+    // budget of 2 chunks, all 4 tiles stream cleanly without holding all-NoData buffers.
+    let (w, h, tw, th) = (64u32, 8u32, 16u32, 8u32);
+    let empty_tile: Vec<u8> = (0..tw * th)
+        .flat_map(|i| {
+            let v = if i % 3 == 0 { f32::NAN } else { -9999.0f32 };
+            v.to_le_bytes()
+        })
+        .collect();
+    let valid_tile: Vec<u8> = (0..tw * th)
+        .flat_map(|i| {
+            let v = if i % 7 == 0 {
+                -9999.0f32
+            } else {
+                (i % 13 + 1) as f32
+            };
+            v.to_le_bytes()
+        })
+        .collect();
+    let file = write_raw_tiled_tiff(
+        (w, h),
+        (tw, th),
+        (3, 32),
+        Some("-9999"),
+        None,
+        &[
+            empty_tile.clone(),
+            empty_tile.clone(),
+            empty_tile,
+            valid_tile,
+        ],
+    );
+    let tile = TileDescriptor::new(
+        0,
+        GeoTiffStreamReader::open(file.path()).unwrap(),
+        Some("EPSG:4326"),
+    )
+    .unwrap();
+    let sel = BandSelection {
+        band: 1,
+        nodata: None,
+        apply_scale_offset: false,
+    };
+    let nodata = sel.nodata.or(tile.reader.metadata.nodata);
+    let chunk_bytes = tile.reader.decoded_chunk_bytes();
+    let pf = PrefetchedChunkReader::spawn_with_budget_and_nodata(
+        tile.reader.clone(),
+        vec![0, 1, 2, 3],
+        16,
+        2,
+        1,
+        2 * chunk_bytes,
+        None,
+        Some(nodata),
+    );
+    let mut cache = ChunkCache::default();
+    let native_win =
+        RowWindow::load_bands(&tile, &[1], sel, 0..h, 0..w, &mut cache, Some(&pf), None).unwrap();
+    assert!(matches!(native_win.storage, WindowStorage::TiledNative(_)));
+    for idx in 0..3 {
+        assert!(matches!(
+            cache.chunks.get(&idx),
+            Some(CachedChunk::AllNoData { .. })
+        ));
+    }
+    assert!(matches!(
+        cache.chunks.get(&3),
+        Some(CachedChunk::NativeSingleBand { .. })
+    ));
+    assert!(pf.peak_decoded_bytes() <= 2 * chunk_bytes);
+
+    let mut dense_cache = ChunkCache::dense_only();
+    let dense_win = RowWindow::load(&tile, sel, 0..h, &mut dense_cache).unwrap();
+    for r in 0..h as usize {
+        for c in 0..w as i64 {
+            assert_eq!(native_win.get(c, r as i64), dense_win.get(c, r as i64));
+        }
+        let (mut a1, mut a2) = (
+            ContinuousAccumulator::default(),
+            ContinuousAccumulator::default(),
+        );
+        assert_eq!(
+            native_win.accumulate_unit_span(0, r, 0, w as usize, &mut a1),
+            dense_win.accumulate_unit_span(0, r, 0, w as usize, &mut a2)
+        );
+        assert_eq!(a1.count, a2.count);
+        assert!((a1.sum - a2.sum).abs() < 1e-12);
+    }
+
+    // Also verify NaN-only f32 chunks with nodata=None and explicit nodata override.
+    let nan_tile: Vec<u8> = (0..tw * th).flat_map(|_| f32::NAN.to_le_bytes()).collect();
+    let val_tile: Vec<u8> = (0..tw * th)
+        .flat_map(|i| ((i % 5 + 2) as f32).to_le_bytes())
+        .collect();
+    let f_nan = write_raw_tiled_tiff(
+        (32, h),
+        (tw, th),
+        (3, 32),
+        None,
+        None,
+        &[nan_tile, val_tile],
+    );
+    let t_nan = TileDescriptor::new(
+        0,
+        GeoTiffStreamReader::open(f_nan.path()).unwrap(),
+        Some("EPSG:4326"),
+    )
+    .unwrap();
+    let pf_nan = PrefetchedChunkReader::spawn_with_budget_and_nodata(
+        t_nan.reader.clone(),
+        vec![0, 1],
+        16,
+        2,
+        1,
+        2 * chunk_bytes,
+        None,
+        Some(None),
+    );
+    let mut cache_nan = ChunkCache::default();
+    let win_nan = RowWindow::load_bands(
+        &t_nan,
+        &[1],
+        sel,
+        0..h,
+        0..32,
+        &mut cache_nan,
+        Some(&pf_nan),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        cache_nan.chunks.get(&0),
+        Some(CachedChunk::AllNoData { nodata_bits: None })
+    ));
+    assert!(matches!(
+        cache_nan.chunks.get(&1),
+        Some(CachedChunk::NativeSingleBand { .. })
+    ));
+    assert!(!win_nan.bbox_has_any_data(0.0, 16.0, 0.0, 8.0));
+    assert!(win_nan.bbox_has_any_data(16.0, 32.0, 0.0, 8.0));
+}

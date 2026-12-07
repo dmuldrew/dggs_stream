@@ -57,7 +57,8 @@ use workers::{
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
 use super::interp::{interpolate_wrapping, Interpolation};
 use super::window::{
-    chunk_col_in_gap, chunk_in_window, chunk_is_absent, BandSelection, ChunkCache, RowWindow,
+    chunk_col_in_gap, chunk_in_window, chunk_is_absent, supports_native_tiled_window,
+    BandSelection, ChunkCache, RowWindow,
 };
 use super::{TransferMode, COARSE_CELL_DIAMETER_KM};
 
@@ -763,6 +764,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     fetch_workers: self.fetch_workers,
                     prefetch_chunks: self.prefetch_chunks,
                     profile: self.profile.as_ref(),
+                    skip_all_nodata: supports_native_tiled_window(tile, self.bands.len())
+                        .then(|| self.selection.nodata.or(tile.reader.metadata.nodata)),
                 },
             );
         }

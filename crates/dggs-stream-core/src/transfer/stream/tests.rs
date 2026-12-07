@@ -1492,6 +1492,7 @@ fn widened_windows_leave_the_prefetcher_only_the_rest_of_the_budget() {
                 fetch_workers: 1,
                 prefetch_chunks: 0,
                 profile: None,
+                skip_all_nodata: None,
             },
         )
         .is_some()

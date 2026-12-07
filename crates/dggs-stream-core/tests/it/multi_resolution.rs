@@ -231,6 +231,12 @@ fn test_prefetch_drain_chunk_batch_into() {
     let fetched_rem = prefetcher.drain_chunk_batch_into(&mut batch, 1, num_chunks as usize);
     assert_eq!(batch.len(), num_chunks as usize);
     assert_eq!(fetched + fetched_rem, num_chunks as usize);
+    // A caller may accept any remaining items, even with an existing batch.
+    assert_eq!(
+        prefetcher.drain_chunk_batch_into(&mut batch, 1, usize::MAX),
+        0
+    );
+    assert!(prefetcher.next_chunk_batch(usize::MAX).is_empty());
 }
 
 #[test]

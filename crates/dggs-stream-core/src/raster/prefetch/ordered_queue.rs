@@ -120,9 +120,19 @@ impl<T> OrderedPrefetchQueue<T> {
     /// Pull next batch of ready chunks directly into `batch`. Drains contiguous sequence-ordered chunks
     /// under a single mutex lock.
     pub fn drain_into(&self, batch: &mut Vec<T>, min_batch: usize, max_batch: usize) -> usize {
+        self.drain_into_mapped(batch, min_batch, max_batch, std::convert::identity)
+    }
+
+    pub(super) fn drain_into_mapped<U>(
+        &self,
+        batch: &mut Vec<U>,
+        min_batch: usize,
+        max_batch: usize,
+        map: impl Fn(T) -> U,
+    ) -> usize {
         let initial_len = batch.len();
-        let target_min = initial_len + min_batch.max(1);
-        let target_max = initial_len + max_batch.max(min_batch);
+        let target_min = initial_len.saturating_add(min_batch.max(1));
+        let target_max = initial_len.saturating_add(max_batch.max(min_batch));
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -139,7 +149,7 @@ impl<T> OrderedPrefetchQueue<T> {
 
         if let Some(item) = guard.terminal_item.take() {
             guard.next_read = self.total_jobs;
-            batch.push(item);
+            batch.push(map(item));
             return batch.len() - initial_len;
         }
 
@@ -154,7 +164,7 @@ impl<T> OrderedPrefetchQueue<T> {
         while batch.len() < target_max && guard.next_read < self.total_jobs {
             let slot_idx = guard.next_read % self.capacity;
             if let Some(item) = guard.slots[slot_idx].take() {
-                batch.push(item);
+                batch.push(map(item));
                 guard.next_read += 1;
                 drained_any = true;
             } else {
@@ -178,7 +188,7 @@ impl<T> OrderedPrefetchQueue<T> {
             if guard.next_read < self.total_jobs {
                 let slot_idx = guard.next_read % self.capacity;
                 if let Some(item) = guard.slots[slot_idx].take() {
-                    batch.push(item);
+                    batch.push(map(item));
                     guard.next_read += 1;
                     drained_any = true;
                 } else {
@@ -189,7 +199,7 @@ impl<T> OrderedPrefetchQueue<T> {
 
         if let Some(item) = guard.terminal_item.take() {
             guard.next_read = self.total_jobs;
-            batch.push(item);
+            batch.push(map(item));
         }
 
         if drained_any {

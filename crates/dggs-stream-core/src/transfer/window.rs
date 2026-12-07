@@ -12,7 +12,7 @@ use crate::error::{DggsStreamError, Result};
 use crate::raster::geotiff::{ChunkLayout, GeoTiffStreamReader, MaskChunkCache};
 use crate::raster::metadata::BandScaling;
 use crate::raster::mosaic::TileDescriptor;
-use crate::raster::prefetch::{decoded_buffer_bytes, PrefetchedChunkReader};
+use crate::raster::prefetch::{decoded_buffer_bytes, PrefetchedChunk, PrefetchedChunkReader};
 use crate::raster::RasterChunk;
 
 use super::TransferAccumulator;
@@ -754,13 +754,13 @@ impl RowWindow {
                     }
                 }
 
-                let (bounds, data) = if let Some(pf) = prefetcher {
+                let (bounds, data, already_checked_non_empty) = if let Some(pf) = prefetcher {
                     let stall = profile.map(|_| crate::run_profile::PhaseTimer::start());
-                    let next = pf.next_chunk();
+                    let next = pf.next_chunk_classified();
                     if let (Some(profile), Some(timer)) = (profile, stall) {
                         timer.stop(profile, crate::run_profile::Phase::Stall);
                     }
-                    let (got_idx, bounds, data) = next.ok_or_else(|| {
+                    let (got_idx, bounds, chunk) = next.ok_or_else(|| {
                         DggsStreamError::StreamFailed(
                             "prefetch queue ended before window chunk".into(),
                         )
@@ -770,7 +770,26 @@ impl RowWindow {
                             "prefetch chunk mismatch: expected {index}, got {got_idx}"
                         )));
                     }
-                    (bounds, data)
+                    let pf_checked_nodata = pf
+                        .nodata_filter()
+                        .is_some_and(|pf_nd| pf_nd.map(f64::to_bits) == nodata.map(f64::to_bits));
+                    match chunk {
+                        PrefetchedChunk::AllNoData => {
+                            if !pf_checked_nodata {
+                                return Err(DggsStreamError::StreamFailed(
+                                    "prefetch all-NoData filter mismatch".into(),
+                                ));
+                            }
+                            cache.chunks.insert(
+                                index,
+                                CachedChunk::AllNoData {
+                                    nodata_bits: nodata.map(f64::to_bits),
+                                },
+                            );
+                            continue;
+                        }
+                        PrefetchedChunk::Data(data) => (bounds, data, pf_checked_nodata),
+                    }
                 } else {
                     let decoder = match &mut decoder {
                         Some(decoder) => decoder,
@@ -787,12 +806,13 @@ impl RowWindow {
                         // Even a chunk immediately discarded as all-NoData was decoded.
                         profile.peak(crate::run_profile::Counter::PeakDecodedBytes, bytes);
                     }
-                    (bounds, data)
+                    (bounds, data, false)
                 };
 
                 if let Some(ref mut grid) = native_chunks {
-                    let row_stride = validated_native_stride(&bounds, &data)?;
-                    if BorrowedSamples::from(&data).all_nodata(nodata) {
+                    let row_stride = bounds.validated_native_stride(&data)?;
+                    if !already_checked_non_empty && BorrowedSamples::from(&data).all_nodata(nodata)
+                    {
                         if let Some(pf) = prefetcher {
                             pf.recycle(data);
                         }
@@ -917,34 +937,6 @@ impl RowWindow {
             }
         }
     }
-}
-
-fn validated_native_stride(bounds: &RasterChunk, data: &DecodingResult) -> Result<usize> {
-    let samples_len = match data {
-        DecodingResult::U8(v) => v.len(),
-        DecodingResult::U16(v) => v.len(),
-        DecodingResult::U32(v) => v.len(),
-        DecodingResult::U64(v) => v.len(),
-        DecodingResult::I8(v) => v.len(),
-        DecodingResult::I16(v) => v.len(),
-        DecodingResult::I32(v) => v.len(),
-        DecodingResult::I64(v) => v.len(),
-        DecodingResult::F32(v) => v.len(),
-        DecodingResult::F64(v) => v.len(),
-        DecodingResult::F16(v) => v.len(),
-    };
-    let width = bounds.width as usize;
-    let height = bounds.height as usize;
-    let min_len = width
-        .checked_mul(height)
-        .ok_or_else(|| DggsStreamError::InvalidMetadata("sample window overflow".into()))?;
-    let row_stride = samples_len.checked_div(height).unwrap_or(width).max(width);
-    if samples_len < min_len || (height > 0 && (height - 1) * row_stride + width > samples_len) {
-        return Err(DggsStreamError::InvalidMetadata(
-            "decoded chunk shorter than its declared dimensions".into(),
-        ));
-    }
-    Ok(row_stride)
 }
 
 fn convert_chunk_to_dense(
