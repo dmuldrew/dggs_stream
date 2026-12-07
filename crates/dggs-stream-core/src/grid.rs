@@ -620,6 +620,28 @@ impl GridKind {
                 if !a5_is_valid_cell(cell) {
                     return 0;
                 }
+                let Ok(id) = a5::core::serialization::deserialize(cell) else {
+                    return 0;
+                };
+                if id.resolution >= 1 {
+                    let Ok(pentagon) = a5::core::cell::get_pentagon(&id) else {
+                        return 0;
+                    };
+                    let verts = pentagon.get_vertices();
+                    let m = verts.len().min(9);
+                    let mut ring = [(0.0, 0.0); 9];
+                    let proj =
+                        a5::projections::dodecahedron::DodecahedronProjection::get_thread_local();
+                    // `cell_to_boundary` reverses the face winding on output.
+                    for (slot, &face) in ring[..m].iter_mut().zip(verts[..m].iter().rev()) {
+                        let Ok(spherical) = proj.inverse(face, id.origin_id) else {
+                            return 0;
+                        };
+                        let ll = a5::core::coordinate_transforms::to_lon_lat(spherical);
+                        *slot = (ll.longitude(), ll.latitude());
+                    }
+                    return write_lng_lat_ring(&ring[..m], out);
+                }
                 let Ok(verts) = a5::cell_to_boundary(
                     cell,
                     Some(a5::CellToBoundaryOptions {
