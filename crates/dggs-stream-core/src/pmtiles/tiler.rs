@@ -153,7 +153,7 @@ impl TileKind for ContinuousTiles {
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
             if let Some(st) = stats.get(&res) {
-                let zooms = zooms_for_grid_res(grid, res, min_res_val);
+                let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
                 res_stats_json.insert(res.to_string(), st.to_json(&zooms));
             }
         }
@@ -311,7 +311,7 @@ impl TileKind for CategoricalTiles {
 
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
-            let zooms = zooms_for_grid_res(grid, res, min_res_val);
+            let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
             let cell_count = stats.cell_counts.get(&res).copied().unwrap_or(0);
             let purity_sum = stats.purity_sums.get(&res).copied().unwrap_or(0.0);
             let entropy_sum = stats.entropy_sums.get(&res).copied().unwrap_or(0.0);
@@ -449,6 +449,17 @@ impl<R, T> Drop for ProducerChannel<R, T> {
             let _ = handle.join();
         }
     }
+}
+
+/// The zooms whose tiles hold `res` cells themselves. The coarsest resolution's
+/// band extends to zoom 0, but zooms whose optimal resolution is coarser than
+/// `res` hold its aggregated parents instead (see `Overview`), so they are
+/// left out.
+fn served_zooms_for_grid_res(grid: crate::grid::GridKind, res: u8, min_res: u8) -> Vec<u8> {
+    zooms_for_grid_res(grid, res, min_res)
+        .into_iter()
+        .filter(|&z| grid_res_for_zoom(grid, z) >= res)
+        .collect()
 }
 
 /// PMTiles tiling assumes every record is at a requested resolution: zooms and
@@ -719,6 +730,8 @@ impl PmtilesTiler {
                     coarse_parents.push(hex.cell_u64, &hex.accumulator)?;
                 }
 
+                // Only requested-resolution cells set the header bounds; the
+                // coarse overview parents written below would inflate them.
                 bounds_acc.record_cell_for(grid, hex.cell_u64);
 
                 for op in hex.ops {
@@ -740,7 +753,6 @@ impl PmtilesTiler {
             &min_res_zooms,
             &property_filter,
             &mut writer,
-            &mut bounds_acc,
             |id, res, acc| {
                 let s = kind.summarize(acc);
                 kind.properties(id, res, acc, &s)

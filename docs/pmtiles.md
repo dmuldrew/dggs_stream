@@ -218,6 +218,8 @@ dggs_stream automatically embeds rich statistical envelopes across all pyramid l
   }
 }
 ```
+`zooms` lists the zooms whose tiles hold that resolution's own cells. The zooms below the coarsest requested resolution hold its aggregated parent cells, which belong to no entry. The header bounds and center likewise cover the requested-resolution cells only, not those parents.
+
 This enables client applications to adaptively normalize color ramps, configure dynamic slider bounds, and inspect cross-resolution aggregation metrics without downloading raw feature data.
 
 ## What Can You Do With a `.pmtiles` File?

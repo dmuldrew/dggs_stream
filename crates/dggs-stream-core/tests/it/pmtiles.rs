@@ -2072,3 +2072,69 @@ fn preindexed_export_reports_capped_cells_in_sparse_bands() {
     let metadata = read_pmtiles_metadata(path.to_str().unwrap());
     assert_eq!(metadata["cells_over_tile_cap"], 1);
 }
+
+/// The header bounds and center describe the requested-resolution cells only:
+/// the coarse overview parents written at low zooms (a res-0 parent spans tens of
+/// degrees) must not inflate them, or clients that fit to the bounds open a
+/// small archive at a continental zoom.
+#[test]
+fn header_bounds_follow_requested_cells_not_overview_parents() {
+    // About 0.1 x 0.1 degrees near San Francisco.
+    let (origin_lon, origin_lat, pixel, size) = (-122.45, 37.80, 0.0004, 256u32);
+    let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(size, size)
+        .origin(origin_lon, origin_lat)
+        .pixel_size(pixel)
+        .create_f32_tempfile(|col, row| (row * size + col) as f32);
+    let footprint = [
+        origin_lon,
+        origin_lat - pixel * f64::from(size),
+        origin_lon + pixel * f64::from(size),
+        origin_lat,
+    ];
+
+    let pmtiles_tmp = NamedTempFile::new().unwrap().into_temp_path();
+    let config = MultiResolutionConfig::new(vec![7, 8, 9]);
+    let total = PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &pmtiles_tmp, config).unwrap();
+    assert!(total > 0);
+
+    let bytes = std::fs::read(&pmtiles_tmp).unwrap();
+    let e7 = |at: usize| f64::from(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())) / 1e7;
+    let bounds = [e7(102), e7(106), e7(110), e7(114)];
+    let center = (e7(119), e7(123));
+
+    // Edge cells overhang the footprint by at most about one res-7 cell
+    // (~2.8 km across, ~0.032 degrees of longitude here). Before the fix the
+    // res-0 overview parent stretched the bounds over ~28 degrees.
+    let margin = 0.05;
+    for (i, (&b, &f)) in bounds.iter().zip(&footprint).enumerate() {
+        assert!(
+            (b - f).abs() < margin,
+            "header bounds {bounds:?} must lie within {margin} deg of the raster footprint \
+             {footprint:?} (edge {i})"
+        );
+    }
+    let mid = (
+        (footprint[0] + footprint[2]) / 2.0,
+        (footprint[1] + footprint[3]) / 2.0,
+    );
+    assert!(
+        (center.0 - mid.0).abs() < margin && (center.1 - mid.1).abs() < margin,
+        "header center {center:?} must lie near the footprint's middle {mid:?}"
+    );
+    // The low-zoom overviews are still written.
+    assert_eq!(bytes[100], 0, "min zoom keeps the overview zooms");
+
+    // `resolution_stats.zooms` lists only the zooms that hold that resolution's
+    // own cells, not the overview zooms below it.
+    let off = u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+    let len = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+    let mut json = String::new();
+    GzDecoder::new(&bytes[off..off + len])
+        .read_to_string(&mut json)
+        .unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let zooms = |res: &str| meta["resolution_stats"][res]["zooms"].clone();
+    assert_eq!(zooms("7"), serde_json::json!([11, 12]));
+    assert_eq!(zooms("8"), serde_json::json!([13]));
+    assert_eq!(zooms("9"), serde_json::json!([14]));
+}
