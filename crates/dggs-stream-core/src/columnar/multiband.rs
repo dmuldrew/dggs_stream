@@ -185,13 +185,17 @@ impl MultiBandBatchReader {
                     })
                     .collect();
                 let indices: Vec<_> = group.iter().map(|&(_, col)| col).collect();
-                let batch = RecordBatch::from_continuous_records_with(
-                    self.grid,
-                    &self.policy,
-                    &records,
-                    &self.quantiles,
-                    Some(&indices),
-                )?;
+                let (grid, policy, quantiles) = (self.grid, &self.policy, &self.quantiles);
+                let batch = self.scan.run_serialize(|parallel| {
+                    RecordBatch::from_continuous_records_with_parallel(
+                        grid,
+                        policy,
+                        &records,
+                        quantiles,
+                        Some(&indices),
+                        parallel,
+                    )
+                })?;
                 for (&(output, _), col) in group.iter().zip(batch.columns) {
                     columns[output] = Some(col);
                 }

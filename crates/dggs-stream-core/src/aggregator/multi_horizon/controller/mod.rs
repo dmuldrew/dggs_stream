@@ -303,6 +303,21 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         self.run_profile.as_ref()
     }
 
+    /// Run a serialization step under this stream's worker-thread budget.
+    ///
+    /// Passes `true` when Rayon parallelism is permitted (respecting
+    /// `aggregation_workers == Some(1)` and avoiding nested Rayon oversubscription),
+    /// installing on the stream's dedicated pool when one is configured.
+    pub(crate) fn run_serialize<R: Send>(&self, f: impl FnOnce(bool) -> R + Send) -> R {
+        if self.worker_tasks <= 1 || rayon::current_thread_index().is_some() {
+            f(false)
+        } else if let Some(pool) = &self.pool {
+            pool.install(|| f(true))
+        } else {
+            f(true)
+        }
+    }
+
     /// Copy the stream's stage totals into its runtime profile. Called when the scan
     /// ends (and by the stream wrappers when dropped early); later calls do nothing.
     pub fn publish_profile(&mut self) {

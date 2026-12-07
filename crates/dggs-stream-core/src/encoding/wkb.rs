@@ -219,47 +219,72 @@ pub fn cell_to_wkb(cell: CellIndex, buf: &mut WkbBuf) -> usize {
     let n = boundary.len();
     debug_assert!(n <= MAX_CELL_VERTICES);
 
-    let mut lngs = [0.0f64; MAX_CELL_VERTICES];
-    let mut lats = [0.0f64; MAX_CELL_VERTICES];
-    for (i, v) in boundary.iter().enumerate() {
-        lngs[i] = v.lng();
-        lats[i] = v.lat();
+    let mut min_lng = f64::INFINITY;
+    let mut max_lng = f64::NEG_INFINITY;
+    let mut verts = [(0.0f64, 0.0f64); MAX_CELL_VERTICES];
+    for (slot, v) in verts[..n].iter_mut().zip(boundary.iter()) {
+        let lng = v.lng();
+        let lat = v.lat();
+        min_lng = min_lng.min(lng);
+        max_lng = max_lng.max(lng);
+        *slot = (lng, lat);
     }
-    let poles = pole_cells(cell.resolution());
-    let pole_north = poles.contains(&cell).then(|| cell == poles[0]);
-    write_cell_ring_wkb(&mut lngs[..n], &lats[..n], pole_north, buf)
+    write_verts_wkb(
+        &verts[..n],
+        min_lng,
+        max_lng,
+        || {
+            let poles = pole_cells(cell.resolution());
+            poles.contains(&cell).then(|| cell == poles[0])
+        },
+        buf,
+    )
 }
 
 #[inline]
-fn write_cell_ring_wkb(
-    lngs: &mut [f64],
-    lats: &[f64],
-    pole_north: Option<bool>,
+fn write_verts_wkb(
+    verts: &[(f64, f64)],
+    min_lng: f64,
+    max_lng: f64,
+    pole_north: impl FnOnce() -> Option<bool>,
     buf: &mut WkbBuf,
 ) -> usize {
-    let n = lngs.len();
-    let mut min_lng = f64::INFINITY;
-    let mut max_lng = f64::NEG_INFINITY;
-    for &lng in lngs.iter() {
-        min_lng = min_lng.min(lng);
-        max_lng = max_lng.max(lng);
-    }
+    let n = verts.len();
     let mut out = WkbWriter { buf, pos: 0 };
 
     if max_lng - min_lng <= 180.0 {
-        // Common case: cell's ring as is, written without an intermediate copy.
+        // Common case: cell's ring as is, written directly without copying into
+        // separate lng/lat buffers or checking pole tables.
         out.header(WKB_POLYGON, 1);
         out.put(&((n + 1) as u32).to_le_bytes());
-        for i in (0..n).chain([0]) {
-            out.put(&lngs[i].to_le_bytes());
-            out.put(&lats[i].to_le_bytes());
+        for &(lng, lat) in verts.iter().chain(&verts[..1]) {
+            out.put(&lng.to_le_bytes());
+            out.put(&lat.to_le_bytes());
         }
         return out.pos;
     }
 
+    let mut lngs = [0.0f64; MAX_CELL_VERTICES];
+    let mut lats = [0.0f64; MAX_CELL_VERTICES];
+    for (i, &(lng, lat)) in verts.iter().enumerate() {
+        lngs[i] = lng;
+        lats[i] = lat;
+    }
+    write_split_or_polar_wkb(&mut lngs[..n], &lats[..n], pole_north(), &mut out);
+    out.pos
+}
+
+#[cold]
+fn write_split_or_polar_wkb(
+    lngs: &mut [f64],
+    lats: &[f64],
+    pole_north: Option<bool>,
+    out: &mut WkbWriter<'_>,
+) {
+    let n = lngs.len();
     if let Some(north) = pole_north {
         out.polygon(&polar_cap(lngs, lats, north));
-        return out.pos;
+        return;
     }
 
     // Unwrap so successive vertices differ by less than 180°, then shift the
@@ -297,7 +322,6 @@ fn write_cell_ring_wkb(
         // Unreachable for real cells; keep the unwrapped ring rather than nothing.
         (false, false) => out.polygon(&ring),
     }
-    out.pos
 }
 
 /// Grow `bounds` (`[min_x, min_y, max_x, max_y]`) to cover every point of a
@@ -381,16 +405,17 @@ pub fn cell_index_to_wkb(grid: GridKind, cell_index: u64, buf: &mut WkbBuf) -> O
     if n < 3 {
         return None;
     }
-    let mut lngs = [0.0f64; MAX_CELL_VERTICES];
-    let mut lats = [0.0f64; MAX_CELL_VERTICES];
-    for (i, &(lng, lat)) in verts[..n].iter().enumerate() {
-        lngs[i] = lng;
-        lats[i] = lat;
+    let mut min_lng = f64::INFINITY;
+    let mut max_lng = f64::NEG_INFINITY;
+    for &(lng, _) in &verts[..n] {
+        min_lng = min_lng.min(lng);
+        max_lng = max_lng.max(lng);
     }
-    Some(write_cell_ring_wkb(
-        &mut lngs[..n],
-        &lats[..n],
-        grid.interior_pole(cell_index),
+    Some(write_verts_wkb(
+        &verts[..n],
+        min_lng,
+        max_lng,
+        || grid.interior_pole(cell_index),
         buf,
     ))
 }

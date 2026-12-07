@@ -622,6 +622,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
         self.block_layout.as_ref().expect("built above")
     }
 
+    /// Run a serialization step under this stream's `aggregation_workers` budget:
+    /// `f` receives whether it may use Rayon, and runs on the dedicated pool when one
+    /// is configured.
+    pub(crate) fn run_serialize<R: Send>(&self, f: impl FnOnce(bool) -> R + Send) -> R {
+        match &self.overlap_parallelism {
+            _ if !self.overlap_parallelism.can_run_parallel() => f(false),
+            OverlapParallelism::Dedicated(pool) => pool.install(|| f(true)),
+            _ => f(true),
+        }
+    }
+
     /// Whether every cell has been drained.
     pub fn is_finished(&self) -> bool {
         self.next_block >= self.blocks.len() && self.output.is_empty()

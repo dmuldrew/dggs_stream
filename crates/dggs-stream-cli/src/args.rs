@@ -506,7 +506,7 @@ pub fn parse_merge_args(args: &[String]) -> Result<(CliMergeOptions, Option<Stri
         inputs: Vec::new(),
         categorical: false,
         output_format: StreamOutputFormat::Ipc,
-        batch_size: 2048,
+        batch_size: 8192,
     };
     let mut output = None;
     let mut iter = args.iter();

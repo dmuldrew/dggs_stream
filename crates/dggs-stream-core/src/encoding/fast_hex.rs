@@ -21,6 +21,15 @@ pub fn fast_hex_u64(mut val: u64, buf: &mut [u8; 16]) -> &[u8] {
     &buf[idx..16]
 }
 
+/// Format a `u64` directly into a lowercase hexadecimal `String` without UTF-8 re-validation.
+#[inline]
+pub fn fast_hex_string(val: u64) -> String {
+    let mut buf = [0u8; 16];
+    let bytes = fast_hex_u64(val, &mut buf);
+    // SAFETY: `fast_hex_u64` writes only ASCII bytes from `HEX_CHARS` (`'0'..='9'`, `'a'..='f'`).
+    unsafe { String::from_utf8_unchecked(bytes.to_vec()) }
+}
+
 /// Parse a hexadecimal ASCII string into a u64 with zero heap allocations.
 #[inline(always)]
 pub fn parse_hex_u64(s: &str) -> Option<u64> {
@@ -62,6 +71,10 @@ mod tests {
         let max_slice = fast_hex_u64(u64::MAX, &mut buf);
         let s_max = std::str::from_utf8(max_slice).unwrap();
         assert_eq!(s_max, "ffffffffffffffff");
+
+        assert_eq!(fast_hex_string(val), format!("{val:x}"));
+        assert_eq!(fast_hex_string(0), "0");
+        assert_eq!(fast_hex_string(u64::MAX), "ffffffffffffffff");
     }
 
     #[test]

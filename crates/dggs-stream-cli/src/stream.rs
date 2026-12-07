@@ -112,7 +112,7 @@ impl Default for CliStreamOptions {
             apply_scale_offset: true,
             bbox: None,
             columns: None,
-            batch_size: 2048,
+            batch_size: 8192,
             limit: None,
             output_format: StreamOutputFormat::Ipc,
             partition: None,

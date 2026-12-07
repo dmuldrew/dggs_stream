@@ -74,6 +74,14 @@ enum Scan {
 }
 
 impl MultiBandStreamer {
+    /// Run a serialization step under this scan's `aggregation_workers` budget.
+    pub(crate) fn run_serialize<R: Send>(&self, f: impl FnOnce(bool) -> R + Send) -> R {
+        match &self.inner {
+            Scan::Centers(streamer) => streamer.run_serialize(f),
+            Scan::Overlay(stream) => stream.run_serialize(f),
+        }
+    }
+
     /// Open a continuous center-assignment or overlay scan over one interleaved or band-separated raster.
     /// Returns an error for an empty, duplicate or out-of-range band selection.
     pub fn new(
