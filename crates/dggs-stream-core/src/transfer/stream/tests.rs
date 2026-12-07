@@ -2196,13 +2196,36 @@ fn sliced_parallel_cell_fill_matches_pre_349_fill() {
                 let got = cells_in_bboxes(grid, &[bbox], res, mode, &parallel);
                 match (want, got) {
                     (Ok(want), Ok(got)) => {
+                        // A5 fills densify the box into great-circle chords, whose bulge
+                        // depends on how the box is sliced. Within that chord tolerance
+                        // of an edge (plus the cell's own reach, for Covers), a cell may
+                        // be decided either way; nowhere else.
+                        let radius = grid.spec().max_cell_radius_deg(res);
+                        let chord_tol = match (grid, mode) {
+                            (GridKind::A5, ContainmentMode::Covers) => 1.1 * radius,
+                            (GridKind::A5, _) => 0.1 * radius,
+                            _ => -1.0,
+                        };
+                        let near_edge = |c: &&u64| {
+                            let (lat, lng) = grid.center_lat_lng(**c).unwrap();
+                            let lon_gap = |a: f64| {
+                                let d = (lng - a).rem_euclid(360.0);
+                                d.min(360.0 - d)
+                            };
+                            (lat - south).abs() <= chord_tol
+                                || (lat - north).abs() <= chord_tol
+                                || lon_gap(west) <= chord_tol
+                                || lon_gap(east) <= chord_tol
+                        };
                         let missing: Vec<_> = want
                             .iter()
                             .filter(|c| got.binary_search(c).is_err())
+                            .filter(|c| !near_edge(c))
                             .collect();
                         let extra: Vec<_> = got
                             .iter()
                             .filter(|c| want.binary_search(c).is_err())
+                            .filter(|c| !near_edge(c))
                             .collect();
                         assert!(
                             missing.is_empty() && extra.is_empty(),
@@ -2694,4 +2717,57 @@ fn run_serialize_honours_aggregation_workers() {
     // Already inside Rayon: never nest.
     let nested = stream(None);
     rayon::scope(|_| assert_eq!(probe(&nested), (false, true)));
+}
+
+/// An oversized single block fails the size preflight before H3's hierarchical fill
+/// lists any cell (its coarse seed check alone would pass this strip), instead of
+/// materializing ~10^8 cells first.
+#[test]
+fn single_h3_block_beyond_the_cell_limit_fails_before_listing() {
+    use crate::polygon_fill::estimate_cells;
+    let strip = [0.0, 0.0, 7.0, 0.001];
+    assert!(estimate_cells(GridKind::H3, 15, &strip) > POLYGON_TO_CELLS_MAX_CELLS * 5 / 4);
+    for parallelism in [
+        OverlapParallelism::Serial,
+        OverlapParallelism::Dedicated(
+            crate::aggregator::multi_horizon::controller::shared_aggregation_pool(4).unwrap(),
+        ),
+    ] {
+        let err = cells_in_bboxes(
+            GridKind::H3,
+            &[strip],
+            15,
+            ContainmentMode::ContainsCentroid,
+            &parallelism,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("limit"), "{err}");
+    }
+}
+
+/// A nested-grid block whose whole-rectangle estimate exceeds the frontier planner's
+/// budget, but not the preflight, is listed by the sliced path and checked on its
+/// actual size rather than rejected on the estimate.
+#[test]
+fn nested_block_above_the_planner_estimate_but_within_the_limit_is_listed() {
+    use crate::polygon_fill::estimate_cells;
+    let row = [16.0, 20.0, 34.5, 20.0036];
+    let estimate = estimate_cells(GridKind::S2, 20, &row);
+    assert!(
+        estimate > POLYGON_TO_CELLS_MAX_CELLS && estimate <= POLYGON_TO_CELLS_MAX_CELLS * 5 / 4,
+        "{estimate}"
+    );
+    let cells = cells_in_bboxes(
+        GridKind::S2,
+        &[row],
+        20,
+        ContainmentMode::ContainsCentroid,
+        &OverlapParallelism::Dedicated(
+            crate::aggregator::multi_horizon::controller::shared_aggregation_pool(4).unwrap(),
+        ),
+    )
+    .unwrap();
+    assert!(!cells.is_empty() && cells.len() <= POLYGON_TO_CELLS_MAX_CELLS);
+    assert!(cells.windows(2).all(|w| w[0] < w[1]));
 }
