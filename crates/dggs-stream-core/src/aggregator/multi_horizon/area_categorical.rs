@@ -63,7 +63,7 @@ impl<T: CategoricalUniformity> ScanlineEngine<T, CategoricalAreaAccumulator>
         if !PixelValidity::new(self.nodata).is_valid(pixel) {
             return None;
         }
-        let class = pixel.to_category()?;
+        let class = pixel.to_category_exact()?;
         match self.remapper {
             Some(remapper) => remapper.remap(class),
             None => Some(class),

@@ -376,9 +376,10 @@ fn push_i64_ascii(s: &mut String, v: i64) {
 use crate::aggregator::nodata::NativeNoData;
 
 /// The class of a sample read as `f64`: rounded to an integer, saturating at the `i64`
-/// range. This is the one rule every categorical path applies (the general overlay
-/// worker reads samples as `f64`), so a pixel gets the same class whichever path
-/// handles it; 64-bit integer codes beyond ±2^53 therefore land on the nearest `f64`.
+/// range. Every overlay path applies this rule (the general overlay worker reads samples
+/// as `f64`), so a pixel gets the same class whichever overlay worker handles it; 64-bit
+/// integer codes beyond ±2^53 therefore land on the nearest `f64` there. Center
+/// assignment uses [`CategoricalUniformity::to_category_exact`] instead.
 #[inline(always)]
 pub(crate) fn category_via_f64(value: f64) -> i64 {
     value.round() as i64
@@ -391,6 +392,14 @@ pub trait CategoricalUniformity: NativeNoData {
 
     /// Convert native pixel value to an i64 category ID if in valid range
     fn to_category(self) -> Option<i64>;
+
+    /// The class of a native sample without the `f64` round trip overlay applies, for
+    /// center assignment, which reads native samples on every path: 64-bit codes stay
+    /// distinct (UInt64 saturates at `i64::MAX`). Other types match [`Self::to_category`].
+    #[inline(always)]
+    fn to_category_exact(self) -> Option<i64> {
+        self.to_category()
+    }
 
     /// The pixel value as a number, for binning it into a histogram.
     fn to_bin_value(self) -> f64;
@@ -579,12 +588,17 @@ impl CategoricalUniformity for u64 {
         self as f64
     }
 
-    /// Classes travel through `f64` on the general overlay path, so every path maps a
+    /// Classes travel through `f64` on the general overlay path, so every overlay path maps a
     /// 64-bit code the same way: exact up to 2^53, rounded to the nearest `f64` above,
     /// and saturated at `i64::MAX`.
     #[inline(always)]
     fn to_category(self) -> Option<i64> {
         Some(category_via_f64(self as f64))
+    }
+
+    #[inline(always)]
+    fn to_category_exact(self) -> Option<i64> {
+        Some(self.min(i64::MAX as u64) as i64)
     }
 
     #[inline(always)]
@@ -623,6 +637,11 @@ impl CategoricalUniformity for i64 {
     #[inline(always)]
     fn to_category(self) -> Option<i64> {
         Some(category_via_f64(self as f64))
+    }
+
+    #[inline(always)]
+    fn to_category_exact(self) -> Option<i64> {
+        Some(self)
     }
 
     #[inline(always)]

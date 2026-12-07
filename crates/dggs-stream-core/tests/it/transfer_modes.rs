@@ -754,6 +754,55 @@ fn categorical_overlay_maps_64_bit_codes_consistently() {
     check(i64::MIN, i64::MIN);
 }
 
+/// Center assignment reads native samples, so adjacent 64-bit codes beyond ±2^53 stay
+/// distinct, by pixel count and by ground area. Ground-area overlay rejects those codes
+/// and points users to center assignment, so it must not merge them.
+#[test]
+fn center_assignment_keeps_adjacent_64_bit_codes_distinct() {
+    use dggs_stream_core::aggregator::multi_horizon::area_categorical::scan_ground_area_categorical;
+    const A: i64 = 1 << 53;
+    const B: i64 = (1 << 53) + 1;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_tempfile(|col, _| if col % 2 == 0 { A } else { B });
+    let half = f64::from(W * H / 2);
+    for grid in GridKind::ALL {
+        let cfg = config(grid, matched(grid, -4), TransferMode::AssignCenters);
+
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+        let (mut count_a, mut count_b) = (0.0, 0.0);
+        while streamer
+            .drain_completed_into(500, |_, rec| {
+                assert!(rec.accumulator.unique_classes() <= 2);
+                count_a += rec.accumulator.get_class_count(A);
+                count_b += rec.accumulator.get_class_count(B);
+            })
+            .unwrap()
+            > 0
+        {}
+        assert_eq!((count_a, count_b), (half, half), "{grid} counts");
+
+        let mut stream =
+            scan_ground_area_categorical(GeoTiffStreamReader::open(&path).unwrap(), &cfg).unwrap();
+        let (mut area_a, mut area_b, mut pixels) = (0.0, 0.0, 0.0);
+        while !stream.is_finished() {
+            for rec in stream.fetch_next_batch(64).unwrap() {
+                pixels += rec.accumulator.pixel_count();
+                area_a += rec.accumulator.class_areas().get_class_count(A);
+                area_b += rec.accumulator.class_areas().get_class_count(B);
+            }
+        }
+        assert_eq!(pixels, f64::from(W * H), "{grid}");
+        // Columns alternate, so each class holds half the area, to within one column.
+        assert!(
+            area_a > 0.0 && (area_a / area_b - 1.0).abs() < 0.05,
+            "{grid}: {area_a} {area_b}"
+        );
+    }
+}
+
 #[test]
 fn transfer_modes_refuse_options_of_the_centre_kernel() {
     let (_tmp, path) = TestGeoTiffBuilder::new(8, 8)
