@@ -1637,6 +1637,85 @@ fn long_thin_transfer_box_is_checked_before_subdivision() {
 }
 
 #[test]
+fn h3_hierarchical_rect_matches_h3o_tiler_and_is_sorted() {
+    let mid_pent = h3o::CellIndex::base_cells()
+        .filter(|c| c.is_pentagon())
+        .map(|c| (c, h3o::LatLng::from(c)))
+        .find(|(_, ll)| ll.lat().abs() < 75.0)
+        .map(|(_, ll)| ll)
+        .unwrap();
+    let touch_cell = h3o::LatLng::new(38.0, -110.0)
+        .unwrap()
+        .to_cell(h3o::Resolution::Nine);
+    let touch_ll = h3o::LatLng::from(touch_cell);
+
+    let cases: &[(u8, [f64; 4], &str)] = &[
+        (9, [-115.0, 35.0, -105.0, 35.066], "res9_conus_block"),
+        (7, [-115.0, 35.0, -105.0, 36.5], "res7_conus_band"),
+        (8, [-112.0, 36.0, -108.0, 37.5], "res8_medium_box"),
+        (9, [-106.0, 39.2, -105.0, 39.8], "res9_medium_box"),
+        (8, [-125.0, 39.8, -115.0, 40.0], "res8_thin_strip"),
+        (9, [-115.0, 39.8, -105.0, 39.815], "res9_very_thin_strip"),
+        (8, [-10.0, 79.5, -8.5, 80.5], "res8_high_lat"),
+        (
+            6,
+            [
+                mid_pent.lng() - 0.8,
+                mid_pent.lat() - 0.6,
+                mid_pent.lng() + 0.8,
+                mid_pent.lat() + 0.6,
+            ],
+            "res6_mid_pentagon",
+        ),
+        (
+            9,
+            [
+                touch_ll.lng() - 0.15,
+                touch_ll.lat() - 0.15,
+                touch_ll.lng(),
+                touch_ll.lat(),
+            ],
+            "res9_boundary_ne_corner",
+        ),
+        (
+            9,
+            [
+                touch_ll.lng(),
+                touch_ll.lat(),
+                touch_ll.lng() + 0.15,
+                touch_ll.lat() + 0.15,
+            ],
+            "res9_boundary_sw_corner",
+        ),
+    ];
+
+    for &(res, bbox, label) in cases {
+        for mode in [ContainmentMode::ContainsCentroid, ContainmentMode::Covers] {
+            let got = cells_in_bbox(GridKind::H3, bbox, res, mode).unwrap();
+            assert!(
+                got.windows(2).all(|w| w[0] < w[1]),
+                "{label} res={res} mode={mode:?} not strictly sorted and unique"
+            );
+            let want = reference_h3_tiler_bbox(bbox, res, mode);
+            if got != want {
+                let extra: Vec<u64> = got.iter().filter(|c| !want.contains(c)).copied().collect();
+                let missing: Vec<u64> = want.iter().filter(|c| !got.contains(c)).copied().collect();
+                panic!(
+                    "hierarchical mismatch for {label} res={res} mode={mode:?}: \
+                     got={} want={} missing={} ({:?}) extra={} ({:?})",
+                    got.len(),
+                    want.len(),
+                    missing.len(),
+                    &missing[..missing.len().min(5)],
+                    extra.len(),
+                    &extra[..extra.len().min(5)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cells_in_bboxes_parallel_matches_serial() {
     let pool = OverlapParallelism::from_workers(Some(4)).unwrap();
     let cases: &[(GridKind, u8, &[[f64; 4]])] = &[
@@ -1645,9 +1724,13 @@ fn cells_in_bboxes_parallel_matches_serial() {
             8,
             &[[-125.0, 38.0, -100.0, 39.0], [-95.0, 38.0, -70.0, 39.0]],
         ),
+        (GridKind::H3, 9, &[[-115.0, 35.0, -105.0, 35.1]]),
         (GridKind::S2, 12, &[[-106.0, 39.0, -103.0, 40.5]]),
+        (GridKind::S2, 15, &[[-115.0, 35.0, -105.0, 35.05]]),
         (GridKind::Healpix, 12, &[[-106.0, 39.0, -103.0, 40.5]]),
+        (GridKind::Healpix, 14, &[[-115.0, 35.0, -105.0, 35.08]]),
         (GridKind::A5, 10, &[[-125.0, 39.8, -67.0, 40.0]]),
+        (GridKind::A5, 14, &[[-115.0, 35.0, -105.0, 35.06]]),
     ];
 
     for &(grid, res, bboxes) in cases {
@@ -1658,6 +1741,10 @@ fn cells_in_bboxes_parallel_matches_serial() {
                 cells_in_bboxes(grid, bboxes, res, mode, &OverlapParallelism::Ambient).unwrap();
             let dedicated = cells_in_bboxes(grid, bboxes, res, mode, &pool).unwrap();
             assert!(!serial.is_empty(), "{grid} {res} {mode:?}");
+            assert!(
+                serial.windows(2).all(|w| w[0] < w[1]),
+                "{grid} {res} {mode:?} not strictly sorted and unique"
+            );
             assert_eq!(ambient, serial, "ambient mismatch {grid} {res} {mode:?}");
             assert_eq!(
                 dedicated, serial,

@@ -703,6 +703,437 @@ pub(crate) fn fill_nested_grid(
     Ok(())
 }
 
+/// Axis-aligned lon/lat rectangle matching `Area::from_rect` predicates without allocating rings.
+#[derive(Clone, Copy)]
+struct RectArea {
+    w: f64,
+    s: f64,
+    e: f64,
+    n: f64,
+}
+
+impl RectArea {
+    fn from_rect(rect: [f64; 4]) -> Result<Option<Self>, PolygonToCellsError> {
+        if !rect.iter().all(|v| v.is_finite()) {
+            return Err(PolygonToCellsError::InvalidGeometry(
+                "non-finite coordinates",
+            ));
+        }
+        if !(-90.0..=90.0).contains(&rect[1]) || !(-90.0..=90.0).contains(&rect[3]) {
+            return Err(PolygonToCellsError::InvalidGeometry(
+                "latitude outside [-90, 90]",
+            ));
+        }
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            w: rect[0],
+            s: rect[1],
+            e: rect[2],
+            n: rect[3],
+        }))
+    }
+
+    #[inline]
+    fn bbox(self) -> LonLatBox {
+        [self.w, self.s, self.e, self.n]
+    }
+
+    #[inline]
+    fn contains(self, (x, y): (f64, f64)) -> bool {
+        x >= self.w && x < self.e && y >= self.s && y < self.n
+    }
+
+    #[inline]
+    fn contains_box(self, b: &LonLatBox) -> bool {
+        b[0] > self.w && b[2] < self.e && b[1] > self.s && b[3] < self.n
+    }
+
+    #[inline]
+    fn matches_quad_covers(self, pts: &[(f64, f64); 4]) -> bool {
+        if pts.iter().any(|&p| self.contains(p)) || point_in_slice((self.w, self.s), pts) {
+            return true;
+        }
+        let bx = self.bbox();
+        for i in 0..4 {
+            if segment_intersects_box(pts[i], pts[(i + 1) & 3], &bx) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[inline]
+fn point_in_slice(p: (f64, f64), pts: &[(f64, f64)]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (x1, y1) = pts[i];
+        let (x2, y2) = pts[j];
+        if (y1 > p.1) != (y2 > p.1) && p.0 < x1 + (p.1 - y1) / (y2 - y1) * (x2 - x1) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+#[inline]
+fn unwrap_and_bounds(pts: &mut [(f64, f64)]) -> (LonLatBox, LonLatBox) {
+    let n = pts.len();
+    for i in 1..n {
+        while pts[i].0 - pts[i - 1].0 > 180.0 {
+            pts[i].0 -= 360.0;
+        }
+        while pts[i].0 - pts[i - 1].0 < -180.0 {
+            pts[i].0 += 360.0;
+        }
+    }
+    let tight = bbox_of(pts);
+    let mut pad = 0.0_f64;
+    for i in 0..n {
+        let p = pts[i];
+        let q = pts[(i + 1) % n];
+        pad = pad.max(0.5 * ((p.0 - q.0).abs() + (p.1 - q.1).abs()));
+    }
+    let mut padded = tight;
+    padded[1] = (padded[1] - pad).max(-90.0);
+    padded[3] = (padded[3] + pad).min(90.0);
+    let max_abs_lat = padded[1].abs().max(padded[3].abs());
+    if max_abs_lat >= 85.0 {
+        padded[0] = -540.0;
+        padded[2] = 540.0;
+    } else {
+        let lon_pad = pad / max_abs_lat.to_radians().cos();
+        padded[0] -= lon_pad;
+        padded[2] += lon_pad;
+    }
+    (tight, padded)
+}
+
+struct FastQuad {
+    pts: [(f64, f64); 4],
+    tight: LonLatBox,
+    padded: LonLatBox,
+}
+
+/// Stack-allocated quad vertices, tight bbox, and padded descendant bbox for S2/HEALPix at
+/// `level >= 5` away from poles, avoiding `Vec` and `Ring` allocations of [`cell_ring`].
+#[inline]
+fn cell_quad_fast(grid: GridKind, cell: u64, level: u8) -> Option<FastQuad> {
+    if level < 5 {
+        return None;
+    }
+    let mut pts = match grid {
+        GridKind::S2 => {
+            let id = s2::cellid::CellID(cell);
+            if !id.is_valid() {
+                return None;
+            }
+            let corners = s2::cell::Cell::from(id).vertices();
+            [0, 1, 2, 3].map(|i| {
+                let p = corners[i].0;
+                (
+                    p.y.atan2(p.x).to_degrees(),
+                    p.z.atan2(p.x.hypot(p.y)).to_degrees(),
+                )
+            })
+        }
+        GridKind::Healpix => {
+            let (depth, pixel) = crate::grid::healpix_decode(cell)?;
+            healpix::get(depth)
+                .vertices(pixel)
+                .map(|v| (v.lon.to_degrees(), v.lat.to_degrees()))
+        }
+        GridKind::H3 | GridKind::A5 => return None,
+    };
+    if pts.iter().any(|p| p.1.abs() >= 85.0) {
+        return None;
+    }
+    let (tight, padded) = unwrap_and_bounds(&mut pts);
+    Some(FastQuad { pts, tight, padded })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NestedRectWorkItem {
+    EmitAll { cell: u64, level: u8 },
+    Descend { cell: u64, level: u8 },
+}
+
+pub(crate) struct NestedRectPlan {
+    grid: GridKind,
+    rect: Option<RectArea>,
+    res: u8,
+    mode: ContainmentMode,
+    pub(crate) items: Vec<NestedRectWorkItem>,
+}
+
+/// Plan ordered frontier work items for an axis-aligned lon/lat rectangle on S2/HEALPix.
+pub(crate) fn plan_nested_rect_work(
+    grid: GridKind,
+    rect: [f64; 4],
+    res: u8,
+    mode: ContainmentMode,
+    target_tasks: usize,
+) -> Result<NestedRectPlan, PolygonToCellsError> {
+    let Some(rect_area) = RectArea::from_rect(rect)? else {
+        return Ok(NestedRectPlan {
+            grid,
+            rect: None,
+            res,
+            mode,
+            items: Vec::new(),
+        });
+    };
+    let rect_box = rect_area.bbox();
+    let estimate = estimate_cells(grid, res, &rect_box);
+    if estimate > POLYGON_TO_CELLS_MAX_CELLS {
+        return Err(too_many(estimate));
+    }
+    let mut base = Vec::with_capacity(usize::from(grid.spec().base_cell_count));
+    grid.base_cells_into(&mut base);
+    base.sort_unstable();
+    let mut items: Vec<NestedRectWorkItem> = base
+        .into_iter()
+        .map(|cell| NestedRectWorkItem::Descend { cell, level: 0 })
+        .collect();
+    if target_tasks > 1 {
+        let cap = target_tasks.min(256);
+        let mut children = Vec::with_capacity(4);
+        let mut next_items = Vec::new();
+        while items.len() < cap {
+            let mut expanded = false;
+            next_items.clear();
+            for &item in &items {
+                match item {
+                    NestedRectWorkItem::EmitAll { .. } => next_items.push(item),
+                    NestedRectWorkItem::Descend { cell: _, level } if level >= res => {
+                        next_items.push(item);
+                    }
+                    NestedRectWorkItem::Descend { cell, level } => {
+                        expanded = true;
+                        let overlap = if level == 0 {
+                            Some(([0.0; 4], false))
+                        } else if let Some(quad) = cell_quad_fast(grid, cell, level) {
+                            let padded = quad.padded;
+                            let overlaps = TURNS
+                                .iter()
+                                .any(|&t| boxes_overlap(&shifted(&padded, t), &rect_box));
+                            if !overlaps {
+                                None
+                            } else {
+                                let short_circuit = (padded[2] - padded[0]) < 180.0
+                                    && padded[1].abs().max(padded[3].abs()) < 85.0
+                                    && TURNS
+                                        .iter()
+                                        .any(|&t| rect_area.contains_box(&shifted(&padded, t)));
+                                Some((padded, short_circuit))
+                            }
+                        } else if let Some(ring) = cell_ring(grid, cell, level) {
+                            let padded = padded_box(&ring);
+                            let overlaps = TURNS
+                                .iter()
+                                .any(|&t| boxes_overlap(&shifted(&padded, t), &rect_box));
+                            if !overlaps {
+                                None
+                            } else {
+                                let short_circuit = grid.interior_pole(cell).is_none()
+                                    && (padded[2] - padded[0]) < 180.0
+                                    && padded[1].abs().max(padded[3].abs()) < 85.0
+                                    && TURNS
+                                        .iter()
+                                        .any(|&t| rect_area.contains_box(&shifted(&padded, t)));
+                                Some((padded, short_circuit))
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some((_, short_circuit)) = overlap {
+                            if short_circuit {
+                                next_items.push(NestedRectWorkItem::EmitAll { cell, level });
+                            } else {
+                                grid.children_into(cell, level + 1, &mut children);
+                                next_items.extend(children.iter().map(|&child| {
+                                    NestedRectWorkItem::Descend {
+                                        cell: child,
+                                        level: level + 1,
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut items, &mut next_items);
+            if !expanded || items.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(NestedRectPlan {
+        grid,
+        rect: Some(rect_area),
+        res,
+        mode,
+        items,
+    })
+}
+
+/// Execute one [`NestedRectWorkItem`], appending cells in strictly ascending ID order.
+pub(crate) fn run_nested_rect_item(
+    plan: &NestedRectPlan,
+    item: NestedRectWorkItem,
+    out: &mut Vec<u64>,
+) -> Result<(), PolygonToCellsError> {
+    let Some(rect_area) = plan.rect else {
+        return Ok(());
+    };
+    let rect_box = rect_area.bbox();
+    match item {
+        NestedRectWorkItem::EmitAll { cell, level } => {
+            emit_descendants_into(plan.grid, cell, level, plan.res, out)?;
+        }
+        NestedRectWorkItem::Descend { cell, level } => {
+            let mut stack = Vec::with_capacity(usize::from(plan.res.saturating_sub(level)) * 4 + 4);
+            let mut children = Vec::with_capacity(4);
+            let mut fallback_area: Option<Area> = None;
+            stack.push((cell, level));
+            while let Some((cell, level)) = stack.pop() {
+                if level < plan.res {
+                    let decision = if level == 0 {
+                        Some(false)
+                    } else if let Some(quad) = cell_quad_fast(plan.grid, cell, level) {
+                        let padded = quad.padded;
+                        if !TURNS
+                            .iter()
+                            .any(|&t| boxes_overlap(&shifted(&padded, t), &rect_box))
+                        {
+                            None
+                        } else {
+                            let short_circuit = (padded[2] - padded[0]) < 180.0
+                                && padded[1].abs().max(padded[3].abs()) < 85.0
+                                && TURNS
+                                    .iter()
+                                    .any(|&t| rect_area.contains_box(&shifted(&padded, t)));
+                            Some(short_circuit)
+                        }
+                    } else if let Some(ring) = cell_ring(plan.grid, cell, level) {
+                        let padded = padded_box(&ring);
+                        if !TURNS
+                            .iter()
+                            .any(|&t| boxes_overlap(&shifted(&padded, t), &rect_box))
+                        {
+                            None
+                        } else {
+                            let short_circuit = plan.grid.interior_pole(cell).is_none()
+                                && (padded[2] - padded[0]) < 180.0
+                                && padded[1].abs().max(padded[3].abs()) < 85.0
+                                && TURNS
+                                    .iter()
+                                    .any(|&t| rect_area.contains_box(&shifted(&padded, t)));
+                            Some(short_circuit)
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(short_circuit) = decision {
+                        if short_circuit {
+                            emit_descendants_into(plan.grid, cell, level, plan.res, out)?;
+                        } else {
+                            plan.grid.children_into(cell, level + 1, &mut children);
+                            // Push in reverse so pops visit children in ascending cell-ID order.
+                            for &child in children.iter().rev() {
+                                stack.push((child, level + 1));
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let fallback_matches = |cell_ring_opt: Option<Ring>,
+                                        fallback_area: &mut Option<Area>|
+                 -> Result<bool, PolygonToCellsError> {
+                    let Some(mut ring) = cell_ring_opt else {
+                        return Ok(false);
+                    };
+                    let area = match fallback_area {
+                        Some(a) => a,
+                        None => fallback_area.insert(
+                            Area::from_rect(rect_box)?.expect("validated non-empty RectArea"),
+                        ),
+                    };
+                    let tight = ring.bbox;
+                    let mut turned = 0.0;
+                    for turn in TURNS {
+                        if !boxes_overlap(&shifted(&tight, turn), &rect_box) {
+                            continue;
+                        }
+                        ring.shift_lon(turn - turned);
+                        turned = turn;
+                        if cell_matches(plan.grid, cell, &ring, area, plan.mode) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                };
+
+                let mut matches = false;
+                if plan.mode == ContainmentMode::ContainsCentroid && level >= 5 {
+                    if let Some((lat, lon)) = plan.grid.center_lat_lng(cell) {
+                        if lat.abs() < 85.0 {
+                            matches = lat >= rect_area.s
+                                && lat < rect_area.n
+                                && ((lon >= rect_area.w && lon < rect_area.e)
+                                    || (lon - 360.0 >= rect_area.w && lon - 360.0 < rect_area.e)
+                                    || (lon + 360.0 >= rect_area.w && lon + 360.0 < rect_area.e));
+                        } else {
+                            matches = fallback_matches(
+                                cell_ring(plan.grid, cell, level),
+                                &mut fallback_area,
+                            )?;
+                        }
+                    }
+                } else if plan.mode == ContainmentMode::Covers {
+                    if let Some(quad) = cell_quad_fast(plan.grid, cell, level) {
+                        for turn in TURNS {
+                            if !boxes_overlap(&shifted(&quad.tight, turn), &rect_box) {
+                                continue;
+                            }
+                            let mut shifted_pts = quad.pts;
+                            for p in &mut shifted_pts {
+                                p.0 += turn;
+                            }
+                            if rect_area.matches_quad_covers(&shifted_pts) {
+                                matches = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        matches = fallback_matches(
+                            cell_ring(plan.grid, cell, level),
+                            &mut fallback_area,
+                        )?;
+                    }
+                } else {
+                    matches =
+                        fallback_matches(cell_ring(plan.grid, cell, level), &mut fallback_area)?;
+                }
+
+                if matches {
+                    if out.len() >= POLYGON_TO_CELLS_MAX_CELLS {
+                        return Err(too_many(out.len() + 1));
+                    }
+                    out.push(cell);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Fill axis-aligned lon/lat box `[west, south, east, north]` directly without WKB overhead.
 pub(crate) fn fill_nested_grid_rect(
     grid: GridKind,
@@ -712,13 +1143,11 @@ pub(crate) fn fill_nested_grid_rect(
     out: &mut Vec<u64>,
 ) -> Result<(), PolygonToCellsError> {
     out.clear();
-    let Some(area) = Area::from_rect(rect)? else {
-        return Ok(());
-    };
-    let mut scratch = FillScratch::new(grid);
-    fill_nested_grid_area(grid, &area, res, mode, &mut scratch, out, None)?;
-    out.sort_unstable();
-    out.dedup();
+    let plan = plan_nested_rect_work(grid, rect, res, mode, 1)?;
+    for &item in &plan.items {
+        run_nested_rect_item(&plan, item, out)?;
+    }
+    debug_assert!(out.windows(2).all(|w| w[0] < w[1]));
     Ok(())
 }
 

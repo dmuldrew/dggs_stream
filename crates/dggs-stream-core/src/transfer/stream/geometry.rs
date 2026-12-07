@@ -398,11 +398,14 @@ fn fill_h3_rect(
         let mut next_frontier: Vec<h3o::CellIndex> = Vec::with_capacity(frontier.len() * 2);
         while !frontier.is_empty() {
             for &c in &frontier {
+                next_seen.insert(u64::from(c));
+            }
+            for &c in &frontier {
                 let count = h3_neighbors(c, &mut buf);
                 for &cand in &buf[..count] {
                     let id = u64::from(cand);
-                    next_seen.insert(id);
                     if seen.insert(id) {
+                        next_seen.insert(id);
                         next_frontier.push(cand);
                         out.push(id);
                     }
@@ -422,6 +425,210 @@ fn fill_h3_rect(
     }
 
     Ok(())
+}
+
+struct H3ExpandCtx<'a> {
+    target_res: u8,
+    pred: &'a H3RectPred,
+    mid_lon: f64,
+    rect: [f64; 4],
+    safe_bounds: &'a [(f64, f64)],
+}
+
+fn expand_h3_parent(
+    parent: h3o::CellIndex,
+    cur_res: u8,
+    ctx: &H3ExpandCtx<'_>,
+    out: &mut Vec<u64>,
+) {
+    let ll = h3o::LatLng::from(parent);
+    let plat = ll.lat();
+    let plon = unwrap_lon_near(ll.lng(), ctx.mid_lon);
+    let (s_lat, s_lon) = ctx.safe_bounds[usize::from(cur_res)];
+    let [w, s, e, n] = ctx.rect;
+    if plon < w - s_lon || plon > e + s_lon || plat < s - s_lat || plat > n + s_lat {
+        return;
+    }
+    let target_h3 = h3o::Resolution::try_from(ctx.target_res).expect("validated H3 resolution");
+    if plon > w + s_lon && plon < e - s_lon && plat > s + s_lat && plat < n - s_lat {
+        out.extend(parent.children(target_h3).map(u64::from));
+        return;
+    }
+    let next_res = cur_res + 1;
+    let next_h3 = h3o::Resolution::try_from(next_res).expect("validated H3 resolution");
+    if next_res == ctx.target_res {
+        for child in parent.children(next_h3) {
+            if ctx.pred.matches(child) {
+                out.push(u64::from(child));
+            }
+        }
+    } else {
+        for child in parent.children(next_h3) {
+            expand_h3_parent(child, next_res, ctx, out);
+        }
+    }
+}
+
+/// Coarse-to-fine hierarchical H3 rectangle fill returning strictly ascending unique IDs,
+/// or `Ok(None)` when the rectangle is too small/narrow or near poles/antimeridian so callers
+/// should fall back to slice-based [`fill_h3_rect`].
+fn try_fill_h3_rect_hierarchical(
+    span_west: f64,
+    south: f64,
+    span_east: f64,
+    north: f64,
+    resolution: u8,
+    mode: ContainmentMode,
+    parallelism: &OverlapParallelism,
+) -> Result<Option<Vec<u64>>> {
+    if resolution < 3
+        || south <= -85.0
+        || north >= 85.0
+        || span_east <= span_west
+        || span_east - span_west > MAX_FILL_LON_SPAN
+    {
+        return Ok(None);
+    }
+    let factor = match mode {
+        ContainmentMode::ContainsCentroid => 1.15,
+        ContainmentMode::Covers => 1.45,
+        _ => return Ok(None),
+    };
+    let d_lon = (span_east - span_west).to_radians();
+    let d_lat = (north - south).to_radians();
+    let min_abs_lat = if south <= 0.0 && north >= 0.0 {
+        0.0
+    } else {
+        south.abs().min(north.abs())
+    };
+    let est = ((d_lon * d_lat * min_abs_lat.to_radians().cos())
+        / H3_PENT_AREA_RADS2[usize::from(resolution)])
+    .ceil() as usize;
+    if est < 512 {
+        return Ok(None);
+    }
+
+    let h3_spec = GridKind::H3.spec();
+    let mut safe_bounds = Vec::with_capacity(usize::from(resolution) + 1);
+    for r in 0..=resolution {
+        let slat = factor * h3_spec.max_cell_radius_deg(r);
+        let max_abs_lat = (south.abs().max(north.abs()) + slat).min(89.0);
+        let cos_lat = max_abs_lat.to_radians().cos().max(0.01);
+        safe_bounds.push((slat, slat / cos_lat));
+    }
+
+    let width_deg = span_east - span_west;
+    let height_deg = north - south;
+    let (slat_r1, slon_r1) = safe_bounds[usize::from(resolution - 1)];
+    let coarse_res = if resolution >= 4 && height_deg >= 2.0 * slat_r1 && width_deg >= 2.0 * slon_r1
+    {
+        resolution - 2
+    } else {
+        let r_deg = h3_spec.max_cell_radius_deg(resolution);
+        if height_deg >= 2.0 * r_deg && width_deg >= 2.0 * r_deg {
+            resolution - 1
+        } else {
+            return Ok(None);
+        }
+    };
+
+    let coarse_radius = h3_spec.max_cell_radius_deg(coarse_res);
+    let (coarse_slat, _) = safe_bounds[usize::from(coarse_res)];
+    let pad_lat = coarse_slat + 1.2 * coarse_radius;
+    let pad_max_abs_lat = (south.abs().max(north.abs()) + pad_lat).min(89.0);
+    let pad_lon = pad_lat / pad_max_abs_lat.to_radians().cos().max(0.01);
+    let pad_rect = [
+        span_west - pad_lon,
+        south - pad_lat,
+        span_east + pad_lon,
+        north + pad_lat,
+    ];
+    if pad_rect[0] <= -180.0
+        || pad_rect[2] >= 180.0
+        || pad_rect[1] <= -85.0
+        || pad_rect[3] >= 85.0
+        || pad_rect[2] - pad_rect[0] > MAX_FILL_LON_SPAN
+    {
+        return Ok(None);
+    }
+
+    let mut coarse_parents = Vec::new();
+    fill_h3_rect(
+        pad_rect,
+        [pad_rect[0], pad_rect[2]],
+        coarse_res,
+        ContainmentMode::ContainsCentroid,
+        &mut coarse_parents,
+    )
+    .map_err(|e| {
+        DggsStreamError::StreamFailed(format!(
+            "transfer: coarse H3 fill of {:?} failed: {e}",
+            pad_rect
+        ))
+    })?;
+    coarse_parents.sort_unstable();
+    coarse_parents.dedup();
+    if coarse_parents.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
+    let rect = [span_west, south, span_east, north];
+    let pred = H3RectPred::new(rect, [span_west, span_east], resolution, mode);
+    let ctx = H3ExpandCtx {
+        target_res: resolution,
+        pred: &pred,
+        mid_lon: 0.5 * (span_west + span_east),
+        rect,
+        safe_bounds: &safe_bounds,
+    };
+
+    let out = if !parallelism.can_run_parallel() || coarse_parents.len() < 32 {
+        let mut out = Vec::with_capacity(est.min(POLYGON_TO_CELLS_MAX_CELLS));
+        for &raw in &coarse_parents {
+            let parent = h3o::CellIndex::try_from(raw)
+                .map_err(|e| DggsStreamError::StreamFailed(format!("invalid H3 index: {e}")))?;
+            expand_h3_parent(parent, coarse_res, &ctx, &mut out);
+        }
+        if out.len() > POLYGON_TO_CELLS_MAX_CELLS {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "transfer: a block of the raster holds {} cells at resolution {resolution} \
+                 (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution",
+                out.len()
+            )));
+        }
+        out
+    } else {
+        let chunk_size = (coarse_parents.len() / (parallelism.num_threads() * 4).max(1)).max(1);
+        let parts = parallelism.install(|| {
+            coarse_parents
+                .par_chunks(chunk_size)
+                .map(|chunk| {
+                    let mut part = Vec::with_capacity(chunk.len() * 16);
+                    for &raw in chunk {
+                        let parent = h3o::CellIndex::try_from(raw).map_err(|e| {
+                            DggsStreamError::StreamFailed(format!("invalid H3 index: {e}"))
+                        })?;
+                        expand_h3_parent(parent, coarse_res, &ctx, &mut part);
+                    }
+                    Ok(part)
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let total: usize = parts.iter().map(Vec::len).sum();
+        if total > POLYGON_TO_CELLS_MAX_CELLS {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "transfer: a block of the raster holds {total} cells at resolution {resolution} \
+                 (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution"
+            )));
+        }
+        let mut out = Vec::with_capacity(total);
+        for part in parts {
+            out.extend(part);
+        }
+        out
+    };
+    debug_assert!(out.windows(2).all(|w| w[0] < w[1]));
+    Ok(Some(out))
 }
 
 struct RectFillTask {
@@ -468,6 +675,17 @@ fn fill_rect_task(
         crate::polygon_fill::fill_nested_grid_rect(
             grid,
             [w, wkb_south, e, wkb_north],
+            resolution,
+            mode,
+            out,
+        )
+    } else if grid.spec().polygon_fill == PolygonFill::A5Native {
+        crate::scalar_ops::fill_a5_rect_unsorted(
+            w,
+            wkb_south,
+            e,
+            wkb_north,
+            lon_segments,
             resolution,
             mode,
             out,
@@ -525,8 +743,124 @@ pub(super) fn cells_in_bboxes(
     if bboxes.is_empty() {
         return Ok(Vec::new());
     }
-    let a5_native = grid.spec().polygon_fill == PolygonFill::A5Native;
+    let mut cells = Vec::new();
     let can_parallel = parallelism.can_run_parallel();
+    let nested_descent = grid.spec().polygon_fill == PolygonFill::NestedDescent;
+    let a5_native = grid.spec().polygon_fill == PolygonFill::A5Native;
+    let single_span_rect = (bboxes.len() == 1 && bboxes[0][0] <= bboxes[0][2]).then(|| bboxes[0]);
+
+    // Fast path for a single unsplit rectangle on H3 hierarchical fill or S2/HEALPix frontier
+    // parallel descent: returns strictly ascending unique IDs without sorting/deduping.
+    if let Some([west, south, east, north]) = single_span_rect {
+        if grid == GridKind::H3 {
+            if let Some(h3_cells) = try_fill_h3_rect_hierarchical(
+                west,
+                south,
+                east,
+                north,
+                resolution,
+                mode,
+                parallelism,
+            )? {
+                return Ok(h3_cells);
+            }
+        } else if nested_descent {
+            let target_tasks = if can_parallel {
+                (parallelism.num_threads() * 8).clamp(16, 256)
+            } else {
+                1
+            };
+            let plan = crate::polygon_fill::plan_nested_rect_work(
+                grid,
+                [west, south, east, north],
+                resolution,
+                mode,
+                target_tasks,
+            )
+            .map_err(|e| match e {
+                PolygonToCellsError::TooManyCells { estimate, limit } => {
+                    DggsStreamError::InvalidParameter(format!(
+                        "transfer: a block of the raster holds about {estimate} cells at \
+                         resolution {resolution} (limit {limit}); use a coarser resolution"
+                    ))
+                }
+                other => DggsStreamError::StreamFailed(format!(
+                    "transfer: listing cells of [{west}, {south}, {east}, {north}] failed: {other}"
+                )),
+            })?;
+            let mut out = if !can_parallel || plan.items.len() <= 1 {
+                let mut part = Vec::new();
+                for &item in &plan.items {
+                    crate::polygon_fill::run_nested_rect_item(&plan, item, &mut part).map_err(
+                        |e| match e {
+                            PolygonToCellsError::TooManyCells { estimate, limit } => {
+                                DggsStreamError::InvalidParameter(format!(
+                                    "transfer: a block of the raster holds about {estimate} cells at \
+                                     resolution {resolution} (limit {limit}); use a coarser resolution"
+                                ))
+                            }
+                            other => DggsStreamError::StreamFailed(format!(
+                                "transfer: listing cells of [{west}, {south}, {east}, {north}] failed: {other}"
+                            )),
+                        },
+                    )?;
+                }
+                part
+            } else {
+                let parts = parallelism.install(|| {
+                    plan.items
+                        .par_iter()
+                        .map(|&item| {
+                            let mut part = Vec::new();
+                            crate::polygon_fill::run_nested_rect_item(&plan, item, &mut part)
+                                .map_err(|e| match e {
+                                    PolygonToCellsError::TooManyCells { estimate, limit } => {
+                                        DggsStreamError::InvalidParameter(format!(
+                                            "transfer: a block of the raster holds about {estimate} cells at \
+                                             resolution {resolution} (limit {limit}); use a coarser resolution"
+                                        ))
+                                    }
+                                    other => DggsStreamError::StreamFailed(format!(
+                                        "transfer: listing cells of [{west}, {south}, {east}, {north}] failed: {other}"
+                                    )),
+                                })?;
+                            Ok(part)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                let total: usize = parts.iter().map(Vec::len).sum();
+                if total > POLYGON_TO_CELLS_MAX_CELLS {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "transfer: a block of the raster holds {total} cells at resolution {resolution} \
+                         (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution"
+                    )));
+                }
+                let mut out = Vec::with_capacity(total);
+                for part in parts {
+                    out.extend(part);
+                }
+                out
+            };
+            if mode == ContainmentMode::Covers {
+                for (lon, lat) in [(west, south), (east, south), (east, north), (west, north)] {
+                    if let Some(corner) = grid.cell_at(lat, lon, resolution) {
+                        if let Err(idx) = out.binary_search(&corner) {
+                            if out.len() >= POLYGON_TO_CELLS_MAX_CELLS {
+                                return Err(DggsStreamError::InvalidParameter(format!(
+                                    "transfer: a block of the raster holds {} cells at \
+                                     resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution",
+                                    out.len() + 1
+                                )));
+                            }
+                            out.insert(idx, corner);
+                        }
+                    }
+                }
+            }
+            debug_assert!(out.windows(2).all(|w| w[0] < w[1]));
+            return Ok(out);
+        }
+    }
 
     let mut a5_total_slices = 0u64;
     let mut tasks: Vec<RectFillTask> = Vec::new();
@@ -599,19 +933,52 @@ pub(super) fn cells_in_bboxes(
         let cos_min_lat = min_abs_lat.to_radians().cos();
 
         for &(span_west, span_east) in spans {
+            if grid == GridKind::H3 {
+                if let Some(h3_cells) = try_fill_h3_rect_hierarchical(
+                    span_west,
+                    south,
+                    span_east,
+                    north,
+                    resolution,
+                    mode,
+                    parallelism,
+                )? {
+                    cells.extend(h3_cells);
+                    if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                        cells.sort_unstable();
+                        cells.dedup();
+                        if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
+                            return Err(DggsStreamError::InvalidParameter(format!(
+                                "transfer: a block of the raster holds {} cells at resolution {resolution} \
+                                 (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution",
+                                cells.len()
+                            )));
+                        }
+                    }
+                    continue;
+                }
+            }
             let base_slices = ((span_east - span_west) / max_lon_span).ceil().max(1.0) as u32;
             // Plan identical tasks for all worker counts: each fill backend checks
             // its own size estimate before visiting the cells of a task.
-            let slices = if !a5_native
+            let parallel_slices = if a5_native && lat_slices == 1 {
+                Some((8192.0, 4096.0, 8u32))
+            } else if !a5_native
                 && (grid != GridKind::H3 || (resolution >= 2 && south > -85.0 && north < 85.0))
             {
+                Some((4096.0, 2048.0, 32u32))
+            } else {
+                None
+            };
+            let slices = if let Some((min_cells, per_slice, max_slices)) = parallel_slices {
                 let est_cells = (span_east - span_west).max(0.0)
                     * (north - south).max(0.0)
                     * cos_min_lat
                     * (111_320.0_f64 * 111_320.0_f64)
                     / grid.area_m2(resolution).max(1e-9);
-                if est_cells >= 4096.0 {
-                    let parallel_slices = ((est_cells / 2048.0).floor() as u32).clamp(1, 32);
+                if est_cells >= min_cells {
+                    let parallel_slices =
+                        ((est_cells / per_slice).floor() as u32).clamp(1, max_slices);
                     base_slices.max(parallel_slices)
                 } else {
                     base_slices
@@ -658,9 +1025,10 @@ pub(super) fn cells_in_bboxes(
         }
     }
 
-    let mut cells = Vec::new();
     if tasks.len() == 1 {
-        fill_rect_task(grid, resolution, mode, &tasks[0], &mut cells)?;
+        let mut part = Vec::new();
+        fill_rect_task(grid, resolution, mode, &tasks[0], &mut part)?;
+        cells.extend(part);
         if cells.len() > POLYGON_TO_CELLS_MAX_CELLS {
             cells.sort_unstable();
             cells.dedup();
@@ -670,7 +1038,7 @@ pub(super) fn cells_in_bboxes(
                 )));
             }
         }
-    } else {
+    } else if !tasks.is_empty() {
         let mut part = Vec::new();
         // Bound the number of live task results, including when pruning yields
         // thousands of overlapping candidate boxes.
