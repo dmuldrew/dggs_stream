@@ -315,8 +315,8 @@ That's it — GeoTIFF to interactive, zoomable web map in three steps.
 
 dggs_stream includes a browser-based visual exploration studio for inspecting continuous and categorical H3 vector pyramids. It runs entirely client-side via MapLibre GL JS with HTTP byte-range streaming or offline drag-and-drop.
 
-<img src="../assets/viewer_island_terrain_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid over a synthetic volcanic island: resolution-6 hexagons give way to resolution 7 and then resolution 10, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its statistics.">
+<img src="../assets/viewer_kauai_dem_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-*One archive, five resolutions: each zoom band serves the H3 resolution in the [mapping above](#h3-resolution-to-pmtiles-zoom-level-mapping), and the legend's colour ramp re-calibrates from the archive's [`resolution_stats`](#embedded-multi-resolution-statistical-metadata-resolution_stats) at each one (synthetic island terrain).*
+*One archive, five resolutions: each zoom band serves the H3 resolution in the [mapping above](#h3-resolution-to-pmtiles-zoom-level-mapping), and the legend's colour ramp re-calibrates from the archive's [`resolution_stats`](#embedded-multi-resolution-statistical-metadata-resolution_stats) at each one. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
 > 📖 **Full viewer documentation** — See [pmtiles_viewer/README.md](../pmtiles_viewer/README.md) for launch methods, data schemas, studio controls, and features.

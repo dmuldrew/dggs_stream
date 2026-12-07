@@ -4,17 +4,25 @@
 
 A lightweight, GPU-accelerated web studio built on [MapLibre GL JS](https://maplibre.org/) and the [PMTiles v3 specification](https://github.com/protomaps/PMTiles) for visual inspection of multi-resolution H3, A5, S2, and HEALPix vector tile pyramids.
 
-<img src="../assets/viewer_island_terrain_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid over a synthetic volcanic island: resolution-6 hexagons give way to resolution 7 and then resolution 10 as the zoom deepens, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its statistics.">
+<img src="../assets/viewer_kauai_dem_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-*A continuous H3 pyramid (elevation, resolutions 6–10). The legend's ramp re-calibrates at each resolution, the HUD tracks zoom, active resolution and pitch, and 3D extrusion scales each cell by its mean.*
+*Kauai elevation as a continuous H3 pyramid (resolutions 6–10). The legend's ramp re-calibrates at each resolution, the HUD tracks zoom, active resolution and pitch, and 3D extrusion scales each cell by its mean.*
 
-![Three views of the same continuous pyramid: the whole island at resolution 6, resolution-10 cells at zoom 15.4, and the cells extruded in 3D with one cell's statistics shown on hover.](../assets/viewer_island_terrain_triptych.webp)
+![Three views of the Kauai pyramid: the whole island at resolution 6, resolution-10 cells over Waimea Canyon at zoom 15.4, and resolution-7 cells extruded in 3D with one cell's statistics shown on hover.](../assets/viewer_kauai_dem_triptych.webp)
 
 ![The same three views of a categorical pyramid of LANDFIRE FBFM40 fuel models: majority classes in the built-in FBFM40 palette at resolutions 6 and 10, then extruded by majority fraction with the hover showing the dominant fuel model, its purity, distinct classes, Shannon entropy and pixel count.](../assets/viewer_island_fbfm40_triptych.webp)
 
-*Left to right: overview, finest resolution, 3D extrusion with the hover readout. Top: continuous elevation. Bottom: categorical LANDFIRE FBFM40 fuel models in the built-in palette.*
+*Left to right: overview, finest resolution, 3D extrusion with the hover readout. Top: Kauai elevation. Bottom: categorical LANDFIRE FBFM40 fuel models in the built-in palette, over a made-up island (no FBFM40 raster was at hand).*
 
-Both archives are a made-up island that [`debug/make_showcase.py`](debug/make_showcase.py) generates, filmed offline, so no basemap is drawn. To record your own, see [Recording the previews](#recording-the-previews).
+### The four grids side by side
+
+<img src="../assets/viewer_grid_compare.webp" width="1000" alt="The same Kauai elevation filmed on four grids in step: H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds, from the west of the island down to fine cells over Waimea Canyon and back out into 3D columns.">
+
+![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](../assets/viewer_grid_compare_still.webp)
+
+*One raster, one camera, four pyramids: H3 resolutions 6–10 and A5, S2 and HEALPix resolutions 11–16, built with `--grid`. A5, S2 and HEALPix serve resolution n at zoom n, so at a given zoom their cells differ in size from H3's and from each other's by up to about 3×: at zoom 12, 292 H3, 782 A5, 275 S2 and 632 HEALPix cells cover Kauai. See [Grids](../docs/grids.md).*
+
+All previews are filmed offline, so no basemap is drawn. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. To record your own, see [Recording the previews](#recording-the-previews).
 
 ## Highlights
 
@@ -129,19 +137,26 @@ Generated from classification rasters (LANDFIRE, ESA WorldCover, NLCD).
 
 `debug/capture.js` films the studio in headless Chromium, with no network, and writes
 `<name>_zoom.webp` (a looping animated WebP) and `<name>_triptych.webp` to `assets/`.
-It needs ffmpeg with libwebp. Each frame is placed with `map.jumpTo` and taken once
+`debug/compare.js` films the four Kauai pyramids with one camera path and writes
+`viewer_grid_compare.webp` and its last frame, `viewer_grid_compare_still.webp`.
+Both need ffmpeg with libwebp. Each frame is placed with `map.jumpTo` and taken once
 the map is idle, so the motion is smooth however slow the software renderer is.
+
+`make_showcase.py` downloads the two Copernicus DEM tiles that cover Kauai (about
+6.5 MB, from the public `copernicus-dem-30m` bucket on AWS) into `data/` once, then
+builds the archives into `debug/showcase/`:
 
 ```bash
 cargo build --release -p dggs-stream-cli
 python3 pmtiles_viewer/debug/make_showcase.py target/release/dggs-stream-cli
 cd pmtiles_viewer/debug && npm ci
-node capture.js --bbox -157.25,21.38,-156.78,21.70 --focus -157.048,21.534 --height 10
+node capture.js --bbox -159.80,21.86,-159.28,22.25 --focus -159.66,22.07 --height 3 --name viewer_kauai_dem
 node capture.js --file /pmtiles_viewer/debug/showcase/island_fbfm40.pmtiles \
   --bbox -157.25,21.38,-156.78,21.70 --focus -157.10,21.50
+node compare.js
 ```
 
-Any archive under the repository root works, the Hawaii pyramids in `data/` included:
+`capture.js` takes any archive under the repository root, the Hawaii pyramids in `data/` included:
 
 ```bash
 node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.255,22.275
@@ -149,15 +164,17 @@ node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.
 
 | Option | Default | Purpose |
 |---|---|---|
-| `--file` | `showcase/island_terrain.pmtiles` | Archive path under the repository root |
+| `--file` | `showcase/kauai_dem_h3.pmtiles` | Archive path under the repository root |
 | `--bbox` | the archive header's bounds | Opening view, `minLon,minLat,maxLon,maxLat`. Pass it for small archives: the header's bounds include the coarse parent cells of low zooms |
 | `--focus` | centre of `--bbox` | `lon,lat` the camera zooms into and hovers |
-| `--height` | the studio's slider (250×) | 3D extrusion multiplier |
+| `--height` | the studio's slider (250×) | 3D extrusion multiplier; values below the slider's minimum of 10 are allowed (Kauai uses 3) |
 | `--name` | `viewer_<archive name>` | Output file prefix |
 | `--out` | `assets/` | Output directory |
 | `--fps` | 12 | Frames per second |
 | `--gif` | off | Also write a GIF, about three times the WebP's size |
 | `--frames` | a temporary directory | Keep the PNG frames here |
+
+`compare.js` takes `--prefix` (archive path before `<grid>.pmtiles`), `--bbox`, `--focus`, `--deep` (the deepest zoom, shared by all four), `--name`, `--out`, `--fps` and `--frames`; its defaults film west Kauai.
 
 ---
 
@@ -173,8 +190,9 @@ pmtiles_viewer/
     ├── harness.js    # Shared: serves the repo and opens the viewer offline
     ├── test.js       # Playwright test: loads the viewer on the fixture archive
     ├── capture.js    # Records the animated WebP and triptych previews
+    ├── compare.js    # Records the four-grid comparison
     ├── make_fixture.py   # Regenerates fixtures/terrain.pmtiles with the CLI
-    ├── make_showcase.py  # Builds the synthetic island archives capture.js films
+    ├── make_showcase.py  # Downloads the Kauai DEM, builds the archives the recorders film
     ├── fixtures/     # Small committed PMTiles archive
     └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```

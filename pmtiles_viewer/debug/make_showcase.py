@@ -1,18 +1,29 @@
 #!/usr/bin/env python3
-"""Build the archives `capture.js` films when no real archive is at hand.
+"""Build the archives `capture.js` and `compare.js` film, into `showcase/`.
 
-Writes two GeoTIFFs over one synthetic volcanic island (EPSG:4326, about 55 m pixels,
-ocean as NoData) and converts each to an H3 pyramid with the project CLI:
+Kauai elevation, from the two Copernicus DEM GLO-30 tiles that cover it (30 m, EPSG:4326,
+downloaded once into the repository's `data/` from the public AWS Open Data bucket).
+The ocean is 0 m in the DEM, so it is passed as NoData:
 
-* `showcase/island_terrain.pmtiles`: continuous elevation in metres (resolutions 6-10).
-* `showcase/island_fbfm40.pmtiles`: categorical LANDFIRE FBFM40 codes assigned from
-  elevation, aspect and distance to the coast (resolutions 6-10), so the viewer's
-  built-in FBFM40 palette applies (it keys on `fbfm40` in the file name).
+* `kauai_dem_h3.pmtiles`: H3 resolutions 6-10.
+* `kauai_dem_{a5,s2,healpix}.pmtiles`: resolutions 11-16, the nearest cell sizes on
+  those grids (at zoom 12, about 300-800 cells cover Kauai on each grid).
 
-The island is made up; the README captions say so. Standard library only:
+A categorical example, since there is no FBFM40 raster to download here:
+
+* `island_fbfm40.pmtiles`: LANDFIRE FBFM40 codes over a made-up volcanic island
+  (EPSG:4326, about 55 m pixels), assigned from elevation, aspect and distance to the
+  coast; H3 resolutions 6-10. The viewer's built-in FBFM40 palette applies (it keys on
+  `fbfm40` in the file name). The README captions say the island is synthetic.
+
+Standard library only:
 
     cargo build --release -p dggs-stream-cli
     python3 pmtiles_viewer/debug/make_showcase.py target/release/dggs-stream-cli
+
+Copernicus DEM: produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and
+(c) Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European
+Union and ESA; all rights reserved.
 """
 
 import math
@@ -22,6 +33,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.request
 
 WIDTH, HEIGHT = 1200, 900
 PIXEL = 0.0005  # degrees, about 55 m
@@ -30,6 +42,19 @@ RESOLUTIONS = "6,7,8,9,10"
 NODATA = -9999
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.normpath(os.path.join(HERE, "..", "..", "data"))
+
+DEM_URL = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
+DEM_TILES = [
+    f"Copernicus_DSM_COG_10_{tile}_DEM" for tile in ("N21_00_W160_00", "N22_00_W160_00")
+]
+KAUAI = "-159.83,21.83,-159.25,22.30"
+DEM_GRIDS = {
+    "h3": "6,7,8,9,10",
+    "a5": "11,12,13,14,15,16",
+    "s2": "11,12,13,14,15,16",
+    "healpix": "11,12,13,14,15,16",
+}
 
 
 def value_noise(seed, cells):
@@ -183,29 +208,62 @@ def write_geotiff(path, rows, fmt, sample_format, bits):
         out.write(ifd)
 
 
+def pmtiles(cli, source, output, *args):
+    subprocess.run([cli, "pmtiles", source, *args, "-o", output], check=True)
+    print(f"wrote {output} ({os.path.getsize(output)} bytes)")
+
+
+def kauai_dem(cli, out_dir):
+    os.makedirs(DATA, exist_ok=True)
+    paths = []
+    for name in DEM_TILES:
+        path = os.path.join(DATA, f"{name}.tif")
+        if not os.path.exists(path):
+            print(f"downloading {name}.tif")
+            urllib.request.urlretrieve(DEM_URL.format(name=name), path + ".part")
+            os.replace(path + ".part", path)
+        paths.append(path)
+    mosaic = ",".join(paths)  # the CLI reads a comma-separated list as one mosaic
+    for grid, resolutions in DEM_GRIDS.items():
+        output = os.path.join(out_dir, f"kauai_dem_{grid}.pmtiles")
+        pmtiles(
+            cli,
+            mosaic,
+            output,
+            "--grid",
+            grid,
+            "--nodata",
+            "0",
+            "--bbox",
+            KAUAI,
+            "-r",
+            resolutions,
+        )
+
+
+def synthetic_fuels(cli, out_dir):
+    fuels = categorical_field(elevation_field())
+    with tempfile.TemporaryDirectory() as tmp:
+        tif = os.path.join(tmp, "island_fbfm40.tif")
+        write_geotiff(tif, fuels, "<h", 2, 16)
+        pmtiles(
+            cli,
+            tif,
+            os.path.join(out_dir, "island_fbfm40.pmtiles"),
+            "-c",
+            "-r",
+            RESOLUTIONS,
+        )
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(f"usage: {sys.argv[0]} <path to dggs-stream-cli>")
     cli = sys.argv[1]
     out_dir = os.path.join(HERE, "showcase")
     os.makedirs(out_dir, exist_ok=True)
-    elev = elevation_field()
-    fuels = categorical_field(elev)
-    with tempfile.TemporaryDirectory() as tmp:
-        terrain_tif = os.path.join(tmp, "island_terrain.tif")
-        fuels_tif = os.path.join(tmp, "island_fbfm40.tif")
-        write_geotiff(terrain_tif, elev, "<f", 3, 32)
-        write_geotiff(fuels_tif, fuels, "<h", 2, 16)
-        for tif, name, extra in (
-            (terrain_tif, "island_terrain.pmtiles", []),
-            (fuels_tif, "island_fbfm40.pmtiles", ["-c"]),
-        ):
-            output = os.path.join(out_dir, name)
-            subprocess.run(
-                [cli, "pmtiles", tif, *extra, "-r", RESOLUTIONS, "-o", output],
-                check=True,
-            )
-            print(f"wrote {output} ({os.path.getsize(output)} bytes)")
+    kauai_dem(cli, out_dir)
+    synthetic_fuels(cli, out_dir)
 
 
 if __name__ == "__main__":
