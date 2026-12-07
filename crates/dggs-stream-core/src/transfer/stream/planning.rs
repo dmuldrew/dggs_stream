@@ -487,9 +487,13 @@ pub(super) fn plan_tile(
         } else {
             (block_pixels.floor() as u32).clamp(1, width)
         };
+        // Blocks whose windows start on their first row (overlay, and interpolation
+        // without a margin) stop at chunk rows, so each reads one chunk row and the
+        // prefetcher can serve it.
+        let clip_to_chunk_rows = overlay || (interp && row_margin == 0);
         let mut row = 0;
         while row < height {
-            let row_end = if overlay && rows < chunk_height {
+            let row_end = if clip_to_chunk_rows && rows < chunk_height {
                 let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
                 (row + rows).min(next_chunk_row).min(height)
             } else {
@@ -898,4 +902,88 @@ pub(super) fn pad_block_extent(
         wrap_lon_180(ext.centre_lon + ext.east + pad_lon),
         north,
     ]
+}
+
+/// Which sides of a block other blocks of the same tile extend past, and whether any
+/// other block of the tile overlaps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BlockNeighbors {
+    pub above: bool,
+    pub below: bool,
+    pub left: bool,
+    pub right: bool,
+    pub overlaps: bool,
+}
+
+/// Per-block lookups derived once from a finished plan, so the per-block bypass and
+/// completion checks are constant time instead of rescanning the plan.
+#[derive(Debug, Default)]
+pub(super) struct BlockLayout {
+    pub neighbors: Vec<BlockNeighbors>,
+    /// `row_floor[i]`: the smallest `rows.start` among block `i` and the blocks that
+    /// follow it consecutively within the same tile.
+    pub row_floor: Vec<u32>,
+}
+
+impl BlockLayout {
+    pub(super) fn new(blocks: &[Block]) -> Self {
+        let n = blocks.len();
+        let mut row_floor = vec![0u32; n];
+        for i in (0..n).rev() {
+            row_floor[i] = blocks[i].rows.start;
+            if i + 1 < n && blocks[i + 1].tile == blocks[i].tile {
+                row_floor[i] = row_floor[i].min(row_floor[i + 1]);
+            }
+        }
+        let tiles = blocks.iter().map(|b| b.tile + 1).max().unwrap_or(0);
+        let mut by_tile: Vec<Vec<usize>> = vec![Vec::new(); tiles];
+        for (i, b) in blocks.iter().enumerate() {
+            by_tile[b.tile].push(i);
+        }
+        let mut neighbors = vec![BlockNeighbors::default(); n];
+        let mut active: Vec<usize> = Vec::new();
+        for mut idx in by_tile {
+            if idx.is_empty() {
+                continue;
+            }
+            let min_row = idx.iter().map(|&i| blocks[i].rows.start).min().unwrap_or(0);
+            let max_row = idx.iter().map(|&i| blocks[i].rows.end).max().unwrap_or(0);
+            let min_col = idx.iter().map(|&i| blocks[i].cols.start).min().unwrap_or(0);
+            let max_col = idx.iter().map(|&i| blocks[i].cols.end).max().unwrap_or(0);
+            for &i in &idx {
+                let b = &blocks[i];
+                neighbors[i] = BlockNeighbors {
+                    above: min_row < b.rows.start,
+                    below: max_row > b.rows.end,
+                    left: min_col < b.cols.start,
+                    right: max_col > b.cols.end,
+                    overlaps: false,
+                };
+            }
+            // Sweep down the rows, keeping only blocks whose rows reach the current
+            // block's first row; for a partition this set is one row band wide.
+            idx.sort_unstable_by_key(|&i| (blocks[i].rows.start, blocks[i].cols.start));
+            active.clear();
+            for i in idx {
+                let b = &blocks[i];
+                active.retain(|&j| blocks[j].rows.end > b.rows.start);
+                for &j in &active {
+                    let o = &blocks[j];
+                    if b.rows.start < b.rows.end
+                        && o.rows.start < o.rows.end
+                        && o.cols.start < b.cols.end
+                        && o.cols.end > b.cols.start
+                    {
+                        neighbors[i].overlaps = true;
+                        neighbors[j].overlaps = true;
+                    }
+                }
+                active.push(i);
+            }
+        }
+        Self {
+            neighbors,
+            row_floor,
+        }
+    }
 }
