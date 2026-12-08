@@ -148,7 +148,36 @@ struct PolygonSpanCache {
     last_uncacheable: u64,
 }
 
+thread_local! {
+    /// One span cache per thread, recycled across indexers: a walk builds a fresh
+    /// indexer for every chunk, and one-row chunks would otherwise allocate both row
+    /// buffers per chunk.
+    static SPAN_CACHE_POOL: std::cell::Cell<Option<PolygonSpanCache>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl PolygonSpanCache {
+    /// A cleared cache for `res`, reusing this thread's pooled buffers when available.
+    fn pooled(res: u8) -> Self {
+        match SPAN_CACHE_POOL.take() {
+            Some(mut cache) => {
+                cache.prev_row.clear();
+                cache.curr_row.clear();
+                cache.res = res;
+                cache.prev_cursor = 0;
+                cache.active = None;
+                cache.last_uncacheable = 0;
+                cache
+            }
+            None => Self::new(res),
+        }
+    }
+
+    /// Hand the buffers back for the next indexer on this thread.
+    fn recycle(self) {
+        SPAN_CACHE_POOL.set(Some(self));
+    }
+
     fn new(res: u8) -> Self {
         Self {
             res,
@@ -303,6 +332,14 @@ pub struct H3Indexer {
     span_cache: Option<PolygonSpanCache>,
 }
 
+impl Drop for H3Indexer {
+    fn drop(&mut self) {
+        if let Some(cache) = self.span_cache.take() {
+            cache.recycle();
+        }
+    }
+}
+
 /// Precomputed row constants for [`H3Backend`] polygon-span batch indexing.
 #[derive(Clone, Copy)]
 pub(crate) struct H3RowState {
@@ -385,7 +422,7 @@ impl RowBatchBackend for H3Backend {
         }
         let cache = indexer
             .span_cache
-            .get_or_insert_with(|| PolygonSpanCache::new(max_res));
+            .get_or_insert_with(|| PolygonSpanCache::pooled(max_res));
         cache.begin_row(max_res);
         Some(H3RowState {
             lat_deg,
@@ -406,7 +443,7 @@ impl RowBatchBackend for H3Backend {
         let lat_lng = &mut indexer.lat_lng;
         let cache = indexer
             .span_cache
-            .get_or_insert_with(|| PolygonSpanCache::new(u8::from(state.res)));
+            .get_or_insert_with(|| PolygonSpanCache::pooled(u8::from(state.res)));
         let res = state.res;
         let lat_deg = state.lat_deg;
         let exact = state.exact;
@@ -452,6 +489,14 @@ impl RowBatchBackend for H3Backend {
 /// Per-window indexer state for [`A5Backend`].
 pub struct A5Indexer {
     span_cache: Option<PolygonSpanCache>,
+}
+
+impl Drop for A5Indexer {
+    fn drop(&mut self) {
+        if let Some(cache) = self.span_cache.take() {
+            cache.recycle();
+        }
+    }
 }
 
 /// Precomputed row constants for [`A5Backend`] polygon-span batch indexing.
@@ -541,7 +586,7 @@ impl RowBatchBackend for A5Backend {
         }
         let cache = indexer
             .span_cache
-            .get_or_insert_with(|| PolygonSpanCache::new(max_res));
+            .get_or_insert_with(|| PolygonSpanCache::pooled(max_res));
         cache.begin_row(max_res);
         Some(A5RowState {
             lat_deg,
@@ -561,7 +606,7 @@ impl RowBatchBackend for A5Backend {
     ) {
         let cache = indexer
             .span_cache
-            .get_or_insert_with(|| PolygonSpanCache::new(state.max_res));
+            .get_or_insert_with(|| PolygonSpanCache::pooled(state.max_res));
         let max_res = state.max_res;
         let lat_deg = state.lat_deg;
         let exact = state.exact;
