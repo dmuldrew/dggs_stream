@@ -19,9 +19,10 @@ SELECT h3_to_string(599686042433355775);
 ----
 85283473fffffff
 
+# Pixel-centre assignment: the default `auto` interpolates at this resolution, one row per cell.
 query III
 SELECT band_3_mean::INTEGER, band_1_count::INTEGER, (band_1_mean IS NULL)::INTEGER
-FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-rgb.tif', resolution := 12, bands := '3,1')
+FROM h3_raster_continuous_aggregate('crates/dggs-stream-core/tests/fixtures/multiband-rgb.tif', resolution := 12, bands := '3,1', transfer := 'assign_centers')
 ORDER BY band_3_mean;
 ----
 8	1	0
