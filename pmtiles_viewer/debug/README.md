@@ -43,3 +43,12 @@ python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
 ```
 
 `make_fixture.py` needs only the Python standard library.
+
+## Preview recorder
+
+`capture.js`, `compare.js` and `ladder.js` use the same offline setup (`harness.js`) to
+record the animated WebP, triptych, grid-comparison and pyramid-ladder previews in
+`assets/`. `make_showcase.py` downloads the Copernicus DEM and ESA WorldCover tiles over
+Kauai into `data/` and builds the archives
+they film (into `showcase/`, which git ignores). See
+[Recording the Previews](../README.md#recording-the-previews).
