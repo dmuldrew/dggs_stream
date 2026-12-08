@@ -11,6 +11,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::mosaic::OverlapRule;
+use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_sedona::scan::{ContinuousRasterTableProvider, FilterPredicate, RasterScan};
 use tempfile::NamedTempFile;
 use tiff::encoder::colortype::RGBA8;
@@ -75,17 +76,24 @@ fn rgba_tif(width: u32, height: u32) -> NamedTempFile {
 
 #[test]
 fn with_nodata_drops_matching_pixels_like_core() {
+    // Pixel-centre counts: the default `auto` overlays, which counts fractions.
     let (_tmp, path) = gradient_tif();
     let paths = vec![path.clone()];
 
-    let plain = plan_table(provider(&path, vec![8]).scan(None, &[], None).unwrap());
+    let plain = plan_table(
+        provider(&path, vec![8])
+            .with_transfer(TransferMode::AssignCenters)
+            .scan(None, &[], None)
+            .unwrap(),
+    );
     let masked = plan_table(
         provider(&path, vec![8])
+            .with_transfer(TransferMode::AssignCenters)
             .with_nodata(5.0)
             .scan(None, &[], None)
             .unwrap(),
     );
-    let mut c = cfg(vec![8]);
+    let mut c = cfg(vec![8]).with_transfer(TransferMode::AssignCenters);
     c.custom_nodata = Some(5.0);
     assert_eq!(masked, core_continuous(&paths, &c));
 
@@ -388,10 +396,11 @@ fn with_overlap_rule_on_a_multi_file_source_matches_core() {
     ] {
         let p = ContinuousRasterTableProvider::try_new(&source, vec![8])
             .unwrap()
+            .with_transfer(TransferMode::AssignCenters)
             .with_overlap_rule(rule);
         assert_eq!(p.paths, paths);
         let got = plan_table(p.scan(None, &[], None).unwrap());
-        let mut c = cfg(vec![8]);
+        let mut c = cfg(vec![8]).with_transfer(TransferMode::AssignCenters);
         c.overlap_rule = rule;
         assert_eq!(got, core_continuous(&paths, &c), "{rule:?}");
         by_rule.push(got);

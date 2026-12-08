@@ -97,6 +97,10 @@ Scan options take precedence over the ratio:
   `assign_centers`: overlay would take whole pixels by centre there anyway. A continuous scan
   whose cells are all smaller than its pixels still interpolates, however large both are.
 - If the pixel size can't be measured, `auto` runs `assign_centers`.
+- Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
+  resolution filter (and, in SedonaDB, a bbox) into an `auto` scan only when the narrowed scan
+  resolves to the same mode as the full one. Otherwise the filter applies to the finished scan,
+  so filtering never changes the rows that remain.
 
 `auto` never adds options of its own: it doesn't turn on `mass_preserve` or `ground_area`, and
 `interpolation`, `overlay_weighted` and `mass_preserve` can't be passed with it. When the values

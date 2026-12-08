@@ -173,13 +173,14 @@ async fn continuous_partitions_merge_in_sql_to_the_single_scan() {
     let src = tiled(dir.path());
     let ctx = context();
     let columns = ["mean", "stddev", "count", "min", "max", "sum"];
+    // Partitioned scans assign pixel centres; the single scan's default is `auto`.
     let mut single = Rows::new();
     add_rows(
         &mut single,
         &collect(
             &ctx,
             &format!(
-                "SELECT resolution, h3_index, {} FROM h3_raster_continuous_aggregate('{src}', 8, 9)",
+                "SELECT resolution, h3_index, {} FROM h3_raster_continuous_aggregate('{src}', 8, 9, 'transfer=assign_centers')",
                 columns.join(", ")
             ),
         )
@@ -213,13 +214,14 @@ async fn categorical_partitions_merge_in_sql_to_the_single_scan() {
         "histogram",
         "shannon_entropy",
     ];
+    // Partitioned scans assign pixel centres; the single scan's default is `auto`.
     let mut single = Rows::new();
     add_rows(
         &mut single,
         &collect(
             &ctx,
             &format!(
-                "SELECT resolution, h3_index, {} FROM h3_raster_categorical_aggregate('{src}', 9)",
+                "SELECT resolution, h3_index, {} FROM h3_raster_categorical_aggregate('{src}', 9, 'transfer=assign_centers')",
                 columns.join(", ")
             ),
         )

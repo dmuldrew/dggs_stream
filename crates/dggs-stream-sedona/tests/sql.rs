@@ -27,7 +27,8 @@ async fn wide_band_sql_projection_and_filter() {
         env!("CARGO_MANIFEST_DIR"),
         "/../dggs-stream-core/tests/fixtures/multiband-rgb.tif"
     );
-    let sql=format!("SELECT band_3_mean,band_1_count FROM h3_raster_continuous_aggregate('{path}',12,'bands=all') WHERE band_1_mean IS NULL");
+    // Pixel-centre assignment: the default `auto` interpolates at this resolution.
+    let sql=format!("SELECT band_3_mean,band_1_count FROM h3_raster_continuous_aggregate('{path}',12,'bands=all','transfer=assign_centers') WHERE band_1_mean IS NULL");
     let batches = collect(&ctx, &sql).await;
     assert_eq!(rows(&batches), 1);
     let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();

@@ -109,14 +109,15 @@ fn compacts(config: &MultiResolutionConfig) -> bool {
 }
 
 /// `transfer = 'auto'` chooses its mode from the scanned resolutions and the bbox, so
-/// narrowing either could change the mode and the values of the cells that remain.
-/// Their predicates stay residual, applied to the completed scan.
+/// narrowing either could change the mode and the values of the cells that remain. A
+/// config that still holds `auto` after [`pin_auto`] keeps those predicates residual,
+/// applied to the completed scan.
 fn auto_transfer(config: &MultiResolutionConfig) -> bool {
     config.transfer.is_auto()
 }
 
-/// Resolution and bbox predicates change what `transfer = 'auto'` resolves to, so
-/// they are not pushed into such a scan (a partitioned scan resolves to centres).
+/// Resolution and bbox predicates that would change what `transfer = 'auto'` resolves to
+/// (see [`pin_auto`]) are not pushed into the scan (a partitioned scan resolves to centres).
 fn demote_for_auto(
     config: &MultiResolutionConfig,
     filters: &[FilterPredicate],
@@ -133,6 +134,86 @@ fn demote_for_auto(
         }
     }
     statuses
+}
+
+/// What `transfer = 'auto'` resolves to for `config` over `paths`, as the `kind` reader
+/// resolves it when it opens the scan.
+fn resolve_auto(
+    paths: &[PathBuf],
+    config: &MultiResolutionConfig,
+    kind: &BatchReaderKind,
+) -> Result<TransferMode> {
+    let mosaic = MosaicReader::open_with_remote_source_factory(
+        paths,
+        config.bbox,
+        config.custom_crs.as_deref(),
+        config.overlap_rule,
+        config.remote_source_factory.as_ref(),
+    )?;
+    Ok(match kind {
+        BatchReaderKind::Continuous { bands: Some(_) } => {
+            config.transfer.resolve_for_multiband(&mosaic, config)
+        }
+        BatchReaderKind::Continuous { bands: None } => {
+            config.transfer.resolve_for_mosaic(&mosaic, config, false)
+        }
+        BatchReaderKind::Categorical { .. } => {
+            config.transfer.resolve_for_mosaic(&mosaic, config, true)
+        }
+    })
+}
+
+/// Replace `transfer = 'auto'` with the mode the full scan resolves to when the resolution
+/// and bbox `filters` the scan would push down leave that mode unchanged. The pushdown
+/// rules for that concrete mode then apply, and the narrowed scan returns the rows the
+/// full scan would. Otherwise `auto` is kept and those predicates stay residual (see
+/// [`demote_for_auto`]). Partitioned scans resolve `auto` to centres on their own.
+fn pin_auto(
+    paths: &[PathBuf],
+    config: &MultiResolutionConfig,
+    filters: &[FilterPredicate],
+    kind: &BatchReaderKind,
+) -> MultiResolutionConfig {
+    let mut pinned = config.clone();
+    if !auto_transfer(config) || config.partition.is_some() || compacts(config) {
+        return pinned;
+    }
+    let Ok(full) = resolve_auto(paths, config, kind) else {
+        return pinned;
+    };
+    if full.is_auto() {
+        return pinned;
+    }
+    pinned.transfer = full;
+    // Narrow a probe as the scan would under `full`, then let `auto` choose again.
+    let categorical_rolls =
+        matches!(kind, BatchReaderKind::Categorical { .. }) && rolls_up_nested(&pinned);
+    let mut probe = pinned.clone();
+    let mut narrowed = false;
+    for filter in filters {
+        let pushed = match filter {
+            FilterPredicate::Resolution(_) => !categorical_rolls,
+            FilterPredicate::Bbox(_) => true,
+            _ => false,
+        };
+        if pushed {
+            narrowed = true;
+            if !apply_shared_filter(&mut probe, filter) {
+                // The scan is empty whichever mode it takes.
+                return pinned;
+            }
+        }
+    }
+    if !narrowed {
+        return pinned;
+    }
+    probe.transfer = TransferMode::Auto;
+    match resolve_auto(paths, &probe, kind) {
+        Ok(narrowed) if narrowed == full => pinned,
+        // A box clear of every tile scans nothing, whichever mode it takes.
+        Err(DggsStreamError::InvalidParameter(msg)) if msg == NO_TILES_IN_BBOX => pinned,
+        _ => config.clone(),
+    }
 }
 
 /// Categorical overlay on a nested grid clips the finest scanned resolution and rolls
@@ -334,7 +415,8 @@ mod bbox_tests {
             FilterPushdownStatus::Inexact,
             FilterPushdownStatus::Exact,
         ];
-        let mut config = MultiResolutionConfig::single(9);
+        let mut config =
+            MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
         assert_eq!(
             demote_for_auto(&config, &filters, pushed.clone()),
             pushed,
@@ -569,7 +651,7 @@ mod pushdown_tests {
     fn multi_band_scans_do_not_claim_value_filter_pushdown() {
         let provider = ContinuousRasterTableProvider {
             paths: Vec::new(),
-            config: MultiResolutionConfig::new(vec![8]),
+            config: MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters),
             bands: Some(vec![1]),
             batch_size: 2048,
         };
@@ -1244,13 +1326,11 @@ impl RasterScan for ContinuousRasterTableProvider {
     }
 
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
-        filter_pushdown_statuses(
-            &self.config,
-            filters,
-            &BatchReaderKind::Continuous {
-                bands: self.bands.clone(),
-            },
-        )
+        let kind = BatchReaderKind::Continuous {
+            bands: self.bands.clone(),
+        };
+        let config = pin_auto(&self.paths, &self.config, filters, &kind);
+        filter_pushdown_statuses(&config, filters, &kind)
     }
 
     fn scan(
@@ -1259,17 +1339,19 @@ impl RasterScan for ContinuousRasterTableProvider {
         filters: &[FilterPredicate],
         limit: Option<usize>,
     ) -> Result<Box<dyn RasterScanExec>> {
+        let kind = BatchReaderKind::Continuous {
+            bands: self.bands.clone(),
+        };
+        let config = pin_auto(&self.paths, &self.config, filters, &kind);
         scan_exec(
             &self.paths,
-            &self.config,
+            &config,
             projection,
             filters,
             limit,
             self.batch_size,
             self.schema(),
-            BatchReaderKind::Continuous {
-                bands: self.bands.clone(),
-            },
+            kind,
         )
     }
 }
@@ -1338,13 +1420,11 @@ impl RasterScan for CategoricalRasterTableProvider {
     }
 
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
-        filter_pushdown_statuses(
-            &self.config,
-            filters,
-            &BatchReaderKind::Categorical {
-                format: self.format,
-            },
-        )
+        let kind = BatchReaderKind::Categorical {
+            format: self.format,
+        };
+        let config = pin_auto(&self.paths, &self.config, filters, &kind);
+        filter_pushdown_statuses(&config, filters, &kind)
     }
 
     fn scan(
@@ -1353,17 +1433,19 @@ impl RasterScan for CategoricalRasterTableProvider {
         filters: &[FilterPredicate],
         limit: Option<usize>,
     ) -> Result<Box<dyn RasterScanExec>> {
+        let kind = BatchReaderKind::Categorical {
+            format: self.format,
+        };
+        let config = pin_auto(&self.paths, &self.config, filters, &kind);
         scan_exec(
             &self.paths,
-            &self.config,
+            &config,
             projection,
             filters,
             limit,
             self.batch_size,
             self.schema(),
-            BatchReaderKind::Categorical {
-                format: self.format,
-            },
+            kind,
         )
     }
 }

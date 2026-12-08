@@ -27,6 +27,7 @@ const SIZE: u32 = 48;
 type Cells = BTreeMap<u64, (f64, f64, Option<f64>)>;
 
 /// One scan, spelled for each engine.
+#[derive(Clone, Copy)]
 struct Case {
     name: &'static str,
     /// Offset from the resolution matched to the pixels.
@@ -45,18 +46,37 @@ fn cases() -> Vec<Case> {
     };
     vec![
         Case {
-            name: "centres",
+            name: "default (auto)",
             offset: 0,
             cli: &[],
             sql: &[],
+            transfer: TransferMode::Auto,
+            output: OutputPolicy::default(),
+        },
+        Case {
+            name: "centres",
+            offset: 0,
+            cli: &["--transfer", "assign_centers"],
+            sql: &["transfer=assign_centers"],
             transfer: TransferMode::AssignCenters,
             output: OutputPolicy::default(),
         },
         Case {
             name: "centres, emit, decimals",
             offset: -1,
-            cli: &["--nodata-policy", "emit", "--decimals", "2"],
-            sql: &["nodata_policy=emit", "decimals=2"],
+            cli: &[
+                "--transfer",
+                "assign_centers",
+                "--nodata-policy",
+                "emit",
+                "--decimals",
+                "2",
+            ],
+            sql: &[
+                "transfer=assign_centers",
+                "nodata_policy=emit",
+                "decimals=2",
+            ],
             transfer: TransferMode::AssignCenters,
             output: emit,
         },
@@ -266,7 +286,27 @@ async fn engines_agree_on_every_grid_and_transfer_mode() {
                     }
                     assert!(interior > 100, "{what}: {interior} interior cells");
                 }
-                TransferMode::Auto => unreachable!("resolved before execution"),
+                // The default is the mode `auto` resolves to on this grid, named explicitly.
+                TransferMode::Auto => {
+                    let probe = PyRasterScanner::new(PyScanConfig {
+                        path: src.clone(),
+                        grid,
+                        resolutions: vec![resolution],
+                        ..Default::default()
+                    });
+                    let name = probe.resolved_transfer().unwrap();
+                    let mode = TransferMode::from_options(Some(name), None, None, None).unwrap();
+                    assert!(!mode.is_auto(), "{what}");
+                    let explicit = Case {
+                        transfer: mode,
+                        ..case
+                    };
+                    assert_same(
+                        &format!("{what}: default vs transfer={name}"),
+                        &from_cli,
+                        &python(&src, grid, resolution, &explicit),
+                    );
+                }
             }
         }
     }
