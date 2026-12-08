@@ -379,7 +379,11 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
   is fully read, and a `LIMIT` can stop the scan early.
 - **Memory stays within a budget.** If the active cells outgrow the aggregation
   budget (64 MiB by default), partial results spill to temporary files on disk and are
-  merged at the end.
+  merged at the end. On a 36-tile block of the 30 m Copernicus DEM, the raster grows 36×
+  while the scan's peak heap grows 2.5×, to 156 MiB
+  ([how it was measured](docs/engineering.md#measured-memory)).
+
+  <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
 - **Some inputs wait for the end.** After a spill, and for projections whose chunk bounds
   can't be certified (many PROJ-string projections, Albers chunks near the cone apex), the scanner
   can't prove a cell is finished, so cells are held until the whole file is read.

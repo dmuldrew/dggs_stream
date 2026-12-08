@@ -17,6 +17,8 @@
 //            header's bounds, which include the coarse parent cells of low zooms)
 //   --focus  lon,lat the camera zooms into (default: centre of the opening view)
 //   --height extrusion height multiplier, the viewer's slider (default: the viewer's)
+//   --preset categorical palette preset from the label editor's menu, such as
+//            worldcover or nlcd (FBFM40 is picked from the file name)
 //   --name   output file prefix (default: viewer_<archive name>)
 //   --out    output directory (default: <repo>/assets)
 //   --fps    frames per second (default 12)
@@ -102,25 +104,24 @@ async function settle(page) {
   );
 }
 
-// Records one archive's frames into `frameDir` (f0000.png, ...), plus overview.png,
-// zoomed.png and, with `hover`, hover.png. Options as on the command line, and:
+// Serves the repository, opens the viewer on `opts.file` in headless Chromium with no
+// network, and prepares it for filming. Options as on the command line, and:
 //   view    viewport { width, height } (default 1280 x 720)
 //   label   text of a badge in the top-left corner
 //   clean   hide the legend, navigation control and sidebar button
-//   hover   end on the hover readout, held for two seconds (default true)
-//   deep    zoom that shows the finest resolution (default: from resolution_stats)
-//   pullback  zoom levels in from the opening view at which the 3D view ends (default 1.4)
-// Returns the number of frames written.
-async function record(opts, frameDir) {
-  const { fps = 12, hover = true, view = { width: 1280, height: 720 } } = opts;
+// Returns { page, close }.
+async function openViewer(opts) {
+  const { view = { width: 1280, height: 720 } } = opts;
   if (!fs.existsSync(path.join(REPO, opts.file))) {
     throw new Error(`missing ${opts.file}; run make_showcase.py or pass --file`);
   }
-  fs.mkdirSync(frameDir, { recursive: true });
-
   const port = await freePort();
   const server = await startServer(port, opts.file);
   const browser = await launchBrowser();
+  const close = async () => {
+    await browser.close();
+    server.kill();
+  };
   try {
     const page = await browser.newPage({ viewport: view, deviceScaleFactor: 1 });
     page.on('pageerror', (error) => console.error(`page: ${error.message}`));
@@ -144,7 +145,7 @@ async function record(opts, frameDir) {
     await page.addStyleTag({ content: css });
     // Fuller fills read better on a blank basemap; collapse the sidebar for map room.
     await page.evaluate(
-      ({ height, label, target }) => {
+      ({ height, label, preset, target }) => {
         const opacity = document.getElementById('opacity-slider');
         opacity.value = target;
         opacity.dispatchEvent(new Event('input'));
@@ -155,6 +156,12 @@ async function record(opts, frameDir) {
           slider.value = height;
           slider.dispatchEvent(new Event('input'));
         }
+        if (preset) {
+          // The same as picking it in the label editor's preset menu.
+          const select = document.getElementById('preset-labels-select');
+          select.value = preset;
+          select.dispatchEvent(new Event('change'));
+        }
         if (label) {
           const badge = document.createElement('div');
           badge.className = 'capture-label';
@@ -162,12 +169,29 @@ async function record(opts, frameDir) {
           document.body.appendChild(badge);
         }
       },
-      { height: opts.height, label: opts.label, target: OPACITY },
+      { height: opts.height, label: opts.label, preset: opts.preset, target: OPACITY },
     );
     await page.click('#collapse-sidebar-btn');
     await page.evaluate(() => map.resize());
     await settle(page);
+    return { page, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
+// Records one archive's frames into `frameDir` (f0000.png, ...), plus overview.png,
+// zoomed.png and, with `hover`, hover.png. Options as for openViewer, and:
+//   hover   end on the hover readout, held for two seconds (default true)
+//   deep    zoom that shows the finest resolution (default: from resolution_stats)
+//   pullback  zoom levels in from the opening view at which the 3D view ends (default 1.4)
+// Returns the number of frames written.
+async function record(opts, frameDir) {
+  const { fps = 12, hover = true } = opts;
+  fs.mkdirSync(frameDir, { recursive: true });
+  const { page, close } = await openViewer(opts);
+  try {
     const bbox =
       opts.bbox ||
       (await page.evaluate(() => [currentHeader.minLon, currentHeader.minLat, currentHeader.maxLon, currentHeader.maxLat]));
@@ -226,8 +250,7 @@ async function record(opts, frameDir) {
     }
     return total + hold + 1;
   } finally {
-    await browser.close();
-    server.kill();
+    await close();
   }
 }
 
@@ -251,6 +274,7 @@ function parseArgs(argv) {
     bbox: null,
     focus: null,
     height: null,
+    preset: null,
     name: null,
     out: path.join(REPO, 'assets'),
     fps: 12,
@@ -298,7 +322,7 @@ async function main() {
   if (!opts.frames) fs.rmSync(frameDir, { recursive: true, force: true });
 }
 
-module.exports = { record, ffmpeg, encodeWebp, report };
+module.exports = { openViewer, record, settle, keepOpacity, ffmpeg, encodeWebp, report };
 
 if (require.main === module) {
   main().catch((error) => {
