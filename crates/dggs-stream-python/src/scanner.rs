@@ -202,10 +202,24 @@ impl PyRasterScanner {
         if let Some(spec) = &self.config.histogram {
             mr_cfg.set_histogram(spec.clone())?;
         }
+        ScanExecutionOverrides {
+            aggregation_budget_bytes: self.config.aggregation_budget_bytes,
+            decode_budget_bytes: self.config.decode_budget_bytes,
+            aggregation_workers: self.config.aggregation_workers,
+            decode_workers: self.config.decode_workers,
+            fetch_workers: self.config.fetch_workers,
+            strict_transforms: Some(self.config.strict_transforms),
+            transform_failure_counter: self.config.transform_failure_counter.clone(),
+            profile: self.config.profile.clone(),
+            ..Default::default()
+        }
+        .apply(&mut mr_cfg);
+        self.config.apply_cell_options(&mut mr_cfg);
         // `decode_budget_mb` bounds decoded chunks in every transfer mode. The aggregation
         // budget belongs to the centre-assignment kernel alone, so refuse it with any other
         // mode rather than ignore it, resolving `auto` first: its choice depends on the
         // raster, and since it now overlays from 1:1 a budget would usually go unused.
+        // This runs once the grid and `strict_transforms` are set, which `auto` reads.
         if self.config.aggregation_budget_bytes.is_some() {
             let requested = mr_cfg.transfer;
             if requested.is_auto() {
@@ -226,19 +240,6 @@ impl PyRasterScanner {
                 )));
             }
         }
-        ScanExecutionOverrides {
-            aggregation_budget_bytes: self.config.aggregation_budget_bytes,
-            decode_budget_bytes: self.config.decode_budget_bytes,
-            aggregation_workers: self.config.aggregation_workers,
-            decode_workers: self.config.decode_workers,
-            fetch_workers: self.config.fetch_workers,
-            strict_transforms: Some(self.config.strict_transforms),
-            transform_failure_counter: self.config.transform_failure_counter.clone(),
-            profile: self.config.profile.clone(),
-            ..Default::default()
-        }
-        .apply(&mut mr_cfg);
-        self.config.apply_cell_options(&mut mr_cfg);
 
         let projection = self.resolve_projection()?;
         if self.config.ground_area {

@@ -352,12 +352,15 @@ def test_scan_budgets_spill_with_equivalent_results(dggs_stream, tmp_path):
 
     path = tmp_path / "spill.tif"
     write_geotiff(path, 256, 64, lambda c, r: (c + r) % 17, pixel=0.001, rows_per_strip=16)
-    budgets = {"aggregation_budget_mb": 1, "decode_budget_mb": 1}
-    expected = sort(dggs_stream.read_raster(path, 10))
+    # The aggregation budget bounds the centre-assignment kernel, which `auto` does not
+    # pick at this resolution.
+    centres = {"transfer": "assign_centers"}
+    budgets = {"aggregation_budget_mb": 1, "decode_budget_mb": 1, **centres}
+    expected = sort(dggs_stream.read_raster(path, 10, **centres))
     lazy = dggs_stream.scan_raster(path, 10, **budgets)
     actual = lazy.collect() if isinstance(lazy, pl.LazyFrame) else lazy.to_polars()
     assert_frame_equal(sort(actual), expected)
-    baseline = dggs_stream.profile_raster(path, 10)["profile"]
+    baseline = dggs_stream.profile_raster(path, 10, **centres)["profile"]
     constrained = dggs_stream.profile_raster(path, 10, **budgets)["profile"]
     assert baseline["spill_runs"] == 0
     assert constrained["spill_runs"] > 0
@@ -394,6 +397,19 @@ def test_aggregation_budget_checks_the_mode_auto_picks(dggs_stream, gradient_tif
         gradient_tif, 6, transfer="auto", sampling="rgss", aggregation_budget_mb=1
     )
     assert_frame_equal(sort(budgeted), sort(dggs_stream.read_raster(gradient_tif, 6, sampling="rgss")))
+
+
+def test_aggregation_budget_accepts_strict_transforms_with_default_transfer(dggs_stream, gradient_tif):
+    # `strict_transforms` makes `auto` assign centres, where the aggregation budget
+    # applies. The budget check must resolve `auto` with that flag set: at resolution 6
+    # it would otherwise choose overlay and refuse the budget.
+    from polars.testing import assert_frame_equal
+
+    budgeted = dggs_stream.read_raster(
+        gradient_tif, 6, strict_transforms=True, aggregation_budget_mb=1
+    )
+    expected = dggs_stream.read_raster(gradient_tif, 6, transfer="assign_centers")
+    assert_frame_equal(sort(budgeted), sort(expected))
 
 
 @pytest.mark.parametrize("dtype", ["f32", "f16"])
