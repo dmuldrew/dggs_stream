@@ -101,9 +101,7 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
-The same Kauai elevation on each grid:
-
-<img src="assets/viewer_grid_compare.webp" width="1000" alt="The same Kauai elevation filmed on four grids in step: H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds, from the west of the island down to fine cells over Waimea Canyon and back out into 3D columns.">
+The same Kauai elevation on each grid, extruded in 3D:
 
 ![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](assets/viewer_grid_compare_still.webp)
 

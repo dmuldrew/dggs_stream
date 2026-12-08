@@ -14,7 +14,11 @@ A lightweight, GPU-accelerated web studio built on [MapLibre GL JS](https://mapl
 
 *Left to right: overview, finest resolution, 3D extrusion with the hover readout. Top: Kauai elevation. Bottom: categorical LANDFIRE FBFM40 fuel models in the built-in palette, over a made-up island (no FBFM40 raster was at hand).*
 
-The same Kauai raster filmed on H3, A5, S2 and HEALPix side by side is in the [main README](../README.md#choosing-a-grid).
+### The four grids side by side
+
+<img src="../assets/viewer_grid_compare.webp" width="1000" alt="The same Kauai elevation filmed on four grids in step: H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds, from the west of the island down to fine cells over Waimea Canyon and back out into 3D columns.">
+
+*The same Kauai raster as H3, A5, S2 and HEALPix pyramids, filmed with one camera. Why the cell sizes differ at a given zoom, and a still of the last frame, are in the [main README](../README.md#choosing-a-grid).*
 
 All previews are filmed offline, so no basemap is drawn. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. To record your own, see [Recording the previews](#recording-the-previews).
 
