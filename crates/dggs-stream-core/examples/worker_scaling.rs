@@ -110,7 +110,10 @@ const WORKLOADS: &[Workload] = &[
 
 impl Workload {
     fn config(&self, workers: usize, budget_mb: Option<usize>) -> MultiResolutionConfig {
-        let mut config = MultiResolutionConfig::new(self.resolutions.to_vec());
+        // Centre assignment, whose workers and spilling this measures: the default `auto`
+        // can pick overlay, which has neither.
+        let mut config = MultiResolutionConfig::new(self.resolutions.to_vec())
+            .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters);
         config.aggregation_workers = Some(workers);
         if let Some(mb) = budget_mb {
             config.aggregation_budget_bytes = mb * 1024 * 1024;
