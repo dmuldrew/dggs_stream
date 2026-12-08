@@ -4,10 +4,12 @@
 reads an archive the CLI wrote:
 
 1. `server.py` serves the repository on a free local port.
-2. The viewer opens `fixtures/terrain.pmtiles` (`?file=...`).
+2. The viewer opens each fixture in `fixtures/` (`?file=...`).
 3. The test waits until cells render, then checks that the fill layer uses the
    archive's declared vector layer (`vector_layers[0].id`, `dggs_cells`), that the
-   rendered cells carry a numeric `mean`, and that the page logged no errors.
+   viewer opened at the data's extent (on `terrain_sparse.pmtiles`, at the nearest
+   zoom with tiles), that the rendered cells carry a numeric `mean`, and that the
+   page logged no errors.
 
 The page's CDN scripts (MapLibre GL JS 4.7.1 and PMTiles 3.2.0, the versions
 `index.html` pins) are served from `node_modules`, basemap tiles get a blank tile and
@@ -31,11 +33,17 @@ Environment variables:
 
 CI runs the test (job *PMTiles viewer browser test*) when `pmtiles_viewer/**` changes.
 
-## Fixture
+## Fixtures
 
-`fixtures/terrain.pmtiles` (about 150 KB) is a continuous H3 pyramid at resolutions
-7–9 over a synthetic 256×256 float32 terrain near San Francisco. Regenerate it after
-changing the PMTiles writer's layout or properties:
+Both are continuous H3 pyramids over a synthetic 256×256 float32 terrain near San
+Francisco (about 0.1°):
+
+- `fixtures/terrain.pmtiles` (about 150 KB): resolutions 7–9.
+- `fixtures/terrain_sparse.pmtiles` (about 120 KB): resolutions 5 and 9, so it has
+  tiles at zooms 0–9 and 14 only. The raster's extent fits at about zoom 11, where
+  there are none.
+
+Regenerate them after changing the PMTiles writer's layout or properties:
 
 ```bash
 cargo build -p dggs-stream-cli
@@ -43,3 +51,12 @@ python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
 ```
 
 `make_fixture.py` needs only the Python standard library.
+
+## Preview recorder
+
+`capture.js`, `compare.js` and `ladder.js` use the same offline setup (`harness.js`) to
+record the animated WebP, triptych, grid-comparison and pyramid-ladder previews in
+`assets/`. `make_showcase.py` downloads the Copernicus DEM and ESA WorldCover tiles over
+Kauai into `data/` and builds the archives
+they film (into `showcase/`, which git ignores). See
+[Recording the Previews](../README.md#recording-the-previews).

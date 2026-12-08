@@ -487,9 +487,13 @@ pub(super) fn plan_tile(
         } else {
             (block_pixels.floor() as u32).clamp(1, width)
         };
+        // Blocks whose windows start on their first row (overlay, and interpolation
+        // without a margin) stop at chunk rows, so each reads one chunk row and the
+        // prefetcher can serve it.
+        let clip_to_chunk_rows = overlay || (interp && row_margin == 0);
         let mut row = 0;
         while row < height {
-            let row_end = if overlay && rows < chunk_height {
+            let row_end = if clip_to_chunk_rows && rows < chunk_height {
                 let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
                 (row + rows).min(next_chunk_row).min(height)
             } else {
@@ -898,4 +902,181 @@ pub(super) fn pad_block_extent(
         wrap_lon_180(ext.centre_lon + ext.east + pad_lon),
         north,
     ]
+}
+
+/// Which sides of a block other blocks of the same tile extend past, and whether any
+/// other block of the tile overlaps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BlockNeighbors {
+    pub above: bool,
+    pub below: bool,
+    pub left: bool,
+    pub right: bool,
+    pub overlaps: bool,
+}
+
+/// Per-block lookups derived once from a finished plan, so the per-block bypass and
+/// completion checks are constant time instead of rescanning the plan.
+#[derive(Debug, Default)]
+pub(super) struct BlockLayout {
+    pub neighbors: Vec<BlockNeighbors>,
+    /// `row_floor[i]`: the smallest `rows.start` among block `i` and the blocks that
+    /// follow it consecutively within the same tile.
+    pub row_floor: Vec<u32>,
+    /// Per tile, its column bands when they are disjoint (and not too many).
+    tile_bands: Vec<Option<TileBands>>,
+    block_tile: Vec<usize>,
+}
+
+/// The distinct column ranges of one tile's blocks, and for each, its blocks in plan
+/// order with the smallest `rows.start` from that block on.
+#[derive(Debug)]
+struct TileBands {
+    bands: Arc<[(u32, u32)]>,
+    suffix: Vec<Vec<(usize, u32)>>,
+}
+
+/// Bands with more distinct column ranges than this fall back to row-only completion.
+const MAX_COLUMN_BANDS: usize = 4096;
+
+/// The first row any remaining block starts at, per disjoint column band of a tile.
+#[derive(Debug, Clone)]
+pub(super) struct ColumnFloor {
+    bands: Arc<[(u32, u32)]>,
+    floors: Vec<u32>,
+}
+
+impl ColumnFloor {
+    /// The first row a remaining block overlapping pixel columns `c0..c1` starts at
+    /// (`i64::MAX` when none does).
+    pub(super) fn rows_for(&self, c0: i64, c1: i64) -> i64 {
+        let first = self.bands.partition_point(|&(_, end)| i64::from(end) <= c0);
+        self.bands[first..]
+            .iter()
+            .zip(&self.floors[first..])
+            .take_while(|((start, _), _)| i64::from(*start) < c1)
+            .map(|(_, &floor)| i64::from(floor))
+            .min()
+            .unwrap_or(i64::MAX)
+    }
+}
+
+impl BlockLayout {
+    pub(super) fn new(blocks: &[Block]) -> Self {
+        let n = blocks.len();
+        let mut row_floor = vec![0u32; n];
+        for i in (0..n).rev() {
+            row_floor[i] = blocks[i].rows.start;
+            if i + 1 < n && blocks[i + 1].tile == blocks[i].tile {
+                row_floor[i] = row_floor[i].min(row_floor[i + 1]);
+            }
+        }
+        let tiles = blocks.iter().map(|b| b.tile + 1).max().unwrap_or(0);
+        let mut by_tile: Vec<Vec<usize>> = vec![Vec::new(); tiles];
+        for (i, b) in blocks.iter().enumerate() {
+            by_tile[b.tile].push(i);
+        }
+        let mut neighbors = vec![BlockNeighbors::default(); n];
+        let mut active: Vec<usize> = Vec::new();
+        for mut idx in by_tile {
+            if idx.is_empty() {
+                continue;
+            }
+            let min_row = idx.iter().map(|&i| blocks[i].rows.start).min().unwrap_or(0);
+            let max_row = idx.iter().map(|&i| blocks[i].rows.end).max().unwrap_or(0);
+            let min_col = idx.iter().map(|&i| blocks[i].cols.start).min().unwrap_or(0);
+            let max_col = idx.iter().map(|&i| blocks[i].cols.end).max().unwrap_or(0);
+            for &i in &idx {
+                let b = &blocks[i];
+                neighbors[i] = BlockNeighbors {
+                    above: min_row < b.rows.start,
+                    below: max_row > b.rows.end,
+                    left: min_col < b.cols.start,
+                    right: max_col > b.cols.end,
+                    overlaps: false,
+                };
+            }
+            // Sweep down the rows, keeping only blocks whose rows reach the current
+            // block's first row; for a partition this set is one row band wide.
+            idx.sort_unstable_by_key(|&i| (blocks[i].rows.start, blocks[i].cols.start));
+            active.clear();
+            for i in idx {
+                let b = &blocks[i];
+                active.retain(|&j| blocks[j].rows.end > b.rows.start);
+                for &j in &active {
+                    let o = &blocks[j];
+                    if b.rows.start < b.rows.end
+                        && o.rows.start < o.rows.end
+                        && o.cols.start < b.cols.end
+                        && o.cols.end > b.cols.start
+                    {
+                        neighbors[i].overlaps = true;
+                        neighbors[j].overlaps = true;
+                    }
+                }
+                active.push(i);
+            }
+        }
+        let mut tile_bands: Vec<Option<TileBands>> = (0..tiles).map(|_| None).collect();
+        for (tile, slot) in tile_bands.iter_mut().enumerate() {
+            let mut bands: Vec<(u32, u32)> = blocks
+                .iter()
+                .filter(|b| b.tile == tile)
+                .map(|b| (b.cols.start, b.cols.end))
+                .collect();
+            bands.sort_unstable();
+            bands.dedup();
+            let disjoint = bands.windows(2).all(|w| w[0].1 <= w[1].0);
+            if bands.is_empty() || !disjoint || bands.len() > MAX_COLUMN_BANDS {
+                continue;
+            }
+            let mut suffix: Vec<Vec<(usize, u32)>> = vec![Vec::new(); bands.len()];
+            let mut running = vec![u32::MAX; bands.len()];
+            for (i, b) in blocks.iter().enumerate().rev() {
+                if b.tile != tile {
+                    continue;
+                }
+                let band = bands
+                    .binary_search(&(b.cols.start, b.cols.end))
+                    .expect("every block's columns are a band");
+                running[band] = running[band].min(b.rows.start);
+                suffix[band].push((i, running[band]));
+            }
+            for list in &mut suffix {
+                list.reverse();
+            }
+            *slot = Some(TileBands {
+                bands: bands.into(),
+                suffix,
+            });
+        }
+        Self {
+            neighbors,
+            row_floor,
+            tile_bands,
+            block_tile: blocks.iter().map(|b| b.tile).collect(),
+        }
+    }
+
+    /// Per column band of block `next`'s tile, the first row its blocks from `next` on
+    /// start at; `None` when that tile's bands overlap.
+    pub(super) fn col_floor(&self, next: usize) -> Option<ColumnFloor> {
+        let tiles = self.tile_bands.get(self.tile_of(next)?)?.as_ref()?;
+        let floors = tiles
+            .suffix
+            .iter()
+            .map(|list| {
+                let at = list.partition_point(|&(i, _)| i < next);
+                list.get(at).map_or(u32::MAX, |&(_, floor)| floor)
+            })
+            .collect();
+        Some(ColumnFloor {
+            bands: tiles.bands.clone(),
+            floors,
+        })
+    }
+
+    fn tile_of(&self, block: usize) -> Option<usize> {
+        self.block_tile.get(block).copied()
+    }
 }

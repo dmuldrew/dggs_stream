@@ -709,6 +709,100 @@ fn categorical_transfers_keep_class_codes() {
     }
 }
 
+/// 64-bit integer class codes map to the same class on every path (exact within
+/// ±2^53, the nearest `f64` beyond, saturating at `i64::MAX`), so no pixel is dropped
+/// and overlay area is conserved whichever worker handles a cell.
+#[test]
+fn categorical_overlay_maps_64_bit_codes_consistently() {
+    fn check<T: crate::helpers::TestTiffSample + Copy>(code: T, want: i64) {
+        let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+            .origin(ORIGIN.0, ORIGIN.1)
+            .pixel_size(PIXEL)
+            .create_tempfile(|_, _| code);
+        for grid in GridKind::ALL {
+            for offset in [-2, 0] {
+                let reader = GeoTiffStreamReader::open(&path).unwrap();
+                let cfg = config(grid, matched(grid, offset), TransferMode::OVERLAY);
+                let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+                let mut cells = BTreeMap::new();
+                while streamer
+                    .drain_completed_into(500, |_, rec| {
+                        cells.insert(rec.cell_id, rec.accumulator);
+                    })
+                    .unwrap()
+                    > 0
+                {}
+                let area: f64 = cells.values().map(|a| a.total_count).sum();
+                assert!(
+                    (area / f64::from(W * H) - 1.0).abs() < 1e-6,
+                    "{grid} {offset}: {area}"
+                );
+                assert!(
+                    cells
+                        .values()
+                        .all(|a| a.majority().0 == want && a.unique_classes() == 1),
+                    "{grid} {offset}"
+                );
+            }
+        }
+    }
+    check(1u64 << 63, i64::MAX);
+    check(u64::MAX, i64::MAX);
+    check((1u64 << 53) + 7, 1i64 << 53 | 8);
+    check(42u64, 42);
+    check(-((1i64 << 53) + 7), -((1i64 << 53) | 8));
+    check(i64::MIN, i64::MIN);
+}
+
+/// Center assignment reads native samples, so adjacent 64-bit codes beyond ±2^53 stay
+/// distinct, by pixel count and by ground area. Ground-area overlay rejects those codes
+/// and points users to center assignment, so it must not merge them.
+#[test]
+fn center_assignment_keeps_adjacent_64_bit_codes_distinct() {
+    use dggs_stream_core::aggregator::multi_horizon::area_categorical::scan_ground_area_categorical;
+    const A: i64 = 1 << 53;
+    const B: i64 = (1 << 53) + 1;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_tempfile(|col, _| if col % 2 == 0 { A } else { B });
+    let half = f64::from(W * H / 2);
+    for grid in GridKind::ALL {
+        let cfg = config(grid, matched(grid, -4), TransferMode::AssignCenters);
+
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+        let (mut count_a, mut count_b) = (0.0, 0.0);
+        while streamer
+            .drain_completed_into(500, |_, rec| {
+                assert!(rec.accumulator.unique_classes() <= 2);
+                count_a += rec.accumulator.get_class_count(A);
+                count_b += rec.accumulator.get_class_count(B);
+            })
+            .unwrap()
+            > 0
+        {}
+        assert_eq!((count_a, count_b), (half, half), "{grid} counts");
+
+        let mut stream =
+            scan_ground_area_categorical(GeoTiffStreamReader::open(&path).unwrap(), &cfg).unwrap();
+        let (mut area_a, mut area_b, mut pixels) = (0.0, 0.0, 0.0);
+        while !stream.is_finished() {
+            for rec in stream.fetch_next_batch(64).unwrap() {
+                pixels += rec.accumulator.pixel_count();
+                area_a += rec.accumulator.class_areas().get_class_count(A);
+                area_b += rec.accumulator.class_areas().get_class_count(B);
+            }
+        }
+        assert_eq!(pixels, f64::from(W * H), "{grid}");
+        // Columns alternate, so each class holds half the area, to within one column.
+        assert!(
+            area_a > 0.0 && (area_a / area_b - 1.0).abs() < 0.05,
+            "{grid}: {area_a} {area_b}"
+        );
+    }
+}
+
 #[test]
 fn transfer_modes_refuse_options_of_the_centre_kernel() {
     let (_tmp, path) = TestGeoTiffBuilder::new(8, 8)
@@ -1595,6 +1689,51 @@ fn adaptive_overlay_per_cell_area_matches_dense_edges() {
             );
         }
     }
+}
+
+/// Near an A5 face centre, cell edges bend about linearly in their length (the inverse
+/// projection turns polar there), so a fine raster must still trace them: per-cell
+/// overlay area matches the densely sampled edges.
+#[test]
+fn a5_overlay_near_face_centre_matches_dense_edges() {
+    const STEPS: u32 = 1024;
+    const SIZE: u32 = 96;
+    let grid = GridKind::A5;
+    let res = 16;
+    let pixel = 0.000009;
+    let id = grid.cell_at(26.667, -93.0, res).unwrap();
+    let mut vertices = [(0., 0.); 10];
+    let n = grid.boundary_lng_lat(id, &mut vertices);
+    let corners = &vertices[..n];
+    let dense = reference_ring(grid, id, corners, STEPS);
+    let span = f64::from(SIZE) * pixel;
+    let center = dense[STEPS as usize / 2];
+    let (west, north) = (center.0 - span * 0.5, center.1 + span * 0.5);
+    let fraction = |ring: &[(f64, f64)]| {
+        let unit: Vec<_> = ring
+            .iter()
+            .map(|&(lon, lat)| ((lon - west) / span, (north - lat) / span))
+            .collect();
+        let mut area = 0.0;
+        dggs_stream_core::transfer::pixel_overlaps(&unit, (0, 1), 1, |_, _, v| area += v);
+        area
+    };
+    let expected = fraction(&dense);
+    let baseline = (fraction(corners) - expected).abs();
+    let (_dir, path) = TestGeoTiffBuilder::new(SIZE, SIZE)
+        .origin(west, north)
+        .pixel_size(pixel)
+        .create_f32_tempfile(|_, _| 1.0);
+    let result = scan(&path, &config(grid, res, TransferMode::OVERLAY));
+    let actual = result.get(&id).map_or(0., |a| a.count) / f64::from(SIZE).powi(2);
+    let error = (actual - expected).abs();
+    eprintln!("expected={expected:.8} corner_error={baseline:.8} adaptive_error={error:.8}");
+    assert!(expected > 0.0 && expected < 1.0);
+    assert!(
+        baseline > 1e-4,
+        "corners alone must be visibly off: {baseline}"
+    );
+    assert!(error < baseline * 0.25, "{error} vs {baseline}");
 }
 
 /// Mean of `n` unit-weight observations of `value`, accumulated one pixel at a time.
@@ -3259,6 +3398,65 @@ fn interpolate_wraps_samples_and_taps_across_a_global_seam() {
                 assert!(seam.iter().all(|&n| n > 0), "{what}: no seam cells");
             }
         }
+    }
+}
+
+/// On a 360° raster whose only data is the last column (a one-column tile), bilinear
+/// taps of cells just west of the seam wrap to that column: NoData pruning must not
+/// drop those cells. The same raster rotated by half a turn holds that column in its
+/// interior and gives the expected cells independently of any wrapping.
+#[test]
+fn interpolate_pruning_keeps_cells_fed_across_the_seam() {
+    // 353 columns in 16-pixel tiles leave a one-column tile at the east edge.
+    const WIDTH: u32 = 353;
+    let pixel = 360.0 / f64::from(WIDTH);
+    let target = -180.0 + (f64::from(WIDTH) - 0.5) * pixel;
+    let dir = tempfile::tempdir().unwrap();
+    let raster = |west: f64| {
+        let path = dir.path().join(format!("edge{west}.tif"));
+        let crs = crate::helpers::Crs::Geographic {
+            lon: west,
+            lat: 2.0,
+            pixel_deg: pixel,
+        };
+        let field = move |col: u32, _row: u32| {
+            let lon = west + (f64::from(col) + 0.5) * pixel;
+            if ((lon - target).rem_euclid(360.0) + 1e-9) % 360.0 < 2e-9 {
+                5.0f32
+            } else {
+                -9999.0
+            }
+        };
+        // A thin equatorial strip, so cells can be far smaller than a pixel.
+        crate::helpers::write_tiled(&path, (WIDTH, 4), (16, 4), crs, "-9999", field);
+        path
+    };
+    let seam = raster(-180.0);
+    let interior = raster(-180.0 + 176.0 * pixel);
+    for grid in [GridKind::H3, GridKind::Healpix] {
+        let res = if grid == GridKind::H3 { 5 } else { 9 };
+        let cfg = config(
+            grid,
+            res,
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        );
+        let a = scan(&seam, &cfg);
+        let b = scan(&interior, &cfg);
+        let beyond = |cells: &BTreeMap<u64, ContinuousAccumulator>| {
+            cells
+                .keys()
+                .filter(|&&c| grid.center_lat_lng(c).unwrap().1 < -179.0)
+                .count()
+        };
+        assert!(beyond(&b) > 0, "{grid}: no cells beyond the seam");
+        assert_eq!(beyond(&a), beyond(&b), "{grid}: cells beyond the seam");
+        assert!(
+            a.keys().eq(b.keys()),
+            "{grid}: {} vs {} cells",
+            a.len(),
+            b.len()
+        );
+        assert!(a.values().all(|x| (x.mean() - 5.0).abs() < 1e-9), "{grid}");
     }
 }
 

@@ -410,16 +410,23 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
                                     let row_east = lon_col0 + last_c as f64 * dlon;
                                     // `is_point_in_bbox` takes -180 as part of a box that
                                     // reaches 180; raw longitudes cannot express that, so
-                                    // such rows take the scalar predicate.
+                                    // such rows take the scalar predicate. Within
+                                    // [-180, 180) normalization is monotone, so searching
+                                    // the normalized longitudes the scalar predicate
+                                    // compares selects exactly the pixels it would.
                                     let seam = row_west <= -180.0 && max_lon >= 180.0;
                                     if row_west.is_finite()
                                         && row_east.is_finite()
                                         && row_west >= -180.0
-                                        && row_east <= 180.0
+                                        && row_east < 180.0
                                         && !seam
                                     {
                                         let col_lon = |c: usize| {
-                                            projector.affine_lon(col_offset + c, row_idx, sp)
+                                            super::coordinates::wrap_lon(projector.affine_lon(
+                                                col_offset + c,
+                                                row_idx,
+                                                sp,
+                                            ))
                                         };
                                         let mut lo = cols.start;
                                         let mut lo_hi = cols.end;

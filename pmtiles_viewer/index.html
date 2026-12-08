@@ -1838,12 +1838,9 @@
         }
         if (h) {
           currentHeader = h;
-          if (typeof map !== 'undefined' && map && h.minLon !== undefined && h.maxLon !== undefined && (h.minLon !== 0 || h.maxLon !== 0)) {
-            map.fitBounds([
-              [h.minLon, h.minLat],
-              [h.maxLon, h.maxLat]
-            ], { padding: 50, maxZoom: 12 });
-          }
+        }
+        if (typeof map !== 'undefined' && map) {
+          fitDataExtent({ maxZoom: 12 });
         }
         addOrUpdateHexLayers();
       });
@@ -2309,6 +2306,53 @@
       return typeof hex === 'string' && /^[0-9a-f]+$/i.test(hex) ? hex : 'Cell';
     }
 
+    // The data's extent as [[west, south], [east, north]]: the archive's
+    // `data_bounds` metadata when present (the header bounds of dggs_stream raster
+    // archives also cover the low zooms' coarse parent cells), else the header bounds.
+    // East is shifted past 180 for an extent that crosses the antimeridian.
+    function dataExtent() {
+      let b = currentMetadata?.data_bounds;
+      if (!(Array.isArray(b) && b.length === 4 && b.every(Number.isFinite))) {
+        const h = currentHeader;
+        if (!h || h.minLon === undefined || h.maxLon === undefined || (h.minLon === 0 && h.maxLon === 0)) return null;
+        b = [h.minLon, h.minLat, h.maxLon, h.maxLat];
+      }
+      const [west, south, east, north] = b;
+      return [[west, south], [east < west ? east + 360 : east, north]];
+    }
+
+    // Fit the camera to dataExtent() at the deepest zoom that has tiles, capped at
+    // `maxZoom`; `duration` animates the move. Returns false when there is no extent.
+    function fitDataExtent({ maxZoom = Infinity, duration = 0 } = {}) {
+      const extent = dataExtent();
+      const camera = extent && map.cameraForBounds(extent, { padding: 50 });
+      if (!camera) return false;
+      const zoom = populatedZoomAtOrBelow(Math.min(camera.zoom, maxZoom));
+      map.easeTo({ center: camera.center, zoom, duration });
+      return true;
+    }
+
+    // `zoom`, or a lower zoom when no tiles exist at its tile zoom: an archive of
+    // nonconsecutive resolutions (such as 5 and 9) has none between their zoom bands,
+    // and the PMTiles protocol answers those requests with empty tiles, not a parent's.
+    // Bands come from `resolution_stats`; the zooms below the coarsest one hold its
+    // overview parents, and MapLibre overzooms past the deepest one.
+    function populatedZoomAtOrBelow(zoom) {
+      const stats = currentMetadata?.resolution_stats;
+      const listed = stats && typeof stats === 'object'
+        ? Object.values(stats).flatMap((s) => (Array.isArray(s?.zooms) ? s.zooms : []))
+        : [];
+      if (!listed.length) return zoom;
+      const coarsest = Math.min(...listed);
+      const deepest = Math.max(...listed);
+      const populated = (z) => z < coarsest || z > deepest || listed.includes(z);
+      let tileZoom = Math.floor(zoom);
+      if (populated(tileZoom)) return zoom;
+      while (tileZoom > 0 && !populated(tileZoom)) tileZoom--;
+      // Within the populated zoom, which is below `zoom`, so the extent still fits.
+      return tileZoom + 0.5;
+    }
+
     function resolutionAtZoom(z) {
       const intZ = Math.floor(z);
       const resStats = currentMetadata?.resolution_stats;
@@ -2503,12 +2547,7 @@
     });
 
     document.getElementById('zoom-extent-btn')?.addEventListener('click', () => {
-      if (currentHeader && currentHeader.minLon !== undefined && currentHeader.maxLon !== undefined && (currentHeader.minLon !== 0 || currentHeader.maxLon !== 0)) {
-        map.fitBounds([
-          [currentHeader.minLon, currentHeader.minLat],
-          [currentHeader.maxLon, currentHeader.maxLat]
-        ], { padding: 50, duration: 1200 });
-      } else {
+      if (!fitDataExtent({ duration: 1200 })) {
         map.easeTo({ center: [-157.8, 20.8], zoom: 7, duration: 1000 });
       }
     });
@@ -2720,13 +2759,8 @@
         }
         if (h) {
           currentHeader = h;
-          if (h.minLon !== undefined && h.maxLon !== undefined && (h.minLon !== 0 || h.maxLon !== 0)) {
-            map.fitBounds([
-              [h.minLon, h.minLat],
-              [h.maxLon, h.maxLat]
-            ], { padding: 50, maxZoom: 12 });
-          }
         }
+        fitDataExtent({ maxZoom: 12 });
         addOrUpdateHexLayers();
       });
     }

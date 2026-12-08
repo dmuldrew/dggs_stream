@@ -1589,6 +1589,9 @@ mod tests {
     use crate::aggregator::categorical::CategoricalAccumulator;
 
     #[test]
+    // Under Miri this takes ~30 minutes and trips crossbeam-epoch's Stacked Borrows issue in
+    // rayon; the unsafe byte views it reaches are covered by the serial IPC tests.
+    #[cfg_attr(miri, ignore)]
     fn parallel_record_batch_matches_serial_across_all_grids() {
         let policy = OutputPolicy::default();
         for grid in GridKind::ALL {

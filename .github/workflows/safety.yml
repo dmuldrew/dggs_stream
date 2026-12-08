@@ -119,7 +119,11 @@ jobs:
         with:
           key: miri
       - run: cargo miri setup
-      - run: |
+      # Deterministic floats for the same reason as the FFI step below: columnar tests derive
+      # cell ids through h3o, whose debug assertions trip on Miri's randomised libm error.
+      - env:
+          MIRIFLAGS: -Zmiri-deterministic-floats
+        run: |
           cargo miri test --locked --target x86_64-unknown-linux-gnu -p dggs-stream-core --lib -- columnar:: aggregator::categorical:: raster::predictor::
       # The hand-written FFI layers: DuckDB C-API structs, chunk writer, boxed lifecycles and
       # panic containment; the Python C ABI, its PyCapsule destructors and string helpers;

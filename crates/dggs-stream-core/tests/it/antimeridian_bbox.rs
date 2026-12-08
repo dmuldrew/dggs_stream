@@ -347,3 +347,37 @@ fn antimeridian_bbox_preserves_weight_on_all_grids() {
         check_grid_for(&grid, FIJI, &format!("all-grids/{grid_kind}"), grid_kind);
     }
 }
+
+/// Single-resolution H3 and A5 rows clip a bbox in batch; they must keep exactly the
+/// pixels the scalar predicate keeps, which compares normalized longitudes. At decimal
+/// bbox edges the raw and normalized longitudes of one pixel centre can fall on either
+/// side (here -10.1 raw vs -10.099999999999994 normalized).
+#[test]
+fn row_batch_bbox_clipping_matches_the_scalar_predicate_at_decimal_edges() {
+    let grid = Grid {
+        width: 400,
+        height: 4,
+        origin_lon: -10.125,
+        origin_lat: 0.1,
+        pixel: 0.05,
+    };
+    let tmp = NamedTempFile::new().unwrap();
+    grid.builder()
+        .write_f32_fn(tmp.path(), |c, r| (c + r) as f32)
+        .unwrap();
+    let center = SamplingPattern::center();
+    for grid_kind in [GridKind::H3, GridKind::A5] {
+        for bbox in [
+            [-30.0, -1.0, -10.1, 1.0],
+            [-10.1, -1.0, -2.35, 1.0],
+            [-9.725, -1.0, 7.3, 1.0],
+        ] {
+            let mut config = grid_config(grid_kind, bbox, center.clone());
+            config.resolutions = vec![4];
+            let label = format!("{grid_kind:?} {bbox:?}");
+            let expected = grid.expected_weight(&center, bbox);
+            let got = continuous_weights(tmp.path(), &config)[0];
+            assert_eq!(got, expected, "{label}");
+        }
+    }
+}

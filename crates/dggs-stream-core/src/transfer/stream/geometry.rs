@@ -11,12 +11,12 @@ const MAX_A5_FILL_LON_SPAN: f64 = 10.0;
 /// Conservative upper bound (degrees / deg²) on the latitude sagitta of a great-circle
 /// chord spanning `d_deg` degrees of longitude (`pi / 1440`, ~2x the small-angle
 /// maximum `pi / 2880`).
-const A5_CHORD_SAGITTA_COEFF: f64 = std::f64::consts::PI / 1440.0;
+pub(super) const A5_CHORD_SAGITTA_COEFF: f64 = std::f64::consts::PI / 1440.0;
 
 /// Maximum longitude slice width (degrees) for `PolygonFill::A5Native`, kept short
 /// enough that both chord bowing and `check_a5_fill_budget`'s circular spherical cap
 /// stay bounded on wide, thin raster strips.
-fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolution: u8) -> f64 {
+pub(super) fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolution: u8) -> f64 {
     let max_cap_diam_m = a5_max_cap_diameter_m(grid, resolution);
     let min_abs_lat = if south <= 0.0 && north >= 0.0 {
         0.0
@@ -39,7 +39,7 @@ fn a5_max_cap_diameter_m(grid: GridKind, resolution: u8) -> f64 {
 }
 
 /// Tallest latitude slice (degrees) that keeps the enclosing cap inside the fill budget.
-fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
+pub(super) fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
     const METRES_PER_DEG_LAT: f64 = 110_000.0;
     (a5_max_cap_diameter_m(grid, resolution) / METRES_PER_DEG_LAT).clamp(MIN_A5_FILL_SPAN, 180.0)
 }
@@ -47,7 +47,7 @@ fn a5_fill_lat_span(grid: GridKind, resolution: u8) -> f64 {
 /// Narrowest slice (degrees) the A5 fill planner will cut.
 const MIN_A5_FILL_SPAN: f64 = 1e-7;
 /// Most slices one box may be cut into before asking for a coarser resolution.
-const MAX_A5_FILL_SLICES: u64 = 200_000;
+pub(super) const MAX_A5_FILL_SLICES: u64 = 200_000;
 
 const EARTH_RADIUS_M: f64 = 6_371_007.2;
 
@@ -433,6 +433,25 @@ struct H3ExpandCtx<'a> {
     mid_lon: f64,
     rect: [f64; 4],
     safe_bounds: &'a [(f64, f64)],
+    /// Cells claimed so far across every part of the fill, so expansion stops once the
+    /// cell limit is passed instead of materializing an oversized list first.
+    claimed: &'a std::sync::atomic::AtomicUsize,
+}
+
+impl H3ExpandCtx<'_> {
+    /// Claim room for `n` more cells; false once the fill has passed the cell limit.
+    #[inline]
+    fn claim(&self, n: usize) -> bool {
+        self.claimed
+            .fetch_add(n, Ordering::Relaxed)
+            .saturating_add(n)
+            <= POLYGON_TO_CELLS_MAX_CELLS
+    }
+
+    #[inline]
+    fn over_limit(&self) -> bool {
+        self.claimed.load(Ordering::Relaxed) > POLYGON_TO_CELLS_MAX_CELLS
+    }
 }
 
 fn expand_h3_parent(
@@ -441,6 +460,9 @@ fn expand_h3_parent(
     ctx: &H3ExpandCtx<'_>,
     out: &mut Vec<u64>,
 ) {
+    if ctx.over_limit() {
+        return;
+    }
     let ll = h3o::LatLng::from(parent);
     let plat = ll.lat();
     let plon = unwrap_lon_near(ll.lng(), ctx.mid_lon);
@@ -451,7 +473,10 @@ fn expand_h3_parent(
     }
     let target_h3 = h3o::Resolution::try_from(ctx.target_res).expect("validated H3 resolution");
     if plon > w + s_lon && plon < e - s_lon && plat > s + s_lat && plat < n - s_lat {
-        out.extend(parent.children(target_h3).map(u64::from));
+        let count = usize::try_from(parent.children_count(target_h3)).unwrap_or(usize::MAX);
+        if ctx.claim(count) {
+            out.extend(parent.children(target_h3).map(u64::from));
+        }
         return;
     }
     let next_res = cur_res + 1;
@@ -459,6 +484,9 @@ fn expand_h3_parent(
     if next_res == ctx.target_res {
         for child in parent.children(next_h3) {
             if ctx.pred.matches(child) {
+                if !ctx.claim(1) {
+                    return;
+                }
                 out.push(u64::from(child));
             }
         }
@@ -574,12 +602,20 @@ fn try_fill_h3_rect_hierarchical(
 
     let rect = [span_west, south, span_east, north];
     let pred = H3RectPred::new(rect, [span_west, span_east], resolution, mode);
+    let claimed = std::sync::atomic::AtomicUsize::new(0);
     let ctx = H3ExpandCtx {
         target_res: resolution,
         pred: &pred,
         mid_lon: 0.5 * (span_west + span_east),
         rect,
         safe_bounds: &safe_bounds,
+        claimed: &claimed,
+    };
+    let too_many = || {
+        DggsStreamError::InvalidParameter(format!(
+            "transfer: a block of the raster holds more than {POLYGON_TO_CELLS_MAX_CELLS} cells \
+             at resolution {resolution}; use a coarser resolution"
+        ))
     };
 
     let out = if !parallelism.can_run_parallel() || coarse_parents.len() < 32 {
@@ -589,12 +625,8 @@ fn try_fill_h3_rect_hierarchical(
                 .map_err(|e| DggsStreamError::StreamFailed(format!("invalid H3 index: {e}")))?;
             expand_h3_parent(parent, coarse_res, &ctx, &mut out);
         }
-        if out.len() > POLYGON_TO_CELLS_MAX_CELLS {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "transfer: a block of the raster holds {} cells at resolution {resolution} \
-                 (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution",
-                out.len()
-            )));
+        if ctx.over_limit() {
+            return Err(too_many());
         }
         out
     } else {
@@ -614,13 +646,10 @@ fn try_fill_h3_rect_hierarchical(
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
-        let total: usize = parts.iter().map(Vec::len).sum();
-        if total > POLYGON_TO_CELLS_MAX_CELLS {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "transfer: a block of the raster holds {total} cells at resolution {resolution} \
-                 (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution"
-            )));
+        if ctx.over_limit() {
+            return Err(too_many());
         }
+        let total: usize = parts.iter().map(Vec::len).sum();
         let mut out = Vec::with_capacity(total);
         for part in parts {
             out.extend(part);
@@ -752,6 +781,21 @@ pub(super) fn cells_in_bboxes(
     // Fast path for a single unsplit rectangle on H3 hierarchical fill or S2/HEALPix frontier
     // parallel descent: returns strictly ascending unique IDs without sorting/deduping.
     if let Some([west, south, east, north]) = single_span_rect {
+        // The sliced path's preflight applies here too, before any cell is listed. The
+        // frontier planner budgets its own (whole-rectangle) estimate at the cell limit,
+        // so rectangles above that but within the preflight take the sliced path, which
+        // enforces the limit on the deduplicated result instead.
+        let estimate = if grid == GridKind::H3 || nested_descent {
+            crate::polygon_fill::estimate_cells(grid, resolution, &[west, south, east, north])
+        } else {
+            0
+        };
+        if estimate > POLYGON_TO_CELLS_MAX_CELLS * 5 / 4 {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "transfer: a block of the raster holds about {estimate} cells at \
+                 resolution {resolution} (limit {POLYGON_TO_CELLS_MAX_CELLS}); use a coarser resolution"
+            )));
+        }
         if grid == GridKind::H3 {
             if let Some(h3_cells) = try_fill_h3_rect_hierarchical(
                 west,
@@ -764,7 +808,7 @@ pub(super) fn cells_in_bboxes(
             )? {
                 return Ok(h3_cells);
             }
-        } else if nested_descent {
+        } else if nested_descent && estimate <= POLYGON_TO_CELLS_MAX_CELLS {
             let target_tasks = if can_parallel {
                 (parallelism.num_threads() * 8).clamp(16, 256)
             } else {
