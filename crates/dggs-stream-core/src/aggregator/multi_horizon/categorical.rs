@@ -229,7 +229,7 @@ impl<'a, T: CategoricalUniformity> CategoricalEngine<'a, T> {
         if let Some((bins, scaling)) = self.bins {
             return bins.bin_of(scaling.apply(val.to_bin_value()));
         }
-        let raw_cat = val.to_category()?;
+        let raw_cat = val.to_category_exact()?;
         if let Some(rem) = self.remapper {
             rem.remap(raw_cat)
         } else {
