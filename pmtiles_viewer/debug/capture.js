@@ -14,7 +14,7 @@
 //   --file   archive path under the repository root
 //            (default: the Kauai H3 elevation pyramid make_showcase.py writes)
 //   --bbox   minLon,minLat,maxLon,maxLat of the opening view (default: the archive
-//            header's bounds, which include the coarse parent cells of low zooms)
+//            header's bounds, the extent of the data's requested-resolution cells)
 //   --focus  lon,lat the camera zooms into (default: centre of the opening view)
 //   --height extrusion height multiplier, the viewer's slider (default: the viewer's)
 //   --preset categorical palette preset from the label editor's menu, such as
