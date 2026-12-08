@@ -156,8 +156,11 @@ fn mix(c: u32, r: u32) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Centre assignment, whose aggregator these scenarios measure: the default `auto` can
+/// pick `overlay` or `interpolate`, to which `aggregation_budget_bytes` does not apply.
 fn pinned_config(resolution: u8) -> MultiResolutionConfig {
-    let mut config = MultiResolutionConfig::single(resolution);
+    let mut config = MultiResolutionConfig::single(resolution)
+        .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters);
     config.decode_workers = 2;
     config.aggregation_workers = Some(2);
     config

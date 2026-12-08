@@ -40,6 +40,9 @@ use dggs_stream_pg::{
 use h3o::{CellIndex, LatLng};
 use helpers::TestGeoTiffBuilder;
 
+const CENTRES: dggs_stream::core::transfer::TransferMode =
+    dggs_stream::core::transfer::TransferMode::AssignCenters;
+
 #[derive(Debug, Clone)]
 struct ContinuousCellSummary {
     mean: f64,
@@ -349,7 +352,9 @@ fn run_continuous_parity(
     // =========================================================================
     // Engine 1: dggs-stream-core (ContinuousBatchReader + ArrowArrayStream C-ABI)
     // =========================================================================
-    let mut cfg = MultiResolutionConfig::new(resolutions.to_vec());
+    // Every engine assigns pixel centres: PostgreSQL offers no other mode, while the
+    // others default to `auto`.
+    let mut cfg = MultiResolutionConfig::new(resolutions.to_vec()).with_transfer(CENTRES);
     cfg.custom_crs = Some(crs.to_string());
     let tif_paths = [tif_path.to_path_buf()];
     let reader = ContinuousBatchReader::open(&tif_paths, &cfg, None, 64, None).unwrap();
@@ -377,6 +382,8 @@ fn run_continuous_parity(
             &resolution_arg,
             "--crs",
             crs,
+            "--transfer",
+            "assign_centers",
         ])
         .output()
         .expect("run dggs-stream ipc");
@@ -401,6 +408,8 @@ fn run_continuous_parity(
             crs,
             "--columns",
             "h3_index,mean,count,min,max,sum,resolution",
+            "--transfer",
+            "assign_centers",
         ])
         .output()
         .expect("run dggs-stream jsonl");
@@ -479,7 +488,7 @@ resolutions = [int(r) for r in sys.argv[5].split(",")]
 resolution_arg = ",".join(str(r) for r in resolutions)
 
 # 1. Stream via RasterArrowStream.to_dict()
-stream = dggs_stream.RasterArrowStream(tif_path, resolutions=resolutions, crs=crs)
+stream = dggs_stream.RasterArrowStream(tif_path, resolutions=resolutions, crs=crs, transfer="assign_centers")
 d = stream.to_dict()
 
 # 2. Verify __arrow_c_schema__() and __arrow_c_stream__() PyCapsules and consume C stream
@@ -550,8 +559,8 @@ for idx, hex_s, res in zip(d["h3_index"], d["h3_hex"], d["resolution"]):
     assert wkb is not None and len(wkb) == 125
 
 # 4. Verify direct Parquet and PMTiles exporters from Python
-pq_count = dggs_stream.raster_to_parquet(tif_path, pq_path, resolutions=resolution_arg, crs=crs)
-pm_count = dggs_stream.raster_to_pmtiles(tif_path, pm_path, resolutions=resolution_arg, crs=crs)
+pq_count = dggs_stream.raster_to_parquet(tif_path, pq_path, resolutions=resolution_arg, crs=crs, transfer="assign_centers")
+pm_count = dggs_stream.raster_to_pmtiles(tif_path, pm_path, resolutions=resolution_arg, crs=crs, transfer="assign_centers")
 assert pq_count == len(d["h3_index"])
 assert pm_count == len(d["h3_index"])
 
@@ -717,7 +726,7 @@ print(json.dumps(d))
             let sql = format!(
                 "LOAD '{}'; \
                  SELECT h3_index, mean, count, min, max, sum, resolution \
-                 FROM h3_raster_continuous_aggregate('{}', resolutions := '{}', crs := '{}');",
+                 FROM h3_raster_continuous_aggregate('{}', resolutions := '{}', crs := '{}', transfer := 'assign_centers');",
                 ext_path.display(),
                 tif_path.display(),
                 resolution_arg,
@@ -818,7 +827,7 @@ fn test_cross_engine_categorical_e2e_parity() {
         });
 
     // 1. dggs-stream-core CategoricalBatchReader
-    let cfg = MultiResolutionConfig::new(vec![8]);
+    let cfg = MultiResolutionConfig::new(vec![8]).with_transfer(CENTRES);
     let reader = CategoricalBatchReader::open(
         std::slice::from_ref(&tif_path),
         &cfg,
@@ -845,6 +854,8 @@ fn test_cross_engine_categorical_e2e_parity() {
             "wide",
             "--crs",
             "EPSG:4326",
+            "--transfer",
+            "assign_centers",
         ])
         .output()
         .unwrap();
@@ -862,7 +873,7 @@ fn test_cross_engine_categorical_e2e_parity() {
         .env("DGGS_STREAM_PYTHON_LIB", &py_lib)
         .args([
             "-c",
-            "import json, sys, dggs_stream; s = dggs_stream.RasterArrowStream(sys.argv[1], resolutions=8, categorical=True, format='wide', crs='EPSG:4326'); print(json.dumps(s.to_dict()))",
+            "import json, sys, dggs_stream; s = dggs_stream.RasterArrowStream(sys.argv[1], resolutions=8, categorical=True, format='wide', crs='EPSG:4326', transfer='assign_centers'); print(json.dumps(s.to_dict()))",
             tif_path.to_str().unwrap(),
         ])
         .output()
@@ -936,7 +947,7 @@ fn test_cross_engine_categorical_e2e_parity() {
             let sql = format!(
                 "LOAD '{}'; \
                  SELECT h3_index, majority_class, majority_fraction, total_count, unique_classes, shannon_entropy, resolution \
-                 FROM h3_raster_categorical_aggregate('{}', resolution := 8, format := 'wide', crs := 'EPSG:4326');",
+                 FROM h3_raster_categorical_aggregate('{}', resolution := 8, format := 'wide', crs := 'EPSG:4326', transfer := 'assign_centers');",
                 ext_path.display(),
                 tif_path.display()
             );
