@@ -451,6 +451,16 @@ impl<R, T> Drop for ProducerChannel<R, T> {
     }
 }
 
+/// The tiler releases tiles by the stream's latitude horizon alone, so the streams it
+/// builds keep global north-to-south order. Under column bands that horizon stays near
+/// the raster's north edge until the last band, and every finished tile stays buffered.
+fn latitude_ordered(config: MultiResolutionConfig) -> MultiResolutionConfig {
+    MultiResolutionConfig {
+        column_band_eviction: false,
+        ..config
+    }
+}
+
 /// Midpoint of `[min_lon, min_lat, max_lon, max_lat]` bounds, which may wrap
 /// the antimeridian (`min_lon > max_lon`).
 fn bbox_center([min_lon, min_lat, max_lon, max_lat]: [f64; 4]) -> (f64, f64) {
@@ -829,6 +839,7 @@ impl PmtilesTiler {
         pmtiles_path: P2,
         config: MultiResolutionConfig,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
         let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
         let props = config.properties.clone();
@@ -877,6 +888,7 @@ impl PmtilesTiler {
         pmtiles_path: P2,
         config: MultiResolutionConfig,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
         let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
         let props = config.properties.clone();
@@ -943,5 +955,17 @@ impl PmtilesTiler {
             cell_column_name,
             grid,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raster_exports_turn_off_column_band_eviction() {
+        let config = MultiResolutionConfig::single(7);
+        assert!(config.column_band_eviction);
+        assert!(!latitude_ordered(config).column_band_eviction);
     }
 }

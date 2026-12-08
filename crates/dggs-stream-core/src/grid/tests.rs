@@ -560,9 +560,10 @@ fn a5_pole_points_do_not_inherit_the_previous_cell() {
                 assert!(b_lat * second > 0.0, "res {res}: {second} -> {b_lat}");
                 // The scan backend agrees with `cell_at`, whatever came before.
                 let mut cells = [0u64; 2];
+                let mut indexer = A5Backend::new_indexer(&[res, res]);
                 for (lat, want) in [(first, a), (second, b), (first, a)] {
                     let p = A5Backend::make_point(lon, lat).unwrap();
-                    A5Backend::index_all(&mut (), p, &[res, res], &mut cells);
+                    A5Backend::index_all(&mut indexer, p, &[res, res], &mut cells);
                     assert_eq!(cells, [want, want], "res {res} lat {lat}");
                 }
             }
@@ -588,18 +589,19 @@ fn batched_rows_match_scalar_cells_for_centres_on_cell_boundaries() {
         let mut batch = [0u64; 64];
         for lat in [10.0, -10.0, 41.8103148957786] {
             for max_res in [1u8, 2, 5, 12] {
-                let s2 =
-                    S2Backend::prepare_row(lat, lon_col0, a, exact, max_res).expect("S2 row state");
-                let healpix = HealpixBackend::prepare_row(lat, lon_col0, a, exact, max_res);
+                let s2 = S2Backend::prepare_row(&mut (), lat, lon_col0, a, exact, max_res)
+                    .expect("S2 row state");
+                let healpix =
+                    HealpixBackend::prepare_row(&mut (), lat, lon_col0, a, exact, max_res);
                 for start in [0usize, 64, 128] {
-                    S2Backend::index_row_batch(&s2, start, &mut batch);
+                    S2Backend::index_row_batch(&mut (), &s2, start, &mut batch);
                     for (k, &got) in batch.iter().enumerate() {
                         let lon = exact.at(start + k);
                         let want = GridKind::S2.cell_at(lat, lon, max_res).unwrap();
                         assert_eq!(got, want, "S2 res={max_res} lat={lat} lon={lon}");
                     }
                     if let Some(state) = &healpix {
-                        HealpixBackend::index_row_batch(state, start, &mut batch);
+                        HealpixBackend::index_row_batch(&mut (), state, start, &mut batch);
                         for (k, &got) in batch.iter().enumerate() {
                             let lon = exact.at(start + k);
                             let want = GridKind::Healpix.cell_at(lat, lon, max_res).unwrap();
@@ -650,6 +652,7 @@ fn healpix_row_batch_matches_reference_bit_for_bit() {
             for &lon0 in &lon_starts {
                 for &dlon in &dlons {
                     let prepared = HealpixBackend::prepare_row(
+                        &mut (),
                         lat,
                         lon0,
                         dlon,
@@ -664,7 +667,7 @@ fn healpix_row_batch_matches_reference_bit_for_bit() {
                     }
                     let state = prepared.expect("valid healpix row state");
                     for start_col in [0usize, 13, 64] {
-                        HealpixBackend::index_row_batch(&state, start_col, &mut batch);
+                        HealpixBackend::index_row_batch(&mut (), &state, start_col, &mut batch);
                         for (k, &got) in batch.iter().enumerate() {
                             let col = start_col + k;
                             let lon = lon0 + col as f64 * dlon;
@@ -688,6 +691,186 @@ fn healpix_row_batch_matches_reference_bit_for_bit() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn h3_row_batch_matches_scalar_exact() {
+    let cases = [
+        // CONUS slices at 30m ~ 0.0002778 deg/px across H3 res 4, 7, 9, 11
+        (-115.0, 38.5, 0.0002777777777777778_f64, 9u8, 64usize),
+        (-110.2, 36.2, 0.0002777777777777778, 7, 48),
+        (-105.5, 39.7, 0.0025, 4, 32),
+        (-98.0, 35.0, 0.00005, 11, 32),
+        // High and southern latitudes, plus pentagon neighborhoods & icosahedron seams
+        (10.5, 50.1, 0.001, 6, 40),
+        (-58.2, 10.4, 0.002, 5, 40),
+        (25.0, -75.0, 0.0005, 8, 32),
+        (25.0, 75.0, 0.0005, 8, 32),
+        // Antimeridian crossing (-180..180 and >180)
+        (178.5, 22.0, 0.01, 5, 24),
+        // Unaligned & edge longitudes
+        (-179.95, 15.0, 0.002, 7, 24),
+    ];
+
+    for (lon0, lat0, dlon, max_res, rows) in cases {
+        let mut batch_indexer = H3Backend::new_indexer(&[max_res]);
+        let mut scalar_indexer = H3Backend::new_indexer(&[max_res]);
+        let mut batch = [0u64; 64];
+
+        // Fine resolution fallback check on fine spacing at high res.
+        assert!(H3Backend::prepare_row(
+            &mut batch_indexer,
+            40.0,
+            -100.0,
+            0.001,
+            ExactLon::linear(-100.0, 0.001),
+            15,
+        )
+        .is_none());
+
+        for r in 0..rows {
+            let lat = lat0 - r as f64 * dlon;
+            let exact = ExactLon::linear(lon0, dlon);
+            let state = H3Backend::prepare_row(&mut batch_indexer, lat, lon0, dlon, exact, max_res)
+                .expect("expected active H3 span-cache row state");
+            // Test both contiguous batches and a gap skipping columns (like nodata skipping).
+            for start_col in [0usize, 64, 192, 256] {
+                H3Backend::index_row_batch(&mut batch_indexer, &state, start_col, &mut batch);
+                for (k, &got) in batch.iter().enumerate() {
+                    let col = start_col + k;
+                    let lon = exact.at(col);
+                    let pt = H3Backend::make_point(lon, lat).unwrap();
+                    let mut expected = [0u64; 1];
+                    H3Backend::index_all(&mut scalar_indexer, pt, &[max_res], &mut expected);
+                    assert_eq!(
+                        got, expected[0],
+                        "H3 mismatch res={max_res} r={r} lat={lat} lon={lon} col={col}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Web Mercator ExactLon check + resolution switch resetting cache cleanly.
+    let mut indexer = H3Backend::new_indexer(&[8]);
+    let mut scalar = H3Backend::new_indexer(&[8]);
+    let a = 30.0_f64;
+    let c0 = -12_000_000.0_f64;
+    let scale = 180.0 / (std::f64::consts::PI * 6_378_137.0);
+    let exact = ExactLon {
+        c0,
+        a,
+        col_offset: 5,
+        dx: 0.5,
+        mercator: true,
+    };
+    let lon_col0 = (c0 + 5.5 * a) * scale;
+    let dlon = a * scale;
+    let mut batch = [0u64; 64];
+    for r in 0..20 {
+        let lat = 38.0 - r as f64 * dlon;
+        let state = H3Backend::prepare_row(&mut indexer, lat, lon_col0, dlon, exact, 8)
+            .expect("Mercator H3 row state");
+        for start in [0usize, 64, 128] {
+            H3Backend::index_row_batch(&mut indexer, &state, start, &mut batch);
+            for (k, &got) in batch.iter().enumerate() {
+                let lon = exact.at(start + k);
+                let pt = H3Backend::make_point(lon, lat).unwrap();
+                let mut exp = [0u64; 1];
+                H3Backend::index_all(&mut scalar, pt, &[8], &mut exp);
+                assert_eq!(got, exp[0], "H3 Mercator mismatch r={r} col={}", start + k);
+            }
+        }
+    }
+}
+
+#[test]
+fn a5_row_batch_matches_scalar_exact() {
+    let cases = [
+        // CONUS slices at 30m ~ 0.0002778 deg/px across A5 res 8, 11, 14, 16
+        (-115.0, 38.5, 0.0002777777777777778_f64, 14u8, 64usize),
+        (-110.2, 36.2, 0.0002777777777777778, 11, 48),
+        (-105.5, 39.7, 0.0025, 8, 32),
+        (-98.0, 35.0, 0.00005, 16, 32),
+        (-85.0, 32.0, 0.01, 5, 24),
+        // Dodecahedron quintant/face boundaries, southern/high lats, antimeridian
+        (10.5, 50.1, 0.001, 11, 40),
+        (-58.2, 10.4, 0.002, 10, 40),
+        (25.0, -75.0, 0.0005, 13, 32),
+        (25.0, 75.0, 0.0005, 13, 32),
+        (178.5, 22.0, 0.01, 9, 24),
+        (-179.95, 15.0, 0.002, 11, 24),
+    ];
+
+    for (lon0, lat0, dlon, max_res, rows) in cases {
+        let mut batch_indexer = A5Backend::new_indexer(&[max_res]);
+        let mut scalar_indexer = A5Backend::new_indexer(&[max_res]);
+        let mut batch = [0u64; 64];
+
+        // Fine resolution fallback check when cell width < 3.5 * dlon.
+        assert!(A5Backend::prepare_row(
+            &mut batch_indexer,
+            40.0,
+            -100.0,
+            0.001,
+            ExactLon::linear(-100.0, 0.001),
+            20,
+        )
+        .is_none());
+
+        for r in 0..rows {
+            let lat = lat0 - r as f64 * dlon;
+            let exact = ExactLon::linear(lon0, dlon);
+            let state = A5Backend::prepare_row(&mut batch_indexer, lat, lon0, dlon, exact, max_res)
+                .expect("expected active A5 span-cache row state");
+            for start_col in [0usize, 64, 192, 256] {
+                A5Backend::index_row_batch(&mut batch_indexer, &state, start_col, &mut batch);
+                for (k, &got) in batch.iter().enumerate() {
+                    let col = start_col + k;
+                    let lon = exact.at(col);
+                    let pt = A5Backend::make_point(lon, lat).unwrap();
+                    let mut expected = [0u64; 1];
+                    A5Backend::index_all(&mut scalar_indexer, pt, &[max_res], &mut expected);
+                    assert_eq!(
+                        got, expected[0],
+                        "A5 mismatch res={max_res} r={r} lat={lat} lon={lon} col={col}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Web Mercator ExactLon check.
+    let mut indexer = A5Backend::new_indexer(&[13]);
+    let mut scalar = A5Backend::new_indexer(&[13]);
+    let a = 30.0_f64;
+    let c0 = -12_000_000.0_f64;
+    let scale = 180.0 / (std::f64::consts::PI * 6_378_137.0);
+    let exact = ExactLon {
+        c0,
+        a,
+        col_offset: 5,
+        dx: 0.5,
+        mercator: true,
+    };
+    let lon_col0 = (c0 + 5.5 * a) * scale;
+    let dlon = a * scale;
+    let mut batch = [0u64; 64];
+    for r in 0..20 {
+        let lat = 38.0 - r as f64 * dlon;
+        let state = A5Backend::prepare_row(&mut indexer, lat, lon_col0, dlon, exact, 13)
+            .expect("Mercator A5 row state");
+        for start in [0usize, 64, 128] {
+            A5Backend::index_row_batch(&mut indexer, &state, start, &mut batch);
+            for (k, &got) in batch.iter().enumerate() {
+                let lon = exact.at(start + k);
+                let pt = A5Backend::make_point(lon, lat).unwrap();
+                let mut exp = [0u64; 1];
+                A5Backend::index_all(&mut scalar, pt, &[13], &mut exp);
+                assert_eq!(got, exp[0], "A5 Mercator mismatch r={r} col={}", start + k);
             }
         }
     }
@@ -727,6 +910,7 @@ fn s2_row_batch_matches_reference_bit_for_bit() {
             for &lon0 in &lon_starts {
                 for &dlon in &dlons {
                     let prepared = S2Backend::prepare_row(
+                        &mut (),
                         lat,
                         lon0,
                         dlon,
@@ -739,7 +923,7 @@ fn s2_row_batch_matches_reference_bit_for_bit() {
                     }
                     let state = prepared.expect("valid s2 row state");
                     for start_col in [0usize, 13, 64] {
-                        S2Backend::index_row_batch(&state, start_col, &mut batch);
+                        S2Backend::index_row_batch(&mut (), &state, start_col, &mut batch);
                         for (k, &got) in batch.iter().enumerate() {
                             let col = start_col + k;
                             let lon = lon0 + col as f64 * dlon;
