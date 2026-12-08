@@ -417,6 +417,12 @@ pub struct MultiResolutionConfig {
     /// later merge, so the stream must be drained with `drain_partitioned_into`.
     /// Incompatible with child compaction.
     pub partition: Option<super::partition::ScanPartition>,
+    /// Let a center-assignment scan finish cells by column band when
+    /// one tile row of active cells would not fit its aggregation map (default `true`).
+    /// Consumers that release output by the published latitude horizon alone, such as
+    /// the PMTiles tiler, turn this off: under column bands that horizon stays near the
+    /// raster's north edge until the last band, so they would hold almost all output.
+    pub column_band_eviction: bool,
 }
 
 impl MultiResolutionConfig {
@@ -468,6 +474,7 @@ impl MultiResolutionConfig {
             valid_coverage_threshold: None,
             histogram: None,
             partition: None,
+            column_band_eviction: true,
         }
     }
 

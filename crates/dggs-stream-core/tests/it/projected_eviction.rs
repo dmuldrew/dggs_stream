@@ -724,4 +724,28 @@ fn wide_tiled_wgs84_evicts_by_column_band_across_all_grids() {
             .all(|w| w[1].north_lat <= w[0].north_lat),
         "coarse resolution within budget should stay in global north-to-south order"
     );
+
+    // Consumers that drain by the latitude horizon alone (the PMTiles tiler) turn
+    // column bands off: the budget that banded above then keeps latitude order.
+    let reader = GeoTiffStreamReader::open(&path).unwrap();
+    let mut config = MultiResolutionConfig::single(7);
+    config.aggregation_budget_bytes = 2 * 1024 * 1024;
+    config.column_band_eviction = false;
+    let kernel = ContinuousKernel {
+        band: 1,
+        spectral_formula: None,
+        min_count: None,
+        min_mean: None,
+        max_mean: None,
+        track_quantiles: false,
+    };
+    let stream = MultiHorizonStreamer::new(reader, &config, kernel).unwrap();
+    assert!(
+        stream
+            .mosaic()
+            .chunk_refs
+            .windows(2)
+            .all(|w| w[1].north_lat <= w[0].north_lat),
+        "column_band_eviction = false must keep global north-to-south order"
+    );
 }

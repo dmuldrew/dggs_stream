@@ -132,6 +132,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             && start_prefetch
             && config.partition.is_none()
             && !should_compact
+            && config.column_band_eviction
         {
             if let Some((space, reordered)) = ColumnBandSpace::try_plan(
                 &mosaic,
