@@ -1838,12 +1838,10 @@
         }
         if (h) {
           currentHeader = h;
-          if (typeof map !== 'undefined' && map && h.minLon !== undefined && h.maxLon !== undefined && (h.minLon !== 0 || h.maxLon !== 0)) {
-            map.fitBounds([
-              [h.minLon, h.minLat],
-              [h.maxLon, h.maxLat]
-            ], { padding: 50, maxZoom: 12 });
-          }
+        }
+        const extent = dataExtent();
+        if (extent && typeof map !== 'undefined' && map) {
+          map.fitBounds(extent, { padding: 50, maxZoom: 12 });
         }
         addOrUpdateHexLayers();
       });
@@ -2309,6 +2307,21 @@
       return typeof hex === 'string' && /^[0-9a-f]+$/i.test(hex) ? hex : 'Cell';
     }
 
+    // The data's extent as [[west, south], [east, north]]: the archive's
+    // `data_bounds` metadata when present (the header bounds of dggs_stream raster
+    // archives also cover the low zooms' coarse parent cells), else the header bounds.
+    // East is shifted past 180 for an extent that crosses the antimeridian.
+    function dataExtent() {
+      let b = currentMetadata?.data_bounds;
+      if (!(Array.isArray(b) && b.length === 4 && b.every(Number.isFinite))) {
+        const h = currentHeader;
+        if (!h || h.minLon === undefined || h.maxLon === undefined || (h.minLon === 0 && h.maxLon === 0)) return null;
+        b = [h.minLon, h.minLat, h.maxLon, h.maxLat];
+      }
+      const [west, south, east, north] = b;
+      return [[west, south], [east < west ? east + 360 : east, north]];
+    }
+
     function resolutionAtZoom(z) {
       const intZ = Math.floor(z);
       const resStats = currentMetadata?.resolution_stats;
@@ -2503,11 +2516,9 @@
     });
 
     document.getElementById('zoom-extent-btn')?.addEventListener('click', () => {
-      if (currentHeader && currentHeader.minLon !== undefined && currentHeader.maxLon !== undefined && (currentHeader.minLon !== 0 || currentHeader.maxLon !== 0)) {
-        map.fitBounds([
-          [currentHeader.minLon, currentHeader.minLat],
-          [currentHeader.maxLon, currentHeader.maxLat]
-        ], { padding: 50, duration: 1200 });
+      const extent = dataExtent();
+      if (extent) {
+        map.fitBounds(extent, { padding: 50, duration: 1200 });
       } else {
         map.easeTo({ center: [-157.8, 20.8], zoom: 7, duration: 1000 });
       }
@@ -2720,12 +2731,10 @@
         }
         if (h) {
           currentHeader = h;
-          if (h.minLon !== undefined && h.maxLon !== undefined && (h.minLon !== 0 || h.maxLon !== 0)) {
-            map.fitBounds([
-              [h.minLon, h.minLat],
-              [h.maxLon, h.maxLat]
-            ], { padding: 50, maxZoom: 12 });
-          }
+        }
+        const extent = dataExtent();
+        if (extent) {
+          map.fitBounds(extent, { padding: 50, maxZoom: 12 });
         }
         addOrUpdateHexLayers();
       });

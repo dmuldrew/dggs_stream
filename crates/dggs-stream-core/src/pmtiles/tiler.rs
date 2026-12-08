@@ -451,6 +451,18 @@ impl<R, T> Drop for ProducerChannel<R, T> {
     }
 }
 
+/// Midpoint of `[min_lon, min_lat, max_lon, max_lat]` bounds, which may wrap
+/// the antimeridian (`min_lon > max_lon`).
+fn bbox_center([min_lon, min_lat, max_lon, max_lat]: [f64; 4]) -> (f64, f64) {
+    let lon = if min_lon <= max_lon {
+        (min_lon + max_lon) / 2.0
+    } else {
+        let span = (180.0 - min_lon) + (max_lon + 180.0);
+        crate::crs::transformer::wrap_lon(min_lon + span * 0.5)
+    };
+    (lon, (min_lat + max_lat) / 2.0)
+}
+
 /// The zooms whose tiles hold `res` cells themselves. The coarsest resolution's
 /// band extends to zoom 0, but zooms whose optimal resolution is coarser than
 /// `res` hold its aggregated parents instead (see `Overview`), so they are
@@ -609,7 +621,9 @@ impl PmtilesTiler {
             TilePyramidAccumulator::new(safety_margin).with_filter(property_filter.clone());
 
         let mut total_cells = 0usize;
-        let mut bounds_acc = Wgs84BoundsAccumulator::new();
+        // The requested-resolution cells: the data's extent, which sets the
+        // header center and the `data_bounds` metadata.
+        let mut data_bounds = Wgs84BoundsAccumulator::new();
 
         let mut stats = K::Stats::default();
         // Cells whose per-zoom tile range exceeded the enumeration cap
@@ -730,9 +744,7 @@ impl PmtilesTiler {
                     coarse_parents.push(hex.cell_u64, &hex.accumulator)?;
                 }
 
-                // Only requested-resolution cells set the header bounds; the
-                // coarse overview parents written below would inflate them.
-                bounds_acc.record_cell_for(grid, hex.cell_u64);
+                data_bounds.record_cell_for(grid, hex.cell_u64);
 
                 for op in hex.ops {
                     accumulator.add_op(op.tile_key, op.feature, op.is_parent);
@@ -749,10 +761,15 @@ impl PmtilesTiler {
             Err(e) => return Err(format!("Producer thread panicked: {:?}", e).into()),
         }
 
+        // The header bounds also cover the coarse overview parents, which can
+        // be far larger than the data: map clients skip tiles outside them, so
+        // narrower bounds would clip the parents at low zooms.
+        let mut header_bounds = data_bounds;
         let overview_capped = coarse_parents.write(
             &min_res_zooms,
             &property_filter,
             &mut writer,
+            &mut header_bounds,
             |id, res, acc| {
                 let s = kind.summarize(acc);
                 kind.properties(id, res, acc, &s)
@@ -766,7 +783,8 @@ impl PmtilesTiler {
             min_zoom = 0;
             max_zoom = 0;
         }
-        let bbox = bounds_acc.finish([-180.0, -90.0, 180.0, 90.0]);
+        let bbox = header_bounds.finish([-180.0, -90.0, 180.0, 90.0]);
+        let data_bbox = (data_bounds.count > 0).then(|| data_bounds.finish(bbox));
 
         // Build vector layer JSON metadata for MapLibre / Web Vector Clients
         let desc = kind.describe(stats, &property_filter);
@@ -781,6 +799,9 @@ impl PmtilesTiler {
             Some({
                 let mut extras = desc.extras;
                 extras.insert("grid".into(), json!(grid.as_str()));
+                if let Some(b) = data_bbox {
+                    extras.insert(crate::pmtiles::DATA_BOUNDS.to_string(), json!(b));
+                }
                 let skipped = capped_cells.load(Ordering::Relaxed);
                 if skipped > 0 {
                     extras.insert(
@@ -793,6 +814,10 @@ impl PmtilesTiler {
         );
 
         writer.set_metadata(bbox, metadata.to_string());
+        if let Some(b) = data_bbox {
+            let (lon, lat) = bbox_center(b);
+            writer.set_center(lon, lat);
+        }
 
         writer.finish(output_path)?;
         Ok(total_cells)

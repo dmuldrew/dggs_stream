@@ -222,7 +222,10 @@ dggs_stream automatically embeds rich statistical envelopes across all pyramid l
   }
 }
 ```
-`zooms` lists the zooms whose tiles hold that resolution's own cells. The zooms below the coarsest requested resolution hold its aggregated parent cells, which belong to no entry. The header bounds and center likewise cover the requested-resolution cells only, not those parents.
+`zooms` lists the zooms whose tiles hold that resolution's own cells. The zooms below the coarsest requested resolution hold its aggregated parent cells, which belong to no entry. Those parents can be far larger than the data (a resolution-0 H3 cell spans tens of degrees), so the bounds are split:
+
+* The header bounds cover the parents too, so map clients that skip tiles outside the source bounds, as MapLibre does, still load every overview tile.
+* `data_bounds` in the metadata, `[min_lon, min_lat, max_lon, max_lat]`, covers the requested-resolution cells only (`min_lon > max_lon` when it crosses the antimeridian). The header center is its midpoint. The viewer fits its camera to `data_bounds`, and to the header bounds when an archive has none.
 
 This enables client applications to adaptively normalize color ramps, configure dynamic slider bounds, and inspect cross-resolution aggregation metrics without downloading raw feature data.
 

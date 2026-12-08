@@ -1281,24 +1281,32 @@ fn test_pmtiles_coarse_zoom_parent_aggregates_all_children() {
     };
     assert!((stddev - (5600.0_f64 / 13.0).sqrt()).abs() < 1e-10);
 
-    // Header bounds cover the detail cells, not the much larger res-0 overview
-    // parent: clients fit their camera to the header bounds.
-    let check_header_bounds = |archive: &[u8], label: &str| {
+    // The header bounds cover the overview parent polygon, so map clients that
+    // skip tiles outside them still load every overview tile. `data_bounds` and
+    // the header center describe the detail cells only.
+    let check_bounds = |archive: &[u8], label: &str| {
         let deg =
             |off: usize| i32::from_le_bytes(archive[off..off + 4].try_into().unwrap()) as f64 / 1e7;
-        let (min_lon, min_lat, max_lon, max_lat) = (deg(102), deg(106), deg(110), deg(114));
-        let inside = |lng: f64, lat: f64| {
-            lng >= min_lon - 1e-6
-                && lng <= max_lon + 1e-6
-                && lat >= min_lat - 1e-6
-                && lat <= max_lat + 1e-6
+        let header = [deg(102), deg(106), deg(110), deg(114)];
+        let within = |b: &[f64], lng: f64, lat: f64| {
+            lng >= b[0] - 1e-6 && lng <= b[2] + 1e-6 && lat >= b[1] - 1e-6 && lat <= b[3] + 1e-6
         };
+        for v in expected_parent.boundary().iter() {
+            assert!(
+                within(&header, v.lng(), v.lat()),
+                "{label}: overview vertex ({}, {}) outside header bbox {header:?}",
+                v.lng(),
+                v.lat()
+            );
+        }
+        let data: Vec<f64> =
+            serde_json::from_value(archive_metadata(archive)["data_bounds"].clone())
+                .expect("data_bounds metadata");
         for c in &children {
             for v in c.boundary().iter() {
                 assert!(
-                    inside(v.lng(), v.lat()),
-                    "{label}: detail vertex ({}, {}) outside header bbox \
-                     [{min_lon}, {min_lat}, {max_lon}, {max_lat}]",
+                    within(&data, v.lng(), v.lat()),
+                    "{label}: detail vertex ({}, {}) outside data_bounds {data:?}",
                     v.lng(),
                     v.lat()
                 );
@@ -1308,12 +1316,16 @@ fn test_pmtiles_coarse_zoom_parent_aggregates_all_children() {
             expected_parent
                 .boundary()
                 .iter()
-                .any(|v| !inside(v.lng(), v.lat())),
-            "{label}: header bbox [{min_lon}, {min_lat}, {max_lon}, {max_lat}] \
-             must not grow to the overview parent"
+                .any(|v| !within(&data, v.lng(), v.lat())),
+            "{label}: data_bounds {data:?} must not grow to the overview parent"
+        );
+        let center = (deg(119), deg(123));
+        assert!(
+            within(&data, center.0, center.1),
+            "{label}: header center {center:?} outside data_bounds {data:?}"
         );
     };
-    check_header_bounds(&full, "continuous");
+    check_bounds(&full, "continuous");
 
     // 2. Categorical: child 0 has class 1 (count 1), children 1..7 have class 2 (count 10 each -> 60 total)
     // If only child 0 were used, majority would be 1 and count would be 1.0; merged parent has majority 2 and count 61.0!
@@ -1363,8 +1375,8 @@ fn test_pmtiles_coarse_zoom_parent_aggregates_all_children() {
     assert_eq!(props["majority"], MvtValue::Int(2));
     assert_eq!(props["majority_fraction"], MvtValue::Double(60.0 / 61.0));
 
-    // The categorical tiler shares the overview code: same header bounds rule.
-    check_header_bounds(&cat_full, "categorical");
+    // The categorical tiler shares the overview code: same bounds rules.
+    check_bounds(&cat_full, "categorical");
 }
 
 #[test]
@@ -2071,12 +2083,13 @@ fn preindexed_export_reports_capped_cells_in_sparse_bands() {
     assert_eq!(metadata["cells_over_tile_cap"], 1);
 }
 
-/// The header bounds and center describe the requested-resolution cells only:
-/// the coarse overview parents written at low zooms (a res-0 parent spans tens of
-/// degrees) must not inflate them, or clients that fit to the bounds open a
-/// small archive at a continental zoom.
+/// `data_bounds` and the header center describe the requested-resolution cells:
+/// the viewer fits its camera to them, so a small archive opens at the data
+/// rather than at the continent-sized coarse overview parents of the low zooms
+/// (a res-0 parent spans tens of degrees). The header bounds still cover those
+/// parents, so clients that skip tiles outside the bounds load every overview tile.
 #[test]
-fn header_bounds_follow_requested_cells_not_overview_parents() {
+fn data_bounds_and_center_follow_requested_cells_not_overview_parents() {
     // About 0.1 x 0.1 degrees near San Francisco.
     let (origin_lon, origin_lat, pixel, size) = (-122.45, 37.80, 0.0004, 256u32);
     let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(size, size)
@@ -2097,17 +2110,18 @@ fn header_bounds_follow_requested_cells_not_overview_parents() {
 
     let bytes = std::fs::read(&pmtiles_tmp).unwrap();
     let e7 = |at: usize| f64::from(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())) / 1e7;
-    let bounds = [e7(102), e7(106), e7(110), e7(114)];
+    let header = [e7(102), e7(106), e7(110), e7(114)];
     let center = (e7(119), e7(123));
+    let meta = archive_metadata(&bytes);
+    let data: Vec<f64> = serde_json::from_value(meta["data_bounds"].clone()).unwrap();
 
     // Edge cells overhang the footprint by at most about one res-7 cell
-    // (~2.8 km across, ~0.032 degrees of longitude here). Before the fix the
-    // res-0 overview parent stretched the bounds over ~28 degrees.
+    // (~2.8 km across, ~0.032 degrees of longitude here).
     let margin = 0.05;
-    for (i, (&b, &f)) in bounds.iter().zip(&footprint).enumerate() {
+    for (i, (&b, &f)) in data.iter().zip(&footprint).enumerate() {
         assert!(
             (b - f).abs() < margin,
-            "header bounds {bounds:?} must lie within {margin} deg of the raster footprint \
+            "data_bounds {data:?} must lie within {margin} deg of the raster footprint \
              {footprint:?} (edge {i})"
         );
     }
@@ -2119,20 +2133,33 @@ fn header_bounds_follow_requested_cells_not_overview_parents() {
         (center.0 - mid.0).abs() < margin && (center.1 - mid.1).abs() < margin,
         "header center {center:?} must lie near the footprint's middle {mid:?}"
     );
+    // The header bounds hold the res-0 overview parent, tens of degrees wide.
+    assert!(
+        header[0] < data[0] && header[1] < data[1] && header[2] > data[2] && header[3] > data[3],
+        "header bounds {header:?} must contain data_bounds {data:?}"
+    );
+    assert!(
+        header[2] - header[0] > 10.0,
+        "header bounds {header:?} must cover the overview parents"
+    );
     // The low-zoom overviews are still written.
     assert_eq!(bytes[100], 0, "min zoom keeps the overview zooms");
 
     // `resolution_stats.zooms` lists only the zooms that hold that resolution's
     // own cells, not the overview zooms below it.
-    let off = u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
-    let len = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
-    let mut json = String::new();
-    GzDecoder::new(&bytes[off..off + len])
-        .read_to_string(&mut json)
-        .unwrap();
-    let meta: serde_json::Value = serde_json::from_str(&json).unwrap();
     let zooms = |res: &str| meta["resolution_stats"][res]["zooms"].clone();
     assert_eq!(zooms("7"), serde_json::json!([11, 12]));
     assert_eq!(zooms("8"), serde_json::json!([13]));
     assert_eq!(zooms("9"), serde_json::json!([14]));
+}
+
+/// The gzipped JSON metadata of a PMTiles v3 archive.
+fn archive_metadata(archive: &[u8]) -> serde_json::Value {
+    let off = u64::from_le_bytes(archive[24..32].try_into().unwrap()) as usize;
+    let len = u64::from_le_bytes(archive[32..40].try_into().unwrap()) as usize;
+    let mut json = String::new();
+    GzDecoder::new(&archive[off..off + len])
+        .read_to_string(&mut json)
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
 }

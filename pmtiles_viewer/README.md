@@ -166,7 +166,7 @@ node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.
 | Option | Default | Purpose |
 |---|---|---|
 | `--file` | `showcase/kauai_dem_h3.pmtiles` | Archive path under the repository root |
-| `--bbox` | the archive header's bounds | Opening view, `minLon,minLat,maxLon,maxLat`. The header's bounds cover the data's requested-resolution cells, so pass it only to frame a different view |
+| `--bbox` | the archive's data extent | Opening view, `minLon,minLat,maxLon,maxLat`. Defaults to the archive's `data_bounds` metadata (its header bounds when absent), so pass it only to frame a different view |
 | `--focus` | centre of `--bbox` | `lon,lat` the camera zooms into and hovers |
 | `--height` | the studio's slider (250×) | 3D extrusion multiplier; values below the slider's minimum of 10 are allowed (Kauai uses 3) |
 | `--preset` | none | Built-in class labels and palette for a categorical archive: `worldcover`, `nlcd`, `landfire_fbfm40` or `corine` |

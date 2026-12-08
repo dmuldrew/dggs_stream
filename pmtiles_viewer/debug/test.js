@@ -65,9 +65,10 @@ async function main() {
     assert.ok(Array.isArray(declared) && declared.length > 0, 'archive metadata has no vector_layers');
     assert.equal(result.sourceLayer, declared[0], 'viewer did not use the declared vector layer');
     assert.ok(result.rendered > 0, 'no cells rendered');
-    // The fixture spans about 0.1 degrees, so fitting to the header bounds opens near
-    // zoom 12. A continental zoom means the bounds include the coarse overview parents.
-    assert.ok(result.zoom >= 10, `opened at zoom ${result.zoom.toFixed(1)}; header bounds too large?`);
+    // The fixture spans about 0.1 degrees, so fitting to its data_bounds opens near
+    // zoom 12. A continental zoom means the viewer fit to the header bounds, which
+    // also cover the coarse overview parents of the low zooms.
+    assert.ok(result.zoom >= 10, `opened at zoom ${result.zoom.toFixed(1)}; fit to the header bounds?`);
 
     // Rendered cells carry the archive's statistics.
     const props = await page.evaluate(

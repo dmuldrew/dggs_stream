@@ -5,7 +5,10 @@ use std::io::{self, Read, Write};
 
 use super::{
     mvt::{FeatureProperties, MercatorPoint, MvtLayer, PropertyFilter},
-    pyramid::{cell_boundary_mercator_for, for_each_cell_tile_mercator, grid_res_for_zoom},
+    pyramid::{
+        cell_boundary_mercator_for, for_each_cell_tile_mercator, grid_res_for_zoom,
+        Wgs84BoundsAccumulator,
+    },
     writer::{tile_id_to_zxy, zxy_to_tile_id, PmtilesWriter},
 };
 use crate::aggregator::multi_horizon::{
@@ -151,15 +154,12 @@ impl<A: SpillAccumulator> Overview<A> {
     /// because the cell's tile range exceeded
     /// [`MAX_TILE_OPS_PER_CELL_ZOOM`](super::pyramid::MAX_TILE_OPS_PER_CELL_ZOOM),
     /// counted like the tilers' direct-resolution skips.
-    ///
-    /// Parent cells are not recorded in the archive bounds: a coarse parent can
-    /// be far larger than the data (a res-0 H3 cell spans tens of degrees), so
-    /// the header bounds come from the requested-resolution cells only.
     pub fn write(
         self,
         zooms: &[u8],
         filter: &PropertyFilter,
         writer: &mut PmtilesWriter,
+        bounds: &mut Wgs84BoundsAccumulator,
         properties: impl Fn(u64, u8, &A) -> FeatureProperties,
     ) -> io::Result<usize> {
         let grid = self.grid;
@@ -187,6 +187,7 @@ impl<A: SpillAccumulator> Overview<A> {
                 let (vertices, len) =
                     cell_boundary_mercator_for(grid, id).expect("validated parent");
                 let mut tile_coords = Vec::new();
+                let mut emitted = false;
                 for &z in zooms {
                     if grid_res_for_zoom(grid, z) != cell_res {
                         continue;
@@ -199,6 +200,10 @@ impl<A: SpillAccumulator> Overview<A> {
                         capped += 1;
                     }
                     debug_assert_eq!(tile_coords.len() - before, count);
+                    emitted |= count > 0;
+                }
+                if emitted {
+                    bounds.record_cell_for(grid, id);
                 }
 
                 let mut acc = Some(acc);
@@ -329,12 +334,14 @@ mod tests {
         let seen = RefCell::new(HashMap::new());
         let mut writer =
             PmtilesWriter::new(0, 13, [-180.0, -90.0, 180.0, 90.0], String::new()).unwrap();
+        let mut bounds = Wgs84BoundsAccumulator::new();
         let zooms: Vec<u8> = (0..=13).collect();
         overview
             .write(
                 &zooms,
                 &PropertyFilter::all(),
                 &mut writer,
+                &mut bounds,
                 |id, res, acc| {
                     seen.borrow_mut().insert((id, res), acc.count);
                     FeatureProperties::Continuous {
