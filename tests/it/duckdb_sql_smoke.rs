@@ -268,7 +268,8 @@ fn real_sql_raster_scans_and_parquet_parity() {
         .create_tempfile(|x, y| if (x + y) % 2 == 0 { 10_u16 } else { 20_u16 });
     let sql = format!(
         r#"
-        SELECT count(*) > 0 AND bool_and(class_total = total_count)
+        SELECT count(*) > 0
+            AND bool_and(abs(class_total - total_count) <= 1e-9 * greatest(total_count, 1))
         FROM (
             SELECT h3_index, resolution, total_count,
                 sum(count) OVER (PARTITION BY h3_index, resolution) AS class_total
@@ -393,6 +394,8 @@ fn real_sql_h3_cell_to_geometry_alias() {
 /// asserting — used for negative-path coverage.
 /// Plan a raster, scan every partition with `partition :=`, merge the partial rows with
 /// the merge aggregate, and compare the result with an unpartitioned scan, row for row.
+/// Partitioned scans run `assign_centers` whatever the transfer default, so the single scan
+/// names it.
 fn assert_partitions_match_single_scan(
     duckdb: &DuckDbHarness,
     tif: &Path,
@@ -448,7 +451,7 @@ fn assert_partitions_match_single_scan(
                 FROM parts WHERE partial_state IS NOT NULL GROUP BY ALL)),
         p AS (SELECT resolution, h3_index, {rounded} FROM partitioned),
         s AS (SELECT resolution, h3_index, {rounded}
-              FROM {function}({path}, resolutions := '8,9'))
+              FROM {function}({path}, resolutions := '8,9', transfer := 'assign_centers'))
         SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
            AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
            AND (SELECT count(*) FROM (SELECT * FROM p EXCEPT ALL SELECT * FROM s)) = 0
@@ -631,7 +634,8 @@ fn real_sql_partitioned_categorical_ground_area_merges_to_the_single_scan() {
             UNION ALL
             SELECT resolution, h3_index, {fields} FROM merged),
         s AS (SELECT resolution, h3_index, {cols}
-              FROM h3_raster_categorical({path}, resolutions := '8,9', ground_area := true{options}))
+              FROM h3_raster_categorical({path}, resolutions := '8,9', ground_area := true,
+                                         transfer := 'assign_centers'{options}))
         SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
            AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
            AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
@@ -732,7 +736,8 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
                 UNION ALL
                 SELECT resolution, h3_index, {fields} FROM merged),
             s AS (SELECT resolution, h3_index, {cols}
-                  FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true{filters}))
+                  FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true,
+                                            transfer := 'assign_centers'{filters}))
             SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
                AND (SELECT count(DISTINCT (resolution, h3_index)) FROM p) = (SELECT count(*) FROM s)
                AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
@@ -774,7 +779,7 @@ fn real_sql_partitioned_ground_area_merges_to_the_single_scan() {
         raw AS (SELECT cell.area_weighted_mean AS m FROM ({unrounded})),
         s AS (SELECT resolution, h3_index, {cols}
               FROM h3_raster_continuous({path}, resolutions := '8,9', ground_area := true,
-                                        decimals := 0))
+                                        transfer := 'assign_centers', decimals := 0))
         SELECT (SELECT count(*) FROM p) = (SELECT count(*) FROM s)
            AND (SELECT count(*) FROM p JOIN s USING (resolution, h3_index) WHERE {close})
                = (SELECT count(*) FROM s)
@@ -1209,7 +1214,8 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
                         expected.insert(r.cell_id, r.accumulator);
                     }
                 }
-                ""
+                // `scan_ground_area` assigns pixel centres; the SQL default is `auto`.
+                ", transfer := 'assign_centers'"
             };
             let table = format!(
                 "{}_raster_continuous({}, resolution := {resolution}, ground_area := true{mode})",

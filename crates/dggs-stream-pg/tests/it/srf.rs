@@ -89,7 +89,15 @@ pub fn pg_categorical(r: &PgCategoricalRow) -> (i64, CatRow) {
     )
 }
 
+/// `cfg` with pixel-centre assignment: the PostgreSQL scans always use it, while the
+/// core default is `auto`.
+fn centres(cfg: &MultiResolutionConfig) -> MultiResolutionConfig {
+    cfg.clone()
+        .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters)
+}
+
 pub fn core_categorical(path: &Path, cfg: &MultiResolutionConfig) -> BTreeMap<i64, CatRow> {
+    let cfg = &centres(cfg);
     let batches = batches_of(
         CategoricalBatchReader::open(
             &[path.to_path_buf()],
@@ -136,6 +144,7 @@ pub fn core_categorical(path: &Path, cfg: &MultiResolutionConfig) -> BTreeMap<i6
 
 /// `h3_index -> [mean, stddev, count, min, max, sum, resolution]` from the core reader.
 fn core_continuous(path: &Path, cfg: &MultiResolutionConfig) -> BTreeMap<i64, Vec<String>> {
+    let cfg = &centres(cfg);
     let batches = batches_of(
         ContinuousBatchReader::open(&[path.to_path_buf()], cfg, None, 2048, None).unwrap(),
     );
