@@ -14,7 +14,7 @@
 //   --file   archive path under the repository root
 //            (default: the Kauai H3 elevation pyramid make_showcase.py writes)
 //   --bbox   minLon,minLat,maxLon,maxLat of the opening view (default: the archive
-//            header's bounds, which include the coarse parent cells of low zooms)
+//            extent: its data_bounds metadata, else its header bounds)
 //   --focus  lon,lat the camera zooms into (default: centre of the opening view)
 //   --height extrusion height multiplier, the viewer's slider (default: the viewer's)
 //   --preset categorical palette preset from the label editor's menu, such as
@@ -194,7 +194,7 @@ async function record(opts, frameDir) {
   try {
     const bbox =
       opts.bbox ||
-      (await page.evaluate(() => [currentHeader.minLon, currentHeader.minLat, currentHeader.maxLon, currentHeader.maxLat]));
+      (await page.evaluate(() => dataExtent().flat()));
     const fit = await page.evaluate((b) => {
       const camera = map.cameraForBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 40 });
       return { center: maplibregl.LngLat.convert(camera.center).toArray(), zoom: camera.zoom };

@@ -153,7 +153,7 @@ impl TileKind for ContinuousTiles {
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
             if let Some(st) = stats.get(&res) {
-                let zooms = zooms_for_grid_res(grid, res, min_res_val);
+                let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
                 res_stats_json.insert(res.to_string(), st.to_json(&zooms));
             }
         }
@@ -311,7 +311,7 @@ impl TileKind for CategoricalTiles {
 
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
-            let zooms = zooms_for_grid_res(grid, res, min_res_val);
+            let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
             let cell_count = stats.cell_counts.get(&res).copied().unwrap_or(0);
             let purity_sum = stats.purity_sums.get(&res).copied().unwrap_or(0.0);
             let entropy_sum = stats.entropy_sums.get(&res).copied().unwrap_or(0.0);
@@ -449,6 +449,29 @@ impl<R, T> Drop for ProducerChannel<R, T> {
             let _ = handle.join();
         }
     }
+}
+
+/// Midpoint of `[min_lon, min_lat, max_lon, max_lat]` bounds, which may wrap
+/// the antimeridian (`min_lon > max_lon`).
+fn bbox_center([min_lon, min_lat, max_lon, max_lat]: [f64; 4]) -> (f64, f64) {
+    let lon = if min_lon <= max_lon {
+        (min_lon + max_lon) / 2.0
+    } else {
+        let span = (180.0 - min_lon) + (max_lon + 180.0);
+        crate::crs::transformer::wrap_lon(min_lon + span * 0.5)
+    };
+    (lon, (min_lat + max_lat) / 2.0)
+}
+
+/// The zooms whose tiles hold `res` cells themselves. The coarsest resolution's
+/// band extends to zoom 0, but zooms whose optimal resolution is coarser than
+/// `res` hold its aggregated parents instead (see `Overview`), so they are
+/// left out.
+fn served_zooms_for_grid_res(grid: crate::grid::GridKind, res: u8, min_res: u8) -> Vec<u8> {
+    zooms_for_grid_res(grid, res, min_res)
+        .into_iter()
+        .filter(|&z| grid_res_for_zoom(grid, z) >= res)
+        .collect()
 }
 
 /// PMTiles tiling assumes every record is at a requested resolution: zooms and
@@ -598,7 +621,9 @@ impl PmtilesTiler {
             TilePyramidAccumulator::new(safety_margin).with_filter(property_filter.clone());
 
         let mut total_cells = 0usize;
-        let mut bounds_acc = Wgs84BoundsAccumulator::new();
+        // The requested-resolution cells: the data's extent, which sets the
+        // header center and the `data_bounds` metadata.
+        let mut data_bounds = Wgs84BoundsAccumulator::new();
 
         let mut stats = K::Stats::default();
         // Cells whose per-zoom tile range exceeded the enumeration cap
@@ -719,7 +744,7 @@ impl PmtilesTiler {
                     coarse_parents.push(hex.cell_u64, &hex.accumulator)?;
                 }
 
-                bounds_acc.record_cell_for(grid, hex.cell_u64);
+                data_bounds.record_cell_for(grid, hex.cell_u64);
 
                 for op in hex.ops {
                     accumulator.add_op(op.tile_key, op.feature, op.is_parent);
@@ -736,11 +761,15 @@ impl PmtilesTiler {
             Err(e) => return Err(format!("Producer thread panicked: {:?}", e).into()),
         }
 
+        // The header bounds also cover the coarse overview parents, which can
+        // be far larger than the data: map clients skip tiles outside them, so
+        // narrower bounds would clip the parents at low zooms.
+        let mut header_bounds = data_bounds;
         let overview_capped = coarse_parents.write(
             &min_res_zooms,
             &property_filter,
             &mut writer,
-            &mut bounds_acc,
+            &mut header_bounds,
             |id, res, acc| {
                 let s = kind.summarize(acc);
                 kind.properties(id, res, acc, &s)
@@ -754,7 +783,8 @@ impl PmtilesTiler {
             min_zoom = 0;
             max_zoom = 0;
         }
-        let bbox = bounds_acc.finish([-180.0, -90.0, 180.0, 90.0]);
+        let bbox = header_bounds.finish([-180.0, -90.0, 180.0, 90.0]);
+        let data_bbox = (data_bounds.count > 0).then(|| data_bounds.finish(bbox));
 
         // Build vector layer JSON metadata for MapLibre / Web Vector Clients
         let desc = kind.describe(stats, &property_filter);
@@ -769,6 +799,9 @@ impl PmtilesTiler {
             Some({
                 let mut extras = desc.extras;
                 extras.insert("grid".into(), json!(grid.as_str()));
+                if let Some(b) = data_bbox {
+                    extras.insert(crate::pmtiles::DATA_BOUNDS.to_string(), json!(b));
+                }
                 let skipped = capped_cells.load(Ordering::Relaxed);
                 if skipped > 0 {
                     extras.insert(
@@ -781,6 +814,10 @@ impl PmtilesTiler {
         );
 
         writer.set_metadata(bbox, metadata.to_string());
+        if let Some(b) = data_bbox {
+            let (lon, lat) = bbox_center(b);
+            writer.set_center(lon, lat);
+        }
 
         writer.finish(output_path)?;
         Ok(total_cells)
