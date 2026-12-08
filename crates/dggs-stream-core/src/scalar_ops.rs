@@ -514,6 +514,101 @@ pub fn a5_lonlat_to_cell(lon: f64, lat: f64, res: i64) -> Option<u64> {
     grid_lonlat_to_cell(GridKind::A5, lon, lat, res)
 }
 
+fn a5_containment(mode: ContainmentMode) -> a5::Containment {
+    match mode {
+        ContainmentMode::IntersectsBoundary | ContainmentMode::Covers => {
+            a5::Containment::Overlapping
+        }
+        _ => a5::Containment::Center,
+    }
+}
+
+fn fill_a5_single_polygon(
+    rings: &[Vec<a5::LonLat>],
+    res: i64,
+    mode: ContainmentMode,
+    out: &mut Vec<u64>,
+) -> Result<(), PolygonToCellsError> {
+    let opts = a5::PolygonToCellsOptions {
+        containment: a5_containment(mode),
+    };
+    // A5 materializes boundary samples before filling, and uncompact allocates
+    // all descendants at once. Budget both stages before entering either API.
+    let prepared = prepare_a5_polygon(rings);
+    check_a5_fill_budget(&prepared, res as i32, out.len())?;
+    let compacted = a5::polygon_to_cells(rings, res as i32, Some(opts))
+        .map_err(|_| PolygonToCellsError::InvalidGeometry("invalid polygon"))?;
+    check_a5_expansion_budget(&compacted, res as i32, out.len())?;
+    let mut cells = a5::uncompact(&compacted)
+        .map_err(|_| PolygonToCellsError::InvalidGeometry("uncompact failed"))?;
+    if matches!(mode, ContainmentMode::ContainsBoundary) {
+        cells.retain(|&cell| a5_boundary_contained(cell, &prepared));
+    }
+
+    if out.len().saturating_add(cells.len()) > POLYGON_TO_CELLS_MAX_CELLS {
+        return Err(PolygonToCellsError::TooManyCells {
+            estimate: out.len().saturating_add(cells.len()),
+            limit: POLYGON_TO_CELLS_MAX_CELLS,
+        });
+    }
+    out.extend(cells);
+    Ok(())
+}
+
+/// Fill one densified axis-aligned rectangle `[west, south, east, north]` into A5 cells
+/// without encoding/decoding WKB; leaves `out` unsorted when callers deduplicate globally.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_a5_rect_unsorted(
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    lon_segments: usize,
+    res: u8,
+    mode: ContainmentMode,
+    out: &mut Vec<u64>,
+) -> Result<(), PolygonToCellsError> {
+    out.clear();
+    if res > GridKind::A5.max_resolution() {
+        return Err(PolygonToCellsError::InvalidResolution(i64::from(res)));
+    }
+    if !west.is_finite() || !south.is_finite() || !east.is_finite() || !north.is_finite() {
+        return Err(PolygonToCellsError::InvalidGeometry(
+            "non-finite coordinates",
+        ));
+    }
+    if !(-90.0..=90.0).contains(&south) || !(-90.0..=90.0).contains(&north) {
+        return Err(PolygonToCellsError::InvalidGeometry(
+            "latitude outside [-90, 90]",
+        ));
+    }
+    if east <= west || north <= south {
+        return Ok(());
+    }
+    let segs = lon_segments.max(1);
+    let mut ring = Vec::with_capacity(2 * segs + 3);
+    let span = east - west;
+    let inv_segs = 1.0 / (segs as f64);
+    for i in 0..=segs {
+        let lon = if i == segs {
+            east
+        } else {
+            west + span * (i as f64) * inv_segs
+        };
+        ring.push(a5::LonLat::new(lon, south));
+    }
+    for i in 0..=segs {
+        let lon = if i == segs {
+            west
+        } else {
+            east - span * (i as f64) * inv_segs
+        };
+        ring.push(a5::LonLat::new(lon, north));
+    }
+    ring.push(a5::LonLat::new(west, south));
+    fill_a5_single_polygon(&[ring], i64::from(res), mode, out)
+}
+
 fn a5_fill_polygons(
     multi: &geo_types::MultiPolygon<f64>,
     res: i64,
@@ -523,13 +618,6 @@ fn a5_fill_polygons(
     if multi.0.is_empty() {
         return Ok(());
     }
-    let containment = match mode {
-        ContainmentMode::IntersectsBoundary | ContainmentMode::Covers => {
-            a5::Containment::Overlapping
-        }
-        _ => a5::Containment::Center,
-    };
-    let opts = a5::PolygonToCellsOptions { containment };
     for poly in &multi.0 {
         let mut rings = Vec::with_capacity(1 + poly.interiors().len());
         let ext: Vec<a5::LonLat> = poly
@@ -564,26 +652,7 @@ fn a5_fill_polygons(
                 .collect::<Result<Vec<_>, _>>()?;
             rings.push(hole);
         }
-        // A5 materializes boundary samples before filling, and uncompact allocates
-        // all descendants at once. Budget both stages before entering either API.
-        let prepared = prepare_a5_polygon(&rings);
-        check_a5_fill_budget(&prepared, res as i32, out.len())?;
-        let compacted = a5::polygon_to_cells(&rings, res as i32, Some(opts))
-            .map_err(|_| PolygonToCellsError::InvalidGeometry("invalid polygon"))?;
-        check_a5_expansion_budget(&compacted, res as i32, out.len())?;
-        let mut cells = a5::uncompact(&compacted)
-            .map_err(|_| PolygonToCellsError::InvalidGeometry("uncompact failed"))?;
-        if matches!(mode, ContainmentMode::ContainsBoundary) {
-            cells.retain(|&cell| a5_boundary_contained(cell, &prepared));
-        }
-
-        if out.len().saturating_add(cells.len()) > POLYGON_TO_CELLS_MAX_CELLS {
-            return Err(PolygonToCellsError::TooManyCells {
-                estimate: out.len().saturating_add(cells.len()),
-                limit: POLYGON_TO_CELLS_MAX_CELLS,
-            });
-        }
-        out.extend(cells);
+        fill_a5_single_polygon(&rings, res, mode, out)?;
     }
     out.sort_unstable();
     out.dedup();
