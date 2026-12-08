@@ -64,7 +64,13 @@ def expected(dggs_stream, grid, width, height, value):
 
 @pytest.mark.parametrize("grid", GRIDS)
 def test_continuous_scan_matches_pixel_centres(dggs_stream, gradient_tif, grid):
-    df = frame(pa.table(dggs_stream.RasterArrowStream(gradient_tif, RES[grid], grid=grid)))
+    df = frame(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                gradient_tif, RES[grid], grid=grid, transfer="assign_centers"
+            )
+        )
+    )
     index, hex_ = f"{grid}_index", f"{grid}_hex"
     assert df.columns[:2] == [index, hex_]
     want = expected(dggs_stream, grid, 64, 48, gradient_value)
@@ -86,7 +92,12 @@ def test_categorical_scan_matches_pixel_centres(dggs_stream, classes_tif, grid, 
     df = frame(
         pa.table(
             dggs_stream.RasterArrowStream(
-                classes_tif, RES[grid], grid=grid, categorical=True, format=format
+                classes_tif,
+                RES[grid],
+                grid=grid,
+                categorical=True,
+                format=format,
+                transfer="assign_centers",
             )
         )
     )
@@ -202,7 +213,13 @@ def test_partitions_merge_to_the_single_scan(dggs_stream, tmp_path, grid, catego
     resolutions = [RES[grid] - 1, RES[grid]]
     order = ["resolution", index]
     kwargs = dict(grid=grid, categorical=categorical)
-    single = frame(pa.table(dggs_stream.RasterArrowStream(tif, resolutions, **kwargs))).sort(order)
+    single = frame(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                tif, resolutions, transfer="assign_centers", **kwargs
+            )
+        )
+    ).sort(order)
     specs = dggs_stream.plan_partitions(tif, target_chunks=3)
     assert len(specs) > 1
     parts = [
@@ -437,7 +454,9 @@ def test_nodata_policy_emit_and_decimals(dggs_stream, holes_tif, tmp_path, grid)
     empty = {cell for cell, values in want.items() if not values}
     assert 2 < len(empty) < len(want)
     scan = lambda **kw: (  # noqa: E731
-        dggs_stream.scan_raster(holes_tif, RES[grid], grid=grid, nodata=NODATA, **kw)
+        dggs_stream.scan_raster(
+            holes_tif, RES[grid], grid=grid, nodata=NODATA, transfer="assign_centers", **kw
+        )
         .collect()
         .sort(index)
     )
@@ -592,8 +611,9 @@ def plane_tif(tmp_path_factory):
 def test_transfer_interpolate(dggs_stream, plane_tif, grid):
     index = f"{grid}_index"
     res = dggs_stream.auto_resolution(plane_tif, grid, offset=2)
-    centres = dggs_stream.scan_raster(plane_tif, res, grid=grid).collect()
-    assert dggs_stream.scan_raster(plane_tif, res, grid=grid, transfer="assign_centers").collect().height == centres.height
+    centres = dggs_stream.scan_raster(
+        plane_tif, res, grid=grid, transfer="assign_centers"
+    ).collect()
     for method, tolerance in [("nearest", 2.1), ("bilinear", 2e-3), ("bicubic", 2e-3), ("lanczos", 0.2)]:
         df = dggs_stream.scan_raster(
             plane_tif, res, grid=grid, transfer="interpolate", interpolation=method
@@ -690,7 +710,7 @@ def test_transfer_option_errors(dggs_stream, gradient_tif):
         return pa.table(dggs_stream.RasterArrowStream(gradient_tif, 9, **kw))
 
     for kw, needle in [
-        (dict(valid_coverage_threshold=0.5), "valid_coverage_threshold"),
+        (dict(transfer="assign_centers", valid_coverage_threshold=0.5), "valid_coverage_threshold"),
         (dict(transfer="overlay", valid_coverage_threshold=1.1), "valid_coverage_threshold"),
         (dict(transfer="smear"), "transfer"),
         (dict(interpolation="bilinear"), "interpolation"),
@@ -813,7 +833,9 @@ def test_value_histogram(dggs_stream, classes_tif, grid):
         map(str, df["histogram"].to_list())
     )
     # Without a spec the column is still JSON text (class fractions).
-    plain = dggs_stream.scan_raster(classes_tif, RES[grid], grid=grid, categorical=True).collect()
+    plain = dggs_stream.scan_raster(
+        classes_tif, RES[grid], grid=grid, categorical=True, transfer="assign_centers"
+    ).collect()
     assert plain.schema["histogram"] == pl.String
     assert set(plain[f"{grid}_index"]) == set(want)
     assert all(text.startswith("{") for text in plain["histogram"])
@@ -889,7 +911,11 @@ def test_categorical_ground_area_arrow_and_polars(dggs_stream, tmp_path, transfe
     if transfer == "assign_centers":
         # The same pixels as an ordinary categorical scan, weighted by area instead.
         plain = dggs_stream.read_raster(
-            path, 9, categorical=True, columns=["h3_index", "total_count"]
+            path,
+            9,
+            categorical=True,
+            transfer="assign_centers",
+            columns=["h3_index", "total_count"],
         ).sort("h3_index")
         assert df["h3_index"].to_list() == plain["h3_index"].to_list()
         assert df["pixel_count"].to_list() == plain["total_count"].to_list()
@@ -955,7 +981,8 @@ def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_
     {"categorical": True, "format": "long"}, {"bands": [1]}, {"quantiles": ["p50"]},
     {"transfer": "interpolate"}, {"transfer": "overlay", "overlay_weighted": False},
     {"transfer": "overlay", "mass_preserve": True}, {"nodata_policy": "emit"},
-    {"valid_coverage_threshold": 0.5}, {"transfer": "overlay", "valid_coverage_threshold": 1.1},
+    {"transfer": "assign_centers", "valid_coverage_threshold": 0.5},
+    {"transfer": "overlay", "valid_coverage_threshold": 1.1},
 ])
 def test_ground_area_rejects_incompatible_options(dggs_stream, gradient_tif, options):
     stream = dggs_stream.RasterArrowStream(gradient_tif, ground_area=True, **options)

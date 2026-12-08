@@ -2,6 +2,8 @@ use crate::error::{DggsStreamError, Result};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
+const MAX_EXACT_F64_INT: u64 = 1u64 << 53;
+
 /// Action to take for categories not explicitly matched by any remapping rule
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnmappedAction {
@@ -125,6 +127,18 @@ impl CategoryRemapper {
         self.direct_map.values().any(|&t| t == Some(class))
             || self.range_rules.iter().any(|&(_, _, t)| t == Some(class))
             || self.unmapped_action == UnmappedAction::MapTo(class)
+    }
+
+    /// Whether any remapped target exceeds the exact integer range of `f64` (`±2^53`).
+    pub fn has_large_targets(&self) -> bool {
+        let exceeds = |v: i64| v.unsigned_abs() > MAX_EXACT_F64_INT;
+        self.direct_map.values().flatten().copied().any(exceeds)
+            || self
+                .range_rules
+                .iter()
+                .filter_map(|(_, _, target)| *target)
+                .any(exceeds)
+            || matches!(self.unmapped_action, UnmappedAction::MapTo(v) if exceeds(v))
     }
 
     /// Remap a category value to its target category or None (dropped/nodata).
@@ -459,5 +473,20 @@ mod tests {
             let fallback_res = remapper.remap_fallback(val);
             assert_eq!(res, fallback_res, "mismatch at val {}", val);
         }
+    }
+
+    #[test]
+    fn test_has_large_targets() {
+        let exact = CategoryRemapper::parse("1: 9007199254740992, 2: -9007199254740992").unwrap();
+        assert!(!exact.has_large_targets());
+
+        let above = CategoryRemapper::parse("1: 9007199254740993").unwrap();
+        assert!(above.has_large_targets());
+
+        let range = CategoryRemapper::parse("1..3: 9007199254740993").unwrap();
+        assert!(range.has_large_targets());
+
+        let fallback = CategoryRemapper::parse("1: 1, else: -9007199254740993").unwrap();
+        assert!(fallback.has_large_targets());
     }
 }

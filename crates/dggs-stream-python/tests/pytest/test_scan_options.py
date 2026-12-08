@@ -55,7 +55,7 @@ def assert_matches(df, expected) -> None:
 
 @pytest.mark.parametrize("band", [1, 2])
 def test_band_selects_that_band(dggs_stream, two_band_tif, band):
-    df = dggs_stream.read_raster(two_band_tif, RES, band=band)
+    df = dggs_stream.read_raster(two_band_tif, RES, band=band, transfer="assign_centers")
     assert_matches(df, per_cell(lambda c, r: two_band_value(c, r)[band - 1]))
 
 
@@ -133,7 +133,7 @@ def test_center_sampling_is_the_default(dggs_stream, two_band_tif):
 
 @pytest.mark.parametrize("pattern", ["rgss", "hex", "16point"])
 def test_sub_pixel_sampling_spreads_each_pixel_over_cells(dggs_stream, two_band_tif, pattern):
-    center = dggs_stream.read_raster(two_band_tif, RES)
+    center = dggs_stream.read_raster(two_band_tif, RES, transfer="assign_centers")
     sampled = dggs_stream.read_raster(two_band_tif, RES, sampling=pattern)
     # Sample weights sum to one per pixel, so the totals are unchanged...
     assert sampled["count"].sum() == pytest.approx(center["count"].sum())
@@ -166,7 +166,9 @@ def overlapping_mosaic(tmp_path_factory) -> str:
 
 def test_overlap_rules(dggs_stream, overlapping_mosaic):
     def scan(rule):
-        return dggs_stream.read_raster(overlapping_mosaic, RES, overlap_rule=rule)
+        return dggs_stream.read_raster(
+            overlapping_mosaic, RES, overlap_rule=rule, transfer="assign_centers"
+        )
 
     pixels, overlap = 2 * W * H, (W - 16) * H
     cutline, first, average = scan("cutline"), scan("first"), scan("average")
@@ -186,7 +188,9 @@ def test_unknown_overlap_rule_is_an_error(dggs_stream, overlapping_mosaic):
 
 def test_partitions_follow_the_overlap_rule(dggs_stream, overlapping_mosaic):
     whole = sort(
-        dggs_stream.read_raster(overlapping_mosaic, RES, overlap_rule="first")
+        dggs_stream.read_raster(
+            overlapping_mosaic, RES, overlap_rule="first", transfer="assign_centers"
+        )
     )
     specs = dggs_stream.plan_partitions(overlapping_mosaic, target_chunks=1, overlap_rule="first")
     assert len(specs) == 2

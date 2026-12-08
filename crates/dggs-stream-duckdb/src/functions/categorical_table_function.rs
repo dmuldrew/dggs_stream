@@ -278,7 +278,9 @@ impl RasterTable for CategoricalTable {
         config.partition = bind.partition.clone();
         if bind.ground_area {
             if bind.common.bbox_from_cell {
-                let mode = config.transfer.resolve_for_ground_area(&mosaic, &config);
+                let mode = config
+                    .transfer
+                    .resolve_for_ground_area_categorical(&mosaic, &config);
                 pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
             }
             let (projection, columns) = ground_area_projection(

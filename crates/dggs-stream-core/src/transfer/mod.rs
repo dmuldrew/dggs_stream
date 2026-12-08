@@ -44,6 +44,7 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::histogram::HistogramWeight;
 use crate::raster::mosaic::MosaicReader;
+use tiff::tags::SampleFormat;
 
 /// `cell_area / pixel_area` below which `transfer = "auto"` (the default) interpolates a
 /// continuous scan at cell centres (bilinear): cells smaller than pixels would mostly hold
@@ -195,14 +196,45 @@ impl TransferMode {
         self.resolve_for_mosaic_with(mosaic, config, categorical, true)
     }
 
-    /// Resolve `Self::Auto` for a `ground_area` scan (`Interpolate` is unsupported there,
-    /// so resolution stays between [`Self::AssignCenters`] and [`Self::OVERLAY`]).
+    /// Resolve `Self::Auto` for a continuous `ground_area` scan (`Interpolate` is
+    /// unsupported there, so resolution stays between [`Self::AssignCenters`] and
+    /// [`Self::OVERLAY`]).
     pub fn resolve_for_ground_area(
         &self,
         mosaic: &MosaicReader,
         config: &MultiResolutionConfig,
     ) -> Self {
-        self.resolve_for_mosaic_with(mosaic, config, false, false)
+        self.resolve_for_ground_area_with(mosaic, config, false)
+    }
+
+    /// Resolve `Self::Auto` for a categorical `ground_area` scan (`Interpolate` is
+    /// unsupported there, so resolution stays between [`Self::AssignCenters`] and
+    /// [`Self::OVERLAY`], while respecting exact 64-bit class IDs).
+    pub fn resolve_for_ground_area_categorical(
+        &self,
+        mosaic: &MosaicReader,
+        config: &MultiResolutionConfig,
+    ) -> Self {
+        self.resolve_for_ground_area_with(mosaic, config, true)
+    }
+
+    fn resolve_for_ground_area_with(
+        &self,
+        mosaic: &MosaicReader,
+        config: &MultiResolutionConfig,
+        categorical: bool,
+    ) -> Self {
+        if !self.is_auto() {
+            return *self;
+        }
+        let resolved = self.resolve_for_mosaic_with(mosaic, config, categorical, false);
+        if matches!(resolved, Self::Overlay { .. })
+            && config.valid_coverage_threshold.is_none()
+            && ground_area_needs_center_fallback(mosaic, config)
+        {
+            return Self::AssignCenters;
+        }
+        resolved
     }
 
     /// Resolve `Self::Auto` for a multi-band continuous scan (`Interpolate` is
@@ -248,6 +280,9 @@ impl TransferMode {
             return Self::AssignCenters;
         }
         if config.partition.is_some() {
+            return Self::AssignCenters;
+        }
+        if categorical && categorical_needs_exact_i64(mosaic, config) {
             return Self::AssignCenters;
         }
         let Ok(pixel_area_m2) =
@@ -388,6 +423,70 @@ pub fn resolve_auto_transfer(
     } else {
         TransferMode::OVERLAY
     }
+}
+
+/// Whether `ground_area` overlay would hit a coarse resolution (> 500 km) or an
+/// interior-pole cell, both of which `ground_area` overlay rejects in favour of
+/// centre assignment.
+fn ground_area_needs_center_fallback(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+) -> bool {
+    let spec = config.grid.spec();
+    let finest = config.grid.max_resolution();
+    for &res in &config.resolutions {
+        if res > finest {
+            continue;
+        }
+        if spec.max_cell_diameter_km(res) > COARSE_CELL_DIAMETER_KM {
+            return true;
+        }
+        let pad_deg = spec.max_cell_diameter_km(res) / 110.0;
+        for pole_lat in [90.0_f64, -90.0_f64] {
+            let Some(cell) = config.grid.cell_at(pole_lat, 0.0, res) else {
+                continue;
+            };
+            if config.grid.interior_pole(cell).is_none() {
+                continue;
+            }
+            let Some([_, cell_south, _, cell_north]) = config.grid.wgs84_bbox(cell) else {
+                continue;
+            };
+            for tile in &mosaic.tiles {
+                let mut south = tile.bounds_wgs84[1];
+                let mut north = tile.bounds_wgs84[3];
+                if let Some(b) = config.bbox {
+                    south = south.max(b[1]);
+                    north = north.min(b[3]);
+                }
+                if south <= north
+                    && ((pole_lat > 0.0 && north >= cell_south - pad_deg)
+                        || (pole_lat < 0.0 && south <= cell_north + pad_deg))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a categorical scan carries 64-bit integer source values or remapped targets
+/// outside the exact integer range of `f64` (`±2^53`), which overlay would round.
+fn categorical_needs_exact_i64(mosaic: &MosaicReader, config: &MultiResolutionConfig) -> bool {
+    if config
+        .remapper
+        .as_ref()
+        .is_some_and(|r| r.has_large_targets())
+    {
+        return true;
+    }
+    mosaic.tiles.iter().any(|tile| {
+        tile.reader.chunk_info.as_ref().is_some_and(|info| {
+            info.bits_per_sample >= 64
+                && matches!(info.sample_format, SampleFormat::Uint | SampleFormat::Int)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -712,5 +811,168 @@ mod tests {
             resolve_auto_transfer_sampled(GridKind::H3, &[8], f64::NAN, false, true),
             TransferMode::AssignCenters
         );
+    }
+
+    #[test]
+    fn resolve_auto_falls_back_on_poles_and_large_i64_classes() {
+        use crate::aggregator::multi_horizon::categorical_streamer::MultiCategoricalHorizonStreamer;
+        use crate::aggregator::remap::{CategoryRemapper, RemapRule, UnmappedAction};
+        use crate::columnar::ground_area::GroundAreaBatchReader;
+
+        let write_u8 = |origin_lon: f64, origin_lat: f64, values: &[u8]| {
+            let tmp = tempfile::NamedTempFile::new().unwrap();
+            let file = std::fs::File::create(tmp.path()).unwrap();
+            let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+            let mut image = encoder
+                .new_image::<tiff::encoder::colortype::Gray8>(8, 8)
+                .unwrap();
+            image
+                .encoder()
+                .write_tag(
+                    tiff::tags::Tag::ModelPixelScaleTag,
+                    &[0.001, 0.001, 0.0][..],
+                )
+                .unwrap();
+            image
+                .encoder()
+                .write_tag(
+                    tiff::tags::Tag::ModelTiepointTag,
+                    &[0.0, 0.0, 0.0, origin_lon, origin_lat, 0.0][..],
+                )
+                .unwrap();
+            image
+                .encoder()
+                .write_tag(
+                    tiff::tags::Tag::Unknown(34735),
+                    &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+                )
+                .unwrap();
+            image.write_data(values).unwrap();
+            tmp
+        };
+
+        // North-pole raster with H3 r8 (contains an interior pole cell).
+        let pole_tif = write_u8(0.0, 90.0, &[1u8; 64]);
+        let pole_mosaic = MosaicReader::open(
+            &[pole_tif.path().to_path_buf()],
+            None,
+            None,
+            crate::raster::mosaic::OverlapRule::Cutline,
+        )
+        .unwrap();
+        let pole_cfg = MultiResolutionConfig::single(8);
+        assert_eq!(
+            pole_cfg
+                .transfer
+                .resolve_for_ground_area(&pole_mosaic, &pole_cfg),
+            TransferMode::AssignCenters
+        );
+        let reader = GroundAreaBatchReader::open(
+            crate::raster::geotiff::GeoTiffStreamReader::open(pole_tif.path()).unwrap(),
+            &pole_cfg,
+            vec![0, 3, 4],
+            128,
+            None,
+        )
+        .unwrap();
+        let rows: usize = reader.map(|b| b.unwrap().num_rows).sum();
+        assert!(rows > 0);
+        // Explicit overlay continues to reject the pole cell.
+        let mut explicit_overlay = pole_cfg.clone();
+        explicit_overlay.transfer = TransferMode::OVERLAY;
+        let explicit_res = GroundAreaBatchReader::open(
+            crate::raster::geotiff::GeoTiffStreamReader::open(pole_tif.path()).unwrap(),
+            &explicit_overlay,
+            vec![0],
+            128,
+            None,
+        )
+        .and_then(|r| r.collect::<Result<Vec<_>>>());
+        assert!(explicit_res.is_err());
+
+        // Mid-latitude raster with remapped class IDs above 2^53 stays exact via AssignCenters.
+        let high_a = 1i64 << 53;
+        let high_b = high_a + 1;
+        let mut pixels = vec![1u8; 64];
+        for px in &mut pixels[32..] {
+            *px = 2;
+        }
+        let class_tif = write_u8(-122.0, 38.0, &pixels);
+        let class_mosaic = MosaicReader::open(
+            &[class_tif.path().to_path_buf()],
+            None,
+            None,
+            crate::raster::mosaic::OverlapRule::Cutline,
+        )
+        .unwrap();
+
+        // Coarse ground-area resolution (> 500 km diameter) falls back to AssignCenters under Auto.
+        let coarse_cfg = MultiResolutionConfig::single(1);
+        assert_eq!(
+            coarse_cfg
+                .transfer
+                .resolve_for_ground_area(&class_mosaic, &coarse_cfg),
+            TransferMode::AssignCenters
+        );
+        let coarse_rows: usize = GroundAreaBatchReader::open(
+            crate::raster::geotiff::GeoTiffStreamReader::open(class_tif.path()).unwrap(),
+            &coarse_cfg,
+            vec![0, 3, 4],
+            128,
+            None,
+        )
+        .unwrap()
+        .map(|b| b.unwrap().num_rows)
+        .sum();
+        assert!(coarse_rows > 0);
+        let mut coarse_explicit = coarse_cfg.clone();
+        coarse_explicit.transfer = TransferMode::OVERLAY;
+        assert!(GroundAreaBatchReader::open(
+            crate::raster::geotiff::GeoTiffStreamReader::open(class_tif.path()).unwrap(),
+            &coarse_explicit,
+            vec![0],
+            128,
+            None,
+        )
+        .is_err());
+
+        let mut class_cfg = MultiResolutionConfig::single(8);
+        class_cfg.remapper = Some(std::sync::Arc::new(CategoryRemapper::new(
+            vec![
+                RemapRule::Exact(1, Some(high_a)),
+                RemapRule::Exact(2, Some(high_b)),
+            ],
+            UnmappedAction::Drop,
+        )));
+        assert_eq!(
+            class_cfg
+                .transfer
+                .resolve_for_mosaic(&class_mosaic, &class_cfg, true),
+            TransferMode::AssignCenters
+        );
+        assert_eq!(
+            class_cfg
+                .transfer
+                .resolve_for_ground_area_categorical(&class_mosaic, &class_cfg),
+            TransferMode::AssignCenters
+        );
+        let mut stream = MultiCategoricalHorizonStreamer::new(
+            crate::raster::geotiff::GeoTiffStreamReader::open(class_tif.path()).unwrap(),
+            &class_cfg,
+        )
+        .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let batch = stream.fetch_next_batch(128).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            for rec in batch {
+                rec.accumulator.for_each_class(|cat, _| {
+                    seen.insert(cat);
+                });
+            }
+        }
+        assert!(seen.contains(&high_a) && seen.contains(&high_b), "{seen:?}");
     }
 }

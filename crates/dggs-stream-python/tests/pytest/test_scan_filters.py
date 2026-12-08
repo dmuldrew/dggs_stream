@@ -158,7 +158,7 @@ def remapped_counts(mapping):
 )
 def test_remap_merges_and_drops_classes(dggs_stream, classes_tif, remap):
     df = dggs_stream.scan_raster(
-        classes_tif, RES, categorical=True, format="long", remap=remap
+        classes_tif, RES, categorical=True, format="long", remap=remap, transfer="assign_centers"
     ).collect()
     got = defaultdict(dict)
     for row in df.iter_rows(named=True):
@@ -287,13 +287,26 @@ def test_pushdown_combines_with_explicit_filters(dggs_stream, gradient_tif, scan
     ],
 )
 def test_resolution_predicates_narrow_the_scan(dggs_stream, gradient_tif, scans, expr, resolutions):
-    lf = dggs_stream.scan_raster(gradient_tif, MULTI)
+    lf = dggs_stream.scan_raster(gradient_tif, MULTI, transfer="assign_centers")
     expected = lf.collect().filter(expr)
     scans.clear()
     got = lf.filter(expr).collect()
     assert_frames_close(got, expected)
     want = resolutions if PUSHDOWN else MULTI
     assert scans and all(s["resolutions"] == want for s in scans), scans
+
+
+def test_default_auto_keeps_resolution_predicate_in_polars(dggs_stream, gradient_tif, scans):
+    # r8 (~700k m^2) overlays while r13 (~44 m^2) interpolates, so pushing `resolution == 13`
+    # down into a default (`transfer="auto"`) scan would change the resolved mode.
+    resolutions = [8, 13]
+    lf = dggs_stream.scan_raster(gradient_tif, resolutions)
+    expr = pl.col("resolution") == 13
+    expected = lf.collect().filter(expr)
+    scans.clear()
+    got = lf.filter(expr).collect()
+    assert_frames_close(got, expected)
+    assert scans and all(s["resolutions"] == resolutions for s in scans), scans
 
 
 def test_resolution_predicate_rejecting_every_resolution(dggs_stream, gradient_tif, scans):
@@ -360,7 +373,7 @@ def test_pushdown_without_native_scan_options(dggs_stream, gradient_tif, scans, 
     """With a native library predating the `_v2` entry points, filters are applied by Polars
     only: no options are pushed, so the scan does not fail for lack of them."""
     monkeypatch.setattr(dggs_stream._scan, "_native_has_scan_options", lambda: False)
-    lf = dggs_stream.scan_raster(gradient_tif, MULTI)
+    lf = dggs_stream.scan_raster(gradient_tif, MULTI, transfer="assign_centers")
     expr = (pl.col("count") > 10) & (pl.col("mean") < 9) & (pl.col("resolution") == RES)
     expected = lf.collect().filter(expr)
     scans.clear()

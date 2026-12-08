@@ -40,6 +40,15 @@ fn scan_json(
     res: &str,
     options: &CStr,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    scan_json_with_strict(tif, res, false, options)
+}
+
+fn scan_json_with_strict(
+    tif: &Path,
+    res: &str,
+    strict: bool,
+    options: &CStr,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let path = CString::new(tif.to_str().unwrap()).unwrap();
     let res = CString::new(res).unwrap();
     // SAFETY: the string arguments are live `CString`s owned by this frame (or null); the
@@ -57,7 +66,7 @@ fn scan_json(
             ptr::null(),
             ptr::null(),
             -1,
-            0,
+            i32::from(strict),
             options.as_ptr(),
             ptr::null_mut(),
             &mut err,
@@ -209,6 +218,28 @@ fn budgets_follow_the_transfer_mode_auto_resolves_to() {
             _ => assert_eq!(a, c),
         }
     }
+
+    // `strict_transforms` forces `auto` -> `assign_centers` before checking `aggregation_budget_mb`.
+    let strict_auto =
+        scan_json_with_strict(&tif, "9", true, c"{\"aggregation_budget_mb\":1}").unwrap();
+    let explicit_centres =
+        scan_json_with_strict(&tif, "9", true, c"{\"transfer\":\"assign_centers\"}").unwrap();
+    assert_eq!(rows(&strict_auto), rows(&explicit_centres));
+
+    // `grid` is likewise applied before probing `auto`: at res 15 on `gradient_tif`,
+    // H3 cells are sub-pixel (`interpolate`) while S2 cells are larger than pixels (`overlay`).
+    let h3_r15_err =
+        scan_json(&tif, "15", c"{\"grid\":\"h3\",\"aggregation_budget_mb\":1}").unwrap_err();
+    assert!(
+        h3_r15_err.contains("transfer='auto' chose 'interpolate'"),
+        "{h3_r15_err}"
+    );
+    let s2_r15_err =
+        scan_json(&tif, "15", c"{\"grid\":\"s2\",\"aggregation_budget_mb\":1}").unwrap_err();
+    assert!(
+        s2_r15_err.contains("transfer='auto' chose 'overlay'"),
+        "{s2_r15_err}"
+    );
 }
 
 #[test]

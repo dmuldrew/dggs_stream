@@ -23,7 +23,7 @@ def past_pole_tif(tmp_path_factory):
 
 
 def test_lenient_scans_warn_with_the_count(dggs_stream, past_pole_tif):
-    stream = dggs_stream.RasterArrowStream(past_pole_tif, 3)
+    stream = dggs_stream.RasterArrowStream(past_pole_tif, 3, transfer="assign_centers")
     with pytest.warns(RuntimeWarning, match=r"50 valid sample\(s\) were dropped"):
         frames = list(stream.iter_batches())
     assert sum(df.height for df in frames) > 0
@@ -31,7 +31,7 @@ def test_lenient_scans_warn_with_the_count(dggs_stream, past_pole_tif):
     with pytest.warns(RuntimeWarning, match=r"50 valid sample\(s\)"):
         assert stream.to_dict()["h3_index"]
 
-    lazy = dggs_stream.scan_raster(past_pole_tif, 3)
+    lazy = dggs_stream.scan_raster(past_pole_tif, 3, transfer="assign_centers")
     if isinstance(lazy, pl.LazyFrame):
         with pytest.warns(RuntimeWarning, match=r"50 valid sample\(s\)"):
             assert lazy.collect().height > 0
@@ -50,7 +50,7 @@ def test_warnings_as_errors_still_free_the_result(dggs_stream, past_pole_tif, mo
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
         with pytest.raises(RuntimeWarning, match=r"50 valid sample\(s\)"):
-            dggs_stream.RasterArrowStream(past_pole_tif, 3).to_dict()
+            dggs_stream.RasterArrowStream(past_pole_tif, 3, transfer="assign_centers").to_dict()
     assert len(freed) == 1
 
 

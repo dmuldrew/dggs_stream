@@ -291,7 +291,13 @@ impl GroundAreaBatchReader {
         Self::open_with(
             categorical,
             || {
-                let resolved = config.transfer.resolve_for_ground_area(&mosaic, config);
+                let resolved = if categorical {
+                    config
+                        .transfer
+                        .resolve_for_ground_area_categorical(&mosaic, config)
+                } else {
+                    config.transfer.resolve_for_ground_area(&mosaic, config)
+                };
                 let mosaic = mosaic.for_overview_scan(config, resolved)?;
                 let [tile] = mosaic.tiles.as_slice() else {
                     return Err(DggsStreamError::InvalidParameter(

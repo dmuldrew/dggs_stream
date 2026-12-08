@@ -410,6 +410,9 @@ fn parse_export_args(
                 cfg.partition = opts.partition.clone();
                 cfg.histogram = opts.histogram.clone();
                 opts.transfer = match &mosaic {
+                    Ok(mosaic) if opts.ground_area && opts.categorical => opts
+                        .transfer
+                        .resolve_for_ground_area_categorical(mosaic, &cfg),
                     Ok(mosaic) if opts.ground_area => {
                         opts.transfer.resolve_for_ground_area(mosaic, &cfg)
                     }

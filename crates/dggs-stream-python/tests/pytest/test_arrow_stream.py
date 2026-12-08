@@ -20,16 +20,17 @@ def semi(df, keys):
     return df.join(keys.select("h3_index"), on="h3_index", how="semi")
 
 
-def test_values_match_direct_h3_reference(eager, gradient_expected):
-    assert eager.height == len(gradient_expected)
-    assert eager["resolution"].unique().to_list() == [RES]
-    for row in eager.iter_rows(named=True):
+def test_values_match_direct_h3_reference(dggs_stream, gradient_tif, gradient_expected):
+    df = sort(frame(pa.table(dggs_stream.RasterArrowStream(gradient_tif, RES, transfer="assign_centers"))))
+    assert df.height == len(gradient_expected)
+    assert df["resolution"].unique().to_list() == [RES]
+    for row in df.iter_rows(named=True):
         want = gradient_expected[row["h3_index"]]
         assert row["count"] == want["count"]
         assert row["sum"] == want["sum"]
         assert row["min"] == want["min"] and row["max"] == want["max"]
         assert row["mean"] == pytest.approx(want["mean"], rel=1e-12)
-    assert eager["h3_hex"].to_list() == [format(c, "x") for c in eager["h3_index"]]
+    assert df["h3_hex"].to_list() == [format(c, "x") for c in df["h3_index"]]
 
 
 def test_polars_from_arrow_equals_pyarrow_table(dggs_stream, gradient_tif, eager):
@@ -81,7 +82,9 @@ def test_iter_batches_concatenate_to_full_scan(dggs_stream, gradient_tif, eager)
 
 
 def test_categorical_long_matches_reference(dggs_stream, classes_tif, classes_expected):
-    stream = dggs_stream.RasterArrowStream(classes_tif, RES, categorical=True, format="long")
+    stream = dggs_stream.RasterArrowStream(
+        classes_tif, RES, categorical=True, format="long", transfer="assign_centers"
+    )
     out = frame(pa.table(stream))
     got = {(r["h3_index"], r["category"]): r for r in out.iter_rows(named=True)}
     want = {
@@ -97,7 +100,13 @@ def test_categorical_long_matches_reference(dggs_stream, classes_tif, classes_ex
 
 
 def test_categorical_wide_matches_reference(dggs_stream, classes_tif, classes_expected):
-    out = frame(pa.table(dggs_stream.RasterArrowStream(classes_tif, RES, categorical=True)))
+    out = frame(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                classes_tif, RES, categorical=True, transfer="assign_centers"
+            )
+        )
+    )
     assert out.height == len(classes_expected)
     for row in out.iter_rows(named=True):
         classes = classes_expected[row["h3_index"]]

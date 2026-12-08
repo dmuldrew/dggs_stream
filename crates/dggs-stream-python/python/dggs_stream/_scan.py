@@ -393,23 +393,21 @@ def scan_raster(
                         pushed = {k: v for k, v in pushed.items() if k != "min_count"}
                     options = _narrow_options(options, pushed)
                 allowed = pushed.get("resolutions")
-                # `transfer="auto"` picks its mode from the scanned resolutions, so a
-                # narrowed list could change the mode and with it the retained rows.
-                # Leave the resolution predicate to Polars then.
-                if str(options.get("transfer") or "").strip().lower() == "auto":
-                    allowed = None
-                # Categorical overlay on nested grids (S2, HEALPix) clips the finest
-                # scanned resolution and rolls its cells up into the coarser ones, so
-                # dropping the finest would change how coarser cells are clipped.
-                if _may_roll_up_nested(grid, categorical, options):
-                    allowed = None
                 if allowed is not None:
                     configured = _resolution_list(resolutions, GRIDS[grid])
                     if configured is not None:
                         kept = [r for r in configured if r in allowed]
                         if not kept:
                             return  # the predicate rejects every scanned resolution
-                        scan_resolutions = kept
+                        # `transfer="auto"` (including when omitted) picks its mode from
+                        # the scanned resolutions, so a narrowed list could change the mode
+                        # and with it the retained rows. Categorical overlay on nested
+                        # grids (S2, HEALPix) likewise rolls the finest resolution into
+                        # coarser ones. Leave non-empty resolution narrowing to Polars.
+                        transfer = options.get("transfer")
+                        is_auto = transfer is None or str(transfer).strip().lower() == "auto"
+                        if not is_auto and not _may_roll_up_nested(grid, categorical, options):
+                            scan_resolutions = kept
             s = RasterArrowStream(
                 path=path,
                 resolutions=scan_resolutions,

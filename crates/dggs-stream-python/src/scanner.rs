@@ -348,7 +348,11 @@ impl PyRasterScanner {
         };
         let mut probe = cfg.clone();
         probe.partition = self.config.partition.clone();
-        if self.config.ground_area {
+        if self.config.ground_area && self.config.categorical {
+            probe
+                .transfer
+                .resolve_for_ground_area_categorical(&mosaic, &probe)
+        } else if self.config.ground_area {
             probe.transfer.resolve_for_ground_area(&mosaic, &probe)
         } else if self.config.bands.is_some() {
             probe.transfer.resolve_for_multiband(&mosaic, &probe)

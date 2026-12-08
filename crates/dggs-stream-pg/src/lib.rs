@@ -776,7 +776,9 @@ where
         policy: OutputPolicy,
     ) -> Result<Self> {
         let paths = resolve_raster_sources(raster_path)?;
-        let mut config = MultiResolutionConfig::new_or_default(resolutions).with_grid(grid);
+        let mut config = MultiResolutionConfig::new_or_default(resolutions)
+            .with_grid(grid)
+            .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters);
         config.custom_crs = source_crs.clone();
         config.custom_nodata = nodata;
         config.bbox = bbox;
@@ -1237,5 +1239,49 @@ mod tests {
         fill_c_wkb(&mut out, &buf[..len]);
         assert_eq!(out.wkb_len, len);
         assert_eq!(&out.wkb[..out.wkb_len], &buf[..len]);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "reads a memory-mapped raster, which Miri cannot follow"
+    )]
+    fn test_pg_srf_uses_assign_centers() {
+        // PostgreSQL exposes no `transfer` SQL parameter and documents pixel-centre assignment.
+        let tif = write_test_tif(32, 32, 7.0);
+        let path_str = tif.path().to_string_lossy().to_string();
+        let rows: Vec<PgContinuousRow> = PgContinuousSrf::open(
+            &path_str,
+            vec![9],
+            Some("EPSG:4326".to_string()),
+            None,
+            None,
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+        assert!(rows.len() > 1, "expected multiple cells at res 9");
+        let total: f64 = rows.iter().map(|r| r.count).sum();
+        assert_eq!(total, 1024.0);
+        assert!(
+            rows.iter().all(|r| r.count.fract() == 0.0),
+            "expected whole-pixel counts from assign_centers: {:?}",
+            rows.iter().map(|r| r.count).collect::<Vec<_>>()
+        );
+
+        let cat_rows: Vec<PgCategoricalRow> = PgCategoricalSrf::open(
+            &path_str,
+            vec![9],
+            Some("EPSG:4326".to_string()),
+            None,
+            None,
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+        assert_eq!(cat_rows.len(), rows.len());
+        let cat_total: f64 = cat_rows.iter().map(|r| r.total_count).sum();
+        assert_eq!(cat_total, 1024.0);
+        assert!(cat_rows.iter().all(|r| r.total_count.fract() == 0.0));
     }
 }

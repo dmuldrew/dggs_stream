@@ -19,20 +19,26 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::aggregator::quantiles::QuantileSketch;
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 fn streaming(c: &mut Criterion) {
     let (_file, path) = helpers::TestGeoTiffBuilder::new(256, 256)
         .create_f32_tempfile(|col, row| ((col + row) % 8) as f32);
     let mut group = c.benchmark_group("streaming");
     group.throughput(Throughput::Elements(256 * 256));
+    let cat_config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     for (name, config) in [
-        ("continuous", MultiResolutionConfig::single(8)),
+        (
+            "continuous",
+            MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters),
+        ),
         (
             "multiresolution",
-            MultiResolutionConfig::new(vec![6, 7, 8, 9]),
+            MultiResolutionConfig::new(vec![6, 7, 8, 9]).with_transfer(TransferMode::AssignCenters),
         ),
         ("supersampling", {
-            let mut config = MultiResolutionConfig::single(8);
+            let mut config =
+                MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
             config.sampling = SamplingPattern::rgss();
             config
         }),
@@ -54,9 +60,7 @@ fn streaming(c: &mut Criterion) {
     group.bench_function("categorical/256x256", |b| {
         b.iter(|| {
             let reader = GeoTiffStreamReader::open(&path).unwrap();
-            let mut stream =
-                MultiCategoricalHorizonStreamer::new(reader, &MultiResolutionConfig::single(8))
-                    .unwrap();
+            let mut stream = MultiCategoricalHorizonStreamer::new(reader, &cat_config).unwrap();
             loop {
                 let batch = stream.fetch_next_batch(32).unwrap();
                 if batch.is_empty() {
@@ -217,7 +221,8 @@ fn pruning(c: &mut Criterion) {
             ("disjoint_first", OverlapRule::First, None),
             ("disjoint_average", OverlapRule::Average, None),
         ] {
-            let mut config = MultiResolutionConfig::single(7);
+            let mut config =
+                MultiResolutionConfig::single(7).with_transfer(TransferMode::AssignCenters);
             config.aggregation_workers = Some(1);
             config.decode_workers = 1;
             config.bbox = bbox;
@@ -315,7 +320,9 @@ fn grids(c: &mut Criterion) {
 
     for grid in GridKind::ALL {
         let res = area_matched_resolution(grid, target_area);
-        let mut config = MultiResolutionConfig::single(res).with_grid(grid);
+        let mut config = MultiResolutionConfig::single(res)
+            .with_grid(grid)
+            .with_transfer(TransferMode::AssignCenters);
         config.aggregation_workers = Some(1);
         config.decode_workers = 1;
 
@@ -397,7 +404,7 @@ fn transfer(c: &mut Criterion) {
 
     // Ground-area overlay over the same pixels: ellipsoidal span areas on top of
     // weighted overlay's clipping.
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.aggregation_workers = Some(1);
     config.decode_workers = 1;
     config.transfer = TransferMode::OVERLAY;
@@ -613,7 +620,7 @@ fn codecs(c: &mut Criterion) {
     let mut group = c.benchmark_group("codecs");
     group.throughput(Throughput::Elements(256 * 256));
 
-    let mut config = MultiResolutionConfig::single(8);
+    let mut config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config.aggregation_workers = Some(1);
     config.decode_workers = 1;
 
@@ -714,7 +721,7 @@ fn remote(c: &mut Criterion) {
     let requests = Arc::new(AtomicUsize::new(0));
     let factory = support::memory_source_factory(Arc::clone(&cog_bytes), Arc::clone(&requests));
     let remote_path = Path::new("https://bench.invalid/tiled.tif");
-    let mut cfg = MultiResolutionConfig::single(8);
+    let mut cfg = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     cfg.aggregation_workers = Some(1);
     cfg.decode_workers = 1;
     cfg.fetch_workers = 2;
@@ -793,7 +800,7 @@ fn sinks(c: &mut Criterion) {
     let single_pq = out_dir.path().join("single.parquet");
     let mb_pq = out_dir.path().join("multiband.parquet");
 
-    let mut cfg = MultiResolutionConfig::single(9);
+    let mut cfg = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
     cfg.aggregation_workers = Some(1);
     cfg.decode_workers = 1;
     let pq_cfg = ParquetExportConfig {
