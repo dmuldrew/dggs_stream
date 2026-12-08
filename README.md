@@ -101,6 +101,14 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
+The same Kauai elevation on each grid, extruded in 3D:
+
+![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](assets/viewer_grid_compare_still.webp)
+
+*One raster, one camera, four pyramids: H3 resolutions 6–10 and A5, S2 and HEALPix resolutions 11–16, built with `dggs-stream-cli pmtiles --grid` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md). A5, S2 and HEALPix serve resolution n at zoom n, so at a given zoom their cells differ in size from H3's and from each other's by up to about 3×: at zoom 12, 292 H3, 782 A5, 275 S2 and 632 HEALPix cells cover Kauai. See [Grids](docs/grids.md).*
+
+*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. [How to record it](pmtiles_viewer/README.md#recording-the-previews).*
+
 **Which one should I use?**
 
 - **H3: the default.** Use it when you'll join with data that is already H3-indexed, since Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all speak it. Use it too when neighbours matter, such as distance bands, flows or "the cells around this one", because all six neighbours are the same distance away.
@@ -328,6 +336,10 @@ let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmti
 
 Upload `landcover_canopy.pmtiles` to S3, R2, or GitHub Pages, open it in MapLibre GL JS, and zoom from state level to city block.
 
+<img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
+
+The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid of Kauai elevation from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover; the same raster on [all four grids side by side](#choosing-a-grid) is above. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
+
 A web map needs tiles at every zoom level — from hemispheric overview down to street-level detail. dggs_stream builds this entire multi-resolution pyramid in a single pass over the raster, aggregating pixels simultaneously across all requested H3 resolutions. See [PMTiles & Multi-Resolution](docs/pmtiles.md) for the full deep dive.
 
 ### Design Principles
@@ -367,7 +379,11 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
   is fully read, and a `LIMIT` can stop the scan early.
 - **Memory stays within a budget.** If the active cells outgrow the aggregation
   budget (64 MiB by default), partial results spill to temporary files on disk and are
-  merged at the end.
+  merged at the end. On a 36-tile block of the 30 m Copernicus DEM, the raster grows 36×
+  while the scan's peak heap grows 2.5×, to 156 MiB
+  ([how it was measured](docs/engineering.md#measured-memory)).
+
+  <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
 - **Some inputs wait for the end.** After a spill, and for projections whose chunk bounds
   can't be certified (many PROJ-string projections, Albers chunks near the cone apex), the scanner
   can't prove a cell is finished, so cells are held until the whole file is read.

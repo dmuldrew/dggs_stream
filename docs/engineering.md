@@ -61,6 +61,23 @@ limit, compaction output is deterministic and its memory is unbounded. Decoded c
 separate budget (`decode_budget_bytes`, default 256 MiB). Output and runtime
 overhead also use RAM.
 
+#### Measured memory
+
+![Left: peak heap of `dggs-stream-cli ipc -r 9` on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM GLO-30 tiles over Colorado (62, 122, 149 and 156 MiB) against the decompressed raster size (49 to 1780 MiB). Right: the heap over time for the 36-tile scan, rising quickly and levelling off with a peak of 156 MiB.](../assets/memory_profile.svg)
+
+The heap is the process's anonymous resident memory (`RssAnon`), sampled every 20 ms;
+pages of the memory-mapped input are not counted. Each point is the median of three
+runs on one square GeoTIFF merged from 1, 2×2, 4×4 or 6×6 tiles. A mosaic of 36 separate
+files currently peaks higher, because per-file decode state is held until the scan ends.
+
+```bash
+python3 benchmarks/benchmark_memory.py --build   # downloads 36 tiles (1.3 GB), merges them (1.9 GB)
+python3 benchmarks/benchmark_memory.py --runs 3  # writes benchmarks/results/memory_profile.json
+python3 scripts/generate_memory_figure.py        # writes assets/memory_profile.svg
+```
+
+*Copernicus DEM GLO-30: © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
+
 Each resolution's horizon map may use a quarter of the aggregation budget divided by
 the number of resolutions before it spills. Cells are evicted between batches, so a
 map holds at least one batch of cells. A batch is about one worker window per map set
