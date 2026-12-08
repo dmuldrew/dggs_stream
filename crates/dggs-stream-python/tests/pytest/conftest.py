@@ -136,6 +136,28 @@ def sort(df):
     return df.sort("h3_index")
 
 
+def sort_cells(df):
+    keys = [k for k in ("resolution", "h3_index", "category") if k in df.columns]
+    return df.sort(keys)
+
+
+def assert_frames_close(got, expected):
+    """Equal rows, floats compared to 1e-12: narrowing resolutions, filtering in the
+    engine or projecting columns changes the floating-point summation order of overlay
+    weights, not the values."""
+    import polars as pl
+
+    got, expected = sort_cells(got), sort_cells(expected)
+    assert got.columns == expected.columns
+    assert got.height == expected.height
+    for name in expected.columns:
+        a, b = expected[name].to_list(), got[name].to_list()
+        if expected[name].dtype == pl.Float64:
+            assert b == pytest.approx(a, rel=1e-12, abs=1e-12, nan_ok=True), name
+        else:
+            assert b == a, name
+
+
 @pytest.fixture(scope="session")
 def dggs_stream():
     import dggs_stream

@@ -184,9 +184,8 @@ impl PyRasterScanner {
         Ok(ArrowSchema::from_column_schema(&schema))
     }
 
-    /// Open the streaming [`RecordBatch`] iterator for this scan.
-    pub fn batch_iter(&self) -> Result<(Arc<ColumnSchema>, BatchIter)> {
-        let paths = resolve_raster_sources(&self.config.path)?;
+    /// The core configuration this scan runs with, `transfer` still as requested.
+    fn multi_resolution_config(&self) -> Result<MultiResolutionConfig> {
         let mut mr_cfg = MultiResolutionConfig::new_or_default(self.config.resolutions.clone());
         mr_cfg.custom_crs = self.config.crs.clone();
         mr_cfg.custom_nodata = self.config.nodata;
@@ -215,6 +214,27 @@ impl PyRasterScanner {
         }
         .apply(&mut mr_cfg);
         self.config.apply_cell_options(&mut mr_cfg);
+        Ok(mr_cfg)
+    }
+
+    /// The transfer mode this scan runs with: `transfer` as requested, or what `auto`
+    /// resolves to for this raster and these options (`"assign_centers"`,
+    /// `"interpolate"` or `"overlay"`). Reads only the raster's header.
+    pub fn resolved_transfer(&self) -> Result<&'static str> {
+        let paths = resolve_raster_sources(&self.config.path)?;
+        let cfg = self.multi_resolution_config()?;
+        let mode = if cfg.transfer.is_auto() {
+            self.resolve_auto_transfer(&paths, &cfg)
+        } else {
+            cfg.transfer
+        };
+        Ok(mode.as_str())
+    }
+
+    /// Open the streaming [`RecordBatch`] iterator for this scan.
+    pub fn batch_iter(&self) -> Result<(Arc<ColumnSchema>, BatchIter)> {
+        let paths = resolve_raster_sources(&self.config.path)?;
+        let mut mr_cfg = self.multi_resolution_config()?;
         // `decode_budget_mb` bounds decoded chunks in every transfer mode. The aggregation
         // budget belongs to the centre-assignment kernel alone, so refuse it with any other
         // mode rather than ignore it, resolving `auto` first: its choice depends on the

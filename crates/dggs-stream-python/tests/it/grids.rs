@@ -209,22 +209,26 @@ fn budgets_follow_the_transfer_mode_auto_resolves_to() {
         auto.keys().collect::<Vec<_>>(),
         centres.keys().collect::<Vec<_>>()
     );
-    let (auto, centres) = (rows(&auto), rows(&centres));
-    assert!(!centres.is_empty());
-    assert_eq!(auto.len(), centres.len());
-    for (a, c) in auto.iter().flatten().zip(centres.iter().flatten()) {
-        match (a.as_f64(), c.as_f64()) {
-            (Some(x), Some(y)) => assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "{x} {y}"),
-            _ => assert_eq!(a, c),
+    let assert_rows_close = |got: &[Vec<serde_json::Value>], want: &[Vec<serde_json::Value>]| {
+        assert!(!want.is_empty());
+        assert_eq!(got.len(), want.len());
+        for (a, c) in got.iter().flatten().zip(want.iter().flatten()) {
+            match (a.as_f64(), c.as_f64()) {
+                (Some(x), Some(y)) => {
+                    assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "{x} {y}")
+                }
+                _ => assert_eq!(a, c),
+            }
         }
-    }
+    };
+    assert_rows_close(&rows(&auto), &rows(&centres));
 
     // `strict_transforms` forces `auto` -> `assign_centers` before checking `aggregation_budget_mb`.
     let strict_auto =
         scan_json_with_strict(&tif, "9", true, c"{\"aggregation_budget_mb\":1}").unwrap();
     let explicit_centres =
         scan_json_with_strict(&tif, "9", true, c"{\"transfer\":\"assign_centers\"}").unwrap();
-    assert_eq!(rows(&strict_auto), rows(&explicit_centres));
+    assert_rows_close(&rows(&strict_auto), &rows(&explicit_centres));
 
     // `grid` is likewise applied before probing `auto`: at res 15 on `gradient_tif`,
     // H3 cells are sub-pixel (`interpolate`) while S2 cells are larger than pixels (`overlay`).

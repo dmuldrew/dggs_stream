@@ -14,7 +14,16 @@ import pytest
 pl = pytest.importorskip("polars")
 pytest.importorskip("pyarrow")
 
-from conftest import ORIGIN, PIXEL, RES, frame, pixel_cells, sort, write_geotiff  # noqa: E402
+from conftest import (  # noqa: E402
+    ORIGIN,
+    PIXEL,
+    RES,
+    assert_frames_close,
+    frame,
+    pixel_cells,
+    sort,
+    write_geotiff,
+)
 
 W, H = 32, 24
 
@@ -424,3 +433,30 @@ def test_decode_budget_limits_prefetched_strips(dggs_stream, tmp_path, dtype):
     report = dggs_stream.profile_raster(path, 4, decode_budget_mb=1)
     assert report["rows"] > 0
     assert report["profile"]["peak_decoded_bytes"] == 1024 * 1024
+
+
+# `auto` (the default `transfer`) on the 0.0005° gradient pixels (about 2,400 m²): what
+# each scan resolves to, checked as the rows an explicit mode gives.
+@pytest.mark.parametrize(
+    "resolutions, kwargs, mode",
+    [
+        (RES, {}, "overlay"),  # cells larger than a pixel
+        (12, {}, "interpolate"),  # cells finer than a pixel
+        ([RES, 12], {}, "overlay"),  # a span across 1:1
+        (RES, {"strict_transforms": True}, "assign_centers"),
+        (RES, {"sampling": "rgss"}, "assign_centers"),  # sub-pixel sampling
+    ],
+)
+def test_default_transfer_is_auto(dggs_stream, gradient_tif, resolutions, kwargs, mode):
+    default = dggs_stream.read_raster(gradient_tif, resolutions, **kwargs)
+    assert default.height > 0
+    assert_frames_close(default, dggs_stream.read_raster(gradient_tif, resolutions, transfer="auto", **kwargs))
+    assert_frames_close(default, dggs_stream.read_raster(gradient_tif, resolutions, transfer=mode, **kwargs))
+
+
+def test_default_categorical_transfer_overlays(dggs_stream, classes_tif):
+    default = dggs_stream.read_raster(classes_tif, RES, categorical=True)
+    assert default.height > 0
+    assert_frames_close(
+        default, dggs_stream.read_raster(classes_tif, RES, categorical=True, transfer="overlay")
+    )
