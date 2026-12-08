@@ -101,6 +101,16 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
+The same Kauai elevation on each grid:
+
+<img src="assets/viewer_grid_compare.webp" width="1000" alt="The same Kauai elevation filmed on four grids in step: H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds, from the west of the island down to fine cells over Waimea Canyon and back out into 3D columns.">
+
+![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](assets/viewer_grid_compare_still.webp)
+
+*One raster, one camera, four pyramids: H3 resolutions 6–10 and A5, S2 and HEALPix resolutions 11–16, built with `dggs-stream-cli pmtiles --grid` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md). A5, S2 and HEALPix serve resolution n at zoom n, so at a given zoom their cells differ in size from H3's and from each other's by up to about 3×: at zoom 12, 292 H3, 782 A5, 275 S2 and 632 HEALPix cells cover Kauai. See [Grids](docs/grids.md).*
+
+*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. [How to record it](pmtiles_viewer/README.md#recording-the-previews).*
+
 **Which one should I use?**
 
 - **H3: the default.** Use it when you'll join with data that is already H3-indexed, since Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all speak it. Use it too when neighbours matter, such as distance bands, flows or "the cells around this one", because all six neighbours are the same distance away.
@@ -330,7 +340,7 @@ Upload `landcover_canopy.pmtiles` to S3, R2, or GitHub Pages, open it in MapLibr
 
 <img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid of Kauai elevation from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover; the same archive on [all four grids side by side](pmtiles_viewer/README.md#the-four-grids-side-by-side) is in the viewer's README. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
+The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid of Kauai elevation from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover; the same raster on [all four grids side by side](#choosing-a-grid) is above. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
 
 A web map needs tiles at every zoom level — from hemispheric overview down to street-level detail. dggs_stream builds this entire multi-resolution pyramid in a single pass over the raster, aggregating pixels simultaneously across all requested H3 resolutions. See [PMTiles & Multi-Resolution](docs/pmtiles.md) for the full deep dive.
 
