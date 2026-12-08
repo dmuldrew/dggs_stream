@@ -332,8 +332,12 @@ fn test_categorical_mosaic_with_overlap() {
     );
 
     let total_count: f64 = records.iter().map(|r| r.accumulator.total_count).sum();
-    // 50 x 30 = 1500 unique pixels
-    assert_eq!(total_count as u64, 1500);
+    // 50 x 30 = 1500 unique pixels. Transfer "auto" overlays, summing fractional pixel
+    // weights, so allow rounding error.
+    assert!(
+        (total_count - 1500.0).abs() <= 1e-12 * 1500.0,
+        "expected 1500 pixels, got {total_count}"
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
