@@ -230,8 +230,8 @@ pmtiles_viewer/              # MapLibre GL JS + PMTiles Studio Web Viewer
 ├── server.py                # Python HTTP Range & CORS server
 └── debug/                   # Headless browser test (Playwright + Chromium)
     ├── test.js              # Loads the viewer on the fixture and checks it renders
-    ├── make_fixture.py      # Regenerates fixtures/terrain.pmtiles with the CLI
-    └── fixtures/            # Small committed PMTiles archive
+    ├── make_fixture.py      # Regenerates the fixtures/ archives with the CLI
+    └── fixtures/            # Small committed PMTiles archives
 ```
 
 ## How to Contribute

@@ -5,6 +5,10 @@
 
 pub(crate) const CELL_LAYER_ID: &str = "dggs_cells";
 pub(crate) const CELLS_OVER_TILE_CAP: &str = "cells_over_tile_cap";
+/// Metadata key of the raster tilers' data extent, `[min_lon, min_lat, max_lon,
+/// max_lat]` over the requested-resolution cells (`min_lon > max_lon` across the
+/// antimeridian). The header bounds also cover the low zooms' coarse parent cells.
+pub(crate) const DATA_BOUNDS: &str = "data_bounds";
 
 pub mod external_export;
 pub mod features;

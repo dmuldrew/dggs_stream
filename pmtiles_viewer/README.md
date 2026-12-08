@@ -166,7 +166,7 @@ node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.
 | Option | Default | Purpose |
 |---|---|---|
 | `--file` | `showcase/kauai_dem_h3.pmtiles` | Archive path under the repository root |
-| `--bbox` | the archive header's bounds | Opening view, `minLon,minLat,maxLon,maxLat`. Pass it for small archives: the header's bounds include the coarse parent cells of low zooms |
+| `--bbox` | the archive's data extent | Opening view, `minLon,minLat,maxLon,maxLat`. Defaults to the archive's `data_bounds` metadata (its header bounds when absent), so pass it only to frame a different view |
 | `--focus` | centre of `--bbox` | `lon,lat` the camera zooms into and hovers |
 | `--height` | the studio's slider (250×) | 3D extrusion multiplier; values below the slider's minimum of 10 are allowed (Kauai uses 3) |
 | `--preset` | none | Built-in class labels and palette for a categorical archive: `worldcover`, `nlcd`, `landfire_fbfm40` or `corine` |
@@ -191,12 +191,12 @@ pmtiles_viewer/
 └── debug/            # Headless browser test and preview recorder
     ├── README.md     # How to run them
     ├── harness.js    # Shared: serves the repo and opens the viewer offline
-    ├── test.js       # Playwright test: loads the viewer on the fixture archive
+    ├── test.js       # Playwright test: loads the viewer on the fixture archives
     ├── capture.js    # Records the animated WebP and triptych previews
     ├── compare.js    # Records the four-grid comparison
     ├── ladder.js     # Records one view per pyramid level
-    ├── make_fixture.py   # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── make_fixture.py   # Regenerates the fixtures/ archives with the CLI
     ├── make_showcase.py  # Downloads Kauai DEM and WorldCover, builds the archives the recorders film
-    ├── fixtures/     # Small committed PMTiles archive
+    ├── fixtures/     # Small committed PMTiles archives
     └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```

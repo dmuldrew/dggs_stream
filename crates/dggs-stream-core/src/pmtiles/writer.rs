@@ -248,6 +248,8 @@ pub struct PmtilesWriter {
     min_lat: f64,
     max_lon: f64,
     max_lat: f64,
+    /// Header center `(lon, lat)`; the bounds' midpoint when `None`.
+    center: Option<(f64, f64)>,
     metadata_json: String,
 }
 
@@ -287,8 +289,15 @@ impl PmtilesWriter {
             min_lat: bbox[1],
             max_lon: bbox[2],
             max_lat: bbox[3],
+            center: None,
             metadata_json,
         })
+    }
+
+    /// Set the header center `(lon, lat)` instead of the bounds' midpoint, for
+    /// archives whose bounds are wider than the data they open on.
+    pub fn set_center(&mut self, lon: f64, lat: f64) {
+        self.center = Some((lon, lat));
     }
 
     /// Update bounding box and metadata JSON before finalizing
@@ -409,13 +418,15 @@ impl PmtilesWriter {
         let tile_contents_count = self.entries.len() as u64;
 
         let center_zoom = (self.min_zoom + self.max_zoom) / 2;
-        let center_lon = if self.min_lon <= self.max_lon {
-            (self.min_lon + self.max_lon) / 2.0
-        } else {
-            let span = (180.0 - self.min_lon) + (self.max_lon + 180.0);
-            crate::crs::transformer::wrap_lon(self.min_lon + span * 0.5)
-        };
-        let center_lat = (self.min_lat + self.max_lat) / 2.0;
+        let (center_lon, center_lat) = self.center.unwrap_or_else(|| {
+            let lon = if self.min_lon <= self.max_lon {
+                (self.min_lon + self.max_lon) / 2.0
+            } else {
+                let span = (180.0 - self.min_lon) + (self.max_lon + 180.0);
+                crate::crs::transformer::wrap_lon(self.min_lon + span * 0.5)
+            };
+            (lon, (self.min_lat + self.max_lat) / 2.0)
+        });
         // PMTiles/TileJSON consumers expect west <= east. Preserve the wrapped
         // midpoint above, but conservatively cover both dateline pieces here.
         let (header_min_lon, header_max_lon) = if self.min_lon <= self.max_lon {
