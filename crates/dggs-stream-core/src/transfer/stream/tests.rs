@@ -2159,64 +2159,18 @@ fn sliced_parallel_cell_fill_matches_pre_349_fill() {
 
 #[test]
 fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full_width() {
-    use tiff::encoder::TiffEncoder;
-    use tiff::tags::Tag;
-
     // 128x64 f32 tiled as 16x16 (8 chunks across x 4 chunk rows = 32 chunks, 1 KiB/chunk).
     // One full chunk row is 8 KiB; a 4 KiB budget forces horizontal column bands so parallel
     // prefetch stays enabled, peak decoded bytes stay within budget, every chunk is decoded
     // once, and cells straddling vertical/horizontal seams match full-width output exactly.
     let (width, height, tile_dim) = (128u32, 64u32, 16u32);
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
-    let mut ifd = encoder.image_directory().unwrap();
-    let mut offsets = Vec::new();
-    let mut counts = Vec::new();
-    for cr in 0..(height / tile_dim) {
-        for cc in 0..(width / tile_dim) {
-            let mut payload = Vec::with_capacity((tile_dim * tile_dim * 4) as usize);
-            for lr in 0..tile_dim {
-                for lc in 0..tile_dim {
-                    let r = cr * tile_dim + lr;
-                    let c = cc * tile_dim + lc;
-                    let v = if cr == 0 && cc == 3 {
-                        -9999.0f32
-                    } else {
-                        ((r * 7 + c * 3) % 29 + 1) as f32
-                    };
-                    payload.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-            offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
-            counts.push(u32::try_from(payload.len()).unwrap());
+    let file = tiled_f32_geotiff(width, height, tile_dim, (-122.5, 37.85), |r, c| {
+        if r / tile_dim == 0 && c / tile_dim == 3 {
+            -9999.0
+        } else {
+            ((r * 7 + c * 3) % 29 + 1) as f32
         }
-    }
-    ifd.write_tag(Tag::ImageWidth, width).unwrap();
-    ifd.write_tag(Tag::ImageLength, height).unwrap();
-    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
-    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
-    ifd.write_tag(Tag::Compression, 1u16).unwrap();
-    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
-    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
-    ifd.write_tag(Tag::TileWidth, tile_dim).unwrap();
-    ifd.write_tag(Tag::TileLength, tile_dim).unwrap();
-    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
-    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
-        .unwrap();
-    ifd.write_tag(
-        Tag::GeoKeyDirectoryTag,
-        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
-    )
-    .unwrap();
-    ifd.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
-        .unwrap();
-    ifd.write_tag(
-        Tag::ModelTiepointTag,
-        &[0.0f64, 0.0, 0.0, -122.5, 37.85, 0.0][..],
-    )
-    .unwrap();
-    ifd.write_tag(Tag::Unknown(42113), "-9999").unwrap();
-    ifd.finish().unwrap();
+    });
 
     let reader = GeoTiffStreamReader::open(file.path()).unwrap();
     let chunk_bytes = reader.decoded_chunk_bytes();
@@ -2309,12 +2263,9 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         );
     }
 
-    // Scans that keep cells pending (coverage filter) or whose inclusive mean bounds
-    // depend on reduction order keep full-width blocks even under a tight budget.
+    // Inclusive mean bounds depend on reduction order: they keep full-width blocks.
     for tweak in [
-        (|c: &mut MultiResolutionConfig| c.valid_coverage_threshold = Some(0.5))
-            as fn(&mut MultiResolutionConfig),
-        |c| c.min_mean = Some(1.0),
+        (|c: &mut MultiResolutionConfig| c.min_mean = Some(1.0)) as fn(&mut MultiResolutionConfig),
         |c| c.max_mean = Some(100.0),
     ] {
         let mut cfg = tight_cfg.clone();
@@ -2323,9 +2274,56 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         let stream = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
         assert!(
             stream.blocks.iter().all(|b| b.cols.len() == width as usize),
-            "filtered scans must not split column bands"
+            "mean-filtered scans must not split column bands"
         );
     }
+
+    // A coverage filter keeps every cell pending, yet column bands still finish cells
+    // band by band: output matches the full-width plan and the pending set stays small.
+    let run = |cfg: &MultiResolutionConfig| {
+        let mut s = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
+        let (mut out, mut peak) = (BTreeMap::new(), 0usize);
+        while s.next_block < s.blocks.len() {
+            s.process_next().unwrap();
+            peak = peak.max(s.pending.iter().map(HashMap::len).sum());
+            while let Some((res, id, acc)) = s.output.pop_front() {
+                assert!(out.insert((res, id), acc).is_none());
+            }
+        }
+        assert!(s.pending.iter().all(HashMap::is_empty));
+        let banded = s.blocks.iter().any(|b| b.cols.len() < width as usize);
+        (out, peak, banded)
+    };
+    let mut cov_base = base_cfg.clone();
+    cov_base.valid_coverage_threshold = Some(0.5);
+    let mut cov_tight = tight_cfg.clone();
+    cov_tight.profile = None;
+    cov_tight.valid_coverage_threshold = Some(0.5);
+    let (want, _, _) = run(&cov_base);
+    let (got, peak, banded) = run(&cov_tight);
+    assert!(
+        banded,
+        "a coverage filter no longer forces full-width blocks"
+    );
+    assert!(want.keys().eq(got.keys()));
+    for (key, w) in &want {
+        let g = &got[key];
+        assert!((g.count - w.count).abs() < 1e-9, "{key:?}");
+        assert!(
+            (g.sum - w.sum).abs() < 1e-7 * w.sum.abs().max(1.0),
+            "{key:?}"
+        );
+    }
+    eprintln!(
+        "coverage-filtered banded scan: peak pending {peak} of {} cells",
+        got.len()
+    );
+    // Row-only completion peaks above 4,700 here; column-aware completion near 340.
+    assert!(
+        peak * 10 < got.len(),
+        "peak pending {peak} of {}",
+        got.len()
+    );
 
     // The precomputed block layout matches a direct scan of the plan.
     let banded = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
@@ -2607,4 +2605,144 @@ fn run_serialize_honours_aggregation_workers() {
     // Already inside Rayon: never nest.
     let nested = stream(None);
     rayon::scope(|_| assert_eq!(probe(&nested), (false, true)));
+}
+
+/// An uncompressed EPSG:4326 float GeoTIFF tiled as `tile_dim` squares, with 0.002 deg
+/// pixels from `origin` (west, north) and GDAL NoData -9999.
+fn tiled_f32_geotiff(
+    width: u32,
+    height: u32,
+    tile_dim: u32,
+    origin: (f64, f64),
+    value: impl Fn(u32, u32) -> f32,
+) -> tempfile::NamedTempFile {
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file_mut()).unwrap();
+    let mut ifd = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for cr in 0..(height / tile_dim) {
+        for cc in 0..(width / tile_dim) {
+            let mut payload = Vec::with_capacity((tile_dim * tile_dim * 4) as usize);
+            for lr in 0..tile_dim {
+                for lc in 0..tile_dim {
+                    let v = value(cr * tile_dim + lr, cc * tile_dim + lc);
+                    payload.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            offsets.push(u32::try_from(ifd.write_data(payload.as_slice()).unwrap()).unwrap());
+            counts.push(u32::try_from(payload.len()).unwrap());
+        }
+    }
+    ifd.write_tag(Tag::ImageWidth, width).unwrap();
+    ifd.write_tag(Tag::ImageLength, height).unwrap();
+    ifd.write_tag(Tag::BitsPerSample, 32u16).unwrap();
+    ifd.write_tag(Tag::SampleFormat, 3u16).unwrap();
+    ifd.write_tag(Tag::Compression, 1u16).unwrap();
+    ifd.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    ifd.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    ifd.write_tag(Tag::TileWidth, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileLength, tile_dim).unwrap();
+    ifd.write_tag(Tag::TileOffsets, offsets.as_slice()).unwrap();
+    ifd.write_tag(Tag::TileByteCounts, counts.as_slice())
+        .unwrap();
+    ifd.write_tag(
+        Tag::GeoKeyDirectoryTag,
+        &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::ModelPixelScaleTag, &[0.002f64, 0.002, 0.0][..])
+        .unwrap();
+    ifd.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0f64, 0.0, 0.0, origin.0, origin.1, 0.0][..],
+    )
+    .unwrap();
+    ifd.write_tag(Tag::Unknown(42113), "-9999").unwrap();
+    ifd.finish().unwrap();
+    file
+}
+
+/// Column bands finish cells by their own columns, so scans that cannot emit directly
+/// (coverage filter, nested rollup of S2/HEALPix classes, several tiles) may split too
+/// and still match the full-width plan cell for cell.
+#[test]
+fn column_banded_overlays_match_full_width_without_direct_emission() {
+    let (width, height, tile_dim) = (128u32, 48u32, 16u32);
+    let value = |r: u32, c: u32| ((r * 5 + c * 11) % 7 + 1) as f32;
+    let west = tiled_f32_geotiff(width, height, tile_dim, (-122.5, 37.85), value);
+    let east = tiled_f32_geotiff(width, height, tile_dim, (-122.244, 37.85), value);
+    let single = Arc::new(
+        MosaicReader::from_single_reader(
+            GeoTiffStreamReader::open(west.path()).unwrap(),
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let paths = [west.path().to_owned(), east.path().to_owned()];
+    let pair = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
+    let chunk_bytes = (tile_dim * tile_dim * 4) as usize;
+
+    fn drain<A: TransferAccumulator>(
+        mosaic: &Arc<MosaicReader>,
+        cfg: &MultiResolutionConfig,
+    ) -> (BTreeMap<(u8, u64), A>, bool) {
+        let mut s = TransferStream::<A>::new(mosaic.clone(), cfg).unwrap();
+        let banded = s
+            .blocks
+            .iter()
+            .any(|b| b.cols.len() < s.mosaic.tiles[b.tile].reader.metadata.width as usize);
+        let mut out = BTreeMap::new();
+        while s
+            .drain_into(256, |_, res, id, acc| {
+                assert!(out.insert((res, id), acc).is_none(), "duplicate {id:x}");
+            })
+            .unwrap()
+            > 0
+        {}
+        (out, banded)
+    }
+
+    for grid in GridKind::ALL {
+        let fine = (0..=grid.max_resolution())
+            .find(|&r| grid.spec().max_cell_diameter_km(r) <= 0.6)
+            .unwrap();
+        let mut base = MultiResolutionConfig::new(vec![fine, fine - 1]);
+        base.grid = grid;
+        base.transfer = TransferMode::OVERLAY;
+        base.decode_budget_bytes = usize::MAX;
+        let mut tight = base.clone();
+        tight.decode_budget_bytes = 4 * chunk_bytes;
+        for mosaic in [&single, &pair] {
+            for coverage in [None, Some(0.5)] {
+                let (mut b, mut t) = (base.clone(), tight.clone());
+                b.valid_coverage_threshold = coverage;
+                t.valid_coverage_threshold = coverage;
+                let (want, _) = drain::<ContinuousAccumulator>(mosaic, &b);
+                let (got, banded) = drain::<ContinuousAccumulator>(mosaic, &t);
+                assert!(banded, "{grid:?} {coverage:?} tiles={}", mosaic.tiles.len());
+                assert!(want.keys().eq(got.keys()), "{grid:?} {coverage:?}");
+                for (key, w) in &want {
+                    let g = &got[key];
+                    assert!((g.count - w.count).abs() < 1e-9, "{grid:?} {key:?}");
+                    assert!((g.sum - w.sum).abs() < 1e-7 * w.sum.abs().max(1.0));
+                }
+            }
+            let (want, _) = drain::<CategoricalAccumulator>(mosaic, &base);
+            let (got, banded) = drain::<CategoricalAccumulator>(mosaic, &tight);
+            assert!(banded, "{grid:?} categorical");
+            assert!(want.keys().eq(got.keys()), "{grid:?} categorical");
+            for (key, w) in &want {
+                let g = &got[key];
+                assert!(
+                    (g.total_count - w.total_count).abs() < 1e-9,
+                    "{grid:?} {key:?}"
+                );
+                assert_eq!(g.majority().0, w.majority().0, "{grid:?} {key:?}");
+            }
+        }
+    }
 }
