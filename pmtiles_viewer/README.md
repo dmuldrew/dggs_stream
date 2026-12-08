@@ -191,12 +191,12 @@ pmtiles_viewer/
 └── debug/            # Headless browser test and preview recorder
     ├── README.md     # How to run them
     ├── harness.js    # Shared: serves the repo and opens the viewer offline
-    ├── test.js       # Playwright test: loads the viewer on the fixture archive
+    ├── test.js       # Playwright test: loads the viewer on the fixture archives
     ├── capture.js    # Records the animated WebP and triptych previews
     ├── compare.js    # Records the four-grid comparison
     ├── ladder.js     # Records one view per pyramid level
-    ├── make_fixture.py   # Regenerates fixtures/terrain.pmtiles with the CLI
+    ├── make_fixture.py   # Regenerates the fixtures/ archives with the CLI
     ├── make_showcase.py  # Downloads Kauai DEM and WorldCover, builds the archives the recorders film
-    ├── fixtures/     # Small committed PMTiles archive
+    ├── fixtures/     # Small committed PMTiles archives
     └── package.json  # NPM dependencies (playwright, maplibre-gl, pmtiles)
 ```

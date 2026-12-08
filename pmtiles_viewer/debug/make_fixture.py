@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Regenerate the viewer test fixture, `fixtures/terrain.pmtiles`.
+"""Regenerate the viewer test fixtures, `fixtures/terrain.pmtiles` and
+`fixtures/terrain_sparse.pmtiles`.
 
 Writes a small float32 GeoTIFF of synthetic terrain near San Francisco (EPSG:4326, one
-strip, standard library only) and converts it with the project CLI:
+strip, standard library only) and converts it with the project CLI. The sparse archive
+holds nonconsecutive resolutions, so it has no tiles at the zooms between their bands,
+including the zoom the raster's extent fits at:
 
     cargo build -p dggs-stream-cli
     python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
@@ -18,7 +21,11 @@ import tempfile
 SIDE = 256
 PIXEL = 0.0004  # degrees, about 35 m
 ORIGIN = (-122.52, 37.81)  # upper-left corner, lon/lat
-RESOLUTIONS = "7,8,9"
+FIXTURES = {
+    "terrain.pmtiles": "7,8,9",
+    # Tiles at zooms 0-9 and 14 only; the raster's extent fits at about zoom 11.
+    "terrain_sparse.pmtiles": "5,9",
+}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -72,12 +79,13 @@ def main():
         sys.exit(f"usage: {sys.argv[0]} <path to dggs-stream-cli>")
     cli = sys.argv[1]
     os.makedirs(os.path.join(HERE, "fixtures"), exist_ok=True)
-    output = os.path.join(HERE, "fixtures", "terrain.pmtiles")
     with tempfile.TemporaryDirectory() as tmp:
         tif = os.path.join(tmp, "terrain.tif")
         write_geotiff(tif)
-        subprocess.run([cli, "pmtiles", tif, "-r", RESOLUTIONS, "-o", output], check=True)
-    print(f"wrote {output} ({os.path.getsize(output)} bytes)")
+        for name, resolutions in FIXTURES.items():
+            output = os.path.join(HERE, "fixtures", name)
+            subprocess.run([cli, "pmtiles", tif, "-r", resolutions, "-o", output], check=True)
+            print(f"wrote {output} ({os.path.getsize(output)} bytes)")
 
 
 if __name__ == "__main__":
