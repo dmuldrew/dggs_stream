@@ -748,7 +748,15 @@ fn remote(c: &mut Criterion) {
         let reader = GeoTiffStreamReader::open(&server.url).unwrap();
         let (cells, counts, _) = drain_multiband(reader, &cfg, Bands::Selected(&[7, 2]));
         assert!(cells > 0);
-        assert_eq!(counts, vec![256.0 * 256.0, 256.0 * 256.0]);
+        // Transfer "auto" sums fractional pixel weights, so allow rounding error.
+        let expected = 256.0 * 256.0;
+        assert!(
+            counts.len() == 2
+                && counts
+                    .iter()
+                    .all(|c| (c - expected).abs() <= 1e-12 * expected),
+            "expected two band counts of {expected}, got {counts:?}"
+        );
         let http_reqs = server.requests.load(Ordering::SeqCst);
         assert_eq!(
             http_reqs, 3,
