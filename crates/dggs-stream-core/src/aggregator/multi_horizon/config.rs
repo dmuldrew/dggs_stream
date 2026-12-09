@@ -301,6 +301,8 @@ pub struct MultiResolutionConfig {
     /// Active aggregation budget in bytes (not a whole-process RSS limit).
     /// Includes table capacity and dynamic accumulator state; oversized individual states fail.
     pub aggregation_budget_bytes: usize,
+    /// Reject transfer kernels that would ignore a user-specified centre-assignment budget.
+    pub require_aggregation_budget: bool,
     /// Optional directory for automatically cleaned-up temporary aggregation runs.
     pub spill_directory: Option<std::path::PathBuf>,
     /// Decoded chunk ring and idle pool capacity (minimum 16).
@@ -437,6 +439,7 @@ impl MultiResolutionConfig {
     pub fn new(resolutions: Vec<u8>) -> Self {
         Self {
             aggregation_budget_bytes: 64 * 1024 * 1024,
+            require_aggregation_budget: false,
             spill_directory: None,
             prefetch_chunks: 16,
             decode_budget_bytes: 256 * 1024 * 1024,
@@ -469,7 +472,7 @@ impl MultiResolutionConfig {
             emit_nodata_value: None,
             decimals: None,
             profile: None,
-            transfer: crate::transfer::TransferMode::AssignCenters,
+            transfer: crate::transfer::TransferMode::Auto,
             auto_overview: false,
             valid_coverage_threshold: None,
             histogram: None,
@@ -496,6 +499,12 @@ impl MultiResolutionConfig {
     /// Builder helper to select the Discrete Global Grid System (H3, A5, S2 or HEALPix).
     pub fn with_grid(mut self, grid: GridKind) -> Self {
         self.grid = grid;
+        self
+    }
+
+    /// Builder helper to select the pixel-to-cell transfer mode.
+    pub fn with_transfer(mut self, transfer: crate::transfer::TransferMode) -> Self {
+        self.transfer = transfer;
         self
     }
 
@@ -569,12 +578,14 @@ impl MultiResolutionConfig {
             if self.transfer.is_auto()
                 && (self.should_compact_children()
                     || self.spectral_formula.is_some()
-                    || !self.sampling.is_single_point())
+                    || !self.sampling.is_single_point()
+                    || self.strict_transforms
+                    || self.auto_overview)
             {
                 return Err(DggsStreamError::InvalidParameter(
-                    "valid_coverage_threshold needs overlay, but compaction, a spectral formula \
-                     and sub-pixel sampling force center assignment; use transfer 'overlay' \
-                     without them or drop the threshold"
+                    "valid_coverage_threshold needs overlay, but compaction, a spectral formula, \
+                     sub-pixel sampling, strict transforms and auto overview force center \
+                     assignment; use transfer 'overlay' without them or drop the threshold"
                         .into(),
                 ));
             }

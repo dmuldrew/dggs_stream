@@ -10,6 +10,7 @@ use dggs_stream_core::pmtiles::mvt::{
 };
 use dggs_stream_core::pmtiles::tiler::PmtilesTiler;
 use dggs_stream_core::pmtiles::writer::{zxy_to_tile_id, PmtilesWriter};
+use dggs_stream_core::transfer::TransferMode;
 use flate2::read::GzDecoder;
 use std::fs::File;
 use std::io::Read;
@@ -1656,7 +1657,9 @@ fn raster_tiles_preserve_cell_ids_for_every_grid() {
         }
         for categorical in [false, true] {
             let output = dir.path().join("pixel.pmtiles");
-            let config = MultiResolutionConfig::single(10).with_grid(grid);
+            let config = MultiResolutionConfig::single(10)
+                .with_grid(grid)
+                .with_transfer(TransferMode::AssignCenters);
             let count = if categorical {
                 PmtilesTiler::process_categorical_geotiff_to_pmtiles(&tif, &output, config)
             } else {

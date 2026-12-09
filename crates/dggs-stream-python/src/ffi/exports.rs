@@ -97,7 +97,7 @@ struct PyExportOptions {
     nodata_policy: Option<String>,
     emit_nodata_value: Option<f64>,
     decimals: Option<i64>,
-    /// `assign_centers` (default), `interpolate`, `overlay` or `auto`.
+    /// `auto` (default), `assign_centers`, `interpolate` or `overlay`.
     transfer: Option<String>,
     interpolation: Option<String>,
     overlay_weighted: Option<bool>,

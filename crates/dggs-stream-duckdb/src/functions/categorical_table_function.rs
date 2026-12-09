@@ -8,8 +8,8 @@ use crate::aggregator::remap::CategoryRemapper;
 use crate::ffi::duckdb_c::*;
 use crate::ffi::get_vector_size;
 use crate::functions::bind_utils::{
-    add_named_parameters, BindHelper, ChunkWriter, CommonRasterParams, ConcurrentRecordQueue,
-    TableFunctionLocalData,
+    add_named_parameters, pad_cell_bbox_for_overlay, BindHelper, ChunkWriter, CommonRasterParams,
+    ConcurrentRecordQueue, TableFunctionLocalData,
 };
 use crate::functions::partition_functions::{
     drain_categorical, parse_partition_param, write_partial_state_column, ScanRow,
@@ -277,6 +277,12 @@ impl RasterTable for CategoricalTable {
         config.remapper = bind.remapper.clone();
         config.partition = bind.partition.clone();
         if bind.ground_area {
+            if bind.common.bbox_from_cell {
+                let mode = config
+                    .transfer
+                    .resolve_for_ground_area_categorical(&mosaic, &config);
+                pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
+            }
             let (projection, columns) = ground_area_projection(
                 projected_columns,
                 10,
@@ -302,6 +308,10 @@ impl RasterTable for CategoricalTable {
             config
                 .set_histogram(histogram.clone())
                 .map_err(|e| e.to_string())?;
+        }
+        if bind.common.bbox_from_cell {
+            let mode = config.transfer.resolve_for_mosaic(&mosaic, &config, true);
+            pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
         }
         let policy = config.output_policy();
 

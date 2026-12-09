@@ -10,7 +10,7 @@ pl = pytest.importorskip("polars")
 pytest.importorskip("pyarrow")
 pytest.importorskip("polars.io.plugins", reason="register_io_source needs polars >= 1.4")
 
-from conftest import RES, frame, sort  # noqa: E402
+from conftest import RES, assert_frames_close, frame, sort  # noqa: E402
 
 KEY = ["h3_index", "mean", "count"]
 POLARS = tuple(int(x) for x in pl.__version__.split(".")[:2])
@@ -26,17 +26,19 @@ def semi(df, keys):
 
 @pytest.fixture
 def scans(dggs_stream, monkeypatch):
-    """Records the arguments of every `RasterArrowStream` opened after the test clears it.
+    """Records the arguments of every `RasterArrowStream` the IO source reads batches from
+    after the test clears it.
 
-    Clear it between building the LazyFrame and collecting, so only the IO source's scans count.
+    Clear it between building the LazyFrame and collecting, so only the IO source's scans
+    count. Streams built only to resolve `transfer="auto"` read no batches and are left out.
     """
     calls = []
     original = dggs_stream.RasterArrowStream
 
     class Recording(original):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
+        def iter_batches(self, *args, **kwargs):
             calls.append({"columns": self.columns, "limit": self.limit})
+            return super().iter_batches(*args, **kwargs)
 
     monkeypatch.setattr(dggs_stream._scan, "RasterArrowStream", Recording)
     return calls
@@ -83,7 +85,7 @@ def test_columns_argument_limits_schema_and_scan(dggs_stream, gradient_tif, eage
 )
 def test_predicate_pushdown_matches_eager_filter(dggs_stream, gradient_tif, eager, predicate):
     out = dggs_stream.scan_raster(gradient_tif, RES).filter(predicate()).collect()
-    assert sort(out).equals(eager.filter(predicate()))
+    assert_frames_close(out, eager.filter(predicate()))
 
 
 def test_predicate_on_index_with_projection(dggs_stream, gradient_tif, eager):
@@ -123,7 +125,7 @@ def test_head_after_filter_counts_filtered_rows(dggs_stream, gradient_tif, eager
     want = eager.filter(predicate)
     out = dggs_stream.scan_raster(gradient_tif, RES).filter(predicate).head(n).collect()
     assert out.height == min(n, want.height)
-    assert sort(out).equals(semi(want, out))
+    assert_frames_close(out, semi(want, out))
 
 
 @pytest.mark.parametrize(

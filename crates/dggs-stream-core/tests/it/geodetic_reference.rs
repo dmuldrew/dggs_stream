@@ -26,6 +26,7 @@ use dggs_stream_core::encoding::{cell_to_wkb, WkbBuf, WKB_BUF_LEN};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::geotransform::GeoTransform;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
+use dggs_stream_core::transfer::TransferMode;
 
 // ---------------------------------------------------------------------------------------------
 // 1. Golden points vs PROJ
@@ -639,7 +640,8 @@ fn assert_coverage_and_no_duplicates_with_sampling(
     let expected = reference_counts_with_sampling(&tf, gt, width, height, resolutions, sampling);
 
     let reader = GeoTiffStreamReader::open(tif).unwrap();
-    let mut config = MultiResolutionConfig::new(resolutions.to_vec());
+    let mut config =
+        MultiResolutionConfig::new(resolutions.to_vec()).with_transfer(TransferMode::AssignCenters);
     config.custom_crs = Some(crs.to_string());
     config.sampling = sampling.clone();
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -1110,7 +1112,8 @@ fn coverage_mosaic_overlap_wgs84() {
     {
         let mosaic =
             Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::Cutline).unwrap());
-        let mut config = MultiResolutionConfig::new(vec![8]);
+        let mut config =
+            MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters);
         config.overlap_rule = OverlapRule::Cutline;
         let mut streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap();
 
@@ -1138,7 +1141,8 @@ fn coverage_mosaic_overlap_wgs84() {
     // 2. First (Tile 1 takes precedence in overlap)
     {
         let mosaic = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
-        let mut config = MultiResolutionConfig::new(vec![8]);
+        let mut config =
+            MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters);
         config.overlap_rule = OverlapRule::First;
         let mut streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap();
 
@@ -1183,7 +1187,8 @@ fn coverage_mosaic_overlap_wgs84() {
     {
         let mosaic =
             Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::Average).unwrap());
-        let mut config = MultiResolutionConfig::new(vec![8]);
+        let mut config =
+            MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters);
         config.overlap_rule = OverlapRule::Average;
         let mut streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &config).unwrap();
 
@@ -1825,7 +1830,7 @@ fn ground_area_scan_reads_crs_overrides_like_the_resolver() {
     assert!(batch_reader(vec![0, 2]).is_ok());
     let error = batch_reader(vec![0]).err().unwrap();
     assert!(error.to_string().contains("'resolution'"), "{error}");
-    config.transfer = dggs_stream_core::transfer::TransferMode::OVERLAY;
+    config.transfer = TransferMode::OVERLAY;
     let error = dggs_stream_core::transfer::scan_ground_area_overlay(open(), &config)
         .err()
         .unwrap();

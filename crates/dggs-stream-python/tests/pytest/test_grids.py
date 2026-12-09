@@ -64,7 +64,13 @@ def expected(dggs_stream, grid, width, height, value):
 
 @pytest.mark.parametrize("grid", GRIDS)
 def test_continuous_scan_matches_pixel_centres(dggs_stream, gradient_tif, grid):
-    df = frame(pa.table(dggs_stream.RasterArrowStream(gradient_tif, RES[grid], grid=grid)))
+    df = frame(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                gradient_tif, RES[grid], grid=grid, transfer="assign_centers"
+            )
+        )
+    )
     index, hex_ = f"{grid}_index", f"{grid}_hex"
     assert df.columns[:2] == [index, hex_]
     want = expected(dggs_stream, grid, 64, 48, gradient_value)
@@ -86,7 +92,12 @@ def test_categorical_scan_matches_pixel_centres(dggs_stream, classes_tif, grid, 
     df = frame(
         pa.table(
             dggs_stream.RasterArrowStream(
-                classes_tif, RES[grid], grid=grid, categorical=True, format=format
+                classes_tif,
+                RES[grid],
+                grid=grid,
+                categorical=True,
+                format=format,
+                transfer="assign_centers",
             )
         )
     )
@@ -171,7 +182,11 @@ def test_mean_filter_sees_rounded_means(dggs_stream, gradient_tif, grid):
 @pytest.mark.parametrize("grid,finest", [("h3", 15), ("a5", 30), ("s2", 30), ("healpix", 29)])
 def test_resolution_range_follows_the_grid(dggs_stream, gradient_tif, grid, finest):
     assert dggs_stream.GRIDS[grid] == finest
-    stream = dggs_stream.RasterArrowStream(gradient_tif, finest, grid=grid, limit=1)
+    # Centre assignment: at the finest resolution `auto` would interpolate tens of
+    # millions of sub-pixel cells and refuse the scan.
+    stream = dggs_stream.RasterArrowStream(
+        gradient_tif, finest, grid=grid, limit=1, transfer="assign_centers"
+    )
     assert frame(pa.table(stream)).height == 1
     with pytest.raises(RuntimeError, match=f"between 0 and {finest}"):
         pa.table(dggs_stream.RasterArrowStream(gradient_tif, finest + 1, grid=grid))
@@ -202,7 +217,13 @@ def test_partitions_merge_to_the_single_scan(dggs_stream, tmp_path, grid, catego
     resolutions = [RES[grid] - 1, RES[grid]]
     order = ["resolution", index]
     kwargs = dict(grid=grid, categorical=categorical)
-    single = frame(pa.table(dggs_stream.RasterArrowStream(tif, resolutions, **kwargs))).sort(order)
+    single = frame(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                tif, resolutions, transfer="assign_centers", **kwargs
+            )
+        )
+    ).sort(order)
     specs = dggs_stream.plan_partitions(tif, target_chunks=3)
     assert len(specs) > 1
     parts = [
@@ -351,8 +372,10 @@ def test_auto_resolution(dggs_stream, gradient_tif, classes_tif, tmp_path, grid)
     matched = dggs_stream.auto_resolution(gradient_tif, grid)
     finest = dggs_stream.GRIDS[grid]
     assert 0 < matched < finest
-    # 0.0005 degree pixels: the matched cells hold about one pixel each.
-    df = dggs_stream.scan_raster(gradient_tif, "auto", grid=grid).collect()
+    # 0.0005 degree pixels: the matched cells hold about one pixel each, each pixel
+    # counted once by centre assignment.
+    centres = {"transfer": "assign_centers"}
+    df = dggs_stream.scan_raster(gradient_tif, "auto", grid=grid, **centres).collect()
     assert df["resolution"].unique().to_list() == [matched]
     assert df["count"].sum() == 64 * 48
     assert 0.3 < 64 * 48 / df.height < 4.0
@@ -370,21 +393,22 @@ def test_auto_resolution(dggs_stream, gradient_tif, classes_tif, tmp_path, grid)
         ("auto+60", 60, finest),
     ]:
         assert dggs_stream.auto_resolution(gradient_tif, grid, offset=offset) == want
-        stream = dggs_stream.RasterArrowStream(gradient_tif, text, grid=grid, limit=1)
+        # `auto+60` is the finest resolution, which `auto` transfer would refuse.
+        stream = dggs_stream.RasterArrowStream(gradient_tif, text, grid=grid, limit=1, **centres)
         assert frame(pa.table(stream))["resolution"].to_list() == [want]
 
     # Categorical scans and the exporters take it too.
     cat = dggs_stream.read_raster(classes_tif, "auto", grid=grid, categorical=True)
     assert cat["resolution"].unique().to_list() == [dggs_stream.auto_resolution(classes_tif, grid)]
     out = tmp_path / "auto.parquet"
-    written = dggs_stream.raster_to_parquet(gradient_tif, out, "auto", grid=grid)
+    written = dggs_stream.raster_to_parquet(gradient_tif, out, "auto", grid=grid, **centres)
     assert written == df.height
     index = f"{grid}_index"
     assert set(pl.read_parquet(out)[index]) == set(df[index])
     assert dggs_stream.raster_to_pmtiles(gradient_tif, tmp_path / "auto.pmtiles", "auto-1", grid=grid) > 0
 
     # A filter on `resolution` still gives the right rows.
-    lazy = dggs_stream.scan_raster(gradient_tif, "auto", grid=grid)
+    lazy = dggs_stream.scan_raster(gradient_tif, "auto", grid=grid, **centres)
     assert lazy.filter(pl.col("resolution") == matched).collect().height == df.height
     assert lazy.filter(pl.col("resolution") == matched + 1).collect().height == 0
 
@@ -437,7 +461,9 @@ def test_nodata_policy_emit_and_decimals(dggs_stream, holes_tif, tmp_path, grid)
     empty = {cell for cell, values in want.items() if not values}
     assert 2 < len(empty) < len(want)
     scan = lambda **kw: (  # noqa: E731
-        dggs_stream.scan_raster(holes_tif, RES[grid], grid=grid, nodata=NODATA, **kw)
+        dggs_stream.scan_raster(
+            holes_tif, RES[grid], grid=grid, nodata=NODATA, transfer="assign_centers", **kw
+        )
         .collect()
         .sort(index)
     )
@@ -483,7 +509,12 @@ def test_nodata_policy_emit_and_decimals(dggs_stream, holes_tif, tmp_path, grid)
 
     # Filters still hold under emit (a count filter is applied by Polars, not pushed).
     lazy = dggs_stream.scan_raster(
-        holes_tif, RES[grid], grid=grid, nodata=NODATA, nodata_policy="emit"
+        holes_tif,
+        RES[grid],
+        grid=grid,
+        nodata=NODATA,
+        nodata_policy="emit",
+        transfer="assign_centers",
     )
     assert lazy.filter(pl.col("count") >= 1).collect().height == omit.height
     assert lazy.filter(pl.col("count") == 0).collect().height == len(empty)
@@ -492,7 +523,12 @@ def test_nodata_policy_emit_and_decimals(dggs_stream, holes_tif, tmp_path, grid)
     # The arrow stream carries the nulls too.
     table = pa.table(
         dggs_stream.RasterArrowStream(
-            holes_tif, RES[grid], grid=grid, nodata=NODATA, nodata_policy="emit"
+            holes_tif,
+            RES[grid],
+            grid=grid,
+            nodata=NODATA,
+            nodata_policy="emit",
+            transfer="assign_centers",
         )
     )
     assert table.column("mean").null_count == len(empty)
@@ -500,13 +536,24 @@ def test_nodata_policy_emit_and_decimals(dggs_stream, holes_tif, tmp_path, grid)
     # Exporters: Parquet writes NaN for a missing statistic.
     out = tmp_path / "emit.parquet"
     written = dggs_stream.raster_to_parquet(
-        holes_tif, out, RES[grid], grid=grid, nodata_policy="emit", decimals=1
+        holes_tif,
+        out,
+        RES[grid],
+        grid=grid,
+        nodata_policy="emit",
+        decimals=1,
+        transfer="assign_centers",
     )
     # The exporter has no `nodata=` override; the fixture declares none, so nothing is
     # NoData there and every cell has samples.
     assert written == len(want)
     assert dggs_stream.raster_to_pmtiles(
-        holes_tif, tmp_path / "emit.pmtiles", RES[grid], grid=grid, nodata_policy="emit"
+        holes_tif,
+        tmp_path / "emit.pmtiles",
+        RES[grid],
+        grid=grid,
+        nodata_policy="emit",
+        transfer="assign_centers",
     ) == len(want)
 
 
@@ -592,8 +639,9 @@ def plane_tif(tmp_path_factory):
 def test_transfer_interpolate(dggs_stream, plane_tif, grid):
     index = f"{grid}_index"
     res = dggs_stream.auto_resolution(plane_tif, grid, offset=2)
-    centres = dggs_stream.scan_raster(plane_tif, res, grid=grid).collect()
-    assert dggs_stream.scan_raster(plane_tif, res, grid=grid, transfer="assign_centers").collect().height == centres.height
+    centres = dggs_stream.scan_raster(
+        plane_tif, res, grid=grid, transfer="assign_centers"
+    ).collect()
     for method, tolerance in [("nearest", 2.1), ("bilinear", 2e-3), ("bicubic", 2e-3), ("lanczos", 0.2)]:
         df = dggs_stream.scan_raster(
             plane_tif, res, grid=grid, transfer="interpolate", interpolation=method
@@ -690,7 +738,7 @@ def test_transfer_option_errors(dggs_stream, gradient_tif):
         return pa.table(dggs_stream.RasterArrowStream(gradient_tif, 9, **kw))
 
     for kw, needle in [
-        (dict(valid_coverage_threshold=0.5), "valid_coverage_threshold"),
+        (dict(transfer="assign_centers", valid_coverage_threshold=0.5), "valid_coverage_threshold"),
         (dict(transfer="overlay", valid_coverage_threshold=1.1), "valid_coverage_threshold"),
         (dict(transfer="smear"), "transfer"),
         (dict(interpolation="bilinear"), "interpolation"),
@@ -813,7 +861,9 @@ def test_value_histogram(dggs_stream, classes_tif, grid):
         map(str, df["histogram"].to_list())
     )
     # Without a spec the column is still JSON text (class fractions).
-    plain = dggs_stream.scan_raster(classes_tif, RES[grid], grid=grid, categorical=True).collect()
+    plain = dggs_stream.scan_raster(
+        classes_tif, RES[grid], grid=grid, categorical=True, transfer="assign_centers"
+    ).collect()
     assert plain.schema["histogram"] == pl.String
     assert set(plain[f"{grid}_index"]) == set(want)
     assert all(text.startswith("{") for text in plain["histogram"])
@@ -839,7 +889,8 @@ def test_histogram_option_errors(dggs_stream, classes_tif):
 def test_ground_area_arrow_and_polars(dggs_stream, grid):
     path = Path(__file__).resolve().parents[3] / "dggs-stream-core/tests/fixtures/internal-mask.tif"
     resolution = 10 if grid == "h3" else 15
-    opts = dict(grid=grid, ground_area=True)
+    # Centre assignment, so each pixel is counted whole in one cell, as in `counts`.
+    opts = dict(grid=grid, ground_area=True, transfer="assign_centers")
     index = f"{grid}_index"
     table = pa.table(dggs_stream.RasterArrowStream(path, resolution, **opts))
     assert table.column_names == [
@@ -847,7 +898,9 @@ def test_ground_area_arrow_and_polars(dggs_stream, grid):
         "area_weighted_sum", "area_weighted_mean", "wkb",
     ]
     df = frame(table).sort(index)
-    counts = dggs_stream.read_raster(path, resolution, grid=grid, columns=[index, "count"]).sort(index)
+    counts = dggs_stream.read_raster(
+        path, resolution, grid=grid, columns=[index, "count"], transfer="assign_centers"
+    ).sort(index)
     assert df[index].to_list() == counts[index].to_list()
     assert df["pixel_count"].to_list() == counts["count"].to_list()
     assert df["retained_area_m2"].min() > 0
@@ -889,7 +942,11 @@ def test_categorical_ground_area_arrow_and_polars(dggs_stream, tmp_path, transfe
     if transfer == "assign_centers":
         # The same pixels as an ordinary categorical scan, weighted by area instead.
         plain = dggs_stream.read_raster(
-            path, 9, categorical=True, columns=["h3_index", "total_count"]
+            path,
+            9,
+            categorical=True,
+            transfer="assign_centers",
+            columns=["h3_index", "total_count"],
         ).sort("h3_index")
         assert df["h3_index"].to_list() == plain["h3_index"].to_list()
         assert df["pixel_count"].to_list() == plain["total_count"].to_list()
@@ -955,7 +1012,8 @@ def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_
     {"categorical": True, "format": "long"}, {"bands": [1]}, {"quantiles": ["p50"]},
     {"transfer": "interpolate"}, {"transfer": "overlay", "overlay_weighted": False},
     {"transfer": "overlay", "mass_preserve": True}, {"nodata_policy": "emit"},
-    {"valid_coverage_threshold": 0.5}, {"transfer": "overlay", "valid_coverage_threshold": 1.1},
+    {"transfer": "assign_centers", "valid_coverage_threshold": 0.5},
+    {"transfer": "overlay", "valid_coverage_threshold": 1.1},
 ])
 def test_ground_area_rejects_incompatible_options(dggs_stream, gradient_tif, options):
     stream = dggs_stream.RasterArrowStream(gradient_tif, ground_area=True, **options)

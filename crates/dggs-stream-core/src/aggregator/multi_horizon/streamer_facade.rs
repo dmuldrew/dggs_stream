@@ -54,6 +54,15 @@ macro_rules! impl_horizon_streamer_facade {
                     config
                         .transfer
                         .resolve_for_mosaic(mosaic.as_ref(), config, $categorical);
+                if $categorical
+                    && resolved.is_assign_centers()
+                    && config.valid_coverage_threshold.is_some()
+                {
+                    config.validate_coverage_threshold()?;
+                    return Err(crate::error::DggsStreamError::InvalidParameter(
+                        "valid_coverage_threshold requires overlay, but auto selected assign_centers to preserve categorical IDs; drop the threshold".into(),
+                    ));
+                }
                 let mosaic = mosaic.for_overview_scan(config, resolved)?;
                 let (inner, transfer) = if resolved.is_assign_centers() {
                     (

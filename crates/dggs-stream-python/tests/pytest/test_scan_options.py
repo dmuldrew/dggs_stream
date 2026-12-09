@@ -14,7 +14,16 @@ import pytest
 pl = pytest.importorskip("polars")
 pytest.importorskip("pyarrow")
 
-from conftest import ORIGIN, PIXEL, RES, frame, pixel_cells, sort, write_geotiff  # noqa: E402
+from conftest import (  # noqa: E402
+    ORIGIN,
+    PIXEL,
+    RES,
+    assert_frames_close,
+    frame,
+    pixel_cells,
+    sort,
+    write_geotiff,
+)
 
 W, H = 32, 24
 
@@ -55,7 +64,7 @@ def assert_matches(df, expected) -> None:
 
 @pytest.mark.parametrize("band", [1, 2])
 def test_band_selects_that_band(dggs_stream, two_band_tif, band):
-    df = dggs_stream.read_raster(two_band_tif, RES, band=band)
+    df = dggs_stream.read_raster(two_band_tif, RES, band=band, transfer="assign_centers")
     assert_matches(df, per_cell(lambda c, r: two_band_value(c, r)[band - 1]))
 
 
@@ -133,7 +142,7 @@ def test_center_sampling_is_the_default(dggs_stream, two_band_tif):
 
 @pytest.mark.parametrize("pattern", ["rgss", "hex", "16point"])
 def test_sub_pixel_sampling_spreads_each_pixel_over_cells(dggs_stream, two_band_tif, pattern):
-    center = dggs_stream.read_raster(two_band_tif, RES)
+    center = dggs_stream.read_raster(two_band_tif, RES, transfer="assign_centers")
     sampled = dggs_stream.read_raster(two_band_tif, RES, sampling=pattern)
     # Sample weights sum to one per pixel, so the totals are unchanged...
     assert sampled["count"].sum() == pytest.approx(center["count"].sum())
@@ -166,7 +175,9 @@ def overlapping_mosaic(tmp_path_factory) -> str:
 
 def test_overlap_rules(dggs_stream, overlapping_mosaic):
     def scan(rule):
-        return dggs_stream.read_raster(overlapping_mosaic, RES, overlap_rule=rule)
+        return dggs_stream.read_raster(
+            overlapping_mosaic, RES, overlap_rule=rule, transfer="assign_centers"
+        )
 
     pixels, overlap = 2 * W * H, (W - 16) * H
     cutline, first, average = scan("cutline"), scan("first"), scan("average")
@@ -186,7 +197,9 @@ def test_unknown_overlap_rule_is_an_error(dggs_stream, overlapping_mosaic):
 
 def test_partitions_follow_the_overlap_rule(dggs_stream, overlapping_mosaic):
     whole = sort(
-        dggs_stream.read_raster(overlapping_mosaic, RES, overlap_rule="first")
+        dggs_stream.read_raster(
+            overlapping_mosaic, RES, overlap_rule="first", transfer="assign_centers"
+        )
     )
     specs = dggs_stream.plan_partitions(overlapping_mosaic, target_chunks=1, overlap_rule="first")
     assert len(specs) == 2
@@ -352,12 +365,15 @@ def test_scan_budgets_spill_with_equivalent_results(dggs_stream, tmp_path):
 
     path = tmp_path / "spill.tif"
     write_geotiff(path, 256, 64, lambda c, r: (c + r) % 17, pixel=0.001, rows_per_strip=16)
-    budgets = {"aggregation_budget_mb": 1, "decode_budget_mb": 1}
-    expected = sort(dggs_stream.read_raster(path, 10))
+    # The aggregation budget bounds the centre-assignment kernel, which `auto` does not
+    # pick at this resolution.
+    centres = {"transfer": "assign_centers"}
+    budgets = {"aggregation_budget_mb": 1, "decode_budget_mb": 1, **centres}
+    expected = sort(dggs_stream.read_raster(path, 10, **centres))
     lazy = dggs_stream.scan_raster(path, 10, **budgets)
     actual = lazy.collect() if isinstance(lazy, pl.LazyFrame) else lazy.to_polars()
     assert_frame_equal(sort(actual), expected)
-    baseline = dggs_stream.profile_raster(path, 10)["profile"]
+    baseline = dggs_stream.profile_raster(path, 10, **centres)["profile"]
     constrained = dggs_stream.profile_raster(path, 10, **budgets)["profile"]
     assert baseline["spill_runs"] == 0
     assert constrained["spill_runs"] > 0
@@ -396,6 +412,19 @@ def test_aggregation_budget_checks_the_mode_auto_picks(dggs_stream, gradient_tif
     assert_frame_equal(sort(budgeted), sort(dggs_stream.read_raster(gradient_tif, 6, sampling="rgss")))
 
 
+def test_aggregation_budget_accepts_strict_transforms_with_default_transfer(dggs_stream, gradient_tif):
+    # `strict_transforms` makes `auto` assign centres, where the aggregation budget
+    # applies. The budget check must resolve `auto` with that flag set: at resolution 6
+    # it would otherwise choose overlay and refuse the budget.
+    from polars.testing import assert_frame_equal
+
+    budgeted = dggs_stream.read_raster(
+        gradient_tif, 6, strict_transforms=True, aggregation_budget_mb=1
+    )
+    expected = dggs_stream.read_raster(gradient_tif, 6, transfer="assign_centers")
+    assert_frame_equal(sort(budgeted), sort(expected))
+
+
 @pytest.mark.parametrize("dtype", ["f32", "f16"])
 def test_decode_budget_limits_prefetched_strips(dggs_stream, tmp_path, dtype):
     path = tmp_path / "decode.tif"
@@ -404,3 +433,30 @@ def test_decode_budget_limits_prefetched_strips(dggs_stream, tmp_path, dtype):
     report = dggs_stream.profile_raster(path, 4, decode_budget_mb=1)
     assert report["rows"] > 0
     assert report["profile"]["peak_decoded_bytes"] == 1024 * 1024
+
+
+# `auto` (the default `transfer`) on the 0.0005° gradient pixels (about 2,400 m²): what
+# each scan resolves to, checked as the rows an explicit mode gives.
+@pytest.mark.parametrize(
+    "resolutions, kwargs, mode",
+    [
+        (RES, {}, "overlay"),  # cells larger than a pixel
+        (12, {}, "interpolate"),  # cells finer than a pixel
+        ([RES, 12], {}, "overlay"),  # a span across 1:1
+        (RES, {"strict_transforms": True}, "assign_centers"),
+        (RES, {"sampling": "rgss"}, "assign_centers"),  # sub-pixel sampling
+    ],
+)
+def test_default_transfer_is_auto(dggs_stream, gradient_tif, resolutions, kwargs, mode):
+    default = dggs_stream.read_raster(gradient_tif, resolutions, **kwargs)
+    assert default.height > 0
+    assert_frames_close(default, dggs_stream.read_raster(gradient_tif, resolutions, transfer="auto", **kwargs))
+    assert_frames_close(default, dggs_stream.read_raster(gradient_tif, resolutions, transfer=mode, **kwargs))
+
+
+def test_default_categorical_transfer_overlays(dggs_stream, classes_tif):
+    default = dggs_stream.read_raster(classes_tif, RES, categorical=True)
+    assert default.height > 0
+    assert_frames_close(
+        default, dggs_stream.read_raster(classes_tif, RES, categorical=True, transfer="overlay")
+    )

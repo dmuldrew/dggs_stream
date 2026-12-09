@@ -13,6 +13,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 /// Helper to generate synthetic floating point test GeoTIFF
 fn create_benchmark_geotiff(
@@ -34,7 +35,7 @@ fn test_streaming_throughput_and_memory_bounding() {
     let (_tmp, path) = create_benchmark_geotiff(width, height, 100.0);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(8);
+    let config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
 
     let start = Instant::now();
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -85,7 +86,7 @@ fn test_multi_resolution_conservation_and_scaling() {
 
     for &res in &resolutions {
         let reader = GeoTiffStreamReader::open(&path).unwrap();
-        let config = MultiResolutionConfig::single(res);
+        let config = MultiResolutionConfig::single(res).with_transfer(TransferMode::AssignCenters);
 
         let start = Instant::now();
         let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
@@ -143,7 +144,7 @@ fn test_categorical_streaming_performance_scaling() {
         .create_f32_tempfile(|col, row| ((row / 32) * 2 + (col / 128) + 1) as f32);
 
     let reader = GeoTiffStreamReader::open(&path).unwrap();
-    let config = MultiResolutionConfig::single(8);
+    let config = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
 
     let start = Instant::now();
     let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();

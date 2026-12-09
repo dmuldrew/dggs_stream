@@ -6,8 +6,8 @@
 
 > In the [mode comparison](transfer-modes.md#comparing-the-modes), sub-pixel sampling with
 > `assign_centers` rarely came out ahead. From about 4 pixels per cell up, `rgss` cost 1.2–5.7× and `16point` 2.7–18.5× as much
-> as centre assignment, while overlay is exact for 1–4 µs per cell and, on H3 and A5, faster than
-> centre assignment from about 12 pixels per cell. Sampling's niche is cells a quarter to half a
+> as centre assignment, while overlay is exact and faster than centre assignment across all four
+> grids from ~20 pixels per cell up. Sampling's niche is cells a quarter to half a
 > pixel across, where `16point` ran in 40–85% of overlay's time and stayed closer to it than
 > interpolation did. Otherwise reach for it only where a transfer mode can't run. Sub-cell sampling with
 > `interpolate` (below) is a different tool: it adds intra-cell spread to interpolated cells, gives
@@ -16,10 +16,10 @@
 
 | Mode | Where `sampling` runs | Supported? | Notes |
 | :--- | :--- | :---: | :--- |
-| **`assign_centers`** *(default)* | **Sub-pixel** (inside each pixel's `[0, 1]^2` square) | Yes | Splits each pixel across the cells holding its sub-pixel sample offsets. |
+| **`assign_centers`** | **Sub-pixel** (inside each pixel's `[0, 1]^2` square) | Yes | Splits each pixel across the cells holding its sub-pixel sample offsets. |
 | **`interpolate`** | **Sub-cell** (inside each cell's projected polygon) | Yes | Maps `[0, 1]^2` offsets via an area-preserving star-polygon map (`CellPolygonSampler`), then interpolates each point from surrounding pixels. |
 | **`overlay`** | Analytical polygon–pixel intersection | `center` only | Non-default `sampling` is rejected: `overlay` already computes the exact pixel overlap integral. |
-| **`auto`** | Resolves per scale (`< 1:1` vs `>= 1:1`) | Yes | With cells finer than the pixels, runs `interpolate` with sub-cell samples (`nearest` for categorical scans, `bilinear` otherwise); otherwise `assign_centers` with sub-pixel samples, since `overlay` refuses sampling. |
+| **`auto`** *(default)* | Resolves per scale (`< 1:1` vs `>= 1:1`) | Yes | Uses exact `overlay` / `interpolate` when `sampling='center'`; with non-default `sampling`, runs `interpolate` with sub-cell samples below `1:1` (`nearest` for categorical scans, `bilinear` otherwise) and `assign_centers` with sub-pixel samples from `1:1` up, since `overlay` refuses sampling. |
 
 The same preset means different things in the two modes. Sub-pixel points (left) split each
 pixel's own value between the cells its points fall in; sub-cell points (right) are positions

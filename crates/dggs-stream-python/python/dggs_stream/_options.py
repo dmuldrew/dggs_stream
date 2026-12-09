@@ -197,7 +197,7 @@ def _may_roll_up_nested(grid: str, categorical: bool, options: Dict[str, Any]) -
     return (
         categorical
         and grid in ("s2", "healpix")
-        and str(options.get("transfer") or "").strip().lower() == "overlay"
+        and str(options.get("transfer") or "auto").strip().lower() in ("overlay", "auto")
         and options.get("overlay_weighted") is not False
         and not options.get("mass_preserve")
     )

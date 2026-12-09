@@ -18,6 +18,7 @@ use datafusion::prelude::{col, lit, SessionContext};
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::pmtiles::pyramid::grid_res_to_zoom;
 use dggs_stream_sedona::scan::{CategoricalRasterTableProvider, ContinuousRasterTableProvider};
+use dggs_stream_sedona::TransferMode as Transfer;
 use dggs_stream_sedona::{
     register_all, write_pmtiles, write_record_batches, PmtilesWriteOptions, RasterTable,
     GEOARROW_WKB_EXTENSION,
@@ -87,10 +88,10 @@ async fn table_functions_aggregate_onto_every_grid() {
         let (index, hex) = (grid.index_column_name(), grid.hex_column_name());
         // The per-grid function, and the H3-named one with a grid argument.
         for from in [
-            format!("{grid}_raster_continuous_aggregate('{src}', {res})"),
-            format!("h3_raster_continuous_aggregate('{src}', {res}, '{grid}')"),
+            format!("{grid}_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers')"),
+            format!("h3_raster_continuous_aggregate('{src}', {res}, '{grid}', 'transfer=assign_centers')"),
             format!(
-                "h3_raster_continuous_aggregate('{src}', '{}', {res})",
+                "h3_raster_continuous_aggregate('{src}', '{}', {res}, 'transfer=assign_centers')",
                 grid.label()
             ),
         ] {
@@ -98,7 +99,9 @@ async fn table_functions_aggregate_onto_every_grid() {
             assert_eq!(cell_stats(&got), want, "{from}");
         }
 
-        let from = format!("{grid}_raster_continuous_aggregate('{src}', {res})");
+        let from = format!(
+            "{grid}_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers')"
+        );
         let all = collect(&ctx, &format!("SELECT * FROM {from}")).await;
         let schema = all[0].schema();
         assert_eq!(schema.field(0).name(), index);
@@ -159,7 +162,7 @@ async fn categorical_functions_aggregate_onto_every_grid() {
         let got = collect(
             &ctx,
             &format!(
-                "SELECT {}, total_count FROM {grid}_raster_categorical_aggregate('{src}', {res})",
+                "SELECT {}, total_count FROM {grid}_raster_categorical_aggregate('{src}', {res}, 'transfer=assign_centers')",
                 grid.index_column_name()
             ),
         )
@@ -219,6 +222,7 @@ async fn providers_take_a_grid_and_push_filters_down() {
         let res = res_of(grid);
         let provider = ContinuousRasterTableProvider::try_new(&src, vec![res - 1, res])
             .unwrap()
+            .with_transfer(Transfer::AssignCenters)
             .with_grid(grid);
         assert_eq!(provider.grid(), grid);
         let table = RasterTable::continuous(provider);
@@ -252,7 +256,7 @@ async fn providers_take_a_grid_and_push_filters_down() {
         let all_cells = rows(
             &collect(
                 &context(),
-                &format!("SELECT 1 FROM {grid}_raster_continuous_aggregate('{src}', {res})"),
+                &format!("SELECT 1 FROM {grid}_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers')"),
             )
             .await,
         );
@@ -273,6 +277,7 @@ async fn providers_take_a_grid_and_push_filters_down() {
             ctx.register_udf(always_true("st_intersects"));
             let provider = ContinuousRasterTableProvider::try_new(&src, vec![res])
                 .unwrap()
+                .with_transfer(Transfer::AssignCenters)
                 .with_grid(grid);
             ctx.register_table("cells", Arc::new(RasterTable::continuous(provider)))
                 .unwrap();
@@ -291,6 +296,7 @@ async fn providers_take_a_grid_and_push_filters_down() {
 
         let categorical = CategoricalRasterTableProvider::try_new(&src, vec![res])
             .unwrap()
+            .with_transfer(Transfer::AssignCenters)
             .with_grid(grid);
         assert_eq!(RasterTable::categorical(categorical).grid(), grid);
     }
@@ -403,7 +409,7 @@ async fn scalar_functions_work_on_columns() {
         let g = grid.as_str();
         let (index, hex) = (grid.index_column_name(), grid.hex_column_name());
         let sql = format!(
-            "SELECT COUNT(*) FROM {g}_raster_continuous_aggregate('{src}', {res}) \
+            "SELECT COUNT(*) FROM {g}_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers') \
              WHERE {g}_to_string({index}) = {hex} \
                AND string_to_{g}({hex}) = {index} \
                AND {g}_get_resolution({index}) = resolution \
@@ -498,7 +504,9 @@ async fn copy_to_pmtiles_detects_every_grid() {
         let res = res_of(grid);
         let cells = expected(grid, res).len() as u64;
         let (index, hex) = (grid.index_column_name(), grid.hex_column_name());
-        let from = format!("{grid}_raster_continuous_aggregate('{src}', {res})");
+        let from = format!(
+            "{grid}_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers')"
+        );
         let zoom = u64::from(grid_res_to_zoom(grid, res));
 
         // The grid is read off the cell column's name, integer or hex, signed or not.
@@ -568,7 +576,7 @@ async fn copy_to_pmtiles_detects_every_grid() {
         assert_eq!(written, cells);
     }
     let bad = format!(
-        "COPY (SELECT h3_index FROM h3_raster_continuous_aggregate('{src}', 8)) \
+        "COPY (SELECT h3_index FROM h3_raster_continuous_aggregate('{src}', 8, 'transfer=assign_centers')) \
          TO '{}' OPTIONS (grid 'hexagons')",
         dir.path().join("bad.pmtiles").display()
     );
@@ -587,7 +595,7 @@ async fn mixed_grid_columns_prefer_the_named_grid() {
     // An H3 column beside the S2 one: H3 wins by default, `grid` picks S2's.
     let select = format!(
         "SELECT h3_lonlat_to_cell(s2_to_lng(s2_index), s2_to_lat(s2_index), 9) AS h3_index, \
-         s2_index FROM s2_raster_continuous_aggregate('{src}', {res})"
+         s2_index FROM s2_raster_continuous_aggregate('{src}', {res}, 'transfer=assign_centers')"
     );
     let out = dir.path().join("mixed.pmtiles");
     let default = format!("COPY ({select}) TO '{}'", out.display());
@@ -712,6 +720,7 @@ async fn nodata_policy_and_decimals_on_every_grid() {
         let table = |policy: OutputPolicy| {
             let provider = ContinuousRasterTableProvider::try_new(&src, vec![res])
                 .unwrap()
+                .with_transfer(Transfer::AssignCenters)
                 .with_grid(grid)
                 .with_crs("EPSG:4326")
                 .with_nodata(f64::from(NODATA))
@@ -840,7 +849,7 @@ async fn nodata_policy_and_decimals_on_every_grid() {
         let ctx = context();
         let from = format!(
             "{grid}_raster_continuous_aggregate('{src}', {res}, 'EPSG:4326', \
-             'nodata_policy=emit', 'decimals=0')"
+             'nodata_policy=emit', 'decimals=0', 'transfer=assign_centers')"
         );
         // The function has no NoData override, so every cell has samples here.
         let all = collect(&ctx, &format!("SELECT mean, count FROM {from}")).await;
@@ -856,7 +865,7 @@ async fn nodata_policy_and_decimals_on_every_grid() {
             "'nodata_policy=emit', 'emit_nodata_value=nan'",
         ] {
             let sql = format!(
-                "SELECT * FROM {grid}_raster_continuous_aggregate('{src}', {res}, 'EPSG:4326', {bad})"
+                "SELECT * FROM {grid}_raster_continuous_aggregate('{src}', {res}, 'EPSG:4326', {bad}, 'transfer=assign_centers')"
             );
             assert!(ctx.sql(&sql).await.is_err(), "{bad}");
         }
@@ -865,6 +874,7 @@ async fn nodata_policy_and_decimals_on_every_grid() {
         for (value, nullable) in [(None, true), (Some(255.0), false)] {
             let provider = CategoricalRasterTableProvider::try_new(&src, vec![res])
                 .unwrap()
+                .with_transfer(Transfer::AssignCenters)
                 .with_grid(grid)
                 .with_crs("EPSG:4326")
                 .with_nodata(f64::from(NODATA))
@@ -945,7 +955,7 @@ async fn transfer_modes_on_every_grid() {
             async move { totals(collect(ctx, &format!("SELECT count, sum FROM {from}")).await) }
         };
 
-        let centres = query(from(coarse, "")).await;
+        let centres = query(from(coarse, ", 'transfer=assign_centers'")).await;
         assert_eq!((centres.1, centres.2), (pixels, total), "{grid}");
         let overlay = query(from(coarse, ", 'transfer=overlay'")).await;
         assert!(overlay.0 >= centres.0);
@@ -970,7 +980,7 @@ async fn transfer_modes_on_every_grid() {
 
         // Sampling finer than the pixels; pushdown still applies to the sampled table.
         let fine = matched + 2;
-        let fine_centres = query(from(fine, "")).await;
+        let fine_centres = query(from(fine, ", 'transfer=assign_centers'")).await;
         for method in ["nearest", "bilinear", "bicubic", "lanczos"] {
             let options = format!(", 'transfer=interpolate', 'interpolation={method}'");
             let sampled = query(from(fine, &options)).await;
@@ -1054,6 +1064,7 @@ async fn providers_report_a_run_profile() {
         let profile = dggs_stream_sedona::RunProfile::new();
         let provider = ContinuousRasterTableProvider::try_new(&src, vec![res])
             .unwrap()
+            .with_transfer(Transfer::AssignCenters)
             .with_grid(grid)
             .with_profile(Arc::clone(&profile));
         let ctx = context();

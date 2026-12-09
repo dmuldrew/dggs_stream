@@ -40,7 +40,8 @@ fn worker_panic_preserves_worker_maps() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     write_gray_geotiff(tmp.path());
     let reader = GeoTiffStreamReader::open(tmp.path()).unwrap();
-    let config = MultiResolutionConfig::single(5);
+    let mut config = MultiResolutionConfig::single(5);
+    config.transfer = crate::transfer::TransferMode::AssignCenters;
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let maps_before = streamer.worker_maps.len();
     assert!(maps_before > 0);
@@ -75,7 +76,8 @@ fn panic_while_advancing_latches_failure() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     write_gray_geotiff(tmp.path());
     let reader = GeoTiffStreamReader::open(tmp.path()).unwrap();
-    let config = MultiResolutionConfig::single(5);
+    let mut config = MultiResolutionConfig::single(5);
+    config.transfer = crate::transfer::TransferMode::AssignCenters;
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     // Without horizon maps, the first merge indexes a missing resolution
     // and panics on the calling thread.

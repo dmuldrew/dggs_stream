@@ -11,6 +11,7 @@ use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::crs::transformer::CrsTransformer;
 use dggs_stream_core::encoding::{cell_to_wkb, wkb_reader::wkb_to_multipolygon, WKB_BUF_LEN};
 use dggs_stream_core::raster::{geotiff::GeoTiffStreamReader, geotransform::GeoTransform};
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 use proptest::prelude::*;
 
@@ -94,7 +95,7 @@ proptest! {
         };
         let (_file, path) = TestGeoTiffBuilder::new(width, height)
             .origin(lon, lat).pixel_size(0.1).create_f32_tempfile(value);
-        let mut config = MultiResolutionConfig::single(res);
+        let mut config = MultiResolutionConfig::single(res).with_transfer(TransferMode::AssignCenters);
         if supersample { config.sampling = SamplingPattern::rgss(); }
         let mut stream = MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &config).unwrap();
         let (mut count, mut sum) = (0.0, 0.0);

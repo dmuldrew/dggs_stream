@@ -9,6 +9,7 @@ use dggs_stream_core::crs::CrsTransformer;
 use dggs_stream_core::raster::{
     ChunkLayout, GeoTiffStreamReader, GeoTransform, PrefetchedChunkReader, RasterChunk,
 };
+use dggs_stream_core::transfer::TransferMode;
 use tempfile::NamedTempFile;
 
 #[test]
@@ -301,7 +302,7 @@ fn test_spatial_filter_pushdown_chunk_skipping() {
 
     // 1. Full Scan (No Pushdown)
     let reader_full = GeoTiffStreamReader::open(&path).unwrap();
-    let config_full = MultiResolutionConfig::single(8);
+    let config_full = MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     let mut streamer_full = MultiScanHorizonStreamer::new(reader_full, &config_full).unwrap();
     let mut full_pixels = 0.0f64;
     loop {
@@ -319,7 +320,8 @@ fn test_spatial_filter_pushdown_chunk_skipping() {
     // Query quarter of the raster: lon [-122.45, -122.35], lat [37.65, 37.75]
     let reader_filtered = GeoTiffStreamReader::open(&path).unwrap();
     let target_bbox = [-122.45, 37.65, -122.35, 37.75];
-    let mut config_filtered = MultiResolutionConfig::single(8);
+    let mut config_filtered =
+        MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
     config_filtered.bbox = Some(target_bbox);
 
     let mut streamer_filtered =

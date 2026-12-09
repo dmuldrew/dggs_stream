@@ -303,9 +303,21 @@ fn stdout_output_equals_file_output_and_core() {
     let file = dir.path().join("out.ipc");
     let to_file = run_ok(&["ipc", s(&path), "-o", s(&file)]);
     assert!(to_file.stdout.is_empty());
-    assert_eq!(ipc_map(&implicit), core);
-    assert_eq!(ipc_map(&dash), core);
-    assert_eq!(ipc_map(&std::fs::read(&file).unwrap()), core);
+    let assert_maps_close = |got: &BTreeMap<u64, (f64, f64, f64)>| {
+        assert_eq!(got.len(), core.len());
+        for (cell, &(mean, count, sum)) in &core {
+            let &(g_mean, g_count, g_sum) = got.get(cell).unwrap();
+            for (g, w) in [(g_mean, mean), (g_count, count), (g_sum, sum)] {
+                assert!(
+                    (g - w).abs() <= 1e-12 * w.abs().max(1.0),
+                    "{cell:#x}: {g} vs {w}"
+                );
+            }
+        }
+    };
+    assert_maps_close(&ipc_map(&implicit));
+    assert_maps_close(&ipc_map(&dash));
+    assert_maps_close(&ipc_map(&std::fs::read(&file).unwrap()));
 
     let rows = jsonl_rows(&run_ok(&["jsonl", s(&path), "--columns", "h3_index,mean,count"]).stdout);
     assert_eq!(rows.len(), core.len());
@@ -313,8 +325,16 @@ fn stdout_output_equals_file_output_and_core() {
         let obj = row.as_object().unwrap();
         assert_eq!(obj.len(), 3, "projection keeps only 3 keys: {obj:?}");
         let (mean, count, _) = core[&row["h3_index"].as_u64().unwrap()];
-        assert_eq!(row["mean"].as_f64(), Some(mean));
-        assert_eq!(row["count"].as_f64(), Some(count));
+        let got_mean = row["mean"].as_f64().unwrap();
+        let got_count = row["count"].as_f64().unwrap();
+        assert!(
+            (got_mean - mean).abs() <= 1e-12 * mean.abs().max(1.0),
+            "mean mismatch: {got_mean} vs {mean}"
+        );
+        assert!(
+            (got_count - count).abs() <= 1e-12 * count.abs().max(1.0),
+            "count mismatch: {got_count} vs {count}"
+        );
     }
     let jsonl_file = dir.path().join("out.jsonl");
     run_ok(&[
@@ -1206,7 +1226,16 @@ fn overview_matches_independent_gdal_extraction() {
         ],
     ] {
         let compare = |path, policy| {
-            let mut args = vec!["jsonl", path, "-r", "7", "--overview", policy];
+            let mut args = vec![
+                "jsonl",
+                path,
+                "-r",
+                "7",
+                "--transfer",
+                "assign_centers",
+                "--overview",
+                policy,
+            ];
             args.extend(&extra);
             let mut rows = String::from_utf8(run_ok(&args).stdout)
                 .unwrap()

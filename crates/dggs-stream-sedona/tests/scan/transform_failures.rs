@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_sedona::scan::{
     CategoricalRasterTableProvider, ContinuousRasterTableProvider, RasterScan, RasterScanExec,
 };
@@ -28,15 +29,19 @@ fn providers_count_or_reject_transform_failures() {
         .create_constant_tempfile(3.0f32);
     let source = path.to_str().unwrap();
 
+    // Centre assignment counts the pixels it cannot project. The default `auto` overlays
+    // this raster, and overlay drops them without counting them.
     let counter = Arc::new(AtomicU64::new(0));
     let continuous = ContinuousRasterTableProvider::try_new(source, vec![3])
         .unwrap()
+        .with_transfer(TransferMode::AssignCenters)
         .with_transform_failure_counter(Arc::clone(&counter));
     assert!(run(continuous.scan(None, &[], None).unwrap()).unwrap() > 0);
     assert_eq!(counter.swap(0, Ordering::Relaxed), 50);
 
     let categorical = CategoricalRasterTableProvider::try_new(source, vec![3])
         .unwrap()
+        .with_transfer(TransferMode::AssignCenters)
         .with_transform_failure_counter(Arc::clone(&counter));
     assert!(run(categorical.scan(None, &[], None).unwrap()).unwrap() > 0);
     assert_eq!(counter.load(Ordering::Relaxed), 50);

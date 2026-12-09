@@ -19,6 +19,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 use helpers::TestGeoTiffBuilder;
 use std::collections::HashMap;
@@ -91,7 +92,8 @@ fn test_rotated_and_south_to_north_grids_match_exhaustive_reference() {
 
             // 2. Stream through MultiScanHorizonStreamer with small batch sizes
             // Small batch size (7) forces multiple batch boundaries and eviction passes
-            let mut config = MultiResolutionConfig::single(9);
+            let mut config =
+                MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
             config.sampling = pattern.clone();
 
             let mut continuous_streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();

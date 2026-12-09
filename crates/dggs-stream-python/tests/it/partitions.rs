@@ -9,9 +9,10 @@ use std::ptr;
 use std::sync::Arc;
 
 use dggs_stream_core::columnar::{
-    ArrowArrayStream, ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
-    PARTIAL_STATE_COLUMN,
+    ArrowArrayStream, ArrowDataType, CategoricalBatchReader, ColumnArray, ColumnField,
+    ColumnSchema, ContinuousBatchReader, RecordBatch, PARTIAL_STATE_COLUMN,
 };
+use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_python::{
     dggs_stream_py_create_arrow_schema_partitioned, dggs_stream_py_create_arrow_stream_partitioned,
     dggs_stream_py_free_arrow_schema, dggs_stream_py_free_string, dggs_stream_py_merge_partials,
@@ -273,8 +274,21 @@ fn assert_rows_match(single: &Rows, partitioned: &Rows) {
 
 fn single_rows(scan: &Scan) -> Rows {
     let mut rows = Rows::new();
-    for batch in scan.core_batches() {
-        add_rows(&mut rows, &batch, |_| true);
+    let paths = vec![std::path::PathBuf::from(scan.path.as_ref().unwrap())];
+    let cfg = scan.config().with_transfer(TransferMode::AssignCenters);
+    let batches: Vec<RecordBatch> = if scan.categorical {
+        CategoricalBatchReader::open(&paths, &cfg, scan.format(), None, 2048, None)
+            .unwrap()
+            .map(|b| b.unwrap())
+            .collect()
+    } else {
+        ContinuousBatchReader::open(&paths, &cfg, None, 2048, None)
+            .unwrap()
+            .map(|b| b.unwrap())
+            .collect()
+    };
+    for batch in &batches {
+        add_rows(&mut rows, batch, |_| true);
     }
     rows
 }

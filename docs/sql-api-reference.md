@@ -69,7 +69,7 @@ table functions registered through its C API cannot take an optional positional 
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
-| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Refused with an explicit transfer other than `'assign_centers'` (or `'auto'`). Same option as Python's `aggregation_budget_mb`. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires centre assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `ground_area` | `BOOLEAN` | false | Continuous scans on one north-up, single-band EPSG:4326 raster. Returns pixel count, retained square metres, weighted sum and weighted mean. Supports center assignment and weighted `transfer := 'overlay'` with omitted NoData. For overlay, count is the sum of valid pixel fractions and coverage uses square metres. |
@@ -87,7 +87,7 @@ table functions registered through its C API cannot take an optional positional 
 | `nodata_policy` | `VARCHAR` | `'omit'` | `'emit'` returns every cell a pixel falls in; cells without a valid sample have `count` 0 and NULL statistics. Refused with `min_count` or `compact`. |
 | `emit_nodata_value` | `DOUBLE` | `None` | Under `'emit'`, the value of those statistics instead of NULL. |
 | `decimals` | `BIGINT` | `None` | Round floating-point statistics to 0–15 decimals (counts and class codes are left alone). |
-| `transfer` | `VARCHAR` | `'assign_centers'` | How pixels map onto cells: `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels), `'overlay'` (pixels weighted by the fraction each cell overlaps) or `'auto'` (picks one from the cell-to-pixel area ratio). See [Transfer Modes](transfer-modes.md). |
+| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
 | `interpolation` | `VARCHAR` | `'bilinear'` | With `transfer := 'interpolate'`: `'nearest'`, `'bilinear'`, `'bicubic'` or `'lanczos'`. |
 | `overlay_weighted` | `BOOLEAN` | `true` | With `transfer := 'overlay'`: `false` counts every touched pixel once. |
 | `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalise each pixel's weights so `sum` adds up to the raster's total. |
@@ -213,7 +213,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
-| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Refused with an explicit transfer other than `'assign_centers'` (or `'auto'`). Same option as Python's `aggregation_budget_mb`. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires centre assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `min_count` | `DOUBLE` | `None` | Minimum weighted pixel count threshold for output. |
@@ -228,7 +228,7 @@ On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can a
 | `nodata_policy` | `VARCHAR` | `'omit'` | `'emit'` returns every cell a pixel falls in; cells without a valid sample have `count` 0 and NULL statistics. Refused with `min_count` or `compact`; the long format does not return the empty cells. |
 | `emit_nodata_value` | `DOUBLE` | `None` | Under `'emit'`, the value of those statistics (and class) instead of NULL. |
 | `decimals` | `BIGINT` | `None` | Round floating-point statistics to 0–15 decimals (counts and class codes are left alone). |
-| `transfer` | `VARCHAR` | `'assign_centers'` | How pixels map onto cells: `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels), `'overlay'` (pixels weighted by the fraction each cell overlaps) or `'auto'` (picks one from the cell-to-pixel area ratio). See [Transfer Modes](transfer-modes.md). |
+| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
 | `interpolation` | `VARCHAR` | `'bilinear'` | With `transfer := 'interpolate'`: `'nearest'`, `'bilinear'`, `'bicubic'` or `'lanczos'`. |
 | `overlay_weighted` | `BOOLEAN` | `true` | With `transfer := 'overlay'`: `false` counts every touched pixel once. |
 | `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalise each pixel's weights so `sum` adds up to the raster's total. |

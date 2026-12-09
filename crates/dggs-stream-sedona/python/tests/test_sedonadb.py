@@ -96,7 +96,7 @@ def test_scan_project_limit_and_count(sd, raster):
     assert n > 100
     assert len(rows(sd, "SELECT h3_index, mean FROM cells LIMIT 3")) == 3
     # Each pixel is one sample.
-    assert scalar(sd, "SELECT SUM(count) FROM cells") == 200 * 200
+    assert scalar(sd, "SELECT SUM(count) FROM cells") == pytest.approx(200 * 200, rel=1e-12)
     # Pushed-down thresholds agree with post-filtering.
     expected = scalar(sd, "SELECT COUNT(*) FROM cells WHERE count + 0 >= 40")
     assert 0 < expected < n
@@ -137,7 +137,10 @@ def test_spatial_filters_match_an_unpruned_scan(sd, raster, predicate):
     query = "SELECT h3_index, mean, count FROM {} WHERE {} ORDER BY h3_index"
     expected = rows(sd, query.format("full_scan", predicate))
     assert expected
-    assert rows(sd, query.format("cells", predicate)) == expected
+    # The default transfer overlays: summation order may differ in the last bits.
+    actual = rows(sd, query.format("cells", predicate))
+    assert [r[0] for r in actual] == [r[0] for r in expected]
+    assert [r[1:] for r in actual] == [pytest.approx(r[1:], rel=1e-12) for r in expected]
 
 
 def test_spatial_filter_off_the_raster_is_empty(sd, raster):
@@ -246,7 +249,7 @@ def test_polygon_to_cells_rejects_projected_geometry(sd):
 
 def test_categorical(sd, raster):
     sd.create_data_frame(RasterTable.categorical(raster, 8)).to_view("classes")
-    assert scalar(sd, "SELECT SUM(total_count) FROM classes") == 200 * 200
+    assert scalar(sd, "SELECT SUM(total_count) FROM classes") == pytest.approx(200 * 200, rel=1e-12)
     assert scalar(sd, "SELECT MIN(majority_fraction) FROM classes") > 0
 
 
@@ -346,7 +349,7 @@ def test_every_grid_scans_tiles_and_has_scalar_functions(raster, tmp_path, grid)
     cells = sd.sql(f"SELECT {index}, {hex_}, count FROM cells").to_arrow_table()
     assert cells.num_rows > 4
     assert cells.column_names == [index, hex_, "count"]
-    assert sum(cells.column("count").to_pylist()) == 200 * 200
+    assert sum(cells.column("count").to_pylist()) == pytest.approx(200 * 200, rel=1e-12)
     for cell, text in zip(cells.column(index).to_pylist(), cells.column(hex_).to_pylist()):
         assert text == format(cell, "x")
 

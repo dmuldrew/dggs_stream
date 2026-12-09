@@ -74,7 +74,7 @@ Schema: `ColumnSchema::continuous(&quantiles)` (see the [overview](README.md#out
 | `with_transform_failure_counter(Arc<AtomicU64>)` | `transform_failure_counter`: receives the number of skipped samples |
 | `with_grid(GridKind)` | `grid`: `H3` (default), `A5`, `S2` or `Healpix`; the cell columns become `{grid}_index` / `{grid}_hex` ([Grids](../grids.md)) |
 | `with_output_policy(OutputPolicy)` | NoData policy, NoData value and `decimals` ([Scan Options](../scan-options.md#nodata-policy-and-rounding)) |
-| `with_transfer(TransferMode)` | `transfer`: `AssignCenters` (default), `Interpolate(Interpolation)` or `Overlay { weighted, mass_preserve }` or `Auto` ([Transfer Modes](../transfer-modes.md)) |
+| `with_transfer(TransferMode)` | `transfer`: `Auto` (default), `AssignCenters`, `Interpolate(Interpolation)` or `Overlay { weighted, mass_preserve }` ([Transfer Modes](../transfer-modes.md)) |
 | `with_profile(Arc<RunProfile>)` | runtime profile of the scan ([Scan Options](../scan-options.md#runtime-profile)) |
 
 ### `CategoricalRasterTableProvider`
@@ -115,6 +115,15 @@ of them to the caller as residual filters. Compaction changes both row identity 
 values, so a `Resolution` or value filter applied inside the scan would drop compacted parent rows
 the residual predicate is meant to see, or keep statistics computed from the filtered children.
 The scan emits the full compacted table instead.
+
+With the default `transfer = Auto`, the mode depends on the scanned resolutions and extent, so
+narrowing them could change it. The provider resolves `Auto` for the full table and for the
+table narrowed by the `Resolution` and `Bbox` filters it would push. When both give the same
+mode, the scan runs in that mode and the classification above applies. When they differ, both
+predicates are `Unsupported` and DataFusion applies them to the full table, so the rows are the
+ones the unfiltered table holds. A pushed box that misses every tile counts as the same mode
+(the scan is empty either way). Partitioned scans resolve `Auto` to `AssignCenters` and push
+`Resolution` as before.
 
 - **Projection**: `Some(&[indices])` projects the schema; only those columns are built.
 - **Limit**: passed to the batch reader, which stops draining once the limit is reached.

@@ -17,6 +17,7 @@ use dggs_stream_core::crs::transformer::CrsTransformer;
 use dggs_stream_core::error::DggsStreamError;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 
 use crate::helpers::{create_constant_f32_geotiff, write_tiled, Crs, TestGeoTiffBuilder};
@@ -484,6 +485,7 @@ fn pixels_outside_grid_coverage_follow_the_transform_failure_policy() {
     let mut cfg = MultiResolutionConfig {
         resolutions: vec![4],
         custom_crs: Some(definition(0, &grid)),
+        transfer: TransferMode::AssignCenters,
         ..Default::default()
     };
     let (cells, failures) = scan(&path, &cfg);
@@ -533,7 +535,7 @@ fn partitioned_and_spilled_grid_scans_match_the_single_scan() {
     let open = || MosaicReader::open(&paths, None, Some(&def), OverlapRule::Cutline).unwrap();
     assert!(open().tiles[0].crs_identity().contains(";ntv2="));
 
-    let config = MultiResolutionConfig::new(vec![7, 9]);
+    let config = MultiResolutionConfig::new(vec![7, 9]).with_transfer(TransferMode::AssignCenters);
     let mut single = BTreeMap::new();
     let mut s = MultiScanHorizonStreamer::new_mosaic(Arc::new(open()), &config).unwrap();
     while s
@@ -697,7 +699,7 @@ fn mosaic_tiles_one_turn_apart_are_owned_once_with_a_grid() {
     let west = dir.path().join("west.tif");
     create_constant_f32_geotiff(&east, 6, 6, 179.2, 0.8, 0.1, 1.0);
     create_constant_f32_geotiff(&west, 6, 6, -180.8, 0.8, 0.1, 1.0);
-    let cfg = MultiResolutionConfig::new(vec![5]);
+    let cfg = MultiResolutionConfig::new(vec![5]).with_transfer(TransferMode::AssignCenters);
     for rule in [OverlapRule::First, OverlapRule::Cutline] {
         let mosaic =
             MosaicReader::open(&[east.clone(), west.clone()], None, Some(&def), rule).unwrap();

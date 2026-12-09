@@ -183,6 +183,21 @@ fn rows_as_strings(batches: &[RecordBatch]) -> Vec<String> {
     rows
 }
 
+/// Whether two rows from [`rows_as_strings`] hold the same values: numbers equal to within
+/// rounding (a pruned overlay scan sums a cell's pixel fractions in another order), and
+/// every other field exactly.
+fn rows_close(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<_>, Vec<_>) = (a.split('|').collect(), b.split('|').collect());
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| {
+            x == y
+                || matches!(
+                    (x.parse::<f64>(), y.parse::<f64>()),
+                    (Ok(x), Ok(y)) if (x - y).abs() <= 1e-12 * x.abs().max(y.abs()).max(1.0)
+                )
+        })
+}
+
 /// Check `table` against a materialised copy for `queries` random geometries.
 async fn check(name: &str, table: RasterTable, seed: u64, queries: usize) {
     let ctx = SessionContext::new();
@@ -272,10 +287,10 @@ async fn check(name: &str, table: RasterTable, seed: u64, queries: usize) {
             rows_as_strings(&reference.collect().await.unwrap()),
         );
         matched_some |= !reference.is_empty();
-        assert_eq!(
-            live,
-            reference,
-            "{name}: query {q} ({:?}) differs from an unpruned scan",
+        assert!(
+            live.len() == reference.len()
+                && live.iter().zip(&reference).all(|(a, b)| rows_close(a, b)),
+            "{name}: query {q} ({:?}) differs from an unpruned scan:\n{live:?}\n{reference:?}",
             envelope(&geometry)
         );
     }
@@ -375,4 +390,58 @@ async fn categorical_utm_raster() {
         24,
     )
     .await;
+}
+
+/// Under the default `transfer = 'auto'`, a resolution predicate is pushed into the scan
+/// only when the narrowed scan resolves to the mode of the full one. On 0.001° pixels the
+/// full `[8, 11]` scan overlays, as H3 8 alone does, while H3 11 alone would interpolate:
+/// `resolution = 8` is pushed and `resolution = 11` stays a residual filter. Either way the
+/// rows match the predicate applied to the unpruned scan.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_pushes_resolution_predicates_that_keep_its_mode() {
+    let tif = common::gradient_tif(48, 48);
+    let src = common::source(&tif);
+    let provider = ContinuousRasterTableProvider::try_new(&src, vec![8, 11]).unwrap();
+    let table: Arc<dyn TableProvider> = Arc::new(RasterTable::continuous(provider));
+    let ctx = SessionContext::new();
+    ctx.register_table("live", Arc::clone(&table)).unwrap();
+    let full = ctx.table("live").await.unwrap().collect().await.unwrap();
+    ctx.register_batch(
+        "full",
+        datafusion::arrow::compute::concat_batches(&full[0].schema(), &full).unwrap(),
+    )
+    .unwrap();
+
+    for (resolution, status) in [
+        (8, TableProviderFilterPushDown::Exact),
+        (11, TableProviderFilterPushDown::Unsupported),
+    ] {
+        let predicate = col("resolution").eq(lit(resolution));
+        assert_eq!(
+            table.supports_filters_pushdown(&[&predicate]).unwrap(),
+            vec![status],
+            "resolution {resolution}"
+        );
+        let query = |name: &str| {
+            let ctx = &ctx;
+            let predicate = predicate.clone();
+            let name = name.to_string();
+            async move {
+                let df = ctx
+                    .table(name.as_str())
+                    .await
+                    .unwrap()
+                    .filter(predicate)
+                    .unwrap();
+                rows_as_strings(&df.collect().await.unwrap())
+            }
+        };
+        let (live, reference) = (query("live").await, query("full").await);
+        assert!(!reference.is_empty(), "resolution {resolution}");
+        assert!(
+            live.len() == reference.len()
+                && live.iter().zip(&reference).all(|(a, b)| rows_close(a, b)),
+            "resolution {resolution}: the filtered scan differs from the unpruned one"
+        );
+    }
 }

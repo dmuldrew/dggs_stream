@@ -215,7 +215,16 @@ fn continuous_fan_out_matches_single_scan() {
     let dir = TempDir::new().unwrap();
     let raster = tiled_gradient(dir.path());
     let single = dir.path().join("single.dggs");
-    run_ok(&["ipc", s(&raster), "-r", "8,9", "-o", s(&single)]);
+    run_ok(&[
+        "ipc",
+        s(&raster),
+        "-r",
+        "8,9",
+        "--transfer",
+        "assign_centers",
+        "-o",
+        s(&single),
+    ]);
     let (single_schema, single_batches) = read_ipc(&single);
 
     for target in ["1", "5", "1000"] {
@@ -244,7 +253,17 @@ fn categorical_and_projected_fan_out_match_single_scan() {
     let dir = TempDir::new().unwrap();
     let raster = striped_classes(dir.path());
     let single = dir.path().join("single.dggs");
-    run_ok(&["ipc", s(&raster), "-r", "9", "-c", "-o", s(&single)]);
+    run_ok(&[
+        "ipc",
+        s(&raster),
+        "-r",
+        "9",
+        "-c",
+        "--transfer",
+        "assign_centers",
+        "-o",
+        s(&single),
+    ]);
     let (count, merged) = fan_out(dir.path(), &raster, "3", &["-r", "9", "-c"]);
     assert!(count > 1);
     let ((schema, batches), (single_schema, single_batches)) =
@@ -261,6 +280,8 @@ fn categorical_and_projected_fan_out_match_single_scan() {
         s(&raster),
         "-r",
         "8",
+        "--transfer",
+        "assign_centers",
         "--columns",
         "h3_index,resolution,mean,count",
         "-o",

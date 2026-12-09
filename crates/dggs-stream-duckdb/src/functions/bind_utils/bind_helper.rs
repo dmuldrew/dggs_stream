@@ -325,6 +325,11 @@ impl BindHelper {
     /// 3. `h3_cell` (BIGINT), `a5_cell` / `s2_cell` / `healpix_cell` (UBIGINT)
     /// 4. `h3_hex` / `a5_hex` / `s2_hex` / `healpix_hex` (VARCHAR)
     pub fn parse_bbox(&self) -> Option<[f64; 4]> {
+        self.parse_bbox_with_source().0
+    }
+
+    /// Parse spatial bounding box and whether it came from a cell ID / hex parameter.
+    pub fn parse_bbox_with_source(&self) -> (Option<[f64; 4]>, bool) {
         // 1. Explicit min_lon, min_lat, max_lon, max_lat
         let min_lon = self.get_named_double("min_lon");
         let min_lat = self.get_named_double("min_lat");
@@ -334,13 +339,13 @@ impl BindHelper {
         if let (Some(min_x), Some(min_y), Some(max_x), Some(max_y)) =
             (min_lon, min_lat, max_lon, max_lat)
         {
-            return Some([min_x, min_y, max_x, max_y]);
+            return (Some([min_x, min_y, max_x, max_y]), false);
         }
 
         // 2. Comma-separated bbox string
         if let Some(s) = self.get_named_string("bbox") {
             if let Some(bbox) = parse_bbox_str(&s) {
-                return Some(bbox);
+                return (Some(bbox), false);
             }
         }
 
@@ -350,14 +355,14 @@ impl BindHelper {
             .or_else(|| self.get_named_int("h3_cell").map(|v| v as u64))
         {
             if let Ok(cell) = h3o::CellIndex::try_from(cell_u64) {
-                return Some(cell_wgs84_bbox(cell));
+                return (Some(cell_wgs84_bbox(cell)), true);
             }
         }
 
         // 4. H3 hex string
         if let Some(hex_str) = self.get_named_string("h3_hex") {
             if let Ok(cell) = hex_str.trim().parse::<h3o::CellIndex>() {
-                return Some(cell_wgs84_bbox(cell));
+                return (Some(cell_wgs84_bbox(cell)), true);
             }
         }
 
@@ -368,11 +373,11 @@ impl BindHelper {
                     .and_then(|hex| crate::encoding::parse_hex_u64(hex.trim()))
             });
             if let Some(bbox) = cell.and_then(|cell| cell_wgs84_bbox_for(grid, cell)) {
-                return Some(bbox);
+                return (Some(bbox), true);
             }
         }
 
-        None
+        (None, false)
     }
 
     /// Parse the sampling preset; report unknown names as binding errors.
@@ -600,7 +605,7 @@ impl BindHelper {
         let scale_offset = self.parse_scale_offset();
         let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
         let sampling = self.parse_sampling()?;
-        let bbox = self.parse_bbox();
+        let (bbox, bbox_from_cell) = self.parse_bbox_with_source();
         let compact = self.get_named_bool("compact").unwrap_or(false);
         let overlap_rule = self.parse_overlap_rule();
         let emit_geom = self
@@ -633,6 +638,7 @@ impl BindHelper {
             band,
             sampling,
             bbox,
+            bbox_from_cell,
             compact,
             overlap_rule,
             emit_geom,
@@ -665,6 +671,7 @@ pub struct CommonRasterParams {
     pub band: usize,
     pub sampling: SamplingPattern,
     pub bbox: Option<[f64; 4]>,
+    pub bbox_from_cell: bool,
     pub compact: bool,
     pub overlap_rule: OverlapRule,
     pub emit_geom: bool,
@@ -727,6 +734,7 @@ impl ExecutionParams {
         .apply(config);
         config.apply_output_policy(self.output);
         config.transfer = self.transfer;
+        config.require_aggregation_budget = self.aggregation_budget_mb.is_some();
         config.valid_coverage_threshold = self.valid_coverage_threshold;
         if self.profile {
             config.profile = Some(dggs_stream_core::run_profile::RunProfile::announcing());
@@ -765,6 +773,114 @@ impl CommonRasterParams {
     }
 }
 
+fn tile_pixel_span_deg(
+    tile: &dggs_stream_core::raster::mosaic::TileDescriptor,
+    lon: f64,
+    lat: f64,
+) -> Option<(f64, f64)> {
+    let meta = &tile.reader.metadata;
+    if meta.width == 0 || meta.height == 0 {
+        return None;
+    }
+    let (mut col, mut row) = (f64::from(meta.width / 2), f64::from(meta.height / 2));
+    if let Ok((x, y)) = tile.crs_transformer.wgs84_to_source(lon, lat) {
+        if let Some((col_f, row_f)) = meta.geotransform.coord_to_pixel(x, y) {
+            if col_f.is_finite() && row_f.is_finite() {
+                col = col_f.floor().clamp(0.0, f64::from(meta.width - 1));
+                row = row_f.floor().clamp(0.0, f64::from(meta.height - 1));
+            }
+        }
+    }
+    let mut corners = [(0.0, 0.0); 4];
+    for (corner, (dc, dr)) in
+        corners
+            .iter_mut()
+            .zip([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    {
+        let (px, py) = meta.geotransform.pixel_to_coord(col + dc, row + dr);
+        *corner = tile.crs_transformer.transform_point(px, py).ok()?;
+    }
+    let lon0 = corners[0].0;
+    let mut min_dlon = 0.0_f64;
+    let mut max_dlon = 0.0_f64;
+    let mut min_lat = corners[0].1;
+    let mut max_lat = corners[0].1;
+    for &(c_lon, c_lat) in &corners[1..] {
+        if !c_lon.is_finite() || !c_lat.is_finite() {
+            return None;
+        }
+        let dlon = (c_lon - lon0 + 540.0).rem_euclid(360.0) - 180.0;
+        min_dlon = min_dlon.min(dlon);
+        max_dlon = max_dlon.max(dlon);
+        min_lat = min_lat.min(c_lat);
+        max_lat = max_lat.max(c_lat);
+    }
+    let dlon = max_dlon - min_dlon;
+    let dlat = max_lat - min_lat;
+    (dlon.is_finite() && dlat.is_finite() && (dlon > 0.0 || dlat > 0.0)).then_some((dlon, dlat))
+}
+
+/// Widen a cell-derived `config.bbox` by 1.5 pixel spans under `Overlay` so pixels
+/// straddling the cell bbox whose centres lie just outside are not pruned away.
+pub fn pad_cell_bbox_for_overlay(
+    mosaic: &dggs_stream_core::raster::mosaic::MosaicReader,
+    config: &mut MultiResolutionConfig,
+    resolved_transfer: TransferMode,
+) {
+    if !matches!(resolved_transfer, TransferMode::Overlay { .. }) {
+        return;
+    }
+    let Some([west, south, east, north]) = config.bbox else {
+        return;
+    };
+    let lat = 0.5 * (south + north);
+    let lon = if west <= east {
+        0.5 * (west + east)
+    } else {
+        dggs_stream_core::grid::wrap_lon_180(west + 0.5 * ((east + 360.0) - west))
+    };
+
+    let mut max_dlon = 0.0_f64;
+    let mut max_dlat = 0.0_f64;
+    for tile in &mosaic.tiles {
+        if let Some((dlon, dlat)) = tile_pixel_span_deg(tile, lon, lat) {
+            max_dlon = max_dlon.max(dlon);
+            max_dlat = max_dlat.max(dlat);
+        }
+    }
+    if max_dlon <= 0.0 && max_dlat <= 0.0 {
+        if let Ok(area_m2) =
+            dggs_stream_core::resolution::mosaic_pixel_ground_area_m2_in_bbox(mosaic, config.bbox)
+        {
+            if area_m2.is_finite() && area_m2 > 0.0 {
+                max_dlat = area_m2.sqrt() / 111_320.0;
+                max_dlon = max_dlat / lat.to_radians().cos().abs().max(0.1);
+            }
+        }
+    }
+    if !(max_dlon.is_finite() && max_dlat.is_finite()) || (max_dlon <= 0.0 && max_dlat <= 0.0) {
+        return;
+    }
+    let pad_lon = max_dlon * 1.5;
+    let pad_lat = max_dlat * 1.5;
+    let padded_south = (south - pad_lat).max(-90.0);
+    let padded_north = (north + pad_lat).min(90.0);
+    let lon_span = if west <= east {
+        east - west
+    } else {
+        (east + 360.0) - west
+    };
+    let (padded_west, padded_east) = if lon_span + 2.0 * pad_lon >= 360.0 {
+        (-180.0, 180.0)
+    } else {
+        (
+            dggs_stream_core::grid::wrap_lon_180(west - pad_lon),
+            dggs_stream_core::grid::wrap_lon_180(east + pad_lon),
+        )
+    };
+    config.bbox = Some([padded_west, padded_south, padded_east, padded_north]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +905,7 @@ mod tests {
             band: 2,
             sampling: SamplingPattern::nine_point(),
             bbox: Some([-1.0, -2.0, 3.0, 4.0]),
+            bbox_from_cell: false,
             compact: false,
             overlap_rule: OverlapRule::First,
             emit_geom: false,

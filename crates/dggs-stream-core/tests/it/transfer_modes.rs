@@ -766,6 +766,30 @@ fn center_assignment_keeps_adjacent_64_bit_codes_distinct() {
         .origin(ORIGIN.0, ORIGIN.1)
         .pixel_size(PIXEL)
         .create_tempfile(|col, _| if col % 2 == 0 { A } else { B });
+    let mut auto = MultiResolutionConfig::single(8);
+    auto.valid_coverage_threshold = Some(0.5);
+    let error =
+        MultiCategoricalHorizonStreamer::new(GeoTiffStreamReader::open(&path).unwrap(), &auto)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+    assert!(
+        error.contains("valid_coverage_threshold") && error.contains("categorical IDs"),
+        "{error}"
+    );
+
+    let error = dggs_stream_core::columnar::ground_area::GroundAreaBatchReader::open_categorical(
+        GeoTiffStreamReader::open(&path).unwrap(),
+        &auto,
+        vec![0],
+        128,
+        None,
+    )
+    .map(|_| ())
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("valid_coverage_threshold"), "{error}");
+
     let half = f64::from(W * H / 2);
     for grid in GridKind::ALL {
         let cfg = config(grid, matched(grid, -4), TransferMode::AssignCenters);

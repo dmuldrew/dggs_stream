@@ -9,10 +9,11 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::ContinuousAccumulator;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use tiff::decoder::Decoder;
 
 fn scan(path: &Path, auto_overview: bool) -> BTreeMap<u64, ContinuousAccumulator> {
-    let mut config = MultiResolutionConfig::single(7);
+    let mut config = MultiResolutionConfig::single(7).with_transfer(TransferMode::AssignCenters);
     config.auto_overview = auto_overview;
     let reader = GeoTiffStreamReader::open(path).unwrap();
     let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();

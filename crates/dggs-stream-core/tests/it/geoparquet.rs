@@ -13,6 +13,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::RowAccessor;
 
@@ -814,7 +815,9 @@ fn parquet_writer_preserves_each_grids_index_schema_and_cell_id() {
         let rows = ParquetWriter::process_raster_source_to_parquet(
             &tif,
             &output,
-            MultiResolutionConfig::single(10).with_grid(grid),
+            MultiResolutionConfig::single(10)
+                .with_grid(grid)
+                .with_transfer(TransferMode::AssignCenters),
             Default::default(),
         )
         .unwrap();

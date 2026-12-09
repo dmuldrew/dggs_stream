@@ -18,6 +18,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer, QuantileTarget,
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use h3o::{LatLng, Resolution};
 
 use crate::helpers::TestGeoTiffBuilder;
@@ -118,7 +119,8 @@ fn test_sparse_chunk_filled_with_nonzero_nodata() {
     assert!(!reader.is_sparse_chunk(0));
     assert!(reader.is_sparse_chunk(1));
     for custom_nodata in [None, Some(-9999.0), Some(0.0), Some(100.0)] {
-        let mut config = MultiResolutionConfig::single(10);
+        let mut config =
+            MultiResolutionConfig::single(10).with_transfer(TransferMode::AssignCenters);
         config.custom_crs = Some("EPSG:4326".into());
         config.custom_nodata = custom_nodata;
         let mut streamer = MultiScanHorizonStreamer::new(reader.clone(), &config).unwrap();
@@ -195,7 +197,7 @@ fn test_low_budget_triggers_spill_runs_and_matches_reference() {
     );
 
     // Minimum budget of 64 KiB forces active map capacity to be tiny (~16 KiB total map budget)
-    let mut config = MultiResolutionConfig::single(9);
+    let mut config = MultiResolutionConfig::single(9).with_transfer(TransferMode::AssignCenters);
     config.custom_crs = Some("EPSG:4326".into());
     config.aggregation_budget_bytes = 64 * 1024;
     // Compaction disabled or enabled both test merge

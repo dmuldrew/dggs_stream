@@ -9,6 +9,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::aggregator::{NodataPolicy, OutputPolicy};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_core::GridKind;
 
 use crate::helpers::TestGeoTiffBuilder;
@@ -56,7 +57,9 @@ fn expected(grid: GridKind) -> BTreeMap<u64, (f64, f64, f64)> {
 }
 
 fn config(grid: GridKind, policy: NodataPolicy) -> MultiResolutionConfig {
-    let mut config = MultiResolutionConfig::single(res_of(grid)).with_grid(grid);
+    let mut config = MultiResolutionConfig::single(res_of(grid))
+        .with_grid(grid)
+        .with_transfer(TransferMode::AssignCenters);
     config.custom_nodata = Some(f64::from(NODATA));
     config.nodata_policy = policy;
     config
@@ -103,6 +106,7 @@ fn emit_keeps_all_nodata_cells_on_every_grid() {
                 &path,
                 &MultiResolutionConfig {
                     custom_nodata: Some(f64::from(NODATA)),
+                    transfer: TransferMode::AssignCenters,
                     ..MultiResolutionConfig::single(res_of(grid)).with_grid(grid)
                 }
             ),
@@ -132,7 +136,9 @@ fn emit_keeps_all_nodata_cells_in_categorical_scans() {
     for grid in GridKind::ALL {
         let want = expected(grid);
         for policy in [NodataPolicy::Omit, NodataPolicy::Emit] {
-            let mut config = MultiResolutionConfig::single(res_of(grid)).with_grid(grid);
+            let mut config = MultiResolutionConfig::single(res_of(grid))
+                .with_grid(grid)
+                .with_transfer(TransferMode::AssignCenters);
             config.nodata_policy = policy;
             let reader = GeoTiffStreamReader::open(&path).unwrap();
             let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &config).unwrap();
@@ -342,7 +348,9 @@ mod batches {
             let want = expected(grid);
             let empty = want.values().filter(|v| v.0 == 0.0).count();
             for value in [None, Some(255.0)] {
-                let mut cfg = MultiResolutionConfig::single(res_of(grid)).with_grid(grid);
+                let mut cfg = MultiResolutionConfig::single(res_of(grid))
+                    .with_grid(grid)
+                    .with_transfer(TransferMode::AssignCenters);
                 cfg.nodata_policy = NodataPolicy::Emit;
                 cfg.emit_nodata_value = value;
                 cfg.decimals = Some(2);
