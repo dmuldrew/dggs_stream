@@ -78,6 +78,12 @@ pub(crate) fn rejoin_antimeridian(multi: &mut MultiPolygon<f64>) -> Option<Joine
     if !group_sides(&mut parents, &sides).contains(&3) {
         return None;
     }
+    // geo's `relate` (0.34) panics with a topology conflict when two parts
+    // share an edge at -0.0 and 0.0; adding 0.0 turns -0.0 into 0.0.
+    multi.map_coords_in_place(|c| Coord {
+        x: c.x + 0.0,
+        y: c.y + 0.0,
+    });
     let overlay = merge_same_side_intersections(multi, &sides, &mut parents);
     let group_sides = group_sides(&mut parents, &sides);
 
