@@ -1325,7 +1325,7 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
             crs := 'EPSG:4326');
         SELECT bool_and(abs(mean - 42) < 1e-9)
         FROM raster_to_cells({dem}, resolution := 8, kind := 'auto', crs := 'EPSG:4326',
-            aggregation_budget_mb := 64);
+            transfer := 'assign_centers', aggregation_budget_mb := 64);
         SELECT status = 'SUCCESS'
         FROM h3_raster_to_parquet({classes}, {parquet}, crs := 'EPSG:4326', resolution := 8,
             kind := 'categorical');

@@ -780,6 +780,30 @@ fn test_auto_resolution_on_every_grid() {
     assert!(scan_resolutions(missing, GridKind::H3, "auto").is_err());
 }
 
+#[test]
+fn auto_checks_explicit_aggregation_budget_after_resolution() {
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(16, 16)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .create_f32_tempfile(|_, _| 1.0);
+    let scan = |resolution| {
+        scan_stats(
+            &path,
+            vec![
+                ("resolution", MockVal::Int(resolution)),
+                ("aggregation_budget_mb", MockVal::UInt(64)),
+            ],
+        )
+    };
+    let error = scan(8).unwrap_err();
+    assert!(
+        error.contains("aggregation_budget_mb") && error.contains("overlay"),
+        "{error}"
+    );
+    assert!(!scan(1).unwrap().is_empty());
+}
+
 /// One row of a continuous scan: `(cell, mean or NULL, count, min or NULL)`.
 type StatRow = (u64, Option<f64>, f64, Option<f64>);
 

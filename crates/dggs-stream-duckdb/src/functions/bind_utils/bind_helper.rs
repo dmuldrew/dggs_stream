@@ -734,6 +734,7 @@ impl ExecutionParams {
         .apply(config);
         config.apply_output_policy(self.output);
         config.transfer = self.transfer;
+        config.require_aggregation_budget = self.aggregation_budget_mb.is_some();
         config.valid_coverage_threshold = self.valid_coverage_threshold;
         if self.profile {
             config.profile = Some(dggs_stream_core::run_profile::RunProfile::announcing());

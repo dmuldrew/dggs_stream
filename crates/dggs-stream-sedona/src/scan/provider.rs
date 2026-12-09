@@ -175,7 +175,16 @@ fn pin_auto(
     kind: &BatchReaderKind,
 ) -> MultiResolutionConfig {
     let mut pinned = config.clone();
-    if !auto_transfer(config) || config.partition.is_some() || compacts(config) {
+    if !auto_transfer(config)
+        || config.partition.is_some()
+        || compacts(config)
+        || !filters.iter().any(|filter| {
+            matches!(
+                filter,
+                FilterPredicate::Resolution(_) | FilterPredicate::Bbox(_)
+            )
+        })
+    {
         return pinned;
     }
     let Ok(full) = resolve_auto(paths, config, kind) else {
@@ -401,6 +410,20 @@ mod bbox_tests {
             mass_preserve: true,
         };
         assert!(!rolls_up_nested(&mass));
+    }
+
+    #[test]
+    fn auto_planning_skips_raster_open_without_spatial_or_resolution_filters() {
+        use dggs_stream_core::raster::http_range::RemoteSourceFactory;
+        let mut config = MultiResolutionConfig::single(8);
+        config.remote_source_factory = Some(RemoteSourceFactory::new(|_| {
+            panic!("planning opened the raster without a bbox or resolution predicate")
+        }));
+        let paths = [PathBuf::from("https://example.invalid/raster.tif")];
+        let kind = BatchReaderKind::Continuous { bands: None };
+        for filters in [&[][..], &[FilterPredicate::MinCount(2.0)][..]] {
+            assert!(pin_auto(&paths, &config, filters, &kind).transfer.is_auto());
+        }
     }
 
     #[test]

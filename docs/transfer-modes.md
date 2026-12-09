@@ -92,7 +92,8 @@ Scan options take precedence over the ratio:
   pole cell or cells over 500 km across (where `ground_area` overlay falls outside polygon clipping),
   `auto` falls back to `assign_centers`.
 - Categorical scans with 64-bit integer rasters or `remap` targets outside `±2^53` run
-  `assign_centers` so class IDs remain exact rather than rounding through `f64`.
+  `assign_centers` so class IDs remain exact rather than rounding through `f64`. Combining
+  those scans with `valid_coverage_threshold` raises an error because coverage requires overlay.
 - Resolutions whose cells are over 500 km across (the coarsest two or three of each grid) run
   `assign_centers`: overlay would take whole pixels by centre there anyway. A continuous scan
   whose cells are all smaller than its pixels still interpolates, however large both are.

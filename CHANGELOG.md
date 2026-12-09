@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Raster scans now default to `transfer="auto"`. The same call can return different cells, counts, and aggregates. Set `transfer="assign_centers"` to reproduce the previous pixel-centre behavior. PostgreSQL and the legacy Rust compatibility export wrappers retain centre assignment.
+
 - `MultiResolutionConfig::column_band_eviction` (default `true`) lets a center-assignment scan finish cells by column band when one tile row of cells would not fit its aggregation map. The PMTiles raster exporters turn it off, because they release tiles by the latitude horizon alone and would otherwise buffer every band's finished tiles.
 - A5 overlays skip per-cell edge tracing again where it cannot matter (#357). The window bound now accounts for distance to the nearest dodecahedron face centre, where A5 edges bend like `1 / d` (and only linearly through a centre); windows that contain or approach a centre keep adaptive tracing.
 - Wide overlays split into column bands finish each cell once no remaining block overlaps its own rows and columns, instead of waiting for the chunk row (#356). Coverage-filtered, nested-rollup and multi-tile overlays may now use column bands within `decode_budget_bytes`; overlays with `min_mean`/`max_mean` keep full-width blocks so inclusive mean bounds stay independent of the budget.

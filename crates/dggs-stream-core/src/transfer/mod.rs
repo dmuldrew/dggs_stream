@@ -264,6 +264,11 @@ impl TransferMode {
         {
             return Self::AssignCenters;
         }
+        // Overlay reads categorical windows as f64. A coverage filter must never
+        // override the native integer path and silently merge distinct classes.
+        if categorical && categorical_needs_exact_i64(mosaic, config) {
+            return Self::AssignCenters;
+        }
         if config.valid_coverage_threshold.is_some()
             || config
                 .histogram
@@ -280,9 +285,6 @@ impl TransferMode {
             return Self::AssignCenters;
         }
         if config.partition.is_some() {
-            return Self::AssignCenters;
-        }
-        if categorical && categorical_needs_exact_i64(mosaic, config) {
             return Self::AssignCenters;
         }
         let Ok(pixel_area_m2) =
