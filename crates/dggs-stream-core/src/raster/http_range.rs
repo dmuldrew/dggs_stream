@@ -226,5 +226,22 @@ pub use reader::{HttpRangeReader, ReadOverlay};
 pub use source::{RemoteHttpSource, RemoteSourceFactory};
 pub use transport::{HttpTransport, ProbeResult, RemoteTransport};
 
+/// TLS settings for every `ureq` agent: rustls with the ring crypto provider.
+///
+/// ureq is built with `rustls-no-provider`, so an agent without this config
+/// fails its first HTTPS request for want of a provider.
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum key
+// exchange; it is what ureq used before 3.6, and aws-lc-rs does not build on
+// Windows MSVC.
+#[allow(deprecated)]
+pub fn tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build()
+}
+
 #[cfg(test)]
 mod tests;

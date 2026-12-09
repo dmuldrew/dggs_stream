@@ -224,6 +224,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(60)))
                 .proxy(None)
+                .tls_config(dggs_stream_core::raster::http_range::tls_config())
                 .build()
                 .into();
 
