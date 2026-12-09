@@ -99,8 +99,7 @@ impl Harness {
             library: std::env::var_os("DGGS_STREAM_LIBRARY")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    let exe = std::env::current_exe().unwrap();
-                    exe.parent().unwrap().parent().unwrap().join(format!(
+                    crate::target_profile_dir().join(format!(
                         "{}dggs_stream{}",
                         std::env::consts::DLL_PREFIX,
                         std::env::consts::DLL_SUFFIX
