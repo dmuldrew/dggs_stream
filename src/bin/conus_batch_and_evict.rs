@@ -249,7 +249,6 @@ fn download_band_tiles(
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(90)))
                 .proxy(None)
-                .tls_config(dggs_stream_core::raster::http_range::tls_config())
                 .build()
                 .into();
 

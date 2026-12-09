@@ -242,7 +242,6 @@ impl HttpTransport {
             .max_redirects_will_error(false)
             // Never read proxy settings from the environment (ureq 2 behaviour).
             .proxy(None)
-            .tls_config(super::tls_config())
             .build()
             .into();
 
