@@ -5,8 +5,8 @@
 `transfer` chooses how raster pixels are mapped onto grid cells. It works the same way on every
 grid (H3, A5, S2, HEALPix) and in every engine except PostgreSQL. This page covers, in order:
 
-1. [Choosing a mode](#choosing-a-mode), or [letting the engine choose](#let-the-engine-choose-auto)
-2. [`assign_centers`](#assign_centers-the-default), the default
+1. [Choosing a mode](#choosing-a-mode), or [letting the engine choose (`auto`, the default)](#let-the-engine-choose-auto)
+2. [`assign_centers`](#assign_centers-pixel-centre-assignment), for explicit pixel-centre aggregation
 3. [`interpolate`](#interpolate-the-value-at-or-across-each-cell), for cells finer than the pixels, optionally with sub-cell `sampling`
 4. [The overlay modes](#the-overlay-modes), for exact cell edges, conserved totals and true ground areas
 5. [What can't be combined](#what-cant-be-combined) and [usage by engine](#usage-by-engine)
@@ -18,17 +18,17 @@ mean.
 
 | `transfer` | What each cell gets | Use it when |
 | :--- | :--- | :--- |
-| `auto` | `interpolate` or `overlay`, whichever suits the raster and the resolutions | You don't want to work it out yourself |
-| `assign_centers` (default) | Every pixel whose centre falls inside the cell | Speed matters more than edge accuracy at about one to a few pixels per cell, where it is fastest |
+| `auto` (default) | `interpolate`, `overlay`, or `assign_centers`, whichever suits the raster, resolutions and options | You want the engine to pick the right mode automatically |
+| `assign_centers` | Every pixel whose centre falls inside the cell | Speed matters more than edge accuracy at ~1:1 to ~16:1 pixels per cell, or when an option requires the horizon engine |
 | `interpolate` | One value, interpolated at the cell's centre | Cells are **smaller** than the pixels |
-| `overlay` | Every pixel the cell overlaps, weighted by the part of the pixel inside the cell | Cells are larger than pixels, edges should cut pixels exactly, or totals or ground areas must come out right; with many pixels per cell it can also be the fastest mode |
+| `overlay` | Every pixel the cell overlaps, weighted by the part of the pixel inside the cell | Cells are larger than pixels, edges should cut pixels exactly, or totals or ground areas must come out right; from ~20 pixels per cell upward it is also the fastest mode |
 
 ```text
         cell area / pixel area
   0 ──────────── 1 ─────────────────────────────────────────────────▶
   │ interpolate  │                       overlay
-  │ (cells are   │  exact at every size. assign_centers is up to 2–4x faster from
-  │  sub-pixel)  │  about 1 to 12 pixels per cell (more on S2 and HEALPix), at the
+  │ (cells are   │  exact at every size, and fastest from ~20 px/cell up.
+  │  sub-pixel)  │  assign_centers can be faster at ~1–16 px/cell, at the
   │              │  cost of 4–38% per-cell area errors and some empty cells
 ```
 
@@ -59,16 +59,22 @@ given), compares it with the mean cell area at each requested resolution, and pi
 | Continuous | 1 or more at any requested resolution | weighted `overlay` |
 | Categorical | any | weighted `overlay`: class codes can't be blended, and `nearest` is only a lookup at the cell's centre, while overlay gives every class its share of the cell |
 
-Centre assignment is never chosen by ratio. The [mode comparison](#comparing-the-modes) found it
-2.2–3.9× faster than overlay at about one pixel per cell, where it left 9–26% of the cells empty
-and put their areas 16–35% off, and still 1.7–2.7× faster at 16 pixels per cell on S2 and
-HEALPix; on H3 and A5 overlay was also faster from about 12 pixels per cell. Ask for
-`assign_centers` explicitly when speed matters more than edges.
+Centre assignment is never chosen purely by pixel-to-cell ratio: from ~20 pixels per cell upward,
+weighted `overlay` is now both more accurate and faster across all four grids (e.g., on 30 m
+CONUS at ~100 px/cell, `overlay` runs 1.29× faster on H3 r9, 2.23× on A5 r14, 1.07× on S2 r15,
+and is tied on HEALPix r14; at ~785–5,500 px/cell on H3 r8/r7 it is 1.38–1.49× faster). In the
+~1:1–16:1 band, `assign_centers` can still be faster (e.g., 1.18× at ~16:1 on H3 r10), at the cost
+of edge/area accuracy and empty cells near 1:1. Ask for `assign_centers` explicitly when speed in
+that ~1:1–16:1 band matters more than edge accuracy.
 
 Scan options take precedence over the ratio:
 
-- `compact` and `spectral_formula` work only with centre assignment, so `auto` runs
-  `assign_centers`.
+- `compact`, `spectral_formula`, `strict_transforms`, and count-weighted histograms
+  (`histogram_weight = "count"`) work only with centre assignment (or require projecting
+  out-of-domain pixels), so `auto` runs `assign_centers`.
+- Automatic COG overview selection (`overview = "auto"`) is skipped by `overlay`, which reads
+  native resolution; under `auto`, it runs `interpolate` (`bilinear`) for continuous scans whose
+  cells are finer than the pixels and `assign_centers` otherwise.
 - A non-`center` `sampling` rules out `overlay`, which refuses it, so `auto` chooses between the
   two modes that accept it: when every requested resolution's cells are finer than the pixels,
   `interpolate` with sub-cell samples (`nearest` for categorical scans, `bilinear` otherwise);
@@ -82,17 +88,26 @@ Scan options take precedence over the ratio:
 - Partitioned scans (`plan_partitions`, Spark) run `assign_centers`. Pass `transfer = "overlay"`
   explicitly for a [partitioned overlay](#partitioned-overlay).
 - `ground_area` and multi-band (`bands`) scans can't interpolate, so below 1:1 `auto` runs
-  weighted `overlay` for them too.
+  weighted `overlay` for them too. For `ground_area` scans whose resolutions or extent hit a
+  pole cell or cells over 500 km across (where `ground_area` overlay falls outside polygon clipping),
+  `auto` falls back to `assign_centers`.
+- Categorical scans with 64-bit integer rasters or `remap` targets outside `±2^53` run
+  `assign_centers` so class IDs remain exact rather than rounding through `f64`. Combining
+  those scans with `valid_coverage_threshold` raises an error because coverage requires overlay.
 - Resolutions whose cells are over 500 km across (the coarsest two or three of each grid) run
   `assign_centers`: overlay would take whole pixels by centre there anyway. A continuous scan
   whose cells are all smaller than its pixels still interpolates, however large both are.
 - If the pixel size can't be measured, `auto` runs `assign_centers`.
+- Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
+  resolution filter (and, in SedonaDB, a bbox) into an `auto` scan only when the narrowed scan
+  resolves to the same mode as the full one. Otherwise the filter applies to the finished scan,
+  so filtering never changes the rows that remain.
 
 `auto` never adds options of its own: it doesn't turn on `mass_preserve` or `ground_area`, and
 `interpolation`, `overlay_weighted` and `mass_preserve` can't be passed with it. When the values
 are amounts to conserve, or densities on a lon/lat raster, ask for that overlay explicitly.
 
-The CLI prints its choice on stderr (`dggs-stream: --transfer auto selected overlay`).
+When `--transfer auto` is passed explicitly, the CLI prints its choice on stderr (`dggs-stream: --transfer auto selected overlay`).
 
 ### `resolutions = "auto"`
 
@@ -127,14 +142,16 @@ dggs-stream-cli jsonl dem.tif --grid s2 -r auto-1 --transfer auto      # overlay
 lf = ds.scan_raster("dem.tif", "auto-1", transfer="auto")              # overlay
 ```
 
-## `assign_centers` (the default)
+## `assign_centers`: pixel-centre assignment
 
 Each pixel (or each sub-pixel sample, see [Super-Sampling](super-sampling.md)) is indexed to the
 cell that holds its centre and aggregated there. This is the single-pass streaming kernel the rest
 of the documentation describes, with the lowest memory use. It indexes every pixel, so its time
-grows with the raster's size whatever the resolution: it is the fastest mode at about one to a
-few pixels per cell. Overlay overtakes it from about 12 pixels per cell on H3 and A5, but not by
-64 pixels per cell on S2 and HEALPix ([comparison](#comparing-the-modes)).
+scales with the raster's size (`O(pixels)`) rather than cell count: it is faster than `overlay`
+in the ~1:1 to ~16:1 pixels-per-cell band (below ~20 px/cell, weighted `overlay` overtakes it across
+all four grids because cell-list enumeration and DDA interior slicing amortise over dozens of pixels
+per cell). It also remains the required engine for `compact`, `spectral_formula`, count-weighted
+histograms, partitioned `ipc` scans, sub-pixel `sampling`, and cells > 500 km across.
 
 A pixel straddling a cell edge goes wholly to one side. With many pixels per cell this evens out;
 with a few it doesn't, and with cells finer than the pixels most cells contain no pixel centre
@@ -920,12 +937,12 @@ The full tables follow. Each compares `center`, `16point` (the densest sampling 
   time and stayed closer to it than interpolation did (class-fraction error 0.04 against 0.17–0.20
   for `nearest` at half a pixel per cell), while missing 0–0.6% of the cells.
 
-These results set [`transfer = "auto"`](#transfer--auto): `bilinear` below 1:1 for continuous
-scans, weighted `overlay` from 1:1 up and for categorical scans at every ratio. That costs up to
-2.2–3.9× in speed against centre assignment at about one pixel per cell, and 1.7–2.7× at 16 pixels
-per cell on S2 and HEALPix, in return for no empty cells and exact areas and class shares.
-On H3 and A5, `auto` is also the faster choice from about 12 pixels per cell. Where speed matters
-more than edges, ask for `assign_centers`.
+These results set [`transfer = "auto"`](#transfer--auto) as the default (`bilinear` below 1:1 for
+continuous scans; weighted `overlay` from 1:1 up and for categorical scans at every ratio), returning
+no empty cells and exact areas and class shares. After subsequent vectorisation and column-band
+optimisations across both kernels, `overlay` is also faster than `assign_centers` across all four
+grids from ~20 pixels per cell upward; ask for `assign_centers` explicitly only if you are in the
+~1:1–16:1 band and speed matters more than edges (or need `assign_centers`-only options).
 
 Caveats: one machine, synthetic fields, single-band scans of local files, and default worker pools
 (overlay clips cells on the ambient Rayon pool). Value errors depend on how fast the field varies

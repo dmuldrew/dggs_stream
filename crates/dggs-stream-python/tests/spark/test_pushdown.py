@@ -15,6 +15,9 @@ import dggs_stream
 import dggs_stream.spark as spark_ds
 
 RESOLUTIONS = "7,8,9"
+# Spark scans are partitioned and assign pixel centres; single-scan references name the mode
+# because the default is `auto`.
+CENTRES = {"transfer": "assign_centers"}
 
 
 def load(spark, path, pushdown):
@@ -94,7 +97,7 @@ def test_reusing_a_source_without_pushdown_keeps_final_and_partial_rows(spark, t
         got = spark_ds.merge_partials(parts).toArrow()
     finally:
         spark.conf.set(spark_ds._PUSHDOWN_CONF, previous)
-    expected = pa.table(dggs_stream.RasterArrowStream(terrain, resolutions=[7, 8, 9]))
+    expected = pa.table(dggs_stream.RasterArrowStream(terrain, resolutions=[7, 8, 9], **CENTRES))
 
     def keyed(table):
         return {(row["resolution"], row["h3_index"], False): [row] for row in table.to_pylist()}
@@ -113,7 +116,7 @@ def test_resolution_filter_on_a_view_merges_like_a_narrower_scan(spark, terrain)
     parts = spark.sql("SELECT * FROM push_parts WHERE resolution = 9")
     assert "Filter" not in plan(parts)
     got = spark_ds.merge_partials(parts).toArrow()
-    want = pa.table(dggs_stream.RasterArrowStream(terrain, resolutions=[9]))
+    want = pa.table(dggs_stream.RasterArrowStream(terrain, resolutions=[9], **CENTRES))
     def as_rows(t):
         return {(r["resolution"], r["h3_index"], False): [r] for r in t.to_pylist()}
 
@@ -143,7 +146,7 @@ def test_merge_uses_grid_index_in_python_and_sql(spark, terrain, grid, resolutio
 
     parts.createOrReplaceTempView("grid_parts")
     want = pa.table(dggs_stream.RasterArrowStream(
-        terrain, resolutions=[resolution], grid=grid, columns=columns,
+        terrain, resolutions=[resolution], grid=grid, columns=columns, **CENTRES,
     ))
     expected = {(r["resolution"], r[index], False): [r] for r in want.to_pylist()}
     for mode, result in (
@@ -190,7 +193,7 @@ def test_sql_merge_infers_categorical_from_categorical_only_columns(spark, land_
     got = spark.sql("SELECT * FROM dggs_stream_merge(TABLE(land_cover_parts))").toArrow()
     got = got.set_column(0, "s2_index", got["s2_index"].cast(pa.uint64(), safe=False))
     want = pa.table(dggs_stream.RasterArrowStream(
-        land_cover, resolutions=[15], grid="s2", categorical=True, columns=columns,
+        land_cover, resolutions=[15], grid="s2", categorical=True, columns=columns, **CENTRES,
     ))
     def by_cell(table):
         return {(r["resolution"], r["s2_index"], False): [r] for r in table.to_pylist()}
@@ -269,7 +272,7 @@ def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filter
     """`ground_area` scans partition and merge like the single scan, through `read`,
     `merge_partials` and `dggs_stream_merge` (which recognises the ground-area columns)."""
     spark_ds.register(spark, pushdown=True)
-    options = dict(resolutions=[8, 9], ground_area=True, columns=GROUND_AREA_COLUMNS, **filters)
+    options = dict(resolutions=[8, 9], ground_area=True, columns=GROUND_AREA_COLUMNS, **filters, **CENTRES)
     want = pa.table(dggs_stream.RasterArrowStream(terrain, **options))
     assert want.num_rows > 0
 
@@ -327,6 +330,7 @@ def test_partitioned_categorical_ground_area_merges_in_python_and_sql(spark, lan
         categorical=True,
         columns=CATEGORICAL_GROUND_AREA_COLUMNS,
         min_majority_fraction=0.4,
+        **CENTRES,
     )
     want = pa.table(dggs_stream.RasterArrowStream(land_cover, **options))
     assert want.num_rows > 0
@@ -408,7 +412,7 @@ def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(
     got = spark.sql("SELECT * FROM dggs_stream_merge(TABLE(key_only_parts))").toArrow()
     want = pa.table(
         dggs_stream.RasterArrowStream(
-            path, resolutions=[8, 9], columns=columns, **{flag: True for flag in flags}
+            path, resolutions=[8, 9], columns=columns, **{flag: True for flag in flags}, **CENTRES
         )
     )
     def keys(table):

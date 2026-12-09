@@ -87,7 +87,7 @@ fn configured_exports_increment_the_callers_transform_failure_counter() {
     let input = tif.path().to_str().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let failures = Arc::new(std::sync::atomic::AtomicU64::new(7));
-    let mut cfg = MultiResolutionConfig::single(3);
+    let mut cfg = MultiResolutionConfig::single(3).with_transfer(TransferMode::AssignCenters);
     cfg.custom_crs = Some("EPSG:4326".into());
     cfg.transform_failure_counter = Some(Arc::clone(&failures));
     export_raster_to_parquet_with_options(
@@ -119,6 +119,8 @@ fn wide_bands_preserve_projection_order_and_independent_nodata() {
         "12",
         "--bands",
         "3,1",
+        "--transfer",
+        "assign_centers",
         "--columns",
         "band_1_mean,band_3_mean,band_1_count",
     ]
@@ -468,7 +470,7 @@ fn test_cli_nodata_policy_and_decimals() {
         for row in &rounded {
             assert_eq!(row["mean"], 1.23, "{grid}");
             assert_eq!(row["min"], 1.23);
-            assert!(row["count"].as_f64().unwrap() >= 1.0);
+            assert!(row["count"].as_f64().unwrap() > 0.0);
         }
 
         // Every pixel is NoData: `omit` has no rows, `emit` has them all, empty.
@@ -609,6 +611,8 @@ fn ground_area_outputs_match_the_core_on_every_grid() {
         let args = [
             input.to_str().unwrap(),
             "--ground-area",
+            "--transfer",
+            "assign_centers",
             "--grid",
             grid.label(),
             "-r",
@@ -730,6 +734,8 @@ fn ground_area_partitions_merge_to_the_single_scan() {
             [
                 input,
                 "--ground-area",
+                "--transfer",
+                "assign_centers",
                 "--crs",
                 "EPSG:4326",
                 "--grid",
@@ -904,7 +910,7 @@ fn test_cli_transfer_modes() {
     };
     for grid in GridKind::ALL {
         let g = grid.as_str();
-        let centres = run(&["--grid", g, "-r", "auto"]).unwrap();
+        let centres = run(&["--grid", g, "-r", "auto", "--transfer", "assign_centers"]).unwrap();
         assert_eq!(sum(&centres, "count"), 576.0);
 
         let overlay = run(&["--grid", g, "-r", "auto-1", "--transfer", "overlay"]).unwrap();
@@ -938,7 +944,7 @@ fn test_cli_transfer_modes() {
         assert!(sum(&touched, "count") > 576.0, "{grid}");
 
         // Sampling finer than the pixels returns one value per cell on the raster.
-        let fine = run(&["--grid", g, "-r", "auto+2"]).unwrap();
+        let fine = run(&["--grid", g, "-r", "auto+2", "--transfer", "assign_centers"]).unwrap();
         for method in ["nearest", "bilinear", "bicubic", "lanczos"] {
             let sampled = run(&[
                 "--grid",
@@ -1395,7 +1401,14 @@ fn categorical_ground_area_outputs_match_the_core_and_partitions_merge() {
         rows
     };
     let (opts, _) = parse_stream_args(
-        &args(&["--decimals", "3", "--columns", columns]),
+        &args(&[
+            "--transfer",
+            "assign_centers",
+            "--decimals",
+            "3",
+            "--columns",
+            columns,
+        ]),
         StreamOutputFormat::Ipc,
     )
     .unwrap();

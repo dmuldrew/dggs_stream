@@ -13,6 +13,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::pmtiles::tiler::PmtilesTiler;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 const NODATA: f32 = -9999.0;
 
@@ -60,8 +61,9 @@ fn config(resolutions: &[u8], compact: bool) -> MultiResolutionConfig {
 }
 
 fn grid_config(grid: GridKind, resolutions: &[u8], compact: bool) -> MultiResolutionConfig {
-    let mut config = MultiResolutionConfig::new(resolutions.to_vec());
-    config.grid = grid;
+    let mut config = MultiResolutionConfig::new(resolutions.to_vec())
+        .with_grid(grid)
+        .with_transfer(TransferMode::AssignCenters);
     config.compact_children = compact;
     config
 }

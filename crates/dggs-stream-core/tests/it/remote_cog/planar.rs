@@ -91,7 +91,13 @@ fn twelve_band_range_scan_decodes_only_selected_planes_and_alpha() {
         }
         drop(scan);
         let elapsed = start.elapsed();
-        assert_eq!(counts, [8652.0, 8755.0]);
+        // Transfer "auto" sums fractional pixel weights, so allow rounding error.
+        for (count, expected) in counts.iter().zip([8652.0, 8755.0]) {
+            assert!(
+                (count - expected).abs() <= 1e-12 * expected,
+                "{layout}: counts {counts:?}, expected [8652, 8755]"
+            );
+        }
         assert_eq!(profile.report().chunks, chunks);
         assert_eq!(sums, *reference_sums.get_or_insert(sums));
         if layout == "planar" {

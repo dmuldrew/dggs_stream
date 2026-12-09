@@ -137,7 +137,7 @@ impl Default for PyScanConfig {
             min_mean: None,
             max_mean: None,
             output: OutputPolicy::default(),
-            transfer: TransferMode::AssignCenters,
+            transfer: TransferMode::Auto,
             valid_coverage_threshold: None,
             histogram: None,
             profile: None,

@@ -93,7 +93,8 @@ fn single_continuous(
     rule: OverlapRule,
     config: &MultiResolutionConfig,
 ) -> Cells<ContinuousAccumulator> {
-    let mut s = MultiScanHorizonStreamer::new_mosaic(Arc::new(open(paths, rule)), config).unwrap();
+    let cfg = config.clone().with_transfer(TransferMode::AssignCenters);
+    let mut s = MultiScanHorizonStreamer::new_mosaic(Arc::new(open(paths, rule)), &cfg).unwrap();
     let mut cells = Cells::new();
     while s
         .drain_completed_into(1024, |_, r| {
@@ -180,7 +181,8 @@ fn single_categorical(
     config: &MultiResolutionConfig,
 ) -> Cells<CategoricalAccumulator> {
     let mosaic = Arc::new(open(paths, OverlapRule::Cutline));
-    let mut s = MultiCategoricalHorizonStreamer::new_mosaic(mosaic, config).unwrap();
+    let cfg = config.clone().with_transfer(TransferMode::AssignCenters);
+    let mut s = MultiCategoricalHorizonStreamer::new_mosaic(mosaic, &cfg).unwrap();
     let mut cells = Cells::new();
     while s
         .drain_completed_into(1024, |_, r| {
@@ -597,7 +599,8 @@ fn fractional_sampling_variance_survives_spills_and_partitions() {
 // -----------------------------------------------------------------------------------------
 
 fn single_ground_area(path: &Path, config: &MultiResolutionConfig) -> Cells<AreaAccumulator> {
-    let mut s = scan_ground_area(GeoTiffStreamReader::open(path).unwrap(), config).unwrap();
+    let cfg = config.clone().with_transfer(TransferMode::AssignCenters);
+    let mut s = scan_ground_area(GeoTiffStreamReader::open(path).unwrap(), &cfg).unwrap();
     let mut cells = Cells::new();
     while !s.is_finished() {
         for r in s.fetch_next_batch(1024).unwrap() {
@@ -1017,7 +1020,9 @@ fn ground_area_batch_readers_partition_and_merge_like_a_single_scan() {
     write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
     let paths = vec![path.clone()];
     for (grid, resolutions) in [(GridKind::H3, vec![8, 9]), (GridKind::S2, vec![13])] {
-        let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
+        let mut config = MultiResolutionConfig::new(resolutions)
+            .with_grid(grid)
+            .with_transfer(TransferMode::AssignCenters);
         config.min_count = Some(3.0);
         config.min_mean = Some(105.0);
         config.apply_output_policy(dggs_stream_core::aggregator::output_policy::OutputPolicy {
@@ -1165,7 +1170,9 @@ fn categorical_ground_area_batch_readers_partition_and_merge_like_a_single_scan(
     });
     let paths = vec![path.clone()];
     for (grid, resolutions) in [(GridKind::H3, vec![8, 9]), (GridKind::S2, vec![13])] {
-        let mut config = MultiResolutionConfig::new(resolutions).with_grid(grid);
+        let mut config = MultiResolutionConfig::new(resolutions)
+            .with_grid(grid)
+            .with_transfer(TransferMode::AssignCenters);
         config.min_count = Some(3.0);
         config.min_majority_fraction = Some(0.4);
         config.apply_output_policy(dggs_stream_core::aggregator::output_policy::OutputPolicy {

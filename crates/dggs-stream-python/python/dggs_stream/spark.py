@@ -39,7 +39,7 @@ Options (all optional except the path), with the names and meanings of
                          `majority_fraction`, `unique_classes`, `class_areas_m2`)
     columns              comma-separated output columns (keep the grid's index and resolution)
     crs, nodata, bbox    CRS override, NoData override, "minx,miny,maxx,maxy" in WGS84
-    transfer             assign_centers (default) or overlay (single-band continuous)
+    transfer             auto (default; resolves to assign_centers for partitioned scans) or overlay (single-band continuous)
     valid_coverage_threshold   minimum valid share of covered area for overlay
     band, sampling, overlap_rule, spectral_formula, nir_band, red_band, green_band,
     blue_band, swir_band, quantiles, remap, min_count, min_mean, max_mean,

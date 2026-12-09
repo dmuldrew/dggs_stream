@@ -258,6 +258,59 @@ pub unsafe extern "C" fn dggs_stream_py_scan_json_v2(
     }
 }
 
+/// The transfer mode the scan of [`dggs_stream_py_scan_json_v2`] would run with, as a
+/// string: `transfer` as given, or what `"auto"` (also when omitted) resolves to for this
+/// raster, resolutions and options (`"assign_centers"`, `"interpolate"` or `"overlay"`).
+/// Reads only the raster's header. Engines that push resolution predicates into a scan
+/// use it to check that narrowing the resolutions keeps the mode. Free the string with
+/// `dggs_stream_py_free_string`.
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated C strings or NULL; `out_err` must be
+/// NULL or a writable `char **`.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_resolve_transfer_v2(
+    path: *const c_char,
+    resolutions: *const c_char,
+    categorical: c_int,
+    format: *const c_char,
+    crs: *const c_char,
+    has_nodata: c_int,
+    nodata: f64,
+    bbox: *const c_char,
+    columns: *const c_char,
+    limit: i64,
+    strict_transforms: c_int,
+    options: *const c_char,
+    out_err: *mut *mut c_char,
+) -> *mut c_char {
+    // SAFETY: as for `dggs_stream_py_scan_json_v2`; the returned string is freed with
+    // `dggs_stream_py_free_string`.
+    unsafe {
+        ffi_call("resolve_transfer_v2", out_err, || {
+            let mode = with_scan_config(
+                path,
+                resolutions,
+                categorical,
+                format,
+                crs,
+                has_nodata,
+                nodata,
+                bbox,
+                columns,
+                limit,
+                strict_transforms,
+                ptr::null(),
+                PartitionRequirement::Optional,
+                options,
+                |cfg| PyRasterScanner::new(cfg).resolved_transfer(),
+            )?;
+            Ok(CString::new(mode).unwrap_or_default().into_raw())
+        })
+        .unwrap_or(ptr::null_mut())
+    }
+}
+
 /// [`dggs_stream_py_plan_partitions`](crate::dggs_stream_py_plan_partitions) with an `options` JSON object (NULL for none). Only
 /// `overlap_rule` affects the plan, but the object must match the scans' so the partition
 /// fingerprints agree; the other options are validated and otherwise ignored.

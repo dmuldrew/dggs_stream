@@ -6,8 +6,8 @@ use crate::aggregator::multi_horizon::{
 };
 use crate::ffi::duckdb_c::*;
 use crate::functions::bind_utils::{
-    add_named_parameters, BindHelper, CommonRasterParams, ConcurrentRecordQueue,
-    TableFunctionLocalData,
+    add_named_parameters, pad_cell_bbox_for_overlay, BindHelper, CommonRasterParams,
+    ConcurrentRecordQueue, TableFunctionLocalData,
 };
 use crate::functions::partition_functions::{
     drain_continuous, parse_partition_param, write_partial_state_column, ScanRow,
@@ -343,6 +343,10 @@ impl RasterTable for ContinuousTable {
             if bind.partition.is_some() {
                 config.partition = bind.partition.clone();
             }
+            if bind.common.bbox_from_cell {
+                let mode = config.transfer.resolve_for_ground_area(&mosaic, &config);
+                pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
+            }
             let (projection, columns) = ground_area_projection(
                 projected_columns,
                 7,
@@ -366,6 +370,10 @@ impl RasterTable for ContinuousTable {
         }
         if let Some(bands) = &bind.bands {
             config.quantiles = bind.quantiles.clone();
+            if bind.common.bbox_from_cell {
+                let mode = config.transfer.resolve_for_multiband(&mosaic, &config);
+                pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
+            }
             let [tile] = mosaic.tiles.as_slice() else {
                 return Err("bands requires one input raster".into());
             };
@@ -405,6 +413,10 @@ impl RasterTable for ContinuousTable {
             config.quantiles = bind.quantiles.clone();
         }
         config.partition = bind.partition.clone();
+        if bind.common.bbox_from_cell {
+            let mode = config.transfer.resolve_for_mosaic(&mosaic, &config, false);
+            pad_cell_bbox_for_overlay(&mosaic, &mut config, mode);
+        }
         let policy = config.output_policy();
 
         let streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &config)

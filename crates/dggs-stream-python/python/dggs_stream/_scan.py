@@ -5,7 +5,17 @@ from __future__ import annotations
 import ctypes
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+)
 
 from ._arrow import RasterArrowStream
 from ._native import _get_lib, _raise_if_err
@@ -31,6 +41,38 @@ from ._pushdown import (
     _quantile_columns,
     _resolution_list,
 )
+
+
+def _narrowing_keeps_rows(
+    stream_for: Callable[[Sequence[int]], Any],
+    configured: Sequence[int],
+    kept: Sequence[int],
+    grid: str,
+    categorical: bool,
+    options: Dict[str, Any],
+) -> bool:
+    """Whether scanning only the `kept` resolutions returns exactly their rows of the scan
+    of all `configured` ones, so a resolution predicate may narrow the scan.
+
+    `transfer="auto"` (also when omitted) picks its mode from the scanned resolutions, so
+    narrowing is safe only when both lists resolve to the same mode; the native library
+    resolves them from the raster's header (`stream_for(resolutions)` builds the scan).
+    Categorical overlay on nested grids (S2, HEALPix) rolls the finest resolution into the
+    coarser ones, so it is never narrowed. When in doubt, Polars filters the rows instead.
+    """
+    transfer = options.get("transfer")
+    if transfer is not None and str(transfer).strip().lower() != "auto":
+        return not _may_roll_up_nested(grid, categorical, options)
+    if list(kept) == list(configured):
+        return True
+    try:
+        full = stream_for(configured)._resolved_transfer()
+        narrowed = stream_for(kept)._resolved_transfer()
+    except Exception:  # the scan itself reports a bad raster or option
+        return False
+    if full is None or full != narrowed:
+        return False
+    return not _may_roll_up_nested(grid, categorical, {**options, "transfer": full})
 
 
 def scan_raster(
@@ -167,11 +209,16 @@ def scan_raster(
       integer for categorical scans). Not combinable with `min_count`.
     - `decimals`: round the floating-point statistics (not counts or class codes) to
       this many decimals, 0 to 15.
-    - `transfer`: how pixels map onto cells. `"assign_centers"` (default) aggregates
-      each pixel into the cell holding its centre. `"interpolate"` gives each cell whose
-      centre lies on the raster the value interpolated there with `interpolation`
-      (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use it when the
-      cells are finer than the pixels, where centre assignment leaves most cells empty.
+    - `transfer`: how pixels map onto cells. `"auto"` (default) chooses `"interpolate"`
+      for continuous scans when cells are finer than pixels, weighted `"overlay"` when
+      cells are at least pixel-sized (or for categorical scans), and `"assign_centers"` for
+      features that require it (`spectral_formula`, compaction, partitions, sub-pixel
+      `sampling`, count-weighted histograms, or `> 500 km` cells). `"assign_centers"`
+      aggregates each pixel into the cell holding its centre. `"interpolate"` gives each
+      cell whose centre lies on the raster the value interpolated there with
+      `interpolation` (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use
+      it when the cells are finer than the pixels, where centre assignment leaves most
+      cells empty.
       `"overlay"` aggregates, for each cell, the pixels it overlaps, weighted by the
       overlapped fraction of each pixel (`overlay_weighted=False` counts every touched
       pixel once); `count` is then the overlapped area in pixels. With
@@ -388,23 +435,27 @@ def scan_raster(
                         pushed = {k: v for k, v in pushed.items() if k != "min_count"}
                     options = _narrow_options(options, pushed)
                 allowed = pushed.get("resolutions")
-                # `transfer="auto"` picks its mode from the scanned resolutions, so a
-                # narrowed list could change the mode and with it the retained rows.
-                # Leave the resolution predicate to Polars then.
-                if str(options.get("transfer") or "").strip().lower() == "auto":
-                    allowed = None
-                # Categorical overlay on nested grids (S2, HEALPix) clips the finest
-                # scanned resolution and rolls its cells up into the coarser ones, so
-                # dropping the finest would change how coarser cells are clipped.
-                if _may_roll_up_nested(grid, categorical, options):
-                    allowed = None
                 if allowed is not None:
                     configured = _resolution_list(resolutions, GRIDS[grid])
                     if configured is not None:
                         kept = [r for r in configured if r in allowed]
                         if not kept:
                             return  # the predicate rejects every scanned resolution
-                        scan_resolutions = kept
+                        def stream_for(res: Sequence[int]) -> RasterArrowStream:
+                            return RasterArrowStream(
+                                path=path,
+                                resolutions=list(res),
+                                categorical=categorical,
+                                format=format,
+                                crs=crs,
+                                nodata=nodata,
+                                bbox=bbox,
+                                strict_transforms=strict_transforms,
+                                **options,
+                            )
+
+                        if _narrowing_keeps_rows(stream_for, configured, kept, grid, categorical, options):
+                            scan_resolutions = kept
             s = RasterArrowStream(
                 path=path,
                 resolutions=scan_resolutions,

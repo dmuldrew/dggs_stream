@@ -89,14 +89,22 @@ def assert_tables_match(single, combined):
 
 @pytest.mark.parametrize("target_chunks", [1, 4, 1000])
 def test_continuous_partitions_match_single_scan(dggs_stream, striped_gradient, target_chunks):
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS)))
+    single = sort(
+        pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS, transfer="assign_centers"))
+    )
     combined, partitions, partials = run_partitioned(dggs_stream, striped_gradient, target_chunks)
     assert_tables_match(single, combined)
     assert (partials > 0) == (partitions > 1)
 
 
 def test_categorical_partitions_match_single_scan(dggs_stream, striped_classes):
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_classes, RESOLUTIONS, categorical=True)))
+    single = sort(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_classes, RESOLUTIONS, categorical=True, transfer="assign_centers"
+            )
+        )
+    )
     combined, partitions, _ = run_partitioned(dggs_stream, striped_classes, 3, categorical=True)
     assert partitions > 1
     assert_tables_match(single, combined)
@@ -104,7 +112,13 @@ def test_categorical_partitions_match_single_scan(dggs_stream, striped_classes):
 
 def test_projection_carries_through_the_merge(dggs_stream, striped_gradient):
     columns = ["h3_index", "resolution", "mean", "count"]
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS, columns=columns)))
+    single = sort(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_gradient, RESOLUTIONS, columns=columns, transfer="assign_centers"
+            )
+        )
+    )
     combined, _, _ = run_partitioned(dggs_stream, striped_gradient, 4, columns=columns)
     assert_tables_match(single, combined)
 
@@ -199,7 +213,13 @@ def test_ground_area_partitions_match_single_scan(
     dggs_stream, striped_gradient, target_chunks, options
 ):
     options = dict(options, ground_area=True)
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS, **options)))
+    single = sort(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_gradient, RESOLUTIONS, transfer="assign_centers", **options
+            )
+        )
+    )
     assert "pixel_count" in single.column_names
     combined, partitions, partials = run_partitioned(
         dggs_stream, striped_gradient, target_chunks, **options
@@ -223,7 +243,13 @@ def test_categorical_ground_area_partitions_match_single_scan(
     dggs_stream, striped_classes, target_chunks, options
 ):
     options = dict(options, ground_area=True, categorical=True)
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_classes, RESOLUTIONS, **options)))
+    single = sort(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_classes, RESOLUTIONS, transfer="assign_centers", **options
+            )
+        )
+    )
     assert single.num_rows > 20
     if "majority_fraction" in single.column_names:
         assert pc.min(single["majority_fraction"]).as_py() < 1.0, "no mixed cell"
@@ -329,7 +355,13 @@ def test_ground_area_partition_misuse_raises(dggs_stream, striped_gradient):
     ids=["quantiles", "filters", "quantiles-filters-projection"],
 )
 def test_continuous_options_survive_the_merge(dggs_stream, striped_gradient, options):
-    single = sort(pa.table(dggs_stream.RasterArrowStream(striped_gradient, RESOLUTIONS, **options)))
+    single = sort(
+        pa.table(
+            dggs_stream.RasterArrowStream(
+                striped_gradient, RESOLUTIONS, transfer="assign_centers", **options
+            )
+        )
+    )
     combined, partitions, partials = run_partitioned(dggs_stream, striped_gradient, 4, **options)
     assert partitions > 1 and partials > 0
     assert_tables_match(single, combined)
@@ -343,7 +375,9 @@ def test_continuous_options_survive_the_merge(dggs_stream, striped_gradient, opt
 def test_categorical_options_survive_the_merge(dggs_stream, striped_classes, options):
     single = sort(
         pa.table(
-            dggs_stream.RasterArrowStream(striped_classes, RESOLUTIONS, categorical=True, **options)
+            dggs_stream.RasterArrowStream(
+                striped_classes, RESOLUTIONS, categorical=True, transfer="assign_centers", **options
+            )
         )
     )
     combined, partitions, partials = run_partitioned(

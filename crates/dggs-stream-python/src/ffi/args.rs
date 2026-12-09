@@ -231,7 +231,7 @@ pub(crate) struct PyScanOptions {
     pub(crate) nodata_policy: Option<String>,
     pub(crate) emit_nodata_value: Option<f64>,
     pub(crate) decimals: Option<i64>,
-    /// `assign_centers` (default), `interpolate`, `overlay` or `auto`.
+    /// `auto` (default), `assign_centers`, `interpolate` or `overlay`.
     pub(crate) transfer: Option<String>,
     pub(crate) interpolation: Option<String>,
     pub(crate) overlay_weighted: Option<bool>,

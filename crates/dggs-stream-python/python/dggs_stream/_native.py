@@ -238,6 +238,11 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.c_char_p,
         ] + err_ptr
         lib.dggs_stream_py_profile_scan_v2.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_resolve_transfer_v2"):
+        lib.dggs_stream_py_resolve_transfer_v2.argtypes = (
+            scan_args + [ctypes.c_int, ctypes.c_char_p] + err_ptr
+        )
+        lib.dggs_stream_py_resolve_transfer_v2.restype = ctypes.c_void_p
 
     if hasattr(lib, "dggs_stream_py_parquet_to_pmtiles"):
         lib.dggs_stream_py_parquet_to_pmtiles.argtypes = [

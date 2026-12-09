@@ -172,6 +172,27 @@ class RasterArrowStream:
         )
         self._options = _encode_scan_options(self.options)
 
+    def _resolved_transfer(self) -> Optional[str]:
+        """The transfer mode this scan runs with, `"auto"` resolved for the raster and
+        options (reading only its header), or `None` when the native library cannot tell."""
+        lib = _get_lib()
+        if not hasattr(lib, "dggs_stream_py_resolve_transfer_v2"):
+            return None
+        err = ctypes.c_void_p(0)
+        ptr = lib.dggs_stream_py_resolve_transfer_v2(
+            *self._scan_args(),
+            1 if self.strict_transforms else 0,
+            self._options,
+            ctypes.byref(err),
+        )
+        _raise_if_err(err)
+        if not ptr:
+            return None
+        try:
+            return ctypes.string_at(ptr).decode("utf-8")
+        finally:
+            lib.dggs_stream_py_free_string(ptr)
+
     def _has_v2(self, lib: ctypes.CDLL) -> bool:
         """Whether to call the `_v2` scan variants; the extra scan options require them."""
         if hasattr(lib, "dggs_stream_py_create_arrow_stream_v2"):

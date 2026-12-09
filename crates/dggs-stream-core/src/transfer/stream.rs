@@ -386,6 +386,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
         }
         config.validate_coverage_threshold()?;
         let mode = config.transfer;
+        if config.require_aggregation_budget {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "aggregation_budget_mb applies only to assign_centers; scan selected '{}'. Pass transfer='assign_centers' or drop aggregation_budget_mb",
+                mode.as_str()
+            )));
+        }
         let histogram_bins = config
             .histogram
             .as_ref()

@@ -117,7 +117,7 @@ impl Default for CliStreamOptions {
             output_format: StreamOutputFormat::Ipc,
             partition: None,
             output: OutputPolicy::default(),
-            transfer: TransferMode::AssignCenters,
+            transfer: TransferMode::Auto,
             auto_overview: false,
             sampling: SamplingPattern::default(),
             valid_coverage_threshold: None,
@@ -359,7 +359,10 @@ pub(crate) fn check_partition_output(
     if opts.limit.is_some() {
         return refuse("cannot be combined with --limit (a partition holds parts of cells)");
     }
-    if config.transfer != TransferMode::AssignCenters {
+    if !matches!(
+        config.transfer,
+        TransferMode::AssignCenters | TransferMode::Auto
+    ) {
         return refuse(
             "supports center assignment only: partition files do not record the transfer \
              mode, so `merge` could mix them (weighted overlay partitions come from Python \

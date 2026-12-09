@@ -20,7 +20,7 @@ fn past_pole_scan() -> (tempfile::NamedTempFile, Scan) {
         .pixel_size(1.0)
         .create_constant_tempfile(3.0f32);
     let scan = Scan {
-        resolutions: Some("3".into()),
+        resolutions: Some("0".into()),
         ..Scan::of(&path)
     };
     (tmp, scan)

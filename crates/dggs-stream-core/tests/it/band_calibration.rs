@@ -22,6 +22,7 @@ use dggs_stream_core::columnar::{
 use dggs_stream_core::error::DggsStreamError;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
+use dggs_stream_core::transfer::TransferMode;
 
 /// Optional GDAL/TIFF tags written by [`write_tiff!`].
 #[derive(Default)]
@@ -111,6 +112,7 @@ fn config(apply_scale_offset: bool) -> MultiResolutionConfig {
         resolutions: vec![7, 9],
         apply_scale_offset,
         quantiles: vec![QuantileTarget::Percentile(0.5, "p50".into())],
+        transfer: TransferMode::AssignCenters,
         ..Default::default()
     }
 }
@@ -747,7 +749,7 @@ fn multi_band_scan_honors_internal_mask_and_spills() {
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/internal-mask.tif");
     for policy in [NodataPolicy::Omit, NodataPolicy::Emit] {
-        let mut cfg = MultiResolutionConfig::single(12);
+        let mut cfg = MultiResolutionConfig::single(12).with_transfer(TransferMode::AssignCenters);
         cfg.nodata_policy = policy;
         let mut expected = run(&path, &cfg);
         if policy == NodataPolicy::Emit {
@@ -805,7 +807,7 @@ fn twelve_band_layouts_match_independent_calibrated_scans() {
     use dggs_stream_core::aggregator::multi_horizon::multiband::{Bands, MultiBandStreamer};
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let chunky = fixtures.join("multiband-12-interleaved.tif");
-    let cfg = MultiResolutionConfig::single(12);
+    let cfg = MultiResolutionConfig::single(12).with_transfer(TransferMode::AssignCenters);
     let expected = [3, 1].map(|band| {
         run(
             &chunky,
@@ -871,6 +873,7 @@ fn sparse_planar_band_has_no_observations_under_nodata_overrides() {
         reader.metadata.nodata = stored;
         let cfg = MultiResolutionConfig {
             custom_nodata: override_value,
+            transfer: TransferMode::AssignCenters,
             ..MultiResolutionConfig::single(8)
         };
         let mut scan =

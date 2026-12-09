@@ -10,6 +10,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::error::Result;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 use std::collections::HashMap;
 use tempfile::tempdir;
 use tiff::tags::CompressionMethod;
@@ -127,7 +128,7 @@ fn test_multithreaded_streamer_high_contention_stress() -> Result<()> {
     helpers::create_temp_geotiff(&path, 128, 128, CompressionMethod::None)?;
 
     let reader = GeoTiffStreamReader::open(&path)?;
-    let config = MultiResolutionConfig::new(vec![7, 8]);
+    let config = MultiResolutionConfig::new(vec![7, 8]).with_transfer(TransferMode::AssignCenters);
     let streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
     let streamer_shared = Arc::new(Mutex::new(streamer));
 
@@ -328,7 +329,8 @@ fn test_wave_dispatch_counters_for_each_caller_and_pool() -> Result<()> {
 
     for dedicated in [false, true] {
         for nested in [false, true] {
-            let mut config = MultiResolutionConfig::single(8);
+            let mut config =
+                MultiResolutionConfig::single(8).with_transfer(TransferMode::AssignCenters);
             config.aggregation_budget_bytes = 256 * 1024;
             config.aggregation_workers = dedicated.then_some(2);
             let run = || -> Result<()> {
@@ -378,7 +380,8 @@ fn test_dedicated_pool_under_shared_mutex_does_not_deadlock() -> Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("agg_mutex.tif");
     helpers::create_temp_geotiff(&path, 256, 256, CompressionMethod::None)?;
-    let mut config = MultiResolutionConfig::new(vec![7, 8]);
+    let mut config =
+        MultiResolutionConfig::new(vec![7, 8]).with_transfer(TransferMode::AssignCenters);
     config.aggregation_workers = Some(3);
     let streamer = Mutex::new(MultiScanHorizonStreamer::new(
         GeoTiffStreamReader::open(&path)?,
@@ -416,7 +419,8 @@ fn test_workers_precompute_every_eviction_key() -> Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("eviction_keys.tif");
     helpers::create_temp_geotiff(&path, 512, 512, CompressionMethod::None)?;
-    let mut config = MultiResolutionConfig::new(vec![6, 8, 10]);
+    let mut config =
+        MultiResolutionConfig::new(vec![6, 8, 10]).with_transfer(TransferMode::AssignCenters);
     config.aggregation_workers = Some(1);
     let mut streamer = MultiScanHorizonStreamer::new(GeoTiffStreamReader::open(&path)?, &config)?;
     let mut reference = HashMap::new();
@@ -597,7 +601,8 @@ fn test_worker_bytes_stay_within_budget_when_every_sample_is_a_new_cell() {
         |c, r| ((c * 13 + r * 7) % 89) as f32,
     );
     for quantiles in [false, true] {
-        let mut config = MultiResolutionConfig::new(vec![12]);
+        let mut config =
+            MultiResolutionConfig::new(vec![12]).with_transfer(TransferMode::AssignCenters);
         config.sampling = SamplingPattern::five_point();
         config.aggregation_budget_bytes = 8 * 1024 * 1024;
         config.aggregation_workers = Some(4);

@@ -172,7 +172,7 @@ fn exports_report_transform_failures() {
         .pixel_size(1.0)
         .create_constant_tempfile(3.0f32);
     let dir = tempfile::tempdir().unwrap();
-    let (i, r) = (c(s(&tif)), c(Some("3")));
+    let (i, r) = (c(s(&tif)), c(Some("0")));
     for (name, pm) in [("out.parquet", false), ("out.pmtiles", true)] {
         let o = c(s(&dir.path().join(name)));
         let mut failures = u64::MAX;

@@ -15,7 +15,14 @@ pl = pytest.importorskip("polars")
 pytest.importorskip("pyarrow")
 pytest.importorskip("polars.io.plugins", reason="register_io_source needs polars >= 1.4")
 
-from conftest import RES, class_value, pixel_cells, sort  # noqa: E402
+from conftest import (  # noqa: E402
+    RES,
+    assert_frames_close,
+    class_value,
+    pixel_cells,
+    sort,
+    sort_cells,
+)
 
 MULTI = [8, RES]
 POLARS = tuple(int(x) for x in pl.__version__.split(".")[:2])
@@ -26,37 +33,19 @@ PUSHDOWN = POLARS >= (1, 22)
 
 @pytest.fixture
 def scans(dggs_stream, monkeypatch):
-    """Resolutions and options of every `RasterArrowStream` the IO source opens; clear it
-    between building the LazyFrame and collecting."""
+    """Resolutions and options of every `RasterArrowStream` the IO source reads batches
+    from; clear it between building the LazyFrame and collecting. Streams built only to
+    resolve `transfer="auto"` read the raster's header, not its batches, and are left out."""
     calls = []
     original = dggs_stream.RasterArrowStream
 
     class Recording(original):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
+        def iter_batches(self, *args, **kwargs):
             calls.append({"resolutions": self.resolutions, "options": dict(self.options)})
+            return super().iter_batches(*args, **kwargs)
 
     monkeypatch.setattr(dggs_stream._scan, "RasterArrowStream", Recording)
     return calls
-
-
-def assert_frames_close(got, expected):
-    """Equal rows, floats compared to 1e-12: narrowing resolutions or filtering in the
-    engine changes floating-point summation order, not values."""
-    got, expected = sort_cells(got), sort_cells(expected)
-    assert got.columns == expected.columns
-    assert got.height == expected.height
-    for name in expected.columns:
-        a, b = expected[name].to_list(), got[name].to_list()
-        if expected[name].dtype == pl.Float64:
-            assert b == pytest.approx(a, rel=1e-12, abs=1e-12, nan_ok=True), name
-        else:
-            assert b == a, name
-
-
-def sort_cells(df):
-    keys = [k for k in ("resolution", "h3_index", "category") if k in df.columns]
-    return df.sort(keys)
 
 
 # -----------------------------------------------------------------------------
@@ -106,8 +95,8 @@ def test_quantile_specs(dggs_stream, gradient_tif, spec, names):
 def test_quantile_projection(dggs_stream, gradient_tif):
     full = dggs_stream.read_raster(gradient_tif, RES, quantiles="p90")
     lf = dggs_stream.scan_raster(gradient_tif, RES, quantiles="p90")
-    assert sort(lf.select("h3_index", "p90").collect()).equals(sort(full.select("h3_index", "p90")))
-    assert sort(lf.select("h3_index", "mean").collect()).equals(sort(full.select("h3_index", "mean")))
+    assert_frames_close(lf.select("h3_index", "p90").collect(), full.select("h3_index", "p90"))
+    assert_frames_close(lf.select("h3_index", "mean").collect(), full.select("h3_index", "mean"))
     stream = dggs_stream.RasterArrowStream(gradient_tif, RES, quantiles="p90", columns=["p90", "h3_index"])
     assert stream.to_polars().columns == ["p90", "h3_index"]
 
@@ -158,7 +147,7 @@ def remapped_counts(mapping):
 )
 def test_remap_merges_and_drops_classes(dggs_stream, classes_tif, remap):
     df = dggs_stream.scan_raster(
-        classes_tif, RES, categorical=True, format="long", remap=remap
+        classes_tif, RES, categorical=True, format="long", remap=remap, transfer="assign_centers"
     ).collect()
     got = defaultdict(dict)
     for row in df.iter_rows(named=True):
@@ -207,7 +196,7 @@ def test_continuous_filters_are_inclusive(dggs_stream, gradient_tif, kwargs, exp
     got = dggs_stream.read_raster(gradient_tif, RES, **kwargs)
     expected = full.filter(expr)
     assert 0 < expected.height < full.height
-    assert sort(got).equals(sort(expected))
+    assert_frames_close(got, expected)
 
 
 def test_categorical_min_count_uses_total_count(dggs_stream, classes_tif):
@@ -257,7 +246,7 @@ def test_continuous_predicates(dggs_stream, gradient_tif, scans, expr, pushed):
     expected = lf.collect().filter(expr)
     scans.clear()
     got = lf.filter(expr).collect()
-    assert sort(got).equals(sort(expected))
+    assert_frames_close(got, expected)
     assert scans, "the IO source never opened a scan"
     want = pushed if PUSHDOWN else {}
     assert all(s["options"] == want for s in scans), scans
@@ -287,12 +276,38 @@ def test_pushdown_combines_with_explicit_filters(dggs_stream, gradient_tif, scan
     ],
 )
 def test_resolution_predicates_narrow_the_scan(dggs_stream, gradient_tif, scans, expr, resolutions):
-    lf = dggs_stream.scan_raster(gradient_tif, MULTI)
+    lf = dggs_stream.scan_raster(gradient_tif, MULTI, transfer="assign_centers")
     expected = lf.collect().filter(expr)
     scans.clear()
     got = lf.filter(expr).collect()
     assert_frames_close(got, expected)
     want = resolutions if PUSHDOWN else MULTI
+    assert scans and all(s["resolutions"] == want for s in scans), scans
+
+
+def test_default_auto_keeps_resolution_predicate_in_polars(dggs_stream, gradient_tif, scans):
+    # r8 (~700k m^2) overlays while r13 (~44 m^2) interpolates, so pushing `resolution == 13`
+    # down into a default (`transfer="auto"`) scan would change the resolved mode.
+    resolutions = [8, 13]
+    lf = dggs_stream.scan_raster(gradient_tif, resolutions)
+    expr = pl.col("resolution") == 13
+    expected = lf.collect().filter(expr)
+    scans.clear()
+    got = lf.filter(expr).collect()
+    assert_frames_close(got, expected)
+    assert scans and all(s["resolutions"] == resolutions for s in scans), scans
+
+
+def test_default_auto_narrows_resolutions_that_keep_its_mode(dggs_stream, gradient_tif, scans):
+    # Resolutions 8 and 9 are both coarser than the pixels, so `auto` overlays with or
+    # without resolution 8: the filter narrows the scan and the rows are unchanged.
+    lf = dggs_stream.scan_raster(gradient_tif, MULTI)
+    expr = pl.col("resolution") == RES
+    expected = lf.collect().filter(expr)
+    scans.clear()
+    got = lf.filter(expr).collect()
+    assert_frames_close(got, expected)
+    want = [RES] if PUSHDOWN else MULTI
     assert scans and all(s["resolutions"] == want for s in scans), scans
 
 
@@ -360,7 +375,7 @@ def test_pushdown_without_native_scan_options(dggs_stream, gradient_tif, scans, 
     """With a native library predating the `_v2` entry points, filters are applied by Polars
     only: no options are pushed, so the scan does not fail for lack of them."""
     monkeypatch.setattr(dggs_stream._scan, "_native_has_scan_options", lambda: False)
-    lf = dggs_stream.scan_raster(gradient_tif, MULTI)
+    lf = dggs_stream.scan_raster(gradient_tif, MULTI, transfer="assign_centers")
     expr = (pl.col("count") > 10) & (pl.col("mean") < 9) & (pl.col("resolution") == RES)
     expected = lf.collect().filter(expr)
     scans.clear()
@@ -368,4 +383,6 @@ def test_pushdown_without_native_scan_options(dggs_stream, gradient_tif, scans, 
     assert_frames_close(got, expected)
     # Narrowing the resolutions needs no new native entry point, so it still happens.
     want = [RES] if PUSHDOWN else MULTI
-    assert scans and all(s["options"] == {} and s["resolutions"] == want for s in scans), scans
+    assert scans and all(
+        s["options"] == {"transfer": "assign_centers"} and s["resolutions"] == want for s in scans
+    ), scans

@@ -5,6 +5,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, MultiScanHorizonStreamer,
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+use dggs_stream_core::transfer::TransferMode;
 
 #[test]
 fn test_h3_cell_and_hex_bbox_pushdown_high_latitude_and_antimeridian() {
@@ -98,7 +99,8 @@ fn cell_bbox_pushdown_preserves_raster_samples() {
             .pixel_size(0.004)
             .create_f32_tempfile(|c, r| (c + 3 * r + 1) as f32);
         let collect = |bbox| {
-            let mut config = MultiResolutionConfig::new(vec![5]);
+            let mut config =
+                MultiResolutionConfig::new(vec![5]).with_transfer(TransferMode::AssignCenters);
             config.bbox = bbox;
             let reader = GeoTiffStreamReader::open(&path).unwrap();
             let mut stream = MultiScanHorizonStreamer::new(reader, &config).unwrap();
