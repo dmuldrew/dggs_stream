@@ -7,3 +7,9 @@ rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
 [target.x86_64-unknown-linux-musl]
 linker = "musl-gcc"
 rustflags = ["-C", "target-feature=-crt-static"]
+
+# libdeflate-sys 1.27 uses C11 atomics; MSVC compiles C as C89/C99 by default,
+# where <stdatomic.h> stops with "C atomics require C11 or later".
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
+CFLAGS_aarch64_pc_windows_msvc = "/std:c11"
