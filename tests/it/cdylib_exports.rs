@@ -15,15 +15,20 @@ const DUCKDB_ENTRY_POINTS: [&str; 3] = [
 ];
 
 fn cdylib_path() -> PathBuf {
-    // `cargo test` builds the lib target (cdylib + rlib) into the same `deps/`
-    // directory as this test binary; only `cargo build` copies it up a level, so
-    // the `deps/` copy is the one built by the current invocation.
+    // Under the legacy `deps/` layout, `cargo test` places the cdylib right next
+    // to this test binary. Under Cargo 1.100+'s per-package `build/` layout, the
+    // uplifted cdylib lives in the profile directory and may need to be built.
     let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().join(format!(
+    let beside_exe = exe.parent().unwrap().join(format!(
         "{}dggs_stream{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
-    ))
+    ));
+    if beside_exe.exists() {
+        beside_exe
+    } else {
+        crate::ensure_cdylib_built("dggs_stream", "dggs_stream")
+    }
 }
 
 #[test]
