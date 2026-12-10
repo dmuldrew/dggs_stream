@@ -121,8 +121,10 @@ def test_spread_points_combine_class_histograms(dggs_stream, classes_tif):
         acc = defaultdict(float)
         w = sum(f for _, f, _ in items)
         for h, f, _ in items:
-            for k, v in json.loads(h).items():
-                acc[k] += f * v / w
+            shares = json.loads(h)
+            total = sum(shares.values())  # rounded shares: each cell is normalised to 1
+            for k, v in shares.items():
+                acc[k] += f * v / total / w
         return ("mixed", dict(acc))
 
     hist = expected_spread(dggs_stream, points, cells, "histogram", mix)
@@ -216,3 +218,121 @@ def test_errors(dggs_stream, gradient_tif):
         dggs_stream.enrich_points(points, cells, lon="x")
     with pytest.raises(ValueError, match="resolution="):
         dggs_stream.CellLookup(cells.drop(["resolution"]))
+
+
+def test_structured_histograms_mix_as_shares(dggs_stream, classes_tif):
+    points = random_points(150, seed=12, accuracy=[None, 30.0, 80.0])
+    for normalize in ("none", "fraction"):
+        cells = dggs_stream.raster_to_cells(
+            str(classes_tif), RES, kind="categorical", histogram="values",
+            histogram_normalize=normalize,
+        ).to_arrow()
+        # The majority statistics alone, without the histogram column, work too.
+        alone = dggs_stream.enrich_points(points, cells, accuracy="acc", columns=["majority_class"])
+        out = dggs_stream.enrich_points(
+            points, cells, accuracy="acc", columns=["histogram", "majority_class", "majority_fraction"]
+        )
+        assert alone.column("majority_class").equals(out.column("majority_class"))
+
+        def mix(items):
+            acc = defaultdict(float)
+            w = sum(f for _, f, _ in items)
+            for h, f, _ in items:
+                total = sum(e["weight"] for e in h)
+                for e in h:
+                    acc[e["class"]] += f * e["weight"] / total / w
+            return acc
+
+        want = expected_spread(dggs_stream, points, cells, "histogram", mix)
+        hist = out.column("histogram").to_pylist()
+        cls = out.column("majority_class").to_pylist()
+        for i, w in enumerate(want):
+            got = {e["class"]: e["weight"] for e in hist[i]}
+            assert got.keys() == w.keys()
+            assert list(got.values()) == pytest.approx([w[k] for k in got], rel=1e-9)
+            best = max(w.values())
+            assert w[cls[i]] == pytest.approx(best, rel=1e-12)
+        if normalize == "none":
+            # Counts come back as shares, for every point, so they are comparable.
+            assert all(sum(e["weight"] for e in h) == pytest.approx(1.0) for h in hist if h)
+        else:
+            # Shares already: a point in one cell keeps its cell's histogram as written.
+            lookup = by_cell(cells)
+            for x, y, a, h in zip(*(points.column(c).to_pylist() for c in ("lon", "lat", "acc")), hist):
+                if a is None:
+                    row = lookup[dggs_stream.lonlat_to_cell(x, y, RES)]
+                    assert h == cells.column("histogram")[row].as_py()
+
+
+def test_binned_histograms_mix_as_bin_shares(dggs_stream, gradient_tif):
+    cells = dggs_stream.raster_to_cells(
+        str(gradient_tif), RES, kind="categorical", histogram="4:0:20"
+    ).to_arrow()
+    points = random_points(100, seed=13, accuracy=[50.0, 120.0])
+    out = dggs_stream.enrich_points(points, cells, accuracy="acc", columns=["histogram"])
+    for h in out.column("histogram").to_pylist():
+        assert [(e["lower"], e["upper"]) for e in h] == [(0, 5), (5, 10), (10, 15), (15, 20)]
+        assert sum(e["weight"] for e in h) == pytest.approx(1.0)
+
+
+def two_cell_point(dggs_stream):
+    """A point whose 150 m spread covers several cells, and its shares per cell."""
+    point = pa.table({"lon": [ORIGIN[0] + 0.01], "lat": [ORIGIN[1] - 0.01], "acc": [150.0]})
+    shares = dggs_stream.point_shares(point, RES, accuracy="acc")
+    cells = shares.column("h3_index").to_pylist()
+    fractions = shares.column("fraction").to_pylist()
+    assert len(cells) >= 3
+    return point, cells, fractions
+
+
+def test_cells_without_class_data_do_not_dilute_the_mix(dggs_stream):
+    point, cells, fractions = two_cell_point(dggs_stream)
+    n = len(cells)
+    table = pa.table(
+        {
+            "h3_index": pa.array(cells, pa.uint64()),
+            "resolution": pa.array([RES] * n, pa.uint8()),
+            # The first two cells hold classes 1 and 2; the rest are NoData-only cells.
+            "histogram": ['{"1": 1.0000}', '{"2": 1.0000}'] + ["{}"] * (n - 2),
+            "majority_class": [1, 2] + [None] * (n - 2),
+            "majority_fraction": [1.0, 1.0] + [0.0] * (n - 2),
+        }
+    )
+    out = dggs_stream.enrich_points(point, table, accuracy="acc", coverage="coverage").to_pylist()[0]
+    f1, f2 = fractions[0], fractions[1]
+    hist = json.loads(out["histogram"])
+    assert hist == pytest.approx({"1": f1 / (f1 + f2), "2": f2 / (f1 + f2)}, abs=5e-5)
+    assert out["majority_fraction"] == pytest.approx(max(f1, f2) / (f1 + f2))
+    assert out["majority_class"] == (1 if f1 >= f2 else 2)
+    assert out["coverage"] == pytest.approx(1.0)  # every cell is in the lookup
+
+    # Class data in one cell only: that cell's values, as written.
+    one = table.set_column(2, "histogram", pa.array(['{"1": 1.0000}'] + ["{}"] * (n - 1)))
+    out = dggs_stream.enrich_points(point, one, accuracy="acc").to_pylist()[0]
+    assert (out["histogram"], out["majority_class"], out["majority_fraction"]) == ('{"1": 1.0000}', 1, 1.0)
+
+
+def test_an_empty_scan_gives_nulls(dggs_stream, gradient_tif):
+    cells = cells_table(dggs_stream, gradient_tif).slice(0, 0)
+    points = random_points(5)
+    out = dggs_stream.enrich_points(points, cells, resolution=RES, columns=["mean"])
+    assert out.column("mean").to_pylist() == [None] * 5
+
+
+def test_stream_batches_are_split_to_batch_size(dggs_stream, gradient_tif, monkeypatch):
+    cells = cells_table(dggs_stream, gradient_tif)
+    points = random_points(250, seed=14, accuracy=[None, 40.0])
+    lookup = dggs_stream.CellLookup(cells, columns=["mean"])
+    sizes = []
+    original = type(lookup)._enrich_batch
+
+    def spy(self, batch, *args):
+        sizes.append(batch.num_rows)
+        return original(self, batch, *args)
+
+    monkeypatch.setattr(type(lookup), "_enrich_batch", spy)
+    one_batch = pa.RecordBatchReader.from_batches(points.schema, points.combine_chunks().to_batches())
+    out = lookup.enrich(one_batch, accuracy="acc", batch_size=100)
+    assert sizes == [0, 100, 100, 50]
+    monkeypatch.undo()
+    assert out.equals(lookup.enrich(points, accuracy="acc"))

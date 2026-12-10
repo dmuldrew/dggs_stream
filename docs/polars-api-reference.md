@@ -683,11 +683,13 @@ How spread points combine each column:
 | Column | Combination |
 | :--- | :--- |
 | Floating point (`mean`, `max`, `majority_fraction` without a histogram, ...) | Fraction-weighted mean |
-| `histogram` (categorical scans) | Fraction-weighted mean of the class shares, written in the same JSON format |
+| `histogram` (categorical scans: JSON text, or a histogram spec's list of `{class, weight}` or `{lower, upper, weight}`) | Fraction-weighted mean of each cell's shares, in the same layout. Weights (counts, areas) become shares, so every point's histogram sums to 1; a point in one cell keeps its cell's histogram as written only if the scan's histograms are shares already |
 | `majority_class`, `majority_fraction` with a `histogram` in `cells` | The largest class of the combined histogram, and its share (scans round histogram shares to 4 decimals, so this share is good to about 1e-4) |
 | Other integer, boolean and string columns | The value with the largest total fraction (ties go to the smaller value) |
 
-Cells without a value for a column are left out of that column's combination, and a point
+Cells without a value for a column are left out of that column's combination (as are
+cells whose histogram is empty, a categorical scan's NoData cells, for the histogram and the
+majority statistics read from it), and a point
 whose remaining shares lie in one cell takes that cell's value as is. `coverage` names an
 optional column with the fraction of each point lying in cells of `cells` (0 to 1): a
 point with a 400 m radius at the edge of the raster may be half covered.

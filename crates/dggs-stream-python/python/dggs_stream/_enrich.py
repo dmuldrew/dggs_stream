@@ -20,33 +20,141 @@ def _is_numeric(t: Any) -> bool:
     return pa.types.is_integer(t) or pa.types.is_floating(t)
 
 
-def _histogram_text(shares: Dict[str, float]) -> str:
-    """A combined histogram in the scans' format: `{"1": 0.2338, "2": 0.7662}`."""
-
-    def order(key: str) -> Any:
-        try:
-            return (0, int(key), key)
-        except ValueError:
-            return (1, 0, key)
-
-    return "{" + ", ".join(f'"{k}": {shares[k]:.4f}' for k in sorted(shares, key=order)) + "}"
-
-
-def _majority(shares: Dict[str, float]) -> Any:
-    """(class, share) of the largest share; ties go to the smaller class code."""
-
-    def key(item: Any) -> Any:
-        k, v = item
-        try:
-            return (-v, 0, int(k), k)
-        except ValueError:
-            return (-v, 1, 0, k)
-
-    k, v = min(shares.items(), key=key)
+def _class_order(key: Any) -> Any:
+    """Classes in numeric order where they are numbers, then by text."""
     try:
-        return int(k), v
-    except ValueError:
-        return k, v
+        return (0, float(key), str(key))
+    except (TypeError, ValueError):
+        return (1, 0.0, str(key))
+
+
+def _majority(shares: Dict[Any, float]) -> Any:
+    """(class, share) of the largest share; ties go to the smaller class."""
+    k = min(shares, key=lambda c: (-shares[c], _class_order(c)))
+    try:
+        return int(k), shares[k]
+    except (TypeError, ValueError):
+        return k, shares[k]
+
+
+def _as_shares(items: Any) -> Optional[Dict[Any, float]]:
+    """(key, weight) pairs as shares summing to 1; None for a histogram with no weight
+    (a cell without valid pixels)."""
+    pairs = [(k, float(w)) for k, w in items if w is not None]
+    total = sum(w for _, w in pairs)
+    if not pairs or total <= 0:
+        return None
+    out: Dict[Any, float] = {}
+    for k, w in pairs:
+        out[k] = out.get(k, 0.0) + w / total
+    return out
+
+
+class _Histograms:
+    """
+    A scan's `histogram` column, in any of its layouts, as per-cell shares:
+
+    - JSON text of class shares or weights, `{"41": 0.62, ...}` (scans without a
+      histogram spec, and DuckDB);
+    - JSON text of bins, `[[lower, upper, weight], ...]` (DuckDB with a binned spec);
+    - lists of `{class, weight}` or `{lower, upper, weight}` structs (a histogram spec).
+
+    Weights (counts, areas or fractions) become shares of the cell, so combined
+    histograms are shares of the point. A histogram with no weight, such as `{}` for a
+    cell without valid pixels, counts as missing.
+    """
+
+    def __init__(self, column: Any, typ: Any) -> None:
+        import pyarrow as pa  # type: ignore
+
+        self.type = typ
+        self.shares: List[Optional[Dict[Any, float]]] = []
+        self.kind = None  # "classes" or "bins"
+        self.text = pa.types.is_string(typ) or pa.types.is_large_string(typ)
+        rows = column.to_pylist()
+        already_shares = True
+        if self.text:
+            for h in rows:
+                value = None if h is None else json.loads(h)
+                if value is None:
+                    self.shares.append(None)
+                    continue
+                if isinstance(value, dict):
+                    kind, items = "classes", [(str(k), w) for k, w in value.items()]
+                elif isinstance(value, list):
+                    kind = "bins"
+                    items = [((float(lo), float(hi)), w) for lo, hi, w in value]
+                else:
+                    raise ValueError(f"histogram {h[:40]!r} is neither a JSON object nor list")
+                self._set_kind(kind)
+                total = sum(float(w) for _, w in items if w is not None)
+                already_shares &= not items or abs(total - 1.0) <= 1e-3
+                self.shares.append(_as_shares(items))
+        elif pa.types.is_list(typ) or pa.types.is_large_list(typ):
+            entry = typ.value_type
+            fields = [entry.field(i).name for i in range(entry.num_fields)] if pa.types.is_struct(entry) else []
+            if "weight" in fields and "class" in fields:
+                self._set_kind("classes")
+                key = lambda e: e["class"]  # noqa: E731
+            elif "weight" in fields and "lower" in fields and "upper" in fields:
+                self._set_kind("bins")
+                key = lambda e: (e["lower"], e["upper"])  # noqa: E731
+            else:
+                raise ValueError(f"histogram type {typ} is not a list of class or bin weights")
+            weight_type = entry.field("weight").type
+            for h in rows:
+                if h is None:
+                    self.shares.append(None)
+                    continue
+                total = sum(e["weight"] or 0 for e in h)
+                already_shares &= not h or abs(total - 1.0) <= 1e-3
+                self.shares.append(_as_shares((key(e), e["weight"]) for e in h))
+            already_shares &= pa.types.is_float64(weight_type)
+            out_entry = pa.struct(
+                [entry.field(i) for i in range(entry.num_fields) if entry.field(i).name != "weight"]
+                + [pa.field("weight", pa.float64())]
+            )
+            self.type = (pa.large_list if pa.types.is_large_list(typ) else pa.list_)(out_entry)
+        else:
+            raise ValueError(f"histogram column has type {typ}, which cannot be combined")
+        # A point in one cell keeps that cell's histogram as written only when the scan's
+        # histograms are shares already; otherwise every point gets shares.
+        self.verbatim = already_shares and self.type == typ
+        self.valid = [s is not None for s in self.shares]
+
+    def _set_kind(self, kind: str) -> None:
+        if self.kind not in (None, kind):
+            raise ValueError("histogram mixes class and bin layouts")
+        self.kind = kind
+
+    def encode(self, shares: List[Optional[Dict[Any, float]]]) -> Any:
+        """Per-point shares in the column's layout."""
+        import pyarrow as pa  # type: ignore
+
+        def ordered(h: Dict[Any, float]) -> List[Any]:
+            if self.kind == "bins":
+                return sorted(h)
+            return sorted(h, key=_class_order)
+
+        if self.text:
+            out: List[Optional[str]] = []
+            for h in shares:
+                if h is None:
+                    out.append(None)
+                elif self.kind == "bins":
+                    out.append(json.dumps([[lo, hi, round(h[(lo, hi)], 6)] for lo, hi in ordered(h)]))
+                else:
+                    out.append("{" + ", ".join(f'"{k}": {h[k]:.4f}' for k in ordered(h)) + "}")
+            return pa.array(out, self.type)
+        rows: List[Any] = []
+        for h in shares:
+            if h is None:
+                rows.append(None)
+            elif self.kind == "bins":
+                rows.append([{"lower": lo, "upper": hi, "weight": h[(lo, hi)]} for lo, hi in ordered(h)])
+            else:
+                rows.append([{"class": k, "weight": h[k]} for k in ordered(h)])
+        return pa.array(rows, self.type)
 
 
 class CellLookup:
@@ -99,7 +207,7 @@ class CellLookup:
                         f"cells hold resolutions {present}: pass resolution= to choose one"
                     )
                 resolution = present[0]
-            elif int(resolution) not in present:
+            elif present and int(resolution) not in present:
                 raise ValueError(f"cells hold resolutions {present}, not {resolution}")
             table = table.filter(pc.equal(table.column("resolution"), int(resolution)))
         elif resolution is None:
@@ -132,22 +240,38 @@ class CellLookup:
             if name == self.index or name in _NOT_STATISTICS:
                 raise ValueError(f"{name!r} is not a cell statistic")
             t = table.schema.field(name).type
-            if not (_is_numeric(t) or pa.types.is_boolean(t) or pa.types.is_string(t)
-                    or pa.types.is_large_string(t)):
+            if name != _HISTOGRAM and not (
+                _is_numeric(t)
+                or pa.types.is_boolean(t)
+                or pa.types.is_string(t)
+                or pa.types.is_large_string(t)
+            ):
                 raise ValueError(f"column {name!r} has type {t}, which cannot be combined")
         if len(set(columns)) != len(columns):
             raise ValueError(f"columns repeat: {columns}")
         self.columns = columns
         self.values = {name: table.column(name).combine_chunks() for name in columns}
         self.types = {name: table.schema.field(name).type for name in columns}
-        self._histograms: Optional[List[Optional[Dict[str, float]]]] = None
-        if _HISTOGRAM in names and (
-            _HISTOGRAM in columns or any(c in columns for c in _FROM_HISTOGRAM)
-        ):
-            self._histograms = [
-                None if h is None else {str(k): float(v) for k, v in json.loads(h).items()}
-                for h in table.column(_HISTOGRAM).to_pylist()
-            ]
+        # The histogram, if any, is mixed as shares; for a class histogram the majority
+        # class and share are read from the mix rather than voted between cells.
+        self._histograms: Optional[_Histograms] = None
+        self._from_histogram: List[str] = []
+        if _HISTOGRAM in names:
+            uses = [c for c in columns if c == _HISTOGRAM]
+            hist: Optional[_Histograms] = None
+            try:
+                hist = _Histograms(table.column(_HISTOGRAM), table.schema.field(_HISTOGRAM).type)
+            except ValueError:
+                if uses:
+                    raise
+            if hist is not None:
+                if hist.kind == "classes":
+                    uses += [c for c in columns if c in _FROM_HISTOGRAM]
+                if uses:
+                    self._histograms = hist
+                    self._from_histogram = uses
+                if _HISTOGRAM in columns:
+                    self.types[_HISTOGRAM] = hist.type
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -172,8 +296,11 @@ class CellLookup:
         A point without an accuracy radius takes the values of the one cell it falls in.
         A point with a radius is spread over cells as in `point_shares`, and each statistic
         is combined over the cells with a value, weighted by the point's fraction in each:
-        floating-point columns by weighted mean; `histogram` by the weighted mean of the
-        class shares, from which `majority_class` and `majority_fraction` are then read;
+        floating-point columns by weighted mean; `histogram` (JSON text or a histogram
+        spec's list of class or bin weights) by the weighted mean of each cell's shares,
+        so it comes back as shares in the same layout, and for a class histogram
+        `majority_class` and `majority_fraction` are read from that mix; cells whose
+        histogram is empty (NoData) are left out of those three, though not of coverage;
         other columns by the value with the largest total fraction (ties go to the smaller
         value). A point whose shares with a value all lie in one cell takes that cell's
         value as is, so plain points match a join on the cell id exactly. Points in no cell
@@ -209,8 +336,10 @@ class CellLookup:
         # One empty batch first, so empty input still has every column and all checks run.
         empty = pa.RecordBatch.from_pylist([], schema=reader.schema)
         tables = [self._enrich_batch(empty, options, prefix, coverage)]
-        for batch in reader:
-            tables.append(self._enrich_batch(batch, options, prefix, coverage))
+        chunk = max(1, int(batch_size))
+        for batch in reader:  # streams keep their producer's batches: slice them too
+            for offset in range(0, batch.num_rows, chunk):
+                tables.append(self._enrich_batch(batch.slice(offset, chunk), options, prefix, coverage))
         return pa.concat_tables(tables)
 
     def _enrich_batch(self, batch: Any, options: dict, prefix: str, coverage: Optional[str]) -> Any:
@@ -263,6 +392,12 @@ class CellLookup:
 
         values = self.values[name]
         typ = self.types[name]
+        from_histogram = histograms is not None and name in self._from_histogram
+        if from_histogram:
+            # Cells without histogram data (NoData) count for coverage but not here.
+            assert self._histograms is not None
+            valid = pa.array(self._histograms.valid, pa.bool_())
+            present = present.filter(pc.take(valid, present.column("row")))
         taken = pc.take(values, present.column("row"))
         shares = present.append_column("value", taken).filter(pc.is_valid(taken))
         # A point whose shares with a value all lie in one cell takes that value as is.
@@ -274,8 +409,10 @@ class CellLookup:
         single = pc.equal(per_point.column("row_min"), per_point.column("row_max"))
         verbatim = pc.take(values, per_point.column("row_min"))
 
-        if histograms is not None and (name == _HISTOGRAM or name in _FROM_HISTOGRAM):
+        if from_histogram:
             combined = pc.take(histograms[name], points)
+            if name == _HISTOGRAM and not self._histograms.verbatim:
+                return scatter(points, combined)
         elif pa.types.is_floating(typ):
             weighted = shares.append_column(
                 "weighted",
@@ -302,42 +439,40 @@ class CellLookup:
         return scatter(points, pc.if_else(single, verbatim, combined))
 
     def _combine_histograms(self, present: Any, n: int) -> Dict[str, Any]:
-        """Per point (indexed by point id): the combined histogram and what it implies."""
+        """Per point (indexed by point id): the mixed histogram and what it implies."""
         import pyarrow as pa  # type: ignore
 
-        mix: Dict[int, Dict[str, float]] = {}
+        hist = self._histograms
+        assert hist is not None
+        mix: Dict[int, Dict[Any, float]] = {}
         weight: Dict[int, float] = {}
-        assert self._histograms is not None
         for point, row, fraction in zip(
             present.column("point").to_pylist(),
             present.column("row").to_pylist(),
             present.column("fraction").to_pylist(),
         ):
-            h = self._histograms[row]
+            h = hist.shares[row]
             if h is None:
-                continue
+                continue  # no class data in this cell
             acc = mix.setdefault(point, {})
             for k, v in h.items():
                 acc[k] = acc.get(k, 0.0) + fraction * v
             weight[point] = weight.get(point, 0.0) + fraction
-        text: List[Optional[str]] = [None] * n
+        shares: List[Optional[Dict[Any, float]]] = [None] * n
         cls: List[Any] = [None] * n
-        share: List[Optional[float]] = [None] * n
+        best: List[Optional[float]] = [None] * n
         for point, acc in mix.items():
-            w = weight[point]
-            normalised = {k: v / w for k, v in acc.items()}
-            text[point] = _histogram_text(normalised)
-            if normalised:
-                cls[point], share[point] = _majority(normalised)
-        out: Dict[str, Any] = {_HISTOGRAM: pa.array(text, pa.string())}
+            normalised = {k: v / weight[point] for k, v in acc.items()}
+            shares[point] = normalised
+            if hist.kind == "classes" and normalised:
+                cls[point], best[point] = _majority(normalised)
+        out: Dict[str, Any] = {_HISTOGRAM: hist.encode(shares)}
         if "majority_class" in self.types:
             out["majority_class"] = pa.array(cls).cast(self.types["majority_class"])
         if "majority_fraction" in self.types:
-            out["majority_fraction"] = pa.array(share, pa.float64()).cast(
+            out["majority_fraction"] = pa.array(best, pa.float64()).cast(
                 self.types["majority_fraction"]
             )
-        if _HISTOGRAM in self.types:
-            out[_HISTOGRAM] = out[_HISTOGRAM].cast(self.types[_HISTOGRAM])
         return out
 
 
