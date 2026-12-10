@@ -15,9 +15,12 @@
 //! the raster engine uses for north-up rasters
 //! ([`EvictionSpace::Latitude`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::Latitude)).
 //!
-//! [`PointBatches`](crate::source::PointBatches) reads point batches; [`PointAggregator::run`] consumes them. The
-//! raster reader is not yet behind this trait, and an event-time key (for live feeds,
-//! which also needs time windows) is not yet defined.
+//! [`PointBatches`](crate::source::PointBatches) reads point batches; [`PointAggregator::run`] consumes them.
+//! [`RasterChunks`](crate::source::RasterChunks) reads a raster mosaic's decoded chunks
+//! in batches; the raster controller
+//! ([`MultiHorizonStreamer`](crate::aggregator::multi_horizon::MultiHorizonStreamer))
+//! consumes it, keying cells in the mosaic's eviction space. An event-time key (for live
+//! feeds, which also needs time windows) is not yet defined.
 //!
 //! [`compute_cell_south_lat_for`]: crate::aggregator::horizon_streamer::compute_cell_south_lat_for
 //! [`PointAggregator::run`]: crate::points::PointAggregator::run
@@ -25,6 +28,8 @@
 use crate::columnar::{ColumnArray, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 use crate::points::LAT_COLUMN;
+
+pub use crate::aggregator::multi_horizon::raster_source::RasterChunks;
 
 /// The ordered space a source's bounds and its consumer's cell keys are measured in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +39,14 @@ pub enum EvictionKey {
     /// Latitude, from north to south. A bound is an upper bound of the latitudes of the
     /// samples still to come; a cell's key is a lower bound of its latitudes.
     Latitude,
+    /// Negated rows of a reference grid in an Albers projection shared by every raster
+    /// tile ([`EvictionSpace::Rows`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::Rows)).
+    /// Only the raster reader's own consumer can key cells in it.
+    RasterRows,
+    /// Column bands of a wide north-up raster, each read north to south
+    /// ([`EvictionSpace::ColumnBands`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::ColumnBands)).
+    /// Only the raster reader's own consumer can key cells in it.
+    ColumnBands,
 }
 
 /// An input read as ordered chunks with certified bounds.

@@ -487,7 +487,7 @@ points_to_cells(
     points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
     accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
-    batch_size=1_000_000, stream=False, partial=False,
+    batch_size=1_000_000, stream=False, partial=False, aggregation_budget_mb=None,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -514,6 +514,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `batch_size` | Rows per batch when `points` is a table |
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
+| `aggregation_budget_mb` | Memory for open cells, in MiB (default 64, as for raster scans). Past half of it, the largest resolution's cells are written to a sorted run on disk and merged back at the end |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
@@ -524,33 +525,40 @@ The output has the raster scans' columns, so point and raster aggregates join on
 id and resolution. It is sorted by resolution, then cell id (with `order`, each record
 batch is: see below). Points with an invalid coordinate, a null or non-finite value, a
 weight that is not positive, or a radius above `max_accuracy` are skipped; their number is
-in the table's schema metadata under `skipped_points`, and the most cells held at once
-under `peak_cells`.
+in the table's schema metadata under `skipped_points`, the most cells held at once
+under `peak_cells`, and the runs spilled to disk under `spill_runs`.
 
 A RecordBatchReader or other Arrow stream is read one batch at a time, so inputs larger
-than memory work: memory grows with the number of distinct cells, not of points. In any
-order, no cell can be finished before the input ends. With `order="north_to_south"`, a
+than memory work. Open cells live in the raster scans' cell maps, within
+`aggregation_budget_mb`: when they outgrow it, the largest resolution's cells are written to
+a sorted run on disk and merged back at the end, so memory stays bounded however many
+distinct cells the points reach (merging groups floating-point sums differently, so `sum`,
+`mean` and `stddev` can differ from an in-memory run in the last digits). In any order, no
+cell can be finished before the input ends. With `order="north_to_south"`, a
 cell is complete once the southernmost point read so far (plus `max_accuracy`, for
 spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
 of cells rather than all of them. The record batches of the result are then the groups of
-cells in the order they completed, each sorted by resolution and cell id.
+cells in the order they completed, each sorted by resolution and cell id. A resolution
+that has spilled completes its cells only at the end, since part of a cell's state may be
+on disk; the others keep completing as the input is read.
 
 ### `PointCellsReader`
 
 `points_to_cells(..., stream=True)` returns a reader instead of a table. Each batch is
 computed when asked for, reading as much of the input as it takes, so with
 `order="north_to_south"` completed cells reach the caller while the input is still being
-read and neither side holds them all. Without `order`, the single batch arrives once the
-input ends, as with a table.
+read and neither side holds them all. Without `order`, every cell completes when the
+input ends, and the cells then arrive in batches of about 8,192, resolution by resolution
+in cell-id order.
 
 | Member | Meaning |
 | :--- | :--- |
 | `schema` | The `pyarrow.Schema` of the batches |
 | `read_next_batch()` | The next `pyarrow.RecordBatch`; raises `StopIteration` at the end |
 | iteration | Yields `pyarrow.RecordBatch`es |
-| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points` and `peak_cells` in its schema metadata |
+| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points`, `peak_cells` and `spill_runs` in its schema metadata |
 | `__arrow_c_stream__` | Read by Polars, DuckDB or PyArrow (`pa.table(reader)`, `pl.from_arrow(reader)`) |
-| `skipped_points`, `peak_cells` | Counts so far, final once the reader is exhausted |
+| `skipped_points`, `peak_cells`, `spill_runs` | Counts so far, final once the reader is exhausted |
 | `close()`, `with` | End the scan early and release the input |
 
 The batches can be read once. An error, such as input out of the declared order, raises

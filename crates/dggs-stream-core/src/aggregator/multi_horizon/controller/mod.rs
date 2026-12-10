@@ -43,7 +43,7 @@ use crate::aggregator::sampling::SamplingPattern;
 use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
-use crate::raster::prefetch::PrefetchedMosaicReader;
+use crate::source::RasterChunks;
 
 /// Kernel trait parameterizing data type-specific chunk processing, aggregation, and filtering
 pub trait HorizonStreamKernel: Send + Sync + 'static {
@@ -169,7 +169,8 @@ pub trait RecordStreamer {
 /// Generic single-pass streaming aggregator across multiple grid resolutions
 pub struct MultiHorizonStreamer<K: HorizonStreamKernel> {
     kernel: K,
-    prefetcher: Option<PrefetchedMosaicReader>,
+    /// The mosaic's decoded chunks, in batches, with bounds on the unread ones.
+    source: RasterChunks,
     mosaic: Arc<MosaicReader>,
     grid: GridKind,
     resolutions: Vec<Resolution>,
@@ -198,12 +199,8 @@ pub struct MultiHorizonStreamer<K: HorizonStreamKernel> {
     lifecycle: StreamLifecycle,
     current_lat_horizon: f64,
     can_evict_early: bool,
-    suffix_max_north_lat: Vec<f64>,
     /// How cells' eviction keys and chunks' bounds are measured.
     eviction_space: EvictionSpace,
-    /// Suffix maxima of chunk bounds in `eviction_space` when it is not
-    /// latitude (then `suffix_max_north_lat` serves both).
-    suffix_eviction_bound: Option<Vec<f64>>,
     /// Latitude bound of every chunk not yet processed. Equals
     /// `eviction_horizon` when keys are latitudes.
     lat_horizon: f64,
@@ -222,10 +219,6 @@ pub struct MultiHorizonStreamer<K: HorizonStreamKernel> {
     pool: Option<Arc<rayon::ThreadPool>>,
     mask_cache: crate::raster::geotiff::MaskChunkCache,
     worker_budget: usize,
-    /// Most chunks per batch.
-    batch_size: usize,
-    /// Pixels after which a batch stops, about two waves of worker windows.
-    batch_pixels: usize,
     output_byte_limit: usize,
     peak_active_bytes: usize,
     /// Map sets for window jobs in flight (twice the workers, so a worker
@@ -363,7 +356,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
     /// Drop the prefetcher as if it ended early, for failure-path tests.
     #[doc(hidden)]
     pub fn abort_prefetch_for_testing(&mut self) {
-        self.prefetcher.take();
+        self.source.abort();
     }
 
     /// Whether hierarchical child-to-parent compaction is active
