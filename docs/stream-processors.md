@@ -1,0 +1,137 @@
+# Stream Processors: Kafka and Flink
+
+dggs_stream is not a stream processor. In a streaming stack it is the spatial kernel: it
+says which cells a point falls in, with what weight, and how to aggregate and merge cell
+statistics. Time, state and delivery stay with the stream processor:
+
+| Concern | Owner |
+| :--- | :--- |
+| Event time, watermarks, late data, windows | Flink (or the consumer below) |
+| Keyed state, checkpoints, exactly-once delivery, Kafka offsets | Flink (or the sink's transactions) |
+| Point → cells, accuracy spread, cell ids, parents | dggs_stream (`lonlat_to_cell`, `point_shares`) |
+| Mergeable cell statistics (sums, moments, quantile sketches, class counts) | dggs_stream (`points_to_cells(partial=True)`, `merge_partials`) |
+
+Both examples below live in [`examples/streaming`](../examples/streaming) and are tested
+against a batch run over each window's points
+([`test_streaming_examples.py`](../crates/dggs-stream-python/tests/pytest/test_streaming_examples.py),
+[`test_pyflink_example.py`](../crates/dggs-stream-python/tests/pytest/test_pyflink_example.py)).
+
+## What a Windowed Result Equals
+
+A window's cells equal `points_to_cells` over the points whose event time falls in the
+window, however the points were split across tasks or batches:
+
+- `count`, `min`, `max`, quantiles (`p50`, ...) and categorical counts are equal exactly;
+- `sum`, `mean` and `stddev` are equal up to floating-point summation order (about
+  1e-15 relative).
+
+Points that arrive after the watermark passed their window are not in the result. The
+micro-batch consumer drops and counts them; in Flink, keep them with allowed lateness or
+route them to a side output.
+
+## Three Levels of Integration
+
+Pick the lowest level that gives the statistics you need.
+
+### 1. Plain Points: One Cell per Point
+
+A scalar function maps each point to its cell, and the stream processor's own window
+aggregation does the rest. This is all most dashboards (counts, averages per cell and
+minute) need. In PyFlink:
+
+```python
+@udf(result_type=DataTypes.BIGINT())
+def h3_cell(lon, lat, resolution):
+    return dggs_stream.lonlat_to_cell(lon, lat, resolution)
+```
+
+```sql
+SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
+FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+GROUP BY window_start, window_end, cell
+```
+
+where `celled` is `SELECT ts, speed, h3_cell(lon, lat, 9) AS cell FROM pings`
+(`plain_sql` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)). The window
+must be applied after the cell is computed, so that `ts` stays the time attribute and
+Flink plans a window aggregation rather than an unbounded group-by.
+
+### 2. Accuracy Spread: Fractions per Cell
+
+A GPS fix with a 120 m accuracy radius may lie in several cells. `point_shares` returns
+one row per point, resolution and cell, with the `fraction` of the point in the cell
+(see [`point_shares`](polars-api-reference.md#point_shares)); a point without a radius
+has one row with fraction 1. As a Flink table function:
+
+```sql
+CREATE TEMPORARY VIEW spread AS
+SELECT p.ts, p.speed, s.resolution, s.cell, s.fraction
+FROM pings AS p, LATERAL TABLE(cell_shares(p.lon, p.lat, p.acc))
+    AS s(resolution, cell, fraction);
+
+SELECT window_start, resolution, cell,
+       SUM(fraction) AS points,
+       SUM(fraction * speed) / SUM(fraction) AS mean_speed
+FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+GROUP BY window_start, window_end, resolution, cell
+```
+
+`SUM(fraction)` per cell equals `points_to_cells(accuracy=...)`'s `count`, and the
+fraction-weighted mean its `mean`. The fractions of each point sum to 1 per resolution,
+so totals are conserved.
+
+### 3. Sketch Statistics: Partial States
+
+Flink cannot merge quantiles, standard deviations or class distributions itself, and a
+single task should not hold a whole window. Instead, each task pre-aggregates its own
+points in each window with `points_to_cells(partial=True)`, whose rows carry a mergeable
+`partial_state`, and a second stage keyed by cell merges them with `merge_partials`:
+
+```text
+pings ─key by device shard─▶ tumbling window ─▶ points_to_cells(partial=True)
+      ─key by (window, resolution, cell)─▶ tumbling window ─▶ merge_partials ─▶ cells
+```
+
+`partial_quantiles` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)
+implements this with two `ProcessWindowFunction`s. A window's output records are stamped
+with the window's last millisecond, so the second, identical tumbling window collects every
+shard's partials of a cell. Pass `merge_partials` the same `quantiles` as the partial run.
+Apply filters such as `min_count` (a k-anonymity threshold) only at the merge: a cell too
+small in every shard can pass once merged.
+
+## A Micro-Batch Kafka Consumer without Flink
+
+For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)
+is a plain consumer that gives exactly-once results through its sink:
+
+1. Poll a batch of records and split it by tumbling event-time window.
+2. Aggregate each window's records with `points_to_cells(partial=True)`.
+3. In **one transaction**, write the partial rows, each partition's next offset and the
+   watermark (latest event time minus the allowed lateness).
+4. Close every window the watermark has passed: merge its partials with `merge_partials`
+   into final rows keyed by window, resolution and cell, and delete the partials.
+
+A crash rolls back the whole batch. On restart the consumer seeks each partition to the
+offset stored with the results, and skips any record below it, so a redelivered record is
+never counted twice and batch sizes may differ between runs. Records whose window has
+already closed are dropped and counted (`late_records`). Kafka's own committed offsets
+are then only for lag monitoring. The example uses SQLite; any transactional store works
+the same way. The tests simulate a crash mid-batch followed by a replay from older
+offsets, and check the result still equals a batch run.
+
+## Practical Notes
+
+- **Cell ids as `BIGINT`.** H3 ids fit a signed 64-bit integer. Ids of other grids can
+  use the top bit (S2 cells on faces 4 and 5 do): store them as their signed bit pattern,
+  as the micro-batch example does; `merge_partials` reads signed 64-bit ids as unsigned.
+- **Workers need the library.** Every Flink TaskManager's Python environment must import
+  `dggs_stream` and find its native library (`DGGS_STREAM_PYTHON_LIB` or the installed
+  wheel).
+- **Per-row functions cost a call each.** `h3_cell` and `cell_shares` run once per point;
+  level 3 calls `points_to_cells` once per key and window, on whole batches, which is far
+  cheaper per point.
+- **Partial batches are bounded.** A partial run splits its output so that no batch holds
+  more than 1 GiB of states.
+- **Testing.** `test_streaming_examples.py` runs in CI. `test_pyflink_example.py` runs the
+  three Flink jobs on a local mini-cluster and is skipped unless `apache-flink` (and Java)
+  are installed; it was last run with PyFlink 2.3.1 and Java 21.
