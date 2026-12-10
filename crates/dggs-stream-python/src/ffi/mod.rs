@@ -9,6 +9,7 @@ mod capsules;
 mod exports;
 mod json;
 mod partitions;
+mod points;
 mod scalars;
 mod v2;
 
@@ -18,6 +19,7 @@ pub use capsules::*;
 pub use exports::*;
 pub use json::*;
 pub use partitions::*;
+pub use points::*;
 pub use scalars::*;
 pub use v2::*;
 

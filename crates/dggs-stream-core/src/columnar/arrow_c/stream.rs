@@ -169,13 +169,44 @@ impl ArrowArrayStream {
     /// # Safety
     /// `self` must be a valid, unreleased `ArrowArrayStream`.
     pub unsafe fn collect_batches(&mut self) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>)> {
+        let mut batches = Vec::new();
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe {
+            self.for_each_batch(|batch| {
+                batches.push(batch);
+                Ok(())
+            })
+        }?;
+        Ok((schema, batches))
+    }
+
+    /// Read an `ArrowArrayStream` one batch at a time, passing each to `f`, so the whole
+    /// stream is never held in memory. Stops at the first error, from the stream or `f`.
+    /// Returns the stream's schema.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn for_each_batch(
+        &mut self,
+        mut f: impl FnMut(RecordBatch) -> Result<()>,
+    ) -> Result<Arc<ColumnSchema>> {
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe { self.read_schema() }?;
+        // SAFETY: as above; `schema` is the stream's own.
+        while let Some(batch) = unsafe { self.next_batch(&schema) }? {
+            f(batch)?;
+        }
+        Ok(schema)
+    }
+
+    /// The stream's schema, to pass to [`Self::next_batch`].
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn read_schema(&mut self) -> Result<Arc<ColumnSchema>> {
         let get_schema_fn = self.get_schema.ok_or_else(|| {
             DggsStreamError::InvalidParameter("ArrowArrayStream is released".into())
         })?;
-        let get_next_fn = self.get_next.ok_or_else(|| {
-            DggsStreamError::InvalidParameter("ArrowArrayStream missing get_next".into())
-        })?;
-
         let mut raw_schema = ArrowSchema::empty();
         // SAFETY: `self` is a valid unreleased stream (caller contract) and
         // `get_schema_fn` is its own callback; `raw_schema` is writable storage
@@ -189,41 +220,98 @@ impl ArrowArrayStream {
         }
         // SAFETY: `get_schema` returned 0, so `raw_schema` is now a valid,
         // unreleased schema owned by us.
-        let schema = Arc::new(unsafe { raw_schema.to_column_schema() }?);
+        Ok(Arc::new(unsafe { raw_schema.to_column_schema() }?))
+    }
 
-        let mut batches = Vec::new();
-        loop {
-            let mut raw_array = ArrowArray::empty();
-            // SAFETY: same stream/callback pairing as `get_schema` above;
-            // `raw_array` is writable storage for one array.
-            let rc = unsafe { get_next_fn(self, &mut raw_array) };
-            if rc != 0 {
-                let msg = if let Some(err_fn) = self.get_last_error {
-                    // SAFETY: the stream's own callback, called on the stream.
-                    let ptr = unsafe { err_fn(self) };
-                    if !ptr.is_null() {
-                        // SAFETY: a non-null last-error is a NUL-terminated string
-                        // valid until the next call on the stream; we copy it now.
-                        unsafe { CStr::from_ptr(ptr) }
-                            .to_string_lossy()
-                            .into_owned()
-                    } else {
-                        format!("ArrowArrayStream error code {}", rc)
-                    }
+    /// The stream's next batch, or `None` at its end.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream` and `schema` the one
+    /// [`Self::read_schema`] returned for it.
+    pub unsafe fn next_batch(&mut self, schema: &Arc<ColumnSchema>) -> Result<Option<RecordBatch>> {
+        let get_next_fn = self.get_next.ok_or_else(|| {
+            DggsStreamError::InvalidParameter("ArrowArrayStream missing get_next".into())
+        })?;
+        let mut raw_array = ArrowArray::empty();
+        // SAFETY: `self` is a valid unreleased stream (caller contract) and `get_next_fn`
+        // is its own callback; `raw_array` is writable storage for one array.
+        let rc = unsafe { get_next_fn(self, &mut raw_array) };
+        if rc != 0 {
+            let msg = if let Some(err_fn) = self.get_last_error {
+                // SAFETY: the stream's own callback, called on the stream.
+                let ptr = unsafe { err_fn(self) };
+                if !ptr.is_null() {
+                    // SAFETY: a non-null last-error is a NUL-terminated string
+                    // valid until the next call on the stream; we copy it now.
+                    unsafe { CStr::from_ptr(ptr) }
+                        .to_string_lossy()
+                        .into_owned()
                 } else {
                     format!("ArrowArrayStream error code {}", rc)
-                };
-                return Err(DggsStreamError::StreamFailed(msg));
-            }
-            if raw_array.release.is_none() {
-                break;
-            }
-            // SAFETY: `get_next` succeeded with a non-released array, which the
-            // producer guarantees matches the schema it reported.
-            batches.push(unsafe { raw_array.to_record_batch(Arc::clone(&schema)) }?);
+                }
+            } else {
+                format!("ArrowArrayStream error code {}", rc)
+            };
+            return Err(DggsStreamError::StreamFailed(msg));
         }
+        if raw_array.release.is_none() {
+            return Ok(None);
+        }
+        // SAFETY: `get_next` succeeded with a non-released array, which the
+        // producer guarantees matches the schema it reported.
+        Ok(Some(unsafe {
+            raw_array.to_record_batch(Arc::clone(schema))
+        }?))
+    }
+}
 
-        Ok((schema, batches))
+/// The batches of an owned `ArrowArrayStream`, read one at a time; see
+/// [`ArrowArrayStream::into_batches`]. Ends after the stream's last batch or its first
+/// error.
+pub struct ArrowStreamBatches {
+    stream: ArrowArrayStream,
+    schema: Arc<ColumnSchema>,
+    done: bool,
+}
+
+impl ArrowStreamBatches {
+    /// The stream's schema.
+    pub fn schema(&self) -> &Arc<ColumnSchema> {
+        &self.schema
+    }
+}
+
+impl Iterator for ArrowStreamBatches {
+    type Item = Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<Result<RecordBatch>> {
+        if self.done {
+            return None;
+        }
+        // SAFETY: `into_batches` took a valid, unreleased stream, which only this struct
+        // owns, and read `schema` from it.
+        let next = unsafe { self.stream.next_batch(&self.schema) }.transpose();
+        if !matches!(next, Some(Ok(_))) {
+            self.done = true;
+        }
+        next
+    }
+}
+
+impl ArrowArrayStream {
+    /// Take ownership of the stream as an iterator of its batches, reading its schema
+    /// first. The stream is released when the iterator is dropped.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn into_batches(mut self) -> Result<ArrowStreamBatches> {
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe { self.read_schema() }?;
+        Ok(ArrowStreamBatches {
+            stream: self,
+            schema,
+            done: false,
+        })
     }
 }
 

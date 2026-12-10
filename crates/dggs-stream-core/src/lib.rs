@@ -27,6 +27,8 @@ pub mod kind;
 pub mod parquet;
 /// Direct PMTiles v3 vector tile export with MVT encoding.
 pub mod pmtiles;
+/// Aggregation of WGS84 point events onto DGGS cells (`points_to_cells`).
+pub mod points;
 /// Polygon fill for the nested grids (S2, HEALPix).
 mod polygon_fill;
 /// GeoTIFF file decoding, metadata extraction, and chunked raster I/O.
@@ -39,6 +41,8 @@ pub mod run_profile;
 pub mod scalar_ops;
 /// The names of the raster scan options shared by the DuckDB and Python bindings.
 pub mod scan_options;
+/// Inputs read as ordered chunks with certified bounds, so cells finish early.
+pub mod source;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

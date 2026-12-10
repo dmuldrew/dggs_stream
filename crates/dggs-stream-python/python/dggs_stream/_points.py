@@ -1,0 +1,297 @@
+"""Aggregate WGS84 point events (GPS fixes, geolocated requests, ...) onto DGGS cells."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+from typing import Any, Iterator, Optional, Sequence, Union
+
+from . import _native
+from ._arrow import _OwnedArrowStream
+from ._native import _capsule_object_pointer, _get_lib, _raise_if_err
+from ._options import _normalize_grid
+from ._partitions import _as_pyarrow_table
+
+
+def _as_batch_reader(data: Any, batch_size: int) -> Any:
+    """`data` as a PyArrow RecordBatchReader, streaming where `data` streams; `None` for
+    an empty list."""
+    import pyarrow as pa  # type: ignore
+
+    chunk = max(1, int(batch_size))
+    if isinstance(data, pa.RecordBatchReader):
+        return data
+    if isinstance(data, pa.Table):
+        return data.to_reader(max_chunksize=chunk)
+    if hasattr(data, "__arrow_c_stream__") and not hasattr(data, "to_arrow"):
+        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+            return pa.RecordBatchReader.from_stream(data)
+        if hasattr(pa.RecordBatchReader, "_import_from_c_capsule"):  # pyarrow 14
+            return pa.RecordBatchReader._import_from_c_capsule(data.__arrow_c_stream__())
+    table = _as_pyarrow_table(data)
+    return None if table is None else table.to_reader(max_chunksize=chunk)
+
+
+class PointCellsReader:
+    """The cells of a `points_to_cells(..., stream=True)` scan, read one batch at a time.
+
+    Each batch is computed when asked for, reading as much of the input as it takes.
+    Iterate it for `pyarrow.RecordBatch`es, call `read_next_batch()` or `read_all()`, or
+    pass it to anything that reads `__arrow_c_stream__` (Polars, DuckDB, PyArrow).
+    `skipped_points` and `peak_cells` count the scan so far, and are final once it ends.
+    The batches can be read once.
+    """
+
+    def __init__(self) -> None:
+        raise TypeError("PointCellsReader is returned by points_to_cells(..., stream=True)")
+
+    @classmethod
+    def _open(cls, lib: Any, reader: Any, options: dict) -> "PointCellsReader":
+        import pyarrow as pa  # type: ignore
+
+        self = cls.__new__(cls)
+        self._lib = lib
+        self._handle = None
+        self._final = (0, 0)
+        capsule = reader.__arrow_c_stream__()
+        stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
+        err = ctypes.c_void_p(0)
+        handle = lib.dggs_stream_py_points_open(
+            stream, json.dumps(options).encode(), ctypes.byref(err)
+        )
+        del capsule  # the native side moved the stream out; releasing the capsule is a no-op
+        _raise_if_err(err)
+        if not handle:
+            raise RuntimeError("points_to_cells failed")
+        self._handle = handle
+        err = ctypes.c_void_p(0)
+        empty = lib.dggs_stream_py_points_schema(handle, ctypes.byref(err))
+        _raise_if_err(err)
+        self._schema = pa.table(_OwnedArrowStream(empty)).schema
+        return self
+
+    @property
+    def schema(self) -> Any:
+        """The `pyarrow.Schema` of the batches."""
+        return self._schema
+
+    def _stats(self) -> "tuple[int, int]":
+        skipped, peak = ctypes.c_uint64(0), ctypes.c_uint64(0)
+        if self._handle:
+            self._lib.dggs_stream_py_points_stats(
+                self._handle, ctypes.byref(skipped), ctypes.byref(peak)
+            )
+        else:
+            return self._final
+        return skipped.value, peak.value
+
+    @property
+    def skipped_points(self) -> int:
+        """Points skipped so far (invalid coordinate, value or weight, or a radius above
+        `max_accuracy`)."""
+        return self._stats()[0]
+
+    @property
+    def peak_cells(self) -> int:
+        """The most cells held open at once so far."""
+        return self._stats()[1]
+
+    def read_next_batch(self) -> Any:
+        """The next `pyarrow.RecordBatch`; raises `StopIteration` at the end."""
+        import pyarrow as pa  # type: ignore
+
+        if not self._handle:
+            raise StopIteration
+        err = ctypes.c_void_p(0)
+        ptr = self._lib.dggs_stream_py_points_next(self._handle, ctypes.byref(err))
+        if err.value or not ptr:
+            self.close()
+            _raise_if_err(err)
+            raise StopIteration
+        table = pa.table(_OwnedArrowStream(ptr))
+        batches = table.to_batches()
+        return batches[0] if batches else pa.RecordBatch.from_pylist([], schema=self._schema)
+
+    def __iter__(self) -> Iterator[Any]:
+        while True:
+            try:
+                yield self.read_next_batch()
+            except StopIteration:
+                return
+
+    def read_all(self) -> Any:
+        """Every remaining batch as one `pyarrow.Table`, with `skipped_points` and
+        `peak_cells` in its schema metadata."""
+        import pyarrow as pa  # type: ignore
+
+        table = pa.Table.from_batches(list(self), schema=self._schema)
+        skipped, peak = self._stats()
+        metadata = dict(table.schema.metadata or {})
+        metadata[b"skipped_points"] = str(skipped).encode()
+        metadata[b"peak_cells"] = str(peak).encode()
+        return table.replace_schema_metadata(metadata)
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+        import pyarrow as pa  # type: ignore
+
+        reader = pa.RecordBatchReader.from_batches(self._schema, iter(self))
+        return reader.__arrow_c_stream__(requested_schema)
+
+    def close(self) -> None:
+        """End the scan and release its input; the counters keep their last values."""
+        handle, self._handle = self._handle, None
+        if handle:
+            skipped, peak = ctypes.c_uint64(0), ctypes.c_uint64(0)
+            self._lib.dggs_stream_py_points_stats(handle, ctypes.byref(skipped), ctypes.byref(peak))
+            self._final = (skipped.value, peak.value)
+            self._lib.dggs_stream_py_points_free(handle)
+
+    def __enter__(self) -> "PointCellsReader":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        if getattr(self, "_handle", None) and _native._LIB is not None:
+            self.close()
+
+
+def points_to_cells(
+    points: Any,
+    resolutions: Union[int, str, Sequence[int]],
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    value: Optional[str] = None,
+    weight: Optional[str] = None,
+    accuracy: Optional[str] = None,
+    accuracy_model: str = "disk",
+    accuracy_samples: int = 32,
+    max_accuracy: Optional[float] = None,
+    order: Optional[str] = None,
+    grid: Optional[str] = None,
+    kind: str = "continuous",
+    quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
+    min_count: Optional[float] = None,
+    columns: Optional[Sequence[str]] = None,
+    batch_size: int = 1_000_000,
+    stream: bool = False,
+) -> Any:
+    """
+    Aggregate points onto the cells of `grid` at each of `resolutions`.
+
+    `points` is a PyArrow Table, RecordBatch or list of them, a Polars DataFrame, or
+    anything exposing `__arrow_c_stream__`. `lon` and `lat` name its WGS84 coordinate
+    columns in degrees. Each point is assigned to the cell holding it at every resolution,
+    indexed from the point itself.
+
+    With `kind="continuous"` (the default), each cell gets the statistics of the `value`
+    column (`mean`, `stddev`, `count`, `min`, `max`, `sum` and any `quantiles`), as in
+    `read_raster`. Without `value`, every point counts as 1, so `count` and `sum` are the
+    number of points. With `kind="categorical"`, `value` holds class codes (integers, kept
+    exact up to the Int64 range; floats are rounded) and each cell gets the categorical columns of `read_raster`
+    (`majority_class`, `total_count`, `histogram`, ...).
+
+    `accuracy` names a column of position error radii in metres. Each such point is
+    split into `accuracy_samples` equal shares placed within its radius, so a cell gets
+    the share of the point that falls inside it and `count` holds expected numbers of
+    points. `accuracy_model="disk"` spreads a point uniformly over its radius;
+    `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
+    and iOS report), so about a third of the point lies beyond it. A null, zero or
+    negative accuracy places the point at its coordinate. `max_accuracy` (metres) skips
+    points whose radius is larger.
+
+    `order="north_to_south"` declares the points sorted by latitude, descending, across
+    and within batches. Cells then complete while the input is read, once no later point
+    can reach them, so memory holds a band of cells rather than all of them; the order is
+    checked, and a point out of order raises. With `accuracy`, this needs `max_accuracy`,
+    so that the band covers every spread. The returned table's schema metadata holds
+    the most cells held at once under `peak_cells`.
+
+    `weight` names a column of positive point weights (e.g. sampling weights); `count` is
+    then the sum of weights. `min_count` drops cells with fewer (weighted) points, e.g. as
+    a k-anonymity threshold. Points with an invalid coordinate, a missing or non-finite
+    value, or a weight that is not positive are skipped; the returned table's schema
+    metadata holds their number under `skipped_points`.
+
+    A RecordBatchReader (or other Arrow stream) is read one batch at a time, so inputs
+    larger than memory work; a table is passed in batches of `batch_size` rows. Memory
+    then grows with the number of distinct cells, not of points. Returns a
+    PyArrow Table sorted by resolution and cell ID; with `order`, its record batches are
+    the groups of cells in the order they completed, each sorted so.
+
+    `stream=True` returns a `PointCellsReader` instead, which reads `points` only as its
+    batches are asked for: with `order`, completed cells reach the caller while the input
+    is still being read, and neither side holds them all. Requires pyarrow.
+    """
+    import pyarrow as pa  # type: ignore
+
+    lib = _get_lib()
+    if not hasattr(lib, "dggs_stream_py_points_open"):
+        raise RuntimeError("points_to_cells requires a newer dggs_stream native library")
+    grid = _normalize_grid(grid)
+    if kind not in ("continuous", "categorical"):
+        raise ValueError(f"kind must be 'continuous' or 'categorical', got {kind!r}")
+    if kind == "categorical" and value is None:
+        raise ValueError("kind='categorical' needs a value column of class codes")
+
+    sources = {"lon": lon, "lat": lat}
+    if value is not None:
+        sources["value"] = value
+    if weight is not None:
+        sources["weight"] = weight
+    if accuracy is not None:
+        sources["accuracy"] = accuracy
+    source = _as_batch_reader(points, batch_size)
+    if source is None:
+        source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
+        source = source.to_reader()
+    missing = [src for src in sources.values() if src not in source.schema.names]
+    if missing:
+        raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
+    # Integer class codes cross as Int64 so codes beyond 2^53 stay exact; everything
+    # else crosses as Float64.
+    types = {name: pa.float64() for name in sources}
+    if kind == "categorical" and pa.types.is_integer(source.schema.field(value).type):
+        types["value"] = pa.int64()
+    schema = pa.schema(list(types.items()))
+
+    def narrowed() -> Any:
+        # Only the coordinate, value and weight columns cross to the native side, one
+        # batch at a time, so a streamed input is never held in memory whole.
+        for batch in source:
+            yield pa.RecordBatch.from_arrays(
+                [batch.column(src).cast(types[name]) for name, src in sources.items()],
+                schema=schema,
+            )
+
+    reader = pa.RecordBatchReader.from_batches(schema, narrowed())
+
+    if not isinstance(resolutions, (str, int)):
+        resolutions = ",".join(str(int(r)) for r in resolutions)
+    options = {"grid": grid, "resolutions": str(resolutions), "kind": kind}
+    if quantiles is not None:
+        options["quantiles"] = (
+            quantiles if isinstance(quantiles, str) else [str(q) for q in quantiles]
+        )
+    if min_count is not None:
+        options["min_count"] = float(min_count)
+    if accuracy is not None:
+        if accuracy_model not in ("disk", "gaussian"):
+            raise ValueError(
+                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+            )
+        options["accuracy_model"] = accuracy_model
+        options["accuracy_samples"] = int(accuracy_samples)
+    if max_accuracy is not None:
+        options["max_accuracy"] = float(max_accuracy)
+    if order is not None:
+        if order not in ("none", "north_to_south"):
+            raise ValueError(f"order must be 'none' or 'north_to_south', got {order!r}")
+        options["order"] = order
+    if columns is not None:
+        options["columns"] = list(columns)
+
+    cells = PointCellsReader._open(lib, reader, options)
+    return cells if stream else cells.read_all()

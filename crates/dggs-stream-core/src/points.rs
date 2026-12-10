@@ -1,0 +1,1503 @@
+//! Aggregation of WGS84 point events (GPS fixes, geolocated requests, ...) onto DGGS
+//! cells, producing the same output schema as the raster scans.
+//!
+//! A [`PointAggregator`](crate::points::PointAggregator) takes batches of points as
+//! longitude/latitude columns, with an optional value, weight and accuracy radius per
+//! point, and assigns each point to the cell holding it at every requested resolution
+//! ([`GridKind::cell_at`]), or spreads it over the cells its accuracy radius reaches. Points arrive in any order, so cells
+//! cannot be evicted while the stream runs: memory grows with the number of distinct
+//! cells, not with the number of points.
+//!
+//! Each resolution is indexed from the point itself rather than rolled up from a finer
+//! cell, since a point's H3 parent at a coarse resolution is not always the coarse cell
+//! holding the point.
+
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
+use std::collections::BinaryHeap;
+use std::sync::Arc;
+
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+
+use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
+use crate::aggregator::multi_horizon::{
+    MultiCategoricalRecord, MultiContinuousRecord, QuantileTarget,
+};
+use crate::aggregator::{CategoricalAccumulator, ContinuousAccumulator, OutputPolicy};
+use crate::columnar::{
+    categorical_wide_output_columns, continuous_output_columns, ArrowDataType, ColumnArray,
+    ColumnField, ColumnSchema, RecordBatch,
+};
+use crate::error::{DggsStreamError, Result};
+use crate::grid::GridKind;
+use crate::source::{ChunkSource, EvictionKey};
+
+/// Batches of at least this many points are indexed in parallel.
+const PARALLEL_MIN_POINTS: usize = 4096;
+
+/// About this many cell shares are indexed before they are applied, bounding the memory
+/// a batch takes however many points, resolutions and samples it has.
+const WINDOW_SHARES: usize = 1 << 20;
+
+/// [`PointAggregator::run`] emits completed cells once at least this many are waiting.
+const EMIT_ROWS: usize = 8192;
+
+/// Column names a point batch is read from.
+pub const LON_COLUMN: &str = "lon";
+pub const LAT_COLUMN: &str = "lat";
+pub const VALUE_COLUMN: &str = "value";
+pub const WEIGHT_COLUMN: &str = "weight";
+pub const ACCURACY_COLUMN: &str = "accuracy";
+
+/// Mean Earth radius (IUGG), in metres, for offsetting samples within an accuracy radius.
+const EARTH_RADIUS_M: f64 = 6_371_008.8;
+
+/// The most samples an accuracy radius may be split into.
+pub const MAX_ACCURACY_SAMPLES: u16 = 1024;
+
+/// What a point scan aggregates per cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointKind {
+    /// Statistics of a numeric value (or of the weight alone when no value is given).
+    Continuous,
+    /// Counts of class codes: the value, rounded to an integer.
+    Categorical,
+}
+
+/// How a point's position error is spread around it, given its accuracy radius `R` in
+/// metres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccuracyModel {
+    /// Uniform over the disk of radius `R`, so each cell gets the share of the disk's area
+    /// inside it.
+    Disk,
+    /// A circular normal distribution with 68% of its mass within `R`, the convention of
+    /// the horizontal accuracy that Android and iOS report (sigma = R / 1.5096).
+    Gaussian,
+}
+
+impl AccuracyModel {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "disk" => Some(Self::Disk),
+            "gaussian" | "normal" => Some(Self::Gaussian),
+            _ => None,
+        }
+    }
+}
+
+/// Spreading of each point over its accuracy radius.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccuracySpread {
+    pub model: AccuracyModel,
+    /// Samples a point is split into, each carrying an equal share of its weight.
+    pub samples: u16,
+}
+
+impl Default for AccuracySpread {
+    fn default() -> Self {
+        Self {
+            model: AccuracyModel::Disk,
+            samples: 32,
+        }
+    }
+}
+
+impl AccuracySpread {
+    /// The sample offsets as (distance as a fraction of `R`, bearing in radians): a
+    /// sunflower pattern whose `samples` rings each hold an equal share of the model's
+    /// mass, so every sample carries the same weight.
+    fn pattern(&self) -> Vec<(f64, f64)> {
+        let n = f64::from(self.samples);
+        // 1 / sqrt(2 ln(1 / 0.32)): the sigma of a circular normal with 68% within 1.
+        let sigma = 1.0 / (2.0 * (1.0f64 / 0.32).ln()).sqrt();
+        let golden_angle = std::f64::consts::PI * (3.0 - 5.0f64.sqrt());
+        (0..self.samples)
+            .map(|k| {
+                let q = (f64::from(k) + 0.5) / n;
+                let distance = match self.model {
+                    AccuracyModel::Disk => q.sqrt(),
+                    // The Rayleigh quantile: the radius within which a share `q` lies.
+                    AccuracyModel::Gaussian => sigma * (-2.0 * (1.0 - q).ln()).sqrt(),
+                };
+                (distance, f64::from(k) * golden_angle)
+            })
+            .collect()
+    }
+}
+
+/// The point `distance_m` metres from (`lat`, `lon`) along `bearing` (radians from north)
+/// on a sphere, as (lat, lon) in degrees. Valid across the poles and the antimeridian.
+fn destination(lat: f64, lon: f64, distance_m: f64, bearing: f64) -> (f64, f64) {
+    // Rotate the point's unit vector p towards the tangent direction of the bearing,
+    // built from the local north (n) and east (e) vectors. At the exact poles `lon` still
+    // fixes the basis, so bearings fan out rather than collapse onto one meridian.
+    let delta = distance_m / EARTH_RADIUS_M;
+    let (sin_phi, cos_phi) = lat.to_radians().sin_cos();
+    let (sin_lambda, cos_lambda) = lon.to_radians().sin_cos();
+    let (sin_d, cos_d) = delta.sin_cos();
+    let (sin_b, cos_b) = bearing.sin_cos();
+    let p = [cos_phi * cos_lambda, cos_phi * sin_lambda, sin_phi];
+    let north = [-sin_phi * cos_lambda, -sin_phi * sin_lambda, cos_phi];
+    let east = [-sin_lambda, cos_lambda, 0.0];
+    let d: [f64; 3] =
+        std::array::from_fn(|k| cos_d * p[k] + sin_d * (cos_b * north[k] + sin_b * east[k]));
+    let lat2 = d[2].atan2(d[0].hypot(d[1])).to_degrees();
+    let lon2 = d[1].atan2(d[0]).to_degrees();
+    (lat2, if lon2 == -180.0 { 180.0 } else { lon2 })
+}
+
+/// One batch of points, as columns of equal length.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Points<'a> {
+    /// Longitudes, degrees.
+    pub lons: &'a [f64],
+    /// Latitudes, degrees.
+    pub lats: &'a [f64],
+    /// The value aggregated per cell; without it, each point counts as 1. A categorical
+    /// scan rounds it to a class code unless `classes` is given.
+    pub values: Option<&'a [f64]>,
+    /// Integer class codes for a categorical scan, used in place of `values` so codes
+    /// beyond 2^53 stay exact.
+    pub classes: Option<&'a [i64]>,
+    /// Positive point weights.
+    pub weights: Option<&'a [f64]>,
+    /// Accuracy radii in metres: a point is spread over its radius as
+    /// [`PointsConfig::accuracy`] says. A missing, non-finite or non-positive radius
+    /// places the point at its coordinate.
+    pub accuracy: Option<&'a [f64]>,
+}
+
+/// Configuration of a [`PointAggregator`].
+#[derive(Debug, Clone)]
+pub struct PointsConfig {
+    pub grid: GridKind,
+    /// Resolutions to emit, each valid for `grid`.
+    pub resolutions: Vec<u8>,
+    pub kind: PointKind,
+    /// Quantile columns (continuous only).
+    pub quantiles: Vec<QuantileTarget>,
+    /// Drop cells whose (weighted) point count is below this.
+    pub min_count: Option<f64>,
+    /// How points with an accuracy radius are spread.
+    pub accuracy: AccuracySpread,
+    /// The largest accuracy radius, in metres, spread as given; points with a larger one
+    /// are skipped. Needed to spread points from a source with an order, whose bounds
+    /// must then cover each point's spread.
+    pub max_accuracy: Option<f64>,
+}
+
+impl PointsConfig {
+    pub fn new(grid: GridKind, resolutions: Vec<u8>) -> Self {
+        Self {
+            grid,
+            resolutions,
+            kind: PointKind::Continuous,
+            quantiles: Vec::new(),
+            min_count: None,
+            accuracy: AccuracySpread::default(),
+            max_accuracy: None,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.resolutions.is_empty() {
+            return Err(DggsStreamError::InvalidParameter(
+                "points_to_cells needs at least one resolution".into(),
+            ));
+        }
+        let max = self.grid.max_resolution();
+        if let Some(&res) = self.resolutions.iter().find(|&&r| r > max) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "resolution {res} is outside {}'s range 0..={max}",
+                self.grid.label()
+            )));
+        }
+        if self.kind == PointKind::Categorical && !self.quantiles.is_empty() {
+            return Err(DggsStreamError::InvalidParameter(
+                "quantiles apply to continuous point scans only".into(),
+            ));
+        }
+        if !(1..=MAX_ACCURACY_SAMPLES).contains(&self.accuracy.samples) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "accuracy_samples must be 1..={MAX_ACCURACY_SAMPLES}, got {}",
+                self.accuracy.samples
+            )));
+        }
+        if let Some(max) = self.max_accuracy {
+            if !max.is_finite() || max <= 0.0 {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "max_accuracy must be a positive number of metres, got {max}"
+                )));
+            }
+        }
+        if let Some(min) = self.min_count {
+            if !min.is_finite() || min < 0.0 {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "min_count must be a non-negative number, got {min}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A Float64 column's values and validity (`None` when it has no nulls).
+type NullableF64<'a> = (&'a [f64], Option<&'a [bool]>);
+
+/// Open cells, one map per resolution slot, and completed cells not yet emitted.
+struct CellMaps<A> {
+    maps: Vec<FxHashMap<u64, A>>,
+    /// (slot, cell, accumulator) of completed cells.
+    done: Vec<(usize, u64, A)>,
+}
+
+impl<A> CellMaps<A> {
+    fn new(slots: usize) -> Self {
+        Self {
+            maps: (0..slots).map(|_| FxHashMap::default()).collect(),
+            done: Vec::new(),
+        }
+    }
+
+    fn open(&self) -> usize {
+        self.maps.iter().map(|m| m.len()).sum()
+    }
+
+    /// The accumulator of `cell` at `slot`, created by `new` if absent, in which case
+    /// `on_new` is called.
+    fn entry(
+        &mut self,
+        slot: usize,
+        cell: u64,
+        new: impl FnOnce() -> A,
+        on_new: impl FnOnce(),
+    ) -> &mut A {
+        match self.maps[slot].entry(cell) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                on_new();
+                e.insert(new())
+            }
+        }
+    }
+
+    /// Move the cells `pending` holds with a key above `horizon` to `done`.
+    fn complete_above(&mut self, pending: &mut BinaryHeap<Pending>, horizon: f64) {
+        while pending.peek().is_some_and(|p| p.key > horizon) {
+            let p = pending.pop().expect("peeked");
+            if let Some(acc) = self.maps[p.slot].remove(&p.cell) {
+                self.done.push((p.slot, p.cell, acc));
+            }
+        }
+    }
+
+    /// Move every open cell to `done`.
+    fn complete_all(&mut self) {
+        for (slot, map) in self.maps.iter_mut().enumerate() {
+            self.done
+                .extend(map.drain().map(|(cell, acc)| (slot, cell, acc)));
+        }
+    }
+}
+
+enum Cells {
+    Continuous(CellMaps<ContinuousAccumulator>),
+    Categorical(CellMaps<CategoricalAccumulator>),
+}
+
+/// An open cell's eviction key, for completing cells in key order.
+struct Pending {
+    key: f64,
+    slot: usize,
+    cell: u64,
+}
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Pending {}
+impl PartialOrd for Pending {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Pending {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key
+            .total_cmp(&other.key)
+            .then(self.slot.cmp(&other.slot))
+            .then(self.cell.cmp(&other.cell))
+    }
+}
+
+/// Streaming aggregation of points into cells at one or more resolutions.
+pub struct PointAggregator {
+    config: PointsConfig,
+    /// Resolutions sorted and deduplicated; `cells[i]` holds `resolutions[i]`.
+    resolutions: Vec<u8>,
+    cells: Cells,
+    /// [`AccuracySpread::pattern`] of the configured spread.
+    pattern: Vec<(f64, f64)>,
+    points: u64,
+    skipped: u64,
+    /// Shares indexed per window ([`WINDOW_SHARES`]; smaller in tests).
+    window_shares: usize,
+    /// Whether cells are keyed by latitude and completed as the horizon passes them.
+    evicting: bool,
+    /// Upper bound of the latitude of every sample still to come; cells with a key above
+    /// it are complete. Never increases.
+    horizon: f64,
+    /// Degrees a sample can lie north of its point: the largest spread.
+    margin_deg: f64,
+    /// Open cells by eviction key, when evicting.
+    pending: BinaryHeap<Pending>,
+    /// Most cells open at once.
+    peak_open: usize,
+    /// [`Self::next_output`]: whether it has started, has returned a batch, and has
+    /// ended (or failed).
+    started: bool,
+    emitted: bool,
+    finished: bool,
+}
+
+/// A point's share of a cell, from indexing.
+struct Share {
+    /// The point's index within its batch.
+    point: usize,
+    /// The resolution's slot in the aggregator's sorted resolutions.
+    slot: usize,
+    cell: u64,
+    /// The fraction of the point's weight in `cell`.
+    fraction: f64,
+}
+
+impl PointAggregator {
+    pub fn new(config: PointsConfig) -> Result<Self> {
+        config.validate()?;
+        let mut resolutions = config.resolutions.clone();
+        resolutions.sort_unstable();
+        resolutions.dedup();
+        let n = resolutions.len();
+        let cells = match config.kind {
+            PointKind::Continuous => Cells::Continuous(CellMaps::new(n)),
+            PointKind::Categorical => Cells::Categorical(CellMaps::new(n)),
+        };
+        let pattern = config.accuracy.pattern();
+        // The farthest sample, in degrees of arc, padded for rounding in `destination`.
+        let farthest = pattern.iter().map(|&(d, _)| d).fold(0.0, f64::max);
+        let margin_deg = config.max_accuracy.map_or(0.0, |r| {
+            (farthest * r / EARTH_RADIUS_M).to_degrees() * (1.0 + 1e-9) + 1e-9
+        });
+        Ok(Self {
+            config,
+            resolutions,
+            cells,
+            pattern,
+            points: 0,
+            skipped: 0,
+            window_shares: WINDOW_SHARES,
+            evicting: false,
+            horizon: f64::INFINITY,
+            margin_deg,
+            pending: BinaryHeap::new(),
+            peak_open: 0,
+            started: false,
+            emitted: false,
+            finished: false,
+        })
+    }
+
+    /// Points aggregated so far.
+    pub fn points(&self) -> u64 {
+        self.points
+    }
+
+    /// Points skipped: a coordinate outside WGS84 or not finite, a missing or non-finite
+    /// value (when values are given), a weight that is not positive and finite, or an
+    /// accuracy above [`PointsConfig::max_accuracy`].
+    pub fn skipped(&self) -> u64 {
+        self.skipped
+    }
+
+    /// Open cells, over all resolutions: cells that can still receive points.
+    pub fn cell_count(&self) -> usize {
+        match &self.cells {
+            Cells::Continuous(c) => c.open(),
+            Cells::Categorical(c) => c.open(),
+        }
+    }
+
+    /// The most cells open at once so far.
+    pub fn peak_cell_count(&self) -> usize {
+        self.peak_open
+    }
+
+    /// Add points. Without values, a continuous scan aggregates the value 1 per point, so
+    /// `count` and `sum` are the (weighted) number of points; a categorical scan needs
+    /// values. A point with an accuracy radius adds a fraction of its weight to each cell
+    /// its spread reaches, so `count` holds expected numbers of points.
+    pub fn push(&mut self, points: Points<'_>) -> Result<()> {
+        let Points {
+            lons,
+            lats,
+            values,
+            classes,
+            weights,
+            accuracy,
+        } = points;
+        let n = lons.len();
+        if lats.len() != n
+            || values.is_some_and(|v| v.len() != n)
+            || classes.is_some_and(|c| c.len() != n)
+            || weights.is_some_and(|w| w.len() != n)
+            || accuracy.is_some_and(|a| a.len() != n)
+        {
+            return Err(DggsStreamError::InvalidParameter(
+                "point columns have different lengths".into(),
+            ));
+        }
+        let categorical = self.config.kind == PointKind::Categorical;
+        if categorical && values.is_none() && classes.is_none() {
+            return Err(DggsStreamError::InvalidParameter(
+                "a categorical point scan needs a value (class) column".into(),
+            ));
+        }
+        // A categorical scan reads `classes` when given; the float values then play no part.
+        let values = if categorical && classes.is_some() {
+            None
+        } else {
+            values
+        };
+        if self.evicting && accuracy.is_some() && self.config.max_accuracy.is_none() {
+            return Err(DggsStreamError::InvalidParameter(
+                "spreading points from an ordered source needs max_accuracy, so that the \
+                 source's bounds cover every spread"
+                    .into(),
+            ));
+        }
+        let max_accuracy = self.config.max_accuracy.unwrap_or(f64::INFINITY);
+        let class =
+            |i: usize| classes.map_or_else(|| values.map_or(0, |v| v[i].round() as i64), |c| c[i]);
+        let grid = self.config.grid;
+        let resolutions = &self.resolutions;
+        let pattern = &self.pattern;
+        let valid = |i: usize| {
+            let value = values.map_or(1.0, |v| v[i]);
+            let weight = weights.map_or(1.0, |w| w[i]);
+            lons[i].is_finite()
+                && (-90.0..=90.0).contains(&lats[i])
+                && value.is_finite()
+                && (weight.is_finite() && weight > 0.0)
+                && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
+        };
+        // The shares of points `range`, in point then resolution order.
+        let index = |range: std::ops::Range<usize>| -> Vec<Share> {
+            let mut shares = Vec::with_capacity(range.len() * resolutions.len());
+            let mut samples: Vec<(f64, f64)> = Vec::new();
+            let mut sample_cells: Vec<u64> = Vec::new();
+            for point in range {
+                if !valid(point) {
+                    continue;
+                }
+                let (lat, lon) = (lats[point], lons[point]);
+                let radius = accuracy
+                    .map(|a| a[point])
+                    .filter(|r| r.is_finite() && *r > 0.0);
+                let Some(radius) = radius else {
+                    for (slot, &res) in resolutions.iter().enumerate() {
+                        if let Some(cell) = grid.cell_at(lat, lon, res) {
+                            shares.push(Share {
+                                point,
+                                slot,
+                                cell,
+                                fraction: 1.0,
+                            });
+                        }
+                    }
+                    continue;
+                };
+                samples.clear();
+                samples.extend(
+                    pattern
+                        .iter()
+                        .map(|&(d, bearing)| destination(lat, lon, d * radius, bearing)),
+                );
+                let total = samples.len() as f64;
+                for (slot, &res) in resolutions.iter().enumerate() {
+                    sample_cells.clear();
+                    sample_cells.extend(
+                        samples
+                            .iter()
+                            .filter_map(|&(s_lat, s_lon)| grid.cell_at(s_lat, s_lon, res)),
+                    );
+                    sample_cells.sort_unstable();
+                    for run in sample_cells.chunk_by(|a, b| a == b) {
+                        shares.push(Share {
+                            point,
+                            slot,
+                            cell: run[0],
+                            // A division, not a sum of 1/total steps, so a cell holding
+                            // every sample gets exactly the point's whole weight.
+                            fraction: run.len() as f64 / total,
+                        });
+                    }
+                }
+            }
+            shares
+        };
+        // Points are taken in windows of about `window_shares` shares, so memory stays
+        // bounded. Within a window indexing runs in parallel, since it dominates; the cell
+        // maps are then updated in input order, which keeps every sum's order (and result)
+        // independent of threads and of the window size.
+        let per_point = resolutions.len() * if accuracy.is_some() { pattern.len() } else { 1 };
+        let window = (self.window_shares / per_point).max(1);
+        let parallel = rayon::current_thread_index().is_none();
+        let chunk = if accuracy.is_some() { 64 } else { 1024 };
+        let quantiles = !self.config.quantiles.is_empty();
+        let mut placed = 0u64;
+        let evicting = self.evicting;
+        // Cells created in the current window, keyed after it.
+        let mut new_cells: Vec<(usize, u64)> = Vec::new();
+        let mut start = 0;
+        while start < n {
+            let end = (start + window).min(n);
+            let work = (end - start) * if accuracy.is_some() { pattern.len() } else { 1 };
+            let chunks: Vec<Vec<Share>> = if parallel && work >= PARALLEL_MIN_POINTS {
+                (start..end)
+                    .step_by(chunk)
+                    .collect::<Vec<_>>()
+                    .into_par_iter()
+                    .map(|c| index(c..(c + chunk).min(end)))
+                    .collect()
+            } else {
+                vec![index(start..end)]
+            };
+            let mut last_point = None;
+            for share in chunks.iter().flatten() {
+                if last_point != Some(share.point) {
+                    last_point = Some(share.point);
+                    placed += 1;
+                }
+                let i = share.point;
+                let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
+                let on_new = || {
+                    if evicting {
+                        new_cells.push((share.slot, share.cell));
+                    }
+                };
+                match &mut self.cells {
+                    Cells::Continuous(c) => c
+                        .entry(
+                            share.slot,
+                            share.cell,
+                            || {
+                                if quantiles {
+                                    ContinuousAccumulator::with_quantiles()
+                                } else {
+                                    ContinuousAccumulator::default()
+                                }
+                            },
+                            on_new,
+                        )
+                        .update_weighted(values.map_or(1.0, |v| v[i]), weight),
+                    Cells::Categorical(c) => c
+                        .entry(share.slot, share.cell, Default::default, on_new)
+                        .update_weighted(class(i), weight),
+                }
+            }
+            if evicting {
+                key_new_cells(
+                    grid,
+                    self.horizon,
+                    &mut self.pending,
+                    &mut new_cells,
+                    parallel,
+                )?;
+            }
+            start = end;
+        }
+        self.points += placed;
+        self.skipped += n as u64 - placed;
+        self.peak_open = self.peak_open.max(self.cell_count());
+        Ok(())
+    }
+
+    /// Add one batch read by name: `lon` and `lat` (Float64), and optionally `value`
+    /// (Float64, or Int64 class codes), `weight` and `accuracy` (Float64). A null
+    /// coordinate, value or weight skips its point; a null accuracy places the point at
+    /// its coordinate.
+    pub fn push_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+        let column = |name: &str| -> Result<Option<NullableF64<'_>>> {
+            match batch.column_by_name(name) {
+                None => Ok(None),
+                Some(ColumnArray::Float64 { values, validity }) => {
+                    Ok(Some((values.as_slice(), validity.as_deref())))
+                }
+                Some(other) => Err(DggsStreamError::InvalidParameter(format!(
+                    "point column '{name}' must be Float64, got {:?}",
+                    other.data_type()
+                ))),
+            }
+        };
+        let required = |name: &str| {
+            column(name)?.ok_or_else(|| {
+                DggsStreamError::InvalidParameter(format!("point batch has no '{name}' column"))
+            })
+        };
+        let lon = required(LON_COLUMN)?;
+        let lat = required(LAT_COLUMN)?;
+        let weight = column(WEIGHT_COLUMN)?;
+        let accuracy = column(ACCURACY_COLUMN)?;
+        // An Int64 value column holds class codes; it is read as floats by a continuous
+        // scan.
+        let (value, class) = match batch.column_by_name(VALUE_COLUMN) {
+            Some(ColumnArray::Int64 { values, validity }) => {
+                (None, Some((values.as_slice(), validity.as_deref())))
+            }
+            _ => (column(VALUE_COLUMN)?, None),
+        };
+        let class_floats;
+        let (value, class) = match (class, self.config.kind) {
+            (Some((codes, validity)), PointKind::Continuous) => {
+                class_floats = codes.iter().map(|&c| c as f64).collect::<Vec<_>>();
+                (Some((class_floats.as_slice(), validity)), None)
+            }
+            (class, _) => (value, class),
+        };
+        let skipping = [Some(lon), Some(lat), value, weight];
+        let has_nulls = skipping.iter().flatten().any(|(_, v)| v.is_some())
+            || class.is_some_and(|(_, v)| v.is_some())
+            || accuracy.is_some_and(|(_, v)| v.is_some());
+        if !has_nulls {
+            return self.push(Points {
+                lons: lon.0,
+                lats: lat.0,
+                values: value.map(|v| v.0),
+                classes: class.map(|c| c.0),
+                weights: weight.map(|w| w.0),
+                accuracy: accuracy.map(|a| a.0),
+            });
+        }
+        // Rows with a null coordinate, value or weight are dropped and counted as skipped;
+        // a null accuracy becomes NaN, which `push` does not spread.
+        let valid = |validity: Option<&[bool]>, i: usize| validity.is_none_or(|v| v[i]);
+        let keep: Vec<usize> = (0..lon.0.len())
+            .filter(|&i| {
+                skipping.iter().flatten().all(|&(_, v)| valid(v, i))
+                    && class.is_none_or(|(_, v)| valid(v, i))
+            })
+            .collect();
+        let take = |(values, _): NullableF64<'_>| keep.iter().map(|&i| values[i]).collect();
+        let lons: Vec<f64> = take(lon);
+        let lats: Vec<f64> = take(lat);
+        let values: Option<Vec<f64>> = value.map(take);
+        let weights: Option<Vec<f64>> = weight.map(take);
+        let classes: Option<Vec<i64>> =
+            class.map(|(codes, _)| keep.iter().map(|&i| codes[i]).collect());
+        let accuracy: Option<Vec<f64>> = accuracy.map(|(radii, validity)| {
+            keep.iter()
+                .map(|&i| {
+                    if valid(validity, i) {
+                        radii[i]
+                    } else {
+                        f64::NAN
+                    }
+                })
+                .collect()
+        });
+        self.skipped += (lon.0.len() - keep.len()) as u64;
+        self.push(Points {
+            lons: &lons,
+            lats: &lats,
+            values: values.as_deref(),
+            classes: classes.as_deref(),
+            weights: weights.as_deref(),
+            accuracy: accuracy.as_deref(),
+        })
+    }
+
+    /// The output schema: the raster scans' continuous or wide categorical schema.
+    pub fn schema(&self) -> ColumnSchema {
+        let columns = match self.config.kind {
+            PointKind::Continuous => {
+                continuous_output_columns(self.config.grid, &self.config.quantiles)
+            }
+            PointKind::Categorical => categorical_wide_output_columns(self.config.grid),
+        };
+        ColumnSchema::new(columns.into_iter().map(|c| c.field).collect())
+    }
+
+    /// Aggregate every chunk of `source`, passing completed cells to `emit` as batches of
+    /// [`Self::schema`] (or its `projection`, by column index): [`Self::next_output`] until
+    /// it returns `None`.
+    pub fn run<S: ChunkSource<Chunk = RecordBatch>>(
+        &mut self,
+        source: &mut S,
+        projection: Option<&[usize]>,
+        mut emit: impl FnMut(RecordBatch) -> Result<()>,
+    ) -> Result<()> {
+        while let Some(batch) = self.next_output(source, projection)? {
+            emit(batch)?;
+        }
+        Ok(())
+    }
+
+    /// Read chunks of `source` until a batch of completed cells is ready, and return it
+    /// (of [`Self::schema`], or its `projection` by column index); `None` once the source
+    /// and its cells are exhausted. Pass the same source and projection on every call.
+    ///
+    /// A source with an order lets cells complete, and leave memory, while it is read:
+    /// each batch then holds the cells completed since the last, sorted by resolution and
+    /// cell id. An unordered source completes every cell at its end, in one batch. At
+    /// least one batch is returned, empty if no cell was found. After an error, returns
+    /// `None`.
+    pub fn next_output<S: ChunkSource<Chunk = RecordBatch>>(
+        &mut self,
+        source: &mut S,
+        projection: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        if self.finished {
+            return Ok(None);
+        }
+        let result = self.step(source, projection);
+        if result.is_err() {
+            self.finished = true;
+        }
+        result
+    }
+
+    fn step<S: ChunkSource<Chunk = RecordBatch>>(
+        &mut self,
+        source: &mut S,
+        projection: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        if !std::mem::replace(&mut self.started, true) {
+            self.evicting = match source.eviction_key() {
+                EvictionKey::None => false,
+                EvictionKey::Latitude => true,
+            };
+        }
+        while let Some(batch) = source.next_chunk()? {
+            self.push_batch(&batch)?;
+            if self.evicting {
+                self.advance(source.unread_bound());
+                if self.completed_len() >= EMIT_ROWS {
+                    self.emitted = true;
+                    return self.take_completed(projection).map(Some);
+                }
+            }
+        }
+        self.complete_all();
+        self.finished = true;
+        if !self.emitted || self.completed_len() > 0 {
+            return self.take_completed(projection).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Complete the cells that no sample at or south of `bound` (plus the spread margin)
+    /// can reach.
+    fn advance(&mut self, bound: f64) {
+        self.horizon = self.horizon.min(bound + self.margin_deg);
+        let (pending, horizon) = (&mut self.pending, self.horizon);
+        match &mut self.cells {
+            Cells::Continuous(c) => c.complete_above(pending, horizon),
+            Cells::Categorical(c) => c.complete_above(pending, horizon),
+        }
+    }
+
+    fn complete_all(&mut self) {
+        self.horizon = f64::NEG_INFINITY;
+        self.pending.clear();
+        match &mut self.cells {
+            Cells::Continuous(c) => c.complete_all(),
+            Cells::Categorical(c) => c.complete_all(),
+        }
+    }
+
+    fn completed_len(&self) -> usize {
+        match &self.cells {
+            Cells::Continuous(c) => c.done.len(),
+            Cells::Categorical(c) => c.done.len(),
+        }
+    }
+
+    /// The completed cells as one batch, sorted by resolution then cell id, after the
+    /// `min_count` filter.
+    fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
+        let grid = self.config.grid;
+        let min_count = self.config.min_count.unwrap_or(0.0);
+        let policy = OutputPolicy::default();
+        let resolutions = &self.resolutions;
+        match &mut self.cells {
+            Cells::Continuous(c) => {
+                let mut done = std::mem::take(&mut c.done);
+                done.retain(|(_, _, acc)| acc.count >= min_count);
+                done.sort_unstable_by_key(|&(slot, cell, _)| (slot, cell));
+                let records: Vec<_> = done
+                    .into_iter()
+                    .map(|(slot, cell_id, accumulator)| MultiContinuousRecord {
+                        resolution: resolutions[slot],
+                        cell_id,
+                        accumulator,
+                    })
+                    .collect();
+                RecordBatch::from_continuous_records_with(
+                    grid,
+                    &policy,
+                    &records,
+                    &self.config.quantiles,
+                    projection,
+                )
+            }
+            Cells::Categorical(c) => {
+                let mut done = std::mem::take(&mut c.done);
+                done.retain(|(_, _, acc)| acc.total_count >= min_count);
+                done.sort_unstable_by_key(|&(slot, cell, _)| (slot, cell));
+                let records: Vec<_> = done
+                    .into_iter()
+                    .map(|(slot, cell_id, accumulator)| MultiCategoricalRecord {
+                        resolution: resolutions[slot],
+                        cell_id,
+                        accumulator,
+                    })
+                    .collect();
+                RecordBatch::from_categorical_wide_records_with(grid, &policy, &records, projection)
+            }
+        }
+    }
+
+    /// Finish into one batch of every cell not yet emitted, sorted by resolution then cell
+    /// id. `projection` selects columns of [`Self::schema`] by index.
+    pub fn finish(mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
+        self.complete_all();
+        self.take_completed(projection)
+    }
+}
+
+/// Key the cells `new_cells` lists (in parallel when there are many) and queue them for
+/// completion. A new cell's key must not be above the horizon: if it were, the cell
+/// would already have been completed, so the source broke its bound.
+fn key_new_cells(
+    grid: GridKind,
+    horizon: f64,
+    pending: &mut BinaryHeap<Pending>,
+    new_cells: &mut Vec<(usize, u64)>,
+    parallel: bool,
+) -> Result<()> {
+    let key = |&(slot, cell): &(usize, u64)| Pending {
+        key: compute_cell_south_lat_for(grid, cell),
+        slot,
+        cell,
+    };
+    let keyed: Vec<Pending> = if parallel && new_cells.len() >= PARALLEL_MIN_POINTS {
+        new_cells.par_iter().map(key).collect()
+    } else {
+        new_cells.iter().map(key).collect()
+    };
+    new_cells.clear();
+    if let Some(p) = keyed.iter().find(|p| p.key > horizon) {
+        return Err(DggsStreamError::InvalidParameter(format!(
+            "a point reached a cell south of latitude {}, which was complete: the points \
+             are not in the declared order",
+            p.key
+        )));
+    }
+    pending.extend(keyed);
+    Ok(())
+}
+
+/// The input schema [`PointAggregator::push_batch`] reads, with the optional columns asked
+/// for.
+pub fn input_schema(with_value: bool, with_weight: bool, with_accuracy: bool) -> Arc<ColumnSchema> {
+    let mut fields = vec![
+        ColumnField::new(LON_COLUMN, ArrowDataType::Float64, true),
+        ColumnField::new(LAT_COLUMN, ArrowDataType::Float64, true),
+    ];
+    if with_value {
+        fields.push(ColumnField::new(VALUE_COLUMN, ArrowDataType::Float64, true));
+    }
+    if with_weight {
+        fields.push(ColumnField::new(
+            WEIGHT_COLUMN,
+            ArrowDataType::Float64,
+            true,
+        ));
+    }
+    if with_accuracy {
+        fields.push(ColumnField::new(
+            ACCURACY_COLUMN,
+            ArrowDataType::Float64,
+            true,
+        ));
+    }
+    Arc::new(ColumnSchema::new(fields))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::{PointBatches, PointOrder};
+
+    fn pts<'a>(
+        lons: &'a [f64],
+        lats: &'a [f64],
+        values: Option<&'a [f64]>,
+        weights: Option<&'a [f64]>,
+    ) -> Points<'a> {
+        Points {
+            lons,
+            lats,
+            values,
+            weights,
+            ..Points::default()
+        }
+    }
+
+    fn column<'a>(batch: &'a RecordBatch, name: &str) -> &'a ColumnArray {
+        batch.column_by_name(name).unwrap()
+    }
+
+    fn f64s(batch: &RecordBatch, name: &str) -> Vec<f64> {
+        match column(batch, name) {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    fn u64s(batch: &RecordBatch, name: &str) -> Vec<u64> {
+        match column(batch, name) {
+            ColumnArray::UInt64 { values, .. } => values.clone(),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn counts_points_per_cell_at_every_resolution() {
+        let grid = GridKind::H3;
+        let mut agg = PointAggregator::new(PointsConfig::new(grid, vec![9, 5])).unwrap();
+        // Two points in one res-9 cell, one far away.
+        let lons = [-122.4194, -122.41941, 2.3522];
+        let lats = [37.7749, 37.77491, 48.8566];
+        agg.push(pts(&lons, &lats, None, None)).unwrap();
+        assert_eq!(agg.points(), 3);
+        let batch = agg.finish(None).unwrap();
+
+        let res: Vec<u8> = match column(&batch, "resolution") {
+            ColumnArray::UInt8 { values, .. } => values.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(res, [5, 5, 9, 9]);
+        let cells = u64s(&batch, "h3_index");
+        let counts = f64s(&batch, "count");
+        for (i, (&cell, &count)) in cells.iter().zip(&counts).enumerate() {
+            let expected = (0..3)
+                .filter(|&p| grid.cell_at(lats[p], lons[p], res[i]) == Some(cell))
+                .count() as f64;
+            assert_eq!(count, expected, "cell {cell:x}");
+        }
+        assert_eq!(counts.iter().sum::<f64>(), 6.0);
+        // Sorted by cell id within each resolution.
+        assert!(cells[0] < cells[1] && cells[2] < cells[3]);
+    }
+
+    #[test]
+    fn weighted_values_and_skipped_points() {
+        for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
+            let mut config = PointsConfig::new(grid, vec![4]);
+            config.quantiles = QuantileTarget::parse_list("p50").unwrap();
+            let mut agg = PointAggregator::new(config).unwrap();
+            let lons = [10.0, 10.0001, 10.0, f64::NAN, 10.0, 10.0];
+            let lats = [50.0, 50.0001, 95.0, 50.0, 50.0, 50.0];
+            let values = [1.0, 3.0, 5.0, 5.0, f64::NAN, 7.0];
+            let weights = [1.0, 3.0, 1.0, 1.0, 1.0, 0.0];
+            agg.push(pts(&lons, &lats, Some(&values), Some(&weights)))
+                .unwrap();
+            assert_eq!((agg.points(), agg.skipped()), (2, 4), "{grid:?}");
+            let batch = agg.finish(None).unwrap();
+            assert_eq!(batch.num_rows, 1, "{grid:?}");
+            assert_eq!(f64s(&batch, "count"), [4.0]);
+            assert_eq!(f64s(&batch, "sum"), [10.0]);
+            assert_eq!(f64s(&batch, "mean"), [2.5]);
+            assert_eq!(
+                (f64s(&batch, "min"), f64s(&batch, "max")),
+                (vec![1.0], vec![3.0])
+            );
+            assert!(batch.column_by_name("p50").is_some());
+        }
+    }
+
+    #[test]
+    fn categorical_counts_classes_and_min_count_filters() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![3]);
+        config.kind = PointKind::Categorical;
+        config.min_count = Some(2.0);
+        let mut agg = PointAggregator::new(config).unwrap();
+        let lons = [10.0, 10.001, 10.002, -70.0];
+        let lats = [50.0, 50.001, 50.002, -30.0];
+        agg.push(pts(&lons, &lats, Some(&[1.0, 2.0, 2.2, 4.0]), None))
+            .unwrap();
+        let batch = agg.finish(None).unwrap();
+        assert_eq!(batch.num_rows, 1);
+        assert_eq!(f64s(&batch, "total_count"), [3.0]);
+        match column(&batch, "majority_class") {
+            ColumnArray::Int64 { values, .. } => assert_eq!(values, &[2]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn push_batch_reads_columns_and_nulls() {
+        let mut agg = PointAggregator::new(PointsConfig::new(GridKind::S2, vec![10])).unwrap();
+        let batch = RecordBatch::try_new(
+            input_schema(false, true, false),
+            vec![
+                ColumnArray::Float64 {
+                    values: vec![1.0, 1.0, 1.0],
+                    validity: Some(vec![true, false, true]),
+                },
+                ColumnArray::Float64 {
+                    values: vec![2.0, 2.0, 2.0],
+                    validity: None,
+                },
+                ColumnArray::Float64 {
+                    values: vec![2.0, 2.0, 0.5],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap();
+        agg.push_batch(&batch).unwrap();
+        assert_eq!((agg.points(), agg.skipped()), (2, 1));
+        let out = agg.finish(None).unwrap();
+        assert_eq!(f64s(&out, "count"), [2.5]);
+        assert_eq!(f64s(&out, "mean"), [1.0]);
+    }
+
+    #[test]
+    fn parallel_indexing_matches_small_batches() {
+        let n = 3 * PARALLEL_MIN_POINTS;
+        let lons: Vec<f64> = (0..n).map(|i| -3.0 + (i % 997) as f64 * 1e-3).collect();
+        let lats: Vec<f64> = (0..n).map(|i| 51.0 + (i % 991) as f64 * 1e-3).collect();
+        let values: Vec<f64> = (0..n).map(|i| (i % 13) as f64).collect();
+        // Every other point spread over 300 m.
+        let accuracy: Vec<f64> = (0..n).map(|i| (i % 2) as f64 * 300.0).collect();
+        let run = |chunk: usize| {
+            let mut agg =
+                PointAggregator::new(PointsConfig::new(GridKind::H3, vec![6, 9])).unwrap();
+            for start in (0..n).step_by(chunk) {
+                let end = (start + chunk).min(n);
+                agg.push(Points {
+                    accuracy: Some(&accuracy[start..end]),
+                    ..pts(
+                        &lons[start..end],
+                        &lats[start..end],
+                        Some(&values[start..end]),
+                        None,
+                    )
+                })
+                .unwrap();
+            }
+            agg.finish(None).unwrap()
+        };
+        let (whole, small) = (run(n), run(100));
+        assert_eq!(whole, small);
+        assert!(whole.num_rows > 100);
+    }
+
+    #[test]
+    fn sample_patterns_hold_the_models_mass() {
+        let disk = AccuracySpread {
+            model: AccuracyModel::Disk,
+            samples: 400,
+        }
+        .pattern();
+        assert!(disk.iter().all(|&(d, _)| d > 0.0 && d < 1.0));
+        // Equal-area rings: half the samples within 1/sqrt(2) of the radius.
+        let inner = disk.iter().filter(|&&(d, _)| d < 0.5f64.sqrt()).count();
+        assert_eq!(inner, 200);
+        let gaussian = AccuracySpread {
+            model: AccuracyModel::Gaussian,
+            samples: 1000,
+        }
+        .pattern();
+        let within = gaussian.iter().filter(|&&(d, _)| d <= 1.0).count();
+        assert_eq!(within, 680);
+        // The bearings are spread around the circle: the mean offset is near the centre.
+        let (sx, sy) = disk.iter().fold((0.0, 0.0), |(x, y), &(d, b)| {
+            (x + d * b.sin(), y + d * b.cos())
+        });
+        assert!(sx.abs() / 400.0 < 0.01 && sy.abs() / 400.0 < 0.01);
+    }
+
+    #[test]
+    fn destination_moves_along_the_sphere() {
+        // 111.2 km north of the equator is about 1 degree.
+        let (lat, lon) = destination(0.0, 10.0, 111_195.0, 0.0);
+        assert!((lat - 1.0).abs() < 1e-3 && (lon - 10.0).abs() < 1e-9);
+        // East across the antimeridian wraps the longitude.
+        let (_, lon) = destination(0.0, 179.999, 1_000.0, std::f64::consts::FRAC_PI_2);
+        assert!(lon < -179.99, "{lon}");
+        // Over the North Pole comes down the other side.
+        let (lat, lon) = destination(89.999, 0.0, 1_000.0, 0.0);
+        assert!(
+            lat < 89.999 && lat > 89.99 && (lon.abs() - 180.0).abs() < 1e-6,
+            "{lat} {lon}"
+        );
+    }
+
+    #[test]
+    fn destination_fans_out_from_the_poles() {
+        use std::f64::consts::FRAC_PI_2;
+        for pole in [90.0, -90.0] {
+            let lons: Vec<f64> = (0..4)
+                .map(|k| {
+                    let (lat, lon) = destination(pole, 0.0, 111_195.0, f64::from(k) * FRAC_PI_2);
+                    assert!((lat.abs() - 89.0).abs() < 1e-3, "{pole} {k}: {lat}");
+                    lon
+                })
+                .collect();
+            // Four bearings reach four meridians a quarter-turn apart.
+            for (k, lon) in lons.iter().enumerate() {
+                for other in &lons[k + 1..] {
+                    let quarters = (lon - other).rem_euclid(360.0) / 90.0;
+                    assert!(
+                        (quarters - quarters.round()).abs() < 1e-9
+                            && quarters.round() as i64 % 4 != 0,
+                        "{lons:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_wholly_inside_one_cell_counts_exactly_once() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5]);
+        config.accuracy.samples = 49;
+        config.min_count = Some(1.0);
+        let mut agg = PointAggregator::new(config).unwrap();
+        agg.push(Points {
+            accuracy: Some(&[0.01]),
+            ..pts(&[10.0], &[50.0], None, None)
+        })
+        .unwrap();
+        let batch = agg.finish(None).unwrap();
+        assert_eq!(f64s(&batch, "count"), [1.0]);
+    }
+
+    #[test]
+    fn windows_match_one_pass() {
+        let n = 3000;
+        let lons: Vec<f64> = (0..n).map(|i| 10.0 + (i % 97) as f64 * 0.003).collect();
+        let lats: Vec<f64> = (0..n).map(|i| 50.0 + (i % 89) as f64 * 0.003).collect();
+        let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let accuracy: Vec<f64> = (0..n).map(|i| (i % 3) as f64 * 200.0).collect();
+        let run = |window_shares: usize| {
+            let mut agg =
+                PointAggregator::new(PointsConfig::new(GridKind::H3, vec![7, 9])).unwrap();
+            agg.window_shares = window_shares;
+            agg.push(Points {
+                accuracy: Some(&accuracy),
+                ..pts(&lons, &lats, Some(&values), None)
+            })
+            .unwrap();
+            agg.finish(None).unwrap()
+        };
+        assert_eq!(run(WINDOW_SHARES), run(1000));
+        assert_eq!(run(WINDOW_SHARES), run(1));
+    }
+
+    #[test]
+    fn int64_class_codes_stay_exact() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![3]);
+        config.kind = PointKind::Categorical;
+        let mut agg = PointAggregator::new(config).unwrap();
+        let big = 1i64 << 60;
+        let floats = |values: Vec<f64>| ColumnArray::Float64 {
+            values,
+            validity: None,
+        };
+        let schema = Arc::new(ColumnSchema {
+            fields: vec![
+                ColumnField::new(LON_COLUMN, ArrowDataType::Float64, false),
+                ColumnField::new(LAT_COLUMN, ArrowDataType::Float64, false),
+                ColumnField::new(VALUE_COLUMN, ArrowDataType::Int64, true),
+            ],
+        });
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                floats(vec![10.0; 5]),
+                floats(vec![50.0; 5]),
+                ColumnArray::Int64 {
+                    values: vec![big, big + 1, big + 1, big + 1, 0],
+                    validity: Some(vec![true, true, true, true, false]),
+                },
+            ],
+        )
+        .unwrap();
+        agg.push_batch(&batch).unwrap();
+        assert_eq!((agg.points(), agg.skipped()), (4, 1));
+        let out = agg.finish(None).unwrap();
+        assert_eq!(f64s(&out, "total_count"), [4.0]);
+        match column(&out, "majority_class") {
+            ColumnArray::Int64 { values, .. } => assert_eq!(values, &[big + 1]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn accuracy_spreads_a_point_by_area_share() {
+        let grid = GridKind::H3;
+        let res = 9; // cells about 0.17 km across
+        let (lon, lat) = (-122.4194, 37.7749);
+        let centre = grid.cell_at(lat, lon, res).unwrap();
+        let mut config = PointsConfig::new(grid, vec![res, 5]);
+        config.accuracy.samples = 256;
+        let mut agg = PointAggregator::new(config).unwrap();
+        agg.push(Points {
+            accuracy: Some(&[500.0, 0.0, f64::NAN]),
+            ..pts(
+                &[lon; 3],
+                &[lat; 3],
+                Some(&[2.0, 4.0, 6.0]),
+                Some(&[1.0, 1.0, 2.0]),
+            )
+        })
+        .unwrap();
+        assert_eq!((agg.points(), agg.skipped()), (3, 0));
+        let batch = agg.finish(None).unwrap();
+        let res_col = match column(&batch, "resolution") {
+            ColumnArray::UInt8 { values, .. } => values.clone(),
+            other => panic!("{other:?}"),
+        };
+        let cells = u64s(&batch, "h3_index");
+        let counts = f64s(&batch, "count");
+        let sums = f64s(&batch, "sum");
+        let res_col = &res_col;
+        let at = |r: u8| (0..cells.len()).filter(move |&i| res_col[i] == r);
+        // Every resolution holds the whole weight (1 + 1 + 2).
+        for r in [5, res] {
+            let total: f64 = at(r).map(|i| counts[i]).sum();
+            assert!((total - 4.0).abs() < 1e-9, "res {r}: {total}");
+        }
+        // The 500 m disk covers dozens of res-9 cells; the unspread points sit in the centre.
+        assert!(at(res).count() > 8);
+        // The centre cell gets about its share of the disk's area.
+        let c = at(res).find(|&i| cells[i] == centre).unwrap();
+        let share = counts[c] - 3.0;
+        let expected = grid.area_m2(res) / (std::f64::consts::PI * 500.0 * 500.0);
+        assert!((share - expected).abs() < 0.03, "{share} vs {expected}");
+        assert!((sums[c] - (4.0 + 12.0 + 2.0 * counts[c] - 6.0)).abs() < 1e-9);
+        // Each sample's cell gets its share: the disk's cells sum to 1.
+        let spread: f64 = at(res).map(|i| counts[i]).sum::<f64>() - 3.0;
+        assert!((spread - 1.0).abs() < 1e-9);
+    }
+
+    /// Points along a meridian band from 60°N to 20°S, sorted north to south, in batches.
+    fn sorted_batches(n: usize, per_batch: usize, accuracy: bool) -> Vec<RecordBatch> {
+        let lats: Vec<f64> = (0..n).map(|i| 60.0 - 80.0 * i as f64 / n as f64).collect();
+        let lons: Vec<f64> = (0..n).map(|i| 5.0 + (i % 13) as f64 * 0.01).collect();
+        lats.chunks(per_batch)
+            .zip(lons.chunks(per_batch))
+            .map(|(lat, lon)| {
+                let floats = |values: &[f64]| ColumnArray::Float64 {
+                    values: values.to_vec(),
+                    validity: None,
+                };
+                let mut columns = vec![floats(lon), floats(lat), floats(lat)];
+                if accuracy {
+                    columns.push(floats(&vec![400.0; lat.len()]));
+                }
+                RecordBatch::try_new(input_schema(true, false, accuracy), columns).unwrap()
+            })
+            .collect()
+    }
+
+    /// (resolution, cell) -> (count, sum) over `batches`.
+    fn cell_stats(batches: &[RecordBatch]) -> std::collections::BTreeMap<(u8, u64), (f64, f64)> {
+        let mut stats = std::collections::BTreeMap::new();
+        for batch in batches {
+            let res = match column(batch, "resolution") {
+                ColumnArray::UInt8 { values, .. } => values.clone(),
+                other => panic!("{other:?}"),
+            };
+            let cells = u64s(batch, "h3_index");
+            for (i, (count, sum)) in f64s(batch, "count")
+                .into_iter()
+                .zip(f64s(batch, "sum"))
+                .enumerate()
+            {
+                assert!(
+                    stats.insert((res[i], cells[i]), (count, sum)).is_none(),
+                    "emitted twice"
+                );
+            }
+        }
+        stats
+    }
+
+    fn run_source(
+        config: PointsConfig,
+        batches: Vec<RecordBatch>,
+        order: PointOrder,
+    ) -> Result<(Vec<RecordBatch>, PointAggregator)> {
+        let mut agg = PointAggregator::new(config)?;
+        let mut source = PointBatches::new(batches.into_iter().map(Ok), order);
+        let mut out = Vec::new();
+        agg.run(&mut source, None, |batch| {
+            out.push(batch);
+            Ok(())
+        })?;
+        Ok((out, agg))
+    }
+
+    #[test]
+    fn sorted_points_complete_cells_while_streaming() {
+        let config = PointsConfig::new(GridKind::H3, vec![4, 8]);
+        let batches = sorted_batches(40_000, 500, false);
+        let (unordered, all) =
+            run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        let (sorted, streamed) = run_source(config, batches, PointOrder::NorthToSouth).unwrap();
+        assert_eq!(unordered.len(), 1);
+        assert!(sorted.len() > 1, "cells were emitted before the end");
+        assert_eq!(cell_stats(&sorted), cell_stats(&unordered));
+        assert_eq!((streamed.points(), streamed.cell_count()), (40_000, 0));
+        // The unordered scan holds every cell; the sorted one a band of them.
+        assert!(
+            streamed.peak_cell_count() * 10 < all.peak_cell_count(),
+            "{} vs {}",
+            streamed.peak_cell_count(),
+            all.peak_cell_count()
+        );
+        // Each emitted batch is sorted by resolution, then cell.
+        for batch in &sorted {
+            let keys: Vec<_> = cell_stats(std::slice::from_ref(batch))
+                .into_keys()
+                .collect();
+            let res = match column(batch, "resolution") {
+                ColumnArray::UInt8 { values, .. } => values.clone(),
+                other => panic!("{other:?}"),
+            };
+            let in_order: Vec<_> = res.into_iter().zip(u64s(batch, "h3_index")).collect();
+            assert_eq!(in_order, keys);
+        }
+    }
+
+    #[test]
+    fn next_output_returns_cells_before_the_source_ends() {
+        let batches = sorted_batches(40_000, 500, false);
+        let total = batches.len();
+        let read = std::cell::Cell::new(0);
+        let counted = batches.into_iter().map(|b| {
+            read.set(read.get() + 1);
+            Ok(b)
+        });
+        let mut source = PointBatches::new(counted, PointOrder::NorthToSouth);
+        let mut agg = PointAggregator::new(PointsConfig::new(GridKind::H3, vec![8])).unwrap();
+        let first = agg.next_output(&mut source, None).unwrap().unwrap();
+        assert!(first.num_rows >= EMIT_ROWS);
+        assert!(read.get() < total, "{} of {total} batches read", read.get());
+        let mut rows = first.num_rows;
+        while let Some(batch) = agg.next_output(&mut source, None).unwrap() {
+            rows += batch.num_rows;
+        }
+        assert_eq!(read.get(), total);
+        assert!(agg.next_output(&mut source, None).unwrap().is_none());
+        let (all, _) = run_source(
+            PointsConfig::new(GridKind::H3, vec![8]),
+            sorted_batches(40_000, 500, false),
+            PointOrder::Unordered,
+        )
+        .unwrap();
+        assert_eq!(rows, all[0].num_rows);
+    }
+
+    #[test]
+    fn sorted_spread_points_need_and_honour_max_accuracy() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![7]);
+        config.accuracy.samples = 16;
+        let batches = sorted_batches(6_000, 200, true);
+        let err = run_source(config.clone(), batches.clone(), PointOrder::NorthToSouth)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("max_accuracy"), "{err}");
+
+        config.max_accuracy = Some(500.0);
+        let (unordered, all) =
+            run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        let (sorted, agg) =
+            run_source(config.clone(), batches.clone(), PointOrder::NorthToSouth).unwrap();
+        assert!(agg.peak_cell_count() * 10 < all.peak_cell_count());
+        let (a, b) = (cell_stats(&sorted), cell_stats(&unordered));
+        assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+        for (key, (count, sum)) in &a {
+            let (c, s) = b[key];
+            assert!((count - c).abs() < 1e-9 && (sum - s).abs() < 1e-6 * s.abs().max(1.0));
+        }
+        assert_eq!(agg.skipped(), 0);
+
+        // Radii above max_accuracy are skipped.
+        config.max_accuracy = Some(300.0);
+        let (_, agg) = run_source(config, batches, PointOrder::NorthToSouth).unwrap();
+        assert_eq!((agg.points(), agg.skipped()), (0, 6_000));
+    }
+
+    #[test]
+    fn a_point_in_a_completed_cell_is_an_error() {
+        // The source's bound is wrong (it claims 10°N after a batch at 50°N), so a later
+        // point lands in a cell that was already emitted.
+        struct Lying(Vec<RecordBatch>, f64);
+        impl ChunkSource for Lying {
+            type Chunk = RecordBatch;
+            fn eviction_key(&self) -> EvictionKey {
+                EvictionKey::Latitude
+            }
+            fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
+                Ok(self.0.pop())
+            }
+            fn unread_bound(&self) -> f64 {
+                self.1
+            }
+        }
+        let batch = |lat: f64| {
+            RecordBatch::try_new(
+                input_schema(false, false, false),
+                vec![
+                    ColumnArray::Float64 {
+                        values: vec![5.0],
+                        validity: None,
+                    },
+                    ColumnArray::Float64 {
+                        values: vec![lat],
+                        validity: None,
+                    },
+                ],
+            )
+            .unwrap()
+        };
+        let mut agg = PointAggregator::new(PointsConfig::new(GridKind::H3, vec![5])).unwrap();
+        let mut source = Lying(vec![batch(50.0), batch(50.0)], 10.0);
+        let err = agg
+            .run(&mut source, None, |_| Ok(()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not in the declared order"), "{err}");
+    }
+
+    #[test]
+    fn rejects_bad_configs() {
+        assert!(PointAggregator::new(PointsConfig::new(GridKind::H3, vec![])).is_err());
+        assert!(PointAggregator::new(PointsConfig::new(GridKind::H3, vec![16])).is_err());
+        let mut categorical = PointsConfig::new(GridKind::H3, vec![5]);
+        categorical.kind = PointKind::Categorical;
+        let mut agg = PointAggregator::new(categorical).unwrap();
+        assert!(agg.push(pts(&[0.0], &[0.0], None, None)).is_err());
+    }
+}

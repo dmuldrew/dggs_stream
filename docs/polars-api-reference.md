@@ -34,6 +34,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
 | [`raster_to_pmtiles(input_path, output_path, resolutions=8, ...)`](#raster_to_pmtiles) | `int` | Stream a raster straight to a PMTiles v3 vector archive |
 | [`parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None)`](#parquet_to_pmtiles) | `int` | Transcode any cell-indexed Parquet file to a PMTiles v3 vector archive |
+| [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table`, or `PointCellsReader` with `stream=True` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -472,6 +473,103 @@ fell outside the valid latitude/longitude range; check crs
 This usually means `crs` is wrong; see
 [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). Turn it into
 an error with `warnings.simplefilter("error", RuntimeWarning)`.
+
+---
+
+## `points_to_cells`
+
+```python
+points_to_cells(
+    points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
+    accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
+    order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
+    batch_size=1_000_000, stream=False,
+) -> pa.Table | PointCellsReader
+```
+
+Aggregates point events, such as GPS fixes or geolocated requests, onto the cells of `grid`
+at each of `resolutions` (an int, a list, or a string such as `"5,8"` or `"5-8"`). Each
+point is assigned to the cell holding it at every resolution, indexed from the point itself
+rather than rolled up, so it matches `lonlat_to_cell`.
+
+| Parameter | Meaning |
+| :--- | :--- |
+| `points` | A PyArrow Table, RecordBatch or list of them, a RecordBatchReader, a Polars DataFrame, or anything exposing `__arrow_c_stream__` |
+| `lon`, `lat` | Coordinate columns, WGS84 degrees (any numeric type) |
+| `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
+| `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
+| `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
+| `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
+| `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
+| `max_accuracy` | Largest radius spread, in metres; points with a larger one are skipped. Needed with `accuracy` and `order` |
+| `order` | `None` (any order) or `"north_to_south"`: the points are sorted by latitude, descending, so cells complete while the input is read. Checked as the points are read: a point out of order raises |
+| `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes: integer columns are kept exact up to the Int64 range, floats are rounded and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
+| `quantiles` | Quantile columns, as for raster scans (continuous only) |
+| `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
+| `columns` | Output columns to keep, in order |
+| `batch_size` | Rows per batch when `points` is a table |
+| `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
+
+With `accuracy`, `count` and the class counts hold expected numbers of points, and a
+point near a cell edge counts partly on each side instead of all on one. Samples are
+placed along a sunflower pattern of equal-mass rings, offset on the sphere, so spreads
+cross the antimeridian and the poles.
+
+The output has the raster scans' columns, so point and raster aggregates join on the cell
+id and resolution. It is sorted by resolution, then cell id (with `order`, each record
+batch is: see below). Points with an invalid coordinate, a null or non-finite value, a
+weight that is not positive, or a radius above `max_accuracy` are skipped; their number is
+in the table's schema metadata under `skipped_points`, and the most cells held at once
+under `peak_cells`.
+
+A RecordBatchReader or other Arrow stream is read one batch at a time, so inputs larger
+than memory work: memory grows with the number of distinct cells, not of points. In any
+order, no cell can be finished before the input ends. With `order="north_to_south"`, a
+cell is complete once the southernmost point read so far (plus `max_accuracy`, for
+spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
+of cells rather than all of them. The record batches of the result are then the groups of
+cells in the order they completed, each sorted by resolution and cell id.
+
+### `PointCellsReader`
+
+`points_to_cells(..., stream=True)` returns a reader instead of a table. Each batch is
+computed when asked for, reading as much of the input as it takes, so with
+`order="north_to_south"` completed cells reach the caller while the input is still being
+read and neither side holds them all. Without `order`, the single batch arrives once the
+input ends, as with a table.
+
+| Member | Meaning |
+| :--- | :--- |
+| `schema` | The `pyarrow.Schema` of the batches |
+| `read_next_batch()` | The next `pyarrow.RecordBatch`; raises `StopIteration` at the end |
+| iteration | Yields `pyarrow.RecordBatch`es |
+| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points` and `peak_cells` in its schema metadata |
+| `__arrow_c_stream__` | Read by Polars, DuckDB or PyArrow (`pa.table(reader)`, `pl.from_arrow(reader)`) |
+| `skipped_points`, `peak_cells` | Counts so far, final once the reader is exhausted |
+| `close()`, `with` | End the scan early and release the input |
+
+The batches can be read once. An error, such as input out of the declared order, raises
+from the read that meets it and ends the scan.
+
+```python
+import pyarrow.dataset as ds
+from dggs_stream import points_to_cells
+
+# Streamed from a directory of Parquet files, a batch at a time.
+pings = ds.dataset("pings/").scanner(columns=["lon", "lat", "dwell_s"]).to_reader()
+footfall = points_to_cells(
+    pings, [7, 9], value="dwell_s", quantiles="p50,p90", min_count=10
+)
+
+# Pings pre-sorted north to south: write cells to Parquet as they complete.
+import pyarrow.parquet as pq
+
+sorted_pings = ds.dataset("pings_by_lat/").scanner(columns=["lon", "lat"]).to_reader()
+cells = points_to_cells(sorted_pings, 9, order="north_to_south", stream=True)
+with pq.ParquetWriter("footfall.parquet", cells.schema) as writer:
+    for batch in cells:
+        writer.write_batch(batch)
+```
 
 ---
 

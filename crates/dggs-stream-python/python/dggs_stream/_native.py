@@ -223,6 +223,21 @@ def _get_lib() -> ctypes.CDLL:
         lib.dggs_stream_py_create_arrow_schema_v2.restype = ctypes.c_void_p
         lib.dggs_stream_py_quantile_columns.argtypes = [ctypes.c_char_p] + err_ptr
         lib.dggs_stream_py_quantile_columns.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_points_open"):
+        lib.dggs_stream_py_points_open.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
+        lib.dggs_stream_py_points_open.restype = ctypes.c_void_p
+        lib.dggs_stream_py_points_schema.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_points_schema.restype = ctypes.c_void_p
+        lib.dggs_stream_py_points_next.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_points_next.restype = ctypes.c_void_p
+        lib.dggs_stream_py_points_stats.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.dggs_stream_py_points_stats.restype = None
+        lib.dggs_stream_py_points_free.argtypes = [ctypes.c_void_p]
+        lib.dggs_stream_py_points_free.restype = None
     if hasattr(lib, "dggs_stream_py_profile_scan_v2"):
         lib.dggs_stream_py_profile_scan_v2.argtypes = [
             ctypes.c_char_p,

@@ -14,7 +14,7 @@ mod stream;
 
 pub use array::ArrowArray;
 pub use schema::{ArrowSchema, ARROW_FLAG_NULLABLE};
-pub use stream::ArrowArrayStream;
+pub use stream::{ArrowArrayStream, ArrowStreamBatches};
 
 #[cfg(test)]
 mod tests;
