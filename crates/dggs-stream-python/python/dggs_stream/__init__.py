@@ -43,7 +43,7 @@ from ._h3 import (
 )
 from ._options import GRIDS, KINDS
 from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
-from ._points import points_to_cells
+from ._points import PointCellsReader, points_to_cells
 from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
 
 __all__ = [
@@ -53,6 +53,7 @@ __all__ = [
     "parquet_to_pmtiles",
     "plan_partitions",
     "points_to_cells",
+    "PointCellsReader",
     "scan_raster",
     "read_raster",
     "raster_to_cells",

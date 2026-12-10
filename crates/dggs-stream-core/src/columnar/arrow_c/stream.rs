@@ -265,6 +265,56 @@ impl ArrowArrayStream {
     }
 }
 
+/// The batches of an owned `ArrowArrayStream`, read one at a time; see
+/// [`ArrowArrayStream::into_batches`]. Ends after the stream's last batch or its first
+/// error.
+pub struct ArrowStreamBatches {
+    stream: ArrowArrayStream,
+    schema: Arc<ColumnSchema>,
+    done: bool,
+}
+
+impl ArrowStreamBatches {
+    /// The stream's schema.
+    pub fn schema(&self) -> &Arc<ColumnSchema> {
+        &self.schema
+    }
+}
+
+impl Iterator for ArrowStreamBatches {
+    type Item = Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<Result<RecordBatch>> {
+        if self.done {
+            return None;
+        }
+        // SAFETY: `into_batches` took a valid, unreleased stream, which only this struct
+        // owns, and read `schema` from it.
+        let next = unsafe { self.stream.next_batch(&self.schema) }.transpose();
+        if !matches!(next, Some(Ok(_))) {
+            self.done = true;
+        }
+        next
+    }
+}
+
+impl ArrowArrayStream {
+    /// Take ownership of the stream as an iterator of its batches, reading its schema
+    /// first. The stream is released when the iterator is dropped.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn into_batches(mut self) -> Result<ArrowStreamBatches> {
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe { self.read_schema() }?;
+        Ok(ArrowStreamBatches {
+            stream: self,
+            schema,
+            done: false,
+        })
+    }
+}
+
 impl Drop for ArrowArrayStream {
     fn drop(&mut self) {
         if let Some(rel) = self.release {

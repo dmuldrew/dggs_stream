@@ -266,3 +266,56 @@ def test_north_to_south_spreads_need_max_accuracy_and_checks_order():
         points_to_cells(table.take(list(range(1999, -1, -1))), 7, order="north_to_south")
     with pytest.raises(ValueError, match="order"):
         points_to_cells(table, 7, order="south")
+
+
+def test_stream_returns_completed_cells_while_reading():
+    table = sorted_points(30_000)
+    batches_read = []
+
+    def batches():
+        for batch in table.to_batches(max_chunksize=500):
+            batches_read.append(batch.num_rows)
+            yield batch
+
+    source = pa.RecordBatchReader.from_batches(table.schema, batches())
+    reader = points_to_cells(source, [4, 8], value="v", order="north_to_south", stream=True)
+    assert isinstance(reader, dggs_stream.PointCellsReader)
+    assert batches_read == []  # nothing is read before the first batch is asked for
+    assert "h3_index" in reader.schema.names
+    first = reader.read_next_batch()
+    assert first.num_rows > 0 and first.schema == reader.schema
+    # The first cells came out before the input ended.
+    assert 0 < sum(batches_read) < table.num_rows
+    rest = list(reader)
+    assert sum(batches_read) == table.num_rows
+    streamed = pa.Table.from_batches([first, *rest])
+    eager = points_to_cells(table, [4, 8], value="v", batch_size=500)
+    key = [("resolution", "ascending"), ("h3_index", "ascending")]
+    assert streamed.sort_by(key).equals(eager.sort_by(key).replace_schema_metadata(None))
+    assert reader.skipped_points == 0
+    assert reader.peak_cells * 10 < int(eager.schema.metadata[b"peak_cells"])
+    with pytest.raises(StopIteration):
+        reader.read_next_batch()
+
+
+def test_stream_reader_feeds_arrow_consumers_and_reports_errors():
+    table = sorted_points(2_000)
+    reader = points_to_cells(table, 6, columns=["h3_index", "count"], stream=True)
+    assert reader.schema.names == ["h3_index", "count"]
+    out = pa.table(reader)
+    assert out.equals(points_to_cells(table, 6, columns=["h3_index", "count"]).replace_schema_metadata(None))
+    pl = pytest.importorskip("polars")
+    df = pl.from_arrow(points_to_cells(table, 6, stream=True).read_all())
+    assert df.height == out.num_rows
+
+    unsorted = table.take(list(range(1999, -1, -1)))
+    bad = points_to_cells(unsorted, 7, order="north_to_south", stream=True, batch_size=100)
+    with pytest.raises(Exception, match="not sorted north to south"):
+        bad.read_all()
+    with pytest.raises(StopIteration):
+        bad.read_next_batch()  # a failed scan has ended
+    with points_to_cells(table, 6, stream=True) as closed:
+        pass
+    assert list(closed) == []
+    with pytest.raises(TypeError):
+        dggs_stream.PointCellsReader()

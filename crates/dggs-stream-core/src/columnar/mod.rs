@@ -26,7 +26,7 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::raster::mosaic::MosaicReader;
 
-pub use arrow_c::{ArrowArray, ArrowArrayStream, ArrowSchema};
+pub use arrow_c::{ArrowArray, ArrowArrayStream, ArrowSchema, ArrowStreamBatches};
 pub use partitioned::{
     merge_partial_batches, merge_partial_batches_for, partitioned_output_schema,
     with_partial_state_field, PartialScanKind, PartitionedBatchReader, PARTIAL_STATE_COLUMN,

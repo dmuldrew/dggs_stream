@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import json
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Iterator, Optional, Sequence, Union
 
+from . import _native
 from ._arrow import _OwnedArrowStream
 from ._native import _capsule_object_pointer, _get_lib, _raise_if_err
 from ._options import _normalize_grid
@@ -31,6 +32,131 @@ def _as_batch_reader(data: Any, batch_size: int) -> Any:
     return None if table is None else table.to_reader(max_chunksize=chunk)
 
 
+class PointCellsReader:
+    """The cells of a `points_to_cells(..., stream=True)` scan, read one batch at a time.
+
+    Each batch is computed when asked for, reading as much of the input as it takes.
+    Iterate it for `pyarrow.RecordBatch`es, call `read_next_batch()` or `read_all()`, or
+    pass it to anything that reads `__arrow_c_stream__` (Polars, DuckDB, PyArrow).
+    `skipped_points` and `peak_cells` count the scan so far, and are final once it ends.
+    The batches can be read once.
+    """
+
+    def __init__(self) -> None:
+        raise TypeError("PointCellsReader is returned by points_to_cells(..., stream=True)")
+
+    @classmethod
+    def _open(cls, lib: Any, reader: Any, options: dict) -> "PointCellsReader":
+        import pyarrow as pa  # type: ignore
+
+        self = cls.__new__(cls)
+        self._lib = lib
+        self._handle = None
+        self._final = (0, 0)
+        capsule = reader.__arrow_c_stream__()
+        stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
+        err = ctypes.c_void_p(0)
+        handle = lib.dggs_stream_py_points_open(
+            stream, json.dumps(options).encode(), ctypes.byref(err)
+        )
+        del capsule  # the native side moved the stream out; releasing the capsule is a no-op
+        _raise_if_err(err)
+        if not handle:
+            raise RuntimeError("points_to_cells failed")
+        self._handle = handle
+        err = ctypes.c_void_p(0)
+        empty = lib.dggs_stream_py_points_schema(handle, ctypes.byref(err))
+        _raise_if_err(err)
+        self._schema = pa.table(_OwnedArrowStream(empty)).schema
+        return self
+
+    @property
+    def schema(self) -> Any:
+        """The `pyarrow.Schema` of the batches."""
+        return self._schema
+
+    def _stats(self) -> "tuple[int, int]":
+        skipped, peak = ctypes.c_uint64(0), ctypes.c_uint64(0)
+        if self._handle:
+            self._lib.dggs_stream_py_points_stats(
+                self._handle, ctypes.byref(skipped), ctypes.byref(peak)
+            )
+        else:
+            return self._final
+        return skipped.value, peak.value
+
+    @property
+    def skipped_points(self) -> int:
+        """Points skipped so far (invalid coordinate, value or weight, or a radius above
+        `max_accuracy`)."""
+        return self._stats()[0]
+
+    @property
+    def peak_cells(self) -> int:
+        """The most cells held open at once so far."""
+        return self._stats()[1]
+
+    def read_next_batch(self) -> Any:
+        """The next `pyarrow.RecordBatch`; raises `StopIteration` at the end."""
+        import pyarrow as pa  # type: ignore
+
+        if not self._handle:
+            raise StopIteration
+        err = ctypes.c_void_p(0)
+        ptr = self._lib.dggs_stream_py_points_next(self._handle, ctypes.byref(err))
+        if err.value or not ptr:
+            self.close()
+            _raise_if_err(err)
+            raise StopIteration
+        table = pa.table(_OwnedArrowStream(ptr))
+        batches = table.to_batches()
+        return batches[0] if batches else pa.RecordBatch.from_pylist([], schema=self._schema)
+
+    def __iter__(self) -> Iterator[Any]:
+        while True:
+            try:
+                yield self.read_next_batch()
+            except StopIteration:
+                return
+
+    def read_all(self) -> Any:
+        """Every remaining batch as one `pyarrow.Table`, with `skipped_points` and
+        `peak_cells` in its schema metadata."""
+        import pyarrow as pa  # type: ignore
+
+        table = pa.Table.from_batches(list(self), schema=self._schema)
+        skipped, peak = self._stats()
+        metadata = dict(table.schema.metadata or {})
+        metadata[b"skipped_points"] = str(skipped).encode()
+        metadata[b"peak_cells"] = str(peak).encode()
+        return table.replace_schema_metadata(metadata)
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+        import pyarrow as pa  # type: ignore
+
+        reader = pa.RecordBatchReader.from_batches(self._schema, iter(self))
+        return reader.__arrow_c_stream__(requested_schema)
+
+    def close(self) -> None:
+        """End the scan and release its input; the counters keep their last values."""
+        handle, self._handle = self._handle, None
+        if handle:
+            skipped, peak = ctypes.c_uint64(0), ctypes.c_uint64(0)
+            self._lib.dggs_stream_py_points_stats(handle, ctypes.byref(skipped), ctypes.byref(peak))
+            self._final = (skipped.value, peak.value)
+            self._lib.dggs_stream_py_points_free(handle)
+
+    def __enter__(self) -> "PointCellsReader":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        if getattr(self, "_handle", None) and _native._LIB is not None:
+            self.close()
+
+
 def points_to_cells(
     points: Any,
     resolutions: Union[int, str, Sequence[int]],
@@ -50,6 +176,7 @@ def points_to_cells(
     min_count: Optional[float] = None,
     columns: Optional[Sequence[str]] = None,
     batch_size: int = 1_000_000,
+    stream: bool = False,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -92,12 +219,16 @@ def points_to_cells(
     larger than memory work; a table is passed in batches of `batch_size` rows. Memory
     then grows with the number of distinct cells, not of points. Returns a
     PyArrow Table sorted by resolution and cell ID; with `order`, its record batches are
-    the groups of cells in the order they completed, each sorted so. Requires pyarrow.
+    the groups of cells in the order they completed, each sorted so.
+
+    `stream=True` returns a `PointCellsReader` instead, which reads `points` only as its
+    batches are asked for: with `order`, completed cells reach the caller while the input
+    is still being read, and neither side holds them all. Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
 
     lib = _get_lib()
-    if not hasattr(lib, "dggs_stream_py_points_to_cells"):
+    if not hasattr(lib, "dggs_stream_py_points_open"):
         raise RuntimeError("points_to_cells requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
     if kind not in ("continuous", "categorical"):
@@ -162,24 +293,5 @@ def points_to_cells(
     if columns is not None:
         options["columns"] = list(columns)
 
-    capsule = reader.__arrow_c_stream__()
-    stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
-    skipped = ctypes.c_uint64(0)
-    peak_cells = ctypes.c_uint64(0)
-    err = ctypes.c_void_p(0)
-    out = lib.dggs_stream_py_points_to_cells(
-        stream,
-        json.dumps(options).encode(),
-        ctypes.byref(skipped),
-        ctypes.byref(peak_cells),
-        ctypes.byref(err),
-    )
-    del capsule  # the native side moved the stream out; releasing the capsule is a no-op
-    _raise_if_err(err)
-    if not out:
-        raise RuntimeError("points_to_cells failed")
-    result = pa.table(_OwnedArrowStream(out))
-    metadata = dict(result.schema.metadata or {})
-    metadata[b"skipped_points"] = str(skipped.value).encode()
-    metadata[b"peak_cells"] = str(peak_cells.value).encode()
-    return result.replace_schema_metadata(metadata)
+    cells = PointCellsReader._open(lib, reader, options)
+    return cells if stream else cells.read_all()

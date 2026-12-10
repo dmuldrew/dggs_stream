@@ -5,8 +5,8 @@ use std::ptr;
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
-use dggs_stream_core::columnar::ArrowArrayStream;
-use dggs_stream_core::error::{DggsStreamError, Result};
+use dggs_stream_core::columnar::{ArrowArrayStream, ArrowStreamBatches, ColumnSchema};
+use dggs_stream_core::error::{catch_unwind_or, DggsStreamError, Result};
 use dggs_stream_core::points::{
     AccuracyModel, PointAggregator, PointKind, PointsConfig, MAX_ACCURACY_SAMPLES,
 };
@@ -151,87 +151,184 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
     })
 }
 
-/// Aggregate points onto cells.
+/// A point scan read one output batch at a time: the input stream, the aggregator and the
+/// output projection.
+pub struct PyPointsReader {
+    aggregator: PointAggregator,
+    source: PointBatches<ArrowStreamBatches>,
+    projection: Option<Vec<usize>>,
+    schema: Arc<ColumnSchema>,
+}
+
+/// Open a lazy point scan.
 ///
 /// `input` is an `ArrowArrayStream` of Float64 columns `lon` and `lat` (degrees, WGS84) and
-/// optionally `value`, `weight` and `accuracy` (radius in metres). It is moved: on return
-/// the caller's struct is marked released, whatever the outcome. `options` is a JSON object
-/// with `resolutions` (required), `grid`, `kind` (`continuous` or `categorical`),
-/// `quantiles`, `min_count`, `columns`, `accuracy_model` (`disk` or `gaussian`),
-/// `accuracy_samples`, `max_accuracy` (metres) and `order` (`none` or `north_to_south`).
-/// The input is read one batch at a time. Returns a stream of the cell rows, in the raster
-/// scans' schema (free with `dggs_stream_py_free_arrow_stream`): one batch sorted by
-/// resolution and cell ID, or with `order`, one batch per group of cells completed while
-/// reading, each sorted so. `out_skipped`, if not NULL, receives the number of points
-/// skipped (invalid coordinate, value or weight, or an accuracy above `max_accuracy`), and
-/// `out_peak_cells`, if not NULL, the most cells held open at once.
+/// optionally `value` (Float64, or Int64 class codes), `weight` and `accuracy` (radius in
+/// metres). It is moved: on return the caller's struct is marked released, whatever the
+/// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
+/// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
+/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (metres) and `order` (`none`
+/// or `north_to_south`). Nothing is read from `input` until the first
+/// `dggs_stream_py_points_next`. Free the reader with `dggs_stream_py_points_free`.
 ///
 /// # Safety
 /// `input` must be null or point to a valid `ArrowArrayStream`; `options` must be NULL or
-/// NUL-terminated; `out_skipped` and `out_peak_cells` must be NULL or writable.
+/// NUL-terminated.
 #[no_mangle]
-pub unsafe extern "C" fn dggs_stream_py_points_to_cells(
+pub unsafe extern "C" fn dggs_stream_py_points_open(
     input: *mut ArrowArrayStream,
     options: *const c_char,
-    out_skipped: *mut u64,
-    out_peak_cells: *mut u64,
     out_err: *mut *mut c_char,
-) -> *mut ArrowArrayStream {
+) -> *mut PyPointsReader {
     // SAFETY: `out_err` meets `set_c_err`'s contract and `options` is null or NUL-terminated
     // (caller contract). Non-null `input` is a valid stream that we take over with move
     // semantics: the struct is copied out and the caller's copy loses its `release`, so it
-    // is released exactly once, by `owned`'s `Drop`.
+    // is released exactly once, by `owned` (or the reader that takes it).
     unsafe {
         if input.is_null() {
             set_c_err(out_err, "input stream is NULL");
             return ptr::null_mut();
         }
-        let mut owned = ptr::read(input);
+        let owned = ptr::read(input);
         (*input).release = None;
         let options = opt_cstr(options);
-        ffi_call("points_to_cells", out_err, move || {
+        ffi_call("points_open", out_err, move || {
             let PointOptions {
                 config,
                 order,
                 columns,
             } = parse_options(options.as_deref())?;
-            let mut aggregator = PointAggregator::new(config)?;
+            let aggregator = PointAggregator::new(config)?;
+            let full = aggregator.schema();
             let projection = match columns {
                 None => None,
-                Some(names) => {
-                    let schema = aggregator.schema();
-                    Some(
-                        names
-                            .iter()
-                            .map(|name| {
-                                schema.index_of(name).ok_or_else(|| {
-                                    invalid(format!("unknown output column '{name}'"))
-                                })
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    )
-                }
+                Some(names) => Some(
+                    names
+                        .iter()
+                        .map(|name| {
+                            full.index_of(name)
+                                .ok_or_else(|| invalid(format!("unknown output column '{name}'")))
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                ),
             };
-            let schema = owned.read_schema()?;
-            let batches = std::iter::from_fn(|| owned.next_batch(&schema).transpose());
-            let mut source = PointBatches::new(batches, order);
-            let mut out = Vec::new();
-            aggregator.run(&mut source, projection.as_deref(), |batch| {
-                out.push(batch);
-                Ok(())
-            })?;
-            drop(owned);
-            if !out_skipped.is_null() {
-                *out_skipped = aggregator.skipped();
-            }
-            if !out_peak_cells.is_null() {
-                *out_peak_cells = aggregator.peak_cell_count() as u64;
-            }
-            let schema = Arc::clone(&out[0].schema);
-            let stream = ArrowArrayStream::from_iterator(schema, out.into_iter().map(Ok));
-            Ok(Box::into_raw(Box::new(stream)))
+            let schema = Arc::new(match &projection {
+                None => full,
+                Some(indices) => full.project(indices)?,
+            });
+            let source = PointBatches::new(owned.into_batches()?, order);
+            Ok(Box::into_raw(Box::new(PyPointsReader {
+                aggregator,
+                source,
+                projection,
+                schema,
+            })))
         })
         .unwrap_or(ptr::null_mut())
+    }
+}
+
+/// The output schema of a point scan, as a stream with no batches (free with
+/// `dggs_stream_py_free_arrow_stream`).
+///
+/// # Safety
+/// `reader` must be null or a live reader from `dggs_stream_py_points_open`.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_schema(
+    reader: *const PyPointsReader,
+    out_err: *mut *mut c_char,
+) -> *mut ArrowArrayStream {
+    // SAFETY: non-null `reader` is live and not used concurrently (caller contract);
+    // `out_err` meets `set_c_err`'s contract.
+    unsafe {
+        let Some(reader) = reader.as_ref() else {
+            set_c_err(out_err, "points reader is NULL");
+            return ptr::null_mut();
+        };
+        let stream =
+            ArrowArrayStream::from_iterator(Arc::clone(&reader.schema), std::iter::empty());
+        Box::into_raw(Box::new(stream))
+    }
+}
+
+/// The next batch of completed cells, as a stream of one batch (free with
+/// `dggs_stream_py_free_arrow_stream`), reading as much input as it takes. NULL at the end
+/// of the scan, or on error, when `out_err` is set; the scan then ends.
+///
+/// With `order` `north_to_south`, each batch holds the cells completed since the last,
+/// sorted by resolution and cell id; otherwise every cell completes at the end of the
+/// input, in one batch so sorted.
+///
+/// # Safety
+/// `reader` must be null or a live reader from `dggs_stream_py_points_open`, not used
+/// concurrently.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_next(
+    reader: *mut PyPointsReader,
+    out_err: *mut *mut c_char,
+) -> *mut ArrowArrayStream {
+    // SAFETY: non-null `reader` is live and not used concurrently (caller contract), so a
+    // unique borrow is valid for this call; `out_err` meets `set_c_err`'s contract.
+    unsafe {
+        let Some(reader) = reader.as_mut() else {
+            set_c_err(out_err, "points reader is NULL");
+            return ptr::null_mut();
+        };
+        ffi_call("points_next", out_err, || {
+            let next = reader
+                .aggregator
+                .next_output(&mut reader.source, reader.projection.as_deref())?;
+            Ok(next.map_or(ptr::null_mut(), |batch| {
+                Box::into_raw(Box::new(ArrowArrayStream::from_iterator(
+                    Arc::clone(&reader.schema),
+                    std::iter::once(Ok(batch)),
+                )))
+            }))
+        })
+        .unwrap_or(ptr::null_mut())
+    }
+}
+
+/// Counters of a point scan so far: points skipped (invalid coordinate, value or weight,
+/// or an accuracy above `max_accuracy`) and the most cells held open at once. Final once
+/// `dggs_stream_py_points_next` has returned NULL.
+///
+/// # Safety
+/// `reader` must be null or a live reader from `dggs_stream_py_points_open`;
+/// `out_skipped` and `out_peak_cells` must be NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_stats(
+    reader: *const PyPointsReader,
+    out_skipped: *mut u64,
+    out_peak_cells: *mut u64,
+) {
+    // SAFETY: as the caller contract states.
+    unsafe {
+        let Some(reader) = reader.as_ref() else {
+            return;
+        };
+        if let Some(out) = out_skipped.as_mut() {
+            *out = reader.aggregator.skipped();
+        }
+        if let Some(out) = out_peak_cells.as_mut() {
+            *out = reader.aggregator.peak_cell_count() as u64;
+        }
+    }
+}
+
+/// Free a reader from `dggs_stream_py_points_open`, releasing its input stream.
+///
+/// # Safety
+/// `reader` must be null or returned by `dggs_stream_py_points_open`, and freed once.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_free(reader: *mut PyPointsReader) {
+    // SAFETY: non-null `reader` came from `Box::into_raw` in `dggs_stream_py_points_open`
+    // and is freed once (caller contract).
+    unsafe {
+        if !reader.is_null() {
+            let reader = Box::from_raw(reader);
+            catch_unwind_or((), || drop(reader));
+        }
     }
 }
 

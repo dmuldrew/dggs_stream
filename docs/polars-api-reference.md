@@ -34,7 +34,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
 | [`raster_to_pmtiles(input_path, output_path, resolutions=8, ...)`](#raster_to_pmtiles) | `int` | Stream a raster straight to a PMTiles v3 vector archive |
 | [`parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None)`](#parquet_to_pmtiles) | `int` | Transcode any cell-indexed Parquet file to a PMTiles v3 vector archive |
-| [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
+| [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table`, or `PointCellsReader` with `stream=True` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -483,8 +483,8 @@ points_to_cells(
     points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
     accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
-    batch_size=1_000_000,
-) -> pa.Table
+    batch_size=1_000_000, stream=False,
+) -> pa.Table | PointCellsReader
 ```
 
 Aggregates point events, such as GPS fixes or geolocated requests, onto the cells of `grid`
@@ -508,6 +508,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
 | `columns` | Output columns to keep, in order |
 | `batch_size` | Rows per batch when `points` is a table |
+| `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
@@ -529,6 +530,27 @@ spreads) lies south of it, the latitude rule the raster scans use, so memory hol
 of cells rather than all of them. The record batches of the result are then the groups of
 cells in the order they completed, each sorted by resolution and cell id.
 
+### `PointCellsReader`
+
+`points_to_cells(..., stream=True)` returns a reader instead of a table. Each batch is
+computed when asked for, reading as much of the input as it takes, so with
+`order="north_to_south"` completed cells reach the caller while the input is still being
+read and neither side holds them all. Without `order`, the single batch arrives once the
+input ends, as with a table.
+
+| Member | Meaning |
+| :--- | :--- |
+| `schema` | The `pyarrow.Schema` of the batches |
+| `read_next_batch()` | The next `pyarrow.RecordBatch`; raises `StopIteration` at the end |
+| iteration | Yields `pyarrow.RecordBatch`es |
+| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points` and `peak_cells` in its schema metadata |
+| `__arrow_c_stream__` | Read by Polars, DuckDB or PyArrow (`pa.table(reader)`, `pl.from_arrow(reader)`) |
+| `skipped_points`, `peak_cells` | Counts so far, final once the reader is exhausted |
+| `close()`, `with` | End the scan early and release the input |
+
+The batches can be read once. An error, such as input out of the declared order, raises
+from the read that meets it and ends the scan.
+
 ```python
 import pyarrow.dataset as ds
 from dggs_stream import points_to_cells
@@ -538,6 +560,15 @@ pings = ds.dataset("pings/").scanner(columns=["lon", "lat", "dwell_s"]).to_reade
 footfall = points_to_cells(
     pings, [7, 9], value="dwell_s", quantiles="p50,p90", min_count=10
 )
+
+# Pings pre-sorted north to south: write cells to Parquet as they complete.
+import pyarrow.parquet as pq
+
+sorted_pings = ds.dataset("pings_by_lat/").scanner(columns=["lon", "lat"]).to_reader()
+cells = points_to_cells(sorted_pings, 9, order="north_to_south", stream=True)
+with pq.ParquetWriter("footfall.parquet", cells.schema) as writer:
+    for batch in cells:
+        writer.write_batch(batch)
 ```
 
 ---

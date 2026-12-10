@@ -357,6 +357,11 @@ pub struct PointAggregator {
     pending: BinaryHeap<Pending>,
     /// Most cells open at once.
     peak_open: usize,
+    /// [`Self::next_output`]: whether it has started, has returned a batch, and has
+    /// ended (or failed).
+    started: bool,
+    emitted: bool,
+    finished: bool,
 }
 
 /// A point's share of a cell, from indexing.
@@ -400,6 +405,9 @@ impl PointAggregator {
             margin_deg,
             pending: BinaryHeap::new(),
             peak_open: 0,
+            started: false,
+            emitted: false,
+            finished: false,
         })
     }
 
@@ -724,36 +732,71 @@ impl PointAggregator {
     }
 
     /// Aggregate every chunk of `source`, passing completed cells to `emit` as batches of
-    /// [`Self::schema`] (or its `projection`, by column index). A source with an order
-    /// lets cells complete, and leave memory, while it is read: each batch then holds the
-    /// cells completed since the last, sorted by resolution and cell id. An unordered
-    /// source completes every cell at its end, in one batch. Emits at least one batch.
+    /// [`Self::schema`] (or its `projection`, by column index): [`Self::next_output`] until
+    /// it returns `None`.
     pub fn run<S: ChunkSource<Chunk = RecordBatch>>(
         &mut self,
         source: &mut S,
         projection: Option<&[usize]>,
         mut emit: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<()> {
-        self.evicting = match source.eviction_key() {
-            EvictionKey::None => false,
-            EvictionKey::Latitude => true,
-        };
-        let mut emitted = false;
+        while let Some(batch) = self.next_output(source, projection)? {
+            emit(batch)?;
+        }
+        Ok(())
+    }
+
+    /// Read chunks of `source` until a batch of completed cells is ready, and return it
+    /// (of [`Self::schema`], or its `projection` by column index); `None` once the source
+    /// and its cells are exhausted. Pass the same source and projection on every call.
+    ///
+    /// A source with an order lets cells complete, and leave memory, while it is read:
+    /// each batch then holds the cells completed since the last, sorted by resolution and
+    /// cell id. An unordered source completes every cell at its end, in one batch. At
+    /// least one batch is returned, empty if no cell was found. After an error, returns
+    /// `None`.
+    pub fn next_output<S: ChunkSource<Chunk = RecordBatch>>(
+        &mut self,
+        source: &mut S,
+        projection: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        if self.finished {
+            return Ok(None);
+        }
+        let result = self.step(source, projection);
+        if result.is_err() {
+            self.finished = true;
+        }
+        result
+    }
+
+    fn step<S: ChunkSource<Chunk = RecordBatch>>(
+        &mut self,
+        source: &mut S,
+        projection: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        if !std::mem::replace(&mut self.started, true) {
+            self.evicting = match source.eviction_key() {
+                EvictionKey::None => false,
+                EvictionKey::Latitude => true,
+            };
+        }
         while let Some(batch) = source.next_chunk()? {
             self.push_batch(&batch)?;
             if self.evicting {
                 self.advance(source.unread_bound());
                 if self.completed_len() >= EMIT_ROWS {
-                    emit(self.take_completed(projection)?)?;
-                    emitted = true;
+                    self.emitted = true;
+                    return self.take_completed(projection).map(Some);
                 }
             }
         }
         self.complete_all();
-        if !emitted || self.completed_len() > 0 {
-            emit(self.take_completed(projection)?)?;
+        self.finished = true;
+        if !self.emitted || self.completed_len() > 0 {
+            return self.take_completed(projection).map(Some);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Complete the cells that no sample at or south of `bound` (plus the spread margin)
@@ -1344,6 +1387,35 @@ mod tests {
             let in_order: Vec<_> = res.into_iter().zip(u64s(batch, "h3_index")).collect();
             assert_eq!(in_order, keys);
         }
+    }
+
+    #[test]
+    fn next_output_returns_cells_before_the_source_ends() {
+        let batches = sorted_batches(40_000, 500, false);
+        let total = batches.len();
+        let read = std::cell::Cell::new(0);
+        let counted = batches.into_iter().map(|b| {
+            read.set(read.get() + 1);
+            Ok(b)
+        });
+        let mut source = PointBatches::new(counted, PointOrder::NorthToSouth);
+        let mut agg = PointAggregator::new(PointsConfig::new(GridKind::H3, vec![8])).unwrap();
+        let first = agg.next_output(&mut source, None).unwrap().unwrap();
+        assert!(first.num_rows >= EMIT_ROWS);
+        assert!(read.get() < total, "{} of {total} batches read", read.get());
+        let mut rows = first.num_rows;
+        while let Some(batch) = agg.next_output(&mut source, None).unwrap() {
+            rows += batch.num_rows;
+        }
+        assert_eq!(read.get(), total);
+        assert!(agg.next_output(&mut source, None).unwrap().is_none());
+        let (all, _) = run_source(
+            PointsConfig::new(GridKind::H3, vec![8]),
+            sorted_batches(40_000, 500, false),
+            PointOrder::Unordered,
+        )
+        .unwrap();
+        assert_eq!(rows, all[0].num_rows);
     }
 
     #[test]
