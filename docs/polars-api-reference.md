@@ -753,7 +753,7 @@ Returns a PyArrow Table, ordered by track and time:
 | :--- | :--- |
 | the `track` columns | The track |
 | `h3_index` (`{grid}_index`) | The cell, `uint64` |
-| `enter`, `exit` | When the path entered and left the cell, in the type of `time` |
+| `enter`, `exit` | When the path entered and left the cell: timestamps keep their type (and unit, to the nearest unit), numbers come out as `float64` |
 | `duration` | `exit - enter`: seconds for timestamps, else the time column's unit |
 | `distance` | Metres travelled in the cell |
 | `entered` | The visit began by crossing into the cell, not at the track's first fix (or a restart after `max_gap`) |

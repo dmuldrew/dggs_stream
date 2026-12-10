@@ -186,6 +186,55 @@ def test_timestamps_keep_their_type():
     assert visits["exit"].to_pylist()[-1] == ts[1].as_py()
 
 
+def test_epoch_nanoseconds_stay_exact():
+    t0 = 1_700_000_000_123_456_789
+    ts = pa.array([t0, t0 + 60_000_000_001], pa.timestamp("ns"))
+    fixes = pa.table({"lon": [0.0, 0.03], "lat": [0.0, 0.0], "t": ts})
+    visits = track_cells(fixes, 8, time="t", max_gap=61)
+    assert visits.schema.field("enter").type == pa.timestamp("ns")
+    enter = visits["enter"].cast(pa.int64()).to_pylist()
+    leave = visits["exit"].cast(pa.int64()).to_pylist()
+    assert enter[0] == t0 and leave[-1] == t0 + 60_000_000_001
+    assert enter[1:] == leave[:-1]
+    assert pc.sum(visits["duration"]).as_py() == pytest.approx(60.000000001, abs=1e-9)
+    # Large integer times too.
+    ints = pa.table({"lon": [0.0, 0.03], "lat": [0.0, 0.0], "t": pa.array([t0, t0 + 60], pa.int64())})
+    visits = track_cells(ints, 8, time="t")
+    assert pc.sum(visits["duration"]).as_py() == pytest.approx(60.0)
+
+
+def test_dictionary_track_ids():
+    plain = pa.table(
+        {
+            "id": ["v-b", "v-a", "v-b", "v-a"],
+            "lon": [1.0, 0.0, 1.02, 0.02],
+            "lat": [0.0] * 4,
+            "time": [0.0, 0.0, 30.0, 40.0],
+        }
+    )
+    encoded = plain.set_column(0, "id", plain["id"].dictionary_encode())
+    got, want = track_cells(encoded, 8, track="id"), track_cells(plain, 8, track="id")
+    assert got.schema.field("id").type == encoded.schema.field("id").type
+    assert got["id"].cast(pa.string()).to_pylist() == want["id"].to_pylist()
+    assert got.drop(["id"]).equals(want.drop(["id"]))
+
+
+def test_long_segments_are_walked_in_pieces(monkeypatch):
+    """Pieces and blocks bound memory; the result is the same as one pass."""
+    from dggs_stream import _tracks
+
+    lons, lats = [8.5, 8.62, 8.55, 8.7], [47.3, 47.36, 47.41, 47.38]
+    fixes = pa.table({"lon": lons, "lat": lats, "time": [0.0, 500.0, 900.0, 1500.0]})
+    whole = track_cells(fixes, 9)
+    monkeypatch.setattr(_tracks, "_PIECE_SAMPLES", 37)
+    monkeypatch.setattr(_tracks, "_CHUNK_SAMPLES", 100)
+    cut = track_cells(fixes, 9)
+    flags = ["h3_index", "entered", "exited"]
+    assert cut.select(flags).equals(whole.select(flags))
+    for name in ("enter", "exit", "duration", "distance"):
+        assert np.allclose(cut[name].to_numpy(), whole[name].to_numpy(), rtol=0, atol=1e-6)
+
+
 def test_integer_times():
     fixes = pa.table({"lon": [0.0, 0.02], "lat": [0.0, 0.0], "time": pa.array([5, 25], pa.int32())})
     visits = track_cells(fixes, 8)

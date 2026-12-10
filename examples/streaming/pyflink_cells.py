@@ -29,6 +29,7 @@ its native library) on every TaskManager.
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Iterable, Sequence
 
@@ -326,13 +327,23 @@ VISIT_TYPE = Types.ROW_NAMED(
 )
 
 
+def _valid_position(lon, lat) -> bool:
+    """The fixes `track_cells` keeps: finite coordinates, latitude within ±90°."""
+    return (
+        lon is not None and lat is not None and math.isfinite(lon) and math.isfinite(lat)
+        and abs(lat) <= 90.0
+    )
+
+
 class TrackVisits(KeyedProcessFunction):
     """
     One device's pings → the cells its path crosses between consecutive pings.
 
     Pings wait in state until the watermark passes them, so they are joined in event-time
     order however they arrive; the last joined ping stays in state for the next one. A
-    ping behind one already joined (later than the watermark allows) is dropped.
+    ping behind one already joined (later than the watermark allows) is dropped, as is
+    one `track_cells` would skip (no valid position), so it never replaces the last
+    valid ping in state.
     """
 
     def __init__(self, resolution: int, max_gap_ms: float):
@@ -348,6 +359,8 @@ class TrackVisits(KeyedProcessFunction):
         )
 
     def process_element(self, value, ctx):
+        if not _valid_position(value.lon, value.lat):
+            return
         last = self.previous.value()
         if last is not None and value.ts < last[0]:
             return  # behind the track already walked

@@ -166,6 +166,13 @@ def test_track_visits_add_up_to_track_cells():
     recs = records(n=600, seed=11)
     # One ping per device and millisecond, so the order of a device's pings is defined.
     recs = list({(r["device"], r["ts"]): r for r in recs}.values())
+    # Pings without a valid position, between valid ones: skipped, not joined to.
+    taken = {(r["device"], r["ts"]) for r in recs}
+    for i, (lon, lat) in enumerate([(None, 48.83), (2.31, 91.0), (2.32, None)] * 4):
+        device = i % 3
+        ts = T0 + 40_000 + i * 7_001
+        if (device, ts) not in taken:
+            recs.append(dict(device=device, ts=ts, lon=lon, lat=lat, speed=1.0, acc=None))
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_python_executable(sys.executable)
     env.set_parallelism(2)
@@ -174,7 +181,14 @@ def test_track_visits_add_up_to_track_cells():
     with pf.track_visits(pings, resolution=9, max_gap_minutes=1).execute_and_collect() as it:
         got = [tuple(r) for r in it]
     whole = dggs_stream.track_cells(
-        pa.table({k: [r[k] for r in recs] for k in ("device", "ts", "lon", "lat")}),
+        pa.table(
+            {
+                "device": [r["device"] for r in recs],
+                "ts": [r["ts"] for r in recs],
+                "lon": pa.array([r["lon"] for r in recs], pa.float64()),
+                "lat": pa.array([r["lat"] for r in recs], pa.float64()),
+            }
+        ),
         9,
         time="ts",
         track="device",

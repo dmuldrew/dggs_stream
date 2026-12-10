@@ -160,7 +160,7 @@ them, so they are joined in event-time order whatever order they arrive in:
 
 ```python
 def process_element(self, value, ctx):
-    ...  # drop a ping behind the last joined one
+    ...  # drop a ping without a valid position, or behind the last joined one
     self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
     ctx.timer_service().register_event_time_timer(value.ts)
 
