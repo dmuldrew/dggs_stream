@@ -649,7 +649,7 @@ jobs:
         run: |
           python -m venv .venv-latest
           .venv-latest/bin/python -m pip install --upgrade pip
-          .venv-latest/bin/python -m pip install pytest h3 polars pyarrow
+          .venv-latest/bin/python -m pip install pytest h3 polars pyarrow numpy
           .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest) '
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest -ra -p no:cacheprovider
 

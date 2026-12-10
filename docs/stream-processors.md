@@ -141,6 +141,42 @@ each batch before writing it out or aggregating it. Enrichment is per point and 
 state, so it needs none of the windowing or offset handling below. The PyFlink test
 checks the Flink job against `enrich_points` on the same pings.
 
+## Track Interpolation
+
+Aggregating pings counts where devices *were seen*. When pings are sparse, such as AIS
+every few minutes or a phone reporting every 30 s, a vessel crosses many cells between two
+pings and is never seen in them. "Time in cell" and "transits per cell" then undercount the
+cells in between and overcount the cells with pings.
+
+[`track_cells`](polars-api-reference.md#track_cells) walks the great circle between
+consecutive fixes and returns each cell the path passes through, with when it entered and
+left. It is stateless: called on the pair [previous fix, new fix], it gives that segment's
+pieces, and pieces of all segments add up to the whole track. A stream processor
+therefore only keeps each device's previous fix in its keyed state.
+
+`TrackVisits` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py) is a
+`KeyedProcessFunction` keyed by device. Pings wait in map state until the watermark passes
+them, so they are joined in event-time order whatever order they arrive in:
+
+```python
+def process_element(self, value, ctx):
+    ...  # drop a ping without a valid position, or behind the last joined one
+    self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
+    ctx.timer_service().register_event_time_timer(value.ts)
+
+def on_timer(self, timestamp, ctx):
+    fixes = [self.previous.value()] + [pings due by `timestamp`, in time order]
+    self.previous.update(fixes[-1])
+    for row in dggs_stream.track_cells(table_of(fixes), 9, time="ts", max_gap=...).to_pylist():
+        yield Row(device, row["h3_index"], row["enter"], row["exit"], row["duration"], row["entered"])
+```
+
+Sum `duration` per cell (and window) for time in cell, and `entered` for transits. A
+piece belongs to the window of its `enter` time. A piece that runs past a window's end
+can be split at the boundary in proportion to its time. `max_gap` keeps a device that
+went silent for hours from being drawn in a straight line across the gap. The PyFlink
+test checks the job's per-cell sums against `track_cells` over each whole track.
+
 ## A Micro-Batch Kafka Consumer without Flink
 
 For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)
