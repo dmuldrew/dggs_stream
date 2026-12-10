@@ -12,11 +12,14 @@ Provides:
 - `points_to_cells()`: aggregation of WGS84 point events (GPS fixes, geolocated
   requests) onto the same cells and columns as the raster scans; `point_shares()` gives
   each point's cells and fractions before aggregation, for engines with their own state.
+- Enrichment: `enrich_points()` / `CellLookup` tag points with the statistics of their
+  cells from a raster scan's output, weighting points with an accuracy radius over cells.
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,
   `RasterArrowStream(partition=...)`, `merge_partials`).
 """
 
 from ._arrow import RasterArrowStream
+from ._enrich import CellLookup, enrich_points
 from ._exports import parquet_to_pmtiles, raster_to_parquet, raster_to_pmtiles
 from ._grid import (
     auto_resolution,
@@ -55,6 +58,8 @@ __all__ = [
     "plan_partitions",
     "points_to_cells",
     "point_shares",
+    "enrich_points",
+    "CellLookup",
     "PointCellsReader",
     "scan_raster",
     "read_raster",

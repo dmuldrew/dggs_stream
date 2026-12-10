@@ -136,3 +136,27 @@ def test_partial_quantiles_equal_a_batch_run():
                 assert value == row[name], name
             else:
                 assert value == pytest.approx(row[name], rel=1e-9, abs=1e-12), name
+
+
+def test_enrich_sql_matches_enrich_points(pings_file, tmp_path):
+    import pyarrow.parquet as pq
+
+    from conftest import write_geotiff
+
+    recs, path = pings_file
+    # An elevation-like raster under the pings: 0.001° pixels from (2.29, 48.88).
+    raster = tmp_path / "dem.tif"
+    write_geotiff(raster, 110, 80, lambda c, r: float((c * 7 + r * 3) % 50), origin=(2.29, 48.88), pixel=0.001)
+    cells = dggs_stream.raster_to_cells(str(raster), 9).to_arrow()
+    cells_path = str(tmp_path / "cells.parquet")
+    pq.write_table(cells, cells_path)
+
+    t_env = pf.table_env()
+    t_env.execute_sql(pf.file_source_ddl(path))
+    got = {(d, ts): v for d, ts, v in collect(pf.enrich_sql(t_env, cells_path, "mean"))}
+    points = pa.table({k: [r[k] for r in recs] for k in ("device", "ts", "lon", "lat", "acc")})
+    want = dggs_stream.enrich_points(points, cells, columns=["mean"], accuracy="acc")
+    assert len(got) == len(recs)
+    for d, ts, v in zip(*(want.column(c).to_pylist() for c in ("device", "ts", "mean"))):
+        g = got[(d, ts)]
+        assert (g is None or g != g) if v is None else g == pytest.approx(v, rel=1e-12)

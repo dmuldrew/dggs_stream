@@ -36,6 +36,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None)`](#parquet_to_pmtiles) | `int` | Transcode any cell-indexed Parquet file to a PMTiles v3 vector archive |
 | [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table`, or `PointCellsReader` with `stream=True` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
 | [`point_shares(points, resolutions, *, lon="lon", lat="lat", ...)`](#point_shares) | `pa.Table` | Each point's cells and fractions, before aggregation |
+| [`enrich_points(points, cells, *, columns=None, ...)`](#enrich_points) | `pa.Table` | Tag points with the statistics of their cells from a raster scan, weighting points with an accuracy radius |
+| [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -647,6 +649,75 @@ pings = pa.table({
 rows = point_shares(pings, 10, accuracy="acc_m", keep=["device"])
 visits = rows.group_by(["h3_index"]).aggregate([("fraction", "sum")])
 ```
+
+---
+
+## `enrich_points`
+
+```python
+enrich_points(
+    points, cells, *,
+    columns=None, resolution=None, grid=None,
+    lon="lon", lat="lat",
+    accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
+    prefix="", coverage=None, batch_size=1_000_000,
+)
+```
+
+Tags each point with the statistics of the cell it falls in, from per-cell statistics
+such as a `raster_to_cells` result: land cover, population, elevation, protected-area
+fraction. `points` takes the same inputs as `points_to_cells`, and `cells` is a PyArrow
+Table, Polars DataFrame or Arrow stream with the grid's index column (`h3_index`, ...;
+Spark's signed ids work) and, for a multi-resolution scan, a `resolution` column (choose
+one with `resolution`). Returns the points as a PyArrow Table with `prefix` + each of
+`columns` appended; the default `columns` are the scan's numeric columns and `histogram`.
+
+| Point | Value |
+| :--- | :--- |
+| No accuracy radius | The values of its cell: exactly a join on the cell id |
+| Accuracy radius (spread as in [`point_shares`](#point_shares)) | Each statistic combined over the point's cells, weighted by its fraction in each |
+| In no cell of `cells`, invalid, or radius above `max_accuracy` | Nulls |
+
+How spread points combine each column:
+
+| Column | Combination |
+| :--- | :--- |
+| Floating point (`mean`, `max`, `majority_fraction` without a histogram, ...) | Fraction-weighted mean |
+| `histogram` (categorical scans: JSON text, or a histogram spec's list of `{class, weight}` or `{lower, upper, weight}`) | Fraction-weighted mean of each cell's shares, in the same layout. Weights (counts, areas) become shares, so every point's histogram sums to 1; a point in one cell keeps its cell's histogram as written only if the scan's histograms are shares already |
+| `majority_class`, `majority_fraction` with a `histogram` in `cells` | The largest class of the combined histogram, and its share (scans round histogram shares to 4 decimals, so this share is good to about 1e-4) |
+| Other integer, boolean and string columns | The value with the largest total fraction (ties go to the smaller value) |
+
+Cells without a value for a column are left out of that column's combination (as are
+cells whose histogram is empty, a categorical scan's NoData cells, for the histogram and the
+majority statistics read from it), and a point
+whose remaining shares lie in one cell takes that cell's value as is. `coverage` names an
+optional column with the fraction of each point lying in cells of `cells` (0 to 1): a
+point with a 400 m radius at the edge of the raster may be half covered.
+
+```python
+import pyarrow as pa
+from dggs_stream import enrich_points, raster_to_cells
+
+landcover = raster_to_cells("landcover.tif", 9, kind="categorical")
+pings = pa.table({
+    "device": ["a", "b"],
+    "lon": [2.3522, 2.3530],
+    "lat": [48.8566, 48.8570],
+    "acc_m": [80.0, None],
+})
+tagged = enrich_points(
+    pings, landcover,
+    columns=["majority_class", "majority_fraction"],
+    accuracy="acc_m", prefix="landcover_", coverage="landcover_coverage",
+)
+```
+
+### `CellLookup`
+
+`CellLookup(cells, columns=..., resolution=..., grid=...)` indexes the cells once, and
+`lookup.enrich(points, ...)` takes the rest of `enrich_points`' arguments. Build one per
+worker when enriching a stream batch by batch; [Stream
+Processors](stream-processors.md#enrichment) uses it in a vectorized Flink UDF.
 
 ---
 

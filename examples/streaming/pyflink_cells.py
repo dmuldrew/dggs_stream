@@ -3,7 +3,8 @@ PyFlink jobs that aggregate points onto DGGS cells per event-time window.
 
 Flink owns time, state and delivery (watermarks, keyed window state, checkpoints, Kafka
 offsets); dggs_stream only answers "which cells, with what weight" and, for statistics
-Flink cannot merge itself, provides mergeable partial states. Three levels:
+Flink cannot merge itself, provides mergeable partial states. Three levels of
+aggregation, and enrichment:
 
 1. `plain_sql`: one cell per point. A scalar UDF gives the cell; Flink SQL's window
    aggregation does the rest (COUNT, AVG, ...).
@@ -14,6 +15,9 @@ Flink cannot merge itself, provides mergeable partial states. Three levels:
    `points_to_cells(partial=True)` on each key's points in a window; a second window,
    keyed by cell, merges every partial of that cell with `merge_partials`. Results equal
    a batch run over each window's points.
+
+`enrich_sql` tags each ping with a statistic of its cell from a raster scan's output
+(`CellLookup` in a vectorized UDF), weighting pings with an accuracy radius over cells.
 
 `kafka_source_ddl` shows the Kafka table the SQL jobs read in production; the tests read
 the same schema from a JSON file. The Python workers need `dggs_stream` importable (and
@@ -32,7 +36,7 @@ from pyflink.common.watermark_strategy import TimestampAssigner
 from pyflink.datastream import ProcessWindowFunction, StreamExecutionEnvironment
 from pyflink.datastream.window import TumblingEventTimeWindows
 from pyflink.table import DataTypes, StreamTableEnvironment
-from pyflink.table.udf import udf, udtf
+from pyflink.table.udf import ScalarFunction, udf, udtf
 
 import dggs_stream
 
@@ -160,6 +164,48 @@ def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9
                SUM(fraction * speed) / SUM(fraction) AS mean_speed
         FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
         GROUP BY window_start, window_end, resolution, cell"""
+    )
+
+
+# -- SQL: enrichment from raster cell statistics -------------------------------------------
+
+
+class CellValue(ScalarFunction):
+    """
+    A vectorized UDF tagging each point with a statistic of its cell, read from per-cell
+    statistics (a `raster_to_cells` result saved as Parquet). Each worker loads the lookup
+    once, in `open`; points with an accuracy radius get the fraction-weighted value.
+    """
+
+    def __init__(self, cells_path: str, column: str):
+        self.cells_path = cells_path
+        self.column = column
+
+    def open(self, function_context) -> None:
+        import pyarrow.parquet as pq
+
+        self.lookup = dggs_stream.CellLookup(pq.read_table(self.cells_path), columns=[self.column])
+
+    def eval(self, lon, lat, acc):  # pandas Series of one Arrow batch each
+        points = pa.table(
+            {
+                "lon": pa.Array.from_pandas(lon, type=pa.float64()),
+                "lat": pa.Array.from_pandas(lat, type=pa.float64()),
+                "acc": pa.Array.from_pandas(acc, type=pa.float64()),
+            }
+        )
+        return self.lookup.enrich(points, accuracy="acc").column(self.column).to_pandas()
+
+
+def enrich_sql(t_env: StreamTableEnvironment, cells_path: str, column: str = "mean",
+               name: str = "elevation"):
+    """Each ping with `column` of its cell (a floating-point statistic) as `name`."""
+    t_env.create_temporary_function(
+        "cell_value",
+        udf(CellValue(cells_path, column), result_type=DataTypes.DOUBLE(), func_type="pandas"),
+    )
+    return t_env.sql_query(
+        f"SELECT device, ts, cell_value(lon, lat, acc) AS {name} FROM pings"
     )
 
 

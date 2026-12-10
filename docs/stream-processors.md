@@ -99,6 +99,48 @@ shard's partials of a cell. Pass `merge_partials` the same `quantiles` as the pa
 Apply filters such as `min_count` (a k-anonymity threshold) only at the merge: a cell too
 small in every shard can pass once merged.
 
+## Enrichment
+
+Stream processors can already group by a cell id; what they lack is what is *in* the
+cell. Enrichment tags each live point with precomputed raster statistics for its cell
+(land cover, population, elevation, protected-area fraction), so a stream of positions
+becomes a stream of positions in context: "time spent in forest", "pings in protected
+areas", "devices at high elevation".
+
+1. **Build the lookup table once**, offline, with a raster scan: `raster_to_cells` (or
+   DuckDB, Spark, the CLI) at the resolution you will look points up at, saved as
+   Parquet. It is small: one row per cell.
+2. **Look points up as they arrive.** For plain points, any engine can join on the cell
+   id (a Flink lookup or broadcast join on `h3_cell(lon, lat, 9)`). For points with an
+   accuracy radius, [`CellLookup`](polars-api-reference.md#celllookup) combines the
+   statistics of every cell the point may lie in, weighted by its fraction in each:
+   weighted means for continuous statistics, a weighted class mix (and its majority
+   class) for categorical ones, and an optional coverage column for points that reach
+   past the raster.
+
+In Flink, `CellValue` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py) is a
+vectorized (pandas) UDF that loads the lookup once per worker in `open` and enriches each
+Arrow batch:
+
+```python
+class CellValue(ScalarFunction):
+    def open(self, function_context):
+        self.lookup = dggs_stream.CellLookup(pq.read_table(self.cells_path), columns=[self.column])
+
+    def eval(self, lon, lat, acc):
+        points = pa.table({"lon": ..., "lat": ..., "acc": ...})  # from the pandas Series
+        return self.lookup.enrich(points, accuracy="acc").column(self.column).to_pandas()
+```
+
+```sql
+SELECT device, ts, cell_value(lon, lat, acc) AS elevation FROM pings
+```
+
+In a plain consumer, build the lookup at start-up and call `lookup.enrich(batch, ...)` on
+each batch before writing it out or aggregating it. Enrichment is per point and has no
+state, so it needs none of the windowing or offset handling below. The PyFlink test
+checks the Flink job against `enrich_points` on the same pings.
+
 ## A Micro-Batch Kafka Consumer without Flink
 
 For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)
