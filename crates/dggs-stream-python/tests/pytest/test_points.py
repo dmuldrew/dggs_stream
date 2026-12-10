@@ -142,3 +142,51 @@ def test_empty_input_and_errors():
     with pytest.raises(Exception, match="resolution"):
         points_to_cells(pa.table({"lon": [1.0], "lat": [1.0]}), 16)
     assert "points_to_cells" in dggs_stream.__all__
+
+
+def test_accuracy_spreads_points_over_cells():
+    # One point with a 400 m radius, one exact, at H3 resolution 10 (~0.015 km² cells).
+    table = pa.table(
+        {"lon": [-0.1276, -0.1276], "lat": [51.5072, 51.5072], "acc": [400.0, None]}
+    )
+    centre = lonlat_to_cell(-0.1276, 51.5072, 10)
+    for model in ("disk", "gaussian"):
+        out = points_to_cells(
+            table, [10, 6], accuracy="acc", accuracy_model=model, accuracy_samples=128
+        )
+        for res in (10, 6):
+            rows = out.filter(pa.compute.equal(out.column("resolution"), res))
+            assert sum(rows.column("count").to_pylist()) == pytest.approx(2.0, rel=1e-12)
+        fine = out.filter(pa.compute.equal(out.column("resolution"), 10)).to_pydict()
+        assert len(fine["h3_index"]) > 20
+        share = dict(zip(fine["h3_index"], fine["count"]))[centre] - 1.0
+        assert 0.0 < share < 0.2, (model, share)
+        # Every cell a sample reached got whole samples: multiples of 1/128.
+        for count in fine["count"]:
+            assert round(count * 128) == pytest.approx(count * 128, abs=1e-9)
+
+
+def test_gaussian_spread_reaches_beyond_the_radius():
+    table = pa.table({"lon": [10.0], "lat": [50.0], "acc": [300.0]})
+
+    def farthest(model):
+        out = points_to_cells(
+            table, 11, accuracy="acc", accuracy_model=model, accuracy_samples=200
+        )
+        cells = out.column("h3_index").to_pylist()
+        return max(
+            math.dist((10.0, 50.0), (dggs_stream.cell_to_lng(c), dggs_stream.cell_to_lat(c)))
+            for c in cells
+        )
+
+    # In degrees: 300 m is about 0.0027° of latitude.
+    assert farthest("disk") < 0.006
+    assert farthest("gaussian") > farthest("disk")
+
+
+def test_accuracy_option_errors():
+    table = pa.table({"lon": [1.0], "lat": [1.0], "a": [10.0]})
+    with pytest.raises(ValueError, match="accuracy_model"):
+        points_to_cells(table, 5, accuracy="a", accuracy_model="box")
+    with pytest.raises(Exception, match="accuracy_samples"):
+        points_to_cells(table, 5, accuracy="a", accuracy_samples=0)

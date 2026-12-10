@@ -481,7 +481,7 @@ an error with `warnings.simplefilter("error", RuntimeWarning)`.
 ```python
 points_to_cells(
     points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
-    grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
+    accuracy=None, accuracy_model="disk", accuracy_samples=32, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000,
 ) -> pa.Table
 ```
@@ -497,11 +497,19 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `lon`, `lat` | Coordinate columns, WGS84 degrees (any numeric type) |
 | `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
 | `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
+| `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
+| `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
+| `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
 | `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes (rounded to integers) and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
 | `columns` | Output columns to keep, in order |
 | `batch_size` | Rows per batch when `points` is a table |
+
+With `accuracy`, `count` and the class counts hold expected numbers of points, and a
+point near a cell edge counts partly on each side instead of all on one. Samples are
+placed along a sunflower pattern of equal-mass rings, offset on the sphere, so spreads
+cross the antimeridian and the poles.
 
 The output has the raster scans' columns, so point and raster aggregates join on the cell
 id and resolution. It is sorted by resolution, then cell id. Points with an invalid

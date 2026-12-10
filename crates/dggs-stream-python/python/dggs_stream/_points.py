@@ -40,6 +40,9 @@ def points_to_cells(
     lat: str = "lat",
     value: Optional[str] = None,
     weight: Optional[str] = None,
+    accuracy: Optional[str] = None,
+    accuracy_model: str = "disk",
+    accuracy_samples: int = 32,
     grid: Optional[str] = None,
     kind: str = "continuous",
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
@@ -61,6 +64,14 @@ def points_to_cells(
     number of points. With `kind="categorical"`, `value` holds class codes (rounded to
     integers) and each cell gets the categorical columns of `read_raster`
     (`majority_class`, `total_count`, `histogram`, ...).
+
+    `accuracy` names a column of position error radii in metres. Each such point is
+    split into `accuracy_samples` equal shares placed within its radius, so a cell gets
+    the share of the point that falls inside it and `count` holds expected numbers of
+    points. `accuracy_model="disk"` spreads a point uniformly over its radius;
+    `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
+    and iOS report), so about a third of the point lies beyond it. A null, zero or
+    negative accuracy places the point at its coordinate.
 
     `weight` names a column of positive point weights (e.g. sampling weights); `count` is
     then the sum of weights. `min_count` drops cells with fewer (weighted) points, e.g. as
@@ -89,6 +100,8 @@ def points_to_cells(
         sources["value"] = value
     if weight is not None:
         sources["weight"] = weight
+    if accuracy is not None:
+        sources["accuracy"] = accuracy
     source = _as_batch_reader(points, batch_size)
     if source is None:
         source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
@@ -118,6 +131,13 @@ def points_to_cells(
         )
     if min_count is not None:
         options["min_count"] = float(min_count)
+    if accuracy is not None:
+        if accuracy_model not in ("disk", "gaussian"):
+            raise ValueError(
+                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+            )
+        options["accuracy_model"] = accuracy_model
+        options["accuracy_samples"] = int(accuracy_samples)
     if columns is not None:
         options["columns"] = list(columns)
 

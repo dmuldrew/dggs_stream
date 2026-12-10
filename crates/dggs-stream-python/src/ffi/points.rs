@@ -7,7 +7,9 @@ use std::sync::Arc;
 use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
 use dggs_stream_core::columnar::ArrowArrayStream;
 use dggs_stream_core::error::{DggsStreamError, Result};
-use dggs_stream_core::points::{PointAggregator, PointKind, PointsConfig};
+use dggs_stream_core::points::{
+    AccuracyModel, PointAggregator, PointKind, PointsConfig, MAX_ACCURACY_SAMPLES,
+};
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
 use dggs_stream_core::GridKind;
 use serde_json::Value;
@@ -32,13 +34,15 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid("options must be a JSON object"))?;
-    const KNOWN: [&str; 6] = [
+    const KNOWN: [&str; 8] = [
         "grid",
         "resolutions",
         "kind",
         "quantiles",
         "min_count",
         "columns",
+        "accuracy_model",
+        "accuracy_samples",
     ];
     if let Some(key) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
         return Err(invalid(format!("unknown points_to_cells option '{key}'")));
@@ -94,6 +98,27 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
                 .ok_or_else(|| invalid("'min_count' must be a number"))?,
         ),
     };
+    if let Some(model) = text("accuracy_model")? {
+        config.accuracy.model = AccuracyModel::parse(&model).ok_or_else(|| {
+            invalid(format!(
+                "accuracy_model must be 'disk' or 'gaussian', got '{model}'"
+            ))
+        })?;
+    }
+    match obj.get("accuracy_samples") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            config.accuracy.samples = v
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| (1..=MAX_ACCURACY_SAMPLES).contains(n))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "accuracy_samples must be an integer in 1..={MAX_ACCURACY_SAMPLES}"
+                    ))
+                })?;
+        }
+    }
     let columns = text("columns")?.map(|s| {
         s.split(',')
             .map(|c| c.trim().to_string())
@@ -106,11 +131,12 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
 /// Aggregate points onto cells.
 ///
 /// `input` is an `ArrowArrayStream` of Float64 columns `lon` and `lat` (degrees, WGS84) and
-/// optionally `value` and `weight`. It is moved: on return the caller's struct is marked
-/// released, whatever the outcome. `options` is a JSON object with `resolutions`
-/// (required), `grid`, `kind` (`continuous` or `categorical`), `quantiles`, `min_count` and
-/// `columns`. The input is read one batch at a time. Returns a stream of the cell rows,
-/// in the raster scans' schema, sorted by resolution and cell ID (free with
+/// optionally `value`, `weight` and `accuracy` (radius in metres). It is moved: on return
+/// the caller's struct is marked released, whatever the outcome. `options` is a JSON object
+/// with `resolutions` (required), `grid`, `kind` (`continuous` or `categorical`),
+/// `quantiles`, `min_count`, `columns`, `accuracy_model` (`disk` or `gaussian`) and
+/// `accuracy_samples`. The input is read one batch at a time. Returns a stream of the cell
+/// rows, in the raster scans' schema, sorted by resolution and cell ID (free with
 /// `dggs_stream_py_free_arrow_stream`). `out_skipped`, if not NULL, receives the number of
 /// points skipped (invalid coordinate, value or weight).
 ///
@@ -185,6 +211,14 @@ mod tests {
         assert_eq!(opts.config.min_count, Some(2.0));
         assert_eq!(opts.columns.unwrap(), ["s2_index", "total_count"]);
 
+        let spread = parse_options(Some(
+            r#"{"resolutions":"5","accuracy_model":"gaussian","accuracy_samples":64}"#,
+        ))
+        .unwrap();
+        assert_eq!(spread.config.accuracy.model, AccuracyModel::Gaussian);
+        assert_eq!(spread.config.accuracy.samples, 64);
+        assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_samples":0}"#)).is_err());
+        assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_model":"box"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","bogus":1}"#)).is_err());
         assert!(parse_options(Some(r#"{"grid":"h3"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","kind":"auto"}"#)).is_err());
