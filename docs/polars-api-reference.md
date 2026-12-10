@@ -36,6 +36,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None)`](#parquet_to_pmtiles) | `int` | Transcode any cell-indexed Parquet file to a PMTiles v3 vector archive |
 | [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table`, or `PointCellsReader` with `stream=True` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
 | [`point_shares(points, resolutions, *, lon="lon", lat="lat", ...)`](#point_shares) | `pa.Table` | Each point's cells and fractions, before aggregation |
+| [`sort_points(points, destination, *, lat="lat", memory_mb=512, ...)`](#sort_points) | `dict` | Sort point Parquet north to south, out of core, so scans stream |
+| [`parquet_point_order(points, lat="lat")`](#parquet_point_order) | `str` | A Parquet file's order by latitude, from its metadata |
 | [`enrich_points(points, cells, *, columns=None, ...)`](#enrich_points) | `pa.Table` | Tag points with the statistics of their cells from a raster scan, weighting points with an accuracy radius |
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
@@ -497,7 +499,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 
 | Parameter | Meaning |
 | :--- | :--- |
-| `points` | A PyArrow Table, RecordBatch or list of them, a RecordBatchReader, a Polars DataFrame, or anything exposing `__arrow_c_stream__` |
+| `points` | A PyArrow Table, RecordBatch or list of them, a RecordBatchReader, a Polars DataFrame, anything exposing `__arrow_c_stream__`, or Parquet: a file path, a directory of `*.parquet` files (in name order) or a list of paths, of which only the columns used are read |
 | `lon`, `lat` | Coordinate columns, WGS84 degrees (any numeric type) |
 | `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
 | `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
@@ -510,7 +512,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
 | `columns` | Output columns to keep, in order |
-| `batch_size` | Rows per batch when `points` is a table |
+| `batch_size` | Rows per batch when `points` is a table or Parquet |
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 
@@ -533,6 +535,12 @@ cell is complete once the southernmost point read so far (plus `max_accuracy`, f
 spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
 of cells rather than all of them. The record batches of the result are then the groups of
 cells in the order they completed, each sorted by resolution and cell id.
+
+Parquet input is checked against its metadata before any point is read (see
+[`parquet_point_order`](#parquet_point_order)). With `order="north_to_south"`, a file whose
+row-group latitude statistics prove it unsorted raises at once rather than partway through.
+A file that [`sort_points`](#sort_points) declared sorted, scanned without `order`, warns
+that `order="north_to_south"` would let it stream (`order="none"` silences this).
 
 ### `PointCellsReader`
 
@@ -608,6 +616,71 @@ continuous or categorical is read from the states themselves.
 
 [Stream Processors](stream-processors.md) uses this to merge per-window partials across
 Flink tasks or Kafka micro-batches.
+
+---
+
+## `sort_points`
+
+```python
+sort_points(points, destination, *, lat="lat", memory_mb=512, row_group_size=131_072,
+            temp_dir=None)
+```
+
+Writes `points` to the Parquet file `destination`, sorted by latitude from north to south,
+so `points_to_cells(destination, ..., order="north_to_south")` completes cells while it
+reads. A backfill of a country's pings then holds a band of cells at a time rather than
+every cell at once.
+
+`points` is a Parquet file, a directory of `*.parquet` files (read in name order), a list
+of files, or a PyArrow Table. It is read more than once, so a stream is refused. Every
+column is kept, with the schema's metadata (GeoParquet's `geo` included). Points with
+equal latitudes keep their input order, and rows without a finite `lat` (null, NaN,
+infinite) come last, where scans skip them. Row groups hold `row_group_size` rows. With
+pyarrow 15 or later, they also declare the sort order (Parquet `sorting_columns`), which
+[`parquet_point_order`](#parquet_point_order) reads.
+
+Input larger than `memory_mb` is sorted out of core:
+
+1. A first pass counts the points per latitude bin, about 19 m of latitude wide.
+2. A second pass writes each point to a band of consecutive bins, each band about half of
+   `memory_mb`, in spill files under `temp_dir` (the system's temporary directory by
+   default).
+3. Each band is sorted in memory, from north to south. A band still too large (one bin
+   alone, such as a city centre) is split again over its own range.
+
+The spill files take about the input's size on disk and are removed at the end. Memory
+use is about `memory_mb`.
+
+Returns `{"rows", "invalid_rows", "row_groups", "spilled_bytes", "levels"}`, where
+`levels` counts sorting passes and is 1 when the input fit in memory. Requires numpy.
+
+```python
+from dggs_stream import points_to_cells, sort_points
+
+sort_points("pings/", "pings_sorted.parquet", memory_mb=2048)
+cells = points_to_cells("pings_sorted.parquet", [7, 9], order="north_to_south",
+                        batch_size=100_000, stream=True)
+```
+
+---
+
+## `parquet_point_order`
+
+```python
+parquet_point_order(points, lat="lat")
+```
+
+What the Parquet metadata of `points` (a file, a directory or a list of files) says about
+their order by `lat`. Only the metadata is read:
+
+| Result | Meaning |
+| :--- | :--- |
+| `"north_to_south"` | Every row group declares itself sorted by `lat`, descending, as `sort_points` writes with pyarrow 15 or later |
+| `"unsorted"` | The row groups' latitude statistics prove the points are not sorted north to south: a row group reaches north of a point earlier in the file |
+| `"unknown"` | Neither. The order within a row group cannot be seen from metadata |
+
+A row group with latitudes outside [-90, 90], which scans skip, is inconclusive.
+`points_to_cells` runs this check on Parquet input.
 
 ---
 
