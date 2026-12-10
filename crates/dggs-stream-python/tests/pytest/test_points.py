@@ -190,3 +190,43 @@ def test_accuracy_option_errors():
         points_to_cells(table, 5, accuracy="a", accuracy_model="box")
     with pytest.raises(Exception, match="accuracy_samples"):
         points_to_cells(table, 5, accuracy="a", accuracy_samples=0)
+
+
+def test_large_integer_class_codes_stay_exact():
+    big = 2**60
+    table = pa.table(
+        {
+            "lon": [10.0] * 4,
+            "lat": [50.0] * 4,
+            "class": pa.array([big, big + 1, big + 1, None], type=pa.int64()),
+        }
+    )
+    out = points_to_cells(table, 4, value="class", kind="categorical")
+    assert out.column("majority_class").to_pylist() == [big + 1]
+    assert out.column("total_count").to_pylist() == [3.0]
+    assert out.schema.metadata[b"skipped_points"] == b"1"
+
+
+def test_resolutions_from_any_sequence():
+    table = random_points(40)
+    as_list = points_to_cells(table, [5, 6, 7], lon="x", lat="y")
+    for resolutions in (range(5, 8), (5, 6, 7), "5,6,7"):
+        out = points_to_cells(table, resolutions, lon="x", lat="y")
+        assert out.equals(as_list)
+
+
+class _CapsuleOnly:
+    """An Arrow stream exposing nothing but `__arrow_c_stream__`."""
+
+    def __init__(self, reader):
+        self._reader = reader
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        return self._reader.__arrow_c_stream__(requested_schema)
+
+
+def test_capsule_only_streams_are_read():
+    table = random_points(300)
+    reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=50))
+    out = points_to_cells(_CapsuleOnly(reader), 6, lon="x", lat="y")
+    assert out.column("count").equals(points_to_cells(table, 6, lon="x", lat="y").column("count"))

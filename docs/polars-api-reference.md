@@ -500,7 +500,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
 | `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
 | `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
-| `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes (rounded to integers) and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
+| `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes: integer columns are kept exact up to the Int64 range, floats are rounded and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
 | `columns` | Output columns to keep, in order |

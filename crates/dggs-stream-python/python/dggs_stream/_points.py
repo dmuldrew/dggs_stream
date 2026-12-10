@@ -22,12 +22,11 @@ def _as_batch_reader(data: Any, batch_size: int) -> Any:
         return data
     if isinstance(data, pa.Table):
         return data.to_reader(max_chunksize=chunk)
-    if (
-        hasattr(data, "__arrow_c_stream__")
-        and not hasattr(data, "to_arrow")
-        and hasattr(pa.RecordBatchReader, "from_stream")
-    ):
-        return pa.RecordBatchReader.from_stream(data)
+    if hasattr(data, "__arrow_c_stream__") and not hasattr(data, "to_arrow"):
+        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+            return pa.RecordBatchReader.from_stream(data)
+        if hasattr(pa.RecordBatchReader, "_import_from_c_capsule"):  # pyarrow 14
+            return pa.RecordBatchReader._import_from_c_capsule(data.__arrow_c_stream__())
     table = _as_pyarrow_table(data)
     return None if table is None else table.to_reader(max_chunksize=chunk)
 
@@ -61,8 +60,8 @@ def points_to_cells(
     With `kind="continuous"` (the default), each cell gets the statistics of the `value`
     column (`mean`, `stddev`, `count`, `min`, `max`, `sum` and any `quantiles`), as in
     `read_raster`. Without `value`, every point counts as 1, so `count` and `sum` are the
-    number of points. With `kind="categorical"`, `value` holds class codes (rounded to
-    integers) and each cell gets the categorical columns of `read_raster`
+    number of points. With `kind="categorical"`, `value` holds class codes (integers, kept
+    exact up to the Int64 range; floats are rounded) and each cell gets the categorical columns of `read_raster`
     (`majority_class`, `total_count`, `histogram`, ...).
 
     `accuracy` names a column of position error radii in metres. Each such point is
@@ -109,20 +108,25 @@ def points_to_cells(
     missing = [src for src in sources.values() if src not in source.schema.names]
     if missing:
         raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
-    schema = pa.schema([(name, pa.float64()) for name in sources])
+    # Integer class codes cross as Int64 so codes beyond 2^53 stay exact; everything
+    # else crosses as Float64.
+    types = {name: pa.float64() for name in sources}
+    if kind == "categorical" and pa.types.is_integer(source.schema.field(value).type):
+        types["value"] = pa.int64()
+    schema = pa.schema(list(types.items()))
 
     def narrowed() -> Any:
         # Only the coordinate, value and weight columns cross to the native side, one
         # batch at a time, so a streamed input is never held in memory whole.
         for batch in source:
             yield pa.RecordBatch.from_arrays(
-                [batch.column(src).cast(pa.float64()) for src in sources.values()],
+                [batch.column(src).cast(types[name]) for name, src in sources.items()],
                 schema=schema,
             )
 
     reader = pa.RecordBatchReader.from_batches(schema, narrowed())
 
-    if isinstance(resolutions, (list, tuple)):
+    if not isinstance(resolutions, (str, int)):
         resolutions = ",".join(str(int(r)) for r in resolutions)
     options = {"grid": grid, "resolutions": str(resolutions), "kind": kind}
     if quantiles is not None:

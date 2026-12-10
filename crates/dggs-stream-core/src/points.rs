@@ -31,6 +31,10 @@ use crate::grid::GridKind;
 /// Batches of at least this many points are indexed in parallel.
 const PARALLEL_MIN_POINTS: usize = 4096;
 
+/// About this many cell shares are indexed before they are applied, bounding the memory
+/// a batch takes however many points, resolutions and samples it has.
+const WINDOW_SHARES: usize = 1 << 20;
+
 /// Column names a point batch is read from.
 pub const LON_COLUMN: &str = "lon";
 pub const LAT_COLUMN: &str = "lat";
@@ -118,15 +122,22 @@ impl AccuracySpread {
 /// The point `distance_m` metres from (`lat`, `lon`) along `bearing` (radians from north)
 /// on a sphere, as (lat, lon) in degrees. Valid across the poles and the antimeridian.
 fn destination(lat: f64, lon: f64, distance_m: f64, bearing: f64) -> (f64, f64) {
+    // Rotate the point's unit vector p towards the tangent direction of the bearing,
+    // built from the local north (n) and east (e) vectors. At the exact poles `lon` still
+    // fixes the basis, so bearings fan out rather than collapse onto one meridian.
     let delta = distance_m / EARTH_RADIUS_M;
-    let (phi, lambda) = (lat.to_radians(), lon.to_radians());
-    let (sin_phi, cos_phi) = phi.sin_cos();
+    let (sin_phi, cos_phi) = lat.to_radians().sin_cos();
+    let (sin_lambda, cos_lambda) = lon.to_radians().sin_cos();
     let (sin_d, cos_d) = delta.sin_cos();
-    let sin_phi2 = (sin_phi * cos_d + cos_phi * sin_d * bearing.cos()).clamp(-1.0, 1.0);
-    let phi2 = sin_phi2.asin();
-    let lambda2 = lambda + (bearing.sin() * sin_d * cos_phi).atan2(cos_d - sin_phi * sin_phi2);
-    let lon2 = (lambda2.to_degrees() + 540.0).rem_euclid(360.0) - 180.0;
-    (phi2.to_degrees(), lon2)
+    let (sin_b, cos_b) = bearing.sin_cos();
+    let p = [cos_phi * cos_lambda, cos_phi * sin_lambda, sin_phi];
+    let north = [-sin_phi * cos_lambda, -sin_phi * sin_lambda, cos_phi];
+    let east = [-sin_lambda, cos_lambda, 0.0];
+    let d: [f64; 3] =
+        std::array::from_fn(|k| cos_d * p[k] + sin_d * (cos_b * north[k] + sin_b * east[k]));
+    let lat2 = d[2].atan2(d[0].hypot(d[1])).to_degrees();
+    let lon2 = d[1].atan2(d[0]).to_degrees();
+    (lat2, if lon2 == -180.0 { 180.0 } else { lon2 })
 }
 
 /// One batch of points, as columns of equal length.
@@ -136,8 +147,12 @@ pub struct Points<'a> {
     pub lons: &'a [f64],
     /// Latitudes, degrees.
     pub lats: &'a [f64],
-    /// The value aggregated per cell; without it, each point counts as 1.
+    /// The value aggregated per cell; without it, each point counts as 1. A categorical
+    /// scan rounds it to a class code unless `classes` is given.
     pub values: Option<&'a [f64]>,
+    /// Integer class codes for a categorical scan, used in place of `values` so codes
+    /// beyond 2^53 stay exact.
+    pub classes: Option<&'a [i64]>,
     /// Positive point weights.
     pub weights: Option<&'a [f64]>,
     /// Accuracy radii in metres: a point is spread over its radius as
@@ -226,6 +241,8 @@ pub struct PointAggregator {
     pattern: Vec<(f64, f64)>,
     points: u64,
     skipped: u64,
+    /// Shares indexed per window ([`WINDOW_SHARES`]; smaller in tests).
+    window_shares: usize,
 }
 
 /// A point's share of a cell, from indexing.
@@ -262,6 +279,7 @@ impl PointAggregator {
             pattern,
             points: 0,
             skipped: 0,
+            window_shares: WINDOW_SHARES,
         })
     }
 
@@ -293,12 +311,14 @@ impl PointAggregator {
             lons,
             lats,
             values,
+            classes,
             weights,
             accuracy,
         } = points;
         let n = lons.len();
         if lats.len() != n
             || values.is_some_and(|v| v.len() != n)
+            || classes.is_some_and(|c| c.len() != n)
             || weights.is_some_and(|w| w.len() != n)
             || accuracy.is_some_and(|a| a.len() != n)
         {
@@ -306,11 +326,20 @@ impl PointAggregator {
                 "point columns have different lengths".into(),
             ));
         }
-        if self.config.kind == PointKind::Categorical && values.is_none() {
+        let categorical = self.config.kind == PointKind::Categorical;
+        if categorical && values.is_none() && classes.is_none() {
             return Err(DggsStreamError::InvalidParameter(
                 "a categorical point scan needs a value (class) column".into(),
             ));
         }
+        // A categorical scan reads `classes` when given; the float values then play no part.
+        let values = if categorical && classes.is_some() {
+            None
+        } else {
+            values
+        };
+        let class =
+            |i: usize| classes.map_or_else(|| values.map_or(0, |v| v[i].round() as i64), |c| c[i]);
         let grid = self.config.grid;
         let resolutions = &self.resolutions;
         let pattern = &self.pattern;
@@ -354,7 +383,7 @@ impl PointAggregator {
                         .iter()
                         .map(|&(d, bearing)| destination(lat, lon, d * radius, bearing)),
                 );
-                let per_sample = 1.0 / samples.len() as f64;
+                let total = samples.len() as f64;
                 for (slot, &res) in resolutions.iter().enumerate() {
                     sample_cells.clear();
                     sample_cells.extend(
@@ -368,66 +397,75 @@ impl PointAggregator {
                             point,
                             slot,
                             cell: run[0],
-                            fraction: run.len() as f64 * per_sample,
+                            // A division, not a sum of 1/total steps, so a cell holding
+                            // every sample gets exactly the point's whole weight.
+                            fraction: run.len() as f64 / total,
                         });
                     }
                 }
             }
             shares
         };
-        // Indexing dominates, so it runs in parallel; the cell maps are then updated in
-        // input order, which keeps every sum's order (and result) independent of threads.
-        let work = if accuracy.is_some() {
-            n * pattern.len()
-        } else {
-            n
-        };
-        let chunks: Vec<Vec<Share>> =
-            if work >= PARALLEL_MIN_POINTS && rayon::current_thread_index().is_none() {
-                let chunk = if accuracy.is_some() { 64 } else { 1024 };
-                (0..n.div_ceil(chunk))
-                    .into_par_iter()
-                    .map(|c| index(c * chunk..((c + 1) * chunk).min(n)))
-                    .collect()
-            } else {
-                vec![index(0..n)]
-            };
+        // Points are taken in windows of about `window_shares` shares, so memory stays
+        // bounded. Within a window indexing runs in parallel, since it dominates; the cell
+        // maps are then updated in input order, which keeps every sum's order (and result)
+        // independent of threads and of the window size.
+        let per_point = resolutions.len() * if accuracy.is_some() { pattern.len() } else { 1 };
+        let window = (self.window_shares / per_point).max(1);
+        let parallel = rayon::current_thread_index().is_none();
+        let chunk = if accuracy.is_some() { 64 } else { 1024 };
         let quantiles = !self.config.quantiles.is_empty();
         let mut placed = 0u64;
-        let mut last_point = None;
-        for share in chunks.iter().flatten() {
-            if last_point != Some(share.point) {
-                last_point = Some(share.point);
-                placed += 1;
+        let mut start = 0;
+        while start < n {
+            let end = (start + window).min(n);
+            let work = (end - start) * if accuracy.is_some() { pattern.len() } else { 1 };
+            let chunks: Vec<Vec<Share>> = if parallel && work >= PARALLEL_MIN_POINTS {
+                (start..end)
+                    .step_by(chunk)
+                    .collect::<Vec<_>>()
+                    .into_par_iter()
+                    .map(|c| index(c..(c + chunk).min(end)))
+                    .collect()
+            } else {
+                vec![index(start..end)]
+            };
+            let mut last_point = None;
+            for share in chunks.iter().flatten() {
+                if last_point != Some(share.point) {
+                    last_point = Some(share.point);
+                    placed += 1;
+                }
+                let i = share.point;
+                let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
+                match &mut self.cells {
+                    Cells::Continuous(maps) => maps[share.slot]
+                        .entry(share.cell)
+                        .or_insert_with(|| {
+                            if quantiles {
+                                ContinuousAccumulator::with_quantiles()
+                            } else {
+                                ContinuousAccumulator::default()
+                            }
+                        })
+                        .update_weighted(values.map_or(1.0, |v| v[i]), weight),
+                    Cells::Categorical(maps) => maps[share.slot]
+                        .entry(share.cell)
+                        .or_default()
+                        .update_weighted(class(i), weight),
+                }
             }
-            let i = share.point;
-            let value = values.map_or(1.0, |v| v[i]);
-            let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
-            match &mut self.cells {
-                Cells::Continuous(maps) => maps[share.slot]
-                    .entry(share.cell)
-                    .or_insert_with(|| {
-                        if quantiles {
-                            ContinuousAccumulator::with_quantiles()
-                        } else {
-                            ContinuousAccumulator::default()
-                        }
-                    })
-                    .update_weighted(value, weight),
-                Cells::Categorical(maps) => maps[share.slot]
-                    .entry(share.cell)
-                    .or_default()
-                    .update_weighted(value.round() as i64, weight),
-            }
+            start = end;
         }
         self.points += placed;
         self.skipped += n as u64 - placed;
         Ok(())
     }
 
-    /// Add one batch read by name: `lon` and `lat` (Float64), and optionally `value`,
-    /// `weight` and `accuracy` (Float64). A null coordinate, value or weight skips its
-    /// point; a null accuracy places the point at its coordinate.
+    /// Add one batch read by name: `lon` and `lat` (Float64), and optionally `value`
+    /// (Float64, or Int64 class codes), `weight` and `accuracy` (Float64). A null
+    /// coordinate, value or weight skips its point; a null accuracy places the point at
+    /// its coordinate.
     pub fn push_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         let column = |name: &str| -> Result<Option<NullableF64<'_>>> {
             match batch.column_by_name(name) {
@@ -448,43 +486,71 @@ impl PointAggregator {
         };
         let lon = required(LON_COLUMN)?;
         let lat = required(LAT_COLUMN)?;
-        let value = column(VALUE_COLUMN)?;
         let weight = column(WEIGHT_COLUMN)?;
         let accuracy = column(ACCURACY_COLUMN)?;
-        let columns = [Some(lon), Some(lat), value, weight, accuracy];
-        if columns
-            .iter()
-            .flatten()
-            .all(|(_, validity)| validity.is_none())
-        {
+        // An Int64 value column holds class codes; it is read as floats by a continuous
+        // scan.
+        let (value, class) = match batch.column_by_name(VALUE_COLUMN) {
+            Some(ColumnArray::Int64 { values, validity }) => {
+                (None, Some((values.as_slice(), validity.as_deref())))
+            }
+            _ => (column(VALUE_COLUMN)?, None),
+        };
+        let class_floats;
+        let (value, class) = match (class, self.config.kind) {
+            (Some((codes, validity)), PointKind::Continuous) => {
+                class_floats = codes.iter().map(|&c| c as f64).collect::<Vec<_>>();
+                (Some((class_floats.as_slice(), validity)), None)
+            }
+            (class, _) => (value, class),
+        };
+        let skipping = [Some(lon), Some(lat), value, weight];
+        let has_nulls = skipping.iter().flatten().any(|(_, v)| v.is_some())
+            || class.is_some_and(|(_, v)| v.is_some())
+            || accuracy.is_some_and(|(_, v)| v.is_some());
+        if !has_nulls {
             return self.push(Points {
                 lons: lon.0,
                 lats: lat.0,
                 values: value.map(|v| v.0),
+                classes: class.map(|c| c.0),
                 weights: weight.map(|w| w.0),
                 accuracy: accuracy.map(|a| a.0),
             });
         }
-        // Nulls become NaN, which `push` skips (or, for accuracy, does not spread).
-        let with_nulls = |(values, validity): NullableF64<'_>| -> Vec<f64> {
-            match validity {
-                None => values.to_vec(),
-                Some(valid) => values
-                    .iter()
-                    .zip(valid)
-                    .map(|(&v, &ok)| if ok { v } else { f64::NAN })
-                    .collect(),
-            }
-        };
-        let lons = with_nulls(lon);
-        let lats = with_nulls(lat);
-        let values = value.map(with_nulls);
-        let weights = weight.map(with_nulls);
-        let accuracy = accuracy.map(with_nulls);
+        // Rows with a null coordinate, value or weight are dropped and counted as skipped;
+        // a null accuracy becomes NaN, which `push` does not spread.
+        let valid = |validity: Option<&[bool]>, i: usize| validity.is_none_or(|v| v[i]);
+        let keep: Vec<usize> = (0..lon.0.len())
+            .filter(|&i| {
+                skipping.iter().flatten().all(|&(_, v)| valid(v, i))
+                    && class.is_none_or(|(_, v)| valid(v, i))
+            })
+            .collect();
+        let take = |(values, _): NullableF64<'_>| keep.iter().map(|&i| values[i]).collect();
+        let lons: Vec<f64> = take(lon);
+        let lats: Vec<f64> = take(lat);
+        let values: Option<Vec<f64>> = value.map(take);
+        let weights: Option<Vec<f64>> = weight.map(take);
+        let classes: Option<Vec<i64>> =
+            class.map(|(codes, _)| keep.iter().map(|&i| codes[i]).collect());
+        let accuracy: Option<Vec<f64>> = accuracy.map(|(radii, validity)| {
+            keep.iter()
+                .map(|&i| {
+                    if valid(validity, i) {
+                        radii[i]
+                    } else {
+                        f64::NAN
+                    }
+                })
+                .collect()
+        });
+        self.skipped += (lon.0.len() - keep.len()) as u64;
         self.push(Points {
             lons: &lons,
             lats: &lats,
             values: values.as_deref(),
+            classes: classes.as_deref(),
             weights: weights.as_deref(),
             accuracy: accuracy.as_deref(),
         })
@@ -594,7 +660,7 @@ mod tests {
             lats,
             values,
             weights,
-            accuracy: None,
+            ..Points::default()
         }
     }
 
@@ -788,6 +854,107 @@ mod tests {
             lat < 89.999 && lat > 89.99 && (lon.abs() - 180.0).abs() < 1e-6,
             "{lat} {lon}"
         );
+    }
+
+    #[test]
+    fn destination_fans_out_from_the_poles() {
+        use std::f64::consts::FRAC_PI_2;
+        for pole in [90.0, -90.0] {
+            let lons: Vec<f64> = (0..4)
+                .map(|k| {
+                    let (lat, lon) = destination(pole, 0.0, 111_195.0, f64::from(k) * FRAC_PI_2);
+                    assert!((lat.abs() - 89.0).abs() < 1e-3, "{pole} {k}: {lat}");
+                    lon
+                })
+                .collect();
+            // Four bearings reach four meridians a quarter-turn apart.
+            for (k, lon) in lons.iter().enumerate() {
+                for other in &lons[k + 1..] {
+                    let quarters = (lon - other).rem_euclid(360.0) / 90.0;
+                    assert!(
+                        (quarters - quarters.round()).abs() < 1e-9
+                            && quarters.round() as i64 % 4 != 0,
+                        "{lons:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_wholly_inside_one_cell_counts_exactly_once() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5]);
+        config.accuracy.samples = 49;
+        config.min_count = Some(1.0);
+        let mut agg = PointAggregator::new(config).unwrap();
+        agg.push(Points {
+            accuracy: Some(&[0.01]),
+            ..pts(&[10.0], &[50.0], None, None)
+        })
+        .unwrap();
+        let batch = agg.finish(None).unwrap();
+        assert_eq!(f64s(&batch, "count"), [1.0]);
+    }
+
+    #[test]
+    fn windows_match_one_pass() {
+        let n = 3000;
+        let lons: Vec<f64> = (0..n).map(|i| 10.0 + (i % 97) as f64 * 0.003).collect();
+        let lats: Vec<f64> = (0..n).map(|i| 50.0 + (i % 89) as f64 * 0.003).collect();
+        let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let accuracy: Vec<f64> = (0..n).map(|i| (i % 3) as f64 * 200.0).collect();
+        let run = |window_shares: usize| {
+            let mut agg =
+                PointAggregator::new(PointsConfig::new(GridKind::H3, vec![7, 9])).unwrap();
+            agg.window_shares = window_shares;
+            agg.push(Points {
+                accuracy: Some(&accuracy),
+                ..pts(&lons, &lats, Some(&values), None)
+            })
+            .unwrap();
+            agg.finish(None).unwrap()
+        };
+        assert_eq!(run(WINDOW_SHARES), run(1000));
+        assert_eq!(run(WINDOW_SHARES), run(1));
+    }
+
+    #[test]
+    fn int64_class_codes_stay_exact() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![3]);
+        config.kind = PointKind::Categorical;
+        let mut agg = PointAggregator::new(config).unwrap();
+        let big = 1i64 << 60;
+        let floats = |values: Vec<f64>| ColumnArray::Float64 {
+            values,
+            validity: None,
+        };
+        let schema = Arc::new(ColumnSchema {
+            fields: vec![
+                ColumnField::new(LON_COLUMN, ArrowDataType::Float64, false),
+                ColumnField::new(LAT_COLUMN, ArrowDataType::Float64, false),
+                ColumnField::new(VALUE_COLUMN, ArrowDataType::Int64, true),
+            ],
+        });
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                floats(vec![10.0; 5]),
+                floats(vec![50.0; 5]),
+                ColumnArray::Int64 {
+                    values: vec![big, big + 1, big + 1, big + 1, 0],
+                    validity: Some(vec![true, true, true, true, false]),
+                },
+            ],
+        )
+        .unwrap();
+        agg.push_batch(&batch).unwrap();
+        assert_eq!((agg.points(), agg.skipped()), (4, 1));
+        let out = agg.finish(None).unwrap();
+        assert_eq!(f64s(&out, "total_count"), [4.0]);
+        match column(&out, "majority_class") {
+            ColumnArray::Int64 { values, .. } => assert_eq!(values, &[big + 1]),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
