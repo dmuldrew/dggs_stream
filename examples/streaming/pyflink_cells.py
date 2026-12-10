@@ -19,6 +19,9 @@ aggregation, and enrichment:
 `enrich_sql` tags each ping with a statistic of its cell from a raster scan's output
 (`CellLookup` in a vectorized UDF), weighting pings with an accuracy radius over cells.
 
+`track_visits` interpolates each device's track between its pings (`track_cells`), with
+the previous ping in keyed state, for time in cell and transits per cell.
+
 `kafka_source_ddl` shows the Kafka table the SQL jobs read in production; the tests read
 the same schema from a JSON file. The Python workers need `dggs_stream` importable (and
 its native library) on every TaskManager.
@@ -26,6 +29,7 @@ its native library) on every TaskManager.
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Iterable, Sequence
 
@@ -33,7 +37,12 @@ import pyarrow as pa
 from pyflink.common import Duration, Row, Types, WatermarkStrategy
 from pyflink.common.time import Time
 from pyflink.common.watermark_strategy import TimestampAssigner
-from pyflink.datastream import ProcessWindowFunction, StreamExecutionEnvironment
+from pyflink.datastream import (
+    KeyedProcessFunction,
+    ProcessWindowFunction,
+    StreamExecutionEnvironment,
+)
+from pyflink.datastream.state import MapStateDescriptor, ValueStateDescriptor
 from pyflink.datastream.window import TumblingEventTimeWindows
 from pyflink.table import DataTypes, StreamTableEnvironment
 from pyflink.table.udf import ScalarFunction, udf, udtf
@@ -307,6 +316,101 @@ def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 
         partials.key_by(lambda r: (r[0], r[1], r[2]))
         .window(TumblingEventTimeWindows.of(window))
         .process(MergeCells(), output_type=RESULT_TYPE)
+    )
+
+
+# -- DataStream: track interpolation -------------------------------------------------------
+
+VISIT_TYPE = Types.ROW_NAMED(
+    ["device", "h3_index", "enter", "exit", "duration", "entered"],
+    [Types.LONG(), Types.LONG(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.BOOLEAN()],
+)
+
+
+def _valid_position(lon, lat) -> bool:
+    """The fixes `track_cells` keeps: finite coordinates, latitude within ±90°."""
+    return (
+        lon is not None and lat is not None and math.isfinite(lon) and math.isfinite(lat)
+        and abs(lat) <= 90.0
+    )
+
+
+class TrackVisits(KeyedProcessFunction):
+    """
+    One device's pings → the cells its path crosses between consecutive pings.
+
+    Pings wait in state until the watermark passes them, so they are joined in event-time
+    order however they arrive; the last joined ping stays in state for the next one. A
+    ping behind one already joined (later than the watermark allows) is dropped, as is
+    one `track_cells` would skip (no valid position), so it never replaces the last
+    valid ping in state.
+    """
+
+    def __init__(self, resolution: int, max_gap_ms: float):
+        self.resolution = resolution
+        self.max_gap_ms = max_gap_ms
+
+    def open(self, runtime_context):
+        self.pending = runtime_context.get_map_state(
+            MapStateDescriptor("pending", Types.LONG(), Types.PICKLED_BYTE_ARRAY())
+        )
+        self.previous = runtime_context.get_state(
+            ValueStateDescriptor("previous", Types.PICKLED_BYTE_ARRAY())
+        )
+
+    def process_element(self, value, ctx):
+        if not _valid_position(value.lon, value.lat):
+            return
+        last = self.previous.value()
+        if last is not None and value.ts < last[0]:
+            return  # behind the track already walked
+        waiting = self.pending.get(value.ts) or []
+        self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
+        ctx.timer_service().register_event_time_timer(value.ts)
+
+    def on_timer(self, timestamp, ctx):
+        due = sorted(ts for ts in self.pending.keys() if ts <= timestamp)
+        fixes = [] if self.previous.value() is None else [self.previous.value()]
+        for ts in due:
+            fixes.extend(self.pending.get(ts))
+            self.pending.remove(ts)
+        if not due:
+            return
+        self.previous.update(fixes[-1])
+        if len(fixes) < 2:
+            return
+        visits = dggs_stream.track_cells(
+            pa.table(
+                {
+                    "ts": pa.array([f[0] for f in fixes], pa.float64()),
+                    "lon": pa.array([f[1] for f in fixes], pa.float64()),
+                    "lat": pa.array([f[2] for f in fixes], pa.float64()),
+                }
+            ),
+            self.resolution,
+            time="ts",
+            max_gap=self.max_gap_ms,
+        )
+        device = ctx.get_current_key()
+        for row in visits.to_pylist():
+            yield Row(device, row["h3_index"], row["enter"], row["exit"], row["duration"],
+                      row["entered"])
+
+
+def track_visits(pings, resolution: int = 9, max_gap_minutes: float = 30):
+    """
+    Each device's path between consecutive pings, as pieces of cell visits: `pings` is a
+    DataStream of PING_TYPE rows (ts in epoch milliseconds). Sum `duration` (milliseconds)
+    per cell and window for time in cell, and count `entered` for transits. A visit that
+    spans a ping comes out as one piece per segment; the pieces add up to the visits of
+    `track_cells` over the whole track.
+    """
+    timed = pings.assign_timestamps_and_watermarks(
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(10))
+        .with_timestamp_assigner(EventTime())
+    )
+    return timed.key_by(lambda r: r.device, key_type=Types.LONG()).process(
+        TrackVisits(resolution, max_gap_minutes * 60_000.0), output_type=VISIT_TYPE
     )
 
 

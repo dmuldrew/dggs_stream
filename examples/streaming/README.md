@@ -6,7 +6,7 @@ Windowed DGGS cell statistics from a stream of points. The guide is
 | File | What it shows |
 | :--- | :--- |
 | `kafka_microbatch.py` | A plain Kafka consumer with exactly-once results: partial states, offsets, per-partition watermarks and quarantined records committed in one transaction per batch, windows merged when every partition's watermark passes them. Needs `confluent-kafka` to run against a broker; the store logic needs only pyarrow. |
-| `pyflink_cells.py` | PyFlink jobs: one cell per point (scalar UDF + window aggregation), accuracy spread (`point_shares` table function), quantiles through partial states merged per cell, and enrichment from raster cell statistics (`CellLookup` in a vectorized UDF). |
+| `pyflink_cells.py` | PyFlink jobs: one cell per point (scalar UDF + window aggregation), accuracy spread (`point_shares` table function), quantiles through partial states merged per cell, enrichment from raster cell statistics (`CellLookup` in a vectorized UDF), and track interpolation between each device's pings (`track_cells` in a keyed process function). |
 | `wildfire_lookup.py`, `pyflink_wildfire.py` | The guide's worked example: wildfire hazard classes and population from two rasters into one H3 lookup table, then a PyFlink job that tags each ping with its high-hazard share, hazard class and people (a ROW-typed vectorized UDF), raises alerts and counts exposure per minute. |
 
 Both are tested against a batch run over each window's points:
