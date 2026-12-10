@@ -510,6 +510,7 @@ return errors through an out-parameter string freed with `dggs_stream_py_free_st
 | `dggs_stream_py_points_next` | The next batch of completed cells, as a one-batch `ArrowArrayStream`; NULL at the end or on error (then `out_err` is set and the scan ends) |
 | `dggs_stream_py_points_stats` | Points skipped and the most cells held open at once, so far |
 | `dggs_stream_py_points_free` | Free a point scan and release its input stream |
+| `dggs_stream_py_stays` | Stay points (`stay_points`): takes `n` fixes as raw arrays (`lon`, `lat`, `int64` or `float64` times, a `uint8` track-start flag per row) with the radius, minimum duration, maximum gap (negative for none) and a `keep_pending` flag; writes each stay's first and last row and each pending range to caller-allocated arrays of `n`, and returns the number of stays (`-1` with an error string on invalid input) |
 | `dggs_stream_py_point_shares` | Each point's cells and fractions before aggregation (`point_shares`): moves an `ArrowArrayStream` of `lon`, `lat` and optional `accuracy` (Float64), takes an `options` JSON object (`resolutions`, `grid`, `accuracy_model`, `accuracy_samples`, `max_accuracy`) and returns one batch per input batch of `point`, `resolution`, the grid's index column and `fraction` |
 | `dggs_stream_py_quantile_columns` | Output column names of a `quantiles` specification (JSON array) |
 | `dggs_stream_py_parquet_to_pmtiles` | Parquet → PMTiles transcoding (returns `-1` on error) |

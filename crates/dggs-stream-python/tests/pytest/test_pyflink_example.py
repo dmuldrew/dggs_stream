@@ -206,3 +206,61 @@ def test_track_visits_add_up_to_track_cells():
     for key, ms in want_time.items():
         assert got_time[key] == pytest.approx(ms, abs=1e-6), key
     assert dict(got_entries) == dict(want_entries)
+
+
+def test_device_stays_match_stay_points():
+    rng = random.Random(21)
+    recs = []
+    for device in range(4):
+        lon, lat, ts = 2.30 + device * 0.01, 48.85, T0
+        while ts < T0 + 30 * 60_000:
+            spot = (lon, lat)
+            for _ in range(rng.randint(2, 25)):  # dwell, jittered within about 15 m
+                ts += rng.randint(1_000, 20_000)
+                recs.append(
+                    dict(device=device, ts=ts, lon=spot[0] + rng.uniform(-1e-4, 1e-4),
+                         lat=spot[1] + rng.uniform(-7e-5, 7e-5), speed=0.0, acc=None)
+                )
+            if rng.random() < 0.2:
+                ts += rng.randint(60_000, 200_000)  # a gap: the device was off
+            for _ in range(rng.randint(1, 6)):  # travel
+                ts += rng.randint(1_000, 20_000)
+                lon += rng.uniform(-1e-3, 1e-3)
+                lat += rng.uniform(-1e-3, 1e-3)
+                recs.append(dict(device=device, ts=ts, lon=lon, lat=lat, speed=5.0, acc=None))
+    # Pings without a valid position, between valid ones: skipped.
+    for i, (lon, lat) in enumerate([(None, 48.85), (2.3, 91.0)] * 3):
+        recs.append(dict(device=i % 4, ts=T0 + 7 + i * 60_001, lon=lon, lat=lat, speed=1.0,
+                         acc=None))
+    # One ping per device and millisecond, so the order of a device's pings is defined.
+    recs = list({(r["device"], r["ts"]): r for r in recs}.values())
+    # Out of order by up to 5 s, within the jobs' 10 s watermark delay.
+    recs.sort(key=lambda r: r["ts"] + rng.randint(-5_000, 5_000))
+    env = StreamExecutionEnvironment.get_execution_environment()
+    env.set_python_executable(sys.executable)
+    env.set_parallelism(2)
+    rows = [Row(r["device"], r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in recs]
+    pings = env.from_collection(rows, type_info=pf.PING_TYPE)
+    job = pf.device_stays(pings, radius_m=40.0, min_minutes=1, max_gap_minutes=1,
+                          resolution=9)
+    with job.execute_and_collect() as it:
+        got = sorted(tuple(r) for r in it)
+    whole = dggs_stream.stay_points(
+        pa.table(
+            {
+                "device": [r["device"] for r in recs],
+                "ts": [r["ts"] for r in recs],
+                "lon": pa.array([r["lon"] for r in recs], pa.float64()),
+                "lat": pa.array([r["lat"] for r in recs], pa.float64()),
+            }
+        ),
+        40.0,
+        60_000,
+        time="ts",
+        track="device",
+        max_gap=60_000,
+        resolution=9,
+    )
+    want = sorted(tuple(r.values()) for r in whole.to_pylist())
+    assert len(want) > 10
+    assert got == want

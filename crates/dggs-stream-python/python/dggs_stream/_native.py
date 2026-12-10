@@ -238,6 +238,26 @@ def _get_lib() -> ctypes.CDLL:
         lib.dggs_stream_py_points_stats.restype = None
         lib.dggs_stream_py_points_free.argtypes = [ctypes.c_void_p]
         lib.dggs_stream_py_points_free.restype = None
+    if hasattr(lib, "dggs_stream_py_stays"):
+        f64p, u64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64)
+        lib.dggs_stream_py_stays.argtypes = [
+            ctypes.c_size_t,
+            f64p,
+            f64p,
+            ctypes.POINTER(ctypes.c_int64),
+            f64p,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_int32,
+            u64p,
+            u64p,
+            u64p,
+            u64p,
+            u64p,
+        ] + err_ptr
+        lib.dggs_stream_py_stays.restype = ctypes.c_int64
     if hasattr(lib, "dggs_stream_py_point_shares"):
         lib.dggs_stream_py_point_shares.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
         lib.dggs_stream_py_point_shares.restype = ctypes.c_void_p

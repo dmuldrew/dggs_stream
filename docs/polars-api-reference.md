@@ -39,6 +39,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`enrich_points(points, cells, *, columns=None, ...)`](#enrich_points) | `pa.Table` | Tag points with the statistics of their cells from a raster scan, weighting points with an accuracy radius |
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
+| [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -782,6 +783,72 @@ For a stream, keep each track's previous fix in keyed state and call `track_cell
 track (a stay spanning a fix comes out as one piece per segment, with `entered` false
 after the fix), so per-cell sums of `duration` and `entered` are the same. [Stream
 Processors](stream-processors.md#track-interpolation) has a Flink job.
+
+---
+
+## `stay_points`
+
+```python
+stay_points(
+    fixes, radius, min_duration, *,
+    lon="lon", lat="lat", time="time", track=None,
+    max_gap=None, resolution=None, grid=None, pending=False,
+)
+```
+
+Where each track stopped: runs of consecutive fixes that all lie within `radius` metres
+(great-circle) of the run's first fix and span at least `min_duration`, one row per stay.
+This is the stay-point scan of Li et al. (2008): each fix in turn anchors a run, which
+extends while the next fix is within the radius of the anchor. A run long enough is a
+stay and the scan resumes after it; otherwise the next fix becomes the anchor. A fix
+belongs to at most one stay. The scan runs in native code (about 0.2 s per million
+fixes).
+
+`fixes` takes the same inputs as `points_to_cells`, with the same `track` and `time`
+columns as [`track_cells`](#track_cells).
+
+| Argument | Meaning |
+| :--- | :--- |
+| `radius` | Metres: every fix of a stay is within this distance of the stay's first fix |
+| `min_duration` | A stay lasts at least this long, from its first fix to its last. Seconds for timestamps, else the time column's unit |
+| `max_gap` | Consecutive fixes further apart in time end a run, so a device switched off for hours in one place is not one long stay. Same units |
+| `resolution`, `grid` | Also return the cell of each stay's centre (H3 by default) |
+| `pending` | For streams: leave each track's last run undecided (see below) |
+
+Returns a PyArrow Table, ordered by track and time:
+
+| Column | Meaning |
+| :--- | :--- |
+| the `track` columns | The track |
+| `arrive`, `depart` | The times of the stay's first and last fixes, in the time column's type |
+| `duration` | `depart - arrive`: seconds for timestamps, else the time column's unit |
+| `fixes` | How many fixes the stay has |
+| `lon`, `lat` | The stay's centre: the normalised mean of its fixes' positions on the sphere |
+| `h3_index` (`{grid}_index`) | With `resolution`: the cell of the centre, `uint64` |
+
+Fixes with an invalid coordinate or time are skipped. Requires numpy.
+
+```python
+import pyarrow as pa
+from dggs_stream import stay_points
+
+pings = pa.table({
+    "device": [7, 7, 7, 7, 7],
+    "time": pa.array([0, 120, 300, 480, 900], pa.timestamp("s", tz="UTC")),
+    "lon": [2.29450, 2.29452, 2.29447, 2.29451, 2.30500],
+    "lat": [48.85820, 48.85823, 48.85819, 48.85818, 48.86000],
+})
+stays = stay_points(pings, 50, 300, track="device", max_gap=1800, resolution=10)
+visits = stays.group_by("h3_index").aggregate([("device", "count_distinct")])
+```
+
+For a stream, pass `pending=True`. Each track's last run, which later fixes could still
+extend, is then not decided, and the call returns `(stays, pending_fixes)`, where
+`pending_fixes` holds that run's input rows. Pass them again with the track's next fixes.
+The stays of all calls add up to those of one call over the whole track. Once no later
+fix can join them (more than `max_gap` has passed, or the stream ends), call without
+`pending` on what is left. [Stream Processors](stream-processors.md#stay-points) has a
+Flink job.
 
 ---
 
