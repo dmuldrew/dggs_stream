@@ -79,12 +79,13 @@ jobs:
           fi
           # python-polars runs pytest once per dependency set: the declared minimums
           # (pyproject: polars>=1.0, pyarrow>=14.0; pyarrow 14 needs numpy 1.x), the first
-          # Polars with register_io_source (1.4, so scan_raster pushdown runs), and latest.
+          # Polars with register_io_source (1.4, so scan_raster pushdown runs), and latest
+          # (with numpy, which pyarrow no longer requires and track_cells needs).
           if [ "$ENGINE" = python-polars ]; then
             deps='[
               {"deps":"min","python":"3.11","pip":"polars==1.0.* pyarrow==14.* numpy<2"},
               {"deps":"io-source-min","python":"3.11","pip":"polars==1.4.* pyarrow==14.* numpy<2"},
-              {"deps":"latest","python":"3.13","pip":"polars pyarrow"}
+              {"deps":"latest","python":"3.13","pip":"polars pyarrow numpy"}
             ]'
             include=$(jq -c --argjson d "$deps" '[.[] as $p | $d[] | $p + .]' <<<"$include")
           fi
