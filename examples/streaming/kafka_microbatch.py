@@ -2,11 +2,11 @@
 Micro-batch Kafka consumer: per-window DGGS cell statistics with exactly-once results.
 
 Each batch of Kafka records is split by tumbling event-time window and aggregated with
-`points_to_cells(partial=True)`. The partial rows, the consumer's next offsets and the
-watermark are written in one database transaction, so a crash at any point either keeps a
-whole batch or none of it. On restart the consumer seeks to the stored offsets: records it
-sees again are skipped, so replays never count twice. When the watermark passes a window's
-end, its partial rows are merged with `merge_partials` into final rows keyed by window,
+`points_to_cells(partial=True)`. The partial rows, the consumer's next offsets, each
+partition's watermark and any quarantined records are written in one database
+transaction, so a crash at any point either keeps a whole batch or none of it. On restart the consumer seeks to the stored offsets: records it
+sees again are skipped, so replays never count twice. When every partition's watermark
+has passed a window's end, its partial rows are merged with `merge_partials` into final rows keyed by window,
 resolution and cell.
 
 SQLite stands in for the sink here; any store with transactions works the same way (put
@@ -69,8 +69,51 @@ def _signed(cell: int) -> int:
     return cell - _U64 if cell > _I64_MAX else cell
 
 
+_MIN = -(1 << 62)
+_MAX = 1 << 62
+
+
+def _number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _parse(value: Optional[bytes], config: WindowConfig) -> "tuple[Optional[dict], str]":
+    """A record as a dict, or None and why it cannot be used."""
+    if value is None:
+        return None, "tombstone"
+    try:
+        rec = json.loads(value)
+    except (ValueError, UnicodeDecodeError):
+        return None, "invalid JSON"
+    if not isinstance(rec, dict):
+        return None, "not a JSON object"
+    if not isinstance(rec.get("ts"), int) or isinstance(rec.get("ts"), bool):
+        return None, "ts is not an integer (epoch milliseconds)"
+    if not (_number(rec.get("lon")) and _number(rec.get("lat"))):
+        return None, "lon or lat is not a number"
+    for name in (config.value, config.accuracy):
+        if name and rec.get(name) is not None and not _number(rec[name]):
+            return None, f"{name} is not a number"
+    return rec, ""
+
+
 class CellStore:
-    """Windowed cell statistics in SQLite, updated one transaction per batch."""
+    """
+    Windowed cell statistics of one topic in SQLite, updated one transaction per batch.
+
+    Each partition has its own watermark (its latest event time minus the allowed
+    lateness), and a record is late only against its own partition's watermark. Kafka
+    keeps each partition's order, so which records are late does not depend on how polls
+    split or interleave the partitions. Windows close when the lowest partition watermark
+    passes them; an idle partition therefore holds windows open, as in Flink without an
+    idleness timeout. Register partitions with `add_partitions` before reading them: a
+    partition first seen after windows closed has its records in those windows counted as
+    late.
+
+    Records that cannot be used (tombstones, invalid JSON, missing or non-numeric fields)
+    go to the `quarantine` table with their offsets, in the same transaction, so they
+    neither block the partition nor vanish.
+    """
 
     def __init__(self, path: str, config: Optional[WindowConfig] = None):
         self.config = config = config or WindowConfig()
@@ -79,10 +122,13 @@ class CellStore:
         with self.db:
             self.db.executescript(
                 f"""
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
-                    topic TEXT, partition INTEGER, next_offset INTEGER,
-                    PRIMARY KEY (topic, partition));
+                    partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
+                CREATE TABLE IF NOT EXISTS quarantine (
+                    partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
+                    PRIMARY KEY (partition, offset));
                 CREATE TABLE IF NOT EXISTS partials (
                     window_start INTEGER, resolution INTEGER, cell INTEGER, state BLOB);
                 CREATE INDEX IF NOT EXISTS partials_window ON partials (window_start);
@@ -91,13 +137,46 @@ class CellStore:
                     PRIMARY KEY (window_start, resolution, cell));
                 """
             )
+            # A store belongs to one topic and one window definition: offsets, windows and
+            # partial states mean nothing under another.
+            settings = json.dumps(
+                {
+                    "topic": config.topic,
+                    "window_ms": config.window_ms,
+                    "allowed_lateness_ms": config.allowed_lateness_ms,
+                    "resolutions": list(config.resolutions),
+                    "value": config.value,
+                    "accuracy": config.accuracy,
+                    "quantiles": config.quantiles,
+                    "grid": config.grid,
+                },
+                sort_keys=True,
+            )
+            row = self.db.execute("SELECT value FROM meta WHERE key = 'config'").fetchone()
+            if row is None:
+                self.db.execute("INSERT INTO meta VALUES ('config', ?)", (settings,))
+            elif row[0] != settings:
+                raise ValueError(
+                    f"{path} holds results of another stream or window configuration: "
+                    f"{row[0]}; use a new database for {settings}"
+                )
 
     # -- state kept with the results ------------------------------------------------------
 
+    def add_partitions(self, partitions: Iterable[int]) -> None:
+        """
+        Register partitions before reading them, so that windows wait for their records
+        (`kafka_consumer` does this on assignment).
+        """
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO offsets VALUES (?, NULL, ?)",
+                ((p, _MIN) for p in partitions),
+            )
+
     def next_offset(self, partition: int) -> Optional[int]:
         row = self.db.execute(
-            "SELECT next_offset FROM offsets WHERE topic = ? AND partition = ?",
-            (self.config.topic, partition),
+            "SELECT next_offset FROM offsets WHERE partition = ?", (partition,)
         ).fetchone()
         return None if row is None else row[0]
 
@@ -113,13 +192,19 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """Event time (ms) below which every window is closed."""
-        return self._progress("watermark", -(1 << 62))
+        """The lowest partition watermark (ms): windows ending at or before it close."""
+        row = self.db.execute("SELECT MIN(watermark) FROM offsets").fetchone()
+        return _MIN if row[0] is None else row[0]
 
     @property
     def late_records(self) -> int:
-        """Records dropped because their window had already closed."""
+        """Records dropped because their window had passed their partition's watermark."""
         return self._progress("late_records", 0)
+
+    @property
+    def quarantined(self) -> int:
+        """Records that could not be used, kept in the `quarantine` table."""
+        return self.db.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0]
 
     # -- processing -----------------------------------------------------------------------
 
@@ -127,47 +212,53 @@ class CellStore:
         """Add one batch of records, atomically. Records already stored are skipped."""
         cfg = self.config
         with self.db:  # one transaction: commits on success, rolls back on any error
-            watermark = self.watermark
-            seen = {}
+            closed = self._progress("closed", _MIN)
+            partitions: dict = {}  # partition -> [next offset, watermark]
             windows: dict = {}
             late = 0
-            max_ts = None
-            stored_offsets: dict = {}
             for m in messages:
-                if m.partition not in stored_offsets:
-                    stored_offsets[m.partition] = self.next_offset(m.partition)
-                stored = stored_offsets[m.partition]
-                if stored is not None and m.offset < stored:
+                if m.partition not in partitions:
+                    row = self.db.execute(
+                        "SELECT next_offset, watermark FROM offsets WHERE partition = ?",
+                        (m.partition,),
+                    ).fetchone()
+                    partitions[m.partition] = list(row) if row else [None, _MIN]
+                state = partitions[m.partition]
+                if state[0] is not None and m.offset < state[0]:
                     continue  # a replay of a record this store already has
-                seen[m.partition] = max(seen.get(m.partition, -1), m.offset)
-                rec = json.loads(m.value)
-                ts = int(rec["ts"])
-                max_ts = ts if max_ts is None else max(max_ts, ts)
-                start = ts - ts % cfg.window_ms
-                if start + cfg.window_ms <= watermark:
-                    late += 1
+                state[0] = m.offset + 1
+                rec, reason = _parse(m.value, cfg)
+                if rec is None:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO quarantine VALUES (?, ?, ?, ?)",
+                        (m.partition, m.offset, m.value, reason),
+                    )
                     continue
-                windows.setdefault(start, []).append(rec)
+                ts = rec["ts"]
+                start = ts - ts % cfg.window_ms
+                end = start + cfg.window_ms
+                # In record order, so the decision depends only on the partition's order.
+                if end <= state[1] or end <= closed:
+                    late += 1
+                else:
+                    windows.setdefault(start, []).append(rec)
+                state[1] = max(state[1], ts - cfg.allowed_lateness_ms)
 
             for start, records in windows.items():
                 self._add_partials(start, records)
-            for partition, offset in seen.items():
-                self.db.execute(
-                    "INSERT INTO offsets VALUES (?, ?, ?) ON CONFLICT(topic, partition) "
-                    "DO UPDATE SET next_offset = excluded.next_offset",
-                    (cfg.topic, partition, offset + 1),
-                )
+            self.db.executemany(
+                "INSERT INTO offsets VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
+                "next_offset = excluded.next_offset, watermark = excluded.watermark",
+                ((p, offset, mark) for p, (offset, mark) in partitions.items()),
+            )
             if late:
                 self._set_progress("late_records", self.late_records + late)
-            if max_ts is not None and max_ts - cfg.allowed_lateness_ms > watermark:
-                self._set_progress("watermark", max_ts - cfg.allowed_lateness_ms)
             self._close_windows(self.watermark)
 
     def flush(self) -> None:
         """Close every open window, e.g. at the end of a bounded replay."""
         with self.db:
-            self._set_progress("watermark", 1 << 62)
-            self._close_windows(1 << 62)
+            self._close_windows(_MAX)
 
     def _add_partials(self, start: int, records: list) -> None:
         cfg = self.config
@@ -202,6 +293,8 @@ class CellStore:
 
     def _close_windows(self, watermark: int) -> None:
         cfg = self.config
+        if watermark > self._progress("closed", _MIN):
+            self._set_progress("closed", watermark)
         index = f"{cfg.grid}_index"
         starts = [
             row[0]
@@ -258,16 +351,18 @@ def run(consumer: Any, store: CellStore, batch_size: int = 10_000, timeout: floa
         max_idle_polls: Optional[int] = None) -> None:
     """
     Poll `consumer` (a confluent_kafka.Consumer, or anything with the same `consume`) and
-    feed each batch to `store`. Stops after `max_idle_polls` empty polls in a row, if set.
+    feed each batch to `store`. Stops after `max_idle_polls` empty polls in a row, if set,
+    and raises on a consumer error, committing nothing of that poll.
     """
     idle = 0
     while max_idle_polls is None or idle < max_idle_polls:
         records = consumer.consume(batch_size, timeout)
-        batch = [
-            Message(r.partition(), r.offset(), r.value())
-            for r in records
-            if r.error() is None
-        ]
+        for r in records:
+            if r.error() is not None:
+                # Includes an out-of-range stored offset (auto.offset.reset=error): stop
+                # rather than skip records, and let the operator choose how to resume.
+                raise RuntimeError(f"Kafka error: {r.error()}")
+        batch = [Message(r.partition(), r.offset(), r.value()) for r in records]
         if not batch:
             idle += 1
             continue
@@ -278,14 +373,28 @@ def run(consumer: Any, store: CellStore, batch_size: int = 10_000, timeout: floa
 
 
 def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") -> Any:
-    """A confluent_kafka consumer that resumes each partition at the store's offset."""
+    """
+    A confluent_kafka consumer that resumes each partition at the store's offset.
+
+    `auto.offset.reset` is `error`: if retention has deleted records past a stored offset,
+    `run` stops with the error instead of jumping to the end of the partition (librdkafka's
+    default), which would also skip records Kafka still holds. To resume, decide how to
+    account for the gap, then set that partition's `next_offset` in the store to the first
+    retained offset.
+    """
     from confluent_kafka import OFFSET_BEGINNING, Consumer  # type: ignore
 
     consumer = Consumer(
-        {"bootstrap.servers": bootstrap, "group.id": group, "enable.auto.commit": False}
+        {
+            "bootstrap.servers": bootstrap,
+            "group.id": group,
+            "enable.auto.commit": False,
+            "auto.offset.reset": "error",
+        }
     )
 
     def on_assign(c: Any, partitions: list) -> None:
+        store.add_partitions(p.partition for p in partitions)
         for p in partitions:
             stored = store.next_offset(p.partition)
             p.offset = OFFSET_BEGINNING if stored is None else stored

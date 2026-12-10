@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -27,13 +28,13 @@ EXACT = ("resolution", "h3_index", "count", "min", "max", "p50", "p90")
 ROUNDED = ("sum", "mean", "stddev")
 
 
-def pings(n=6_000, minutes=5, partitions=3, seed=7):
-    """Kafka messages: in order per partition, event times jittered by up to 3 s."""
+def pings(n=6_000, minutes=5, partitions=3, seed=7, jitter_ms=3_000):
+    """Kafka messages: in order per partition, event times jittered by up to `jitter_ms`."""
     rng = random.Random(seed)
     messages = []
     offsets = [0] * partitions
     for i in range(n):
-        ts = T0 + int(i * minutes * 60_000 / n) + rng.randint(-3_000, 3_000)
+        ts = T0 + int(i * minutes * 60_000 / n) + rng.randint(-jitter_ms, jitter_ms)
         record = {
             "ts": ts,
             "lon": 2.30 + rng.uniform(0, 0.12),
@@ -76,6 +77,17 @@ def assert_matches_batch(store, messages):
             assert got.column(name).to_pylist() == pytest.approx(
                 want.column(name).to_pylist(), rel=1e-9, abs=1e-12
             ), (start, name)
+
+
+def assert_same_cells(got, want):
+    """Equal cells; sums only up to summation order, as partials group points differently."""
+    assert got.num_rows == want.num_rows
+    for name in ("window_start", *EXACT):
+        assert got.column(name).to_pylist() == want.column(name).to_pylist(), name
+    for name in ROUNDED:
+        assert got.column(name).to_pylist() == pytest.approx(
+            want.column(name).to_pylist(), rel=1e-9, abs=1e-12
+        ), name
 
 
 def in_batches(messages, seed=1):
@@ -139,9 +151,103 @@ def test_late_records_are_dropped_and_counted(tmp_path):
     assert store.next_offset(0) == 10_001
 
 
+def message(partition, offset, record):
+    return km.Message(partition, offset, json.dumps(record).encode())
+
+
+def ping(ts_s, **kw):
+    return {"ts": T0 + ts_s * 1000, "lon": 2.35, "lat": 48.86, "speed": 5.0, "acc": None, **kw}
+
+
+def run_batches(path, batches, partitions=(0, 1, 2)):
+    store = km.CellStore(str(path), CONFIG)
+    store.add_partitions(partitions)
+    for batch in batches:
+        store.process(batch)
+    store.flush()
+    return store
+
+
+def test_lateness_does_not_depend_on_poll_boundaries(tmp_path):
+    # 60 s windows, 10 s lateness: partition 0 reaches 75 s before partition 1's 30 s ping.
+    a, b, c = message(0, 0, ping(1)), message(0, 1, ping(75)), message(1, 0, ping(30))
+    results = []
+    for k, batches in enumerate([[[a, b, c]], [[a, b], [c]], [[a], [b], [c]], [[c], [a, b]]]):
+        store = run_batches(tmp_path / f"{k}.sqlite", batches)
+        assert store.late_records == 0
+        results.append(store.cells())
+    for r in results[1:]:
+        assert_same_cells(r, results[0])
+    assert results[0].column("count").to_pylist()[:2] == [2.0, 2.0]  # 0-60 s at r7 and r9
+
+
+def interleave(messages, seed):
+    """The same records with partitions interleaved differently, each partition in order."""
+    rng = random.Random(seed)
+    queues = defaultdict(list)
+    for m in messages:
+        queues[m.partition].append(m)
+    out = []
+    while queues:
+        p = rng.choice(sorted(queues))
+        out.append(queues[p].pop(0))
+        if not queues[p]:
+            del queues[p]
+    return out
+
+
+def test_late_records_do_not_depend_on_interleaving(tmp_path):
+    # 20 s of jitter against 10 s of lateness: some records are late in every run.
+    messages = pings(n=3_000, minutes=4, jitter_ms=20_000, seed=4)
+    runs = []
+    for k in range(3):
+        order = interleave(messages, seed=k)
+        store = run_batches(tmp_path / f"{k}.sqlite", in_batches(order, seed=10 + k))
+        runs.append((store.late_records, store.cells()))
+    assert runs[0][0] > 0
+    for late, cells in runs[1:]:
+        assert late == runs[0][0]
+        assert_same_cells(cells, runs[0][1])
+
+
+def test_unusable_records_are_quarantined_without_blocking(tmp_path):
+    good = [message(0, i, ping(i)) for i in range(0, 50, 2)]
+    bad = [
+        km.Message(0, 1, None),  # a tombstone
+        km.Message(0, 3, b"{not json"),
+        message(0, 5, ping(5, lon="2.35")),
+        message(0, 7, {"lon": 2.35, "lat": 48.86}),
+        message(0, 9, ping(9, speed="fast")),
+        km.Message(0, 11, b"[1, 2]"),
+    ]
+    batch = sorted(good + bad, key=lambda m: m.offset)
+    store = km.CellStore(str(tmp_path / "cells.sqlite"), CONFIG)
+    store.process(batch)
+    store.process([message(0, 100, ping(52))])
+    store.flush()
+    assert store.quarantined == len(bad)
+    reasons = dict(store.db.execute("SELECT offset, reason FROM quarantine").fetchall())
+    assert reasons[1] == "tombstone" and reasons[3] == "invalid JSON"
+    assert store.next_offset(0) == 101
+    assert store.cells().column("count").to_pylist()[:2] == [len(good) + 1.0] * 2
+
+
+def test_a_store_belongs_to_one_stream(tmp_path):
+    path = str(tmp_path / "cells.sqlite")
+    km.CellStore(path, CONFIG).db.close()
+    km.CellStore(path, CONFIG).db.close()  # the same stream reopens
+    for other in (
+        km.WindowConfig(**{**CONFIG.__dict__, "topic": "other"}),
+        km.WindowConfig(**{**CONFIG.__dict__, "window_ms": 30_000}),
+    ):
+        with pytest.raises(ValueError, match="another stream"):
+            km.CellStore(path, other)
+
+
 class FakeRecord:
-    def __init__(self, message):
+    def __init__(self, message, error=None):
         self.message = message
+        self._error = error
 
     def partition(self):
         return self.message.partition
@@ -153,7 +259,7 @@ class FakeRecord:
         return self.message.value
 
     def error(self):
-        return None
+        return self._error
 
 
 class FakeConsumer:
@@ -177,3 +283,13 @@ def test_run_feeds_consumer_batches_to_the_store(tmp_path):
     assert consumer.commits == n_batches
     store.flush()
     assert_matches_batch(store, messages)
+
+
+def test_run_stops_on_consumer_errors(tmp_path):
+    messages = pings(n=200, minutes=1)
+    consumer = FakeConsumer(messages)
+    consumer.batches[0].append(FakeRecord(messages[0], error="offset out of range"))
+    store = km.CellStore(str(tmp_path / "cells.sqlite"), CONFIG)
+    with pytest.raises(RuntimeError, match="out of range"):
+        km.run(consumer, store, max_idle_polls=2)
+    assert store.next_offset(messages[0].partition) is None  # nothing of the poll kept

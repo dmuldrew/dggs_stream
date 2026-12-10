@@ -41,14 +41,17 @@ QUANTILES = "p50,p90"
 
 # -- SQL: the source table -----------------------------------------------------------------
 
+# The records of kafka_microbatch.py: `ts` is event time in epoch milliseconds, which
+# Flink's JSON format reads as BIGINT; `rowtime` is the time attribute derived from it.
 PINGS_COLUMNS = """
     device BIGINT,
-    ts TIMESTAMP(3),
+    ts BIGINT,
     lon DOUBLE,
     lat DOUBLE,
     speed DOUBLE,
     acc DOUBLE,
-    WATERMARK FOR ts AS ts - INTERVAL '10' SECOND
+    rowtime AS TO_TIMESTAMP_LTZ(ts, 3),
+    WATERMARK FOR rowtime AS rowtime - INTERVAL '10' SECOND
 """
 
 
@@ -118,6 +121,8 @@ def table_env() -> StreamTableEnvironment:
     env = StreamExecutionEnvironment.get_execution_environment()
     t_env = StreamTableEnvironment.create(env)
     t_env.get_config().set("python.executable", sys.executable)
+    # Windows over TIMESTAMP_LTZ are aligned and reported in the session time zone.
+    t_env.get_config().set("table.local-time-zone", "UTC")
     return t_env
 
 
@@ -127,12 +132,12 @@ def plain_sql(t_env: StreamTableEnvironment, resolution: int = 9):
     t_env.execute_sql(
         f"""
         CREATE TEMPORARY VIEW celled AS
-        SELECT ts, speed, h3_cell(lon, lat, {int(resolution)}) AS cell FROM pings"""
+        SELECT rowtime, speed, h3_cell(lon, lat, {int(resolution)}) AS cell FROM pings"""
     )
     return t_env.sql_query(
         """
         SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
-        FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+        FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
         WHERE cell IS NOT NULL
         GROUP BY window_start, window_end, cell"""
     )
@@ -144,7 +149,7 @@ def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9
     t_env.execute_sql(
         """
         CREATE TEMPORARY VIEW spread AS
-        SELECT p.ts, p.speed, s.resolution, s.cell, s.fraction
+        SELECT p.rowtime, p.speed, s.resolution, s.cell, s.fraction
         FROM pings AS p, LATERAL TABLE(cell_shares(p.lon, p.lat, p.acc))
             AS s(resolution, cell, fraction)"""
     )
@@ -153,7 +158,7 @@ def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9
         SELECT window_start, resolution, cell,
                SUM(fraction) AS points,
                SUM(fraction * speed) / SUM(fraction) AS mean_speed
-        FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+        FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
         GROUP BY window_start, window_end, resolution, cell"""
     )
 

@@ -47,13 +47,13 @@ def h3_cell(lon, lat, resolution):
 
 ```sql
 SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
-FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
 GROUP BY window_start, window_end, cell
 ```
 
-where `celled` is `SELECT ts, speed, h3_cell(lon, lat, 9) AS cell FROM pings`
+where `celled` is `SELECT rowtime, speed, h3_cell(lon, lat, 9) AS cell FROM pings`
 (`plain_sql` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)). The window
-must be applied after the cell is computed, so that `ts` stays the time attribute and
+must be applied after the cell is computed, so that `rowtime` stays the time attribute and
 Flink plans a window aggregation rather than an unbounded group-by.
 
 ### 2. Accuracy Spread: Fractions per Cell
@@ -65,14 +65,14 @@ has one row with fraction 1. As a Flink table function:
 
 ```sql
 CREATE TEMPORARY VIEW spread AS
-SELECT p.ts, p.speed, s.resolution, s.cell, s.fraction
+SELECT p.rowtime, p.speed, s.resolution, s.cell, s.fraction
 FROM pings AS p, LATERAL TABLE(cell_shares(p.lon, p.lat, p.acc))
     AS s(resolution, cell, fraction);
 
 SELECT window_start, resolution, cell,
        SUM(fraction) AS points,
        SUM(fraction * speed) / SUM(fraction) AS mean_speed
-FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(ts), INTERVAL '1' MINUTE))
+FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
 GROUP BY window_start, window_end, resolution, cell
 ```
 
@@ -106,21 +106,49 @@ is a plain consumer that gives exactly-once results through its sink:
 
 1. Poll a batch of records and split it by tumbling event-time window.
 2. Aggregate each window's records with `points_to_cells(partial=True)`.
-3. In **one transaction**, write the partial rows, each partition's next offset and the
-   watermark (latest event time minus the allowed lateness).
-4. Close every window the watermark has passed: merge its partials with `merge_partials`
-   into final rows keyed by window, resolution and cell, and delete the partials.
+3. In **one transaction**, write the partial rows, each partition's next offset and
+   watermark (its latest event time minus the allowed lateness), and any quarantined
+   records.
+4. Close every window that all partitions' watermarks have passed: merge its partials with
+   `merge_partials` into final rows keyed by window, resolution and cell, and delete the
+   partials.
 
 A crash rolls back the whole batch. On restart the consumer seeks each partition to the
 offset stored with the results, and skips any record below it, so a redelivered record is
-never counted twice and batch sizes may differ between runs. Records whose window has
-already closed are dropped and counted (`late_records`). Kafka's own committed offsets
-are then only for lag monitoring. The example uses SQLite; any transactional store works
-the same way. The tests simulate a crash mid-batch followed by a replay from older
-offsets, and check the result still equals a batch run.
+never counted twice. Kafka's own committed offsets are then only for lag monitoring. The
+example uses SQLite; any transactional store works the same way.
+
+Deciding what is late must not depend on how polls happen to split the stream, or a replay
+after a crash could count differently. Each record is therefore judged in order against
+its **own partition's** watermark, which depends only on the partition's order, which Kafka
+keeps; a window closes only when the lowest partition watermark passes it. As in Flink
+without an idleness timeout, an idle partition holds windows open. Partitions are
+registered when Kafka assigns them, so a window waits for partitions not read yet.
+
+The remaining failure cases are handled explicitly:
+
+- **Unusable records** (tombstones, invalid JSON, missing or non-numeric fields) go to a
+  `quarantine` table with their offsets, in the same transaction, so they neither block
+  the partition nor disappear.
+- **Late records** are dropped and counted (`late_records`).
+- **Offsets expired by retention.** The consumer sets `auto.offset.reset=error` and stops,
+  rather than jumping to the end of the partition and also skipping records Kafka still
+  holds. The operator decides how to account for the gap, then sets the partition's stored
+  offset to the first retained one.
+- **One store per stream.** A store records its topic and window settings and refuses to
+  open under others, because offsets, windows and partial states mean nothing under
+  another configuration.
+
+The tests cover a crash mid-batch followed by a replay from older offsets, different poll
+boundaries and partition interleavings (with late records), and quarantined records. In
+each case the result must equal a batch run over the window's points.
 
 ## Practical Notes
 
+- **Event time in JSON.** The examples' records carry `ts` in epoch milliseconds. Flink's
+  JSON format reads that as `BIGINT`, so the table derives its time attribute with
+  `rowtime AS TO_TIMESTAMP_LTZ(ts, 3)`, and the job sets `table.local-time-zone` to UTC
+  so windows are reported in UTC.
 - **Cell ids as `BIGINT`.** H3 ids fit a signed 64-bit integer. Ids of other grids can
   use the top bit (S2 cells on faces 4 and 5 do): store them as their signed bit pattern,
   as the micro-batch example does; `merge_partials` reads signed 64-bit ids as unsigned.

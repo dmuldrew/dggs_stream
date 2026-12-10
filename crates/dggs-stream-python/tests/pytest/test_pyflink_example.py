@@ -71,6 +71,8 @@ def batch(recs, resolutions, accuracy=True, quantiles=None):
 
 def millis(window_start):
     if isinstance(window_start, dt.datetime):
+        if window_start.tzinfo is not None:
+            window_start = window_start.astimezone(dt.timezone.utc)
         return calendar.timegm(window_start.timetuple()) * 1000
     return int(window_start)
 
@@ -79,10 +81,9 @@ def millis(window_start):
 def pings_file(tmp_path):
     recs = records()
     path = tmp_path / "pings.json"
-    with path.open("w") as f:
+    with path.open("w") as f:  # the Kafka example's payload: ts in epoch milliseconds
         for r in recs:
-            ts = dt.datetime.fromtimestamp(r["ts"] / 1000, dt.timezone.utc)
-            f.write(json.dumps({**r, "ts": ts.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]}) + "\n")
+            f.write(json.dumps(r) + "\n")
     return recs, str(path)
 
 
