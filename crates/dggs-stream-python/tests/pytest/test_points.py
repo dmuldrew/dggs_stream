@@ -319,3 +319,97 @@ def test_stream_reader_feeds_arrow_consumers_and_reports_errors():
     assert list(closed) == []
     with pytest.raises(TypeError):
         dggs_stream.PointCellsReader()
+
+
+def _sorted_by_cell(table):
+    return table.sort_by([("resolution", "ascending"), ("h3_index", "ascending")])
+
+
+def test_partial_runs_merge_to_a_single_run():
+    table = random_points(3_000)
+    opts = dict(lon="x", lat="y", value="v", weight="w", quantiles="p50")
+    single = points_to_cells(table, [5, 8], min_count=3, **opts)
+    # Three workers each see a third of the points, interleaved.
+    parts = [table.take(list(range(k, table.num_rows, 3))) for k in range(3)]
+    partials = [points_to_cells(p, [5, 8], partial=True, **opts) for p in parts]
+    assert all("partial_state" in p.column_names for p in partials)
+    merged = dggs_stream.merge_partials(partials, quantiles="p50", min_count=3)
+    assert merged.column_names == single.column_names
+    a, b = _sorted_by_cell(merged), _sorted_by_cell(single)
+    for name in ("h3_index", "resolution", "count", "min", "max"):
+        assert a.column(name).equals(b.column(name)), name
+    for name in ("sum", "mean", "stddev"):
+        assert a.column(name).to_pylist() == pytest.approx(b.column(name).to_pylist(), rel=1e-9)
+
+
+def test_partial_categorical_and_spread_runs_merge():
+    rng = random.Random(3)
+    n = 1_500
+    table = pa.table(
+        {
+            "lon": [2.35 + rng.uniform(-0.05, 0.05) for _ in range(n)],
+            "lat": [48.86 + rng.uniform(-0.05, 0.05) for _ in range(n)],
+            "cls": [rng.choice([1, 2, 2, 7]) for _ in range(n)],
+            "acc": [rng.choice([None, 50.0, 300.0]) for _ in range(n)],
+        }
+    )
+    opts = dict(value="cls", kind="categorical", accuracy="acc", accuracy_samples=16)
+    single = points_to_cells(table, 7, **opts)
+    halves = [table.slice(0, n // 2), table.slice(n // 2)]
+    partials = [points_to_cells(h, 7, partial=True, **opts) for h in halves]
+    merged = dggs_stream.merge_partials(partials)
+    a, b = _sorted_by_cell(merged), _sorted_by_cell(single)
+    for name in ("h3_index", "majority_class"):
+        assert a.column(name).equals(b.column(name)), name
+    assert a.column("total_count").to_pylist() == pytest.approx(
+        b.column("total_count").to_pylist(), rel=1e-12
+    )
+
+
+def test_partial_option_errors():
+    table = random_points(50)
+    with pytest.raises(Exception, match="min_count"):
+        points_to_cells(table, 5, lon="x", lat="y", partial=True, min_count=2)
+    with pytest.raises(Exception, match="resolution"):
+        points_to_cells(table, 5, lon="x", lat="y", partial=True, columns=["h3_index", "count"])
+
+
+def test_point_shares_sum_to_points_to_cells():
+    table = sorted_points(400)
+    shares = dggs_stream.point_shares(
+        table, [6, 9], accuracy="acc", accuracy_samples=16, keep=["v"], batch_size=150
+    )
+    assert shares.column_names == ["v", "point", "resolution", "h3_index", "fraction"]
+    # Every point appears, its fractions summing to 1 per resolution, and `keep` follows it.
+    by_point = defaultdict(float)
+    for p, r, f in zip(*(shares.column(c).to_pylist() for c in ("point", "resolution", "fraction"))):
+        by_point[(p, r)] += f
+    assert len(by_point) == 2 * table.num_rows
+    assert all(abs(f - 1.0) < 1e-12 for f in by_point.values())
+    lats = table.column("lat").to_pylist()
+    assert shares.column("v").to_pylist() == [lats[p] for p in shares.column("point").to_pylist()]
+    # Summed per cell, the fractions are points_to_cells' counts.
+    summed = shares.group_by(["resolution", "h3_index"]).aggregate([("fraction", "sum")])
+    cells = points_to_cells(table, [6, 9], accuracy="acc", accuracy_samples=16)
+    got = dict(zip(zip(summed["resolution"].to_pylist(), summed["h3_index"].to_pylist()),
+                   summed["fraction_sum"].to_pylist()))
+    want = dict(zip(zip(cells["resolution"].to_pylist(), cells["h3_index"].to_pylist()),
+                    cells["count"].to_pylist()))
+    assert got.keys() == want.keys()
+    assert all(got[k] == pytest.approx(want[k], rel=1e-12) for k in want)
+
+
+def test_point_shares_plain_points_match_lonlat_to_cell_and_skip_invalid():
+    table = pa.table({"lon": [10.0, None, 20.0, -70.0], "lat": [50.0, 1.0, 95.0, -30.0]})
+    shares = dggs_stream.point_shares(table, 7, grid="s2").to_pydict()
+    assert shares["point"] == [0, 3]
+    assert shares["fraction"] == [1.0, 1.0]
+    assert shares["s2_index"] == [
+        lonlat_to_cell(10.0, 50.0, 7, grid="s2"),
+        lonlat_to_cell(-70.0, -30.0, 7, grid="s2"),
+    ]
+    assert dggs_stream.point_shares([], 5).num_rows == 0
+    with pytest.raises(ValueError, match="no column"):
+        dggs_stream.point_shares(table, 5, keep=["device"])
+    with pytest.raises(Exception, match="max_accuracy"):
+        dggs_stream.point_shares(table, 5, max_accuracy=-1)
