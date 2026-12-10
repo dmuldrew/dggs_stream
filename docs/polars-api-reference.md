@@ -481,7 +481,8 @@ an error with `warnings.simplefilter("error", RuntimeWarning)`.
 ```python
 points_to_cells(
     points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
-    accuracy=None, accuracy_model="disk", accuracy_samples=32, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
+    accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
+    order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000,
 ) -> pa.Table
 ```
@@ -500,6 +501,8 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
 | `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
 | `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
+| `max_accuracy` | Largest radius spread, in metres; points with a larger one are skipped. Needed with `accuracy` and `order` |
+| `order` | `None` (any order) or `"north_to_south"`: the points are sorted by latitude, descending, so cells complete while the input is read. Checked as the points are read: a point out of order raises |
 | `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes: integer columns are kept exact up to the Int64 range, floats are rounded and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
@@ -512,13 +515,19 @@ placed along a sunflower pattern of equal-mass rings, offset on the sphere, so s
 cross the antimeridian and the poles.
 
 The output has the raster scans' columns, so point and raster aggregates join on the cell
-id and resolution. It is sorted by resolution, then cell id. Points with an invalid
-coordinate, a null or non-finite value, or a weight that is not positive are skipped; their
-number is in the table's schema metadata under `skipped_points`.
+id and resolution. It is sorted by resolution, then cell id (with `order`, each record
+batch is: see below). Points with an invalid coordinate, a null or non-finite value, a
+weight that is not positive, or a radius above `max_accuracy` are skipped; their number is
+in the table's schema metadata under `skipped_points`, and the most cells held at once
+under `peak_cells`.
 
 A RecordBatchReader or other Arrow stream is read one batch at a time, so inputs larger
-than memory work: memory grows with the number of distinct cells, not of points. Cells
-cannot be finished early, because points arrive in any order.
+than memory work: memory grows with the number of distinct cells, not of points. In any
+order, no cell can be finished before the input ends. With `order="north_to_south"`, a
+cell is complete once the southernmost point read so far (plus `max_accuracy`, for
+spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
+of cells rather than all of them. The record batches of the result are then the groups of
+cells in the order they completed, each sorted by resolution and cell id.
 
 ```python
 import pyarrow.dataset as ds

@@ -550,6 +550,8 @@ Most of what a new input needs is already independent of the input. After the sa
 
 `multi_horizon::eviction_space` already distinguishes latitude from raster row. It would gain **scanline index** (for swaths) and **event time** (for live feeds). With that refactor in place, each source below is mostly a reader plus its test suite, not a change to the engine.
 
+**Status (unreleased):** the trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey` of `None` or `Latitude`; a latitude cell key is `compute_cell_south_lat_for`, the same key as `EvictionSpace::Latitude`. Its first implementation is `PointBatches`, which reads point batches sorted north to south, checks the order as it reads, and bounds the unread batches by the southernmost latitude read so far. `PointAggregator::run` (Python `points_to_cells(order="north_to_south")`) completes cells as that bound passes them, and treats a new cell above the bound as an error, so a source that breaks its bound fails instead of emitting a cell twice. Still to do: the raster reader behind the trait, and the scanline and event-time keys (event time also needs time windows).
+
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Fit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `overlay` or `sample` | Strong |

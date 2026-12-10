@@ -190,13 +190,23 @@ impl ArrowArrayStream {
         &mut self,
         mut f: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<Arc<ColumnSchema>> {
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe { self.read_schema() }?;
+        // SAFETY: as above; `schema` is the stream's own.
+        while let Some(batch) = unsafe { self.next_batch(&schema) }? {
+            f(batch)?;
+        }
+        Ok(schema)
+    }
+
+    /// The stream's schema, to pass to [`Self::next_batch`].
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn read_schema(&mut self) -> Result<Arc<ColumnSchema>> {
         let get_schema_fn = self.get_schema.ok_or_else(|| {
             DggsStreamError::InvalidParameter("ArrowArrayStream is released".into())
         })?;
-        let get_next_fn = self.get_next.ok_or_else(|| {
-            DggsStreamError::InvalidParameter("ArrowArrayStream missing get_next".into())
-        })?;
-
         let mut raw_schema = ArrowSchema::empty();
         // SAFETY: `self` is a valid unreleased stream (caller contract) and
         // `get_schema_fn` is its own callback; `raw_schema` is writable storage
@@ -210,40 +220,48 @@ impl ArrowArrayStream {
         }
         // SAFETY: `get_schema` returned 0, so `raw_schema` is now a valid,
         // unreleased schema owned by us.
-        let schema = Arc::new(unsafe { raw_schema.to_column_schema() }?);
+        Ok(Arc::new(unsafe { raw_schema.to_column_schema() }?))
+    }
 
-        loop {
-            let mut raw_array = ArrowArray::empty();
-            // SAFETY: same stream/callback pairing as `get_schema` above;
-            // `raw_array` is writable storage for one array.
-            let rc = unsafe { get_next_fn(self, &mut raw_array) };
-            if rc != 0 {
-                let msg = if let Some(err_fn) = self.get_last_error {
-                    // SAFETY: the stream's own callback, called on the stream.
-                    let ptr = unsafe { err_fn(self) };
-                    if !ptr.is_null() {
-                        // SAFETY: a non-null last-error is a NUL-terminated string
-                        // valid until the next call on the stream; we copy it now.
-                        unsafe { CStr::from_ptr(ptr) }
-                            .to_string_lossy()
-                            .into_owned()
-                    } else {
-                        format!("ArrowArrayStream error code {}", rc)
-                    }
+    /// The stream's next batch, or `None` at its end.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream` and `schema` the one
+    /// [`Self::read_schema`] returned for it.
+    pub unsafe fn next_batch(&mut self, schema: &Arc<ColumnSchema>) -> Result<Option<RecordBatch>> {
+        let get_next_fn = self.get_next.ok_or_else(|| {
+            DggsStreamError::InvalidParameter("ArrowArrayStream missing get_next".into())
+        })?;
+        let mut raw_array = ArrowArray::empty();
+        // SAFETY: `self` is a valid unreleased stream (caller contract) and `get_next_fn`
+        // is its own callback; `raw_array` is writable storage for one array.
+        let rc = unsafe { get_next_fn(self, &mut raw_array) };
+        if rc != 0 {
+            let msg = if let Some(err_fn) = self.get_last_error {
+                // SAFETY: the stream's own callback, called on the stream.
+                let ptr = unsafe { err_fn(self) };
+                if !ptr.is_null() {
+                    // SAFETY: a non-null last-error is a NUL-terminated string
+                    // valid until the next call on the stream; we copy it now.
+                    unsafe { CStr::from_ptr(ptr) }
+                        .to_string_lossy()
+                        .into_owned()
                 } else {
                     format!("ArrowArrayStream error code {}", rc)
-                };
-                return Err(DggsStreamError::StreamFailed(msg));
-            }
-            if raw_array.release.is_none() {
-                break;
-            }
-            // SAFETY: `get_next` succeeded with a non-released array, which the
-            // producer guarantees matches the schema it reported.
-            f(unsafe { raw_array.to_record_batch(Arc::clone(&schema)) }?)?;
+                }
+            } else {
+                format!("ArrowArrayStream error code {}", rc)
+            };
+            return Err(DggsStreamError::StreamFailed(msg));
         }
-
-        Ok(schema)
+        if raw_array.release.is_none() {
+            return Ok(None);
+        }
+        // SAFETY: `get_next` succeeded with a non-released array, which the
+        // producer guarantees matches the schema it reported.
+        Ok(Some(unsafe {
+            raw_array.to_record_batch(Arc::clone(schema))
+        }?))
     }
 }
 

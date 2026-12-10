@@ -228,6 +228,7 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.c_void_p,
             ctypes.c_char_p,
             ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
         ] + err_ptr
         lib.dggs_stream_py_points_to_cells.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_profile_scan_v2"):

@@ -42,6 +42,8 @@ def points_to_cells(
     accuracy: Optional[str] = None,
     accuracy_model: str = "disk",
     accuracy_samples: int = 32,
+    max_accuracy: Optional[float] = None,
+    order: Optional[str] = None,
     grid: Optional[str] = None,
     kind: str = "continuous",
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
@@ -70,7 +72,15 @@ def points_to_cells(
     points. `accuracy_model="disk"` spreads a point uniformly over its radius;
     `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
     and iOS report), so about a third of the point lies beyond it. A null, zero or
-    negative accuracy places the point at its coordinate.
+    negative accuracy places the point at its coordinate. `max_accuracy` (metres) skips
+    points whose radius is larger.
+
+    `order="north_to_south"` declares the points sorted by latitude, descending, across
+    and within batches. Cells then complete while the input is read, once no later point
+    can reach them, so memory holds a band of cells rather than all of them; the order is
+    checked, and a point out of order raises. With `accuracy`, this needs `max_accuracy`,
+    so that the band covers every spread. The returned table's schema metadata holds
+    the most cells held at once under `peak_cells`.
 
     `weight` names a column of positive point weights (e.g. sampling weights); `count` is
     then the sum of weights. `min_count` drops cells with fewer (weighted) points, e.g. as
@@ -81,7 +91,8 @@ def points_to_cells(
     A RecordBatchReader (or other Arrow stream) is read one batch at a time, so inputs
     larger than memory work; a table is passed in batches of `batch_size` rows. Memory
     then grows with the number of distinct cells, not of points. Returns a
-    PyArrow Table sorted by resolution and cell ID. Requires pyarrow.
+    PyArrow Table sorted by resolution and cell ID; with `order`, its record batches are
+    the groups of cells in the order they completed, each sorted so. Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
 
@@ -142,15 +153,26 @@ def points_to_cells(
             )
         options["accuracy_model"] = accuracy_model
         options["accuracy_samples"] = int(accuracy_samples)
+    if max_accuracy is not None:
+        options["max_accuracy"] = float(max_accuracy)
+    if order is not None:
+        if order not in ("none", "north_to_south"):
+            raise ValueError(f"order must be 'none' or 'north_to_south', got {order!r}")
+        options["order"] = order
     if columns is not None:
         options["columns"] = list(columns)
 
     capsule = reader.__arrow_c_stream__()
     stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
     skipped = ctypes.c_uint64(0)
+    peak_cells = ctypes.c_uint64(0)
     err = ctypes.c_void_p(0)
     out = lib.dggs_stream_py_points_to_cells(
-        stream, json.dumps(options).encode(), ctypes.byref(skipped), ctypes.byref(err)
+        stream,
+        json.dumps(options).encode(),
+        ctypes.byref(skipped),
+        ctypes.byref(peak_cells),
+        ctypes.byref(err),
     )
     del capsule  # the native side moved the stream out; releasing the capsule is a no-op
     _raise_if_err(err)
@@ -159,4 +181,5 @@ def points_to_cells(
     result = pa.table(_OwnedArrowStream(out))
     metadata = dict(result.schema.metadata or {})
     metadata[b"skipped_points"] = str(skipped.value).encode()
+    metadata[b"peak_cells"] = str(peak_cells.value).encode()
     return result.replace_schema_metadata(metadata)

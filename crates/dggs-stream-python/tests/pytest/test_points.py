@@ -230,3 +230,39 @@ def test_capsule_only_streams_are_read():
     reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=50))
     out = points_to_cells(_CapsuleOnly(reader), 6, lon="x", lat="y")
     assert out.column("count").equals(points_to_cells(table, 6, lon="x", lat="y").column("count"))
+
+
+def sorted_points(n: int) -> "pa.Table":
+    lats = [60.0 - 80.0 * i / n for i in range(n)]
+    lons = [5.0 + (i % 13) * 0.01 for i in range(n)]
+    return pa.table({"lon": lons, "lat": lats, "v": lats, "acc": [300.0] * n})
+
+
+def test_north_to_south_input_completes_cells_early():
+    table = sorted_points(30_000)
+    unordered = points_to_cells(table, [4, 8], value="v", batch_size=500)
+    ordered = points_to_cells(table, [4, 8], value="v", batch_size=500, order="north_to_south")
+    key = [("resolution", "ascending"), ("h3_index", "ascending")]
+    assert ordered.sort_by(key).equals(unordered.sort_by(key))
+    assert ordered.num_rows == unordered.num_rows
+    peak = int(ordered.schema.metadata[b"peak_cells"])
+    assert peak * 10 < int(unordered.schema.metadata[b"peak_cells"])
+
+
+def test_north_to_south_spreads_need_max_accuracy_and_checks_order():
+    table = sorted_points(2_000)
+    with pytest.raises(Exception, match="max_accuracy"):
+        points_to_cells(table, 7, accuracy="acc", order="north_to_south")
+    out = points_to_cells(
+        table, 7, accuracy="acc", accuracy_samples=8, order="north_to_south", max_accuracy=300
+    )
+    expected = points_to_cells(table, 7, accuracy="acc", accuracy_samples=8)
+    key = [("h3_index", "ascending")]
+    assert out.sort_by(key).column("h3_index").equals(expected.sort_by(key).column("h3_index"))
+    assert out.column("count").to_pylist() != []
+    skipped = points_to_cells(table, 7, accuracy="acc", max_accuracy=100)
+    assert skipped.schema.metadata[b"skipped_points"] == b"2000"
+    with pytest.raises(Exception, match="not sorted north to south"):
+        points_to_cells(table.take(list(range(1999, -1, -1))), 7, order="north_to_south")
+    with pytest.raises(ValueError, match="order"):
+        points_to_cells(table, 7, order="south")

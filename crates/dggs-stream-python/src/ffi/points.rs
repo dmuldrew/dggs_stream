@@ -11,6 +11,7 @@ use dggs_stream_core::points::{
     AccuracyModel, PointAggregator, PointKind, PointsConfig, MAX_ACCURACY_SAMPLES,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
+use dggs_stream_core::source::{PointBatches, PointOrder};
 use dggs_stream_core::GridKind;
 use serde_json::Value;
 
@@ -23,6 +24,7 @@ fn invalid(msg: impl Into<String>) -> DggsStreamError {
 /// Options of a point scan, from a JSON object.
 struct PointOptions {
     config: PointsConfig,
+    order: PointOrder,
     columns: Option<Vec<String>>,
 }
 
@@ -34,7 +36,7 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid("options must be a JSON object"))?;
-    const KNOWN: [&str; 8] = [
+    const KNOWN: [&str; 10] = [
         "grid",
         "resolutions",
         "kind",
@@ -43,6 +45,8 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
         "columns",
         "accuracy_model",
         "accuracy_samples",
+        "max_accuracy",
+        "order",
     ];
     if let Some(key) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
         return Err(invalid(format!("unknown points_to_cells option '{key}'")));
@@ -119,13 +123,32 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
                 })?;
         }
     }
+    config.max_accuracy = match obj.get("max_accuracy") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_f64()
+                .ok_or_else(|| invalid("'max_accuracy' must be a number"))?,
+        ),
+    };
+    let order = match text("order")? {
+        None => PointOrder::Unordered,
+        Some(spec) => PointOrder::parse(&spec).ok_or_else(|| {
+            invalid(format!(
+                "order must be 'none' or 'north_to_south', got '{spec}'"
+            ))
+        })?,
+    };
     let columns = text("columns")?.map(|s| {
         s.split(',')
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .collect()
     });
-    Ok(PointOptions { config, columns })
+    Ok(PointOptions {
+        config,
+        order,
+        columns,
+    })
 }
 
 /// Aggregate points onto cells.
@@ -134,20 +157,24 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
 /// optionally `value`, `weight` and `accuracy` (radius in metres). It is moved: on return
 /// the caller's struct is marked released, whatever the outcome. `options` is a JSON object
 /// with `resolutions` (required), `grid`, `kind` (`continuous` or `categorical`),
-/// `quantiles`, `min_count`, `columns`, `accuracy_model` (`disk` or `gaussian`) and
-/// `accuracy_samples`. The input is read one batch at a time. Returns a stream of the cell
-/// rows, in the raster scans' schema, sorted by resolution and cell ID (free with
-/// `dggs_stream_py_free_arrow_stream`). `out_skipped`, if not NULL, receives the number of
-/// points skipped (invalid coordinate, value or weight).
+/// `quantiles`, `min_count`, `columns`, `accuracy_model` (`disk` or `gaussian`),
+/// `accuracy_samples`, `max_accuracy` (metres) and `order` (`none` or `north_to_south`).
+/// The input is read one batch at a time. Returns a stream of the cell rows, in the raster
+/// scans' schema (free with `dggs_stream_py_free_arrow_stream`): one batch sorted by
+/// resolution and cell ID, or with `order`, one batch per group of cells completed while
+/// reading, each sorted so. `out_skipped`, if not NULL, receives the number of points
+/// skipped (invalid coordinate, value or weight, or an accuracy above `max_accuracy`), and
+/// `out_peak_cells`, if not NULL, the most cells held open at once.
 ///
 /// # Safety
 /// `input` must be null or point to a valid `ArrowArrayStream`; `options` must be NULL or
-/// NUL-terminated; `out_skipped` must be NULL or writable.
+/// NUL-terminated; `out_skipped` and `out_peak_cells` must be NULL or writable.
 #[no_mangle]
 pub unsafe extern "C" fn dggs_stream_py_points_to_cells(
     input: *mut ArrowArrayStream,
     options: *const c_char,
     out_skipped: *mut u64,
+    out_peak_cells: *mut u64,
     out_err: *mut *mut c_char,
 ) -> *mut ArrowArrayStream {
     // SAFETY: `out_err` meets `set_c_err`'s contract and `options` is null or NUL-terminated
@@ -163,13 +190,12 @@ pub unsafe extern "C" fn dggs_stream_py_points_to_cells(
         (*input).release = None;
         let options = opt_cstr(options);
         ffi_call("points_to_cells", out_err, move || {
-            let PointOptions { config, columns } = parse_options(options.as_deref())?;
+            let PointOptions {
+                config,
+                order,
+                columns,
+            } = parse_options(options.as_deref())?;
             let mut aggregator = PointAggregator::new(config)?;
-            owned.for_each_batch(|batch| aggregator.push_batch(&batch))?;
-            drop(owned);
-            if !out_skipped.is_null() {
-                *out_skipped = aggregator.skipped();
-            }
             let projection = match columns {
                 None => None,
                 Some(names) => {
@@ -186,9 +212,23 @@ pub unsafe extern "C" fn dggs_stream_py_points_to_cells(
                     )
                 }
             };
-            let batch = aggregator.finish(projection.as_deref())?;
-            let schema = Arc::clone(&batch.schema);
-            let stream = ArrowArrayStream::from_iterator(schema, std::iter::once(Ok(batch)));
+            let schema = owned.read_schema()?;
+            let batches = std::iter::from_fn(|| owned.next_batch(&schema).transpose());
+            let mut source = PointBatches::new(batches, order);
+            let mut out = Vec::new();
+            aggregator.run(&mut source, projection.as_deref(), |batch| {
+                out.push(batch);
+                Ok(())
+            })?;
+            drop(owned);
+            if !out_skipped.is_null() {
+                *out_skipped = aggregator.skipped();
+            }
+            if !out_peak_cells.is_null() {
+                *out_peak_cells = aggregator.peak_cell_count() as u64;
+            }
+            let schema = Arc::clone(&out[0].schema);
+            let stream = ArrowArrayStream::from_iterator(schema, out.into_iter().map(Ok));
             Ok(Box::into_raw(Box::new(stream)))
         })
         .unwrap_or(ptr::null_mut())
@@ -217,6 +257,14 @@ mod tests {
         .unwrap();
         assert_eq!(spread.config.accuracy.model, AccuracyModel::Gaussian);
         assert_eq!(spread.config.accuracy.samples, 64);
+        assert_eq!(spread.order, PointOrder::Unordered);
+        let ordered = parse_options(Some(
+            r#"{"resolutions":"5","order":"north_to_south","max_accuracy":250}"#,
+        ))
+        .unwrap();
+        assert_eq!(ordered.order, PointOrder::NorthToSouth);
+        assert_eq!(ordered.config.max_accuracy, Some(250.0));
+        assert!(parse_options(Some(r#"{"resolutions":"5","order":"south"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_samples":0}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_model":"box"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","bogus":1}"#)).is_err());

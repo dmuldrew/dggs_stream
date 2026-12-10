@@ -41,6 +41,8 @@ pub mod run_profile;
 pub mod scalar_ops;
 /// The names of the raster scan options shared by the DuckDB and Python bindings.
 pub mod scan_options;
+/// Inputs read as ordered chunks with certified bounds, so cells finish early.
+pub mod source;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).
