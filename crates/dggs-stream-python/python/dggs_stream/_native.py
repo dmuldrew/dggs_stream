@@ -223,6 +223,13 @@ def _get_lib() -> ctypes.CDLL:
         lib.dggs_stream_py_create_arrow_schema_v2.restype = ctypes.c_void_p
         lib.dggs_stream_py_quantile_columns.argtypes = [ctypes.c_char_p] + err_ptr
         lib.dggs_stream_py_quantile_columns.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_points_to_cells"):
+        lib.dggs_stream_py_points_to_cells.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_uint64),
+        ] + err_ptr
+        lib.dggs_stream_py_points_to_cells.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_profile_scan_v2"):
         lib.dggs_stream_py_profile_scan_v2.argtypes = [
             ctypes.c_char_p,

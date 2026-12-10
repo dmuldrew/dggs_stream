@@ -1,0 +1,144 @@
+"""`points_to_cells`: point events aggregated onto cells. Expected cells come from the
+scalar `lonlat_to_cell`, and expected statistics from plain Python sums."""
+
+from __future__ import annotations
+
+import math
+import random
+from collections import defaultdict
+
+import pytest
+
+pa = pytest.importorskip("pyarrow")
+
+import dggs_stream  # noqa: E402
+from dggs_stream import lonlat_to_cell, points_to_cells  # noqa: E402
+
+GRIDS = {"h3": [5, 8], "a5": [9, 13], "s2": [10, 14], "healpix": [9, 13]}
+
+
+def random_points(n: int, seed: int = 7) -> "pa.Table":
+    rng = random.Random(seed)
+    # Clustered around a few sites so cells hold several points each.
+    sites = [(-122.42, 37.77), (2.35, 48.86), (139.69, 35.69), (179.99, -16.5)]
+    lons, lats, values, weights = [], [], [], []
+    for i in range(n):
+        lon, lat = sites[i % len(sites)]
+        lons.append(lon + rng.uniform(-0.02, 0.02))
+        lats.append(lat + rng.uniform(-0.02, 0.02))
+        values.append(rng.uniform(0, 100))
+        weights.append(rng.choice([0.5, 1.0, 2.0]))
+    return pa.table({"x": lons, "y": lats, "v": values, "w": weights})
+
+
+def expected_cells(table, grid, res, value=None, weight=None):
+    """(cell -> [count, sum, min, max]) by indexing every point with `lonlat_to_cell`."""
+    cells = defaultdict(lambda: [0.0, 0.0, math.inf, -math.inf])
+    cols = table.to_pydict()
+    for i, (lon, lat) in enumerate(zip(cols["x"], cols["y"])):
+        cell = lonlat_to_cell(lon, lat, res, grid=grid)
+        v = cols[value][i] if value else 1.0
+        w = cols[weight][i] if weight else 1.0
+        acc = cells[cell]
+        acc[0] += w
+        acc[1] += v * w
+        acc[2] = min(acc[2], v)
+        acc[3] = max(acc[3], v)
+    return cells
+
+
+@pytest.mark.parametrize("grid", sorted(GRIDS))
+def test_counts_match_scalar_indexing_on_every_grid(grid):
+    table = random_points(400)
+    out = points_to_cells(table, GRIDS[grid], lon="x", lat="y", grid=grid)
+    index = f"{grid}_index"
+    assert out.column("resolution").to_pylist() == sorted(out.column("resolution").to_pylist())
+    for res in GRIDS[grid]:
+        rows = out.filter(pa.compute.equal(out.column("resolution"), res)).to_pydict()
+        expected = expected_cells(table, grid, res)
+        assert rows[index] == sorted(expected), (grid, res)
+        assert rows["count"] == [expected[c][0] for c in rows[index]]
+        assert rows[f"{grid}_hex"] == [format(c, "x") for c in rows[index]]
+    assert out.schema.metadata[b"skipped_points"] == b"0"
+
+
+def test_weighted_value_statistics():
+    table = random_points(300)
+    out = points_to_cells(
+        table, 8, lon="x", lat="y", value="v", weight="w", quantiles="p50"
+    ).to_pydict()
+    expected = expected_cells(table, "h3", 8, value="v", weight="w")
+    assert out["h3_index"] == sorted(expected)
+    for i, cell in enumerate(out["h3_index"]):
+        count, total, lo, hi = expected[cell]
+        assert out["count"][i] == pytest.approx(count, rel=1e-12)
+        assert out["sum"][i] == pytest.approx(total, rel=1e-12)
+        assert out["mean"][i] == pytest.approx(total / count, rel=1e-12)
+        assert (out["min"][i], out["max"][i]) == (lo, hi)
+        assert lo <= out["p50"][i] <= hi
+
+
+def test_output_schema_matches_raster_scans():
+    out = points_to_cells(random_points(20), 6, lon="x", lat="y")
+    assert out.column_names == [
+        "h3_index", "h3_hex", "mean", "stddev", "count", "min", "max", "sum", "resolution", "wkb",
+    ]
+    projected = points_to_cells(random_points(20), 6, lon="x", lat="y", columns=["h3_index", "count"])
+    assert projected.column_names == ["h3_index", "count"]
+
+
+def test_categorical_and_min_count():
+    table = pa.table(
+        {
+            "lon": [10.0, 10.0001, 10.0002, 10.0003, -70.0],
+            "lat": [50.0, 50.0001, 50.0002, 50.0003, -30.0],
+            "class": [1, 2, 2, 2, 4],
+        }
+    )
+    out = points_to_cells(table, 6, value="class", kind="categorical", min_count=2).to_pydict()
+    assert out["h3_index"] == [lonlat_to_cell(10.0, 50.0, 6)]
+    assert (out["majority_class"], out["total_count"]) == ([2], [4.0])
+    assert out["majority_fraction"] == [0.75]
+
+
+def test_invalid_points_are_skipped_and_counted():
+    table = pa.table(
+        {
+            "lon": [1.0, float("nan"), 1.0, 1.0, None],
+            "lat": [1.0, 1.0, 91.0, 1.0, 1.0],
+            "weight": [1.0, 1.0, 1.0, -1.0, 1.0],
+        }
+    )
+    out = points_to_cells(table, 4, weight="weight")
+    assert out.column("count").to_pylist() == [1.0]
+    assert out.schema.metadata[b"skipped_points"] == b"4"
+
+
+def test_streamed_input_matches_a_table():
+    table = random_points(500)
+    whole = points_to_cells(table, [6, 9], lon="x", lat="y", value="v")
+    reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=37))
+    streamed = points_to_cells(reader, [6, 9], lon="x", lat="y", value="v")
+    small_batches = points_to_cells(table, [6, 9], lon="x", lat="y", value="v", batch_size=11)
+    for other in (streamed, small_batches):
+        assert other.column("h3_index").equals(whole.column("h3_index"))
+        assert other.column("count").equals(whole.column("count"))
+        assert other.column("sum").to_pylist() == pytest.approx(whole.column("sum").to_pylist())
+
+
+def test_polars_input_and_integer_coordinates():
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"lon": [3, 3], "lat": [45, 45]})
+    out = points_to_cells(df, 5)
+    assert out.column("count").to_pylist() == [2.0]
+
+
+def test_empty_input_and_errors():
+    assert points_to_cells([], 5).num_rows == 0
+    with pytest.raises(ValueError, match="no column"):
+        points_to_cells(pa.table({"lon": [1.0]}), 5)
+    with pytest.raises(ValueError, match="categorical"):
+        points_to_cells(pa.table({"lon": [1.0], "lat": [1.0]}), 5, kind="categorical")
+    with pytest.raises(Exception, match="resolution"):
+        points_to_cells(pa.table({"lon": [1.0], "lat": [1.0]}), 16)
+    assert "points_to_cells" in dggs_stream.__all__

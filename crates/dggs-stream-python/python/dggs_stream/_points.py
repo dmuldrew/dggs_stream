@@ -1,0 +1,138 @@
+"""Aggregate WGS84 point events (GPS fixes, geolocated requests, ...) onto DGGS cells."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+from typing import Any, Optional, Sequence, Union
+
+from ._arrow import _OwnedArrowStream
+from ._native import _capsule_object_pointer, _get_lib, _raise_if_err
+from ._options import _normalize_grid
+from ._partitions import _as_pyarrow_table
+
+
+def _as_batch_reader(data: Any, batch_size: int) -> Any:
+    """`data` as a PyArrow RecordBatchReader, streaming where `data` streams; `None` for
+    an empty list."""
+    import pyarrow as pa  # type: ignore
+
+    chunk = max(1, int(batch_size))
+    if isinstance(data, pa.RecordBatchReader):
+        return data
+    if isinstance(data, pa.Table):
+        return data.to_reader(max_chunksize=chunk)
+    if (
+        hasattr(data, "__arrow_c_stream__")
+        and not hasattr(data, "to_arrow")
+        and hasattr(pa.RecordBatchReader, "from_stream")
+    ):
+        return pa.RecordBatchReader.from_stream(data)
+    table = _as_pyarrow_table(data)
+    return None if table is None else table.to_reader(max_chunksize=chunk)
+
+
+def points_to_cells(
+    points: Any,
+    resolutions: Union[int, str, Sequence[int]],
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    value: Optional[str] = None,
+    weight: Optional[str] = None,
+    grid: Optional[str] = None,
+    kind: str = "continuous",
+    quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
+    min_count: Optional[float] = None,
+    columns: Optional[Sequence[str]] = None,
+    batch_size: int = 1_000_000,
+) -> Any:
+    """
+    Aggregate points onto the cells of `grid` at each of `resolutions`.
+
+    `points` is a PyArrow Table, RecordBatch or list of them, a Polars DataFrame, or
+    anything exposing `__arrow_c_stream__`. `lon` and `lat` name its WGS84 coordinate
+    columns in degrees. Each point is assigned to the cell holding it at every resolution,
+    indexed from the point itself.
+
+    With `kind="continuous"` (the default), each cell gets the statistics of the `value`
+    column (`mean`, `stddev`, `count`, `min`, `max`, `sum` and any `quantiles`), as in
+    `read_raster`. Without `value`, every point counts as 1, so `count` and `sum` are the
+    number of points. With `kind="categorical"`, `value` holds class codes (rounded to
+    integers) and each cell gets the categorical columns of `read_raster`
+    (`majority_class`, `total_count`, `histogram`, ...).
+
+    `weight` names a column of positive point weights (e.g. sampling weights); `count` is
+    then the sum of weights. `min_count` drops cells with fewer (weighted) points, e.g. as
+    a k-anonymity threshold. Points with an invalid coordinate, a missing or non-finite
+    value, or a weight that is not positive are skipped; the returned table's schema
+    metadata holds their number under `skipped_points`.
+
+    A RecordBatchReader (or other Arrow stream) is read one batch at a time, so inputs
+    larger than memory work; a table is passed in batches of `batch_size` rows. Memory
+    then grows with the number of distinct cells, not of points. Returns a
+    PyArrow Table sorted by resolution and cell ID. Requires pyarrow.
+    """
+    import pyarrow as pa  # type: ignore
+
+    lib = _get_lib()
+    if not hasattr(lib, "dggs_stream_py_points_to_cells"):
+        raise RuntimeError("points_to_cells requires a newer dggs_stream native library")
+    grid = _normalize_grid(grid)
+    if kind not in ("continuous", "categorical"):
+        raise ValueError(f"kind must be 'continuous' or 'categorical', got {kind!r}")
+    if kind == "categorical" and value is None:
+        raise ValueError("kind='categorical' needs a value column of class codes")
+
+    sources = {"lon": lon, "lat": lat}
+    if value is not None:
+        sources["value"] = value
+    if weight is not None:
+        sources["weight"] = weight
+    source = _as_batch_reader(points, batch_size)
+    if source is None:
+        source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
+        source = source.to_reader()
+    missing = [src for src in sources.values() if src not in source.schema.names]
+    if missing:
+        raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
+    schema = pa.schema([(name, pa.float64()) for name in sources])
+
+    def narrowed() -> Any:
+        # Only the coordinate, value and weight columns cross to the native side, one
+        # batch at a time, so a streamed input is never held in memory whole.
+        for batch in source:
+            yield pa.RecordBatch.from_arrays(
+                [batch.column(src).cast(pa.float64()) for src in sources.values()],
+                schema=schema,
+            )
+
+    reader = pa.RecordBatchReader.from_batches(schema, narrowed())
+
+    if isinstance(resolutions, (list, tuple)):
+        resolutions = ",".join(str(int(r)) for r in resolutions)
+    options = {"grid": grid, "resolutions": str(resolutions), "kind": kind}
+    if quantiles is not None:
+        options["quantiles"] = (
+            quantiles if isinstance(quantiles, str) else [str(q) for q in quantiles]
+        )
+    if min_count is not None:
+        options["min_count"] = float(min_count)
+    if columns is not None:
+        options["columns"] = list(columns)
+
+    capsule = reader.__arrow_c_stream__()
+    stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
+    skipped = ctypes.c_uint64(0)
+    err = ctypes.c_void_p(0)
+    out = lib.dggs_stream_py_points_to_cells(
+        stream, json.dumps(options).encode(), ctypes.byref(skipped), ctypes.byref(err)
+    )
+    del capsule  # the native side moved the stream out; releasing the capsule is a no-op
+    _raise_if_err(err)
+    if not out:
+        raise RuntimeError("points_to_cells failed")
+    result = pa.table(_OwnedArrowStream(out))
+    metadata = dict(result.schema.metadata or {})
+    metadata[b"skipped_points"] = str(skipped.value).encode()
+    return result.replace_schema_metadata(metadata)

@@ -9,6 +9,8 @@ Provides:
 - Scalar and vectorized H3 helpers (`h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`,
   `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells`).
 - Direct file exporters (`raster_to_parquet`, `raster_to_pmtiles`).
+- `points_to_cells()`: aggregation of WGS84 point events (GPS fixes, geolocated
+  requests) onto the same cells and columns as the raster scans.
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,
   `RasterArrowStream(partition=...)`, `merge_partials`).
 """
@@ -41,6 +43,7 @@ from ._h3 import (
 )
 from ._options import GRIDS, KINDS
 from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
+from ._points import points_to_cells
 from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
 
 __all__ = [
@@ -49,6 +52,7 @@ __all__ = [
     "merge_partials",
     "parquet_to_pmtiles",
     "plan_partitions",
+    "points_to_cells",
     "scan_raster",
     "read_raster",
     "raster_to_cells",

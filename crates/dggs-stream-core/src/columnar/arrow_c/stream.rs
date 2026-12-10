@@ -169,6 +169,27 @@ impl ArrowArrayStream {
     /// # Safety
     /// `self` must be a valid, unreleased `ArrowArrayStream`.
     pub unsafe fn collect_batches(&mut self) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>)> {
+        let mut batches = Vec::new();
+        // SAFETY: forwards the caller's contract.
+        let schema = unsafe {
+            self.for_each_batch(|batch| {
+                batches.push(batch);
+                Ok(())
+            })
+        }?;
+        Ok((schema, batches))
+    }
+
+    /// Read an `ArrowArrayStream` one batch at a time, passing each to `f`, so the whole
+    /// stream is never held in memory. Stops at the first error, from the stream or `f`.
+    /// Returns the stream's schema.
+    ///
+    /// # Safety
+    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    pub unsafe fn for_each_batch(
+        &mut self,
+        mut f: impl FnMut(RecordBatch) -> Result<()>,
+    ) -> Result<Arc<ColumnSchema>> {
         let get_schema_fn = self.get_schema.ok_or_else(|| {
             DggsStreamError::InvalidParameter("ArrowArrayStream is released".into())
         })?;
@@ -191,7 +212,6 @@ impl ArrowArrayStream {
         // unreleased schema owned by us.
         let schema = Arc::new(unsafe { raw_schema.to_column_schema() }?);
 
-        let mut batches = Vec::new();
         loop {
             let mut raw_array = ArrowArray::empty();
             // SAFETY: same stream/callback pairing as `get_schema` above;
@@ -220,10 +240,10 @@ impl ArrowArrayStream {
             }
             // SAFETY: `get_next` succeeded with a non-released array, which the
             // producer guarantees matches the schema it reported.
-            batches.push(unsafe { raw_array.to_record_batch(Arc::clone(&schema)) }?);
+            f(unsafe { raw_array.to_record_batch(Arc::clone(&schema)) }?)?;
         }
 
-        Ok((schema, batches))
+        Ok(schema)
     }
 }
 

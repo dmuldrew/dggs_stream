@@ -27,6 +27,8 @@ pub mod kind;
 pub mod parquet;
 /// Direct PMTiles v3 vector tile export with MVT encoding.
 pub mod pmtiles;
+/// Aggregation of WGS84 point events onto DGGS cells (`points_to_cells`).
+pub mod points;
 /// Polygon fill for the nested grids (S2, HEALPix).
 mod polygon_fill;
 /// GeoTIFF file decoding, metadata extraction, and chunked raster I/O.
