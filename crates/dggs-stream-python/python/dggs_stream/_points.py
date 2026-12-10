@@ -350,6 +350,8 @@ def point_shares(
     if source is None:
         source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
         source = source.to_reader()
+    if len(set(keep)) != len(keep):
+        raise ValueError(f"keep names repeat: {keep}")
     missing = [c for c in [*sources.values(), *keep] if c not in source.schema.names]
     if missing:
         raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
@@ -369,9 +371,7 @@ def point_shares(
         options["max_accuracy"] = float(max_accuracy)
     encoded = json.dumps(options).encode()
 
-    tables = []
-    offset = 0
-    for batch in source:
+    def shares_of(batch: Any) -> Any:
         narrowed = pa.RecordBatch.from_arrays(
             [batch.column(src).cast(pa.float64()) for src in sources.values()], schema=schema
         )
@@ -389,24 +389,28 @@ def point_shares(
         if keep:
             kept = pa.Table.from_batches([batch.select(keep)]).take(local)
             for name in reversed(keep):
-                shares = shares.add_column(0, name, kept.column(name))
+                shares = shares.add_column(0, source.schema.field(name), kept.column(name))
+        return shares
+
+    # A zero-row run first: it checks the options and gives the output columns, so `keep`
+    # names are checked before any points are read, and empty input has the same schema.
+    empty = pa.RecordBatch.from_pylist([], schema=source.schema)
+    tables = [shares_of(empty)]
+    produced = tables[0].schema.names[len(keep):]
+    clashes = sorted(set(keep) & set(produced))
+    if clashes:
+        raise ValueError(f"keep names {clashes} clash with output columns {produced}")
+
+    offset = 0
+    for batch in source:
+        shares = shares_of(batch)
         if offset:
             index = shares.schema.get_field_index("point")
             shares = shares.set_column(
                 index,
                 pa.field("point", pa.uint64(), nullable=False),
-                pa.compute.add(local, pa.scalar(offset, pa.uint64())),
+                pa.compute.add(shares.column("point"), pa.scalar(offset, pa.uint64())),
             )
         tables.append(shares)
         offset += batch.num_rows
-    if not tables:
-        index_col = f"{grid}_index"
-        fields = [(name, source.schema.field(name).type) for name in keep]
-        fields += [
-            ("point", pa.uint64()),
-            ("resolution", pa.uint8()),
-            (index_col, pa.uint64()),
-            ("fraction", pa.float64()),
-        ]
-        return pa.schema(fields).empty_table()
     return pa.concat_tables(tables)

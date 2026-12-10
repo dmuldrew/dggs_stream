@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -40,6 +40,10 @@ const PARALLEL_MIN_POINTS: usize = 4096;
 /// About this many cell shares are indexed before they are applied, bounding the memory
 /// a batch takes however many points, resolutions and samples it has.
 const WINDOW_SHARES: usize = 1 << 20;
+
+/// Most encoded state bytes in one batch of partial output: half of what Arrow's `i32`
+/// offsets can address.
+const PARTIAL_BATCH_BYTES: usize = 1 << 30;
 
 /// [`PointAggregator::run`] emits completed cells once at least this many are waiting.
 const EMIT_ROWS: usize = 8192;
@@ -374,6 +378,11 @@ pub struct PointAggregator {
     started: bool,
     emitted: bool,
     finished: bool,
+    /// Batches of completed cells not yet returned by [`Self::next_output`].
+    queued: VecDeque<RecordBatch>,
+    /// Most encoded state bytes in one batch of partial output, under Arrow's 2 GiB
+    /// offset limit (smaller in tests).
+    partial_batch_bytes: usize,
 }
 
 /// A point's share of a cell, from indexing.
@@ -420,6 +429,8 @@ impl PointAggregator {
             started: false,
             emitted: false,
             finished: false,
+            queued: VecDeque::new(),
+            partial_batch_bytes: PARTIAL_BATCH_BYTES,
         })
     }
 
@@ -741,6 +752,9 @@ impl PointAggregator {
         source: &mut S,
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
+        if let Some(batch) = self.queued.pop_front() {
+            return Ok(Some(batch));
+        }
         if self.finished {
             return Ok(None);
         }
@@ -749,6 +763,14 @@ impl PointAggregator {
             self.finished = true;
         }
         result
+    }
+
+    /// The first batch of the completed cells, queueing the rest.
+    fn emit_completed(&mut self, projection: Option<&[usize]>) -> Result<Option<RecordBatch>> {
+        let mut batches = self.take_completed(projection)?;
+        let first = batches.pop_front();
+        self.queued.extend(batches);
+        Ok(first)
     }
 
     fn step<S: ChunkSource<Chunk = RecordBatch>>(
@@ -768,14 +790,14 @@ impl PointAggregator {
                 self.advance(source.unread_bound());
                 if self.completed_len() >= EMIT_ROWS {
                     self.emitted = true;
-                    return self.take_completed(projection).map(Some);
+                    return self.emit_completed(projection);
                 }
             }
         }
         self.complete_all();
         self.finished = true;
         if !self.emitted || self.completed_len() > 0 {
-            return self.take_completed(projection).map(Some);
+            return self.emit_completed(projection);
         }
         Ok(None)
     }
@@ -809,11 +831,12 @@ impl PointAggregator {
 
     /// The completed cells as one batch, sorted by resolution then cell id, after the
     /// `min_count` filter.
-    fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
+    fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<RecordBatch>> {
         let grid = self.config.grid;
         let min_count = self.config.min_count.unwrap_or(0.0);
         let policy = OutputPolicy::default();
         let resolutions = &self.resolutions;
+        let (partial, budget) = (self.config.partial, self.partial_batch_bytes);
         match &mut self.cells {
             Cells::Continuous(c) => {
                 let mut done = std::mem::take(&mut c.done);
@@ -827,16 +850,20 @@ impl PointAggregator {
                         accumulator,
                     })
                     .collect();
-                let batch = RecordBatch::from_continuous_records_with(
-                    grid,
-                    &policy,
+                split_batches(
                     &records,
-                    &self.config.quantiles,
-                    projection,
-                )?;
-                with_states(batch, self.config.partial, &records, |r| {
-                    encode_partial_state(&r.accumulator)
-                })
+                    partial.then_some(budget),
+                    |r| encode_partial_state(&r.accumulator),
+                    |chunk| {
+                        RecordBatch::from_continuous_records_with(
+                            grid,
+                            &policy,
+                            chunk,
+                            &self.config.quantiles,
+                            projection,
+                        )
+                    },
+                )
             }
             Cells::Categorical(c) => {
                 let mut done = std::mem::take(&mut c.done);
@@ -850,21 +877,82 @@ impl PointAggregator {
                         accumulator,
                     })
                     .collect();
-                let batch = RecordBatch::from_categorical_wide_records_with(
-                    grid, &policy, &records, projection,
-                )?;
-                with_states(batch, self.config.partial, &records, |r| {
-                    encode_partial_state(&r.accumulator)
-                })
+                split_batches(
+                    &records,
+                    partial.then_some(budget),
+                    |r| encode_partial_state(&r.accumulator),
+                    |chunk| {
+                        RecordBatch::from_categorical_wide_records_with(
+                            grid, &policy, chunk, projection,
+                        )
+                    },
+                )
             }
         }
     }
 
     /// Finish into one batch of every cell not yet emitted, sorted by resolution then cell
-    /// id. `projection` selects columns of [`Self::schema`] by index.
+    /// id. `projection` selects columns of [`Self::schema`] by index. Partial output too
+    /// large for one batch fails here; read it with [`Self::run`] or [`Self::next_output`],
+    /// which split it.
     pub fn finish(mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
         self.complete_all();
-        self.take_completed(projection)
+        let mut batches = self.take_completed(projection)?;
+        match (batches.pop_front(), batches.is_empty()) {
+            (Some(batch), true) => Ok(batch),
+            _ => Err(DggsStreamError::InvalidParameter(
+                "partial output too large for one batch: read it with run or next_output".into(),
+            )),
+        }
+    }
+}
+
+/// `records` as batches built by `build`, in order. With a `budget` (partial output), each
+/// batch also gets a `partial_state` column of `encode`d states holding at most `budget`
+/// bytes, so its Arrow offsets fit; a single state above it is an error. Returns at least
+/// one batch, empty when `records` is.
+fn split_batches<R>(
+    records: &[R],
+    budget: Option<usize>,
+    encode: impl Fn(&R) -> Vec<u8>,
+    build: impl Fn(&[R]) -> Result<RecordBatch>,
+) -> Result<VecDeque<RecordBatch>> {
+    let Some(budget) = budget else {
+        return Ok(VecDeque::from([build(records)?]));
+    };
+    let mut out = VecDeque::new();
+    let mut start = 0;
+    loop {
+        let mut states = Vec::new();
+        let mut bytes = 0usize;
+        let mut end = start;
+        while end < records.len() {
+            let state = encode(&records[end]);
+            if state.len() > budget {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "a cell's partial state ({} bytes) exceeds the {budget}-byte batch limit",
+                    state.len()
+                )));
+            }
+            if bytes + state.len() > budget {
+                break;
+            }
+            bytes += state.len();
+            states.push(state);
+            end += 1;
+        }
+        let batch = build(&records[start..end])?;
+        let schema = Arc::new(with_partial_state_field(&batch.schema));
+        let mut columns = batch.columns;
+        columns.push(ColumnArray::Binary {
+            values: states,
+            validity: None,
+        });
+        out.push_back(RecordBatch::try_new(schema, columns)?);
+        start = end;
+        if start >= records.len() {
+            return Ok(out);
+        }
     }
 }
 
@@ -898,26 +986,6 @@ fn key_new_cells(
     }
     pending.extend(keyed);
     Ok(())
-}
-
-/// `batch` with a `partial_state` column of each record's encoded state appended, when
-/// `partial`.
-fn with_states<R>(
-    batch: RecordBatch,
-    partial: bool,
-    records: &[R],
-    encode: impl Fn(&R) -> Vec<u8>,
-) -> Result<RecordBatch> {
-    if !partial {
-        return Ok(batch);
-    }
-    let schema = Arc::new(with_partial_state_field(&batch.schema));
-    let mut columns = batch.columns;
-    columns.push(ColumnArray::Binary {
-        values: records.iter().map(encode).collect(),
-        validity: None,
-    });
-    RecordBatch::try_new(schema, columns)
 }
 
 /// What indexing a point needs: the grid, the sorted resolutions and the spread pattern.
@@ -1899,6 +1967,64 @@ mod tests {
         partial.min_count = None;
         let agg = PointAggregator::new(partial).unwrap();
         assert!(agg.output_schema(Some(&[2, 3])).is_err());
+    }
+
+    #[test]
+    fn partial_output_splits_batches_by_state_bytes() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 8]);
+        config.partial = true;
+        let batches = sorted_batches(6_000, 1_000, false);
+        let collect = |budget: usize| -> Result<Vec<RecordBatch>> {
+            let mut agg = PointAggregator::new(config.clone())?;
+            agg.partial_batch_bytes = budget;
+            let mut source =
+                PointBatches::new(batches.clone().into_iter().map(Ok), PointOrder::Unordered);
+            let mut out = Vec::new();
+            agg.run(&mut source, None, |batch| {
+                out.push(batch);
+                Ok(())
+            })?;
+            Ok(out)
+        };
+        let whole = collect(PARTIAL_BATCH_BYTES).unwrap();
+        assert_eq!(whole.len(), 1);
+        let states = |batches: &[RecordBatch]| -> Vec<Vec<u8>> {
+            batches
+                .iter()
+                .flat_map(|b| match column(b, "partial_state") {
+                    ColumnArray::Binary { values, .. } => values.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let all = states(&whole);
+        let largest = all.iter().map(Vec::len).max().unwrap();
+        let budget = largest * 10;
+        let split = collect(budget).unwrap();
+        assert!(split.len() > 1);
+        for batch in &split {
+            assert!(
+                states(std::slice::from_ref(batch))
+                    .iter()
+                    .map(Vec::len)
+                    .sum::<usize>()
+                    <= budget
+            );
+        }
+        // Same rows, same order.
+        assert_eq!(states(&split), all);
+        let cells = |batches: &[RecordBatch]| -> Vec<u64> {
+            batches.iter().flat_map(|b| u64s(b, "h3_index")).collect()
+        };
+        assert_eq!(cells(&split), cells(&whole));
+        // A state over the budget is an error, and finish will not split.
+        assert!(collect(largest - 1).is_err());
+        let mut agg = PointAggregator::new(config.clone()).unwrap();
+        agg.partial_batch_bytes = budget;
+        for batch in &batches {
+            agg.push_batch(batch).unwrap();
+        }
+        assert!(agg.finish(None).is_err());
     }
 
     #[test]

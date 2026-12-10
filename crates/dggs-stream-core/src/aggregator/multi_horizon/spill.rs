@@ -86,7 +86,11 @@ impl SpillAccumulator for ContinuousAccumulator {
         hdr[16..24].copy_from_slice(&self.sum_w2.to_bits().to_le_bytes());
         hdr[24..32].copy_from_slice(&self.min.to_bits().to_le_bytes());
         hdr[32..40].copy_from_slice(&self.max.to_bits().to_le_bytes());
-        hdr[40..48].copy_from_slice(&self.m2.to_bits().to_le_bytes());
+        // Weighted updates can leave `m2` a rounding error below zero when every value is
+        // equal (the variance it implies is then reported as zero); write it as zero, so
+        // the state stays readable. A NaN `m2` (from overflow) is written as it is.
+        let m2 = if self.m2 < 0.0 { 0.0 } else { self.m2 };
+        hdr[40..48].copy_from_slice(&m2.to_bits().to_le_bytes());
         hdr[48..56].copy_from_slice(&u64::from(self.quantiles.is_some()).to_le_bytes());
         out.write_all(&hdr)?;
         if let Some(q) = &self.quantiles {
@@ -464,6 +468,25 @@ mod tests {
             a,
             ContinuousAccumulator::read_state(&mut Cursor::new(bytes), 65536).unwrap()
         );
+    }
+
+    #[test]
+    fn equal_weighted_values_round_trip_despite_rounding_in_m2() {
+        // The means after each update fall on either side of 0.1, so m2 ends a rounding
+        // error below zero.
+        let mut a = ContinuousAccumulator::default();
+        a.update_weighted(0.1, 0.1);
+        a.update_weighted(0.1, 0.3);
+        assert!(a.m2 < 0.0, "{}", a.m2);
+        let mut bytes = Vec::new();
+        a.write_state(&mut bytes).unwrap();
+        let b = ContinuousAccumulator::read_state(&mut Cursor::new(bytes), 65536).unwrap();
+        assert_eq!(b.m2, 0.0);
+        assert_eq!(
+            (b.count, b.sum, b.min, b.max),
+            (a.count, a.sum, a.min, a.max)
+        );
+        assert_eq!(b.variance(), a.variance());
     }
 
     fn write_f64(out: &mut impl Write, v: f64) -> io::Result<()> {

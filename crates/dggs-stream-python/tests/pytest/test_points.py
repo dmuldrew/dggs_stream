@@ -413,3 +413,65 @@ def test_point_shares_plain_points_match_lonlat_to_cell_and_skip_invalid():
         dggs_stream.point_shares(table, 5, keep=["device"])
     with pytest.raises(Exception, match="max_accuracy"):
         dggs_stream.point_shares(table, 5, max_accuracy=-1)
+
+
+def test_partial_states_of_equal_weighted_values_merge():
+    # Equal values with unequal weights round m2 a hair below zero; partials still merge.
+    table = pa.table({"lon": [2.35, 2.35], "lat": [48.86, 48.86], "v": [0.1, 0.1], "w": [0.1, 0.3]})
+    single = points_to_cells(table, 7, value="v", weight="w")
+    partial = points_to_cells(table, 7, value="v", weight="w", partial=True)
+    merged = dggs_stream.merge_partials([partial])
+    assert merged.column("stddev").to_pylist() == pytest.approx(
+        single.column("stddev").to_pylist(), abs=1e-12
+    )
+    assert merged.column("mean").to_pylist() == pytest.approx([0.1])
+
+
+def test_point_shares_keep_names_must_not_clash():
+    table = pa.table({"lon": [2.35], "lat": [48.86], "point": [7], "fraction": [0.5]})
+    consumed = []
+
+    def batches():
+        consumed.append(True)
+        yield from table.to_batches()
+
+    for keep in (["point"], ["fraction"], ["lon", "lon"]):
+        reader = pa.RecordBatchReader.from_batches(table.schema, batches())
+        with pytest.raises(ValueError):
+            dggs_stream.point_shares(reader, 7, keep=keep)
+    assert not consumed
+    with pytest.raises(ValueError):
+        dggs_stream.point_shares(
+            pa.table({"lon": [2.35], "lat": [48.86], "h3_index": [1]}),
+            7,
+            keep=["h3_index"],
+        )
+
+
+def test_point_shares_of_empty_input_match_the_native_schema():
+    full = dggs_stream.point_shares(
+        pa.table({"lon": [2.35], "lat": [48.86], "id": ["a"]}), [5, 7], keep=["id"]
+    )
+    empty = dggs_stream.point_shares(
+        pa.table(
+            {
+                "lon": pa.array([], pa.float64()),
+                "lat": pa.array([], pa.float64()),
+                "id": pa.array([], pa.string()),
+            }
+        ),
+        [5, 7],
+        keep=["id"],
+    )
+    assert empty.num_rows == 0
+    assert empty.schema == full.schema
+    assert pa.concat_tables([empty, full]).num_rows == 2
+    with pytest.raises((ValueError, RuntimeError)):
+        dggs_stream.point_shares(
+            pa.table({"lon": pa.array([], pa.float64()), "lat": pa.array([], pa.float64())}),
+            16,
+        )
+    # Several batches: points number across them.
+    table = pa.table({"lon": [2.35, 2.36, 2.37], "lat": [48.86, 48.87, 48.88]})
+    many = dggs_stream.point_shares(table, 7, batch_size=1)
+    assert many.column("point").to_pylist() == [0, 1, 2]
