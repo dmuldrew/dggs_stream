@@ -160,3 +160,35 @@ def test_enrich_sql_matches_enrich_points(pings_file, tmp_path):
     for d, ts, v in zip(*(want.column(c).to_pylist() for c in ("device", "ts", "mean"))):
         g = got[(d, ts)]
         assert (g is None or g != g) if v is None else g == pytest.approx(v, rel=1e-12)
+
+
+def test_track_visits_add_up_to_track_cells():
+    recs = records(n=600, seed=11)
+    # One ping per device and millisecond, so the order of a device's pings is defined.
+    recs = list({(r["device"], r["ts"]): r for r in recs}.values())
+    env = StreamExecutionEnvironment.get_execution_environment()
+    env.set_python_executable(sys.executable)
+    env.set_parallelism(2)
+    rows = [Row(r["device"], r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in recs]
+    pings = env.from_collection(rows, type_info=pf.PING_TYPE)
+    with pf.track_visits(pings, resolution=9, max_gap_minutes=1).execute_and_collect() as it:
+        got = [tuple(r) for r in it]
+    whole = dggs_stream.track_cells(
+        pa.table({k: [r[k] for r in recs] for k in ("device", "ts", "lon", "lat")}),
+        9,
+        time="ts",
+        track="device",
+        max_gap=60_000,
+    )
+    want_time, want_entries = defaultdict(float), defaultdict(int)
+    for row in whole.to_pylist():
+        want_time[row["device"], row["h3_index"]] += row["duration"]
+        want_entries[row["device"], row["h3_index"]] += row["entered"]
+    got_time, got_entries = defaultdict(float), defaultdict(int)
+    for device, cell, _enter, _exit, duration, entered in got:
+        got_time[device, cell] += duration
+        got_entries[device, cell] += entered
+    assert got_time.keys() == want_time.keys()
+    for key, ms in want_time.items():
+        assert got_time[key] == pytest.approx(ms, abs=1e-6), key
+    assert dict(got_entries) == dict(want_entries)

@@ -38,6 +38,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`point_shares(points, resolutions, *, lon="lon", lat="lat", ...)`](#point_shares) | `pa.Table` | Each point's cells and fractions, before aggregation |
 | [`enrich_points(points, cells, *, columns=None, ...)`](#enrich_points) | `pa.Table` | Tag points with the statistics of their cells from a raster scan, weighting points with an accuracy radius |
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
+| [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -718,6 +719,69 @@ tagged = enrich_points(
 `lookup.enrich(points, ...)` takes the rest of `enrich_points`' arguments. Build one per
 worker when enriching a stream batch by batch; [Stream
 Processors](stream-processors.md#enrichment) uses it in a vectorized Flink UDF.
+
+---
+
+## `track_cells`
+
+```python
+track_cells(
+    fixes, resolution, *,
+    lon="lon", lat="lat", time="time", track=None,
+    max_gap=None, step=None, grid=None,
+)
+```
+
+The cells a track passes through between its fixes, as visits: one row per stay in a
+cell. Where pings are sparse (AIS every few minutes, low-rate GPS), a vessel crosses
+cells no fix lands in; aggregating the fixes alone gives those cells no time and no
+transit. `track_cells` joins consecutive fixes of each track by the great circle between
+them, travelled at constant speed, and finds where the path enters and leaves each cell.
+
+`fixes` takes the same inputs as `points_to_cells`. Fixes of one track share the `track`
+column(s) (a device or vessel id; `None` makes all fixes one track) and are joined in
+`time` order. `time` is a timestamp column or numbers in any unit.
+
+| Argument | Meaning |
+| :--- | :--- |
+| `max_gap` | Fixes further apart in time are not joined: the track restarts at the later one. Seconds for timestamps, else the time column's unit |
+| `step` | Sample spacing along each segment, in metres; defaults to 1/16 of the side of a mean-area cell. Cell changes are located by bisection to 1/256 of a step, so only a path clipping a cell corner for less than a step can miss it |
+
+Returns a PyArrow Table, ordered by track and time:
+
+| Column | Meaning |
+| :--- | :--- |
+| the `track` columns | The track |
+| `h3_index` (`{grid}_index`) | The cell, `uint64` |
+| `enter`, `exit` | When the path entered and left the cell, in the type of `time` |
+| `duration` | `exit - enter`: seconds for timestamps, else the time column's unit |
+| `distance` | Metres travelled in the cell |
+| `entered` | The visit began by crossing into the cell, not at the track's first fix (or a restart after `max_gap`) |
+| `exited` | The visit ended by crossing out of the cell, not at the track's last fix |
+
+A stay that spans fixes is one row. Sum `duration` per cell for time in cell, and count
+rows with `entered` for transits. Fixes with an invalid coordinate or time are skipped; a
+fix joined to no other has no visits. Requires numpy.
+
+```python
+import pyarrow as pa
+from dggs_stream import track_cells
+
+pings = pa.table({
+    "mmsi": [111, 111, 111],
+    "time": pa.array([0, 300_000, 600_000], pa.timestamp("ms", tz="UTC")),
+    "lon": [4.00, 4.12, 4.25],
+    "lat": [52.00, 52.05, 52.07],
+})
+visits = track_cells(pings, 8, track="mmsi", max_gap=3600)
+per_cell = visits.group_by("h3_index").aggregate([("duration", "sum"), ("entered", "sum")])
+```
+
+For a stream, keep each track's previous fix in keyed state and call `track_cells` on
+`[previous, new]` for each new fix: the visits of all pairs add up to those of the whole
+track (a stay spanning a fix comes out as one piece per segment, with `entered` false
+after the fix), so per-cell sums of `duration` and `entered` are the same. [Stream
+Processors](stream-processors.md#track-interpolation) has a Flink job.
 
 ---
 

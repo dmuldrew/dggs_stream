@@ -14,6 +14,8 @@ Provides:
   each point's cells and fractions before aggregation, for engines with their own state.
 - Enrichment: `enrich_points()` / `CellLookup` tag points with the statistics of their
   cells from a raster scan's output, weighting points with an accuracy radius over cells.
+- `track_cells()`: the cells a track passes through between sparse fixes (AIS, low-rate
+  GPS), with entry and exit times, for time in cell and transits per cell.
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,
   `RasterArrowStream(partition=...)`, `merge_partials`).
 """
@@ -49,6 +51,7 @@ from ._options import GRIDS, KINDS
 from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
 from ._points import PointCellsReader, point_shares, points_to_cells
 from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
+from ._tracks import track_cells
 
 __all__ = [
     "PARTIAL_STATE_COLUMN",
@@ -60,6 +63,7 @@ __all__ = [
     "point_shares",
     "enrich_points",
     "CellLookup",
+    "track_cells",
     "PointCellsReader",
     "scan_raster",
     "read_raster",
