@@ -912,6 +912,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
 | [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
+| [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, an exactly-once micro-batch consumer |
 | [Transfer Modes](docs/transfer-modes.md) | Centre assignment, interpolation (cell-centre or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
 | [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy |

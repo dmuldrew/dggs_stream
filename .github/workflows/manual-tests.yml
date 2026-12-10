@@ -133,7 +133,7 @@ jobs:
           mkdir -p target/duckdb_lib
           curl -fsSLO https://github.com/duckdb/duckdb/releases/download/v1.2.0/libduckdb-windows-amd64.zip
           scripts/verify_sha256.sh libduckdb-windows-amd64.zip "$LIBDUCKDB_WINDOWS_SHA256"
-          unzip -o -q libduckdb-windows-amd64.zip -d target/duckdb_lib
+          scripts/extract_zip.sh libduckdb-windows-amd64.zip target/duckdb_lib
           WIN_LIB_DIR=$(cygpath -w "$(pwd)/target/duckdb_lib")
           echo "LIB=$WIN_LIB_DIR;$LIB" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-L native=$WIN_LIB_DIR" >> "$GITHUB_ENV"

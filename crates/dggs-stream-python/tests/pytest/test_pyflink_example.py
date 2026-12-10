@@ -1,0 +1,138 @@
+"""
+Runs examples/streaming/pyflink_cells.py on a local Flink mini-cluster and checks each
+windowed job against a batch run over each window's points. Skipped unless apache-flink
+(and Java) are installed; CI does not install them.
+"""
+
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+import json
+import random
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("pyflink")
+pa = pytest.importorskip("pyarrow")
+
+import dggs_stream  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "examples" / "streaming"))
+
+import pyflink_cells as pf  # noqa: E402
+from pyflink.common import Row  # noqa: E402
+from pyflink.datastream import StreamExecutionEnvironment  # noqa: E402
+
+T0 = 1_767_225_600_000  # 2026-01-01T00:00:00Z
+
+
+def records(n=1_500, minutes=3, seed=5):
+    rng = random.Random(seed)
+    out = []
+    for i in range(n):
+        out.append(
+            {
+                "device": rng.randrange(40),
+                "ts": T0 + int(i * minutes * 60_000 / n) + rng.randint(-3_000, 3_000),
+                "lon": 2.30 + rng.uniform(0, 0.08),
+                "lat": 48.82 + rng.uniform(0, 0.05),
+                "speed": rng.gauss(8, 3),
+                "acc": rng.choice([None, 15.0, 120.0]),
+            }
+        )
+    return out
+
+
+def by_window(recs):
+    windows = defaultdict(list)
+    for r in recs:
+        windows[r["ts"] // 60_000 * 60_000].append(r)
+    return windows
+
+
+def batch(recs, resolutions, accuracy=True, quantiles=None):
+    table = pa.table(
+        {k: pa.array([r[k] for r in recs], pa.float64()) for k in ("lon", "lat", "speed", "acc")}
+    )
+    out = dggs_stream.points_to_cells(
+        table, resolutions, value="speed", accuracy="acc" if accuracy else None, quantiles=quantiles
+    )
+    return {
+        (res, cell): row
+        for res, cell, row in zip(
+            out.column("resolution").to_pylist(), out.column("h3_index").to_pylist(), out.to_pylist()
+        )
+    }
+
+
+def millis(window_start):
+    if isinstance(window_start, dt.datetime):
+        if window_start.tzinfo is not None:
+            window_start = window_start.astimezone(dt.timezone.utc)
+        return calendar.timegm(window_start.timetuple()) * 1000
+    return int(window_start)
+
+
+@pytest.fixture()
+def pings_file(tmp_path):
+    recs = records()
+    path = tmp_path / "pings.json"
+    with path.open("w") as f:  # the Kafka example's payload: ts in epoch milliseconds
+        for r in recs:
+            f.write(json.dumps(r) + "\n")
+    return recs, str(path)
+
+
+def collect(table):
+    with table.execute().collect() as rows:
+        return [tuple(r) for r in rows]
+
+
+def test_plain_sql_counts_match_a_batch_run(pings_file):
+    recs, path = pings_file
+    t_env = pf.table_env()
+    t_env.execute_sql(pf.file_source_ddl(path))
+    got = collect(pf.plain_sql(t_env, resolution=9))
+    want = {w: batch(rs, [9], accuracy=False) for w, rs in by_window(recs).items()}
+    assert len(got) == sum(len(v) for v in want.values())
+    for start, cell, points, mean in got:
+        row = want[millis(start)][(9, cell)]
+        assert points == row["count"]
+        assert mean == pytest.approx(row["mean"], rel=1e-9)
+
+
+def test_spread_sql_matches_points_to_cells(pings_file):
+    recs, path = pings_file
+    t_env = pf.table_env()
+    t_env.execute_sql(pf.file_source_ddl(path))
+    got = collect(pf.spread_sql(t_env, resolutions=(7, 9)))
+    want = {w: batch(rs, [7, 9]) for w, rs in by_window(recs).items()}
+    assert len(got) == sum(len(v) for v in want.values())
+    for start, res, cell, points, mean in got:
+        row = want[millis(start)][(res, cell)]
+        assert points == pytest.approx(row["count"], rel=1e-9)
+        assert mean == pytest.approx(row["mean"], rel=1e-9)
+
+
+def test_partial_quantiles_equal_a_batch_run():
+    recs = records(seed=9)
+    env = StreamExecutionEnvironment.get_execution_environment()
+    env.set_python_executable(sys.executable)
+    env.set_parallelism(2)
+    rows = [Row(r["device"], r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in recs]
+    pings = env.from_collection(rows, type_info=pf.PING_TYPE)
+    with pf.partial_quantiles(pings, resolutions=(7, 9), shards=4).execute_and_collect() as it:
+        got = [tuple(r) for r in it]
+    want = {w: batch(rs, [7, 9], quantiles=pf.QUANTILES) for w, rs in by_window(recs).items()}
+    assert len(got) == sum(len(v) for v in want.values())
+    for start, res, cell, *stats in got:
+        row = want[start][(res, cell)]
+        for name, value in zip(pf.STATS, stats):
+            if name in ("count", "min", "max", "p50", "p90"):
+                assert value == row[name], name
+            else:
+                assert value == pytest.approx(row[name], rel=1e-9, abs=1e-12), name

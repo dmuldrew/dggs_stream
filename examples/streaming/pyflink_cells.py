@@ -1,0 +1,274 @@
+"""
+PyFlink jobs that aggregate points onto DGGS cells per event-time window.
+
+Flink owns time, state and delivery (watermarks, keyed window state, checkpoints, Kafka
+offsets); dggs_stream only answers "which cells, with what weight" and, for statistics
+Flink cannot merge itself, provides mergeable partial states. Three levels:
+
+1. `plain_sql`: one cell per point. A scalar UDF gives the cell; Flink SQL's window
+   aggregation does the rest (COUNT, AVG, ...).
+2. `spread_sql`: GPS accuracy. A table function returns `point_shares`' (resolution, cell,
+   fraction) rows per point, and the window aggregation sums `fraction` (and
+   `fraction * value`). Each point still counts once in total.
+3. `partial_quantiles`: quantiles and other sketch statistics. A window function runs
+   `points_to_cells(partial=True)` on each key's points in a window; a second window,
+   keyed by cell, merges every partial of that cell with `merge_partials`. Results equal
+   a batch run over each window's points.
+
+`kafka_source_ddl` shows the Kafka table the SQL jobs read in production; the tests read
+the same schema from a JSON file. The Python workers need `dggs_stream` importable (and
+its native library) on every TaskManager.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Iterable, Sequence
+
+import pyarrow as pa
+from pyflink.common import Duration, Row, Types, WatermarkStrategy
+from pyflink.common.time import Time
+from pyflink.common.watermark_strategy import TimestampAssigner
+from pyflink.datastream import ProcessWindowFunction, StreamExecutionEnvironment
+from pyflink.datastream.window import TumblingEventTimeWindows
+from pyflink.table import DataTypes, StreamTableEnvironment
+from pyflink.table.udf import udf, udtf
+
+import dggs_stream
+
+QUANTILES = "p50,p90"
+
+
+# -- SQL: the source table -----------------------------------------------------------------
+
+# The records of kafka_microbatch.py: `ts` is event time in epoch milliseconds, which
+# Flink's JSON format reads as BIGINT; `rowtime` is the time attribute derived from it.
+PINGS_COLUMNS = """
+    device BIGINT,
+    ts BIGINT,
+    lon DOUBLE,
+    lat DOUBLE,
+    speed DOUBLE,
+    acc DOUBLE,
+    rowtime AS TO_TIMESTAMP_LTZ(ts, 3),
+    WATERMARK FOR rowtime AS rowtime - INTERVAL '10' SECOND
+"""
+
+
+def kafka_source_ddl(topic: str = "pings", bootstrap: str = "localhost:9092") -> str:
+    """The pings table read from Kafka (needs the flink-sql-connector-kafka jar)."""
+    return f"""
+        CREATE TABLE pings ({PINGS_COLUMNS}) WITH (
+            'connector' = 'kafka',
+            'topic' = '{topic}',
+            'properties.bootstrap.servers' = '{bootstrap}',
+            'properties.group.id' = 'dggs-cells',
+            'scan.startup.mode' = 'group-offsets',
+            'format' = 'json'
+        )"""
+
+
+def file_source_ddl(path: str) -> str:
+    """The same table read from newline-delimited JSON, for tests and backfills."""
+    return f"""
+        CREATE TABLE pings ({PINGS_COLUMNS}) WITH (
+            'connector' = 'filesystem',
+            'path' = '{path}',
+            'format' = 'json'
+        )"""
+
+
+# -- SQL: user-defined functions -----------------------------------------------------------
+
+
+@udf(result_type=DataTypes.BIGINT())
+def h3_cell(lon: float, lat: float, resolution: int):
+    """The H3 cell holding a point (H3 ids fit a signed BIGINT), or NULL if invalid."""
+    if lon is None or lat is None:
+        return None
+    return dggs_stream.lonlat_to_cell(lon, lat, resolution)
+
+
+def cell_shares(resolutions: Sequence[int], accuracy_samples: int = 32):
+    """A table function: `point_shares` rows (resolution, cell, fraction) of one point."""
+
+    @udtf(result_types=[DataTypes.INT(), DataTypes.BIGINT(), DataTypes.DOUBLE()])
+    def shares(lon: float, lat: float, acc: float):
+        if lon is None or lat is None:
+            return
+        rows = dggs_stream.point_shares(
+            pa.table(
+                {
+                    "lon": pa.array([lon], pa.float64()),
+                    "lat": pa.array([lat], pa.float64()),
+                    "acc": pa.array([acc], pa.float64()),
+                }
+            ),
+            list(resolutions),
+            accuracy="acc",
+            accuracy_samples=accuracy_samples,
+        )
+        yield from zip(
+            rows.column("resolution").to_pylist(),
+            rows.column("h3_index").to_pylist(),
+            rows.column("fraction").to_pylist(),
+        )
+
+    return shares
+
+
+def table_env() -> StreamTableEnvironment:
+    env = StreamExecutionEnvironment.get_execution_environment()
+    t_env = StreamTableEnvironment.create(env)
+    t_env.get_config().set("python.executable", sys.executable)
+    # Windows over TIMESTAMP_LTZ are aligned and reported in the session time zone.
+    t_env.get_config().set("table.local-time-zone", "UTC")
+    return t_env
+
+
+def plain_sql(t_env: StreamTableEnvironment, resolution: int = 9):
+    """Level 1: count and mean speed per cell and minute, one cell per point."""
+    t_env.create_temporary_function("h3_cell", h3_cell)
+    t_env.execute_sql(
+        f"""
+        CREATE TEMPORARY VIEW celled AS
+        SELECT rowtime, speed, h3_cell(lon, lat, {int(resolution)}) AS cell FROM pings"""
+    )
+    return t_env.sql_query(
+        """
+        SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
+        FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
+        WHERE cell IS NOT NULL
+        GROUP BY window_start, window_end, cell"""
+    )
+
+
+def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9)):
+    """Level 2: points spread over their accuracy radius, weighted sums per cell."""
+    t_env.create_temporary_function("cell_shares", cell_shares(resolutions))
+    t_env.execute_sql(
+        """
+        CREATE TEMPORARY VIEW spread AS
+        SELECT p.rowtime, p.speed, s.resolution, s.cell, s.fraction
+        FROM pings AS p, LATERAL TABLE(cell_shares(p.lon, p.lat, p.acc))
+            AS s(resolution, cell, fraction)"""
+    )
+    return t_env.sql_query(
+        """
+        SELECT window_start, resolution, cell,
+               SUM(fraction) AS points,
+               SUM(fraction * speed) / SUM(fraction) AS mean_speed
+        FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
+        GROUP BY window_start, window_end, resolution, cell"""
+    )
+
+
+# -- DataStream: quantiles through partial states ------------------------------------------
+
+
+class EventTime(TimestampAssigner):
+    def extract_timestamp(self, value, record_timestamp) -> int:
+        return value.ts
+
+
+class PartialCells(ProcessWindowFunction):
+    """One window of one key's points → partial rows (window_start, resolution, cell, state)."""
+
+    def __init__(self, resolutions: Sequence[int]):
+        self.resolutions = list(resolutions)
+
+    def process(self, key, context, elements: Iterable[Row]):
+        rows = list(elements)
+        partial = dggs_stream.points_to_cells(
+            pa.table(
+                {
+                    name: pa.array([getattr(r, name) for r in rows], pa.float64())
+                    for name in ("lon", "lat", "speed", "acc")
+                }
+            ),
+            self.resolutions,
+            value="speed",
+            accuracy="acc",
+            quantiles=QUANTILES,
+            columns=["resolution", "h3_index"],
+            partial=True,
+        )
+        start = context.window().start
+        for res, cell, state in zip(
+            partial.column("resolution").to_pylist(),
+            partial.column("h3_index").to_pylist(),
+            partial.column(dggs_stream.PARTIAL_STATE_COLUMN).to_pylist(),
+        ):
+            yield Row(start, res, cell, state)
+
+
+STATS = ["count", "mean", "stddev", "min", "max", "p50", "p90"]
+
+
+class MergeCells(ProcessWindowFunction):
+    """Every partial of one cell in one window → its final statistics."""
+
+    def process(self, key, context, elements: Iterable[Row]):
+        rows = list(elements)
+        merged = dggs_stream.merge_partials(
+            pa.table(
+                {
+                    "resolution": pa.array([r[1] for r in rows], pa.uint8()),
+                    "h3_index": pa.array([r[2] for r in rows], pa.int64()),
+                    dggs_stream.PARTIAL_STATE_COLUMN: pa.array([r[3] for r in rows], pa.binary()),
+                }
+            ),
+            quantiles=QUANTILES,
+            columns=STATS,
+        )
+        start, res, cell = key
+        yield Row(start, res, cell, *(merged.column(c)[0].as_py() for c in STATS))
+
+
+PING_TYPE = Types.ROW_NAMED(
+    ["device", "ts", "lon", "lat", "speed", "acc"],
+    [Types.LONG(), Types.LONG(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE(), Types.DOUBLE()],
+)
+PARTIAL_TYPE = Types.ROW(
+    [Types.LONG(), Types.INT(), Types.LONG(), Types.PRIMITIVE_ARRAY(Types.BYTE())]
+)
+RESULT_TYPE = Types.ROW_NAMED(
+    ["window_start", "resolution", "h3_index", *STATS],
+    [Types.LONG(), Types.INT(), Types.LONG()] + [Types.DOUBLE()] * len(STATS),
+)
+
+
+def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 4,
+                      window_minutes: int = 1):
+    """
+    Level 3: per-window cell statistics with quantiles. `pings` is a DataStream of
+    PING_TYPE rows (ts in epoch milliseconds). Points are pre-aggregated per shard of
+    devices, so no task sees a whole window; partials are then merged per cell.
+    """
+    window = Time.minutes(window_minutes)
+    timed = pings.assign_timestamps_and_watermarks(
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(10))
+        .with_timestamp_assigner(EventTime())
+    )
+    partials = (
+        timed.key_by(lambda r: r.device % shards, key_type=Types.LONG())
+        .window(TumblingEventTimeWindows.of(window))
+        .process(PartialCells(resolutions), output_type=PARTIAL_TYPE)
+    )
+    # A window's output is stamped with the window's last millisecond, so the same
+    # tumbling window collects every shard's partials of a cell.
+    return (
+        partials.key_by(lambda r: (r[0], r[1], r[2]))
+        .window(TumblingEventTimeWindows.of(window))
+        .process(MergeCells(), output_type=RESULT_TYPE)
+    )
+
+
+def main() -> None:
+    t_env = table_env()
+    t_env.execute_sql(kafka_source_ddl())
+    spread_sql(t_env).execute().print()
+
+
+if __name__ == "__main__":
+    main()

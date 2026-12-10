@@ -604,6 +604,9 @@ cells = merge_partials(parts, quantiles="p50", min_count=3)
 Pass `merge_partials` the scan's `quantiles`, filters and grid; whether the states are
 continuous or categorical is read from the states themselves.
 
+[Stream Processors](stream-processors.md) uses this to merge per-window partials across
+Flink tasks or Kafka micro-batches.
+
 ---
 
 ## `point_shares`

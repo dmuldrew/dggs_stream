@@ -255,7 +255,7 @@ jobs:
           mkdir -p target/duckdb_lib
           curl --retry 5 --retry-max-time 600 --connect-timeout 30 --max-time 180 -fsSLO https://github.com/duckdb/duckdb/releases/download/v1.2.0/libduckdb-windows-amd64.zip
           scripts/verify_sha256.sh libduckdb-windows-amd64.zip "$LIBDUCKDB_WINDOWS_SHA256"
-          unzip -o -q libduckdb-windows-amd64.zip -d target/duckdb_lib
+          scripts/extract_zip.sh libduckdb-windows-amd64.zip target/duckdb_lib
           WIN_LIB_DIR=$(cygpath -w "$(pwd)/target/duckdb_lib")
           echo "LIB=$WIN_LIB_DIR;$LIB" >> $GITHUB_ENV
           echo "RUSTFLAGS=-L native=$WIN_LIB_DIR" >> $GITHUB_ENV
@@ -392,7 +392,7 @@ jobs:
           echo "Downloading DuckDB CLI from $CLI_URL..."
           curl --retry 5 --retry-max-time 600 --connect-timeout 30 --max-time 180 -fsSLO "$CLI_URL"
           scripts/verify_sha256.sh "duckdb_cli-${{ matrix.cli_arch }}.zip" "${{ matrix.cli_sha256 }}"
-          unzip -o -q "duckdb_cli-${{ matrix.cli_arch }}.zip"
+          scripts/extract_zip.sh "duckdb_cli-${{ matrix.cli_arch }}.zip"
           
           DUCKDB_BIN="./duckdb"
           EXT_PATH="$(pwd)/target/${{ matrix.target }}/release/dggs_stream.duckdb_extension"
@@ -448,7 +448,7 @@ jobs:
           echo "Downloading DuckDB CLI from $CLI_URL..."
           curl --retry 5 --retry-max-time 600 --connect-timeout 30 --max-time 180 -fsSL "$CLI_URL" -o "duckdb-1.5/duckdb_cli-${CLI_ARCH}.zip"
           scripts/verify_sha256.sh "duckdb-1.5/duckdb_cli-${CLI_ARCH}.zip" "${{ matrix.cli_v156_sha256 }}"
-          unzip -o -q "duckdb-1.5/duckdb_cli-${CLI_ARCH}.zip" -d duckdb-1.5
+          scripts/extract_zip.sh "duckdb-1.5/duckdb_cli-${CLI_ARCH}.zip" duckdb-1.5
 
           DUCKDB_BIN="$(pwd)/duckdb-1.5/duckdb"
           if [[ "${{ runner.os }}" == "Windows" ]]; then

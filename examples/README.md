@@ -35,6 +35,10 @@ cargo run --example <name> --release
 | `verify_pushdown` | Verifies spatial bounding box predicate pushdown with chunk-level pruning statistics. |
 | `generate_sample` | Generates a synthetic WGS84 GeoTIFF with a radial elevation gradient for testing. |
 
+## Streaming (Python)
+
+[`streaming/`](streaming/README.md) holds a micro-batch Kafka consumer and PyFlink jobs that aggregate points onto cells per event-time window, tested against batch runs.
+
 ## Debug Utilities
 
 The `debug/` subdirectory contains developer diagnostic tools. See [`debug/README.md`](debug/README.md) for details.
