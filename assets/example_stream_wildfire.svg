@@ -424,13 +424,13 @@
 <text x="914.0" y="242.0" font-size="12" font-weight="700" fill="#f97316" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4</text>
 <text x="966.0" y="242.0" font-size="12" font-weight="700" fill="#fb7185" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">yes</text>
 <line x1="728.0" y1="262" x2="992.0" y2="262" stroke="#334155"/>
-<text x="732.0" y="286.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SUM(high_hazard)</text>
-<text x="914.0" y="286.0" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2.00</text>
-<text x="732.0" y="312.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">expected pings in high hazard</text>
-<text x="716.0" y="360.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">alerts_sql: WHERE high_hazard >= 0.5, stateless.</text>
-<text x="716.0" y="377.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">exposure_sql: per minute and hazard_class,</text>
-<text x="716.0" y="394.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">COUNT(DISTINCT device) and SUM(high_hazard),</text>
-<text x="716.0" y="411.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">the expected number of pings in high hazard:</text>
+<text x="732.0" y="286.0" font-size="11" font-weight="700" fill="#94a3b8" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SUM(high_hazard * coverage)</text>
+<text x="966.0" y="286.0" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2.00</text>
+<text x="732.0" y="312.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">expected pings in mapped high hazard</text>
+<text x="716.0" y="360.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">alerts_sql: high_hazard >= 0.5 and coverage</text>
+<text x="716.0" y="377.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">>= 0.9 (on the hazard map), stateless.</text>
+<text x="716.0" y="394.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">exposure_sql: per minute and hazard_class,</text>
+<text x="716.0" y="411.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">COUNT(DISTINCT device) and the sum above:</text>
 <text x="716.0" y="428.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">a vague ping counts by its share, not as 0 or 1.</text>
 <text x="716.0" y="445.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
 <text x="716.0" y="462.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">classes: <tspan fill="#34d399">■</tspan> 2 low  <tspan fill="#fbbf24">■</tspan> 3 moderate  <tspan fill="#f97316">■</tspan> 4 high</text>

@@ -161,7 +161,7 @@ table, and the per-batch lookup any consumer can call) and
 [`test_wildfire_example.py`](../crates/dggs-stream-python/tests/pytest/test_wildfire_example.py)
 runs both on synthetic rasters shaped like these (it needs no download).
 
-![Three panels. Left, offline: 270 m hazard pixels coloured by class under resolution-9 H3 hexagons drawn to scale, about 1.4 pixels per hexagon; the hexagons where counting whole pixels by centre would get no pixel or a high-hazard share off by more than 0.25 are outlined. Middle, live: hexagons shaded by their share of high and very high hazard, with three pings: A, an exact fix in a hexagon split by the hazard front, B, a 30 m fix deep in very high hazard, and C, a 400 m cell-tower fix straddling the front. Right: the enriched rows, A 0.38 class 3 no alert, B 1.00 class 5 alert, C 0.62 class 4 alert, and SUM(high_hazard) = 2.00, the expected number of pings in high hazard.](../assets/example_stream_wildfire.svg)
+![Three panels. Left, offline: 270 m hazard pixels coloured by class under resolution-9 H3 hexagons drawn to scale, about 1.4 pixels per hexagon; the hexagons where counting whole pixels by centre would get no pixel or a high-hazard share off by more than 0.25 are outlined. Middle, live: hexagons shaded by their share of high and very high hazard, with three pings: A, an exact fix in a hexagon split by the hazard front, B, a 30 m fix deep in very high hazard, and C, a 400 m cell-tower fix straddling the front. Right: the enriched rows, A 0.38 class 3 no alert, B 1.00 class 5 alert, C 0.62 class 4 alert, and SUM(high_hazard * coverage) = 2.00, the expected number of pings in mapped high hazard.](../assets/example_stream_wildfire.svg)
 
 **Why H3 resolution 9**: a resolution-9 hexagon covers about 0.105 km² and a hazard pixel
 0.073 km², so the lookup keeps the raster's detail with about one row per pixel;
@@ -205,19 +205,30 @@ cells = hazard.select("h3_index", "resolution", "histogram", "majority_class",
                       pl.when(hist.is_null()).then(None).otherwise(high).alias("high_hazard"))
 cells = cells.join(population.select("h3_index", "resolution", pl.col("sum").alias("people")),
                    on=["h3_index", "resolution"], how="full", coalesce=True)
+cells = cells.with_columns(hazard_mapped=hist.is_not_null().cast(pl.Float64))
 ```
+
+The join keeps cells only the population raster reaches, so `people` is there for pings
+off the hazard map; `hazard_mapped` (1 or 0) tells the lookup which cells have hazard
+data, for `coverage` below.
 
 ### 2. Tag Each Ping as It Arrives
 
 `HazardLookup` wraps a [`CellLookup`](polars-api-reference.md#celllookup) of the table.
 For each ping it combines the statistics of every hexagon the accuracy radius may cover,
 weighted by the ping's fraction in each: `high_hazard` and `people` by weighted mean, the
-class histograms by a weighted mix whose majority is `hazard_class`, plus `coverage`, the
-fraction of the ping the rasters cover. An exact fix gets its hexagon's values.
+class histograms by a weighted mix whose majority is `hazard_class`. `coverage` is the
+fraction of the ping on the hazard map: `CellLookup`'s own coverage counts any lookup row,
+population-only cells included, so `HazardLookup` multiplies it by the weighted mean of
+`hazard_mapped`. `high_hazard` is the share of the mapped part, so `high_hazard *
+coverage` is the share of the whole ping. An exact fix gets its hexagon's values.
 
 In Flink this is a vectorized UDF with a ROW result: it loads the lookup once per worker
 in `open`, enriches each Arrow batch in one call, and returns one DataFrame column per
-field. Flink calls it once per ping, not once per field read from the ROW.
+field. Flink calls it once per ping, not once per field read from the ROW. Workers unpickle
+the UDF by importing its modules, so `enrich` ships `pyflink_wildfire.py` and
+`wildfire_lookup.py` with `t_env.add_python_file`; a TaskManager has no
+`examples/streaming` on its path.
 
 ```python
 CONTEXT_TYPE = DataTypes.ROW([
@@ -246,22 +257,24 @@ FROM (SELECT *, hazard_context(lon, lat, acc) AS c FROM pings)
 
 ### 3. Alert and Count
 
-Alerts are a filter, with no state:
+Alerts are a filter, with no state. A ping mostly off the hazard map is left out rather
+than judged on the part it can see:
 
 ```sql
 SELECT device, ts, high_hazard, hazard_class, people
 FROM enriched
-WHERE high_hazard >= 0.5
+WHERE high_hazard >= 0.5 AND coverage >= 0.9
 ```
 
-Exposure per minute is an ordinary window aggregation. `SUM(high_hazard)` is the
-expected number of pings in high hazard: a 400 m fix that is 62% in high hazard counts
-0.62, rather than 0 or 1 by the hexagon its centre happens to fall in.
+Exposure per minute is an ordinary window aggregation. `SUM(high_hazard * coverage)` is
+the expected number of pings in mapped high hazard: a 400 m fix that is 62% in high
+hazard counts 0.62, rather than 0 or 1 by the hexagon its centre happens to fall in, and
+a fix half off the map counts only its mapped half.
 
 ```sql
 SELECT window_start, hazard_class,
        COUNT(DISTINCT device) AS devices, COUNT(*) AS pings,
-       SUM(high_hazard) AS high_hazard_pings
+       SUM(high_hazard * coverage) AS high_hazard_pings
 FROM TABLE(TUMBLE(TABLE enriched, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
 WHERE hazard_class IS NOT NULL
 GROUP BY window_start, window_end, hazard_class
@@ -278,9 +291,10 @@ consumer calls `HazardLookup.context` on each polled batch and applies the same 
   route its pings to workers holding that region's table, or use resolution 8 (a seventh
   of the rows). Don't drop zero-hazard cells to save space: a missing cell counts as
   uncovered, so the pings' shares would be of the remaining cells only.
-- **Read `coverage` near the rasters' edges.** `high_hazard` is the share of the covered
-  part of a ping, so a ping half off the map reports the half it can see; require, say,
-  `coverage >= 0.9` before alerting, or alert on `high_hazard * coverage`.
+- **Tune `coverage` to the map's edges.** `high_hazard` is the share of the mapped part
+  of a ping, so a ping half off the map reports the half it can see. The alert's
+  `coverage >= 0.9` drops such pings; to alert on what is known instead, compare
+  `high_hazard * coverage` with the threshold.
 - **Refresh by replacing the file.** The lookup is read in `open`, so a new hazard map
   takes effect when the job restarts from a savepoint with the new path.
 

@@ -5062,21 +5062,21 @@ def example_stream_wildfire():
         svg.text(ox + 104, y, f"{share:.2f}", 12, ROSE if alert else TEXT, 700, mono=True)
         svg.text(ox + 196, y, str(majority), 12, colors[majority], 700, mono=True)
         svg.text(ox + 248, y, "yes" if alert else "no", 12, ROSE if alert else MUTED, 700, mono=True)
-    expected = sum(r[2] for r in rows)
+    expected = sum(r[2] for r in rows)  # every ping here is wholly on the map: coverage 1
     svg.add(
         f'<line x1="{ox + 10}" y1="{oy + 142}" x2="{ox + gw - 10}" y2="{oy + 142}" stroke="{EDGE}"/>'
     )
-    svg.text(ox + 14, oy + 166, "SUM(high_hazard)", 12, MUTED, 700, mono=True)
-    svg.text(ox + 196, oy + 166, f"{expected:.2f}", 12, TEXT, 700, mono=True)
-    svg.text(ox + 14, oy + 192, "expected pings in high hazard", 11.5, MUTED, 500)
+    svg.text(ox + 14, oy + 166, "SUM(high_hazard * coverage)", 11, MUTED, 700, mono=True)
+    svg.text(ox + 248, oy + 166, f"{expected:.2f}", 12, TEXT, 700, mono=True)
+    svg.text(ox + 14, oy + 192, "expected pings in mapped high hazard", 11.5, MUTED, 500)
     svg.lines(
         x0 + 16,
         top + 340,
         [
-            "alerts_sql: WHERE high_hazard >= 0.5, stateless.",
+            "alerts_sql: high_hazard >= 0.5 and coverage",
+            ">= 0.9 (on the hazard map), stateless.",
             "exposure_sql: per minute and hazard_class,",
-            "COUNT(DISTINCT device) and SUM(high_hazard),",
-            "the expected number of pings in high hazard:",
+            "COUNT(DISTINCT device) and the sum above:",
             "a vague ping counts by its share, not as 0 or 1.",
             "",
             "classes: "
