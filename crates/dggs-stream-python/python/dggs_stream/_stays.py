@@ -4,12 +4,31 @@ from __future__ import annotations
 
 import ctypes
 import math
+from fractions import Fraction
 from typing import Any, Optional, Sequence, Union
 
 from ._native import _get_lib, _raise_if_err
 from ._options import GRIDS, _normalize_grid
 from ._points import point_shares
 from ._tracks import _sorted_fixes, _unit_vectors
+
+_TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
+
+
+def _bound(value: float, time_type: Any, at_least: bool) -> float:
+    """
+    A duration bound in the times' units. For timestamps, seconds become a whole number
+    of ticks exactly: the decimal `value` as written (so 0.1 is a tenth of a second, not
+    its binary approximation) times the ticks per second, rounded up for a minimum and
+    down for a maximum, so a span of exactly that many ticks meets the bound.
+    """
+    import pyarrow as pa  # type: ignore
+
+    if not pa.types.is_timestamp(time_type):
+        return float(value)
+    ticks = Fraction(repr(float(value))) * _TICKS_PER_SECOND[time_type.unit]
+    return float(math.ceil(ticks) if at_least else math.floor(ticks))
+
 
 
 def stay_points(
@@ -112,8 +131,8 @@ def stay_points(
         None if integral else t.ctypes.data_as(f64p),
         starts.ctypes.data_as(u8p),
         float(radius),
-        float(min_duration) / fx.unit,
-        -1.0 if max_gap is None else float(max_gap) / fx.unit,
+        _bound(min_duration, fx.time_type, at_least=True),
+        -1.0 if max_gap is None else _bound(max_gap, fx.time_type, at_least=False),
         1 if pending else 0,
         out_first.ctypes.data_as(u64p),
         out_last.ctypes.data_as(u64p),

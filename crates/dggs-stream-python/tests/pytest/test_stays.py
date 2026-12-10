@@ -152,6 +152,31 @@ def test_timestamps_keep_their_type_and_count_seconds():
     assert stay_points(pa.table({"time": ns, "lon": [2.0] * 5, "lat": lat}), 50.0, 91).num_rows == 0
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_timestamp_bounds_are_exact_in_every_unit(unit):
+    # Fixes exactly 1 s and then 0.1 s apart (in whole ticks of `unit`, where it has them).
+    per_second = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}[unit]
+    tenth = per_second // 10
+    ticks = [0, per_second] + ([per_second + tenth] if tenth else [])
+    fixes = pa.table(
+        {
+            "time": pa.array(ticks, pa.int64()).cast(pa.timestamp(unit)),
+            "lon": [2.0] * len(ticks),
+            "lat": [48.0] * len(ticks),
+        }
+    )
+    whole = 1.0 + (0.1 if tenth else 0.0)
+    # A span of exactly `whole` seconds meets a minimum of `whole`, and a gap of exactly
+    # 1 s (and 0.1 s) is within a maximum gap of 1 s.
+    got = stay_points(fixes, 5.0, whole, max_gap=1.0)
+    assert got.column("fixes").to_pylist() == [len(ticks)]
+    # One tick beyond, either way, they are not.
+    tick = 1.0 / per_second
+    assert stay_points(fixes, 5.0, whole + tick).num_rows == 0
+    split = stay_points(fixes, 5.0, 0.0, max_gap=1.0 - tick)
+    assert split.column("fixes").to_pylist() == [1, len(ticks) - 1]
+
+
 def test_float_times_and_multi_column_tracks():
     t = pa.table(
         {

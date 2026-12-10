@@ -51,9 +51,27 @@ impl Times<'_> {
             Times::Float(t) => t[b] - t[a],
         }
     }
+
+    /// `t[b] - t[a] >= bound`. Integer times compare exactly: a whole number of ticks is
+    /// at least `bound` when it is at least `bound`'s ceiling.
+    fn spans(&self, a: usize, b: usize, bound: f64) -> bool {
+        match self {
+            Times::Int(t) => t[b].wrapping_sub(t[a]) >= bound.ceil() as i64,
+            Times::Float(t) => t[b] - t[a] >= bound,
+        }
+    }
+
+    /// `t[b] - t[a] <= bound`, exactly for integer times (against `bound`'s floor).
+    fn within(&self, a: usize, b: usize, bound: f64) -> bool {
+        match self {
+            Times::Int(t) => t[b].wrapping_sub(t[a]) <= bound.floor() as i64,
+            Times::Float(t) => t[b] - t[a] <= bound,
+        }
+    }
 }
 
-/// What makes a stay. Durations and gaps are in the times' units.
+/// What makes a stay. Durations and gaps are in the times' units; with integer times a
+/// fractional bound is met by the whole numbers of ticks beyond it.
 #[derive(Clone, Copy, Debug)]
 pub struct StayParams {
     /// Metres: every fix of a stay lies within this great-circle distance of its first.
@@ -146,18 +164,36 @@ pub fn find_stays(
         (2.0 * half_angle.sin()).powi(2)
     };
     let close = |a: usize, b: usize| {
+        #[cfg(test)]
+        tests::CHECKS.with(|c| c.set(c.get() + 1));
         let (p, q) = (unit[a], unit[b]);
         let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
         d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= max_chord2
     };
-    let joined = |a: usize, b: usize| max_gap.is_none_or(|gap| time.diff(a, b) <= gap);
+    let joined = |a: usize, b: usize| max_gap.is_none_or(|gap| time.within(a, b, gap));
 
     let mut out = Stays::default();
     let mut start = 0;
     while start < n {
         let end = (start + 1..n).find(|&i| track_start[i]).unwrap_or(n);
         let mut i = start;
+        // The exclusive end of the run of fixes joined by gaps that holds `i`: no run
+        // anchored at `i` reaches past it.
+        let mut segment_end = start;
         while i < end {
+            if segment_end <= i {
+                segment_end = i + 1;
+                while segment_end < end && joined(segment_end - 1, segment_end) {
+                    segment_end += 1;
+                }
+            }
+            // An anchor too close to the end of its segment for any run to last long
+            // enough is skipped without scanning, unless later fixes could extend it.
+            let open = keep_pending && segment_end == end;
+            if !open && !time.spans(i, segment_end - 1, min_duration) {
+                i += 1;
+                continue;
+            }
             let mut j = i + 1;
             while j < end && joined(j - 1, j) && close(i, j) {
                 j += 1;
@@ -167,7 +203,7 @@ pub fn find_stays(
                 out.pending.push((i, end));
                 break;
             }
-            if time.diff(i, j - 1) >= min_duration {
+            if time.spans(i, j - 1, min_duration) {
                 out.ranges.push((i, j - 1));
                 i = j;
             } else {
@@ -182,6 +218,11 @@ pub fn find_stays(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Distance checks made on this thread.
+        pub(super) static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     /// Metres north of (0, 0) as a latitude.
     fn north(m: f64) -> f64 {
@@ -279,6 +320,53 @@ mod tests {
             }
             assert_eq!(ranges, whole.ranges, "pieces of {piece}");
         }
+    }
+
+    #[test]
+    fn integer_bounds_are_exact() {
+        // Ticks exactly at a bound meet it; a fractional bound rounds the right way.
+        let lat = [0.0, 0.0, 0.0];
+        let t = [0, 1_000_000_000, 2_000_000_000];
+        let ns = 1.0 / 1e-9; // 999999999.9999999: below the whole second
+        assert!(ns < 1e9);
+        let got = run(&lat, &t, &[0], params(5.0, 2e9, Some(1e9)), false);
+        assert_eq!(got.ranges, vec![(0, 2)]);
+        assert_eq!(
+            run(&lat, &t, &[0], params(5.0, 2e9 + 0.5, None), false).ranges,
+            vec![]
+        );
+        assert_eq!(
+            run(&lat, &t, &[0], params(5.0, 2e9, Some(1e9 - 0.5)), false).ranges,
+            vec![]
+        );
+    }
+
+    #[test]
+    fn a_track_too_short_to_stay_is_not_scanned_quadratically() {
+        // An hour of a parked vehicle at 10 Hz, just short of a one-hour minimum: every
+        // anchor's run would reach the end, 648 million distance checks in all.
+        let n = 36_000;
+        let lat = vec![0.0; n];
+        let t: Vec<i64> = (0..n as i64).map(|i| i * 100).collect();
+        CHECKS.with(|c| c.set(0));
+        let got = run(&lat, &t, &[0], params(10.0, 3_600_000.0, None), false);
+        assert!(got.ranges.is_empty());
+        assert_eq!(CHECKS.with(|c| c.get()), 0);
+        // The same with gaps: each gap-joined piece is too short, and none is scanned.
+        let t: Vec<i64> = (0..n as i64)
+            .map(|i| i * 100 + (i / 1_000) * 60_000)
+            .collect();
+        let got = run(
+            &lat,
+            &t,
+            &[0],
+            params(10.0, 200_000.0, Some(1_000.0)),
+            false,
+        );
+        assert!(got.ranges.is_empty());
+        // Pieces long enough are still found.
+        let got = run(&lat, &t, &[0], params(10.0, 99_900.0, Some(1_000.0)), false);
+        assert_eq!(got.ranges.len(), n / 1_000);
     }
 
     #[test]

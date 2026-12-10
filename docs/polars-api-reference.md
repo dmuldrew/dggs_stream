@@ -810,8 +810,8 @@ columns as [`track_cells`](#track_cells).
 | Argument | Meaning |
 | :--- | :--- |
 | `radius` | Metres: every fix of a stay is within this distance of the stay's first fix |
-| `min_duration` | A stay lasts at least this long, from its first fix to its last. Seconds for timestamps, else the time column's unit |
-| `max_gap` | Consecutive fixes further apart in time end a run, so a device switched off for hours in one place is not one long stay. Same units |
+| `min_duration` | A stay lasts at least this long, from its first fix to its last. Seconds for timestamps, else the time column's unit. For timestamps the bound is a whole number of ticks, taken from the decimal as written: `0.1` is exactly 100,000 µs, and a span of exactly that many ticks qualifies |
+| `max_gap` | Consecutive fixes further apart in time end a run, so a device switched off for hours in one place is not one long stay. Same units and exactness: fixes exactly `max_gap` apart are joined |
 | `resolution`, `grid` | Also return the cell of each stay's centre (H3 by default) |
 | `pending` | For streams: leave each track's last run undecided (see below) |
 

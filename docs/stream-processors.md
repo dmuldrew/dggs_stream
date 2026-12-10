@@ -194,24 +194,36 @@ decide. Every decision before them depends only on fixes already seen, so the st
 all calls add up to one call over the whole track.
 
 `StayPoints` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py) keeps them
-in keyed state:
+in keyed state. The undecided fixes all lie within the radius of the first (the anchor),
+so a new ping that is within the radius and the gap just extends the run, without
+scanning it again. Only a ping that breaks the run sends it back through `stay_points`:
 
 ```python
 def process_element(self, value, ctx):
-    ...  # drop a ping without a valid position, or behind fixes already decided on
+    ...  # drop a ping without a valid position, or at or behind the watermark
     self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
     ctx.timer_service().register_event_time_timer(value.ts)
     # When this ping can no longer be extended, if it is still the newest.
     ctx.timer_service().register_event_time_timer(value.ts + max_gap + 1)
 
 def on_timer(self, timestamp, ctx):
-    undecided = self.undecided.value() + [pings due by `timestamp`, in time order]
-    stays, rest = dggs_stream.stay_points(table_of(undecided), 40, 60_000, time="ts",
-                                          max_gap=max_gap, resolution=9, pending=True)
-    if timestamp > newest + max_gap:  # no later ping can join: decide the rest too
-        stays += dggs_stream.stay_points(rest, ...)
-    ...  # emit stays; keep `rest` (or nothing) as undecided
+    due = [pings due by `timestamp`, in time order]
+    k = self._extending(anchor, last, due)  # within the gap, and the radius of the anchor
+    self.run.add_all(due[:k])               # list state: appending is cheap
+    if due[k:]:                             # the run ended: decide what can be
+        stays, rest = dggs_stream.stay_points(table_of(self.run + due[k:]), 40, 60_000,
+                                              time="ts", max_gap=max_gap, resolution=9,
+                                              pending=True)
+        self.run.update(rest)
+    if timestamp > newest + max_gap:        # no later ping can join: decide the rest too
+        stays += dggs_stream.stay_points(table_of(self.run), ...)
+    ...  # emit stays
 ```
+
+`_extending` tests the radius with `stay_points` itself, on two-fix tracks
+[anchor, ping], so the operator and a batch run agree to the last bit. A ping at or behind
+the watermark is dropped: the fixes before it are decided and their stays may already be
+out, so a late ping inside a closed gap must not start a stay of its own.
 
 The second timer matters. Without it, a device's last stay would wait for its next ping,
 possibly hours later. The state per device is bounded by its longest stay plus the

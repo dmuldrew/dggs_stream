@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 import sys
+from collections import Counter
 from typing import Iterable, Sequence
 
 import pyarrow as pa
@@ -44,7 +45,11 @@ from pyflink.datastream import (
     ProcessWindowFunction,
     StreamExecutionEnvironment,
 )
-from pyflink.datastream.state import MapStateDescriptor, ValueStateDescriptor
+from pyflink.datastream.state import (
+    ListStateDescriptor,
+    MapStateDescriptor,
+    ValueStateDescriptor,
+)
 from pyflink.datastream.window import TumblingEventTimeWindows
 from pyflink.table import DataTypes, StreamTableEnvironment
 from pyflink.table.udf import ScalarFunction, udf, udtf
@@ -439,12 +444,16 @@ class StayPoints(KeyedProcessFunction):
     """
     One device's pings → where it stopped (`stay_points`).
 
-    Pings wait in state until the watermark passes them, then join the device's
-    undecided fixes: `stay_points(..., pending=True)` emits the stays it can decide and
-    hands back the fixes a later ping could still extend, which stay in state. Once the
-    watermark is more than `max_gap` past the newest fix, no later ping can extend them,
-    so they are decided too. A ping behind one already decided, or without a valid
-    position, is dropped. The stays add up to `stay_points` over the whole track.
+    Pings wait in state until the watermark passes them, then join the device's open run:
+    the fixes `stay_points(..., pending=True)` left undecided, which all lie within the
+    radius of the first (the anchor) and are joined by gaps of at most `max_gap`. A ping
+    that keeps to both just extends the run, checked against the anchor alone. One that
+    breaks it ends the run, and only then is the run scanned again with the new pings, to
+    emit what can be decided. Once the watermark is more than `max_gap` past the newest
+    fix, no later ping can extend the run, so it is decided too. A ping at or behind the
+    watermark, or without a valid position, is dropped: the fixes before the watermark
+    are decided and their stays may be out. The stays add up to `stay_points` over the
+    whole track.
     """
 
     def __init__(self, radius_m: float, min_duration_ms: float, max_gap_ms: float,
@@ -458,17 +467,22 @@ class StayPoints(KeyedProcessFunction):
         self.pending = runtime_context.get_map_state(
             MapStateDescriptor("pending", Types.LONG(), Types.PICKLED_BYTE_ARRAY())
         )
-        self.undecided = runtime_context.get_state(
-            ValueStateDescriptor("undecided", Types.PICKLED_BYTE_ARRAY())
+        # The open run, oldest first: appended to as it grows, rewritten when it ends.
+        self.run = runtime_context.get_list_state(
+            ListStateDescriptor("run", Types.PICKLED_BYTE_ARRAY())
         )
-        self.newest = runtime_context.get_state(ValueStateDescriptor("newest", Types.LONG()))
+        self.anchor = runtime_context.get_state(
+            ValueStateDescriptor("anchor", Types.PICKLED_BYTE_ARRAY())
+        )
+        self.last = runtime_context.get_state(
+            ValueStateDescriptor("last", Types.PICKLED_BYTE_ARRAY())
+        )
 
     def process_element(self, value, ctx):
         if not _valid_position(value.lon, value.lat):
             return
-        newest = self.newest.value()
-        if newest is not None and value.ts < newest:
-            return  # behind fixes already decided on
+        if value.ts <= ctx.timer_service().current_watermark():
+            return  # late: the fixes up to the watermark are decided
         waiting = self.pending.get(value.ts) or []
         self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
         timers = ctx.timer_service()
@@ -483,22 +497,54 @@ class StayPoints(KeyedProcessFunction):
         )
         return out if pending else (out, None)
 
+    def _extending(self, anchor, last, fixes) -> int:
+        """How many of `fixes` (in time order) extend the run from `anchor` to `last`."""
+        max_gap = math.floor(self.max_gap_ms)  # as stay_points compares whole ticks
+        prev, joined = last[0], 0
+        for f in fixes:
+            if f[0] - prev > max_gap:
+                break
+            prev, joined = f[0], joined + 1
+        if not joined:
+            return 0
+        # Within the radius of the anchor, by stay_points' own test: as a two-fix track
+        # [anchor, fix], a fix within the radius leaves both undecided.
+        pairs = _fix_table([p for f in fixes[:joined] for p in (anchor, f)]).append_column(
+            "pair", pa.array([i // 2 for i in range(2 * joined)], pa.int64())
+        )
+        _, open_rows = dggs_stream.stay_points(pairs, self.radius_m, 0, time="ts",
+                                               track="pair", pending=True)
+        rows_left = Counter(open_rows.column("pair").to_pylist())
+        extending = 0
+        while extending < joined and rows_left[extending] == 2:
+            extending += 1
+        return extending
+
     def on_timer(self, timestamp, ctx):
-        due = sorted(ts for ts in self.pending.keys() if ts <= timestamp)
-        undecided = self.undecided.value() or []
+        due = []
+        for ts in sorted(ts for ts in self.pending.keys() if ts <= timestamp):
+            due.extend(self.pending.get(ts))
+            self.pending.remove(ts)
+        anchor, last = self.anchor.value(), self.last.value()
         stays = []
-        if due:
-            for ts in due:
-                undecided.extend(self.pending.get(ts))
-                self.pending.remove(ts)
-            self.newest.update(due[-1])
-            found, rest = self._stays(undecided, pending=True)
+        if due and anchor is not None:
+            k = self._extending(anchor, last, due)
+            if k:
+                self.run.add_all(due[:k])
+                last, due = due[k - 1], due[k:]
+        if due:  # the run (if any) has ended: decide what can be
+            fixes = (list(self.run.get()) if anchor is not None else []) + due
+            found, rest = self._stays(fixes, pending=True)
             stays.append(found)
-            undecided = list(zip(*(rest.column(c).to_pylist() for c in ("ts", "lon", "lat"))))
-        if undecided and timestamp > self.newest.value() + self.max_gap_ms:
-            stays.append(self._stays(undecided, pending=False)[0])
-            undecided = []
-        self.undecided.update(undecided)
+            run = list(zip(*(rest.column(c).to_pylist() for c in ("ts", "lon", "lat"))))
+            self.run.update(run)
+            anchor, last = run[0], run[-1]
+        if anchor is not None and timestamp > last[0] + self.max_gap_ms:
+            stays.append(self._stays(list(self.run.get()), pending=False)[0])
+            self.run.clear()
+            anchor = last = None
+        self.anchor.update(anchor)
+        self.last.update(last)
         device = ctx.get_current_key()
         for table in stays:
             for row in table.to_pylist():
