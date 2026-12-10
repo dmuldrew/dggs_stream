@@ -15,6 +15,9 @@ PathLike = Union[str, "os.PathLike[str]"]
 _TOP_BINS = 1 << 20
 _BAND_BINS = 1 << 16
 _READ_ROWS = 1 << 16
+# Most bands one level splits its input into, so spill files open at once stay bounded:
+# a larger input takes more levels instead.
+_MAX_BANDS = 128
 
 
 def _parquet_paths(data: Any) -> Optional[List[str]]:
@@ -34,22 +37,46 @@ def _parquet_paths(data: Any) -> Optional[List[str]]:
 
 def _parquet_reader(paths: Sequence[str], columns: Optional[Sequence[str]],
                     batch_size: int) -> Any:
-    """The files' rows, in file and row order, as a RecordBatchReader."""
+    """
+    The files' rows, in file and row order, as a RecordBatchReader. With `columns`, those
+    columns (as the first file has them); without, the columns of every file, unified: a
+    column some files lack is null in their rows. Incompatible types raise.
+    """
     import pyarrow as pa  # type: ignore
     import pyarrow.parquet as pq  # type: ignore
 
     if not paths:
         raise ValueError("no Parquet files to read")
-    schema = pq.read_schema(paths[0])
+    first = pq.read_schema(paths[0])
     if columns is not None:
-        schema = pa.schema([schema.field(c) for c in columns if c in schema.names],
-                           metadata=schema.metadata)
+        schema = pa.schema([first.field(c) for c in columns if c in first.names],
+                           metadata=first.metadata)
+    else:
+        schemas = [first] + [pq.read_schema(p) for p in paths[1:]]
+        try:
+            schema = pa.unify_schemas(schemas)
+        except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
+            raise ValueError(f"the Parquet files' columns do not match: {e}") from e
+        partial = {n for n in schema.names if any(n not in s.names for s in schemas)}
+        schema = pa.schema(
+            [f.with_nullable(True) if f.name in partial else f for f in schema],
+            metadata=first.metadata,
+        )
 
     def batches() -> Iterator[Any]:
         for path in paths:
             with pq.ParquetFile(path) as f:
-                for batch in f.iter_batches(batch_size=batch_size, columns=schema.names):
-                    yield batch
+                names = [n for n in schema.names if n in f.schema_arrow.names]
+                for batch in f.iter_batches(batch_size=batch_size, columns=names):
+                    yield pa.RecordBatch.from_arrays(
+                        [
+                            batch.column(field.name).cast(field.type)
+                            if field.name in names
+                            else pa.nulls(batch.num_rows, field.type)
+                            for field in schema
+                        ],
+                        schema=schema,
+                    )
 
     return pa.RecordBatchReader.from_batches(schema, batches())
 
@@ -102,12 +129,16 @@ def parquet_point_order(points: Union[PathLike, Sequence[PathLike]], lat: str = 
 
 
 class _Output:
-    """Batches written to `writer` in row groups of `rows` rows."""
+    """
+    Batches written to `writer` in row groups of `rows` rows, or fewer where buffering
+    that many would take more than `max_bytes` (wide rows).
+    """
 
-    def __init__(self, writer: Any, rows: int) -> None:
-        self.writer, self.rows = writer, rows
+    def __init__(self, writer: Any, rows: int, max_bytes: int) -> None:
+        self.writer, self.rows, self.max_bytes = writer, rows, max_bytes
         self.buffer: List[Any] = []
         self.buffered = 0
+        self.buffered_bytes = 0
         self.written = 0
 
     def write(self, table: Any) -> None:
@@ -117,13 +148,17 @@ class _Output:
             return
         self.buffer.append(table)
         self.buffered += table.num_rows
-        if self.buffered >= self.rows:
+        self.buffered_bytes += table.nbytes
+        if self.buffered_bytes >= self.max_bytes:
+            self.close()
+        elif self.buffered >= self.rows:
             whole = pa.concat_tables(self.buffer)
             cut = (self.buffered // self.rows) * self.rows
             self.writer.write_table(whole.slice(0, cut), row_group_size=self.rows)
             self.written += cut
             rest = whole.slice(cut)
-            self.buffer, self.buffered = ([rest] if rest.num_rows else []), rest.num_rows
+            self.buffer = [rest] if rest.num_rows else []
+            self.buffered, self.buffered_bytes = rest.num_rows, rest.nbytes
 
     def close(self) -> None:
         import pyarrow as pa  # type: ignore
@@ -131,7 +166,7 @@ class _Output:
         if self.buffered:
             self.writer.write_table(pa.concat_tables(self.buffer), row_group_size=self.rows)
             self.written += self.buffered
-        self.buffer, self.buffered = [], 0
+        self.buffer, self.buffered, self.buffered_bytes = [], 0, 0
 
 
 class _Sorter:
@@ -140,6 +175,7 @@ class _Sorter:
         self.spilled_bytes = 0
         self.levels = 0
         self.files = 0
+        self.peak_open = 0  # spill files open at once
 
     def latitudes(self, batch: Any) -> Any:
         """`lat` as float64, NaN where null."""
@@ -223,17 +259,25 @@ class _Sorter:
             return 0
 
         # Bands of consecutive bins, north first, of at most half the budget each (one
-        # bin may exceed it, and is split again below), so a band sorts within budget.
+        # bin may exceed it, and is split again below), so a band sorts within budget;
+        # at most `_MAX_BANDS` of them, larger ones being split again at the next level.
         per_row = nbytes / max(rows, 1)
+        target = max(self.budget / 2, counts.sum() * per_row / _MAX_BANDS)
         band_of_bin = np.empty(bins, dtype=np.int64)
-        band, size = 0, 0.0
-        for b in np.flatnonzero(counts):
-            weight = counts[b] * per_row
-            if size and size + weight > self.budget / 2:
-                band, size = band + 1, 0.0
-            band_of_bin[b] = band
-            size += weight
-        bands = band + 1
+        while True:
+            band, size = 0, 0.0
+            for b in np.flatnonzero(counts):
+                weight = counts[b] * per_row
+                if size and size + weight > target:
+                    band, size = band + 1, 0.0
+                band_of_bin[b] = band
+                size += weight
+            bands = band + 1
+            # A bin larger than the target is a band of its own, so the grouping can
+            # exceed the bound; larger bands then.
+            if bands <= _MAX_BANDS:
+                break
+            target *= 2
 
         # Pass 2: each row to its band's spill file; rows without a finite latitude to
         # their own, written last.
@@ -260,6 +304,7 @@ class _Sorter:
                     band_hi[band] = max(band_hi[band], lat[a:b].max())
                 if band not in writers:
                     writers[band] = self.spill(f"{prefix}{band}.parquet")
+                    self.peak_open = max(self.peak_open, len(writers))
                 writers[band].write_table(table.slice(a, b - a))
         for w in writers.values():
             w.close()
@@ -312,15 +357,19 @@ def sort_points(
     `points` is a Parquet file, a directory of `*.parquet` files (read in name order), a
     list of files, or a PyArrow Table. Every column is kept, with the schema's metadata
     (GeoParquet's `geo` included). Points with equal latitudes keep their input order;
-    rows without a finite `lat` (null, NaN, infinite) come last. Row groups have
-    `row_group_size` rows and, with pyarrow 15 or later, declare the sort order, which
-    `parquet_point_order` reads.
+    rows without a finite `lat` (null, NaN, infinite) come last. Several files are read
+    with their columns unified (a column some lack is null in their rows). Row groups
+    have at most `row_group_size` rows (fewer where that many would take more than a
+    quarter of `memory_mb`) and, with pyarrow 15 or later, declare the sort order, which
+    `parquet_point_order` reads. `destination` is written whole or not at all: it is
+    replaced only once the sort succeeds.
 
     Inputs larger than `memory_mb` are sorted out of core: rows are split into latitude
     bands of about half that size, in spill files under `temp_dir` (the system's
     temporary directory by default), and each band is sorted in memory, split again if
-    one latitude bin alone is too large. Each level reads its input twice; the spill
-    files take about the size of the input on disk. Memory use is about `memory_mb`.
+    one latitude bin alone is too large. A level opens at most 128 spill files; larger
+    inputs take more levels. Each level reads its input twice; the spill files take
+    about the size of the input on disk. Memory use is about `memory_mb`.
 
     Returns counts: `rows`, `invalid_rows` (without a finite latitude), `row_groups`,
     `spilled_bytes` and `levels` (sorting passes, 1 when the input fit in memory).
@@ -360,8 +409,9 @@ def sort_points(
             or pa.types.is_decimal(lat_type)):
         raise ValueError(f"column {lat!r} must be numeric, got {lat_type}")
     destination = str(destination)
-    if paths is not None and any(os.path.abspath(p) == os.path.abspath(destination)
-                                 for p in paths):
+    if paths is not None and os.path.exists(destination) and any(
+        os.path.exists(p) and os.path.samefile(p, destination) for p in paths
+    ):
         raise ValueError("destination must not be one of the input files")
 
     options: Dict[str, Any] = {}
@@ -369,15 +419,24 @@ def sort_points(
     if sorting is not None:
         leaf = sum(_leaves(schema.field(i).type) for i in range(schema.names.index(lat)))
         options["sorting_columns"] = [sorting(leaf, descending=True, nulls_first=False)]
+    budget = memory_mb * (1 << 20)
     work = tempfile.mkdtemp(prefix="dggs_sort_", dir=None if temp_dir is None else str(temp_dir))
+    # Written beside the destination and moved over it only once complete, so a failed
+    # sort leaves any earlier file (or a file the destination links to) untouched.
+    fd, partial = tempfile.mkstemp(prefix=f".{os.path.basename(destination)}.",
+                                   suffix=".tmp", dir=os.path.dirname(destination) or ".")
+    os.close(fd)
     try:
-        with pq.ParquetWriter(destination, schema, **options) as writer:
-            out = _Output(writer, row_group_size)
-            sorter = _Sorter(schema, lat, memory_mb * (1 << 20), work)
+        with pq.ParquetWriter(partial, schema, **options) as writer:
+            out = _Output(writer, row_group_size, budget // 4)
+            sorter = _Sorter(schema, lat, budget, work)
             invalid = sorter.sort(read, -90.0, 90.0, True, out)
             out.close()
+        os.replace(partial, destination)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        if os.path.exists(partial):
+            os.remove(partial)
     return {
         "rows": out.written,
         "invalid_rows": invalid,

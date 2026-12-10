@@ -186,3 +186,95 @@ def test_errors(tmp_path):
     with pytest.raises(TypeError, match="more than once"):
         sort_points(t.to_reader(), tmp_path / "o.parquet")
     assert os.path.exists(src)
+
+
+def test_a_failed_sort_leaves_the_destination(tmp_path, monkeypatch):
+    from dggs_stream import _sorting
+
+    t = points(5_000, invalid=False)
+    src, dst = tmp_path / "in.parquet", tmp_path / "out.parquet"
+    pq.write_table(t, src)
+    dst.write_bytes(b"earlier output")
+
+    def fail(*args, **kwargs):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(_sorting._Sorter, "sort_in_memory", fail)
+    with pytest.raises(OSError, match="disk went away"):
+        sort_points(src, dst)
+    assert dst.read_bytes() == b"earlier output"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.parquet", "out.parquet"]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_destination_linked_to_an_input_is_refused(tmp_path):
+    t = points(1_000, invalid=False)
+    src, link = tmp_path / "in.parquet", tmp_path / "link.parquet"
+    pq.write_table(t, src)
+    try:
+        os.symlink(src, link)
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    with pytest.raises(ValueError, match="must not be one of the input"):
+        sort_points(src, link)
+    assert pq.read_table(src).equals(t)
+
+
+def test_columns_of_every_file_are_kept(tmp_path):
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    pq.write_table(pa.table({"lat": [10.0, 30.0], "lon": [1.0, 2.0]}), parts / "a.parquet")
+    pq.write_table(
+        pa.table({"lat": [20.0, 40.0], "lon": [3.0, 4.0], "accuracy": [5.0, 6.0]}),
+        parts / "b.parquet",
+    )
+    out = tmp_path / "out.parquet"
+    sort_points(parts, out)
+    got = pq.read_table(out)
+    assert got.column_names == ["lat", "lon", "accuracy"]
+    assert got.column("lat").to_pylist() == [40.0, 30.0, 20.0, 10.0]
+    assert got.column("accuracy").to_pylist() == [6.0, None, 5.0, None]
+    pq.write_table(pa.table({"lat": [1.0], "lon": ["x"]}), parts / "c.parquet")
+    with pytest.raises(ValueError, match="columns do not match"):
+        sort_points(parts, out)
+
+
+def test_spill_files_open_at_once_are_bounded(tmp_path, monkeypatch):
+    from dggs_stream import _sorting
+
+    sorters = []
+    real = _sorting._Sorter
+
+    class Watched(real):
+        def __init__(self, *args):
+            super().__init__(*args)
+            sorters.append(self)
+
+    monkeypatch.setattr(_sorting, "_Sorter", Watched)
+    monkeypatch.setattr(_sorting, "_MAX_BANDS", 4)
+    t = points(200_000, seed=6)
+    src, dst = tmp_path / "in.parquet", tmp_path / "out.parquet"
+    pq.write_table(t, src)
+    stats = sort_points(src, dst, memory_mb=1)
+    check_sorted(dst, t)
+    # Four bands and the rows without a finite latitude, at any level.
+    assert sorters[0].peak_open <= 5
+    assert sorters[0].files > 5 and stats["levels"] > 2
+
+
+def test_wide_rows_make_smaller_row_groups(tmp_path):
+    n = 2_000
+    t = pa.table(
+        {
+            "lat": pa.array(np.linspace(80, -80, n)[::-1].copy()),
+            "payload": pa.array([bytes(4_096)] * n, pa.binary()),
+        }
+    )
+    src, dst = tmp_path / "in.parquet", tmp_path / "out.parquet"
+    pq.write_table(t, src)
+    sort_points(src, dst, memory_mb=1)
+    meta = pq.ParquetFile(dst).metadata
+    sizes = [meta.row_group(i).num_rows for i in range(meta.num_row_groups)]
+    assert sum(sizes) == n
+    # A quarter of 1 MiB holds about 64 rows of 4 KiB, not the 131,072 asked for.
+    assert max(sizes) <= 128, sizes

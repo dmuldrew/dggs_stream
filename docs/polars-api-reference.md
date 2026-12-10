@@ -633,11 +633,16 @@ every cell at once.
 
 `points` is a Parquet file, a directory of `*.parquet` files (read in name order), a list
 of files, or a PyArrow Table. It is read more than once, so a stream is refused. Every
-column is kept, with the schema's metadata (GeoParquet's `geo` included). Points with
-equal latitudes keep their input order, and rows without a finite `lat` (null, NaN,
-infinite) come last, where scans skip them. Row groups hold `row_group_size` rows. With
-pyarrow 15 or later, they also declare the sort order (Parquet `sorting_columns`), which
-[`parquet_point_order`](#parquet_point_order) reads.
+column is kept, with the schema's metadata (GeoParquet's `geo` included). The columns of
+several files are unified: a column some files lack is null in their rows, and
+incompatible types raise. Points with equal latitudes keep their input order, and rows
+without a finite `lat` (null, NaN, infinite) come last, where scans skip them. Row groups
+hold at most `row_group_size` rows, fewer where that many would take more than a quarter
+of `memory_mb` (wide rows). With pyarrow 15 or later, they also declare the sort order
+(Parquet `sorting_columns`), which [`parquet_point_order`](#parquet_point_order) reads.
+`destination` is written beside its final name and replaced only once the sort succeeds,
+so a failed sort leaves an earlier file in place. A destination that is (or links to) an
+input file is refused.
 
 Input larger than `memory_mb` is sorted out of core:
 
@@ -647,6 +652,9 @@ Input larger than `memory_mb` is sorted out of core:
    default).
 3. Each band is sorted in memory, from north to south. A band still too large (one bin
    alone, such as a city centre) is split again over its own range.
+
+A level writes at most 128 bands, so it keeps at most 129 spill files open (with one for
+rows without a finite latitude); larger inputs take more levels.
 
 The spill files take about the input's size on disk and are removed at the end. Memory
 use is about `memory_mb`.
