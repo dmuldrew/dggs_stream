@@ -239,7 +239,10 @@ mod tests {
         image.rows_per_strip(32).unwrap();
         let encoder = image.encoder();
         encoder
-            .write_tag(Tag::ModelTiepointTag, &[0.0, 0.0, 0.0, -122.0, 38.0, 0.0][..])
+            .write_tag(
+                Tag::ModelTiepointTag,
+                &[0.0, 0.0, 0.0, -122.0, 38.0, 0.0][..],
+            )
             .unwrap();
         encoder
             .write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])

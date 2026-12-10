@@ -48,6 +48,10 @@ const PARALLEL_MIN_POINTS: usize = 4096;
 /// a batch takes however many points, resolutions and samples it has.
 const WINDOW_SHARES: usize = 1 << 20;
 
+/// Shares applied between checks of the cell maps' memory, so a window of many distinct
+/// cells spills as it goes rather than after it.
+const BUDGET_CHECK_SHARES: usize = 1024;
+
 /// Most encoded state bytes in one batch of partial output: half of what Arrow's `i32`
 /// offsets can address.
 const PARTIAL_BATCH_BYTES: usize = 1 << 30;
@@ -296,6 +300,8 @@ struct CellMaps<A: SpillAccumulator> {
     done: Vec<(usize, u64, A)>,
     /// Bytes the maps may take together before the largest is spilled.
     map_budget: usize,
+    /// The most bytes the maps were seen to take, checked as cells are updated.
+    peak_map_bytes: usize,
     /// At the end: the slot being read out, and its cells in id order.
     finishing: Option<(usize, FinalCells<A>)>,
     /// At the end: the next slot to read out.
@@ -328,6 +334,7 @@ impl<A: SpillAccumulator> CellMaps<A> {
                 .collect(),
             done: Vec::new(),
             map_budget: budget / 2,
+            peak_map_bytes: 0,
             finishing: None,
             next_slot: 0,
         }
@@ -364,13 +371,19 @@ impl<A: SpillAccumulator> CellMaps<A> {
         self.maps[slot].update_deferred(cell, new, update)
     }
 
+    /// Whether the maps take more than their budget (recording the most seen).
+    fn over_budget(&mut self) -> bool {
+        let total: usize = self.maps.iter().map(|m| m.estimated_bytes()).sum();
+        self.peak_map_bytes = self.peak_map_bytes.max(total);
+        total > self.map_budget
+    }
+
     /// While the maps take more than their budget, write the largest to a spill run. A
     /// spilled resolution completes no cell before the end, since a cell may have part of
     /// its state on disk.
     fn spill_over_budget(&mut self) -> Result<()> {
         loop {
-            let total: usize = self.maps.iter().map(|m| m.estimated_bytes()).sum();
-            if total <= self.map_budget {
+            if !self.over_budget() {
                 return Ok(());
             }
             let Some(slot) = (0..self.maps.len())
@@ -568,6 +581,13 @@ impl PointAggregator {
         with_cells!(&self.cells, c => c.spill_bytes())
     }
 
+    /// The most bytes the open cells' maps were seen to take (checked every
+    /// [`BUDGET_CHECK_SHARES`] shares and after each window).
+    #[cfg(test)]
+    fn peak_map_bytes(&self) -> usize {
+        with_cells!(&self.cells, c => c.peak_map_bytes)
+    }
+
     /// The most cells open at once so far.
     pub fn peak_cell_count(&self) -> usize {
         self.peak_open
@@ -650,6 +670,7 @@ impl PointAggregator {
         let mut placed = 0u64;
         // Cells created in the current window, keyed after it.
         let mut new_cells: Vec<(usize, u64)> = Vec::new();
+        let mut unchecked = 0;
         let mut start = 0;
         while start < n {
             let end = (start + window).min(n);
@@ -693,6 +714,18 @@ impl PointAggregator {
                 };
                 if is_new {
                     new_cells.push((share.slot, share.cell));
+                }
+                unchecked += 1;
+                if unchecked == BUDGET_CHECK_SHARES {
+                    unchecked = 0;
+                    let horizon = self.horizon;
+                    with_cells!(&mut self.cells, c => {
+                        if c.over_budget() {
+                            // Key the window's new cells first: a spill takes a map's keys too.
+                            key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
+                            c.spill_over_budget()?;
+                        }
+                    });
                 }
             }
             let horizon = self.horizon;
@@ -1926,6 +1959,28 @@ mod tests {
         );
         assert_same_rows(&rows(&spilled), &rows(&memory));
         assert_eq!(agg.cell_count(), 0);
+    }
+
+    #[test]
+    fn one_large_batch_of_distinct_cells_stays_within_the_budget() {
+        // 200,000 scattered points at H3 resolution 12 are nearly all distinct cells: far
+        // more than the 512 KiB the maps may take, in one batch and one window.
+        let mut config = PointsConfig::new(GridKind::H3, vec![12]);
+        config.aggregation_budget_bytes = 1 << 30;
+        let batches = scattered_batches(200_000, 200_000);
+        assert_eq!(batches.len(), 1);
+        let (want, _) = run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        config.aggregation_budget_bytes = 1 << 20;
+        let (got, agg) = run_source(config, batches, PointOrder::Unordered).unwrap();
+        let budget = 1 << 19;
+        let peak = agg.peak_map_bytes();
+        assert!(agg.spill_run_count() > 1, "{} runs", agg.spill_run_count());
+        // Within a check interval's cells and a hash table's growth of the budget.
+        assert!(
+            peak < 2 * budget,
+            "peak {peak} bytes for a {budget} byte budget"
+        );
+        assert_same_rows(&rows(&got), &rows(&want));
     }
 
     #[test]
