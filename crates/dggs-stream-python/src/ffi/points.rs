@@ -8,7 +8,8 @@ use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
 use dggs_stream_core::columnar::{ArrowArrayStream, ArrowStreamBatches, ColumnSchema};
 use dggs_stream_core::error::{catch_unwind_or, DggsStreamError, Result};
 use dggs_stream_core::points::{
-    AccuracyModel, PointAggregator, PointKind, PointsConfig, MAX_ACCURACY_SAMPLES,
+    point_shares_batch, point_shares_schema, AccuracyModel, PointAggregator, PointKind,
+    PointsConfig, MAX_ACCURACY_SAMPLES,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
 use dggs_stream_core::source::{PointBatches, PointOrder};
@@ -28,7 +29,35 @@ struct PointOptions {
     columns: Option<Vec<String>>,
 }
 
+/// Options `points_to_cells` takes.
+const SCAN_OPTIONS: &[&str] = &[
+    "grid",
+    "resolutions",
+    "kind",
+    "quantiles",
+    "min_count",
+    "columns",
+    "accuracy_model",
+    "accuracy_samples",
+    "max_accuracy",
+    "order",
+    "partial",
+];
+
+/// Options `point_shares` takes.
+const SHARE_OPTIONS: &[&str] = &[
+    "grid",
+    "resolutions",
+    "accuracy_model",
+    "accuracy_samples",
+    "max_accuracy",
+];
+
 fn parse_options(json: Option<&str>) -> Result<PointOptions> {
+    parse_options_for(json, SCAN_OPTIONS, "points_to_cells")
+}
+
+fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<PointOptions> {
     let value: Value = match json {
         Some(s) => serde_json::from_str(s).map_err(|e| invalid(format!("invalid options: {e}")))?,
         None => Value::Object(Default::default()),
@@ -36,20 +65,8 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid("options must be a JSON object"))?;
-    const KNOWN: [&str; 10] = [
-        "grid",
-        "resolutions",
-        "kind",
-        "quantiles",
-        "min_count",
-        "columns",
-        "accuracy_model",
-        "accuracy_samples",
-        "max_accuracy",
-        "order",
-    ];
-    if let Some(key) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
-        return Err(invalid(format!("unknown points_to_cells option '{key}'")));
+    if let Some(key) = obj.keys().find(|k| !known.contains(&k.as_str())) {
+        return Err(invalid(format!("unknown {what} option '{key}'")));
     }
     let text = |key: &str| -> Result<Option<String>> {
         match obj.get(key) {
@@ -129,6 +146,11 @@ fn parse_options(json: Option<&str>) -> Result<PointOptions> {
             v.as_f64()
                 .ok_or_else(|| invalid("'max_accuracy' must be a number"))?,
         ),
+    };
+    config.partial = match obj.get("partial") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(invalid("'partial' must be true or false")),
     };
     let order = match text("order")? {
         None => PointOrder::Unordered,
@@ -212,10 +234,7 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
                         .collect::<Result<Vec<_>>>()?,
                 ),
             };
-            let schema = Arc::new(match &projection {
-                None => full,
-                Some(indices) => full.project(indices)?,
-            });
+            let schema = Arc::new(aggregator.output_schema(projection.as_deref())?);
             let source = PointBatches::new(owned.into_batches()?, order);
             Ok(Box::into_raw(Box::new(PyPointsReader {
                 aggregator,
@@ -332,6 +351,58 @@ pub unsafe extern "C" fn dggs_stream_py_points_free(reader: *mut PyPointsReader)
     }
 }
 
+/// The cells each point of `input` falls in: one row per (point, resolution, cell) with the
+/// fraction of the point in the cell, before any aggregation (`point_shares`).
+///
+/// `input` is an `ArrowArrayStream` of Float64 columns `lon` and `lat` and optionally
+/// `accuracy` (metres). It is moved: on return the caller's struct is marked released,
+/// whatever the outcome. `options` is a JSON object with `resolutions` (required), `grid`,
+/// `accuracy_model`, `accuracy_samples` and `max_accuracy`. Returns a stream (free with
+/// `dggs_stream_py_free_arrow_stream`) of one batch per input batch, with columns `point`
+/// (the row's index in the whole input), `resolution`, the grid's index column and
+/// `fraction`, in point, resolution and cell order. Points with an invalid coordinate or a
+/// radius above `max_accuracy` have no rows.
+///
+/// # Safety
+/// `input` must be null or point to a valid `ArrowArrayStream`; `options` must be NULL or
+/// NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_point_shares(
+    input: *mut ArrowArrayStream,
+    options: *const c_char,
+    out_err: *mut *mut c_char,
+) -> *mut ArrowArrayStream {
+    // SAFETY: as for `dggs_stream_py_points_open`: the stream is moved out of `input` and
+    // released once, by the iterator that takes it.
+    unsafe {
+        if input.is_null() {
+            set_c_err(out_err, "input stream is NULL");
+            return ptr::null_mut();
+        }
+        let owned = ptr::read(input);
+        (*input).release = None;
+        let options = opt_cstr(options);
+        ffi_call("point_shares", out_err, move || {
+            let PointOptions { config, .. } =
+                parse_options_for(options.as_deref(), SHARE_OPTIONS, "point_shares")?;
+            let schema = point_shares_schema(config.grid);
+            let mut offset = 0u64;
+            let mut out = Vec::new();
+            for batch in owned.into_batches()? {
+                let batch = batch?;
+                let rows = batch.num_rows as u64;
+                out.push(point_shares_batch(&config, &batch)?.into_batch(config.grid, offset)?);
+                offset += rows;
+            }
+            Ok(Box::into_raw(Box::new(ArrowArrayStream::from_iterator(
+                schema,
+                out.into_iter().map(Ok),
+            ))))
+        })
+        .unwrap_or(ptr::null_mut())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +433,15 @@ mod tests {
         assert_eq!(ordered.order, PointOrder::NorthToSouth);
         assert_eq!(ordered.config.max_accuracy, Some(250.0));
         assert!(parse_options(Some(r#"{"resolutions":"5","order":"south"}"#)).is_err());
+        assert!(
+            parse_options(Some(r#"{"resolutions":"5","partial":true}"#))
+                .unwrap()
+                .config
+                .partial
+        );
+        assert!(parse_options(Some(r#"{"resolutions":"5","partial":1}"#)).is_err());
+        let shares = r#"{"resolutions":"5","kind":"categorical"}"#;
+        assert!(parse_options_for(Some(shares), SHARE_OPTIONS, "point_shares").is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_samples":0}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_model":"box"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","bogus":1}"#)).is_err());

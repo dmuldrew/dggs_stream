@@ -238,6 +238,9 @@ def _get_lib() -> ctypes.CDLL:
         lib.dggs_stream_py_points_stats.restype = None
         lib.dggs_stream_py_points_free.argtypes = [ctypes.c_void_p]
         lib.dggs_stream_py_points_free.restype = None
+    if hasattr(lib, "dggs_stream_py_point_shares"):
+        lib.dggs_stream_py_point_shares.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
+        lib.dggs_stream_py_point_shares.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_profile_scan_v2"):
         lib.dggs_stream_py_profile_scan_v2.argtypes = [
             ctypes.c_char_p,

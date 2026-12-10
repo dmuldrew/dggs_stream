@@ -35,6 +35,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`raster_to_pmtiles(input_path, output_path, resolutions=8, ...)`](#raster_to_pmtiles) | `int` | Stream a raster straight to a PMTiles v3 vector archive |
 | [`parquet_to_pmtiles(parquet_path, output_path, *, cell_column=None, grid=None)`](#parquet_to_pmtiles) | `int` | Transcode any cell-indexed Parquet file to a PMTiles v3 vector archive |
 | [`points_to_cells(points, resolutions, *, lon="lon", lat="lat", ...)`](#points_to_cells) | `pa.Table`, or `PointCellsReader` with `stream=True` | Aggregate WGS84 point events onto cells, in the raster scans' schema |
+| [`point_shares(points, resolutions, *, lon="lon", lat="lat", ...)`](#point_shares) | `pa.Table` | Each point's cells and fractions, before aggregation |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -483,7 +484,7 @@ points_to_cells(
     points, resolutions, *, lon="lon", lat="lat", value=None, weight=None,
     accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
-    batch_size=1_000_000, stream=False,
+    batch_size=1_000_000, stream=False, partial=False,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -509,6 +510,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `columns` | Output columns to keep, in order |
 | `batch_size` | Rows per batch when `points` is a table |
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
+| `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
@@ -569,6 +571,78 @@ cells = points_to_cells(sorted_pings, 9, order="north_to_south", stream=True)
 with pq.ParquetWriter("footfall.parquet", cells.schema) as writer:
     for batch in cells:
         writer.write_batch(batch)
+```
+
+### Merging partial runs
+
+With `partial=True`, each row also holds the cell's state in a `partial_state` column, in
+the format of partitioned raster scans. Runs over different parts of the points (windows
+on parallel workers, Spark tasks, days of a backfill) then combine with `merge_partials`
+into exactly the table one run over all of them gives, up to floating-point summation
+order. Quantile sketches and categorical counts merge as well. Filters such as
+`min_count` apply to merged cells only, which matters for a k-anonymity threshold: a cell
+too small in every part can pass once merged, and must not be dropped before.
+
+```python
+import pyarrow as pa
+from dggs_stream import merge_partials, points_to_cells
+
+pings = pa.table({
+    "lon": [2.3522, 2.3525, 2.3530, 2.3528],
+    "lat": [48.8566, 48.8568, 48.8570, 48.8569],
+    "dwell_s": [30.0, 120.0, 45.0, 60.0],
+})
+# Each worker aggregates its own share of the points...
+parts = [
+    points_to_cells(share, 9, value="dwell_s", quantiles="p50", partial=True)
+    for share in (pings.slice(0, 2), pings.slice(2))
+]
+# ...and one merge gives the final cells, with the threshold applied after merging.
+cells = merge_partials(parts, quantiles="p50", min_count=3)
+```
+
+Pass `merge_partials` the scan's `quantiles`, filters and grid; whether the states are
+continuous or categorical is read from the states themselves.
+
+---
+
+## `point_shares`
+
+```python
+point_shares(
+    points, resolutions, *, lon="lon", lat="lat", accuracy=None, accuracy_model="disk",
+    accuracy_samples=32, max_accuracy=None, grid="h3", keep=None, batch_size=1_000_000,
+) -> pa.Table
+```
+
+The cells each point falls in, before any aggregation: one row per point, resolution and
+cell with the `fraction` of the point in the cell. This is what `points_to_cells` adds to
+each cell, as rows, for engines that keep their own state, such as a stream processor's
+windows. Grouped by cell (and window), `sum(fraction)` is `points_to_cells`' `count`, and
+`sum(fraction * value)` its `sum`.
+
+A point placed at its coordinate has one row per resolution with fraction 1, the cell
+`lonlat_to_cell` gives. A point with an `accuracy` radius is spread as in
+`points_to_cells`, over rows whose fractions sum to 1 per resolution. Points with an
+invalid coordinate or a radius above `max_accuracy` have no rows.
+
+The table holds the `keep` columns of each point's input row, then `point` (the row's
+index in `points`), `resolution`, the grid's index column and `fraction`, ordered by point,
+resolution and cell. `points` takes the same inputs as `points_to_cells`, and the other
+parameters mean the same.
+
+```python
+import pyarrow as pa
+from dggs_stream import point_shares
+
+pings = pa.table({
+    "device": ["a", "b"],
+    "lon": [2.3522, 2.3530],
+    "lat": [48.8566, 48.8570],
+    "acc_m": [80.0, None],
+})
+rows = point_shares(pings, 10, accuracy="acc_m", keep=["device"])
+visits = rows.group_by(["h3_index"]).aggregate([("fraction", "sum")])
 ```
 
 ---

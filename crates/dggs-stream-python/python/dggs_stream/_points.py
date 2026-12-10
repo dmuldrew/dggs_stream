@@ -177,6 +177,7 @@ def points_to_cells(
     columns: Optional[Sequence[str]] = None,
     batch_size: int = 1_000_000,
     stream: bool = False,
+    partial: bool = False,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -220,6 +221,12 @@ def points_to_cells(
     then grows with the number of distinct cells, not of points. Returns a
     PyArrow Table sorted by resolution and cell ID; with `order`, its record batches are
     the groups of cells in the order they completed, each sorted so.
+
+    `partial=True` adds a `partial_state` column holding each cell's mergeable state, as
+    partitioned raster scans do, so that runs over parts of the points (windows on parallel
+    workers, say) combine with `merge_partials` into the table a single run over all of them
+    would give. `min_count` then belongs to `merge_partials`, and `columns` must keep the
+    index and `resolution` columns.
 
     `stream=True` returns a `PointCellsReader` instead, which reads `points` only as its
     batches are asked for: with `order`, completed cells reach the caller while the input
@@ -292,6 +299,118 @@ def points_to_cells(
         options["order"] = order
     if columns is not None:
         options["columns"] = list(columns)
+    if partial:
+        options["partial"] = True
 
     cells = PointCellsReader._open(lib, reader, options)
     return cells if stream else cells.read_all()
+
+
+def point_shares(
+    points: Any,
+    resolutions: Union[int, str, Sequence[int]],
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    accuracy: Optional[str] = None,
+    accuracy_model: str = "disk",
+    accuracy_samples: int = 32,
+    max_accuracy: Optional[float] = None,
+    grid: Optional[str] = None,
+    keep: Optional[Sequence[str]] = None,
+    batch_size: int = 1_000_000,
+) -> Any:
+    """
+    The cells each point falls in, before any aggregation: one row per point, resolution
+    and cell, with the `fraction` of the point in the cell.
+
+    This is what `points_to_cells` adds to each cell, as rows, for engines that keep their
+    own state, such as a stream processor's windows: group by cell (and window) and sum
+    `fraction`, or `fraction` times a value. A point placed at its coordinate has one row
+    per resolution with fraction 1; a point with an `accuracy` radius is spread as in
+    `points_to_cells`, over rows whose fractions sum to 1 per resolution. Points with an
+    invalid coordinate or a radius above `max_accuracy` have no rows.
+
+    `points` takes the same inputs as `points_to_cells`. Returns a PyArrow Table with the
+    `keep` columns of each point's row, then `point` (the row's index in `points`),
+    `resolution`, the grid's index column (`h3_index`, ...) and `fraction`, ordered by
+    point, resolution and cell. Requires pyarrow.
+    """
+    import pyarrow as pa  # type: ignore
+
+    lib = _get_lib()
+    if not hasattr(lib, "dggs_stream_py_point_shares"):
+        raise RuntimeError("point_shares requires a newer dggs_stream native library")
+    grid = _normalize_grid(grid)
+    sources = {"lon": lon, "lat": lat}
+    if accuracy is not None:
+        sources["accuracy"] = accuracy
+    keep = list(keep or [])
+    source = _as_batch_reader(points, batch_size)
+    if source is None:
+        source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
+        source = source.to_reader()
+    if len(set(keep)) != len(keep):
+        raise ValueError(f"keep names repeat: {keep}")
+    missing = [c for c in [*sources.values(), *keep] if c not in source.schema.names]
+    if missing:
+        raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
+    schema = pa.schema([(name, pa.float64()) for name in sources])
+
+    if not isinstance(resolutions, (str, int)):
+        resolutions = ",".join(str(int(r)) for r in resolutions)
+    options: dict = {"grid": grid, "resolutions": str(resolutions)}
+    if accuracy is not None:
+        if accuracy_model not in ("disk", "gaussian"):
+            raise ValueError(
+                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+            )
+        options["accuracy_model"] = accuracy_model
+        options["accuracy_samples"] = int(accuracy_samples)
+    if max_accuracy is not None:
+        options["max_accuracy"] = float(max_accuracy)
+    encoded = json.dumps(options).encode()
+
+    def shares_of(batch: Any) -> Any:
+        narrowed = pa.RecordBatch.from_arrays(
+            [batch.column(src).cast(pa.float64()) for src in sources.values()], schema=schema
+        )
+        reader = pa.RecordBatchReader.from_batches(schema, [narrowed])
+        capsule = reader.__arrow_c_stream__()
+        stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
+        err = ctypes.c_void_p(0)
+        out = lib.dggs_stream_py_point_shares(stream, encoded, ctypes.byref(err))
+        del capsule  # the native side moved the stream out
+        _raise_if_err(err)
+        if not out:
+            raise RuntimeError("point_shares failed")
+        shares = pa.table(_OwnedArrowStream(out))
+        local = shares.column("point")
+        if keep:
+            kept = pa.Table.from_batches([batch.select(keep)]).take(local)
+            for name in reversed(keep):
+                shares = shares.add_column(0, source.schema.field(name), kept.column(name))
+        return shares
+
+    # A zero-row run first: it checks the options and gives the output columns, so `keep`
+    # names are checked before any points are read, and empty input has the same schema.
+    empty = pa.RecordBatch.from_pylist([], schema=source.schema)
+    tables = [shares_of(empty)]
+    produced = tables[0].schema.names[len(keep):]
+    clashes = sorted(set(keep) & set(produced))
+    if clashes:
+        raise ValueError(f"keep names {clashes} clash with output columns {produced}")
+
+    offset = 0
+    for batch in source:
+        shares = shares_of(batch)
+        if offset:
+            index = shares.schema.get_field_index("point")
+            shares = shares.set_column(
+                index,
+                pa.field("point", pa.uint64(), nullable=False),
+                pa.compute.add(shares.column("point"), pa.scalar(offset, pa.uint64())),
+            )
+        tables.append(shares)
+        offset += batch.num_rows
+    return pa.concat_tables(tables)

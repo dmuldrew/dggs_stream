@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -22,12 +22,13 @@ use rustc_hash::FxHashMap;
 
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
 use crate::aggregator::multi_horizon::{
-    MultiCategoricalRecord, MultiContinuousRecord, QuantileTarget,
+    encode_partial_state, MultiCategoricalRecord, MultiContinuousRecord, QuantileTarget,
 };
 use crate::aggregator::{CategoricalAccumulator, ContinuousAccumulator, OutputPolicy};
+use crate::columnar::partitioned::partitioned_output_schema;
 use crate::columnar::{
-    categorical_wide_output_columns, continuous_output_columns, ArrowDataType, ColumnArray,
-    ColumnField, ColumnSchema, RecordBatch,
+    categorical_wide_output_columns, continuous_output_columns, with_partial_state_field,
+    ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
 };
 use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
@@ -39,6 +40,10 @@ const PARALLEL_MIN_POINTS: usize = 4096;
 /// About this many cell shares are indexed before they are applied, bounding the memory
 /// a batch takes however many points, resolutions and samples it has.
 const WINDOW_SHARES: usize = 1 << 20;
+
+/// Most encoded state bytes in one batch of partial output: half of what Arrow's `i32`
+/// offsets can address.
+const PARTIAL_BATCH_BYTES: usize = 1 << 30;
 
 /// [`PointAggregator::run`] emits completed cells once at least this many are waiting.
 const EMIT_ROWS: usize = 8192;
@@ -186,6 +191,11 @@ pub struct PointsConfig {
     /// are skipped. Needed to spread points from a source with an order, whose bounds
     /// must then cover each point's spread.
     pub max_accuracy: Option<f64>,
+    /// Emit each cell's mergeable partial state in a `partial_state` column (the format of
+    /// partitioned raster scans), for merging with other runs' partials
+    /// ([`merge_partial_batches_for`](crate::columnar::partitioned::merge_partial_batches_for)).
+    /// `min_count` then applies at the merge, not here.
+    pub partial: bool,
 }
 
 impl PointsConfig {
@@ -198,6 +208,7 @@ impl PointsConfig {
             min_count: None,
             accuracy: AccuracySpread::default(),
             max_accuracy: None,
+            partial: false,
         }
     }
 
@@ -224,6 +235,11 @@ impl PointsConfig {
                 "accuracy_samples must be 1..={MAX_ACCURACY_SAMPLES}, got {}",
                 self.accuracy.samples
             )));
+        }
+        if self.partial && self.min_count.is_some() {
+            return Err(DggsStreamError::InvalidParameter(
+                "min_count applies when partial states are merged, not to partial output".into(),
+            ));
         }
         if let Some(max) = self.max_accuracy {
             if !max.is_finite() || max <= 0.0 {
@@ -362,6 +378,11 @@ pub struct PointAggregator {
     started: bool,
     emitted: bool,
     finished: bool,
+    /// Batches of completed cells not yet returned by [`Self::next_output`].
+    queued: VecDeque<RecordBatch>,
+    /// Most encoded state bytes in one batch of partial output, under Arrow's 2 GiB
+    /// offset limit (smaller in tests).
+    partial_batch_bytes: usize,
 }
 
 /// A point's share of a cell, from indexing.
@@ -408,6 +429,8 @@ impl PointAggregator {
             started: false,
             emitted: false,
             finished: false,
+            queued: VecDeque::new(),
+            partial_batch_bytes: PARTIAL_BATCH_BYTES,
         })
     }
 
@@ -494,61 +517,13 @@ impl PointAggregator {
                 && (weight.is_finite() && weight > 0.0)
                 && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
         };
-        // The shares of points `range`, in point then resolution order.
-        let index = |range: std::ops::Range<usize>| -> Vec<Share> {
-            let mut shares = Vec::with_capacity(range.len() * resolutions.len());
-            let mut samples: Vec<(f64, f64)> = Vec::new();
-            let mut sample_cells: Vec<u64> = Vec::new();
-            for point in range {
-                if !valid(point) {
-                    continue;
-                }
-                let (lat, lon) = (lats[point], lons[point]);
-                let radius = accuracy
-                    .map(|a| a[point])
-                    .filter(|r| r.is_finite() && *r > 0.0);
-                let Some(radius) = radius else {
-                    for (slot, &res) in resolutions.iter().enumerate() {
-                        if let Some(cell) = grid.cell_at(lat, lon, res) {
-                            shares.push(Share {
-                                point,
-                                slot,
-                                cell,
-                                fraction: 1.0,
-                            });
-                        }
-                    }
-                    continue;
-                };
-                samples.clear();
-                samples.extend(
-                    pattern
-                        .iter()
-                        .map(|&(d, bearing)| destination(lat, lon, d * radius, bearing)),
-                );
-                let total = samples.len() as f64;
-                for (slot, &res) in resolutions.iter().enumerate() {
-                    sample_cells.clear();
-                    sample_cells.extend(
-                        samples
-                            .iter()
-                            .filter_map(|&(s_lat, s_lon)| grid.cell_at(s_lat, s_lon, res)),
-                    );
-                    sample_cells.sort_unstable();
-                    for run in sample_cells.chunk_by(|a, b| a == b) {
-                        shares.push(Share {
-                            point,
-                            slot,
-                            cell: run[0],
-                            // A division, not a sum of 1/total steps, so a cell holding
-                            // every sample gets exactly the point's whole weight.
-                            fraction: run.len() as f64 / total,
-                        });
-                    }
-                }
-            }
-            shares
+        let indexer = Indexer {
+            grid,
+            resolutions,
+            pattern,
         };
+        let index =
+            |range: std::ops::Range<usize>| indexer.shares(lons, lats, accuracy, range, &valid);
         // Points are taken in windows of about `window_shares` shares, so memory stays
         // bounded. Within a window indexing runs in parallel, since it dominates; the cell
         // maps are then updated in input order, which keeps every sum's order (and result)
@@ -720,7 +695,9 @@ impl PointAggregator {
         })
     }
 
-    /// The output schema: the raster scans' continuous or wide categorical schema.
+    /// The output schema: the raster scans' continuous or wide categorical schema, without
+    /// the `partial_state` column that [`PointsConfig::partial`] output adds (see
+    /// [`Self::output_schema`]).
     pub fn schema(&self) -> ColumnSchema {
         let columns = match self.config.kind {
             PointKind::Continuous => {
@@ -729,6 +706,21 @@ impl PointAggregator {
             PointKind::Categorical => categorical_wide_output_columns(self.config.grid),
         };
         ColumnSchema::new(columns.into_iter().map(|c| c.field).collect())
+    }
+
+    /// The schema of the batches this aggregator emits for `projection` (indices into
+    /// [`Self::schema`]): with [`PointsConfig::partial`], the projection must keep the
+    /// index and `resolution` columns that partials are merged by, and `partial_state` is
+    /// appended.
+    pub fn output_schema(&self, projection: Option<&[usize]>) -> Result<ColumnSchema> {
+        if self.config.partial {
+            partitioned_output_schema(self.schema(), projection)
+        } else {
+            match projection {
+                None => Ok(self.schema()),
+                Some(indices) => self.schema().project(indices),
+            }
+        }
     }
 
     /// Aggregate every chunk of `source`, passing completed cells to `emit` as batches of
@@ -760,6 +752,9 @@ impl PointAggregator {
         source: &mut S,
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
+        if let Some(batch) = self.queued.pop_front() {
+            return Ok(Some(batch));
+        }
         if self.finished {
             return Ok(None);
         }
@@ -768,6 +763,14 @@ impl PointAggregator {
             self.finished = true;
         }
         result
+    }
+
+    /// The first batch of the completed cells, queueing the rest.
+    fn emit_completed(&mut self, projection: Option<&[usize]>) -> Result<Option<RecordBatch>> {
+        let mut batches = self.take_completed(projection)?;
+        let first = batches.pop_front();
+        self.queued.extend(batches);
+        Ok(first)
     }
 
     fn step<S: ChunkSource<Chunk = RecordBatch>>(
@@ -787,14 +790,14 @@ impl PointAggregator {
                 self.advance(source.unread_bound());
                 if self.completed_len() >= EMIT_ROWS {
                     self.emitted = true;
-                    return self.take_completed(projection).map(Some);
+                    return self.emit_completed(projection);
                 }
             }
         }
         self.complete_all();
         self.finished = true;
         if !self.emitted || self.completed_len() > 0 {
-            return self.take_completed(projection).map(Some);
+            return self.emit_completed(projection);
         }
         Ok(None)
     }
@@ -828,11 +831,12 @@ impl PointAggregator {
 
     /// The completed cells as one batch, sorted by resolution then cell id, after the
     /// `min_count` filter.
-    fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
+    fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<RecordBatch>> {
         let grid = self.config.grid;
         let min_count = self.config.min_count.unwrap_or(0.0);
         let policy = OutputPolicy::default();
         let resolutions = &self.resolutions;
+        let (partial, budget) = (self.config.partial, self.partial_batch_bytes);
         match &mut self.cells {
             Cells::Continuous(c) => {
                 let mut done = std::mem::take(&mut c.done);
@@ -846,12 +850,19 @@ impl PointAggregator {
                         accumulator,
                     })
                     .collect();
-                RecordBatch::from_continuous_records_with(
-                    grid,
-                    &policy,
+                split_batches(
                     &records,
-                    &self.config.quantiles,
-                    projection,
+                    partial.then_some(budget),
+                    |r| encode_partial_state(&r.accumulator),
+                    |chunk| {
+                        RecordBatch::from_continuous_records_with(
+                            grid,
+                            &policy,
+                            chunk,
+                            &self.config.quantiles,
+                            projection,
+                        )
+                    },
                 )
             }
             Cells::Categorical(c) => {
@@ -866,16 +877,82 @@ impl PointAggregator {
                         accumulator,
                     })
                     .collect();
-                RecordBatch::from_categorical_wide_records_with(grid, &policy, &records, projection)
+                split_batches(
+                    &records,
+                    partial.then_some(budget),
+                    |r| encode_partial_state(&r.accumulator),
+                    |chunk| {
+                        RecordBatch::from_categorical_wide_records_with(
+                            grid, &policy, chunk, projection,
+                        )
+                    },
+                )
             }
         }
     }
 
     /// Finish into one batch of every cell not yet emitted, sorted by resolution then cell
-    /// id. `projection` selects columns of [`Self::schema`] by index.
+    /// id. `projection` selects columns of [`Self::schema`] by index. Partial output too
+    /// large for one batch fails here; read it with [`Self::run`] or [`Self::next_output`],
+    /// which split it.
     pub fn finish(mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
         self.complete_all();
-        self.take_completed(projection)
+        let mut batches = self.take_completed(projection)?;
+        match (batches.pop_front(), batches.is_empty()) {
+            (Some(batch), true) => Ok(batch),
+            _ => Err(DggsStreamError::InvalidParameter(
+                "partial output too large for one batch: read it with run or next_output".into(),
+            )),
+        }
+    }
+}
+
+/// `records` as batches built by `build`, in order. With a `budget` (partial output), each
+/// batch also gets a `partial_state` column of `encode`d states holding at most `budget`
+/// bytes, so its Arrow offsets fit; a single state above it is an error. Returns at least
+/// one batch, empty when `records` is.
+fn split_batches<R>(
+    records: &[R],
+    budget: Option<usize>,
+    encode: impl Fn(&R) -> Vec<u8>,
+    build: impl Fn(&[R]) -> Result<RecordBatch>,
+) -> Result<VecDeque<RecordBatch>> {
+    let Some(budget) = budget else {
+        return Ok(VecDeque::from([build(records)?]));
+    };
+    let mut out = VecDeque::new();
+    let mut start = 0;
+    loop {
+        let mut states = Vec::new();
+        let mut bytes = 0usize;
+        let mut end = start;
+        while end < records.len() {
+            let state = encode(&records[end]);
+            if state.len() > budget {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "a cell's partial state ({} bytes) exceeds the {budget}-byte batch limit",
+                    state.len()
+                )));
+            }
+            if bytes + state.len() > budget {
+                break;
+            }
+            bytes += state.len();
+            states.push(state);
+            end += 1;
+        }
+        let batch = build(&records[start..end])?;
+        let schema = Arc::new(with_partial_state_field(&batch.schema));
+        let mut columns = batch.columns;
+        columns.push(ColumnArray::Binary {
+            values: states,
+            validity: None,
+        });
+        out.push_back(RecordBatch::try_new(schema, columns)?);
+        start = end;
+        if start >= records.len() {
+            return Ok(out);
+        }
     }
 }
 
@@ -909,6 +986,244 @@ fn key_new_cells(
     }
     pending.extend(keyed);
     Ok(())
+}
+
+/// What indexing a point needs: the grid, the sorted resolutions and the spread pattern.
+struct Indexer<'a> {
+    grid: GridKind,
+    resolutions: &'a [u8],
+    pattern: &'a [(f64, f64)],
+}
+
+impl Indexer<'_> {
+    /// The shares of points `range` passing `valid`, in point then resolution order.
+    fn shares(
+        &self,
+        lons: &[f64],
+        lats: &[f64],
+        accuracy: Option<&[f64]>,
+        range: std::ops::Range<usize>,
+        valid: &impl Fn(usize) -> bool,
+    ) -> Vec<Share> {
+        let Self {
+            grid,
+            resolutions,
+            pattern,
+        } = *self;
+        let mut shares = Vec::with_capacity(range.len() * resolutions.len());
+        let mut samples: Vec<(f64, f64)> = Vec::new();
+        let mut sample_cells: Vec<u64> = Vec::new();
+        for point in range {
+            if !valid(point) {
+                continue;
+            }
+            let (lat, lon) = (lats[point], lons[point]);
+            let radius = accuracy
+                .map(|a| a[point])
+                .filter(|r| r.is_finite() && *r > 0.0);
+            let Some(radius) = radius else {
+                for (slot, &res) in resolutions.iter().enumerate() {
+                    if let Some(cell) = grid.cell_at(lat, lon, res) {
+                        shares.push(Share {
+                            point,
+                            slot,
+                            cell,
+                            fraction: 1.0,
+                        });
+                    }
+                }
+                continue;
+            };
+            samples.clear();
+            samples.extend(
+                pattern
+                    .iter()
+                    .map(|&(d, bearing)| destination(lat, lon, d * radius, bearing)),
+            );
+            let total = samples.len() as f64;
+            for (slot, &res) in resolutions.iter().enumerate() {
+                sample_cells.clear();
+                sample_cells.extend(
+                    samples
+                        .iter()
+                        .filter_map(|&(s_lat, s_lon)| grid.cell_at(s_lat, s_lon, res)),
+                );
+                sample_cells.sort_unstable();
+                for run in sample_cells.chunk_by(|a, b| a == b) {
+                    shares.push(Share {
+                        point,
+                        slot,
+                        cell: run[0],
+                        // A division, not a sum of 1/total steps, so a cell holding every
+                        // sample gets exactly the point's whole weight.
+                        fraction: run.len() as f64 / total,
+                    });
+                }
+            }
+        }
+        shares
+    }
+}
+
+/// The cells each point falls in, one row per (point, resolution, cell): the shares a
+/// [`PointAggregator`] would add, before any aggregation. See [`point_shares`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PointShares {
+    /// The point's index in the input.
+    pub point: Vec<u64>,
+    pub resolution: Vec<u8>,
+    pub cell: Vec<u64>,
+    /// The fraction of the point in the cell: 1 for a point placed at its coordinate, and
+    /// summing to 1 per point and resolution for a spread point.
+    pub fraction: Vec<f64>,
+}
+
+impl PointShares {
+    pub fn len(&self) -> usize {
+        self.point.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.point.is_empty()
+    }
+
+    /// The shares as a batch of [`point_shares_schema`]`(grid)`, with `offset` added to
+    /// every point index (e.g. the rows of earlier batches).
+    pub fn into_batch(self, grid: GridKind, offset: u64) -> Result<RecordBatch> {
+        let point = if offset == 0 {
+            self.point
+        } else {
+            self.point.into_iter().map(|p| p + offset).collect()
+        };
+        RecordBatch::try_new(
+            point_shares_schema(grid),
+            vec![
+                ColumnArray::UInt64 {
+                    values: point,
+                    validity: None,
+                },
+                ColumnArray::UInt8 {
+                    values: self.resolution,
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: self.cell,
+                    validity: None,
+                },
+                ColumnArray::Float64 {
+                    values: self.fraction,
+                    validity: None,
+                },
+            ],
+        )
+    }
+}
+
+/// The schema of [`PointShares::into_batch`]: `point` (UInt64), `resolution` (UInt8), the
+/// grid's index column (UInt64) and `fraction` (Float64).
+pub fn point_shares_schema(grid: GridKind) -> Arc<ColumnSchema> {
+    Arc::new(ColumnSchema::new(vec![
+        ColumnField::new("point", ArrowDataType::UInt64, false),
+        ColumnField::new("resolution", ArrowDataType::UInt8, false),
+        ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+        ColumnField::new("fraction", ArrowDataType::Float64, false),
+    ]))
+}
+
+/// The shares of each point of `lons`/`lats` (and optional `accuracy` radii, in metres) at
+/// every resolution of `config`, spread as `config.accuracy` says: what a
+/// [`PointAggregator`] would add, as rows, so an engine with its own state (a stream
+/// processor's windows, say) can sum `fraction` per cell itself. Of `config`, only the
+/// grid, resolutions, accuracy spread and `max_accuracy` apply. Points the aggregator
+/// would skip (invalid coordinate, or a radius above `max_accuracy`) have no rows. Rows
+/// come in point order, then resolution (ascending), then cell.
+pub fn point_shares(
+    config: &PointsConfig,
+    lons: &[f64],
+    lats: &[f64],
+    accuracy: Option<&[f64]>,
+) -> Result<PointShares> {
+    config.validate()?;
+    let n = lons.len();
+    if lats.len() != n || accuracy.is_some_and(|a| a.len() != n) {
+        return Err(DggsStreamError::InvalidParameter(
+            "point columns have different lengths".into(),
+        ));
+    }
+    let mut resolutions = config.resolutions.clone();
+    resolutions.sort_unstable();
+    resolutions.dedup();
+    let pattern = config.accuracy.pattern();
+    let max_accuracy = config.max_accuracy.unwrap_or(f64::INFINITY);
+    let valid = |i: usize| {
+        lons[i].is_finite()
+            && (-90.0..=90.0).contains(&lats[i])
+            && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
+    };
+    let indexer = Indexer {
+        grid: config.grid,
+        resolutions: &resolutions,
+        pattern: &pattern,
+    };
+    let chunk = if accuracy.is_some() { 64 } else { 1024 };
+    let work = n * if accuracy.is_some() { pattern.len() } else { 1 };
+    let chunks: Vec<Vec<Share>> =
+        if work >= PARALLEL_MIN_POINTS && rayon::current_thread_index().is_none() {
+            (0..n)
+                .step_by(chunk)
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(|c| indexer.shares(lons, lats, accuracy, c..(c + chunk).min(n), &valid))
+                .collect()
+        } else {
+            vec![indexer.shares(lons, lats, accuracy, 0..n, &valid)]
+        };
+    let total = chunks.iter().map(Vec::len).sum();
+    let mut out = PointShares {
+        point: Vec::with_capacity(total),
+        resolution: Vec::with_capacity(total),
+        cell: Vec::with_capacity(total),
+        fraction: Vec::with_capacity(total),
+    };
+    for share in chunks.into_iter().flatten() {
+        out.point.push(share.point as u64);
+        out.resolution.push(resolutions[share.slot]);
+        out.cell.push(share.cell);
+        out.fraction.push(share.fraction);
+    }
+    Ok(out)
+}
+
+/// [`point_shares`] of one batch read by name: `lon` and `lat` (Float64), and optionally
+/// `accuracy` (Float64). A null coordinate gives no rows; a null accuracy places the point
+/// at its coordinate. Point indices are the batch's row numbers.
+pub fn point_shares_batch(config: &PointsConfig, batch: &RecordBatch) -> Result<PointShares> {
+    let column = |name: &str| -> Result<Option<Vec<f64>>> {
+        match batch.column_by_name(name) {
+            None => Ok(None),
+            Some(ColumnArray::Float64 { values, validity }) => Ok(Some(match validity {
+                None => values.clone(),
+                Some(valid) => values
+                    .iter()
+                    .zip(valid)
+                    .map(|(&v, &ok)| if ok { v } else { f64::NAN })
+                    .collect(),
+            })),
+            Some(other) => Err(DggsStreamError::InvalidParameter(format!(
+                "point column '{name}' must be Float64, got {:?}",
+                other.data_type()
+            ))),
+        }
+    };
+    let required = |name: &str| {
+        column(name)?.ok_or_else(|| {
+            DggsStreamError::InvalidParameter(format!("point batch has no '{name}' column"))
+        })
+    };
+    let lons = required(LON_COLUMN)?;
+    let lats = required(LAT_COLUMN)?;
+    let accuracy = column(ACCURACY_COLUMN)?;
+    point_shares(config, &lons, &lats, accuracy.as_deref())
 }
 
 /// The input schema [`PointAggregator::push_batch`] reads, with the optional columns asked
@@ -1489,6 +1804,227 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not in the declared order"), "{err}");
+    }
+
+    #[test]
+    fn point_shares_are_what_the_aggregator_adds() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![9, 6]);
+        config.accuracy.samples = 64;
+        config.max_accuracy = Some(1000.0);
+        let lons = [-122.42, -122.4205, f64::NAN, -122.41, 2.35];
+        let lats = [37.77, 37.7705, 37.0, 37.76, 48.86];
+        let accuracy = [400.0, f64::NAN, 10.0, 0.0, 5000.0];
+        let shares = point_shares(&config, &lons, &lats, Some(&accuracy)).unwrap();
+        // The NaN coordinate and the radius above max_accuracy give no rows.
+        let points: std::collections::BTreeSet<u64> = shares.point.iter().copied().collect();
+        assert_eq!(points.into_iter().collect::<Vec<_>>(), [0, 1, 3]);
+        // Fractions sum to 1 per point and resolution; unspread points have one row each.
+        let mut sums = std::collections::BTreeMap::new();
+        for i in 0..shares.len() {
+            *sums
+                .entry((shares.point[i], shares.resolution[i]))
+                .or_insert(0.0) += shares.fraction[i];
+        }
+        assert!(sums.values().all(|s| (s - 1.0).abs() < 1e-12), "{sums:?}");
+        for (p, res) in [(1u64, 9u8), (3, 6)] {
+            let rows: Vec<usize> = (0..shares.len())
+                .filter(|&i| shares.point[i] == p && shares.resolution[i] == res)
+                .collect();
+            assert_eq!(rows.len(), 1);
+            let (lat, lon) = (lats[p as usize], lons[p as usize]);
+            assert_eq!(
+                shares.cell[rows[0]],
+                GridKind::H3.cell_at(lat, lon, res).unwrap()
+            );
+            assert_eq!(shares.fraction[rows[0]], 1.0);
+        }
+        // Rows are ordered by point, then resolution (ascending), then cell.
+        let keys: Vec<_> = (0..shares.len())
+            .map(|i| (shares.point[i], shares.resolution[i], shares.cell[i]))
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+
+        // Summed per cell, the shares are the aggregator's counts.
+        let mut per_cell = std::collections::BTreeMap::new();
+        for i in 0..shares.len() {
+            *per_cell
+                .entry((shares.resolution[i], shares.cell[i]))
+                .or_insert(0.0) += shares.fraction[i];
+        }
+        let mut agg = PointAggregator::new(config.clone()).unwrap();
+        agg.push(Points {
+            accuracy: Some(&accuracy),
+            ..pts(&lons, &lats, None, None)
+        })
+        .unwrap();
+        let batch = agg.finish(None).unwrap();
+        let counted = cell_stats(std::slice::from_ref(&batch));
+        assert_eq!(counted.len(), per_cell.len());
+        for (key, (count, _)) in counted {
+            assert!((count - per_cell[&key]).abs() < 1e-12);
+        }
+
+        let batch = shares.clone().into_batch(GridKind::H3, 100).unwrap();
+        assert_eq!(batch.schema, point_shares_schema(GridKind::H3));
+        assert_eq!(u64s(&batch, "point")[0], 100);
+    }
+
+    #[test]
+    fn point_shares_batch_reads_nulls_and_runs_in_parallel() {
+        let config = PointsConfig::new(GridKind::S2, vec![12]);
+        let batch = RecordBatch::try_new(
+            input_schema(false, false, true),
+            vec![
+                ColumnArray::Float64 {
+                    values: vec![1.0, 2.0, 3.0],
+                    validity: Some(vec![true, false, true]),
+                },
+                ColumnArray::Float64 {
+                    values: vec![1.0, 2.0, 3.0],
+                    validity: None,
+                },
+                ColumnArray::Float64 {
+                    values: vec![0.0, 0.0, 9.0],
+                    validity: Some(vec![true, true, false]),
+                },
+            ],
+        )
+        .unwrap();
+        let shares = point_shares_batch(&config, &batch).unwrap();
+        assert_eq!(
+            (shares.point, shares.fraction),
+            (vec![0, 2], vec![1.0, 1.0])
+        );
+
+        let n = 3 * PARALLEL_MIN_POINTS;
+        let lons: Vec<f64> = (0..n).map(|i| (i % 360) as f64 - 179.5).collect();
+        let lats: Vec<f64> = (0..n).map(|i| (i % 170) as f64 - 85.0).collect();
+        let whole = point_shares(&config, &lons, &lats, None).unwrap();
+        assert_eq!(whole.len(), n);
+        assert!(whole.point.iter().enumerate().all(|(i, &p)| p == i as u64));
+    }
+
+    #[test]
+    fn partial_output_merges_to_a_single_run() {
+        use crate::aggregator::multi_horizon::decode_partial_state;
+
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 8]);
+        config.quantiles = QuantileTarget::parse_list("p50").unwrap();
+        let batches = sorted_batches(6_000, 1_000, false);
+        let (single, _) =
+            run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+
+        let mut partial = config.clone();
+        partial.partial = true;
+        let mut merged: std::collections::BTreeMap<(u8, u64), ContinuousAccumulator> =
+            Default::default();
+        // Three runs over interleaved thirds of the points, as three workers would.
+        for part in 0..3 {
+            let mine: Vec<RecordBatch> = batches
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % 3 == part)
+                .map(|(_, b)| b.clone())
+                .collect();
+            let (out, agg) = run_source(partial.clone(), mine, PointOrder::Unordered).unwrap();
+            let schema = agg.output_schema(None).unwrap();
+            for batch in out {
+                assert_eq!(*batch.schema, schema);
+                let res = match column(&batch, "resolution") {
+                    ColumnArray::UInt8 { values, .. } => values.clone(),
+                    other => panic!("{other:?}"),
+                };
+                let cells = u64s(&batch, "h3_index");
+                let ColumnArray::Binary { values: states, .. } = column(&batch, "partial_state")
+                else {
+                    panic!("no partial_state");
+                };
+                for i in 0..batch.num_rows {
+                    let acc: ContinuousAccumulator =
+                        decode_partial_state(&states[i], usize::MAX).unwrap();
+                    match merged.entry((res[i], cells[i])) {
+                        std::collections::btree_map::Entry::Occupied(mut e) => {
+                            e.get_mut().merge(&acc)
+                        }
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            e.insert(acc);
+                        }
+                    }
+                }
+            }
+        }
+        let expected = cell_stats(&single);
+        assert_eq!(merged.len(), expected.len());
+        for (key, acc) in &merged {
+            let (count, sum) = expected[key];
+            assert_eq!(acc.count, count);
+            assert!((acc.sum - sum).abs() <= 1e-9 * sum.abs().max(1.0));
+        }
+
+        // min_count belongs to the merge, and partials must keep their merge keys.
+        partial.min_count = Some(2.0);
+        assert!(PointAggregator::new(partial.clone()).is_err());
+        partial.min_count = None;
+        let agg = PointAggregator::new(partial).unwrap();
+        assert!(agg.output_schema(Some(&[2, 3])).is_err());
+    }
+
+    #[test]
+    fn partial_output_splits_batches_by_state_bytes() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 8]);
+        config.partial = true;
+        let batches = sorted_batches(6_000, 1_000, false);
+        let collect = |budget: usize| -> Result<Vec<RecordBatch>> {
+            let mut agg = PointAggregator::new(config.clone())?;
+            agg.partial_batch_bytes = budget;
+            let mut source =
+                PointBatches::new(batches.clone().into_iter().map(Ok), PointOrder::Unordered);
+            let mut out = Vec::new();
+            agg.run(&mut source, None, |batch| {
+                out.push(batch);
+                Ok(())
+            })?;
+            Ok(out)
+        };
+        let whole = collect(PARTIAL_BATCH_BYTES).unwrap();
+        assert_eq!(whole.len(), 1);
+        let states = |batches: &[RecordBatch]| -> Vec<Vec<u8>> {
+            batches
+                .iter()
+                .flat_map(|b| match column(b, "partial_state") {
+                    ColumnArray::Binary { values, .. } => values.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let all = states(&whole);
+        let largest = all.iter().map(Vec::len).max().unwrap();
+        let budget = largest * 10;
+        let split = collect(budget).unwrap();
+        assert!(split.len() > 1);
+        for batch in &split {
+            assert!(
+                states(std::slice::from_ref(batch))
+                    .iter()
+                    .map(Vec::len)
+                    .sum::<usize>()
+                    <= budget
+            );
+        }
+        // Same rows, same order.
+        assert_eq!(states(&split), all);
+        let cells = |batches: &[RecordBatch]| -> Vec<u64> {
+            batches.iter().flat_map(|b| u64s(b, "h3_index")).collect()
+        };
+        assert_eq!(cells(&split), cells(&whole));
+        // A state over the budget is an error, and finish will not split.
+        assert!(collect(largest - 1).is_err());
+        let mut agg = PointAggregator::new(config.clone()).unwrap();
+        agg.partial_batch_bytes = budget;
+        for batch in &batches {
+            agg.push_batch(batch).unwrap();
+        }
+        assert!(agg.finish(None).is_err());
     }
 
     #[test]
