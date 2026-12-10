@@ -1,9 +1,10 @@
 //! Aggregation of WGS84 point events (GPS fixes, geolocated requests, ...) onto DGGS
 //! cells, producing the same output schema as the raster scans.
 //!
-//! A [`PointAggregator`] takes batches of points as longitude/latitude columns, with an
-//! optional value and weight per point, and assigns each point to the cell holding it at
-//! every requested resolution ([`GridKind::cell_at`]). Points arrive in any order, so cells
+//! A [`PointAggregator`](crate::points::PointAggregator) takes batches of points as
+//! longitude/latitude columns, with an optional value, weight and accuracy radius per
+//! point, and assigns each point to the cell holding it at every requested resolution
+//! ([`GridKind::cell_at`]), or spreads it over the cells its accuracy radius reaches. Points arrive in any order, so cells
 //! cannot be evicted while the stream runs: memory grows with the number of distinct
 //! cells, not with the number of points.
 //!
@@ -231,7 +232,7 @@ pub struct PointAggregator {
 struct Share {
     /// The point's index within its batch.
     point: usize,
-    /// The resolution's slot in [`PointAggregator::resolutions`].
+    /// The resolution's slot in the aggregator's sorted resolutions.
     slot: usize,
     cell: u64,
     /// The fraction of the point's weight in `cell`.
