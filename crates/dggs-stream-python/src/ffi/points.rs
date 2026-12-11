@@ -42,6 +42,7 @@ const SCAN_OPTIONS: &[&str] = &[
     "max_accuracy",
     "order",
     "partial",
+    "aggregation_budget_mb",
 ];
 
 /// Options `point_shares` takes.
@@ -147,6 +148,17 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
                 .ok_or_else(|| invalid("'max_accuracy' must be a number"))?,
         ),
     };
+    match obj.get("aggregation_budget_mb") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            config.aggregation_budget_bytes = v
+                .as_u64()
+                .filter(|&mb| mb > 0)
+                .and_then(|mb| usize::try_from(mb).ok())
+                .and_then(|mb| mb.checked_mul(1024 * 1024))
+                .ok_or_else(|| invalid("'aggregation_budget_mb' must be a positive integer"))?;
+        }
+    }
     config.partial = match obj.get("partial") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -331,6 +343,32 @@ pub unsafe extern "C" fn dggs_stream_py_points_stats(
         }
         if let Some(out) = out_peak_cells.as_mut() {
             *out = reader.aggregator.peak_cell_count() as u64;
+        }
+    }
+}
+
+/// Spill counters of a point scan so far: sorted runs written to disk because its open
+/// cells outgrew `aggregation_budget_mb`, and the bytes written (merges included).
+///
+/// # Safety
+/// `reader` must be null or a live reader from `dggs_stream_py_points_open`;
+/// `out_runs` and `out_bytes` must be NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_spill_stats(
+    reader: *const PyPointsReader,
+    out_runs: *mut u64,
+    out_bytes: *mut u64,
+) {
+    // SAFETY: as the caller contract states.
+    unsafe {
+        let Some(reader) = reader.as_ref() else {
+            return;
+        };
+        if let Some(out) = out_runs.as_mut() {
+            *out = reader.aggregator.spill_run_count();
+        }
+        if let Some(out) = out_bytes.as_mut() {
+            *out = reader.aggregator.spill_bytes_written();
         }
     }
 }
