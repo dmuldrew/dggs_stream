@@ -1610,7 +1610,7 @@ fn partial_scan_kind_is_read_from_state_headers() {
     );
     // Weighted overlay partials have their own envelope and merge as continuous.
     assert_eq!(
-        PartialScanKind::of_state(b"DGOV\x01").unwrap(),
+        PartialScanKind::of_state(b"DGOV\x02").unwrap(),
         PartialScanKind::Continuous
     );
     // Malformed or unknown headers are errors, not guesses.

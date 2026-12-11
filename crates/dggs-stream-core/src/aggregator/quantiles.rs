@@ -23,6 +23,8 @@
 
 use rustc_hash::FxHashMap;
 
+use crate::aggregator::exact::{is_valid_weight, ExactWeight};
+
 /// Bucket-width parameter: buckets grow by `(1 + alpha) / (1 - alpha)`, which bounds
 /// the relative error of an interpolated quantile by about 2.02% (see the module docs).
 pub const QUANTILE_ALPHA: f64 = 0.01;
@@ -49,13 +51,16 @@ const C_P3: f64 = TWO_LOG_GAMMA_INV / 7.0; // 14.285238079363493
 const C_P4: f64 = TWO_LOG_GAMMA_INV / 9.0; // 11.110740728393828
 const C_P5: f64 = TWO_LOG_GAMMA_INV / 11.0; // 9.090606050504041
 
-/// Streaming DDSketch quantile sketch
+/// Streaming DDSketch quantile sketch.
+///
+/// Bucket weights are [`ExactWeight`]s, so a merged sketch, and the bucket a rank falls
+/// in, do not depend on the order observations and sketches were combined in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuantileSketch {
-    pub(crate) zero_count: f64,
-    pub(crate) pos_bins: FxHashMap<i32, f64>,
-    pub(crate) neg_bins: FxHashMap<i32, f64>,
-    pub(crate) total_count: f64,
+    pub(crate) zero_count: ExactWeight,
+    pub(crate) pos_bins: FxHashMap<i32, ExactWeight>,
+    pub(crate) neg_bins: FxHashMap<i32, ExactWeight>,
+    pub(crate) total_count: ExactWeight,
 }
 
 impl Default for QuantileSketch {
@@ -69,26 +74,26 @@ impl QuantileSketch {
     #[inline]
     pub fn new() -> Self {
         Self {
-            zero_count: 0.0,
+            zero_count: ExactWeight::ZERO,
             pos_bins: FxHashMap::default(),
             neg_bins: FxHashMap::default(),
-            total_count: 0.0,
+            total_count: ExactWeight::ZERO,
         }
     }
 
     /// Reset state while retaining allocated hash table capacities
     #[inline]
     pub fn clear(&mut self) {
-        self.zero_count = 0.0;
+        self.zero_count = ExactWeight::ZERO;
         self.pos_bins.clear();
         self.neg_bins.clear();
-        self.total_count = 0.0;
+        self.total_count = ExactWeight::ZERO;
     }
 
     /// Number of observations in the sketch
     #[inline(always)]
     pub fn count(&self) -> f64 {
-        self.total_count
+        self.total_count.to_f64()
     }
 
     /// Map a positive value to its logarithmic bucket key using IEEE-754 bit-manipulation
@@ -139,30 +144,35 @@ impl QuantileSketch {
     /// Update the sketch with a new value and weight
     #[inline]
     pub fn update(&mut self, val: f64, weight: f64) {
-        if !(weight.is_finite() && weight > 0.0) || !val.is_finite() {
+        if !is_valid_weight(weight) || !val.is_finite() {
             return;
         }
+        self.update_exact(val, ExactWeight::from_weight(weight));
+    }
 
-        self.total_count += weight;
+    /// [`Self::update`] with a weight already converted (and validated, with `val`).
+    #[inline]
+    pub(crate) fn update_exact(&mut self, val: f64, weight: ExactWeight) {
+        self.total_count.add_assign(weight);
 
         if val.abs() < ZERO_THRESHOLD {
-            self.zero_count += weight;
+            self.zero_count.add_assign(weight);
         } else if val > 0.0 {
             let key = Self::key_for_positive(val);
-            *self.pos_bins.entry(key).or_insert(0.0) += weight;
+            self.pos_bins.entry(key).or_default().add_assign(weight);
         } else {
             let key = Self::key_for_positive(-val);
-            *self.neg_bins.entry(key).or_insert(0.0) += weight;
+            self.neg_bins.entry(key).or_default().add_assign(weight);
         }
     }
 
     /// Associative and commutative merge of another sketch
     #[inline]
     pub fn merge(&mut self, other: &Self) {
-        if other.total_count == 0.0 {
+        if other.total_count.is_zero() {
             return;
         }
-        if self.total_count == 0.0 {
+        if self.total_count.is_zero() {
             self.zero_count = other.zero_count;
             self.pos_bins = other.pos_bins.clone();
             self.neg_bins = other.neg_bins.clone();
@@ -170,20 +180,20 @@ impl QuantileSketch {
             return;
         }
 
-        self.zero_count += other.zero_count;
-        self.total_count += other.total_count;
+        self.zero_count.add_assign(other.zero_count);
+        self.total_count.add_assign(other.total_count);
 
         for (&k, &w) in &other.pos_bins {
-            *self.pos_bins.entry(k).or_insert(0.0) += w;
+            self.pos_bins.entry(k).or_default().add_assign(w);
         }
         for (&k, &w) in &other.neg_bins {
-            *self.neg_bins.entry(k).or_insert(0.0) += w;
+            self.neg_bins.entry(k).or_default().add_assign(w);
         }
     }
 
     /// Query an estimated quantile q in [0.0, 1.0], clamped by known exact [min, max]
     pub fn quantile(&self, q: f64, min: f64, max: f64) -> f64 {
-        if self.total_count <= 0.0 || q.is_nan() {
+        if self.total_count.is_zero() || q.is_nan() {
             return f64::NAN;
         }
         if q <= 0.0 {
@@ -196,7 +206,10 @@ impl QuantileSketch {
             return min;
         }
 
-        let target_rank = q * self.total_count;
+        // Cumulative weights are exact sums, rounded once each: a rank falls in the same
+        // bucket whatever order the sketch was built in.
+        let target_rank = q * self.total_count.to_f64();
+        let mut exact_cum = ExactWeight::ZERO;
         let mut cum = 0.0;
 
         // 1. Traverse negative bins in descending key order (largest key = largest magnitude = most negative)
@@ -205,9 +218,11 @@ impl QuantileSketch {
             neg_keys.sort_unstable_by(|a, b| b.cmp(a)); // Descending order
 
             for key in neg_keys {
-                let count = self.neg_bins[&key];
+                let bin = self.neg_bins[&key];
+                let count = bin.to_f64();
                 let prior = cum;
-                cum += count;
+                exact_cum.add_assign(bin);
+                cum = exact_cum.to_f64();
                 if cum >= target_rank {
                     let f = if count > 0.0 {
                         ((target_rank - prior) / count).clamp(0.0, 1.0)
@@ -222,8 +237,9 @@ impl QuantileSketch {
         }
 
         // 2. Traverse exact zero bucket
-        if self.zero_count > 0.0 {
-            cum += self.zero_count;
+        if !self.zero_count.is_zero() {
+            exact_cum.add_assign(self.zero_count);
+            cum = exact_cum.to_f64();
             if cum >= target_rank {
                 return 0.0f64.clamp(min, max);
             }
@@ -235,9 +251,11 @@ impl QuantileSketch {
             pos_keys.sort_unstable();
 
             for key in pos_keys {
-                let count = self.pos_bins[&key];
+                let bin = self.pos_bins[&key];
+                let count = bin.to_f64();
                 let prior = cum;
-                cum += count;
+                exact_cum.add_assign(bin);
+                cum = exact_cum.to_f64();
                 if cum >= target_rank {
                     let f = if count > 0.0 {
                         ((target_rank - prior) / count).clamp(0.0, 1.0)
@@ -260,9 +278,10 @@ impl QuantileSketch {
     /// target: targets may be unsorted or repeated, and NaN targets yield NaN.
     pub fn quantiles_batch(&self, targets: &[f64], min: f64, max: f64) -> Vec<f64> {
         let mut results = vec![f64::NAN; targets.len()];
-        if self.total_count <= 0.0 {
+        if self.total_count.is_zero() {
             return results;
         }
+        let total = self.total_count.to_f64();
         let degenerate = min == max;
 
         // Targets that need the bin sweep, as (rank, output index).
@@ -281,7 +300,7 @@ impl QuantileSketch {
             };
             match fixed {
                 Some(v) => results[i] = v,
-                None => pending.push((q * self.total_count, i)),
+                None => pending.push((q * total, i)),
             }
         }
         if pending.is_empty() {
@@ -315,15 +334,18 @@ impl QuantileSketch {
         };
 
         let mut next = 0;
+        let mut exact_cum = ExactWeight::ZERO;
         let mut cum = 0.0;
 
         // 1. Negative bins, descending key order (most negative value first).
         let mut neg_keys: Vec<i32> = self.neg_bins.keys().copied().collect();
         neg_keys.sort_unstable_by(|a, b| b.cmp(a));
         for key in neg_keys {
-            let count = self.neg_bins[&key];
+            let bin = self.neg_bins[&key];
+            let count = bin.to_f64();
             let prior = cum;
-            cum += count;
+            exact_cum.add_assign(bin);
+            cum = exact_cum.to_f64();
             let l = Self::lower_bound(key);
             settle(&pending, &mut next, cum, &mut results, |rank| {
                 let f = fraction(rank, prior, count);
@@ -335,8 +357,9 @@ impl QuantileSketch {
         }
 
         // 2. Exact zero bucket.
-        if self.zero_count > 0.0 {
-            cum += self.zero_count;
+        if !self.zero_count.is_zero() {
+            exact_cum.add_assign(self.zero_count);
+            cum = exact_cum.to_f64();
             settle(&pending, &mut next, cum, &mut results, |_| {
                 0.0f64.clamp(min, max)
             });
@@ -349,9 +372,11 @@ impl QuantileSketch {
         let mut pos_keys: Vec<i32> = self.pos_bins.keys().copied().collect();
         pos_keys.sort_unstable();
         for key in pos_keys {
-            let count = self.pos_bins[&key];
+            let bin = self.pos_bins[&key];
+            let count = bin.to_f64();
             let prior = cum;
-            cum += count;
+            exact_cum.add_assign(bin);
+            cum = exact_cum.to_f64();
             let l = Self::lower_bound(key);
             settle(&pending, &mut next, cum, &mut results, |rank| {
                 let f = fraction(rank, prior, count);
@@ -380,7 +405,7 @@ mod tests {
         sketch.update(0.0, 1.0);
         sketch.update(-0.0, 1.0);
         sketch.update(f64::MIN_POSITIVE / 2.0, 1.0);
-        assert_eq!(sketch.zero_count, 3.0);
+        assert_eq!(sketch.zero_count.to_f64(), 3.0);
         assert!(sketch.pos_bins.is_empty());
         assert!(sketch.neg_bins.is_empty());
         sketch.update(f64::MIN_POSITIVE, 1.0);

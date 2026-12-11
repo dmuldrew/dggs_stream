@@ -222,10 +222,11 @@ def points_to_cells(
     so that the band covers every spread. The returned table's schema metadata holds
     the most cells held at once under `peak_cells`.
 
-    `weight` names a column of positive point weights (e.g. sampling weights); `count` is
-    then the sum of weights. `min_count` drops cells with fewer (weighted) points, e.g. as
+    `weight` names a column of positive point weights (e.g. sampling weights), from
+    about 2.6e-23 (2^-75) to 4.6e18 (2^62); `count` is then the sum of weights, added
+    exactly so it does not depend on the order or grouping of the points. `min_count` drops cells with fewer (weighted) points, e.g. as
     a k-anonymity threshold. Points with an invalid coordinate, a missing or non-finite
-    value, or a weight that is not positive are skipped; the returned table's schema
+    value, or a weight outside that range are skipped; the returned table's schema
     metadata holds their number under `skipped_points`.
 
     A RecordBatchReader (or other Arrow stream) is read one batch at a time, so inputs

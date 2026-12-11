@@ -356,7 +356,9 @@ fn parallel_direct_overlay_matches_serial_with_large_cells_and_all_nodata_tiles(
     let (p4, pb4) = drain_part(Some(4));
     assert_eq!(pb1, 0);
     assert!(pb4 > 0);
-    assert!(p1.values().any(|(cov, st)| *cov > 0.0 && st.count == 0.0));
+    assert!(p1
+        .values()
+        .any(|(cov, st)| !cov.is_zero() && st.count == 0.0));
     assert_eq!(p4, p1);
 
     let drain_cat = |workers: Option<usize>| {

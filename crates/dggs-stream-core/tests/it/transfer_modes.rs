@@ -1761,19 +1761,12 @@ fn a5_overlay_near_face_centre_matches_dense_edges() {
 }
 
 /// Mean of `n` unit-weight observations of `value`, accumulated one pixel at a time.
-fn sequential_mean(value: f64, n: f64) -> f64 {
-    let mut sum = 0.0;
-    for _ in 0..n as u64 {
-        sum += value;
-    }
-    sum / n
-}
-
 #[test]
 fn mean_filter_bounds_are_inclusive_for_fully_covered_runs() {
-    // 0.99 is inexact in binary, so summing a run in several lanes can round its
-    // mean one ulp away from per-pixel accumulation. A cell whose mean is exactly
-    // the bound must still pass `min_mean` and `max_mean`.
+    // 0.99 is inexact in binary, so summing a run in several lanes, or in another
+    // order, rounds `sum / count` an ulp or two away from 0.99. The mean is kept
+    // within [min, max], so a constant raster's cells all have mean exactly 0.99 and
+    // all pass inclusive bounds at that value.
     const VALUE: f64 = 0.99;
     let (_tmp, path) = TestGeoTiffBuilder::new(160, 120)
         .origin(ORIGIN.0, ORIGIN.1)
@@ -1788,17 +1781,9 @@ fn mean_filter_bounds_are_inclusive_for_fully_covered_runs() {
         },
     );
     let unfiltered = scan(&path, &cfg);
-    let expected: Vec<u64> = unfiltered
-        .iter()
-        .filter(|(_, acc)| sequential_mean(VALUE, acc.count) == VALUE)
-        .map(|(&id, _)| id)
-        .collect();
-    assert!(
-        expected.len() > 4 && expected.len() < unfiltered.len(),
-        "{} of {} cells sit exactly on the bound",
-        expected.len(),
-        unfiltered.len()
-    );
+    assert!(unfiltered.len() > 4);
+    assert!(unfiltered.values().all(|acc| acc.mean() == VALUE));
+    let expected: Vec<u64> = unfiltered.keys().copied().collect();
     for (min_mean, max_mean) in [
         (Some(VALUE), None),
         (None, Some(VALUE)),
@@ -1807,15 +1792,7 @@ fn mean_filter_bounds_are_inclusive_for_fully_covered_runs() {
         cfg.min_mean = min_mean;
         cfg.max_mean = max_mean;
         let kept: Vec<u64> = scan(&path, &cfg).keys().copied().collect();
-        if min_mean.is_some() && max_mean.is_some() {
-            assert_eq!(kept, expected);
-        } else {
-            // One-sided bounds keep every cell whose mean is on the right side.
-            assert!(
-                expected.iter().all(|id| kept.contains(id)),
-                "{min_mean:?} {max_mean:?}"
-            );
-        }
+        assert_eq!(kept, expected, "{min_mean:?} {max_mean:?}");
     }
 }
 

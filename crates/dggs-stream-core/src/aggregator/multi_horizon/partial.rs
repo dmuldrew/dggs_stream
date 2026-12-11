@@ -18,9 +18,10 @@ use super::spill::SpillAccumulator;
 /// Magic prefix of an encoded partial state.
 const MAGIC: &[u8; 4] = b"DGGP";
 /// Encoding version, bumped on any change to the state layout. Version 2 added the
-/// continuous state's sum of squared weights; version 1 states are rejected because
-/// their weighted variance cannot be recovered.
-const VERSION: u8 = 2;
+/// continuous state's sum of squared weights; version 3 stores weight sums (counts,
+/// quantile bins, class weights, pixel counts) exactly, as 24-byte fixed-point values.
+/// Older states are rejected.
+const VERSION: u8 = 3;
 
 /// Accumulator types whose partial states can be exchanged between workers.
 pub trait PartialState: SpillAccumulator + Default {

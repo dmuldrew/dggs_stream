@@ -33,8 +33,8 @@ impl PixelRun for OverlapRun {
 }
 
 pub(super) struct CellCoverage {
-    pub(super) valid_area: Vec<f64>,
-    pub(super) covered_area: f64,
+    pub(super) valid_area: Vec<ExactWeight>,
+    pub(super) covered_area: ExactWeight,
 }
 
 #[derive(Default)]
@@ -865,26 +865,28 @@ fn accumulate_span_direct<A: TransferAccumulator>(
             let len = (end - col) as f64;
             state.acc.cover(len);
             if let Some(cov) = state.coverage.as_mut() {
-                cov.covered_area += len;
+                cov.covered_area
+                    .add_assign(ExactWeight::from_count((end - col) as u64));
             }
             for slot in 0..ctx.band_count {
                 let valid =
                     ctx.window
                         .accumulate_unit_span(slot, row_off, col, end, &mut state.acc);
                 if let Some(cov) = state.coverage.as_mut() {
-                    cov.valid_area[slot] += valid as f64;
+                    cov.valid_area[slot].add_assign(ExactWeight::from_count(valid as u64));
                 }
             }
         } else {
             for col in col..end {
                 state.acc.cover(area);
                 if let Some(cov) = state.coverage.as_mut() {
-                    cov.covered_area += area;
+                    cov.covered_area
+                        .add_assign(ExactWeight::from_weight_or_zero(area));
                 }
                 for slot in 0..ctx.band_count {
                     if let Some(sample) = ctx.window.band_value_at(slot, row_off, col) {
                         if let Some(cov) = state.coverage.as_mut() {
-                            cov.valid_area[slot] += area;
+                            cov.valid_area[slot].add_assign(ExactWeight::from_weight_or_zero(area));
                         }
                         if let Some(value) =
                             TransferStream::<A>::mapped(ctx.histogram_bins, ctx.remapper, sample)
@@ -1022,8 +1024,8 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         acc: A::empty_bands(ctx.track_quantiles, ctx.band_count),
         touched: false,
         coverage: ctx.need_coverage.then(|| CellCoverage {
-            valid_area: vec![0.0; ctx.band_count],
-            covered_area: 0.0,
+            valid_area: vec![ExactWeight::ZERO; ctx.band_count],
+            covered_area: ExactWeight::ZERO,
         }),
     };
     let mut clipper = OverlapClipper {

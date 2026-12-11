@@ -1,3 +1,4 @@
+use crate::aggregator::exact::{is_valid_weight, ExactWeight};
 use crate::aggregator::multi_horizon::spill::table_bytes;
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ pub const INLINE_CAPACITY: usize = 4;
 
 /// Distinct categories held in the overflow list before it becomes a hash map.
 /// The list keeps insertion order and is scanned linearly, which beats hashing
-/// at land-cover cardinalities and stores 16 bytes per class.
+/// at land-cover cardinalities and stores 32 bytes per class.
 pub const LIST_CAPACITY: usize = 64;
 
 /// Upper bound on [`CategoricalAccumulator::heap_bytes`] per distinct class,
@@ -20,17 +21,17 @@ pub const LIST_CAPACITY: usize = 64;
 ///
 /// Each sample adds at most one class to one cell, so this also bounds the heap
 /// bytes a sample can add, which worker window sizing relies on. The worst case
-/// is the hash map tier just after it grows (about 69 bytes per class under
-/// the `table_bytes` charge); the list tier stays under 34.
-pub const OVERFLOW_BYTES_PER_CLASS: usize = 72;
+/// is the hash map tier just after it grows (about 133 bytes per class under
+/// the `table_bytes` charge); the list tier stays under 66.
+pub const OVERFLOW_BYTES_PER_CLASS: usize = 136;
 
 /// Heap storage of a cell with more than [`INLINE_CAPACITY`] classes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Overflow {
     /// Up to [`LIST_CAPACITY`] classes in insertion order.
-    List(Vec<(i64, f64)>),
+    List(Vec<(i64, ExactWeight)>),
     /// More than [`LIST_CAPACITY`] classes.
-    Map(HashMap<i64, f64, FxBuildHasher>),
+    Map(HashMap<i64, ExactWeight, FxBuildHasher>),
 }
 
 /// Accumulator of categorical class frequencies for one cell.
@@ -39,22 +40,30 @@ enum Overflow {
 /// order, to a boxed list and above [`LIST_CAPACITY`] to a boxed hash map.
 /// Classes are visited in insertion order for cells of up to [`LIST_CAPACITY`]
 /// classes, so sums over classes do not depend on the storage tier.
+///
+/// Class weights and the total are [`ExactWeight`]s: merging accumulators, or spilling
+/// and reading them back, gives the same weights whatever the order, so the majority
+/// class and `min_count` / `min_majority_fraction` filters do not depend on it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoricalAccumulator {
-    inline_entries: [(i64, f64); INLINE_CAPACITY],
+    inline_entries: [(i64, ExactWeight); INLINE_CAPACITY],
     inline_len: u8,
     overflow: Option<Box<Overflow>>,
+    /// The total weight, `total` rounded to the nearest `f64`. Read it freely; change it
+    /// only through the accumulator's methods.
     pub total_count: f64,
+    total: ExactWeight,
 }
 
 impl Default for CategoricalAccumulator {
     #[inline(always)]
     fn default() -> Self {
         Self {
-            inline_entries: [(0, 0.0); INLINE_CAPACITY],
+            inline_entries: [(0, ExactWeight::ZERO); INLINE_CAPACITY],
             inline_len: 0,
             overflow: None,
             total_count: 0.0,
+            total: ExactWeight::ZERO,
         }
     }
 }
@@ -62,13 +71,12 @@ impl Default for CategoricalAccumulator {
 /// Equal totals and equal per-class counts, whatever the storage tier or order.
 impl PartialEq for CategoricalAccumulator {
     fn eq(&self, other: &Self) -> bool {
-        if self.total_count != other.total_count || self.unique_classes() != other.unique_classes()
-        {
+        if self.total != other.total || self.unique_classes() != other.unique_classes() {
             return false;
         }
         let mut equal = true;
-        self.for_each_class(|cat, cnt| {
-            equal &= other.get_class_count(cat) == cnt;
+        self.for_each_class_exact(|cat, cnt| {
+            equal &= other.get_class_weight(cat) == cnt;
         });
         equal
     }
@@ -92,14 +100,19 @@ impl CategoricalAccumulator {
         self.overflow.as_deref().map_or(0, |overflow| {
             size_of::<Overflow>()
                 + match overflow {
-                    Overflow::List(list) => list.capacity() * size_of::<(i64, f64)>(),
-                    Overflow::Map(map) => table_bytes::<i64, f64>(map.capacity()),
+                    Overflow::List(list) => list.capacity() * size_of::<(i64, ExactWeight)>(),
+                    Overflow::Map(map) => table_bytes::<i64, ExactWeight>(map.capacity()),
                 }
         })
     }
 
     /// Iterate through all category-count pairs
     pub fn for_each_class<F: FnMut(i64, f64)>(&self, mut f: F) {
+        self.for_each_class_exact(|cat, cnt| f(cat, cnt.to_f64()));
+    }
+
+    /// Iterate through all category-weight pairs, with exact weights
+    pub fn for_each_class_exact<F: FnMut(i64, ExactWeight)>(&self, mut f: F) {
         match self.overflow.as_deref() {
             None => {
                 let len = self.inline_len as usize;
@@ -122,17 +135,28 @@ impl CategoricalAccumulator {
 
     /// Get count for a specific category
     pub fn get_class_count(&self, category: i64) -> f64 {
-        let find = |entries: &[(i64, f64)]| {
+        self.get_class_weight(category).to_f64()
+    }
+
+    /// Exact weight of a specific category
+    pub fn get_class_weight(&self, category: i64) -> ExactWeight {
+        let find = |entries: &[(i64, ExactWeight)]| {
             entries
                 .iter()
                 .find(|&&(cat, _)| cat == category)
-                .map_or(0.0, |&(_, cnt)| cnt)
+                .map_or(ExactWeight::ZERO, |&(_, cnt)| cnt)
         };
         match self.overflow.as_deref() {
             None => find(&self.inline_entries[..self.inline_len as usize]),
             Some(Overflow::List(list)) => find(list),
-            Some(Overflow::Map(map)) => map.get(&category).copied().unwrap_or(0.0),
+            Some(Overflow::Map(map)) => map.get(&category).copied().unwrap_or_default(),
         }
+    }
+
+    /// The exact total weight.
+    #[inline(always)]
+    pub fn exact_total(&self) -> ExactWeight {
+        self.total
     }
 
     /// Update with a single unweighted category
@@ -145,11 +169,26 @@ impl CategoricalAccumulator {
     #[inline(always)]
     pub fn update_weighted(&mut self, category: i64, weight: f64) {
         // NaN slips past `weight <= 0.0`, and an infinite weight can never be
-        // outvoted: require a positive finite weight, as `ContinuousAccumulator` does.
-        if !(weight.is_finite() && weight > 0.0) {
+        // outvoted: require a valid weight, as `ContinuousAccumulator` does.
+        if !is_valid_weight(weight) {
             return;
         }
-        self.total_count += weight;
+        self.update_exact(category, ExactWeight::from_weight(weight));
+    }
+
+    /// Add an exact weight to a category (spill and partial-state readers).
+    pub(crate) fn add_class_weight(&mut self, category: i64, weight: ExactWeight) {
+        self.update_exact(category, weight);
+    }
+
+    /// Add an exact, non-zero weight to a category.
+    #[inline(always)]
+    pub(crate) fn update_exact(&mut self, category: i64, weight: ExactWeight) {
+        if weight.is_zero() {
+            return;
+        }
+        self.total.add_assign(weight);
+        self.total_count = self.total.to_f64();
 
         if self.overflow.is_none() {
             let len = self.inline_len as usize;
@@ -157,7 +196,7 @@ impl CategoricalAccumulator {
                 .iter_mut()
                 .find(|(cat, _)| *cat == category)
             {
-                entry.1 += weight;
+                entry.1.add_assign(weight);
             } else if len < INLINE_CAPACITY {
                 self.inline_entries[len] = (category, weight);
                 self.inline_len += 1;
@@ -171,27 +210,27 @@ impl CategoricalAccumulator {
 
     /// Move the full inline array, plus one new class, to an overflow list.
     #[cold]
-    fn spill_inline(&mut self, category: i64, weight: f64) {
+    fn spill_inline(&mut self, category: i64, weight: ExactWeight) {
         let mut list = Vec::with_capacity(2 * INLINE_CAPACITY);
         list.extend_from_slice(&self.inline_entries);
         list.push((category, weight));
-        self.inline_entries = [(0, 0.0); INLINE_CAPACITY];
+        self.inline_entries = [(0, ExactWeight::ZERO); INLINE_CAPACITY];
         self.inline_len = 0;
         self.overflow = Some(Box::new(Overflow::List(list)));
     }
 
-    fn update_overflow(&mut self, category: i64, weight: f64) {
+    fn update_overflow(&mut self, category: i64, weight: ExactWeight) {
         let Some(overflow) = self.overflow.as_deref_mut() else {
             return;
         };
         let promoted = match overflow {
             Overflow::Map(map) => {
-                *map.entry(category).or_insert(0.0) += weight;
+                map.entry(category).or_default().add_assign(weight);
                 return;
             }
             Overflow::List(list) => {
                 if let Some(entry) = list.iter_mut().find(|(cat, _)| *cat == category) {
-                    entry.1 += weight;
+                    entry.1.add_assign(weight);
                     return;
                 }
                 if list.len() < LIST_CAPACITY {
@@ -211,11 +250,11 @@ impl CategoricalAccumulator {
 
     /// Merge another categorical accumulator
     pub fn merge(&mut self, other: &Self) {
-        if other.total_count == 0.0 {
+        if other.total.is_zero() {
             return;
         }
-        other.for_each_class(|cat, cnt| {
-            self.update_weighted(cat, cnt);
+        other.for_each_class_exact(|cat, cnt| {
+            self.update_exact(cat, cnt);
         });
     }
 
@@ -781,18 +820,8 @@ mod tests {
             assert!(acc.shannon_entropy().is_finite());
         }
 
-        // A merge does not carry a poisoned count across either.
-        let mut poisoned = CategoricalAccumulator::new();
-        poisoned.inline_entries[0] = (5, f64::NAN);
-        poisoned.inline_entries[1] = (6, 3.0);
-        poisoned.inline_len = 2;
-        poisoned.total_count = f64::NAN;
-        let mut acc = CategoricalAccumulator::new();
-        acc.update_weighted(6, 1.0);
-        acc.merge(&poisoned);
-        assert_eq!(acc.total_count, 4.0);
-        assert_eq!(acc.get_class_count(6), 4.0);
-        assert_eq!(acc.get_class_count(5), 0.0);
+        // Class weights are exact fixed-point sums, so a NaN or negative count cannot
+        // be stored, and so cannot be carried across a merge.
     }
 
     #[test]
@@ -851,7 +880,7 @@ mod tests {
     #[test]
     fn accumulator_is_compact() {
         assert!(
-            size_of::<CategoricalAccumulator>() <= 88,
+            size_of::<CategoricalAccumulator>() <= 176,
             "{} bytes",
             size_of::<CategoricalAccumulator>()
         );

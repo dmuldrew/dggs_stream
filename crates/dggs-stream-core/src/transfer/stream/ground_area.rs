@@ -8,6 +8,7 @@ use super::{
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
 use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
+use crate::aggregator::exact::ExactWeight;
 use crate::aggregator::multi_horizon::{
     area_continuous::validate_ground_area_raster, coordinates::is_point_in_bbox,
     MultiResolutionConfig,
@@ -236,7 +237,7 @@ impl TransferAccumulator for AreaAccumulator {
         self.retained_area_m2() > 0.0
     }
     /// `valid` is unused: the valid area is the retained area.
-    fn retain_covered(&mut self, _valid: &[f64], required: f64) -> bool {
+    fn retain_covered(&mut self, _valid: &[ExactWeight], required: f64) -> bool {
         self.retained_area_m2() >= required
     }
     fn passes(&self, filters: &Filters) -> bool {
@@ -296,7 +297,7 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
         self.retained_area_m2() > 0.0
     }
     /// `valid` is unused: the valid area is the retained area.
-    fn retain_covered(&mut self, _valid: &[f64], required: f64) -> bool {
+    fn retain_covered(&mut self, _valid: &[ExactWeight], required: f64) -> bool {
         self.retained_area_m2() >= required
     }
     fn passes(&self, filters: &Filters) -> bool {
@@ -392,7 +393,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
 
     let gt = &ctx.tile.reader.metadata.geotransform;
     let mut acc = A::empty(false);
-    let mut covered_m2 = 0.0f64;
+    let mut covered_m2 = ExactWeight::ZERO;
     let mut touched = false;
     let mut span_error: Option<DggsStreamError> = None;
     let mut clipper = GroundAreaClipper {
@@ -419,7 +420,8 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
                 match acc.add_ground_unit_span(ctx.window, row_off, c0 as usize..c1 as usize, m2) {
                     Ok(true) => {
                         touched = true;
-                        covered_m2 += (c1 - c0) as f64 * m2;
+                        covered_m2
+                            .add_assign(ExactWeight::from_weight_or_zero((c1 - c0) as f64 * m2));
                         return match acc.check_finite() {
                             Ok(()) => true,
                             Err(err) => {
@@ -443,7 +445,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
                     }
                 }
                 touched = true;
-                covered_m2 += m2;
+                covered_m2.add_assign(ExactWeight::from_weight_or_zero(m2));
                 if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
                     if let Err(err) = acc
                         .add_ground_overlap(value, fraction.min(1.0), m2, ctx.remapper)
@@ -477,7 +479,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
         acc,
         touched,
         coverage: ctx.need_coverage.then(|| CellCoverage {
-            valid_area: vec![0.0],
+            valid_area: vec![ExactWeight::ZERO],
             covered_area: covered_m2,
         }),
     }

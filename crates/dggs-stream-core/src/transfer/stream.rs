@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::aggregator::cell_hash::CellIdBuildHasher;
+use crate::aggregator::exact::ExactWeight;
 use crate::aggregator::multi_horizon::coordinates::is_point_in_bbox;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::output_policy::NodataPolicy;
@@ -223,8 +224,8 @@ struct Pending<A> {
 
 #[derive(Default)]
 struct BandCoverage {
-    valid_area: Vec<f64>,
-    covered_area: f64,
+    valid_area: Vec<ExactWeight>,
+    covered_area: ExactWeight,
 }
 
 struct CoverageFilter {
@@ -1412,7 +1413,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 if len >= MIN_SIMD_RUN {
                     pending.acc.cover(len as f64);
                     if let Some(c) = coverage.as_mut() {
-                        c.covered_area += len as f64;
+                        c.covered_area
+                            .add_assign(ExactWeight::from_count(len as u64));
                     }
                     for slot in 0..band_count {
                         let valid = window.accumulate_unit_span(
@@ -1423,7 +1425,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                             &mut pending.acc,
                         );
                         if let Some(c) = coverage.as_mut() {
-                            c.valid_area[slot] += valid as f64;
+                            c.valid_area[slot].add_assign(ExactWeight::from_count(valid as u64));
                         }
                     }
                 } else {
@@ -1431,12 +1433,14 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         let col = index - row_off * band_width;
                         pending.acc.cover(run.area);
                         if let Some(c) = coverage.as_mut() {
-                            c.covered_area += run.area;
+                            c.covered_area
+                                .add_assign(ExactWeight::from_weight_or_zero(run.area));
                         }
                         for slot in 0..band_count {
                             if let Some(sample) = window.band_value_at(slot, row_off, col) {
                                 if let Some(c) = coverage.as_mut() {
-                                    c.valid_area[slot] += run.area;
+                                    c.valid_area[slot]
+                                        .add_assign(ExactWeight::from_weight_or_zero(run.area));
                                 }
                                 if let Some(value) = Self::mapped(histogram_bins, remapper, sample)
                                 {
@@ -1574,8 +1578,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                             }
                             let mut coverage = cov_map.as_mut().map(|map| {
                                 map.entry(cell).or_insert_with(|| BandCoverage {
-                                    valid_area: vec![0.0; band_count],
-                                    covered_area: 0.0,
+                                    valid_area: vec![ExactWeight::ZERO; band_count],
+                                    covered_area: ExactWeight::ZERO,
                                 })
                             });
                             for run in overlaps.drain(..) {
@@ -1635,12 +1639,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         }
                         if let (Some(map), Some(cov)) = (cov_map.as_mut(), cell_cov) {
                             let entry = map.entry(cell).or_insert_with(|| BandCoverage {
-                                valid_area: vec![0.0; band_count],
-                                covered_area: 0.0,
+                                valid_area: vec![ExactWeight::ZERO; band_count],
+                                covered_area: ExactWeight::ZERO,
                             });
-                            entry.covered_area += cov.covered_area;
+                            entry.covered_area.add_assign(cov.covered_area);
                             for (dst, src) in entry.valid_area.iter_mut().zip(cov.valid_area) {
-                                *dst += src;
+                                dst.add_assign(src);
                             }
                         }
                     }
@@ -1851,8 +1855,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
             } else {
                 let mut coverage = cov_map.as_mut().map(|map| {
                     map.entry(cell).or_insert_with(|| BandCoverage {
-                        valid_area: vec![0.0; band_count],
-                        covered_area: 0.0,
+                        valid_area: vec![ExactWeight::ZERO; band_count],
+                        covered_area: ExactWeight::ZERO,
                     })
                 });
                 for run in overlaps.drain(..) {
@@ -2044,9 +2048,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
             }
             let keep = pending.acc.has_samples() || (self.emit_nodata && pending.touched);
             let valid = match (self.coverage_filter.as_ref(), cov) {
-                (Some(filter), Some(coverage)) => pending
-                    .acc
-                    .retain_covered(&coverage.valid_area, filter.minimum * coverage.covered_area),
+                (Some(filter), Some(coverage)) => pending.acc.retain_covered(
+                    &coverage.valid_area,
+                    filter.minimum * coverage.covered_area.to_f64(),
+                ),
                 (Some(_), None) => false,
                 (None, _) => true,
             };
@@ -2119,12 +2124,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 if parent_cov.valid_area.len() < child_cov.valid_area.len() {
                     parent_cov
                         .valid_area
-                        .resize(child_cov.valid_area.len(), 0.0);
+                        .resize(child_cov.valid_area.len(), ExactWeight::ZERO);
                 }
                 for (dst, &src) in parent_cov.valid_area.iter_mut().zip(&child_cov.valid_area) {
-                    *dst += src;
+                    dst.add_assign(src);
                 }
-                parent_cov.covered_area += child_cov.covered_area;
+                parent_cov.covered_area.add_assign(child_cov.covered_area);
             }
         }
     }

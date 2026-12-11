@@ -166,7 +166,9 @@ pub struct Points<'a> {
     /// Integer class codes for a categorical scan, used in place of `values` so codes
     /// beyond 2^53 stay exact.
     pub classes: Option<&'a [i64]>,
-    /// Positive point weights.
+    /// Positive point weights, in
+    /// [[`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT),
+    /// [`MAX_WEIGHT`](crate::aggregator::exact::MAX_WEIGHT)].
     pub weights: Option<&'a [f64]>,
     /// Accuracy radii in metres: a point is spread over its radius as
     /// [`PointsConfig::accuracy`] says. A missing, non-finite or non-positive radius
@@ -440,8 +442,10 @@ impl PointAggregator {
     }
 
     /// Points skipped: a coordinate outside WGS84 or not finite, a missing or non-finite
-    /// value (when values are given), a weight that is not positive and finite, or an
-    /// accuracy above [`PointsConfig::max_accuracy`].
+    /// value (when values are given), a weight outside
+    /// [[`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT),
+    /// [`MAX_WEIGHT`](crate::aggregator::exact::MAX_WEIGHT)] (about 1.1e-19 to 4.6e18), or
+    /// an accuracy above [`PointsConfig::max_accuracy`].
     pub fn skipped(&self) -> u64 {
         self.skipped
     }
@@ -514,7 +518,7 @@ impl PointAggregator {
             lons[i].is_finite()
                 && (-90.0..=90.0).contains(&lats[i])
                 && value.is_finite()
-                && (weight.is_finite() && weight > 0.0)
+                && crate::aggregator::exact::is_valid_weight(weight)
                 && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
         };
         let indexer = Indexer {

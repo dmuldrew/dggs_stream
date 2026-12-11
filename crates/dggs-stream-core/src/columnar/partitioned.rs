@@ -767,7 +767,7 @@ fn merge_overlay(
             let cell = cells
                 .entry((cols.resolution[i], cols.h3_index[i]))
                 .or_default();
-            cell.covered += partial.covered;
+            cell.covered.add_assign(partial.covered);
             cell.stats.merge(&partial.stats);
         }
     }
@@ -795,6 +795,6 @@ fn overlay_filters(config: &MultiResolutionConfig) -> Filters {
 
 fn keep_overlay(p: &OverlayPartial, minimum: f64, policy: NodataPolicy, filters: &Filters) -> bool {
     (p.stats.has_samples() || policy == NodataPolicy::Emit)
-        && p.stats.count >= minimum * p.covered
+        && p.stats.count >= minimum * p.covered.to_f64()
         && p.stats.passes(filters)
 }

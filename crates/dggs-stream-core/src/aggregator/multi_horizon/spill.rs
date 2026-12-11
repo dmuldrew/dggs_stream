@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::sharded_map::AccumulatorMerge;
 use crate::aggregator::{
-    accumulator::ContinuousAccumulator, categorical::CategoricalAccumulator,
+    accumulator::ContinuousAccumulator, categorical::CategoricalAccumulator, exact::ExactWeight,
     quantiles::QuantileSketch,
 };
 
@@ -53,13 +53,15 @@ fn check_total(v: f64, what: &str) -> io::Result<f64> {
         Err(invalid(&format!("invalid {what} {v} in accumulator state")))
     }
 }
-fn check_weight(v: f64, what: &str) -> io::Result<f64> {
-    if v.is_finite() && v > 0.0 {
-        Ok(v)
+#[inline]
+fn exact_from_le_slice(bytes: &[u8]) -> ExactWeight {
+    ExactWeight::from_le_bytes(bytes.try_into().unwrap())
+}
+fn check_exact_weight(v: ExactWeight, what: &str) -> io::Result<ExactWeight> {
+    if v.is_zero() {
+        Err(invalid(&format!("zero {what} weight in accumulator state")))
     } else {
-        Err(invalid(&format!(
-            "invalid {what} weight {v} in accumulator state"
-        )))
+        Ok(v)
     }
 }
 #[inline]
@@ -80,78 +82,92 @@ fn count(input: &mut impl Read, limit: usize) -> io::Result<usize> {
 
 impl SpillAccumulator for ContinuousAccumulator {
     fn write_state(&self, out: &mut impl Write) -> io::Result<()> {
-        let mut hdr = [0u8; 56];
+        // The weight sum is written exactly (24 bytes), so a state read back merges to
+        // the same count whatever order the runs are merged in.
+        let mut hdr = [0u8; 72];
         hdr[0..8].copy_from_slice(&self.sum.to_bits().to_le_bytes());
-        hdr[8..16].copy_from_slice(&self.count.to_bits().to_le_bytes());
-        hdr[16..24].copy_from_slice(&self.sum_w2.to_bits().to_le_bytes());
-        hdr[24..32].copy_from_slice(&self.min.to_bits().to_le_bytes());
-        hdr[32..40].copy_from_slice(&self.max.to_bits().to_le_bytes());
+        hdr[8..32].copy_from_slice(&self.exact_weight().to_le_bytes());
+        hdr[32..40].copy_from_slice(&self.sum_w2.to_bits().to_le_bytes());
+        hdr[40..48].copy_from_slice(&self.min.to_bits().to_le_bytes());
+        hdr[48..56].copy_from_slice(&self.max.to_bits().to_le_bytes());
         // Weighted updates can leave `m2` a rounding error below zero when every value is
         // equal (the variance it implies is then reported as zero); write it as zero, so
         // the state stays readable. A NaN `m2` (from overflow) is written as it is.
         let m2 = if self.m2 < 0.0 { 0.0 } else { self.m2 };
-        hdr[40..48].copy_from_slice(&m2.to_bits().to_le_bytes());
-        hdr[48..56].copy_from_slice(&u64::from(self.quantiles.is_some()).to_le_bytes());
+        hdr[56..64].copy_from_slice(&m2.to_bits().to_le_bytes());
+        hdr[64..72].copy_from_slice(&u64::from(self.quantiles.is_some()).to_le_bytes());
         out.write_all(&hdr)?;
         if let Some(q) = &self.quantiles {
-            let mut qhdr = [0u8; 16];
-            qhdr[0..8].copy_from_slice(&q.zero_count.to_bits().to_le_bytes());
-            qhdr[8..16].copy_from_slice(&q.total_count.to_bits().to_le_bytes());
+            let mut qhdr = [0u8; 48];
+            qhdr[0..24].copy_from_slice(&q.zero_count.to_le_bytes());
+            qhdr[24..48].copy_from_slice(&q.total_count.to_le_bytes());
             out.write_all(&qhdr)?;
             for bins in [&q.pos_bins, &q.neg_bins] {
                 write_u64(out, bins.len() as u64)?;
                 for (&k, &v) in bins {
-                    let mut entry = [0u8; 12];
+                    let mut entry = [0u8; 28];
                     entry[0..4].copy_from_slice(&k.to_le_bytes());
-                    entry[4..12].copy_from_slice(&v.to_bits().to_le_bytes());
+                    entry[4..28].copy_from_slice(&v.to_le_bytes());
                     out.write_all(&entry)?;
                 }
             }
         }
         Ok(())
     }
-    /// Rejects states the accumulator cannot reach: a negative, NaN or infinite count or
+    /// Rejects states the accumulator cannot reach: a negative, NaN or infinite
     /// `sum_w2`, a negative `m2`, or `min > max` (or a NaN bound) once anything is counted.
     /// `sum`, a NaN `m2` and infinite bounds stay allowed: extreme inputs can overflow them.
     fn read_state(input: &mut impl Read, limit: usize) -> io::Result<Self> {
-        let mut hdr = [0u8; 56];
+        let mut hdr = [0u8; 72];
         input.read_exact(&mut hdr)?;
         let sum = f64_from_le_slice(&hdr[0..8]);
-        let count = check_total(f64_from_le_slice(&hdr[8..16]), "count")?;
-        let sum_w2 = check_total(f64_from_le_slice(&hdr[16..24]), "sum of squared weights")?;
+        let weight = exact_from_le_slice(&hdr[8..32]);
+        let sum_w2 = check_total(f64_from_le_slice(&hdr[32..40]), "sum of squared weights")?;
         let (min, max, m2) = (
-            f64_from_le_slice(&hdr[24..32]),
-            f64_from_le_slice(&hdr[32..40]),
             f64_from_le_slice(&hdr[40..48]),
+            f64_from_le_slice(&hdr[48..56]),
+            f64_from_le_slice(&hdr[56..64]),
         );
         if m2 < 0.0 {
             return Err(invalid("negative m2 in accumulator state"));
         }
-        if count > 0.0 && (min.is_nan() || max.is_nan() || min > max) {
+        if !weight.is_zero() && (min.is_nan() || max.is_nan() || min > max) {
             return Err(invalid("accumulator state has min > max"));
         }
-        let mut acc = Self::from_weighted_stats(sum, count, sum_w2, min, max, m2);
-        match u64_from_le_slice(&hdr[48..56]) {
+        let mut acc = Self::from_exact_stats(sum, weight, sum_w2, min, max, m2);
+        match u64_from_le_slice(&hdr[64..72]) {
             0 => {}
             1 => {
-                let mut qhdr = [0u8; 16];
+                let mut qhdr = [0u8; 48];
                 input.read_exact(&mut qhdr)?;
                 let mut q = QuantileSketch::new();
-                q.zero_count = check_total(f64_from_le_slice(&qhdr[0..8]), "quantile zero count")?;
-                q.total_count =
-                    check_total(f64_from_le_slice(&qhdr[8..16]), "quantile total count")?;
+                q.zero_count = exact_from_le_slice(&qhdr[0..24]);
+                q.total_count = exact_from_le_slice(&qhdr[24..48]);
                 for bins in [&mut q.pos_bins, &mut q.neg_bins] {
-                    let n = self::count(input, limit)?;
+                    let n = count(input, limit)?;
                     for _ in 0..n {
-                        let mut entry = [0u8; 12];
+                        let mut entry = [0u8; 28];
                         input.read_exact(&mut entry)?;
                         let key = i32::from_le_bytes(entry[0..4].try_into().unwrap());
-                        let weight =
-                            check_weight(f64_from_le_slice(&entry[4..12]), "quantile bucket")?;
+                        let weight = check_exact_weight(
+                            exact_from_le_slice(&entry[4..28]),
+                            "quantile bucket",
+                        )?;
                         if bins.insert(key, weight).is_some() {
                             return Err(invalid("duplicate quantile bucket in accumulator state"));
                         }
                     }
+                }
+                // Exact sums let the total be checked against its parts.
+                let parts = q
+                    .pos_bins
+                    .values()
+                    .chain(q.neg_bins.values())
+                    .fold(q.zero_count, |sum, &w| sum.saturating_add(w));
+                if parts != q.total_count {
+                    return Err(invalid(
+                        "quantile total differs from its buckets in accumulator state",
+                    ));
                 }
                 acc.quantiles = Some(Box::new(q));
             }
@@ -166,57 +182,56 @@ impl SpillAccumulator for ContinuousAccumulator {
 
 impl SpillAccumulator for CategoricalAccumulator {
     fn write_state(&self, out: &mut impl Write) -> io::Result<()> {
-        let mut hdr = [0u8; 16];
-        hdr[0..8].copy_from_slice(&self.total_count.to_bits().to_le_bytes());
-        hdr[8..16].copy_from_slice(&(self.unique_classes() as u64).to_le_bytes());
+        let mut hdr = [0u8; 32];
+        hdr[0..24].copy_from_slice(&self.exact_total().to_le_bytes());
+        hdr[24..32].copy_from_slice(&(self.unique_classes() as u64).to_le_bytes());
         out.write_all(&hdr)?;
-        // Do not round-trip through JSON: it cannot preserve arbitrary f64 states.
+        // Do not round-trip through JSON: it cannot preserve arbitrary states.
         let mut result = Ok(());
-        self.for_each_class(|k, v| {
+        self.for_each_class_exact(|k, v| {
             if result.is_ok() {
-                let mut entry = [0u8; 16];
+                let mut entry = [0u8; 32];
                 entry[0..8].copy_from_slice(&k.to_le_bytes());
-                entry[8..16].copy_from_slice(&v.to_bits().to_le_bytes());
+                entry[8..32].copy_from_slice(&v.to_le_bytes());
                 result = out.write_all(&entry);
             }
         });
         result
     }
-    /// Rejects a NaN, negative or infinite total, a class weight that is not finite and
-    /// positive, and a class listed twice.
+    /// Rejects a zero class weight and a class listed twice.
     fn read_state(input: &mut impl Read, limit: usize) -> io::Result<Self> {
-        let mut hdr = [0u8; 16];
+        let mut hdr = [0u8; 32];
         input.read_exact(&mut hdr)?;
-        let total = check_total(f64_from_le_slice(&hdr[0..8]), "total count")?;
-        // The compact list stores a class in 16 bytes, so the generic `count` bound
+        let total = exact_from_le_slice(&hdr[0..24]);
+        // The compact list stores a class in 32 bytes, so the generic `count` bound
         // (64 bytes per entry) would refuse states that `push_sorted` accepted. Bound
         // the count by the smallest per-class size and check the real size as
         // classes arrive, so an oversized state still fails before it grows far.
-        let n = usize::try_from(u64_from_le_slice(&hdr[8..16]))
+        let n = usize::try_from(u64_from_le_slice(&hdr[24..32]))
             .map_err(|_| invalid("spill length overflow"))?;
-        if n > limit / size_of::<(i64, f64)>() {
+        if n > limit / size_of::<(i64, ExactWeight)>() {
             return Err(invalid("spill accumulator exceeds aggregation budget"));
         }
         let mut acc = Self::new();
         for _ in 0..n {
-            let mut entry = [0u8; 16];
+            let mut entry = [0u8; 32];
             input.read_exact(&mut entry)?;
             let class = i64::from_le_bytes(entry[0..8].try_into().unwrap());
-            let weight = check_weight(f64_from_le_slice(&entry[8..16]), "class")?;
-            if acc.get_class_count(class) != 0.0 {
+            let weight = check_exact_weight(exact_from_le_slice(&entry[8..32]), "class")?;
+            if !acc.get_class_weight(class).is_zero() {
                 return Err(invalid("duplicate class in accumulator state"));
             }
-            acc.update_weighted(class, weight);
+            acc.add_class_weight(class, weight);
             if acc.memory_bytes() > limit {
                 return Err(invalid(
                     "categorical accumulator exceeds aggregation budget",
                 ));
             }
         }
-        acc.total_count = total;
-        if acc.memory_bytes() > limit {
+        // Adding the classes rebuilt the total exactly; it must match the one written.
+        if acc.exact_total() != total {
             return Err(invalid(
-                "categorical accumulator exceeds aggregation budget",
+                "categorical total differs from its classes in accumulator state",
             ));
         }
         Ok(acc)
@@ -496,20 +511,29 @@ mod tests {
     /// A quantile sketch's zero count, total count and positive buckets.
     type Sketch<'a> = Option<(f64, f64, &'a [(i32, f64)])>;
 
-    /// A continuous state as `write_state` lays it out.
+    fn exact(v: f64) -> [u8; 24] {
+        ExactWeight::from_f64(v).unwrap().to_le_bytes()
+    }
+
+    /// A continuous state as `write_state` lays it out; the count (index 1) and the
+    /// sketch's weights are written exactly.
     fn continuous_bytes(stats: [f64; 6], sketch: Sketch<'_>) -> Vec<u8> {
         let mut out = Vec::new();
-        for v in stats {
-            write_f64(&mut out, v).unwrap();
+        for (i, v) in stats.into_iter().enumerate() {
+            if i == 1 {
+                out.extend_from_slice(&exact(v));
+            } else {
+                write_f64(&mut out, v).unwrap();
+            }
         }
         write_u64(&mut out, u64::from(sketch.is_some())).unwrap();
         if let Some((zero, total, bins)) = sketch {
-            write_f64(&mut out, zero).unwrap();
-            write_f64(&mut out, total).unwrap();
+            out.extend_from_slice(&exact(zero));
+            out.extend_from_slice(&exact(total));
             write_u64(&mut out, bins.len() as u64).unwrap();
             for &(k, w) in bins {
                 out.extend_from_slice(&k.to_le_bytes());
-                write_f64(&mut out, w).unwrap();
+                out.extend_from_slice(&exact(w));
             }
             write_u64(&mut out, 0).unwrap();
         }
@@ -519,11 +543,11 @@ mod tests {
     /// A categorical state as `write_state` lays it out.
     fn categorical_bytes(total: f64, classes: &[(i64, f64)]) -> Vec<u8> {
         let mut out = Vec::new();
-        write_f64(&mut out, total).unwrap();
+        out.extend_from_slice(&exact(total));
         write_u64(&mut out, classes.len() as u64).unwrap();
         for &(k, w) in classes {
             out.extend_from_slice(&k.to_le_bytes());
-            write_f64(&mut out, w).unwrap();
+            out.extend_from_slice(&exact(w));
         }
         out
     }
@@ -558,33 +582,25 @@ mod tests {
             stats[i] = v;
             stats
         };
+        // Weight sums are exact, so NaN, negative or infinite counts cannot be written;
+        // a total that differs from its parts is caught instead.
         let continuous: Vec<(&str, Vec<u8>)> = vec![
-            ("NaN count", continuous_bytes(with(1, nan), None)),
-            ("negative count", continuous_bytes(with(1, -1.0), None)),
-            ("infinite count", continuous_bytes(with(1, inf), None)),
             ("NaN sum_w2", continuous_bytes(with(2, nan), None)),
+            ("infinite sum_w2", continuous_bytes(with(2, inf), None)),
             ("min > max", continuous_bytes(with(3, 5.0), None)),
             ("NaN min", continuous_bytes(with(3, nan), None)),
             ("negative m2", continuous_bytes(with(5, -1e-9), None)),
             (
-                "NaN zero count",
-                continuous_bytes(ok, Some((nan, 2.0, &[]))),
+                "total above its buckets",
+                continuous_bytes(ok, Some((0.0, 2.0, &[(5, 1.5)]))),
             ),
             (
-                "negative total",
-                continuous_bytes(ok, Some((0.0, -2.0, &[]))),
+                "total below its buckets",
+                continuous_bytes(ok, Some((1.0, 2.0, &[(5, 2.0)]))),
             ),
             (
                 "zero bucket",
-                continuous_bytes(ok, Some((0.0, 2.0, &[(5, 0.0)]))),
-            ),
-            (
-                "NaN bucket",
-                continuous_bytes(ok, Some((0.0, 2.0, &[(5, nan)]))),
-            ),
-            (
-                "infinite bucket",
-                continuous_bytes(ok, Some((0.0, 2.0, &[(5, inf)]))),
+                continuous_bytes(ok, Some((2.0, 2.0, &[(5, 0.0)]))),
             ),
             (
                 "duplicate bucket",
@@ -598,11 +614,18 @@ mod tests {
         }
 
         let categorical = [
-            ("NaN total", categorical_bytes(nan, &[(1, 1.0)])),
-            ("infinite total", categorical_bytes(inf, &[(1, 1.0)])),
-            ("NaN class weight", categorical_bytes(1.0, &[(1, nan)])),
-            ("zero class weight", categorical_bytes(1.0, &[(1, 0.0)])),
-            ("infinite class weight", categorical_bytes(1.0, &[(1, inf)])),
+            (
+                "total above its classes",
+                categorical_bytes(2.0, &[(1, 1.0)]),
+            ),
+            (
+                "total below its classes",
+                categorical_bytes(0.5, &[(1, 1.0)]),
+            ),
+            (
+                "zero class weight",
+                categorical_bytes(1.0, &[(1, 0.0), (2, 1.0)]),
+            ),
             (
                 "duplicate class",
                 categorical_bytes(2.0, &[(1, 1.0), (1, 1.0)]),
@@ -622,10 +645,11 @@ mod tests {
         acc.update(4.0);
         let mut bytes = encode_partial_state(&acc);
         decode_partial_state::<ContinuousAccumulator>(&bytes, 65536).unwrap();
-        // The count follows the 4-byte magic, the version, the kind and the 8-byte sum.
-        bytes[14..22].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
+        // m2 follows the 4-byte magic, the version, the kind, the 8-byte sum, the
+        // 24-byte exact count and three 8-byte fields.
+        bytes[62..70].copy_from_slice(&(-1.0f64).to_bits().to_le_bytes());
         let err = decode_partial_state::<ContinuousAccumulator>(&bytes, 65536).unwrap_err();
-        assert!(err.to_string().contains("invalid count"), "{err}");
+        assert!(err.to_string().contains("negative m2"), "{err}");
     }
 
     #[test]
@@ -733,26 +757,26 @@ mod tests {
 
     #[test]
     fn compact_categorical_states_round_trip_under_a_small_limit() {
-        // 40 classes use the 16-byte list tier: well under 2 KiB, but more than the
-        // generic 64-bytes-per-entry bound (32 entries) would allow.
+        // 50 classes use the 32-byte list tier: within 2.5 KiB, but more than the
+        // generic 64-bytes-per-entry bound (40 entries) would allow.
         let mut acc = CategoricalAccumulator::new();
-        for k in 0..40 {
+        for k in 0..50 {
             acc.update_weighted(k, 1.0 + k as f64);
         }
-        assert!(acc.memory_bytes() <= 2048);
+        assert!(acc.memory_bytes() <= 2560);
         let mut bytes = Vec::new();
         acc.write_state(&mut bytes).unwrap();
-        let back = CategoricalAccumulator::read_state(&mut Cursor::new(bytes), 2048).unwrap();
-        assert_eq!(back.unique_classes(), 40);
+        let back = CategoricalAccumulator::read_state(&mut Cursor::new(bytes), 2560).unwrap();
+        assert_eq!(back.unique_classes(), 50);
         assert_eq!(back.total_count.to_bits(), acc.total_count.to_bits());
-        for k in 0..40 {
+        for k in 0..50 {
             assert_eq!(back.get_class_count(k), acc.get_class_count(k));
         }
         let partial = crate::aggregator::multi_horizon::partial::encode_partial_state(&acc);
         let decoded: CategoricalAccumulator =
-            crate::aggregator::multi_horizon::partial::decode_partial_state(&partial, 2048)
+            crate::aggregator::multi_horizon::partial::decode_partial_state(&partial, 2560)
                 .unwrap();
-        assert_eq!(decoded.unique_classes(), 40);
+        assert_eq!(decoded.unique_classes(), 50);
     }
 
     #[test]
@@ -769,7 +793,7 @@ mod tests {
     #[test]
     fn oversized_merged_state_fails_without_discarding_categories() {
         // 40 classes fit the limit; the 80 of the merged state do not.
-        let mut runs = SpillRuns::<CategoricalAccumulator>::new(2048, None);
+        let mut runs = SpillRuns::<CategoricalAccumulator>::new(2560, None);
         for offset in [0, 100] {
             let mut acc = CategoricalAccumulator::new();
             for k in offset..offset + 40 {
@@ -778,7 +802,7 @@ mod tests {
             // Each input decodes on its own, so the error below comes from the merge.
             let mut bytes = Vec::new();
             acc.write_state(&mut bytes).unwrap();
-            CategoricalAccumulator::read_state(&mut Cursor::new(bytes), 2048).unwrap();
+            CategoricalAccumulator::read_state(&mut Cursor::new(bytes), 2560).unwrap();
             let result = runs.push_sorted([(1, acc)]);
             if offset == 0 {
                 result.unwrap();
@@ -817,8 +841,8 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
         // Two levels (3 runs -> level 1 has keys 10, 20; level 0 has key 10) whose
-        // combined categorical state on key 10 exceeds the 2048-byte limit on finish.
-        let mut cat_limit = SpillRuns::<CategoricalAccumulator>::new(2048, None);
+        // combined categorical state on key 10 exceeds the 2560-byte limit on finish.
+        let mut cat_limit = SpillRuns::<CategoricalAccumulator>::new(2560, None);
         for (i, offset) in [0i64, 200, 50].into_iter().enumerate() {
             let mut acc = CategoricalAccumulator::new();
             for c in offset..offset + 40 {

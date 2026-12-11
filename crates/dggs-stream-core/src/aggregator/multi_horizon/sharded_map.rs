@@ -39,8 +39,8 @@ impl AccumulatorMerge for ContinuousAccumulator {
     fn heap_bytes(&self) -> usize {
         self.quantiles.as_ref().map_or(0, |q| {
             size_of::<QuantileSketch>()
-                + table_bytes::<i32, f64>(q.pos_bins.capacity())
-                + table_bytes::<i32, f64>(q.neg_bins.capacity())
+                + table_bytes::<i32, crate::aggregator::exact::ExactWeight>(q.pos_bins.capacity())
+                + table_bytes::<i32, crate::aggregator::exact::ExactWeight>(q.neg_bins.capacity())
         })
     }
 

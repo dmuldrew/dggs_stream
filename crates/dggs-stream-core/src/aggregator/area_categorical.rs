@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 
 use crate::aggregator::categorical::CategoricalAccumulator;
+use crate::aggregator::exact::{is_valid_weight, ExactWeight, MAX_WEIGHT};
 use crate::aggregator::multi_horizon::partial::PartialState;
 use crate::aggregator::multi_horizon::sharded_map::AccumulatorMerge;
 use crate::aggregator::multi_horizon::spill::SpillAccumulator;
@@ -13,10 +14,13 @@ use crate::error::{DggsStreamError, Result};
 /// `pixel_count` is the sum of retained pixel fractions, as in
 /// [`AreaAccumulator`](crate::aggregator::area_accumulator::AreaAccumulator). Each class
 /// weight in [`class_areas`](Self::class_areas) is that class's retained area in square
-/// metres, so class fractions are retained class area over retained total area.
+/// metres, so class fractions are retained class area over retained total area. Pixel
+/// counts and areas are exact sums ([`ExactWeight`]), independent of the order
+/// contributions arrive in; contributions below
+/// [`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT) are negligible and are left out.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CategoricalAreaAccumulator {
-    pixel_count: f64,
+    pixel_count: ExactWeight,
     class_areas: CategoricalAccumulator,
 }
 
@@ -45,20 +49,42 @@ impl CategoricalAreaAccumulator {
             || !(0.0 < pixel_fraction && pixel_fraction <= 1.0)
             || !area.is_finite()
             || area <= 0.0
-            || !(self.pixel_count + pixel_fraction).is_finite()
-            || !(self.class_areas.total_count + area).is_finite()
-            || !(self.class_areas.get_class_count(class) + area).is_finite()
+            || area > MAX_WEIGHT
         {
             return Err(overflow());
         }
-        self.pixel_count += pixel_fraction;
-        self.class_areas.update_weighted(class, area);
+        // Negligible areas are left out here and from the covered area alike
+        // (`ExactWeight::from_weight_or_zero`).
+        if !is_valid_weight(area) {
+            return Ok(());
+        }
+        // A class weight never exceeds the total, so checking the total suffices.
+        let exact_area = ExactWeight::from_weight(area);
+        let pixels = self
+            .pixel_count
+            .checked_add(ExactWeight::from_weight_or_zero(pixel_fraction));
+        let retained = self.class_areas.exact_total().checked_add(exact_area);
+        let (Some(pixels), Some(_)) = (pixels, retained) else {
+            return Err(overflow());
+        };
+        self.pixel_count = pixels;
+        self.class_areas.update_exact(class, exact_area);
         Ok(())
     }
 
     /// Sum of retained pixel fractions.
     pub fn pixel_count(&self) -> f64 {
+        self.pixel_count.to_f64()
+    }
+
+    /// The exact sum of retained pixel fractions.
+    pub fn exact_pixel_count(&self) -> ExactWeight {
         self.pixel_count
+    }
+
+    /// The exact retained area in square metres.
+    pub fn exact_retained_area_m2(&self) -> ExactWeight {
+        self.class_areas.exact_total()
     }
 
     /// Retained ground area in square metres, over all classes.
@@ -78,25 +104,18 @@ impl CategoricalAreaAccumulator {
         self.class_areas.majority()
     }
 
-    /// Whether every statistic is finite. A merge of individually valid states can
-    /// overflow; such a state must not be emitted.
+    /// Whether every statistic is finite. Exact sums are always finite, so this holds;
+    /// it is kept for symmetry with [`AreaAccumulator::is_finite`](crate::aggregator::area_accumulator::AreaAccumulator::is_finite).
     pub fn is_finite(&self) -> bool {
-        let mut finite = self.pixel_count.is_finite() && self.class_areas.total_count.is_finite();
-        self.class_areas
-            .for_each_class(|_, area| finite &= area.is_finite());
-        finite
+        true
     }
 
-    /// Merge a disjoint contribution state into this state.
-    ///
-    /// The retained area is the sum of the two totals, not rebuilt class by class: it then
-    /// adds up in the same order as the overlay's covered area, so a fully valid cell's
-    /// retained area equals its covered area exactly (as the continuous state's does).
+    /// Merge a disjoint contribution state into this state. Exact sums make the
+    /// retained area independent of merge order, so a fully valid cell's retained area
+    /// equals its covered area exactly.
     pub fn merge(&mut self, other: &Self) {
-        let retained = self.class_areas.total_count + other.class_areas.total_count;
-        self.pixel_count += other.pixel_count;
+        self.pixel_count.add_assign(other.pixel_count);
         self.class_areas.merge(&other.class_areas);
-        self.class_areas.total_count = retained;
     }
 }
 
@@ -117,17 +136,11 @@ impl SpillAccumulator for CategoricalAreaAccumulator {
     }
 
     fn read_state(input: &mut impl Read, limit: usize) -> io::Result<Self> {
-        let mut bytes = [0u8; 8];
+        let mut bytes = [0u8; crate::aggregator::exact::ENCODED_BYTES];
         input.read_exact(&mut bytes)?;
-        let pixel_count = f64::from_le_bytes(bytes);
-        if !pixel_count.is_finite() || pixel_count < 0.0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid pixel count",
-            ));
-        }
+        let pixel_count = ExactWeight::from_le_bytes(bytes);
         let class_areas = CategoricalAccumulator::read_state(input, limit)?;
-        if (pixel_count == 0.0) != (class_areas.total_count == 0.0) {
+        if pixel_count.is_zero() != class_areas.exact_total().is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "inconsistent categorical area state",
@@ -199,14 +212,18 @@ mod tests {
             (f64::NAN, 1.0),
             (1.0, f64::INFINITY),
             (1.0, 0.0),
+            (1.0, f64::MAX),
         ] {
             assert!(acc.update_pixel(1, fraction, area).is_err());
             assert_eq!(acc, before);
         }
+        // Totals hold up to 2^64 exactly: four of the largest areas overflow.
         let mut big = CategoricalAreaAccumulator::default();
-        big.update_pixel(1, 1.0, f64::MAX).unwrap();
+        for class in 1..=3 {
+            big.update_pixel(class, 1.0, MAX_WEIGHT).unwrap();
+        }
         let before = big.clone();
-        assert!(big.update_pixel(2, 1.0, f64::MAX).is_err());
+        assert!(big.update_pixel(4, 1.0, MAX_WEIGHT).is_err());
         assert_eq!(big, before);
     }
 
