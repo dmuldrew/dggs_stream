@@ -8,7 +8,7 @@ use super::{
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
 use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
-use crate::aggregator::exact::ExactWeight;
+use crate::aggregator::exact::{ExactWeight, ScaledTotal};
 use crate::aggregator::multi_horizon::{
     area_continuous::validate_ground_area_raster, coordinates::is_point_in_bbox,
     MultiResolutionConfig,
@@ -237,8 +237,8 @@ impl TransferAccumulator for AreaAccumulator {
         self.retained_area_m2() > 0.0
     }
     /// `valid` is unused: the valid area is the retained area.
-    fn retain_covered(&mut self, _valid: &[ExactWeight], required: f64) -> bool {
-        self.retained_area_m2() >= required
+    fn retain_covered(&mut self, _valid: &[ExactWeight], required: &ScaledTotal) -> bool {
+        self.exact_retained_area_m2().reaches(required)
     }
     fn passes(&self, filters: &Filters) -> bool {
         filters.min_count.is_none_or(|n| self.pixel_count() >= n)
@@ -297,8 +297,8 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
         self.retained_area_m2() > 0.0
     }
     /// `valid` is unused: the valid area is the retained area.
-    fn retain_covered(&mut self, _valid: &[ExactWeight], required: f64) -> bool {
-        self.retained_area_m2() >= required
+    fn retain_covered(&mut self, _valid: &[ExactWeight], required: &ScaledTotal) -> bool {
+        self.exact_retained_area_m2().reaches(required)
     }
     fn passes(&self, filters: &Filters) -> bool {
         filters.min_count.is_none_or(|n| self.pixel_count() >= n)
@@ -488,6 +488,31 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_exactly_at_the_coverage_cutoff_is_kept() {
+        // Twelve equal-area pixels, nine valid: exactly 75% coverage. Rounding the
+        // covered area before scaling it would put the cutoff an ulp above the retained
+        // area (431.20028879437496 against 431.2002887943749).
+        let area = 47.91114319937499;
+        let covered: ExactWeight = std::iter::repeat_n(ExactWeight::from_weight(area), 12).sum();
+        let required = ScaledTotal::new(covered, 0.75);
+        let mut continuous = AreaAccumulator::default();
+        let mut categorical = CategoricalAreaAccumulator::default();
+        for _ in 0..9 {
+            continuous.update_overlap(5.0, 1.0, area).unwrap();
+            categorical.update_overlap(3, 1.0, area).unwrap();
+        }
+        assert!(continuous.retained_area_m2() < 0.75 * covered.to_f64());
+        assert!(continuous.retain_covered(&[], &required));
+        assert!(categorical.retain_covered(&[], &required));
+        // One pixel fewer falls short.
+        let mut short = AreaAccumulator::default();
+        for _ in 0..8 {
+            short.update_overlap(5.0, 1.0, area).unwrap();
+        }
+        assert!(!short.retain_covered(&[], &required));
+    }
 
     #[test]
     fn cells_crossing_a_window_boundary_are_emitted_once() {

@@ -74,6 +74,10 @@ const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// The most samples an accuracy radius may be split into.
 pub const MAX_ACCURACY_SAMPLES: u16 = 1024;
+const _: () = assert!(
+    crate::aggregator::exact::MIN_EXACT_WEIGHT / MAX_ACCURACY_SAMPLES as f64
+        >= crate::aggregator::exact::MIN_WEIGHT
+);
 
 /// What a point scan aggregates per cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,7 +185,7 @@ pub struct Points<'a> {
     /// beyond 2^53 stay exact.
     pub classes: Option<&'a [i64]>,
     /// Positive point weights, in
-    /// [[`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT),
+    /// [[`MIN_EXACT_WEIGHT`](crate::aggregator::exact::MIN_EXACT_WEIGHT),
     /// [`MAX_WEIGHT`](crate::aggregator::exact::MAX_WEIGHT)].
     pub weights: Option<&'a [f64]>,
     /// Accuracy radii in metres: a point is spread over its radius as
@@ -562,7 +566,7 @@ impl PointAggregator {
 
     /// Points skipped: a coordinate outside WGS84 or not finite, a missing or non-finite
     /// value (when values are given), a weight outside
-    /// [[`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT),
+    /// [[`MIN_EXACT_WEIGHT`](crate::aggregator::exact::MIN_EXACT_WEIGHT),
     /// [`MAX_WEIGHT`](crate::aggregator::exact::MAX_WEIGHT)] (about 1.1e-19 to 4.6e18), or
     /// an accuracy above [`PointsConfig::max_accuracy`].
     pub fn skipped(&self) -> u64 {
@@ -652,6 +656,9 @@ impl PointAggregator {
             lons[i].is_finite()
                 && (-90.0..=90.0).contains(&lats[i])
                 && value.is_finite()
+                // Points weigh at least `MIN_EXACT_WEIGHT`, so every share of a spread
+                // (at most `MAX_ACCURACY_SAMPLES` samples) stays above `MIN_WEIGHT`.
+                && weight >= crate::aggregator::exact::MIN_EXACT_WEIGHT
                 && crate::aggregator::exact::is_valid_weight(weight)
                 && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
         };
@@ -1761,6 +1768,46 @@ mod tests {
         // Each sample's cell gets its share: the disk's cells sum to 1.
         let spread: f64 = at(res).map(|i| counts[i]).sum::<f64>() - 3.0;
         assert!((spread - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_lightest_point_spread_over_many_cells_keeps_its_whole_weight() {
+        use crate::aggregator::exact::{MIN_EXACT_WEIGHT, MIN_WEIGHT};
+        // A point of the smallest accepted weight, split into the most samples: every
+        // share is far below MIN_EXACT_WEIGHT but above MIN_WEIGHT, so none is dropped.
+        let (lon, lat) = (-122.4194, 37.7749);
+        for kind in [PointKind::Continuous, PointKind::Categorical] {
+            let mut config = PointsConfig::new(GridKind::H3, vec![9]);
+            config.kind = kind;
+            config.accuracy.samples = MAX_ACCURACY_SAMPLES;
+            let mut agg = PointAggregator::new(config).unwrap();
+            agg.push(Points {
+                accuracy: Some(&[500.0, f64::NAN]),
+                ..pts(
+                    &[lon; 2],
+                    &[lat; 2],
+                    Some(&[3.0, 3.0]),
+                    Some(&[MIN_EXACT_WEIGHT, MIN_EXACT_WEIGHT * 0.5]),
+                )
+            })
+            .unwrap();
+            // The second point is below the point minimum, and is skipped, not lost.
+            assert_eq!((agg.points(), agg.skipped()), (1, 1), "{kind:?}");
+            let batch = agg.finish(None).unwrap();
+            assert!(batch.num_rows > 8, "{kind:?}: the disk covers many cells");
+            let name = match kind {
+                PointKind::Continuous => "count",
+                PointKind::Categorical => "total_count",
+            };
+            let counts = f64s(&batch, name);
+            assert!(counts.iter().all(|&c| c >= MIN_WEIGHT), "{kind:?}");
+            // Shares are multiples of MIN_EXACT_WEIGHT / 1024, held exactly.
+            let total: f64 = counts.iter().sum();
+            assert!(
+                (total - MIN_EXACT_WEIGHT).abs() <= 1e-12 * MIN_EXACT_WEIGHT,
+                "{kind:?}: {total}"
+            );
+        }
     }
 
     /// Points along a meridian band from 60°N to 20°S, sorted north to south, in batches.

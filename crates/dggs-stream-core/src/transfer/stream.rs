@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::aggregator::cell_hash::CellIdBuildHasher;
-use crate::aggregator::exact::ExactWeight;
+use crate::aggregator::exact::{ExactWeight, ScaledTotal};
 use crate::aggregator::multi_horizon::coordinates::is_point_in_bbox;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::output_policy::NodataPolicy;
@@ -2048,9 +2048,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
             }
             let keep = pending.acc.has_samples() || (self.emit_nodata && pending.touched);
             let valid = match (self.coverage_filter.as_ref(), cov) {
+                // Compared exactly, so a cell exactly at the cutoff passes whatever
+                // order its areas were summed in.
                 (Some(filter), Some(coverage)) => pending.acc.retain_covered(
                     &coverage.valid_area,
-                    filter.minimum * coverage.covered_area.to_f64(),
+                    &ScaledTotal::new(coverage.covered_area, filter.minimum),
                 ),
                 (Some(_), None) => false,
                 (None, _) => true,

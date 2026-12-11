@@ -7,13 +7,14 @@
 //! exactly on a sketch bin's boundary, or a cell's valid area against its covered area.
 //!
 //! [`ExactWeight`] holds a weight sum as a 192-bit fixed-point number with 64 integer and
-//! [`FRACTION_BITS`] fractional bits. Every weight in [[`MIN_WEIGHT`], [`MAX_WEIGHT`]] is
-//! a multiple of 2^-128 below 2^64, so it is held exactly; sums are integer additions,
-//! exact and independent of order, and [`ExactWeight::to_f64`] rounds the total once, to
-//! the nearest `f64`.
+//! [`FRACTION_BITS`] fractional bits. Every weight in [[`MIN_EXACT_WEIGHT`],
+//! [`MAX_WEIGHT`]] is a multiple of 2^-128 below 2^64, so it is held exactly; smaller
+//! weights down to [`MIN_WEIGHT`] (such as a point's share of a spread) are rounded once,
+//! to the nearest multiple of 2^-128. Sums are integer additions, exact and independent
+//! of order, and [`ExactWeight::to_f64`] rounds the total once, to the nearest `f64`.
 //!
-//! Accumulators treat a weight outside that range like a non-finite weight and skip the
-//! observation. A total saturates at 2^64 (about 1.8e19).
+//! Accumulators treat a weight outside [[`MIN_WEIGHT`], [`MAX_WEIGHT`]] like a non-finite
+//! weight and skip the observation. A total saturates at 2^64 (about 1.8e19).
 
 use std::cmp::Ordering;
 
@@ -25,9 +26,13 @@ pub const FRACTION_BITS: u32 = 128;
 /// Bytes of [`ExactWeight::to_le_bytes`].
 pub const ENCODED_BYTES: usize = 24;
 
-/// Smallest weight an accumulator accepts, `2^-75` (about 2.6e-23): the smallest power
-/// of two whose `f64` multiples are all multiples of 2^-128, so held exactly.
-pub const MIN_WEIGHT: f64 = 1.0 / 37_778_931_862_957_161_709_568.0;
+/// Smallest weight held exactly, `2^-75` (about 2.6e-23): the smallest power of two
+/// whose `f64` multiples are all multiples of 2^-128. Point weights must reach it.
+pub const MIN_EXACT_WEIGHT: f64 = 1.0 / 37_778_931_862_957_161_709_568.0;
+
+/// Smallest weight an accumulator accepts, `2^-128` (about 2.9e-39), one unit of the
+/// representation. Weights below [`MIN_EXACT_WEIGHT`] are rounded to a multiple of it.
+pub const MIN_WEIGHT: f64 = MIN_EXACT_WEIGHT / 9_007_199_254_740_992.0;
 
 /// Largest weight an accumulator accepts, `2^62` (about 4.6e18).
 pub const MAX_WEIGHT: f64 = 4_611_686_018_427_387_904.0;
@@ -132,8 +137,8 @@ impl ExactWeight {
         })
     }
 
-    /// The exact representation of an observation weight that passed
-    /// [`is_valid_weight`].
+    /// The representation of an observation weight that passed [`is_valid_weight`]:
+    /// exact from [`MIN_EXACT_WEIGHT`], rounded to a multiple of 2^-128 below it.
     #[inline(always)]
     pub fn from_weight(weight: f64) -> Self {
         debug_assert!(is_valid_weight(weight), "invalid weight {weight}");
@@ -262,6 +267,117 @@ impl ExactWeight {
     }
 }
 
+/// A fraction `q` of an exact total, `q · total`, held exactly so an exact sum can be
+/// compared with it without rounding the sums (see [`ExactWeight::reaches`]).
+///
+/// `q` is a decimal fraction (`p90`, a 0.9 coverage cutoff) that `f64` holds only to
+/// within half an ulp, and `0.9` is slightly above nine tenths. So that nine of ten equal
+/// weights still reach `q = 0.9`, the threshold is `q · (1 - 4ε) · total`: a sum within
+/// four ulps of `q` (relative) below the exact product counts as reaching it. The
+/// threshold is still a fixed function of the exact total, so the outcome does not depend
+/// on the order the sums were built in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScaledTotal {
+    /// `total · m` for `q = m · 2^-shift`, little-endian limbs.
+    product: [u64; 4],
+    shift: u32,
+}
+
+impl ScaledTotal {
+    /// `q · total`, less the four-ulp allowance for `q`'s own rounding, for a finite `q`
+    /// in [0, 1]; values outside are clamped.
+    pub fn new(total: ExactWeight, q: f64) -> Self {
+        let q = if q.is_nan() { 0.0 } else { q.clamp(0.0, 1.0) };
+        let q = q * (1.0 - 4.0 * f64::EPSILON);
+        let bits = q.to_bits();
+        let biased = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = bits & ((1 << 52) - 1);
+        let (mantissa, exponent) = if biased == 0 {
+            (fraction, -1074)
+        } else {
+            (fraction | (1 << 52), biased - 1075)
+        };
+        // q <= 1 makes the exponent at most -52, so the shift is positive.
+        let shift = (-exponent) as u32;
+        let mut product = [0u64; 4];
+        let mut carry = 0u128;
+        for (i, limb) in [total.lo, total.mid, total.hi].into_iter().enumerate() {
+            let wide = u128::from(limb) * u128::from(mantissa) + carry;
+            product[i] = wide as u64;
+            carry = wide >> 64;
+        }
+        product[3] = carry as u64;
+        Self { product, shift }
+    }
+
+    /// `q · total` as an `f64`, within a few ulps: for interpolation, not comparison.
+    pub fn to_f64(&self) -> f64 {
+        let [a, b, c, d] = self.product;
+        // product = [b, c, d] · 2^64 + a, in units of 2^-128 · 2^-shift.
+        let high = ExactWeight {
+            lo: b,
+            mid: c,
+            hi: d,
+        }
+        .to_f64();
+        let shift = self.shift as i32;
+        scale_by_pow2(high, 64 - shift) + scale_by_pow2(a as f64, -128 - shift)
+    }
+}
+
+/// `x · 2^e`, in steps that keep each power of two a normal `f64`.
+fn scale_by_pow2(mut x: f64, mut e: i32) -> f64 {
+    while e < -1000 {
+        x *= pow2(-1000);
+        e += 1000;
+    }
+    x * pow2(e)
+}
+
+/// Bit length of a little-endian limb array.
+fn bit_len(limbs: &[u64]) -> u32 {
+    for (i, &l) in limbs.iter().enumerate().rev() {
+        if l != 0 {
+            return 64 * i as u32 + (64 - l.leading_zeros());
+        }
+    }
+    0
+}
+
+impl ExactWeight {
+    /// Whether `self >= q · total` (with [`ScaledTotal`]'s allowance for `q`'s rounding),
+    /// compared exactly: a cumulative weight reaches a rank, or a valid area a coverage
+    /// threshold, whatever order the sums were built in.
+    pub fn reaches(self, threshold: &ScaledTotal) -> bool {
+        // Compare self · 2^shift with total · m.
+        let lhs = [self.lo, self.mid, self.hi];
+        let (lhs_bits, rhs_bits) = (bit_len(&lhs), bit_len(&threshold.product));
+        if rhs_bits == 0 {
+            return true;
+        }
+        if lhs_bits == 0 {
+            return false;
+        }
+        let shifted_bits = u64::from(lhs_bits) + u64::from(threshold.shift);
+        if shifted_bits != u64::from(rhs_bits) {
+            return shifted_bits > u64::from(rhs_bits);
+        }
+        // Equal lengths, both at most 256 bits: shift self into four limbs.
+        let (limb_shift, bit_shift) = ((threshold.shift / 64) as usize, threshold.shift % 64);
+        let mut shifted = [0u64; 4];
+        for (i, &l) in lhs.iter().enumerate() {
+            let at = i + limb_shift;
+            if at < 4 {
+                shifted[at] |= l << bit_shift;
+            }
+            if bit_shift > 0 && at + 1 < 4 {
+                shifted[at + 1] |= l >> (64 - bit_shift);
+            }
+        }
+        shifted.iter().rev().cmp(threshold.product.iter().rev()) != Ordering::Less
+    }
+}
+
 impl PartialOrd for ExactWeight {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -310,8 +426,9 @@ mod tests {
             8e-10,
             6.4e-19,
             1e-22,
+            MIN_EXACT_WEIGHT,
+            MIN_EXACT_WEIGHT * 1.000_000_000_000_000_2,
             MIN_WEIGHT,
-            MIN_WEIGHT * 1.000_000_000_000_000_2,
             123.456,
             2.0f64.powi(53) + 2.0,
             MAX_WEIGHT,
@@ -426,6 +543,78 @@ mod tests {
                 hi: limb(),
             };
             assert_eq!(w.to_f64(), reference_to_f64(w), "{i}: {w:?}");
+        }
+    }
+
+    #[test]
+    fn reaches_compares_exactly_with_a_fraction_of_the_total() {
+        let tenth = ExactWeight::from_weight(0.1);
+        let total: ExactWeight = std::iter::repeat_n(tenth, 12).sum();
+        let nine: ExactWeight = std::iter::repeat_n(tenth, 9).sum();
+        // Nine of twelve equal weights are exactly three quarters, although
+        // 0.75 * total.to_f64() and nine.to_f64() round differently.
+        let rank = ScaledTotal::new(total, 0.75);
+        assert!(nine.reaches(&rank));
+        let eight: ExactWeight = std::iter::repeat_n(tenth, 8).sum();
+        assert!(!eight.reaches(&rank));
+        assert!(nine
+            .saturating_add(ExactWeight::from_f64(2f64.powi(-128)).unwrap())
+            .reaches(&rank));
+        // Boundaries.
+        assert!(ExactWeight::ZERO.reaches(&ScaledTotal::new(total, 0.0)));
+        assert!(!ExactWeight::ZERO.reaches(&rank));
+        assert!(total.reaches(&ScaledTotal::new(total, 1.0)));
+        assert!(!nine.reaches(&ScaledTotal::new(total, 1.0)));
+        assert!(ExactWeight::MAX.reaches(&ScaledTotal::new(ExactWeight::MAX, 1.0)));
+        // Tiny fractions of large totals and large fractions of tiny ones.
+        let unit = ExactWeight::from_f64(2f64.powi(-128)).unwrap();
+        assert!(unit.reaches(&ScaledTotal::new(ExactWeight::ONE, 2f64.powi(-128))));
+        assert!(!unit.reaches(&ScaledTotal::new(ExactWeight::ONE, 2f64.powi(-127))));
+        assert!(unit.reaches(&ScaledTotal::new(ExactWeight::MAX, 1e-300)));
+        assert!((rank.to_f64() - 0.9).abs() < 1e-15);
+        // 0.9 is slightly above nine tenths; nine of ten equal weights still reach it,
+        // and so do nine of ten weights of 0.1.
+        assert!(
+            ExactWeight::from_count(9).reaches(&ScaledTotal::new(ExactWeight::from_count(10), 0.9))
+        );
+        let ten: ExactWeight = std::iter::repeat_n(tenth, 10).sum();
+        assert!(nine.reaches(&ScaledTotal::new(ten, 0.9)));
+        assert!(!eight.reaches(&ScaledTotal::new(ten, 0.9)));
+        // A total with low bits set, and a fraction with a long mantissa.
+        let odd = ExactWeight::from_f64(1.0 + 2f64.powi(-100))
+            .unwrap()
+            .saturating_add(unit);
+        let third = 1.0 / 3.0;
+        let scaled = ScaledTotal::new(odd, third).to_f64();
+        assert!(
+            (scaled - third).abs() <= 8.0 * f64::EPSILON * third,
+            "{scaled}"
+        );
+        let half = ScaledTotal::new(ExactWeight::from_count(6), 0.5).to_f64();
+        assert!((half - 3.0).abs() <= 3.0 * 8.0 * f64::EPSILON, "{half}");
+        assert_eq!(ScaledTotal::new(ExactWeight::ONE, 5e-324).to_f64(), 5e-324);
+    }
+
+    #[test]
+    fn reaches_matches_a_rational_reference() {
+        // total · m / 2^shift against small integer sums, checked with u128 arithmetic.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..100_000 {
+            let total = next() % 1_000_000 + 1;
+            let q = (next() % (1 << 20)) as f64 / (1u64 << 20) as f64;
+            let cum = next() % (total + 1);
+            // q = n / 2^20 exactly, so cum >= q·total iff cum · 2^20 >= n · total.
+            let n = (q * (1u64 << 20) as f64) as u128;
+            let expected = u128::from(cum) << 20 >= n * u128::from(total);
+            let got = ExactWeight::from_count(cum)
+                .reaches(&ScaledTotal::new(ExactWeight::from_count(total), q));
+            assert_eq!(got, expected, "{cum} vs {q} * {total}");
         }
     }
 

@@ -23,7 +23,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::aggregator::exact::{is_valid_weight, ExactWeight};
+use crate::aggregator::exact::{is_valid_weight, ExactWeight, ScaledTotal};
 
 /// Bucket-width parameter: buckets grow by `(1 + alpha) / (1 - alpha)`, which bounds
 /// the relative error of an interpolated quantile by about 2.02% (see the module docs).
@@ -206,9 +206,11 @@ impl QuantileSketch {
             return min;
         }
 
-        // Cumulative weights are exact sums, rounded once each: a rank falls in the same
-        // bucket whatever order the sketch was built in.
-        let target_rank = q * self.total_count.to_f64();
+        // Cumulative weights are exact sums, compared exactly with `q · total`: a rank
+        // falls in the same bucket whatever order the sketch was built in, including a
+        // rank exactly on a bucket's upper edge. `target_rank` only interpolates.
+        let target = ScaledTotal::new(self.total_count, q);
+        let target_rank = target.to_f64();
         let mut exact_cum = ExactWeight::ZERO;
         let mut cum = 0.0;
 
@@ -223,7 +225,7 @@ impl QuantileSketch {
                 let prior = cum;
                 exact_cum.add_assign(bin);
                 cum = exact_cum.to_f64();
-                if cum >= target_rank {
+                if exact_cum.reaches(&target) {
                     let f = if count > 0.0 {
                         ((target_rank - prior) / count).clamp(0.0, 1.0)
                     } else {
@@ -240,7 +242,7 @@ impl QuantileSketch {
         if !self.zero_count.is_zero() {
             exact_cum.add_assign(self.zero_count);
             cum = exact_cum.to_f64();
-            if cum >= target_rank {
+            if exact_cum.reaches(&target) {
                 return 0.0f64.clamp(min, max);
             }
         }
@@ -256,7 +258,7 @@ impl QuantileSketch {
                 let prior = cum;
                 exact_cum.add_assign(bin);
                 cum = exact_cum.to_f64();
-                if cum >= target_rank {
+                if exact_cum.reaches(&target) {
                     let f = if count > 0.0 {
                         ((target_rank - prior) / count).clamp(0.0, 1.0)
                     } else {
@@ -281,11 +283,10 @@ impl QuantileSketch {
         if self.total_count.is_zero() {
             return results;
         }
-        let total = self.total_count.to_f64();
         let degenerate = min == max;
 
-        // Targets that need the bin sweep, as (rank, output index).
-        let mut pending: Vec<(f64, usize)> = Vec::with_capacity(targets.len());
+        // Targets that need the bin sweep, as (q, exact rank, output index).
+        let mut pending: Vec<(f64, ScaledTotal, usize)> = Vec::with_capacity(targets.len());
         for (i, &q) in targets.iter().enumerate() {
             let fixed = if q.is_nan() {
                 Some(f64::NAN)
@@ -300,28 +301,28 @@ impl QuantileSketch {
             };
             match fixed {
                 Some(v) => results[i] = v,
-                None => pending.push((q * total, i)),
+                None => pending.push((q, ScaledTotal::new(self.total_count, q), i)),
             }
         }
         if pending.is_empty() {
             return results;
         }
-        // Ranks are finite here, so `total_cmp` gives the numeric order.
+        // Targets are finite here, and exact ranks grow with q.
         pending.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
-        /// Resolve every pending target whose rank is reached by `cum`.
+        /// Resolve every pending target whose exact rank `cum` reaches.
         fn settle(
-            pending: &[(f64, usize)],
+            pending: &[(f64, ScaledTotal, usize)],
             next: &mut usize,
-            cum: f64,
+            cum: ExactWeight,
             results: &mut [f64],
             value_at: impl Fn(f64) -> f64,
         ) {
-            while let Some(&(rank, idx)) = pending.get(*next) {
-                if rank > cum {
+            while let Some((_, rank, idx)) = pending.get(*next) {
+                if !cum.reaches(rank) {
                     break;
                 }
-                results[idx] = value_at(rank);
+                results[*idx] = value_at(rank.to_f64());
                 *next += 1;
             }
         }
@@ -347,7 +348,7 @@ impl QuantileSketch {
             exact_cum.add_assign(bin);
             cum = exact_cum.to_f64();
             let l = Self::lower_bound(key);
-            settle(&pending, &mut next, cum, &mut results, |rank| {
+            settle(&pending, &mut next, exact_cum, &mut results, |rank| {
                 let f = fraction(rank, prior, count);
                 (-l * (GAMMA - f * (GAMMA - 1.0))).clamp(min, max)
             });
@@ -360,7 +361,7 @@ impl QuantileSketch {
         if !self.zero_count.is_zero() {
             exact_cum.add_assign(self.zero_count);
             cum = exact_cum.to_f64();
-            settle(&pending, &mut next, cum, &mut results, |_| {
+            settle(&pending, &mut next, exact_cum, &mut results, |_| {
                 0.0f64.clamp(min, max)
             });
             if next == pending.len() {
@@ -378,7 +379,7 @@ impl QuantileSketch {
             exact_cum.add_assign(bin);
             cum = exact_cum.to_f64();
             let l = Self::lower_bound(key);
-            settle(&pending, &mut next, cum, &mut results, |rank| {
+            settle(&pending, &mut next, exact_cum, &mut results, |rank| {
                 let f = fraction(rank, prior, count);
                 (l * (1.0 + f * (GAMMA - 1.0))).clamp(min, max)
             });
@@ -387,8 +388,8 @@ impl QuantileSketch {
             }
         }
 
-        // Ranks beyond the accumulated count (floating-point slack) clamp to max.
-        for &(_, idx) in &pending[next..] {
+        // The total reaches every rank, so this only guards against misuse.
+        for &(_, _, idx) in &pending[next..] {
             results[idx] = max;
         }
         results
@@ -398,6 +399,23 @@ impl QuantileSketch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rank_exactly_on_a_bucket_edge_stays_in_that_bucket() {
+        // Nine zeros and three hundreds, each weighing 0.1: p75 is exactly the zero
+        // bucket's upper edge. 0.75 * 1.2 rounds to 0.9000000000000001 while the zero
+        // bucket's weight rounds to 0.9, so comparing rounded values skipped to 100.
+        let mut sketch = QuantileSketch::new();
+        for v in [0.0; 9].into_iter().chain([100.0; 3]) {
+            sketch.update(v, 0.1);
+        }
+        assert_eq!(sketch.quantile(0.75, 0.0, 100.0), 0.0);
+        assert_eq!(sketch.quantiles_batch(&[0.75], 0.0, 100.0), [0.0]);
+        let batch = sketch.quantiles_batch(&[0.9, 0.75, 0.5], 0.0, 100.0);
+        assert_eq!(batch[1..], [0.0, 0.0]);
+        assert!(batch[0] > 90.0, "{batch:?}");
+        assert!(sketch.quantile(0.750_000_000_000_001, 0.0, 100.0) > 90.0);
+    }
 
     #[test]
     fn zero_and_subnormals_use_the_zero_bucket() {

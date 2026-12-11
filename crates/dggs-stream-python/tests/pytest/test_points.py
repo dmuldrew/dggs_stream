@@ -527,3 +527,22 @@ def test_fractional_weights_match_bit_for_bit_after_spills():
     assert any(c % 1 for c in b.column("count").to_pylist())
     for name in ("resolution", "h3_index", "count", "min", "max", "p50"):
         assert a.column(name).equals(b.column(name)), name
+
+
+def test_weighted_percentile_exactly_on_a_bucket_edge():
+    # Nine zeros and three hundreds weighing 0.1 each: p75 is exactly the edge of the
+    # zero bucket, which exact weight sums keep, alone or with other percentiles.
+    table = pa.table(
+        {
+            "lon": [2.35] * 12,
+            "lat": [48.86] * 12,
+            "v": [0.0] * 9 + [100.0] * 3,
+            "w": [0.1] * 12,
+        }
+    )
+    alone = points_to_cells(table, 7, value="v", weight="w", quantiles="p75")
+    assert alone.column("p75").to_pylist() == [0.0]
+    both = points_to_cells(table, 7, value="v", weight="w", quantiles="p50,p75,p90")
+    assert both.column("p75").to_pylist() == [0.0]
+    assert both.column("p50").to_pylist() == [0.0]
+    assert both.column("p90").to_pylist()[0] > 90.0
