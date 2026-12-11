@@ -21,6 +21,8 @@ aggregation, and enrichment:
 
 `track_visits` interpolates each device's track between its pings (`track_cells`), with
 the previous ping in keyed state, for time in cell and transits per cell.
+`device_stays` finds where each device stopped (`stay_points`), keeping only the pings a
+later ping could still extend in keyed state.
 
 `kafka_source_ddl` shows the Kafka table the SQL jobs read in production; the tests read
 the same schema from a JSON file. The Python workers need `dggs_stream` importable (and
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import math
 import sys
+from collections import Counter
 from typing import Iterable, Sequence
 
 import pyarrow as pa
@@ -42,7 +45,11 @@ from pyflink.datastream import (
     ProcessWindowFunction,
     StreamExecutionEnvironment,
 )
-from pyflink.datastream.state import MapStateDescriptor, ValueStateDescriptor
+from pyflink.datastream.state import (
+    ListStateDescriptor,
+    MapStateDescriptor,
+    ValueStateDescriptor,
+)
 from pyflink.datastream.window import TumblingEventTimeWindows
 from pyflink.table import DataTypes, StreamTableEnvironment
 from pyflink.table.udf import ScalarFunction, udf, udtf
@@ -411,6 +418,156 @@ def track_visits(pings, resolution: int = 9, max_gap_minutes: float = 30):
     )
     return timed.key_by(lambda r: r.device, key_type=Types.LONG()).process(
         TrackVisits(resolution, max_gap_minutes * 60_000.0), output_type=VISIT_TYPE
+    )
+
+
+# -- DataStream: stay points ---------------------------------------------------------------
+
+STAY_TYPE = Types.ROW_NAMED(
+    ["device", "arrive", "depart", "duration", "fixes", "lon", "lat", "h3_index"],
+    [Types.LONG(), Types.LONG(), Types.LONG(), Types.DOUBLE(), Types.LONG(), Types.DOUBLE(),
+     Types.DOUBLE(), Types.LONG()],
+)
+
+
+def _fix_table(fixes) -> pa.Table:
+    return pa.table(
+        {
+            "ts": pa.array([f[0] for f in fixes], pa.int64()),
+            "lon": pa.array([f[1] for f in fixes], pa.float64()),
+            "lat": pa.array([f[2] for f in fixes], pa.float64()),
+        }
+    )
+
+
+class StayPoints(KeyedProcessFunction):
+    """
+    One device's pings → where it stopped (`stay_points`).
+
+    Pings wait in state until the watermark passes them, then join the device's open run:
+    the fixes `stay_points(..., pending=True)` left undecided, which all lie within the
+    radius of the first (the anchor) and are joined by gaps of at most `max_gap`. A ping
+    that keeps to both just extends the run, checked against the anchor alone. One that
+    breaks it ends the run, and only then is the run scanned again with the new pings, to
+    emit what can be decided. Once the watermark is more than `max_gap` past the newest
+    fix, no later ping can extend the run, so it is decided too. A ping at or behind the
+    watermark, or without a valid position, is dropped: the fixes before the watermark
+    are decided and their stays may be out. The stays add up to `stay_points` over the
+    whole track.
+    """
+
+    def __init__(self, radius_m: float, min_duration_ms: float, max_gap_ms: float,
+                 resolution: int):
+        self.radius_m = radius_m
+        self.min_duration_ms = min_duration_ms
+        self.max_gap_ms = max_gap_ms
+        self.resolution = resolution
+
+    def open(self, runtime_context):
+        self.pending = runtime_context.get_map_state(
+            MapStateDescriptor("pending", Types.LONG(), Types.PICKLED_BYTE_ARRAY())
+        )
+        # The open run, oldest first: appended to as it grows, rewritten when it ends.
+        self.run = runtime_context.get_list_state(
+            ListStateDescriptor("run", Types.PICKLED_BYTE_ARRAY())
+        )
+        self.anchor = runtime_context.get_state(
+            ValueStateDescriptor("anchor", Types.PICKLED_BYTE_ARRAY())
+        )
+        self.last = runtime_context.get_state(
+            ValueStateDescriptor("last", Types.PICKLED_BYTE_ARRAY())
+        )
+
+    def process_element(self, value, ctx):
+        if not _valid_position(value.lon, value.lat):
+            return
+        if value.ts <= ctx.timer_service().current_watermark():
+            return  # late: the fixes up to the watermark are decided
+        waiting = self.pending.get(value.ts) or []
+        self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
+        timers = ctx.timer_service()
+        timers.register_event_time_timer(value.ts)
+        # When this ping can no longer be extended, if it is still the newest.
+        timers.register_event_time_timer(value.ts + int(self.max_gap_ms) + 1)
+
+    def _stays(self, fixes, pending: bool):
+        out = dggs_stream.stay_points(
+            _fix_table(fixes), self.radius_m, self.min_duration_ms, time="ts",
+            max_gap=self.max_gap_ms, resolution=self.resolution, pending=pending,
+        )
+        return out if pending else (out, None)
+
+    def _extending(self, anchor, last, fixes) -> int:
+        """How many of `fixes` (in time order) extend the run from `anchor` to `last`."""
+        max_gap = math.floor(self.max_gap_ms)  # as stay_points compares whole ticks
+        prev, joined = last[0], 0
+        for f in fixes:
+            if f[0] - prev > max_gap:
+                break
+            prev, joined = f[0], joined + 1
+        if not joined:
+            return 0
+        # Within the radius of the anchor, by stay_points' own test: as a two-fix track
+        # [anchor, fix], a fix within the radius leaves both undecided.
+        pairs = _fix_table([p for f in fixes[:joined] for p in (anchor, f)]).append_column(
+            "pair", pa.array([i // 2 for i in range(2 * joined)], pa.int64())
+        )
+        _, open_rows = dggs_stream.stay_points(pairs, self.radius_m, 0, time="ts",
+                                               track="pair", pending=True)
+        rows_left = Counter(open_rows.column("pair").to_pylist())
+        extending = 0
+        while extending < joined and rows_left[extending] == 2:
+            extending += 1
+        return extending
+
+    def on_timer(self, timestamp, ctx):
+        due = []
+        for ts in sorted(ts for ts in self.pending.keys() if ts <= timestamp):
+            due.extend(self.pending.get(ts))
+            self.pending.remove(ts)
+        anchor, last = self.anchor.value(), self.last.value()
+        stays = []
+        if due and anchor is not None:
+            k = self._extending(anchor, last, due)
+            if k:
+                self.run.add_all(due[:k])
+                last, due = due[k - 1], due[k:]
+        if due:  # the run (if any) has ended: decide what can be
+            fixes = (list(self.run.get()) if anchor is not None else []) + due
+            found, rest = self._stays(fixes, pending=True)
+            stays.append(found)
+            run = list(zip(*(rest.column(c).to_pylist() for c in ("ts", "lon", "lat"))))
+            self.run.update(run)
+            anchor, last = run[0], run[-1]
+        if anchor is not None and timestamp > last[0] + self.max_gap_ms:
+            stays.append(self._stays(list(self.run.get()), pending=False)[0])
+            self.run.clear()
+            anchor = last = None
+        self.anchor.update(anchor)
+        self.last.update(last)
+        device = ctx.get_current_key()
+        for table in stays:
+            for row in table.to_pylist():
+                yield Row(device, row["arrive"], row["depart"], row["duration"], row["fixes"],
+                          row["lon"], row["lat"], row["h3_index"])
+
+
+def device_stays(pings, radius_m: float = 50.0, min_minutes: float = 5,
+                 max_gap_minutes: float = 30, resolution: int = 9):
+    """
+    Each device's stays: where it stayed within `radius_m` metres for at least
+    `min_minutes`, with no gap between pings over `max_gap_minutes`. `pings` is a
+    DataStream of PING_TYPE rows (ts in epoch milliseconds); `duration` is milliseconds
+    and `h3_index` the cell of the stay's centre. Count stays per cell and window for
+    visits, or join `h3_index` to site footprints.
+    """
+    timed = pings.assign_timestamps_and_watermarks(
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(10))
+        .with_timestamp_assigner(EventTime())
+    )
+    return timed.key_by(lambda r: r.device, key_type=Types.LONG()).process(
+        StayPoints(radius_m, min_minutes * 60_000.0, max_gap_minutes * 60_000.0, resolution),
+        output_type=STAY_TYPE,
     )
 
 

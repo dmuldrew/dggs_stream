@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, List, Optional, Sequence, Union
+from typing import Any, List, NamedTuple, Optional, Sequence, Union
 
 from ._options import GRIDS, _normalize_grid
 from ._points import _as_batch_reader, point_shares
@@ -191,6 +191,97 @@ def _runs(segments: _Segments, step: float) -> Any:
     return run_seg[first], run_cell[first], start[first], end[last]
 
 
+class _Fixes(NamedTuple):
+    """Valid fixes ordered by track, then time."""
+
+    table: Any  # the input rows kept, in that order
+    lon: Any
+    lat: Any
+    time: Any  # int64 (timestamp ticks or integers) or float64
+    time_type: Any
+    timestamp: bool
+    unit: float  # seconds per time unit for timestamps, else 1
+    keys: List[str]
+    same_track: Any  # per neighbour pair, whether both fixes are in the same track
+
+
+def _sorted_fixes(fixes: Any, lon: str, lat: str, time: str,
+                  track: Union[None, str, Sequence[str]], produced: List[str]) -> _Fixes:
+    """
+    The fixes with a valid position and time, ordered by track and time. `produced` are
+    the caller's output columns, which track names must not take.
+    """
+    import numpy as np  # type: ignore
+    import pyarrow as pa  # type: ignore
+    import pyarrow.compute as pc  # type: ignore
+
+    keys = [] if track is None else [track] if isinstance(track, str) else list(track)
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"track names repeat: {keys}")
+
+    reader = _as_batch_reader(fixes, 1 << 20)
+    table = None if reader is None else reader.read_all()
+    if table is None:
+        table = pa.table(
+            {lon: pa.array([], pa.float64()), lat: pa.array([], pa.float64()),
+             time: pa.array([], pa.float64())}
+        )
+    missing = [c for c in [lon, lat, time, *keys] if c not in table.schema.names]
+    if missing:
+        raise ValueError(f"fixes have no column(s) {missing}; columns: {table.schema.names}")
+    clashes = sorted(set(keys) & set(produced))
+    if clashes:
+        raise ValueError(f"track names {clashes} clash with output columns {produced}")
+
+    # Integer and timestamp times stay integers: epoch nanoseconds exceed float64's exact
+    # range.
+    time_type = table.schema.field(time).type
+    timestamp = pa.types.is_timestamp(time_type)
+    if timestamp:
+        unit = _seconds_per_unit(time_type)
+        t = table.column(time).cast(pa.int64())
+    elif pa.types.is_integer(time_type):
+        unit = 1.0
+        t = table.column(time).cast(pa.int64())
+    elif pa.types.is_floating(time_type):
+        unit = 1.0
+        t = table.column(time).cast(pa.float64())
+    else:
+        raise ValueError(f"time column {time!r} must be a timestamp or numeric, got {time_type}")
+
+    def as_numpy(col: Any) -> Any:
+        return pc.fill_null(col.cast(pa.float64()), float("nan")).to_numpy()
+
+    x, y = as_numpy(table.column(lon)), as_numpy(table.column(lat))
+    if pa.types.is_integer(t.type):
+        tt = pc.fill_null(t, 0).to_numpy()
+        time_ok = pc.is_valid(t).to_numpy(zero_copy_only=False)
+    else:
+        tt = as_numpy(t)
+        time_ok = np.isfinite(tt)
+    valid = np.isfinite(x) & np.isfinite(y) & time_ok & (np.abs(y) <= 90.0)
+    table = table.filter(pa.array(valid))
+    x, y, tt = x[valid], y[valid], tt[valid]
+
+    def decoded(col: Any) -> Any:
+        """Dictionary-encoded track ids by value, for sorting and comparing."""
+        return col.cast(col.type.value_type) if pa.types.is_dictionary(col.type) else col
+
+    sort_keys = [(k, "ascending") for k in keys] + [("__t", "ascending")]
+    keyed = pa.table({**{k: decoded(table.column(k)) for k in keys}, "__t": pa.array(tt)})
+    order = pc.sort_indices(keyed, sort_keys=sort_keys).to_numpy()
+    table, x, y, tt = table.take(pa.array(order)), x[order], y[order], tt[order]
+    same = np.ones(max(len(tt) - 1, 0), dtype=bool)
+    for k in keys:
+        col = decoded(table.column(k))
+        equal = pc.equal(col.slice(1), col.slice(0, len(col) - 1))
+        both_null = pc.and_(pc.is_null(col.slice(1)), pc.is_null(col.slice(0, len(col) - 1)))
+        same &= pc.or_kleene(pc.fill_null(equal, False), both_null).to_numpy(
+            zero_copy_only=False
+        )
+    return _Fixes(table, x, y, tt, time_type, timestamp, unit, keys, same)
+
+
 def track_cells(
     fixes: Any,
     resolution: int,
@@ -245,7 +336,6 @@ def track_cells(
     except ImportError as e:  # pragma: no cover - pyarrow installs numpy in practice
         raise ImportError("track_cells requires numpy") from e
     import pyarrow as pa  # type: ignore
-    import pyarrow.compute as pc  # type: ignore
 
     grid = _normalize_grid(grid)
     resolution = int(resolution)
@@ -257,74 +347,12 @@ def track_cells(
         raise ValueError(f"step must be a positive number of metres, got {step!r}")
     if max_gap is not None and not max_gap >= 0:
         raise ValueError(f"max_gap must be non-negative, got {max_gap!r}")
-    keys = [] if track is None else [track] if isinstance(track, str) else list(track)
-    if len(set(keys)) != len(keys):
-        raise ValueError(f"track names repeat: {keys}")
-
-    reader = _as_batch_reader(fixes, 1 << 20)
-    table = None if reader is None else reader.read_all()
-    if table is None:
-        table = pa.table(
-            {lon: pa.array([], pa.float64()), lat: pa.array([], pa.float64()),
-             time: pa.array([], pa.float64())}
-        )
-    missing = [c for c in [lon, lat, time, *keys] if c not in table.schema.names]
-    if missing:
-        raise ValueError(f"fixes have no column(s) {missing}; columns: {table.schema.names}")
     index = f"{grid}_index"
     produced = [index, "enter", "exit", "duration", "distance", "entered", "exited"]
-    clashes = sorted(set(keys) & set(produced))
-    if clashes:
-        raise ValueError(f"track names {clashes} clash with output columns {produced}")
-
-    # Integer and timestamp times stay integers (epoch nanoseconds exceed float64's exact
-    # range): output times are each segment's start time plus a rounded offset.
-    time_type = table.schema.field(time).type
-    timestamp = pa.types.is_timestamp(time_type)
-    if timestamp:
-        unit = _seconds_per_unit(time_type)
-        t = table.column(time).cast(pa.int64())
-    elif pa.types.is_integer(time_type):
-        unit = 1.0
-        t = table.column(time).cast(pa.int64())
-    elif pa.types.is_floating(time_type):
-        unit = 1.0
-        t = table.column(time).cast(pa.float64())
-    else:
-        raise ValueError(f"time column {time!r} must be a timestamp or numeric, got {time_type}")
-    integral = pa.types.is_integer(t.type)
-
-    def as_numpy(col: Any) -> Any:
-        return pc.fill_null(col.cast(pa.float64()), float("nan")).to_numpy()
-
-    x, y = as_numpy(table.column(lon)), as_numpy(table.column(lat))
-    if integral:
-        tt = pc.fill_null(t, 0).to_numpy()
-        time_ok = pc.is_valid(t).to_numpy(zero_copy_only=False)
-    else:
-        tt = as_numpy(t)
-        time_ok = np.isfinite(tt)
-    valid = np.isfinite(x) & np.isfinite(y) & time_ok & (np.abs(y) <= 90.0)
-    table = table.filter(pa.array(valid))
-    x, y, tt = x[valid], y[valid], tt[valid]
-
-    def decoded(col: Any) -> Any:
-        """Dictionary-encoded track ids by value, for sorting and comparing."""
-        return col.cast(col.type.value_type) if pa.types.is_dictionary(col.type) else col
-
-    # Fixes ordered by track, then time; a segment joins neighbours in the same track.
-    sort_keys = [(k, "ascending") for k in keys] + [("__t", "ascending")]
-    keyed = pa.table({**{k: decoded(table.column(k)) for k in keys}, "__t": pa.array(tt)})
-    order = pc.sort_indices(keyed, sort_keys=sort_keys).to_numpy()
-    table, x, y, tt = table.take(pa.array(order)), x[order], y[order], tt[order]
-    joined = np.ones(max(len(tt) - 1, 0), dtype=bool)
-    for k in keys:
-        col = decoded(table.column(k))
-        same = pc.equal(col.slice(1), col.slice(0, len(col) - 1))
-        both_null = pc.and_(pc.is_null(col.slice(1)), pc.is_null(col.slice(0, len(col) - 1)))
-        joined &= pc.or_kleene(pc.fill_null(same, False), both_null).to_numpy(
-            zero_copy_only=False
-        )
+    fx = _sorted_fixes(fixes, lon, lat, time, track, produced)
+    table, x, y, tt, unit = fx.table, fx.lon, fx.lat, fx.time, fx.unit
+    time_type, timestamp, keys = fx.time_type, fx.timestamp, fx.keys
+    joined = fx.same_track.copy()
     if max_gap is not None:
         joined &= (tt[1:] - tt[:-1]) * unit <= max_gap
     first_fix = np.flatnonzero(joined)
