@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import warnings
 from typing import Any, Iterator, Optional, Sequence, Union
 
 from . import _native
@@ -11,14 +12,20 @@ from ._arrow import _OwnedArrowStream
 from ._native import _capsule_object_pointer, _get_lib, _raise_if_err
 from ._options import _normalize_grid
 from ._partitions import _as_pyarrow_table
+from ._sorting import _parquet_paths, _parquet_reader, parquet_point_order
 
 
-def _as_batch_reader(data: Any, batch_size: int) -> Any:
+def _as_batch_reader(data: Any, batch_size: int,
+                     columns: Optional[Sequence[str]] = None) -> Any:
     """`data` as a PyArrow RecordBatchReader, streaming where `data` streams; `None` for
-    an empty list."""
+    an empty list. Parquet paths (a file, a directory of `*.parquet` files or a list of
+    files) are read in order, only `columns` of them if given."""
     import pyarrow as pa  # type: ignore
 
     chunk = max(1, int(batch_size))
+    paths = _parquet_paths(data)
+    if paths is not None:
+        return _parquet_reader(paths, columns, chunk)
     if isinstance(data, pa.RecordBatchReader):
         return data
     if isinstance(data, pa.Table):
@@ -199,8 +206,13 @@ def points_to_cells(
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
 
-    `points` is a PyArrow Table, RecordBatch or list of them, a Polars DataFrame, or
-    anything exposing `__arrow_c_stream__`. `lon` and `lat` name its WGS84 coordinate
+    `points` is a PyArrow Table, RecordBatch or list of them, a Polars DataFrame,
+    anything exposing `__arrow_c_stream__`, or Parquet: a file path, a directory of
+    `*.parquet` files (read in name order) or a list of paths, read `batch_size` rows at
+    a time and only the columns used. A Parquet file's metadata is checked for its order
+    before it is read: with `order="north_to_south"`, row-group statistics proving it
+    unsorted raise at once, and a file that `sort_points` declared sorted, scanned with
+    no `order`, warns that it could stream. `lon` and `lat` name its WGS84 coordinate
     columns in degrees. Each point is assigned to the cell holding it at every resolution,
     indexed from the point itself.
 
@@ -270,13 +282,29 @@ def points_to_cells(
         sources["weight"] = weight
     if accuracy is not None:
         sources["accuracy"] = accuracy
-    source = _as_batch_reader(points, batch_size)
+    source = _as_batch_reader(points, batch_size, columns=list(sources.values()))
     if source is None:
         source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
         source = source.to_reader()
     missing = [src for src in sources.values() if src not in source.schema.names]
     if missing:
         raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
+    paths = _parquet_paths(points)
+    if paths is not None:
+        # The file's metadata can show the order before any point is read.
+        found = parquet_point_order(paths, lat)
+        if order == "north_to_south" and found == "unsorted":
+            raise ValueError(
+                "points are not sorted north to south: the Parquet row groups' latitude "
+                "statistics show a row group reaching north of an earlier point; sort the "
+                "file with sort_points"
+            )
+        if order is None and found == "north_to_south":
+            warnings.warn(
+                "the points file is sorted north to south: pass order='north_to_south' to "
+                "complete cells while it is read (or order='none' to silence this)",
+                stacklevel=2,
+            )
     # Integer class codes cross as Int64 so codes beyond 2^53 stay exact; everything
     # else crosses as Float64.
     types = {name: pa.float64() for name in sources}
