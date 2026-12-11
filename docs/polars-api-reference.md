@@ -535,7 +535,11 @@ than memory work. Open cells live in the raster scans' cell maps, within
 `aggregation_budget_mb`: when they outgrow it, the largest resolution's cells are written to
 a sorted run on disk and merged back at the end, so memory stays bounded however many
 distinct cells the points reach (merging groups floating-point sums differently, so `sum`,
-`mean` and `stddev` can differ from an in-memory run in the last digits). In any order, no
+`mean` and `stddev` can differ from an in-memory run in the last digits). With fractional
+`weight`s, `count` and the quantile sketches' bin weights are such sums too: a cell whose
+weighted count lands exactly on `min_count`, or a weighted quantile whose rank lands
+exactly on a bin boundary, can come out differently after a spill, as after
+`merge_partials` or a raster scan's own spill. Unit weights are exact. In any order, no
 cell can be finished before the input ends. With `order="north_to_south"`, a
 cell is complete once the southernmost point read so far (plus `max_accuracy`, for
 spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
