@@ -16,6 +16,7 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
 ``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``, ``assets/readme_example.svg``,
+``assets/example_stream_wildfire.svg``,
 ``assets/mode_speed_ratio.svg`` and
 ``assets/accuracy_vs_overlay.svg`` (whose data it reads
 from the tables in ``docs/transfer-modes.md``).
@@ -4835,6 +4836,260 @@ def readme_example():
     )
     svg.save("readme_example.svg")
 
+# ------------------------------------- streaming enrichment: wildfire hazard for live pings
+
+
+def example_stream_wildfire():
+    W, H = 1040, 540
+    svg = Svg(
+        W,
+        H,
+        "Streaming enrichment worked example: wildfire hazard classes into H3 hexagons, live "
+        "pings tagged by the hexagons their accuracy radius covers, and the alert query",
+        key=True,
+    )
+    cw, ch, top = 320, 500, 20
+    gw, gh = 284, 214
+    S = 0.11  # screen px per metre
+    PIX = 270.0  # hazard pixel, metres
+    R = math.sqrt(105_332 / 2.598)  # resolution-9 hexagon circumradius, metres (~0.105 km²)
+    ncol, nrow = int(gw / S / PIX) + 1, int(gh / S / PIX) + 1
+    names = {2: "low", 3: "moderate", 4: "high", 5: "very high", 6: "non-burnable"}
+    colors = {2: EMERALD, 3: AMBER, 4: "#f97316", 5: ROSE, 6: MUTED}
+
+    def hazard(i, j):
+        """Hazard rising to the east along a wavy front, a non-burnable town in the south-west."""
+        if i <= 1 and j >= 5:
+            return 6
+        x, y = (i + 0.5) * PIX, (j + 0.5) * PIX
+        t = x + 160 * math.sin(y / 420)
+        return 2 if t < 700 else 3 if t < 1250 else 4 if t < 1800 else 5
+
+    classes = [[hazard(i, j) for i in range(ncol)] for j in range(nrow)]
+    dx, dy = math.sqrt(3) * R, 1.5 * R
+    hexes = []  # (centre, polygon, class shares, pixel centres inside)
+    for row in range(-1, int(gh / S / dy) + 2):
+        for col in range(-1, int(gw / S / dx) + 2):
+            cx, cy = col * dx + (dx / 2 if row % 2 else 0), row * dy
+            h = hexagon(cx, cy, R)
+            shares = {}
+            for j in range(nrow):
+                for i in range(ncol):
+                    c = clip(h, i * PIX, j * PIX, (i + 1) * PIX, (j + 1) * PIX)
+                    a = area(c) if len(c) >= 3 else 0.0
+                    if a > 1e-6:
+                        shares[classes[j][i]] = shares.get(classes[j][i], 0.0) + a
+            total = sum(shares.values())
+            centres = sum(
+                inside(h, (i + 0.5) * PIX, (j + 0.5) * PIX)
+                for j in range(nrow)
+                for i in range(ncol)
+            )
+            hexes.append(((cx, cy), h, {k: v / total for k, v in shares.items()}, centres))
+    visible = [
+        e for e in hexes if 0 <= e[0][0] <= gw / S and 0 <= e[0][1] <= gh / S
+    ]
+    empty = [e for e in visible if e[3] == 0]
+
+    def by_centres(h):
+        """The high-hazard share of a hexagon counting whole pixels by their centres."""
+        hits = [
+            classes[j][i] in (4, 5)
+            for j in range(nrow)
+            for i in range(ncol)
+            if inside(h, (i + 0.5) * PIX, (j + 0.5) * PIX)
+        ]
+        return sum(hits) / len(hits) if hits else None
+
+    def high(shares):
+        return shares.get(4, 0.0) + shares.get(5, 0.0)
+
+    def hex_at(x, y):
+        return min(hexes, key=lambda e: (e[0][0] - x) ** 2 + (e[0][1] - y) ** 2)
+
+    def context(x, y, acc):
+        """What `CellLookup.enrich` gives: each cell's shares weighted by the ping's fraction in it."""
+        if acc is None:
+            mixed = dict(hex_at(x, y)[2])
+        else:
+            mixed, n, k = {}, 40, 0
+            for a in range(n):
+                for b in range(n):
+                    u, v = (a + 0.5) / n * 2 - 1, (b + 0.5) / n * 2 - 1
+                    if u * u + v * v <= 1:
+                        k += 1
+                        for c, f in hex_at(x + u * acc, y + v * acc)[2].items():
+                            mixed[c] = mixed.get(c, 0.0) + f
+            mixed = {c: f / k for c, f in mixed.items()}
+        majority = max(sorted(mixed), key=lambda c: mixed[c])
+        return high(mixed), majority
+
+    def M(ox, oy, q):
+        return ox + q[0] * S, oy + q[1] * S
+
+    def panel(x0, k):
+        ox, oy = x0 + (cw - gw) / 2, top + 100
+        svg.add(
+            f'<clipPath id="wf{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+        )
+        svg.add(f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>')
+        svg.add(f'<g clip-path="url(#wf{k})">')
+        return ox, oy
+
+    def draw_hazard(ox, oy, opacity):
+        for j in range(nrow):
+            for i in range(ncol):
+                svg.add(
+                    f'<rect x="{ox + i * PIX * S:.1f}" y="{oy + j * PIX * S:.1f}" width="{PIX * S:.1f}" '
+                    f'height="{PIX * S:.1f}" fill="{colors[classes[j][i]]}" fill-opacity="{opacity}"/>'
+                )
+        pixel_grid(svg, ox, oy, ncol, nrow, PIX * S, stroke=GRID, width=0.6, checker=False)
+
+    # ---- (a) offline: hazard classes into hexagons
+    x0 = 20
+    svg.card(x0, top, cw, ch, "OFFLINE · ONCE", CYAN, "Hazard into hexagons",
+             "kind='categorical', transfer='overlay'")
+    ox, oy = panel(x0, 0)
+    draw_hazard(ox, oy, 0.55)
+    for e in visible:
+        if e[3] > 0:
+            svg.add(
+                f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in e[1]])}" fill="none" '
+                f'stroke="{TEXT}" style="stroke-width: 1.6px"/>'
+            )
+    off = [
+        e for e in visible
+        if e[3] > 0 and abs(by_centres(e[1]) - (e[2].get(4, 0.0) + e[2].get(5, 0.0))) > 0.25
+    ]
+    for e in empty + off:
+        svg.add(
+            f'<polygon class="cell" points="{pts([M(ox, oy, q) for q in e[1]])}" fill="none" '
+            f'stroke="{CYAN}" style="stroke-width: 2.2px"/>'
+        )
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            "270 m hazard pixels under resolution-9 hexagons",
+            "of 0.105 km² (about 1.4 pixels each), to scale.",
+            f'<tspan fill="{CYAN}">━</tspan> {len(empty) + len(off)} of {len(visible)} hexagons where whole pixels',
+            f"   counted by centre miss: {len(empty)} get no pixel,",
+            f"   {len(off)} a high-hazard share off by over 0.25.",
+            "Overlay gives each hexagon every class's exact",
+            "area share; high_hazard (high + very high) is",
+            "added to the lookup. Population uses overlay",
+            "with mass_preserve, so people add up exactly.",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (b) live: pings tagged by the hexagons they may be in
+    x0 = 20 + cw + 20
+    svg.card(x0, top, cw, ch, "LIVE · PER BATCH", AMBER, "Pings in context",
+             "CellLookup.enrich in a vectorized UDF")
+    ox, oy = panel(x0, 1)
+    draw_hazard(ox, oy, 0.12)
+    for e in hexes:
+        svg.add(
+            f'<polygon points="{pts([M(ox, oy, q) for q in e[1]])}" fill="{ROSE}" '
+            f'fill-opacity="{0.08 + 0.62 * high(e[2]):.2f}" stroke="{GRID}" stroke-width="1"/>'
+        )
+    # A: an exact fix in a hexagon split by the front; B: a fix 30 m wide deep in high
+    # hazard; C: a 400 m cell-tower fix centred on the front.
+    a_hex = min(
+        (e for e in visible if 0.35 < high(e[2]) < 0.65 and 40 < e[0][1] * S < gh - 60),
+        key=lambda e: abs(high(e[2]) - 0.5),
+    )
+    b_hex = max(
+        (e for e in visible if 50 < e[0][1] * S < gh - 50 and e[0][0] * S < gw - 40),
+        key=lambda e: (high(e[2]), e[0][0]),
+    )
+    yc = 0.62 * gh / S
+    xc = 1250 - 160 * math.sin(yc / 420) + 40  # just east of where high hazard starts
+    pings = [
+        ("A", a_hex[0][0], a_hex[0][1] - 0.3 * R, None),
+        ("B", b_hex[0][0], b_hex[0][1] + 0.2 * R, 30.0),
+        ("C", xc, yc, 400.0),
+    ]
+    rows = []
+    for name, x, y, acc in pings:
+        share, majority = context(x, y, acc)
+        rows.append((name, acc, share, majority))
+        px, py = M(ox, oy, (x, y))
+        if acc:
+            svg.add(
+                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{acc * S:.1f}" fill="{CYAN}" fill-opacity="0.12" '
+                f'stroke="{CYAN}" stroke-width="1.8" stroke-dasharray="4,3"/>'
+            )
+        dot(svg, px, py, 4, CYAN, BG)
+        tag(svg, px + 12, py - 6, name, 11, TEXT, 700, "start")
+    svg.add("</g>")
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            f'<tspan fill="{ROSE}">⬢</tspan> shade: the hexagon\'s high_hazard share',
+            f'<tspan fill="{CYAN}">◌</tspan> the ping\'s accuracy radius, if any',
+            "A ping takes each statistic of every hexagon its",
+            "radius covers, weighted by its fraction in each:",
+            "high_hazard is its share in high-hazard ground,",
+            "hazard_class the majority of the mixed classes.",
+            "The lookup loads once per worker, in open().",
+        ],
+        12,
+        17,
+    )
+
+    # ---- (c) live: the alert and exposure queries
+    x0 = 20 + 2 * (cw + 20)
+    svg.card(x0, top, cw, ch, "LIVE · FLINK SQL", ROSE, "Alerts and exposure",
+             "plain SQL over the enriched pings")
+    ox, oy = x0 + (cw - gw) / 2, top + 100
+    svg.add(f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>')
+    heads = [("ping", 14), ("acc", 60), ("high_hazard", 104), ("class", 196), ("alert", 248)]
+    for label, dxh in heads:
+        svg.text(ox + dxh, oy + 26, label, 11, MUTED, 700, mono=True)
+    svg.add(
+        f'<line x1="{ox + 10}" y1="{oy + 36}" x2="{ox + gw - 10}" y2="{oy + 36}" stroke="{EDGE}"/>'
+    )
+    for n, (name, acc, share, majority) in enumerate(rows):
+        y = oy + 62 + n * 30
+        alert = share >= 0.5
+        svg.text(ox + 14, y, name, 12.5, TEXT, 700, mono=True)
+        svg.text(ox + 60, y, "–" if acc is None else f"{acc:.0f} m", 12, TEXT, 500, mono=True)
+        svg.text(ox + 104, y, f"{share:.2f}", 12, ROSE if alert else TEXT, 700, mono=True)
+        svg.text(ox + 196, y, str(majority), 12, colors[majority], 700, mono=True)
+        svg.text(ox + 248, y, "yes" if alert else "no", 12, ROSE if alert else MUTED, 700, mono=True)
+    expected = sum(r[2] for r in rows)  # every ping here is wholly on the map: coverage 1
+    svg.add(
+        f'<line x1="{ox + 10}" y1="{oy + 142}" x2="{ox + gw - 10}" y2="{oy + 142}" stroke="{EDGE}"/>'
+    )
+    svg.text(ox + 14, oy + 166, "SUM(high_hazard * coverage)", 11, MUTED, 700, mono=True)
+    svg.text(ox + 248, oy + 166, f"{expected:.2f}", 12, TEXT, 700, mono=True)
+    svg.text(ox + 14, oy + 192, "expected pings in mapped high hazard", 11.5, MUTED, 500)
+    svg.lines(
+        x0 + 16,
+        top + 340,
+        [
+            "alerts_sql: high_hazard >= 0.5 and coverage",
+            ">= 0.9 (on the hazard map), stateless.",
+            "exposure_sql: per minute and hazard_class,",
+            "COUNT(DISTINCT device) and the sum above:",
+            "a vague ping counts by its share, not as 0 or 1.",
+            "",
+            "classes: "
+            + "  ".join(f'<tspan fill="{colors[c]}">■</tspan> {c} {names[c]}' for c in (2, 3, 4)),
+            "        "
+            + "  ".join(f'<tspan fill="{colors[c]}">■</tspan> {c} {names[c]}' for c in (5, 6)),
+        ],
+        12,
+        17,
+    )
+    print("wildfire figure:", len(empty), len(off), "of", len(visible), rows)
+    svg.save("example_stream_wildfire.svg")
+
 
 if __name__ == "__main__":
     overview()
@@ -4854,3 +5109,4 @@ if __name__ == "__main__":
     example_h3_flood()
     example_a5_wetland()
     readme_example()
+    example_stream_wildfire()
