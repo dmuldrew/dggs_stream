@@ -43,6 +43,8 @@ pub mod scalar_ops;
 pub mod scan_options;
 /// Inputs read as ordered chunks with certified bounds, so cells finish early.
 pub mod source;
+/// Stay-point detection: where tracks of fixes stopped.
+pub mod stays;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

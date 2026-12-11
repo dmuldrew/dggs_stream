@@ -335,6 +335,59 @@ can be split at the boundary in proportion to its time. `max_gap` keeps a device
 went silent for hours from being drawn in a straight line across the gap. The PyFlink
 test checks the job's per-cell sums against `track_cells` over each whole track.
 
+## Stay Points
+
+Footfall counts visits, not pings: a device that sat in a café for an hour should count
+once, and one that drove past should not count. [`stay_points`](polars-api-reference.md#stay_points)
+finds where each track stopped: runs of fixes within a radius of the run's first fix for
+at least a minimum time. Each stay has its arrival and departure times, its centre and,
+with a resolution, the centre's cell. Visits per cell (or per site, joined on the cell
+id) are then a count of stays. Only the stays need to leave this stage: the raw traces,
+which are sensitive personal data, can stay inside the keyed operator.
+
+Unlike `track_cells`, a stay can span many pings, so the stream processor keeps more than
+the previous fix: it keeps the fixes of the track's last run, which a later ping could
+still extend. `stay_points(..., pending=True)` returns these alongside the stays it can
+decide. Every decision before them depends only on fixes already seen, so the stays of
+all calls add up to one call over the whole track.
+
+`StayPoints` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py) keeps them
+in keyed state. The undecided fixes all lie within the radius of the first (the anchor),
+so a new ping that is within the radius and the gap just extends the run, without
+scanning it again. Only a ping that breaks the run sends it back through `stay_points`:
+
+```python
+def process_element(self, value, ctx):
+    ...  # drop a ping without a valid position, or at or behind the watermark
+    self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
+    ctx.timer_service().register_event_time_timer(value.ts)
+    # When this ping can no longer be extended, if it is still the newest.
+    ctx.timer_service().register_event_time_timer(value.ts + max_gap + 1)
+
+def on_timer(self, timestamp, ctx):
+    due = [pings due by `timestamp`, in time order]
+    k = self._extending(anchor, last, due)  # within the gap, and the radius of the anchor
+    self.run.add_all(due[:k])               # list state: appending is cheap
+    if due[k:]:                             # the run ended: decide what can be
+        stays, rest = dggs_stream.stay_points(table_of(self.run + due[k:]), 40, 60_000,
+                                              time="ts", max_gap=max_gap, resolution=9,
+                                              pending=True)
+        self.run.update(rest)
+    if timestamp > newest + max_gap:        # no later ping can join: decide the rest too
+        stays += dggs_stream.stay_points(table_of(self.run), ...)
+    ...  # emit stays
+```
+
+`_extending` tests the radius with `stay_points` itself, on two-fix tracks
+[anchor, ping], so the operator and a batch run agree to the last bit. A ping at or behind
+the watermark is dropped: the fixes before it are decided and their stays may already be
+out, so a late ping inside a closed gap must not start a stay of its own.
+
+The second timer matters. Without it, a device's last stay would wait for its next ping,
+possibly hours later. The state per device is bounded by its longest stay plus the
+watermark delay. The PyFlink test checks the job's stays against `stay_points` over each
+whole track.
+
 ## A Micro-Batch Kafka Consumer without Flink
 
 For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)

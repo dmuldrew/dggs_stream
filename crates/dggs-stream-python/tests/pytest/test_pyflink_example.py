@@ -206,3 +206,214 @@ def test_track_visits_add_up_to_track_cells():
     for key, ms in want_time.items():
         assert got_time[key] == pytest.approx(ms, abs=1e-6), key
     assert dict(got_entries) == dict(want_entries)
+
+
+def test_device_stays_match_stay_points():
+    rng = random.Random(21)
+    recs = []
+    for device in range(4):
+        lon, lat, ts = 2.30 + device * 0.01, 48.85, T0
+        while ts < T0 + 30 * 60_000:
+            spot = (lon, lat)
+            for _ in range(rng.randint(2, 25)):  # dwell, jittered within about 15 m
+                ts += rng.randint(1_000, 20_000)
+                recs.append(
+                    dict(device=device, ts=ts, lon=spot[0] + rng.uniform(-1e-4, 1e-4),
+                         lat=spot[1] + rng.uniform(-7e-5, 7e-5), speed=0.0, acc=None)
+                )
+            if rng.random() < 0.2:
+                ts += rng.randint(60_000, 200_000)  # a gap: the device was off
+            for _ in range(rng.randint(1, 6)):  # travel
+                ts += rng.randint(1_000, 20_000)
+                lon += rng.uniform(-1e-3, 1e-3)
+                lat += rng.uniform(-1e-3, 1e-3)
+                recs.append(dict(device=device, ts=ts, lon=lon, lat=lat, speed=5.0, acc=None))
+    # Pings without a valid position, between valid ones: skipped.
+    for i, (lon, lat) in enumerate([(None, 48.85), (2.3, 91.0)] * 3):
+        recs.append(dict(device=i % 4, ts=T0 + 7 + i * 60_001, lon=lon, lat=lat, speed=1.0,
+                         acc=None))
+    # One ping per device and millisecond, so the order of a device's pings is defined.
+    recs = list({(r["device"], r["ts"]): r for r in recs}.values())
+    # Out of order by up to 5 s, within the jobs' 10 s watermark delay.
+    recs.sort(key=lambda r: r["ts"] + rng.randint(-5_000, 5_000))
+    env = StreamExecutionEnvironment.get_execution_environment()
+    env.set_python_executable(sys.executable)
+    env.set_parallelism(2)
+    rows = [Row(r["device"], r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in recs]
+    pings = env.from_collection(rows, type_info=pf.PING_TYPE)
+    job = pf.device_stays(pings, radius_m=40.0, min_minutes=1, max_gap_minutes=1,
+                          resolution=9)
+    with job.execute_and_collect() as it:
+        got = sorted(tuple(r) for r in it)
+    whole = dggs_stream.stay_points(
+        pa.table(
+            {
+                "device": [r["device"] for r in recs],
+                "ts": [r["ts"] for r in recs],
+                "lon": pa.array([r["lon"] for r in recs], pa.float64()),
+                "lat": pa.array([r["lat"] for r in recs], pa.float64()),
+            }
+        ),
+        40.0,
+        60_000,
+        time="ts",
+        track="device",
+        max_gap=60_000,
+        resolution=9,
+    )
+    want = sorted(tuple(r.values()) for r in whole.to_pylist())
+    assert len(want) > 10
+    assert got == want
+
+
+class _Value:
+    def __init__(self):
+        self.v = None
+
+    def value(self):
+        return self.v
+
+    def update(self, v):
+        self.v = v
+
+    def clear(self):
+        self.v = None
+
+
+class _List:
+    def __init__(self):
+        self.items = []
+
+    def get(self):
+        return iter(list(self.items))
+
+    def add(self, v):
+        self.items.append(v)
+
+    def add_all(self, vs):
+        self.items.extend(vs)
+
+    def update(self, vs):
+        self.items = list(vs)
+
+    def clear(self):
+        self.items = []
+
+
+class _Map(dict):
+    def put(self, k, v):
+        self[k] = v
+
+    def remove(self, k):
+        del self[k]
+
+
+class _Operator:
+    """Drives one key of a KeyedProcessFunction: state, event-time timers, watermark."""
+
+    def __init__(self, function, key=0):
+        self.f, self.key = function, key
+        self.watermark, self.timers, self.out = -(2**63), set(), []
+
+        class Runtime:
+            def get_map_state(_, d):
+                return _Map()
+
+            def get_list_state(_, d):
+                return _List()
+
+            def get_state(_, d):
+                return _Value()
+
+        function.open(Runtime())
+        operator = self
+
+        class Timers:
+            def register_event_time_timer(_, t):
+                operator.timers.add(t)
+
+            def current_watermark(_):
+                return operator.watermark
+
+        class Context:
+            def timer_service(_):
+                return Timers()
+
+            def get_current_key(_):
+                return operator.key
+
+        self.ctx = Context()
+
+    def ping(self, ts, lon, lat):
+        self.f.process_element(Row(device=self.key, ts=ts, lon=lon, lat=lat), self.ctx)
+
+    def advance(self, watermark):
+        self.watermark = watermark
+        while self.timers and min(self.timers) <= watermark:
+            t = min(self.timers)
+            self.timers.remove(t)
+            self.out.extend(tuple(r) for r in self.f.on_timer(t, self.ctx) or [])
+
+
+def test_stay_points_drops_pings_behind_the_watermark():
+    op = _Operator(pf.StayPoints(40.0, 30_000, 60_000, 9))
+    op.ping(0, 2.3, 48.85)
+    op.ping(30_000, 2.3, 48.85)
+    op.advance(95_000)  # past the last fix plus max_gap: the stay is decided
+    assert [r[1:3] for r in op.out] == [(0, 30_000)]
+    op.ping(60_000, 2.3, 48.85)  # late, inside the gap that closed the stay: dropped
+    op.ping(110_000, 2.3, 48.85)
+    op.advance(10**12)
+    assert len(op.out) == 1
+
+
+def test_stay_points_extends_an_open_run_without_rescanning(monkeypatch):
+    scanned = []
+    real = dggs_stream.stay_points
+
+    def counting(fixes, *args, **kwargs):
+        scanned.append(fixes.num_rows)
+        return real(fixes, *args, **kwargs)
+
+    monkeypatch.setattr(pf.dggs_stream, "stay_points", counting)
+    op = _Operator(pf.StayPoints(40.0, 60_000, 60_000, 9))
+    n = 3_000  # a device parked for 50 minutes, one ping a second
+    for i in range(n):
+        op.ping(i * 1_000, 2.3 + 1e-6 * (i % 7), 48.85)
+        op.advance(i * 1_000)
+    op.advance(10**12)
+    assert [r[4] for r in op.out] == [n]
+    # Each ping is checked once against the anchor; the run is scanned when it ends.
+    assert sum(scanned) < 4 * n, sum(scanned)
+
+
+def test_stay_points_operator_matches_stay_points_on_random_tracks():
+    rng = random.Random(9)
+    for trial in range(20):
+        op = _Operator(pf.StayPoints(40.0, 60_000, 60_000, 9))
+        lon, lat, ts, fixes = 2.3, 48.85, T0, []
+        for _ in range(rng.randint(5, 150)):
+            ts += rng.choice([rng.randint(1_000, 20_000), rng.randint(50_000, 120_000)])
+            if rng.random() < 0.3:
+                lon += rng.uniform(-1e-3, 1e-3)
+            fixes.append((ts, lon + rng.uniform(-2e-4, 2e-4), lat + rng.uniform(-2e-4, 2e-4)))
+        for f in fixes:
+            op.ping(*f)
+            if rng.random() < 0.5:
+                op.advance(f[0] - rng.randint(0, 5_000))
+        op.advance(10**15)
+        whole = dggs_stream.stay_points(
+            pa.table(
+                {
+                    "ts": [f[0] for f in fixes],
+                    "lon": pa.array([f[1] for f in fixes], pa.float64()),
+                    "lat": pa.array([f[2] for f in fixes], pa.float64()),
+                }
+            ),
+            40.0,
+            60_000,
+            time="ts",
+            max_gap=60_000,
+            resolution=9,
+        )
+        assert op.out == [(0, *r.values()) for r in whole.to_pylist()], trial
