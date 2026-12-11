@@ -33,6 +33,7 @@ import random
 import struct
 from typing import Dict, Iterable, List, Optional, Tuple
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -75,7 +76,9 @@ def port_cells(ports: Dict[str, bytes], resolution: int = PORT_RESOLUTION) -> pa
             raise ValueError(f"port {name!r}: not a valid polygon")
         cells += filled
         names += [name] * len(filled)
-    return pa.table({"h3_index": pa.array(cells, pa.uint64()), "port": names})
+    return pa.table(
+        {"h3_index": pa.array(cells, pa.uint64()), "port": pa.array(names, pa.string())}
+    )
 
 
 def port_calls(
@@ -150,7 +153,10 @@ class VesselStreams:
     could still extend into a stay. A run is decided once the feed's newest fix, less
     `lateness`, is `max_gap` past the run's last fix: no later fix can join it then.
     Fixes at or behind that watermark, or not after their vessel's last fix, are dropped
-    and counted in `dropped`: the fixes before them are decided.
+    and counted in `dropped`: the fixes before them are decided. So are fixes without a
+    valid position (as `track_cells` and `stay_points` skip them) and repeats of a fix
+    (same vessel and time) within a poll, so a feed's duplicates give the same result
+    however they fall into polls.
     """
 
     def __init__(
@@ -222,6 +228,11 @@ class VesselStreams:
 
     def _accept(self, batch: pa.Table) -> pa.Table:
         keep = pc.and_(pc.is_valid(batch["mmsi"]), pc.is_valid(batch["time"]))
+        # The positions `track_cells` and `stay_points` use: anything else would replace
+        # a vessel's last fix, or move the watermark, without being joined to anything.
+        position = pc.and_(pc.is_finite(batch["lon"]), pc.is_finite(batch["lat"]))
+        position = pc.and_(position, pc.less_equal(pc.abs(batch["lat"]), 90.0))
+        keep = pc.and_(keep, pc.fill_null(position, False))
         if self.watermark is not None:
             ahead = pc.greater(batch["time"].cast(pa.int64()), self.watermark)
             keep = pc.and_(keep, pc.fill_null(ahead, False))
@@ -234,8 +245,15 @@ class VesselStreams:
             after = pc.greater(joined["time"], joined["_last"])
             keep = pc.and_(keep, pc.fill_null(after, True))
         accepted = batch.filter(pc.fill_null(keep, False))
+        accepted = accepted.sort_by([("mmsi", "ascending"), ("time", "ascending")])
+        # One fix per vessel and time, as if the repeat had come in a later poll.
+        mmsi = accepted["mmsi"].to_numpy()
+        ms = accepted["time"].cast(pa.int64()).to_numpy()
+        first = np.ones(len(ms), dtype=bool)
+        first[1:] = (mmsi[1:] != mmsi[:-1]) | (ms[1:] != ms[:-1])
+        accepted = accepted.filter(pa.array(first))
         self.dropped += batch.num_rows - accepted.num_rows
-        return accepted.sort_by([("mmsi", "ascending"), ("time", "ascending")])
+        return accepted
 
     def _ended(self, run: pa.Table) -> pa.ChunkedArray:
         """Rows of `run` whose vessel's last fix is `max_gap` or more behind the watermark."""

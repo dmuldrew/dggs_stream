@@ -476,7 +476,8 @@ It holds two things per vessel: its last fix, joined to its next ones by `track_
 and the fixes of its last run, from `stay_points(..., pending=True)`. A run is decided
 once the feed's newest fix, less `lateness_s`, is `max_gap` past the run's last fix,
 because no later fix could join it then. A fix at or behind that watermark, or not after
-its vessel's last fix, is dropped and counted in `dropped`. The test streams the day in
+its vessel's last fix, is dropped and counted in `dropped`, as are fixes without a valid
+position and repeats of a fix within a poll. The test streams the day in
 7-, 30- and 180-minute batches: the calls equal the batch run's exactly, and the
 per-cell transits, vessels and hours equal `lane_traffic`'s. The hours can differ in the
 last bits, since the visits are summed in another order.

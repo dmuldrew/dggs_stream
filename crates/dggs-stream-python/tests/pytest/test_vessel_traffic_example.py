@@ -156,6 +156,47 @@ def test_late_and_repeated_fixes_are_dropped(fixes, ports):
     assert visits.num_rows == 0 and calls.num_rows == 0
 
 
+def test_a_poll_ending_in_an_invalid_position_keeps_the_last_valid_fix(fixes, ports):
+    vessel = fixes.filter(pc.equal(fixes["mmsi"], 244_000_100)).slice(0, 40)
+    want = vt.traffic_by_cell(dggs_stream.track_cells(
+        vessel, vt.LANE_RESOLUTION, track="mmsi", max_gap=vt.MAX_GAP_S))
+    head, tail = vessel.slice(0, 20), vessel.slice(20)
+    t = head["time"].cast(pa.int64())[-1].as_py() + 1_000
+    bad = pa.table({"mmsi": [244_000_100] * 3,
+                    "time": pa.array([t, t + 1, t + 2], vt.FIX_SCHEMA.field("time").type),
+                    "lon": [None, float("nan"), 3.0], "lat": [52.0, 52.0, 91.0]},
+                   schema=vt.FIX_SCHEMA)
+    streams = vt.VesselStreams(ports)
+    first, _ = streams.update(pa.concat_tables([head, bad]))
+    second, _ = streams.update(tail)
+    assert streams.dropped == 3
+    got = vt.traffic_by_cell(pa.concat_tables([first, second]))
+    assert got["h3_index"].to_pylist() == want["h3_index"].to_pylist()
+    assert got["transits"].to_pylist() == want["transits"].to_pylist()
+
+
+def test_a_repeated_fix_counts_once_within_or_across_polls(fixes, ports):
+    vessel = fixes.filter(pc.equal(fixes["mmsi"], 244_000_100)).slice(0, 40)
+    repeat = vessel.slice(10, 1)
+    within = vt.VesselStreams(ports)
+    a = [within.update(pa.concat_tables([vessel.slice(0, 11), repeat]))[1],
+         within.update(vessel.slice(11))[1], within.flush()]
+    across = vt.VesselStreams(ports)
+    b = [across.update(vessel.slice(0, 11))[1], across.update(repeat)[1],
+         across.update(vessel.slice(11))[1], across.flush()]
+    assert within.dropped == across.dropped == 1
+    got, want = pa.concat_tables(a), pa.concat_tables(b)
+    assert got.num_rows >= 1 and got.equals(want)
+    assert got.equals(vt.port_calls(vessel, ports))
+
+
+def test_harbours_too_small_for_a_cell_leave_every_stay_unnamed(fixes):
+    ports = vt.port_cells({"Jetty": vt.box_wkb(3.0150, 52.0000, 3.0151, 52.0001)})
+    assert ports.num_rows == 0
+    calls = vt.port_calls(fixes, ports)
+    assert calls.num_rows > 0 and calls["port"].null_count == calls.num_rows
+
+
 def test_the_script_runs(capsys):
     vt.main()
     out = capsys.readouterr().out
