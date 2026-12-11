@@ -875,7 +875,9 @@ For a stream, keep each track's previous fix in keyed state and call `track_cell
 `[previous, new]` for each new fix: the visits of all pairs add up to those of the whole
 track (a stay spanning a fix comes out as one piece per segment, with `entered` false
 after the fix), so per-cell sums of `duration` and `entered` are the same. [Stream
-Processors](stream-processors.md#track-interpolation) has a Flink job.
+Processors](stream-processors.md#track-interpolation) has a Flink job, and its [worked
+example](stream-processors.md#worked-example-port-calls-and-shipping-lanes) measures lane
+traffic from AIS tracks.
 
 ---
 
@@ -941,7 +943,9 @@ extend, is then not decided, and the call returns `(stays, pending_fixes)`, wher
 The stays of all calls add up to those of one call over the whole track. Once no later
 fix can join them (more than `max_gap` has passed, or the stream ends), call without
 `pending` on what is left. [Stream Processors](stream-processors.md#stay-points) has a
-Flink job.
+Flink job, and its [worked
+example](stream-processors.md#worked-example-port-calls-and-shipping-lanes) turns AIS
+stays into port calls.
 
 ---
 
