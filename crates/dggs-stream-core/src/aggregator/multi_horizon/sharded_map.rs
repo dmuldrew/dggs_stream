@@ -416,8 +416,43 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
         (merged_bytes, needs_keys)
     }
 
+    /// Update the accumulator of `key` in place with `update`, creating it with `new`
+    /// if absent, so per-sample updates keep their order (a merge of one-sample states
+    /// would group sums differently). Returns whether the cell is new to the map while
+    /// eviction is tracked; such a cell must get its keys from [`Self::push_eviction`]
+    /// before the next [`Self::pop_completed`].
+    pub fn update_deferred(
+        &mut self,
+        key: u64,
+        new: impl FnOnce() -> A,
+        update: impl FnOnce(&mut A),
+    ) -> bool {
+        let s = get_shard(key);
+        let capacity = self.shards[s].capacity();
+        let is_new = match self.shards[s].entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                self.dynamic_bytes -= existing.heap_bytes();
+                update(existing);
+                self.dynamic_bytes += existing.heap_bytes();
+                false
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let acc = entry.insert(new());
+                update(acc);
+                self.dynamic_bytes += acc.heap_bytes();
+                true
+            }
+        };
+        if is_new && self.shards[s].capacity() != capacity {
+            self.structure_bytes = self.structure_bytes - table_bytes::<u64, A>(capacity)
+                + table_bytes::<u64, A>(self.shards[s].capacity());
+        }
+        is_new && self.track_eviction
+    }
+
     /// Queue `key` for eviction with `keys`, for a cell inserted by
-    /// [`Self::merge_owned_deferred`]. Ignored when eviction is no longer
+    /// [`Self::merge_owned_deferred`] or [`Self::update_deferred`]. Ignored when eviction is no longer
     /// tracked or the cell has left the map (a spill since its insertion).
     pub fn push_eviction(&mut self, key: u64, keys: CellKeys) {
         let s = get_shard(key);

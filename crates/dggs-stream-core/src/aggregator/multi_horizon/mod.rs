@@ -19,6 +19,7 @@ pub mod multiband;
 pub mod partial;
 pub mod partition;
 pub mod profile;
+pub mod raster_source;
 pub mod sharded_map;
 pub mod spectral;
 pub mod spill;

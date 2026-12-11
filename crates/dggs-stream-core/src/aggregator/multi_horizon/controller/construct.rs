@@ -7,7 +7,6 @@ use h3o::Resolution;
 
 use super::super::compaction::HierarchicalCompactor;
 use super::super::config::MultiResolutionConfig;
-use super::super::coordinates::eviction_north_bound;
 use super::super::eviction_space::{ColumnBandSpace, EvictionSpace};
 use super::super::lifecycle::{OutputBuffer, StreamLifecycle};
 use super::super::partition::{restrict_mosaic, BoundaryClassifier};
@@ -21,6 +20,7 @@ use crate::grid::GridKind;
 use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::mosaic::MosaicReader;
 use crate::raster::prefetch::PrefetchedMosaicReader;
+use crate::source::RasterChunks;
 
 /// Refuse a `band` (or spectral formula band) that some mosaic tile does not have. The
 /// sample kernels index pixels by band without a bounds check that fails the scan, so an
@@ -165,54 +165,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             config.compaction_budget_bytes.unwrap_or(usize::MAX),
         );
 
-        // Bounds cover whole chunks and all subpixel offsets. Unknown projected
-        // chunks get +infinity; once they are processed a later suffix can still
-        // become certifiable.
         let n_chunks = mosaic.chunk_refs.len();
-        let mut suffix_max_north_lat = vec![f64::NEG_INFINITY; n_chunks + 1];
-        for k in (0..n_chunks).rev() {
-            let reference = mosaic.chunk_refs[k];
-            let tile = &mosaic.tiles[reference.tile_idx];
-            let chunk = tile.reader.chunk_layout.get_chunk_bounds(
-                reference.chunk_idx,
-                tile.reader.metadata.width,
-                tile.reader.metadata.height,
-            );
-            let north = eviction_north_bound(
-                &chunk,
-                &tile.reader.metadata.geotransform,
-                &tile.crs_transformer,
-            );
-            suffix_max_north_lat[k] = suffix_max_north_lat[k + 1].max(north);
-        }
-        let suffix_eviction_bound = eviction_space.uses_custom_keys().then(|| {
-            let mut suffix = vec![f64::NEG_INFINITY; n_chunks + 1];
-            for k in (0..n_chunks).rev() {
-                let reference = mosaic.chunk_refs[k];
-                let tile = &mosaic.tiles[reference.tile_idx];
-                let chunk = tile.reader.chunk_layout.get_chunk_bounds(
-                    reference.chunk_idx,
-                    tile.reader.metadata.width,
-                    tile.reader.metadata.height,
-                );
-                let bound = eviction_space.chunk_bound(
-                    &chunk,
-                    &tile.reader.metadata.geotransform,
-                    &tile.crs_transformer,
-                );
-                suffix[k] = suffix[k + 1].max(bound);
-            }
-            suffix
-        });
-        let can_evict_early = suffix_eviction_bound
-            .as_ref()
-            .unwrap_or(&suffix_max_north_lat)
-            .iter()
-            .any(|v| v.is_finite());
-        for map in &mut resolution_shards {
-            map.set_eviction_enabled(can_evict_early);
-            map.set_lat_tracking(eviction_space.uses_custom_keys());
-        }
         let accumulator_limit = config.aggregation_budget_bytes / num_res / 8;
         let spill_runs = (0..num_res)
             .map(|_| SpillRuns::new(accumulator_limit, config.spill_directory.as_deref()))
@@ -250,11 +203,23 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         // Horizon maps hold every cell of a batch until it is merged, so a
         // batch also stops at about one window per map set (see `next_batch_len`).
         let batch_pixels = map_sets * worker_pixels;
+        let source = RasterChunks::new(
+            Arc::clone(&mosaic),
+            prefetcher,
+            &eviction_space,
+            batch_size,
+            batch_pixels,
+        );
+        let can_evict_early = source.bounds_any_suffix();
+        for map in &mut resolution_shards {
+            map.set_eviction_enabled(can_evict_early);
+            map.set_lat_tracking(eviction_space.uses_custom_keys());
+        }
         let output_byte_limit = config.aggregation_budget_bytes / 4;
 
         Ok(Self {
             kernel,
-            prefetcher,
+            source,
             mosaic,
             grid: config.grid,
             resolutions,
@@ -281,9 +246,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             lifecycle: StreamLifecycle::new(),
             current_lat_horizon: f64::INFINITY,
             can_evict_early,
-            suffix_max_north_lat,
             eviction_space,
-            suffix_eviction_bound,
             lat_horizon: f64::INFINITY,
             processed_chunk_count: 0,
             spill_runs,
@@ -298,8 +261,6 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             worker_tasks,
             pool,
             worker_budget,
-            batch_size,
-            batch_pixels,
             output_byte_limit,
             peak_active_bytes: 0,
             finished_sets: Default::default(),
