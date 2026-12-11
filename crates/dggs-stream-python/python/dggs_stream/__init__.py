@@ -12,6 +12,9 @@ Provides:
 - `points_to_cells()`: aggregation of WGS84 point events (GPS fixes, geolocated
   requests) onto the same cells and columns as the raster scans; `point_shares()` gives
   each point's cells and fractions before aggregation, for engines with their own state.
+- `sort_points()` sorts point Parquet north to south (out of core), so
+  `points_to_cells(..., order="north_to_south")` completes cells while it reads;
+  `parquet_point_order()` reads a file's order from its metadata.
 - Enrichment: `enrich_points()` / `CellLookup` tag points with the statistics of their
   cells from a raster scan's output, weighting points with an accuracy radius over cells.
 - `track_cells()`: the cells a track passes through between sparse fixes (AIS, low-rate
@@ -53,6 +56,7 @@ from ._options import GRIDS, KINDS
 from ._partitions import PARTIAL_STATE_COLUMN, merge_partials, plan_partitions
 from ._points import PointCellsReader, point_shares, points_to_cells
 from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
+from ._sorting import parquet_point_order, sort_points
 from ._stays import stay_points
 from ._tracks import track_cells
 
@@ -64,6 +68,8 @@ __all__ = [
     "plan_partitions",
     "points_to_cells",
     "point_shares",
+    "sort_points",
+    "parquet_point_order",
     "enrich_points",
     "CellLookup",
     "track_cells",
