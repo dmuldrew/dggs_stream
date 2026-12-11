@@ -387,6 +387,114 @@ possibly hours later. The state per device is bounded by its longest stay plus t
 watermark delay. The PyFlink test checks the job's stays against `stay_points` over each
 whole track.
 
+## Worked Example: Port Calls and Shipping Lanes
+
+**The questions**: *when did each vessel arrive at and leave which harbour, how long did
+it wait at anchor first, and how much traffic does each stretch of sea carry?* A port
+authority or a freight analyst asks the first. A lane-planning or wind-farm siting study
+asks the second.
+
+**Data**: AIS positions (`mmsi`, `time`, `lon`, `lat`) as a satellite or aggregator feed
+delivers them: a fix every 10 minutes underway and every 15 minutes at berth or at
+anchor. The harbours are polygons. The code is
+[`vessel_traffic.py`](../examples/streaming/vessel_traffic.py).
+`synthetic_ais` there makes a day of fixes for six ships sailing between two harbours
+53 km apart, so `python vessel_traffic.py` runs without data.
+[`test_vessel_traffic_example.py`](../crates/dggs-stream-python/tests/pytest/test_vessel_traffic_example.py)
+tests every step on it.
+
+**Why stays, not fixes in a polygon**: a ship passing the harbour mouth has fixes in the
+polygon but makes no call, and a ship waiting at anchor outside it has a call coming
+that a polygon test does not see. A stay, fixes within 300 m for at least an hour, is a
+call wherever it is. Its centre's cell says which harbour, if any.
+
+**Why tracks, not fixes per cell**: at 12 knots a ship moves 3.7 km between fixes 10
+minutes apart, about four resolution-8 cells. Counting fixes per cell credits only the
+cells the fixes land in. In the synthetic day, 34 of the 123 cells the ships cross have
+no fix at all.
+
+### 1. Port Calls
+
+Fill the harbour polygons with resolution-9 cells once, then look up each stay's centre
+cell:
+
+```python
+ports = port_cells({"North Harbour": north_wkb, "South Harbour": south_wkb})  # (h3_index, port)
+
+stays = dggs_stream.stay_points(fixes, 300, 3_600, track="mmsi", max_gap=7_200, resolution=9)
+calls = stays.join(ports, "h3_index", join_type="left outer")    # port is null at anchor
+```
+
+```text
+  244000100  North Harbour  01 01:30 to 01 06:15   4.7 h   20 fixes
+  244000100  at anchor      01 08:27 to 01 11:12   2.8 h   12 fixes
+  244000100  South Harbour  01 11:46 to 01 15:46   4.0 h   17 fixes
+```
+
+`max_gap` (2 hours) ends a run at a silence, so a ship that switches its transponder off
+in port is two calls, not one long one. The radius should cover a ship swinging on its
+anchor chain, about the chain's length plus the ship's: 300 m suits the small ships of
+the synthetic day, and large ships in deep anchorages need more.
+
+### 2. Lane Traffic
+
+```python
+visits = dggs_stream.track_cells(fixes, 8, track="mmsi", max_gap=7_200)
+traffic = visits.group_by("h3_index").aggregate(
+    [("duration", "sum"), ("entered", "sum"), ("mmsi", "count_distinct")])
+```
+
+`duration` sums to vessel-hours per cell, `entered` counts transits, and the distinct
+MMSIs count vessels. The same `max_gap` keeps a ship that went dark for three hours from
+being drawn in a straight line across the gap. The test checks that each track's time
+in cells equals the time between its joined fixes.
+
+Two things to know when reading the result:
+
+- **Berths and anchorages hold most of the hours.** Filter their cells out (the port
+  cells, or the stays' cells) for traffic under way.
+- **Transits count re-entries.** A ship swinging at anchor across a cell edge enters
+  that cell again at almost every fix: the synthetic anchorage cell has 21 transits from
+  six ships. For passages, count `entered` only where the visit moves, such as
+  `distance / duration` above a few knots, on a run over whole tracks: cut at fixes or
+  batches, a visit's pieces each have their own speed.
+
+### 3. The Same on a Live Feed
+
+`VesselStreams` runs both steps on one batch of fixes at a time, with no stream
+processor. A Kafka consumer calls `update` per poll and writes what it returns:
+
+```python
+streams = VesselStreams(ports, lateness_s=60)
+for batch in feed:
+    visits, calls = streams.update(batch)  # visits up to the new fixes; calls now decided
+    write(traffic_by_cell(visits), calls)
+calls = streams.flush()                    # at the end of the feed
+```
+
+It holds two things per vessel: its last fix, joined to its next ones by `track_cells`,
+and the fixes of its last run, from `stay_points(..., pending=True)`. A run is decided
+once the feed's newest fix, less `lateness_s`, is `max_gap` past the run's last fix,
+because no later fix could join it then. A fix at or behind that watermark, or not after
+its vessel's last fix, is dropped and counted in `dropped`, as are fixes without a valid
+position and repeats of a fix within a poll. The test streams the day in
+7-, 30- and 180-minute batches: the calls equal the batch run's exactly, and the
+per-cell transits, vessels and hours equal `lane_traffic`'s. The hours can differ in the
+last bits, since the visits are summed in another order.
+
+`TrackVisits` and `StayPoints` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)
+are the same two steps as Flink keyed process functions ([Track
+Interpolation](#track-interpolation) and [Stay Points](#stay-points) above).
+
+**In production**:
+
+- **Partition by MMSI.** All of a vessel's fixes must reach the same consumer, so key the
+  Kafka topic by MMSI.
+- **Clean the feed first.** AIS has spoofed and duplicated MMSIs and position jumps. Drop
+  fixes that imply an impossible speed from the previous one before both steps.
+- **Keep the raw traces inside.** For fleets of people rather than ships (delivery
+  riders, phones), only stays and per-cell aggregates should leave this stage.
+
 ## A Micro-Batch Kafka Consumer without Flink
 
 For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)
