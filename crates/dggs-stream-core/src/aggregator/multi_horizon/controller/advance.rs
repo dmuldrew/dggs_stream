@@ -2,6 +2,7 @@
 
 use super::{FinalCells, HorizonStreamKernel, MultiHorizonStreamer};
 use crate::error::{DggsStreamError, Result};
+use crate::source::ChunkSource;
 
 impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
     /// Advance until a bounded batch of completed records is available.
@@ -16,9 +17,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         });
         self.metrics.peak_compaction_bytes = self.compactor.peak_bytes();
         self.metrics.forced_compaction_flushes = self.compactor.forced_flushes();
-        if let Some(prefetcher) = &self.prefetcher {
-            self.metrics.peak_decoded_bytes = prefetcher.peak_decoded_bytes();
-        }
+        self.metrics.peak_decoded_bytes = self.source.peak_decoded_bytes();
         match result {
             Ok(()) => Ok(()),
             Err(e @ DggsStreamError::TransformFailures(_)) => {
@@ -134,50 +133,26 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                     self.lat_guard().max(self.compactor.pending_emit_south());
             }
 
-            let t0 = std::time::Instant::now();
-            let batch_len = self.next_batch_len();
-            let mut items = Vec::with_capacity(batch_len);
-            if let Some(prefetcher) = &self.prefetcher {
-                prefetcher.drain_chunk_batch_into(&mut items, 1, batch_len);
-            }
-            let elapsed = t0.elapsed().as_nanos() as u64;
-            self.metrics.prefetch_wait_ns += elapsed;
-            if items.is_empty() {
-                if self.processed_chunk_count != self.mosaic.chunk_refs.len() {
-                    return Err(DggsStreamError::StreamFailed(format!(
-                        "Prefetch ended after {} of {} chunks",
-                        self.processed_chunk_count,
-                        self.mosaic.chunk_refs.len()
-                    )));
-                }
-                if let Some(prefetcher) = self.prefetcher.take() {
-                    self.metrics.peak_decoded_bytes = prefetcher.peak_decoded_bytes();
-                }
+            let waited = self.source.wait_ns();
+            let next = self.source.next_chunk();
+            self.metrics.prefetch_wait_ns += self.source.wait_ns() - waited;
+            let Some(mut items) = next? else {
+                self.metrics.peak_decoded_bytes = self.source.peak_decoded_bytes();
                 self.finishing = true;
                 self.publish_profile();
                 // Keep the published horizon conservative until deferred output
                 // is consumed; downstream tilers must not flush ahead of it.
                 continue;
-            }
+            };
             self.process_batch(&mut items)?;
             self.processed_chunk_count += items.len();
-            if let Some(prefetcher) = &self.prefetcher {
-                prefetcher.recycle_batch(
-                    items
-                        .into_iter()
-                        .filter_map(|item| item.ok().map(|(_, _, _, data, _)| data)),
-                );
-            }
+            self.source.recycle(items);
             // Every sample of the current chunk has been merged or persisted.
             // Spilling may defer older northern cells, so do not publish a new
             // horizon downstream after any resolution has spilled.
             if !self.spill_runs.iter().any(|r| r.has_spilled()) {
-                let k = self.processed_chunk_count;
-                self.lat_horizon = self.suffix_max_north_lat[k];
-                self.eviction_horizon = self
-                    .suffix_eviction_bound
-                    .as_ref()
-                    .map_or(self.lat_horizon, |suffix| suffix[k]);
+                self.lat_horizon = self.source.unread_lat_bound();
+                self.eviction_horizon = self.source.unread_bound();
             }
         }
         Ok(())
@@ -201,32 +176,6 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             .fold(self.lat_horizon, f64::max)
     }
 
-    /// Chunks to take for the next batch. Horizon maps hold every cell of a
-    /// batch until it is merged, so a batch stops once its chunks reach
-    /// `batch_pixels` (about two waves of worker windows, enough to keep every
-    /// worker busy), or at `batch_size` chunks. Counting only chunks let
-    /// batches of large strips or tiles grow with the worker count, and fine
-    /// resolutions then spilled. Chunks arrive in `chunk_refs` order, so the
-    /// upcoming chunks' sizes are known here, even in mixed mosaics.
-    fn next_batch_len(&self) -> usize {
-        let upcoming = self
-            .mosaic
-            .chunk_refs
-            .get(self.processed_chunk_count..)
-            .unwrap_or_default();
-        let mut pixels = 0usize;
-        let mut len = 0;
-        for chunk in upcoming.iter().take(self.batch_size) {
-            let layout = &self.mosaic.tiles[chunk.tile_idx].reader.chunk_layout;
-            pixels += layout.chunk_width as usize * layout.chunk_height as usize;
-            len += 1;
-            if pixels >= self.batch_pixels {
-                break;
-            }
-        }
-        len.max(1)
-    }
-
     /// Run `f`, latching the stream as failed if it panics, then resume the
     /// unwind. A panic loses the batch in flight (its chunks are already
     /// taken from the prefetcher), so a caller that catches it must not read
@@ -243,7 +192,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
 
     /// Latch failures so subsequent reads cannot mistake a failed stream for EOF.
     fn fail(&mut self, reason: String) -> DggsStreamError {
-        self.prefetcher.take();
+        self.source.abort();
         self.output_buffer.clear();
         if let Some(partition) = &mut self.partition {
             partition.partials.clear();

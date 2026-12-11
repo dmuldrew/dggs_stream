@@ -45,7 +45,8 @@ class PointCellsReader:
     Each batch is computed when asked for, reading as much of the input as it takes.
     Iterate it for `pyarrow.RecordBatch`es, call `read_next_batch()` or `read_all()`, or
     pass it to anything that reads `__arrow_c_stream__` (Polars, DuckDB, PyArrow).
-    `skipped_points` and `peak_cells` count the scan so far, and are final once it ends.
+    `skipped_points`, `peak_cells` and `spill_runs` count the scan so far, and are final
+    once it ends.
     The batches can be read once.
     """
 
@@ -60,6 +61,7 @@ class PointCellsReader:
         self._lib = lib
         self._handle = None
         self._final = (0, 0)
+        self._final_spills = 0
         capsule = reader.__arrow_c_stream__()
         stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
         err = ctypes.c_void_p(0)
@@ -103,6 +105,18 @@ class PointCellsReader:
         """The most cells held open at once so far."""
         return self._stats()[1]
 
+    def _spills(self, handle: Any) -> int:
+        runs = ctypes.c_uint64(0)
+        if handle and hasattr(self._lib, "dggs_stream_py_points_spill_stats"):
+            self._lib.dggs_stream_py_points_spill_stats(handle, ctypes.byref(runs), None)
+        return runs.value
+
+    @property
+    def spill_runs(self) -> int:
+        """Sorted runs of cells written to disk so far because the open cells outgrew
+        `aggregation_budget_mb`."""
+        return self._spills(self._handle) if self._handle else self._final_spills
+
     def read_next_batch(self) -> Any:
         """The next `pyarrow.RecordBatch`; raises `StopIteration` at the end."""
         import pyarrow as pa  # type: ignore
@@ -127,8 +141,8 @@ class PointCellsReader:
                 return
 
     def read_all(self) -> Any:
-        """Every remaining batch as one `pyarrow.Table`, with `skipped_points` and
-        `peak_cells` in its schema metadata."""
+        """Every remaining batch as one `pyarrow.Table`, with `skipped_points`,
+        `peak_cells` and `spill_runs` in its schema metadata."""
         import pyarrow as pa  # type: ignore
 
         table = pa.Table.from_batches(list(self), schema=self._schema)
@@ -136,6 +150,7 @@ class PointCellsReader:
         metadata = dict(table.schema.metadata or {})
         metadata[b"skipped_points"] = str(skipped).encode()
         metadata[b"peak_cells"] = str(peak).encode()
+        metadata[b"spill_runs"] = str(self.spill_runs).encode()
         return table.replace_schema_metadata(metadata)
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
@@ -151,6 +166,7 @@ class PointCellsReader:
             skipped, peak = ctypes.c_uint64(0), ctypes.c_uint64(0)
             self._lib.dggs_stream_py_points_stats(handle, ctypes.byref(skipped), ctypes.byref(peak))
             self._final = (skipped.value, peak.value)
+            self._final_spills = self._spills(handle)
             self._lib.dggs_stream_py_points_free(handle)
 
     def __enter__(self) -> "PointCellsReader":
@@ -185,6 +201,7 @@ def points_to_cells(
     batch_size: int = 1_000_000,
     stream: bool = False,
     partial: bool = False,
+    aggregation_budget_mb: Optional[int] = None,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -229,8 +246,11 @@ def points_to_cells(
     metadata holds their number under `skipped_points`.
 
     A RecordBatchReader (or other Arrow stream) is read one batch at a time, so inputs
-    larger than memory work; a table is passed in batches of `batch_size` rows. Memory
-    then grows with the number of distinct cells, not of points. Returns a
+    larger than memory work; a table is passed in batches of `batch_size` rows. Open cells
+    are held in the raster scans' cell maps within `aggregation_budget_mb` (default 64):
+    when they outgrow it, the largest resolution's cells are written to a sorted run on
+    disk and merged back at the end, so memory stays bounded however many distinct cells
+    the points reach. The schema metadata counts the runs under `spill_runs`. Returns a
     PyArrow Table sorted by resolution and cell ID; with `order`, its record batches are
     the groups of cells in the order they completed, each sorted so.
 
@@ -321,6 +341,12 @@ def points_to_cells(
         options["accuracy_samples"] = int(accuracy_samples)
     if max_accuracy is not None:
         options["max_accuracy"] = float(max_accuracy)
+    if aggregation_budget_mb is not None:
+        if isinstance(aggregation_budget_mb, bool) or int(aggregation_budget_mb) <= 0:
+            raise ValueError(
+                f"aggregation_budget_mb must be a positive integer, got {aggregation_budget_mb!r}"
+            )
+        options["aggregation_budget_mb"] = int(aggregation_budget_mb)
     if order is not None:
         if order not in ("none", "north_to_south"):
             raise ValueError(f"order must be 'none' or 'north_to_south', got {order!r}")

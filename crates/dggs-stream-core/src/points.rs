@@ -4,25 +4,32 @@
 //! A [`PointAggregator`](crate::points::PointAggregator) takes batches of points as
 //! longitude/latitude columns, with an optional value, weight and accuracy radius per
 //! point, and assigns each point to the cell holding it at every requested resolution
-//! ([`GridKind::cell_at`]), or spreads it over the cells its accuracy radius reaches. Points arrive in any order, so cells
-//! cannot be evicted while the stream runs: memory grows with the number of distinct
-//! cells, not with the number of points.
+//! ([`GridKind::cell_at`]), or spreads it over the cells its accuracy radius reaches.
+//!
+//! Open cells live in the raster engine's horizon maps
+//! ([`ShardedResolutionMap`](crate::aggregator::multi_horizon::ShardedResolutionMap)), one per resolution. Points from a source sorted north to
+//! south complete cells as the source's bound passes them, as raster chunks do. Within
+//! [`PointsConfig::aggregation_budget_bytes`](crate::points::PointsConfig::aggregation_budget_bytes), the largest map is written to a sorted
+//! spill run ([`SpillRuns`](crate::aggregator::multi_horizon::spill::SpillRuns)) whenever the maps outgrow their share, and its cells are
+//! merged from disk at the end, so memory stays bounded however many distinct cells the
+//! points reach.
 //!
 //! Each resolution is indexed from the point itself rather than rolled up from a finer
 //! cell, since a point's H3 parent at a coarse resolution is not always the coarse cell
 //! holding the point.
 
-use std::cmp::Ordering;
-use std::collections::hash_map::Entry;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
+use crate::aggregator::multi_horizon::eviction_space::CellKeys;
+use crate::aggregator::multi_horizon::spill::{RunReader, SpillAccumulator, SpillRuns};
 use crate::aggregator::multi_horizon::{
     encode_partial_state, MultiCategoricalRecord, MultiContinuousRecord, QuantileTarget,
+    ShardedResolutionMap,
 };
 use crate::aggregator::{CategoricalAccumulator, ContinuousAccumulator, OutputPolicy};
 use crate::columnar::partitioned::partitioned_output_schema;
@@ -41,12 +48,19 @@ const PARALLEL_MIN_POINTS: usize = 4096;
 /// a batch takes however many points, resolutions and samples it has.
 const WINDOW_SHARES: usize = 1 << 20;
 
+/// Shares applied between checks of the cell maps' memory, so a window of many distinct
+/// cells spills as it goes rather than after it.
+const BUDGET_CHECK_SHARES: usize = 1024;
+
 /// Most encoded state bytes in one batch of partial output: half of what Arrow's `i32`
 /// offsets can address.
 const PARTIAL_BATCH_BYTES: usize = 1 << 30;
 
 /// [`PointAggregator::run`] emits completed cells once at least this many are waiting.
 const EMIT_ROWS: usize = 8192;
+
+/// The default [`PointsConfig::aggregation_budget_bytes`], as for raster scans.
+pub const DEFAULT_AGGREGATION_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Column names a point batch is read from.
 pub const LON_COLUMN: &str = "lon";
@@ -196,6 +210,13 @@ pub struct PointsConfig {
     /// ([`merge_partial_batches_for`](crate::columnar::partitioned::merge_partial_batches_for)).
     /// `min_count` then applies at the merge, not here.
     pub partial: bool,
+    /// Bytes the open cells may take. Half goes to the cell maps: past it, the largest
+    /// resolution's cells are written to a sorted spill run and merged back at the end
+    /// (that resolution then completes no cell before the end). Default
+    /// [`DEFAULT_AGGREGATION_BUDGET_BYTES`].
+    pub aggregation_budget_bytes: usize,
+    /// Directory for spill runs; the system temporary directory when `None`.
+    pub spill_directory: Option<PathBuf>,
 }
 
 impl PointsConfig {
@@ -209,6 +230,8 @@ impl PointsConfig {
             accuracy: AccuracySpread::default(),
             max_accuracy: None,
             partial: false,
+            aggregation_budget_bytes: DEFAULT_AGGREGATION_BUDGET_BYTES,
+            spill_directory: None,
         }
     }
 
@@ -223,6 +246,12 @@ impl PointsConfig {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "resolution {res} is outside {}'s range 0..={max}",
                 self.grid.label()
+            )));
+        }
+        let floor = self.resolutions.len() * 64 * 1024;
+        if self.aggregation_budget_bytes < floor {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "aggregation_budget_bytes must be at least 64 KiB per resolution ({floor})"
             )));
         }
         if self.kind == PointKind::Categorical && !self.quantiles.is_empty() {
@@ -262,58 +291,161 @@ impl PointsConfig {
 /// A Float64 column's values and validity (`None` when it has no nulls).
 type NullableF64<'a> = (&'a [f64], Option<&'a [bool]>);
 
-/// Open cells, one map per resolution slot, and completed cells not yet emitted.
-struct CellMaps<A> {
-    maps: Vec<FxHashMap<u64, A>>,
+/// Open cells, one horizon map and spill run set per resolution slot, and completed
+/// cells not yet emitted.
+struct CellMaps<A: SpillAccumulator> {
+    maps: Vec<ShardedResolutionMap<A>>,
+    spills: Vec<SpillRuns<A>>,
     /// (slot, cell, accumulator) of completed cells.
     done: Vec<(usize, u64, A)>,
+    /// Bytes the maps may take together before the largest is spilled.
+    map_budget: usize,
+    /// The most bytes the maps were seen to take, checked as cells are updated.
+    peak_map_bytes: usize,
+    /// At the end: the slot being read out, and its cells in id order.
+    finishing: Option<(usize, FinalCells<A>)>,
+    /// At the end: the next slot to read out.
+    next_slot: usize,
 }
 
-impl<A> CellMaps<A> {
-    fn new(slots: usize) -> Self {
+/// One resolution's cells at the end, in id order: from memory, or merged from its spill
+/// runs and the cells left in memory.
+enum FinalCells<A> {
+    Memory(std::vec::IntoIter<(u64, A)>),
+    Disk(RunReader<A>),
+}
+
+impl<A: SpillAccumulator> CellMaps<A> {
+    fn new(slots: usize, budget: usize, directory: Option<&std::path::Path>) -> Self {
+        // As for raster scans: half of the budget for the maps, and an accumulator at most
+        // an eighth of one resolution's share (the spill runs' merge heads).
+        let accumulator_limit = budget / slots.max(1) / 8;
+        let maps = (0..slots)
+            .map(|_| {
+                let mut map = ShardedResolutionMap::new();
+                map.set_eviction_enabled(false);
+                map
+            })
+            .collect();
         Self {
-            maps: (0..slots).map(|_| FxHashMap::default()).collect(),
+            maps,
+            spills: (0..slots)
+                .map(|_| SpillRuns::new(accumulator_limit, directory))
+                .collect(),
             done: Vec::new(),
+            map_budget: budget / 2,
+            peak_map_bytes: 0,
+            finishing: None,
+            next_slot: 0,
+        }
+    }
+
+    /// Key new cells for completion by latitude (a source sorted north to south).
+    fn track_completion(&mut self) {
+        for map in &mut self.maps {
+            map.set_eviction_enabled(true);
         }
     }
 
     fn open(&self) -> usize {
-        self.maps.iter().map(|m| m.len()).sum()
+        self.maps.iter().map(|m| m.active_cell_count()).sum()
     }
 
-    /// The accumulator of `cell` at `slot`, created by `new` if absent, in which case
-    /// `on_new` is called.
-    fn entry(
+    fn spill_runs(&self) -> u64 {
+        self.spills.iter().map(|r| r.runs_written).sum()
+    }
+
+    fn spill_bytes(&self) -> u64 {
+        self.spills.iter().map(|r| r.bytes_written).sum()
+    }
+
+    /// Update the accumulator of `cell` at `slot` with `update`, creating it with `new`
+    /// if absent. Returns whether it is new and needs a completion key.
+    fn update(
         &mut self,
         slot: usize,
         cell: u64,
         new: impl FnOnce() -> A,
-        on_new: impl FnOnce(),
-    ) -> &mut A {
-        match self.maps[slot].entry(cell) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => {
-                on_new();
-                e.insert(new())
+        update: impl FnOnce(&mut A),
+    ) -> bool {
+        self.maps[slot].update_deferred(cell, new, update)
+    }
+
+    /// Whether the maps take more than their budget (recording the most seen).
+    fn over_budget(&mut self) -> bool {
+        let total: usize = self.maps.iter().map(|m| m.estimated_bytes()).sum();
+        self.peak_map_bytes = self.peak_map_bytes.max(total);
+        total > self.map_budget
+    }
+
+    /// While the maps take more than their budget, write the largest to a spill run. A
+    /// spilled resolution completes no cell before the end, since a cell may have part of
+    /// its state on disk.
+    fn spill_over_budget(&mut self) -> Result<()> {
+        loop {
+            if !self.over_budget() {
+                return Ok(());
             }
+            let Some(slot) = (0..self.maps.len())
+                .filter(|&i| self.maps[i].active_cell_count() > 0)
+                .max_by_key(|&i| self.maps[i].estimated_bytes())
+            else {
+                return Ok(());
+            };
+            let records = self.maps[slot].take_sorted();
+            self.spills[slot].push_sorted(records)?;
+            self.maps[slot].set_eviction_enabled(false);
         }
     }
 
-    /// Move the cells `pending` holds with a key above `horizon` to `done`.
-    fn complete_above(&mut self, pending: &mut BinaryHeap<Pending>, horizon: f64) {
-        while pending.peek().is_some_and(|p| p.key > horizon) {
-            let p = pending.pop().expect("peeked");
-            if let Some(acc) = self.maps[p.slot].remove(&p.cell) {
-                self.done.push((p.slot, p.cell, acc));
-            }
-        }
-    }
-
-    /// Move every open cell to `done`.
-    fn complete_all(&mut self) {
+    /// Move the cells with a completion key above `horizon` to `done`, in resolutions
+    /// that have not spilled.
+    fn complete_above(&mut self, horizon: f64) {
         for (slot, map) in self.maps.iter_mut().enumerate() {
-            self.done
-                .extend(map.drain().map(|(cell, acc)| (slot, cell, acc)));
+            if self.spills[slot].has_spilled() {
+                continue;
+            }
+            while let Some((cell, acc)) = map.pop_completed(horizon) {
+                self.done.push((slot, cell, acc));
+            }
+        }
+    }
+
+    /// At the end, move up to `rows` more cells to `done` (at least one, if any remain),
+    /// resolution by resolution in id order. Returns whether every cell has been moved.
+    fn complete_rest(&mut self, rows: usize) -> Result<bool> {
+        let mut moved = 0;
+        loop {
+            if let Some((slot, cells)) = &mut self.finishing {
+                let next = match cells {
+                    FinalCells::Memory(iter) => iter.next(),
+                    FinalCells::Disk(reader) => reader.next_record()?,
+                };
+                match next {
+                    Some((cell, acc)) => {
+                        self.done.push((*slot, cell, acc));
+                        moved += 1;
+                        if moved >= rows {
+                            return Ok(false);
+                        }
+                    }
+                    None => self.finishing = None,
+                }
+                continue;
+            }
+            let slot = self.next_slot;
+            if slot == self.maps.len() {
+                return Ok(true);
+            }
+            self.next_slot += 1;
+            let rest = self.maps[slot].take_sorted();
+            let cells = if self.spills[slot].has_spilled() {
+                self.spills[slot].push_sorted(rest)?;
+                self.spills[slot].finish()?.map(FinalCells::Disk)
+            } else {
+                Some(FinalCells::Memory(rest.into_iter()))
+            };
+            self.finishing = cells.map(|c| (slot, c));
         }
     }
 }
@@ -323,31 +455,14 @@ enum Cells {
     Categorical(CellMaps<CategoricalAccumulator>),
 }
 
-/// An open cell's eviction key, for completing cells in key order.
-struct Pending {
-    key: f64,
-    slot: usize,
-    cell: u64,
-}
-
-impl PartialEq for Pending {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-impl Eq for Pending {}
-impl PartialOrd for Pending {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for Pending {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key
-            .total_cmp(&other.key)
-            .then(self.slot.cmp(&other.slot))
-            .then(self.cell.cmp(&other.cell))
-    }
+/// Run `$body` with `$c` bound to the cell maps, whichever kind they hold.
+macro_rules! with_cells {
+    ($cells:expr, $c:ident => $body:expr) => {
+        match $cells {
+            Cells::Continuous($c) => $body,
+            Cells::Categorical($c) => $body,
+        }
+    };
 }
 
 /// Streaming aggregation of points into cells at one or more resolutions.
@@ -369,8 +484,6 @@ pub struct PointAggregator {
     horizon: f64,
     /// Degrees a sample can lie north of its point: the largest spread.
     margin_deg: f64,
-    /// Open cells by eviction key, when evicting.
-    pending: BinaryHeap<Pending>,
     /// Most cells open at once.
     peak_open: usize,
     /// [`Self::next_output`]: whether it has started, has returned a batch, and has
@@ -378,6 +491,8 @@ pub struct PointAggregator {
     started: bool,
     emitted: bool,
     finished: bool,
+    /// Whether the source has ended and the remaining cells are being read out.
+    ending: bool,
     /// Batches of completed cells not yet returned by [`Self::next_output`].
     queued: VecDeque<RecordBatch>,
     /// Most encoded state bytes in one batch of partial output, under Arrow's 2 GiB
@@ -403,9 +518,13 @@ impl PointAggregator {
         resolutions.sort_unstable();
         resolutions.dedup();
         let n = resolutions.len();
+        let (budget, directory) = (
+            config.aggregation_budget_bytes,
+            config.spill_directory.as_deref(),
+        );
         let cells = match config.kind {
-            PointKind::Continuous => Cells::Continuous(CellMaps::new(n)),
-            PointKind::Categorical => Cells::Categorical(CellMaps::new(n)),
+            PointKind::Continuous => Cells::Continuous(CellMaps::new(n, budget, directory)),
+            PointKind::Categorical => Cells::Categorical(CellMaps::new(n, budget, directory)),
         };
         let pattern = config.accuracy.pattern();
         // The farthest sample, in degrees of arc, padded for rounding in `destination`.
@@ -424,11 +543,11 @@ impl PointAggregator {
             evicting: false,
             horizon: f64::INFINITY,
             margin_deg,
-            pending: BinaryHeap::new(),
             peak_open: 0,
             started: false,
             emitted: false,
             finished: false,
+            ending: false,
             queued: VecDeque::new(),
             partial_batch_bytes: PARTIAL_BATCH_BYTES,
         })
@@ -448,10 +567,25 @@ impl PointAggregator {
 
     /// Open cells, over all resolutions: cells that can still receive points.
     pub fn cell_count(&self) -> usize {
-        match &self.cells {
-            Cells::Continuous(c) => c.open(),
-            Cells::Categorical(c) => c.open(),
-        }
+        with_cells!(&self.cells, c => c.open())
+    }
+
+    /// Sorted runs of cells written to disk because the open cells outgrew
+    /// [`PointsConfig::aggregation_budget_bytes`] (merge outputs not counted).
+    pub fn spill_run_count(&self) -> u64 {
+        with_cells!(&self.cells, c => c.spill_runs())
+    }
+
+    /// Bytes written to spill runs, merges included.
+    pub fn spill_bytes_written(&self) -> u64 {
+        with_cells!(&self.cells, c => c.spill_bytes())
+    }
+
+    /// The most bytes the open cells' maps were seen to take (checked every
+    /// [`BUDGET_CHECK_SHARES`] shares and after each window).
+    #[cfg(test)]
+    fn peak_map_bytes(&self) -> usize {
+        with_cells!(&self.cells, c => c.peak_map_bytes)
     }
 
     /// The most cells open at once so far.
@@ -534,9 +668,9 @@ impl PointAggregator {
         let chunk = if accuracy.is_some() { 64 } else { 1024 };
         let quantiles = !self.config.quantiles.is_empty();
         let mut placed = 0u64;
-        let evicting = self.evicting;
         // Cells created in the current window, keyed after it.
         let mut new_cells: Vec<(usize, u64)> = Vec::new();
+        let mut unchecked = 0;
         let mut start = 0;
         while start < n {
             let end = (start + window).min(n);
@@ -559,40 +693,46 @@ impl PointAggregator {
                 }
                 let i = share.point;
                 let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
-                let on_new = || {
-                    if evicting {
-                        new_cells.push((share.slot, share.cell));
+                let is_new = match &mut self.cells {
+                    Cells::Continuous(c) => c.update(
+                        share.slot,
+                        share.cell,
+                        || {
+                            if quantiles {
+                                ContinuousAccumulator::with_quantiles()
+                            } else {
+                                ContinuousAccumulator::default()
+                            }
+                        },
+                        |acc| acc.update_weighted(values.map_or(1.0, |v| v[i]), weight),
+                    ),
+                    Cells::Categorical(c) => {
+                        c.update(share.slot, share.cell, Default::default, |acc| {
+                            acc.update_weighted(class(i), weight)
+                        })
                     }
                 };
-                match &mut self.cells {
-                    Cells::Continuous(c) => c
-                        .entry(
-                            share.slot,
-                            share.cell,
-                            || {
-                                if quantiles {
-                                    ContinuousAccumulator::with_quantiles()
-                                } else {
-                                    ContinuousAccumulator::default()
-                                }
-                            },
-                            on_new,
-                        )
-                        .update_weighted(values.map_or(1.0, |v| v[i]), weight),
-                    Cells::Categorical(c) => c
-                        .entry(share.slot, share.cell, Default::default, on_new)
-                        .update_weighted(class(i), weight),
+                if is_new {
+                    new_cells.push((share.slot, share.cell));
+                }
+                unchecked += 1;
+                if unchecked == BUDGET_CHECK_SHARES {
+                    unchecked = 0;
+                    let horizon = self.horizon;
+                    with_cells!(&mut self.cells, c => {
+                        if c.over_budget() {
+                            // Key the window's new cells first: a spill takes a map's keys too.
+                            key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
+                            c.spill_over_budget()?;
+                        }
+                    });
                 }
             }
-            if evicting {
-                key_new_cells(
-                    grid,
-                    self.horizon,
-                    &mut self.pending,
-                    &mut new_cells,
-                    parallel,
-                )?;
-            }
+            let horizon = self.horizon;
+            with_cells!(&mut self.cells, c => {
+                key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
+                c.spill_over_budget()?;
+            });
             start = end;
         }
         self.points += placed;
@@ -744,9 +884,10 @@ impl PointAggregator {
     ///
     /// A source with an order lets cells complete, and leave memory, while it is read:
     /// each batch then holds the cells completed since the last, sorted by resolution and
-    /// cell id. An unordered source completes every cell at its end, in one batch. At
-    /// least one batch is returned, empty if no cell was found. After an error, returns
-    /// `None`.
+    /// cell id. An unordered source completes every cell at its end. The cells still
+    /// open at the end (and those of a resolution that spilled) come out in batches of
+    /// about 8,192 cells, resolution by resolution in cell-id order. At least one batch
+    /// is returned, empty if no cell was found. After an error, returns `None`.
     pub fn next_output<S: ChunkSource<Chunk = RecordBatch>>(
         &mut self,
         source: &mut S,
@@ -782,21 +923,36 @@ impl PointAggregator {
             self.evicting = match source.eviction_key() {
                 EvictionKey::None => false,
                 EvictionKey::Latitude => true,
-            };
-        }
-        while let Some(batch) = source.next_chunk()? {
-            self.push_batch(&batch)?;
-            if self.evicting {
-                self.advance(source.unread_bound());
-                if self.completed_len() >= EMIT_ROWS {
-                    self.emitted = true;
-                    return self.emit_completed(projection);
+                key @ (EvictionKey::RasterRows | EvictionKey::ColumnBands) => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "point cells cannot be keyed in a raster's eviction space ({key:?})"
+                    )));
                 }
+            };
+            if self.evicting {
+                with_cells!(&mut self.cells, c => c.track_completion());
             }
         }
-        self.complete_all();
-        self.finished = true;
-        if !self.emitted || self.completed_len() > 0 {
+        if !self.ending {
+            while let Some(batch) = source.next_chunk()? {
+                self.push_batch(&batch)?;
+                if self.evicting {
+                    self.advance(source.unread_bound());
+                    if self.completed_len() >= EMIT_ROWS {
+                        self.emitted = true;
+                        return self.emit_completed(projection);
+                    }
+                }
+            }
+            self.ending = true;
+            self.horizon = f64::NEG_INFINITY;
+        }
+        let all = with_cells!(&mut self.cells, c => c.complete_rest(EMIT_ROWS)?);
+        if all {
+            self.finished = true;
+        }
+        if self.completed_len() > 0 || (all && !self.emitted) {
+            self.emitted = true;
             return self.emit_completed(projection);
         }
         Ok(None)
@@ -806,27 +962,12 @@ impl PointAggregator {
     /// can reach.
     fn advance(&mut self, bound: f64) {
         self.horizon = self.horizon.min(bound + self.margin_deg);
-        let (pending, horizon) = (&mut self.pending, self.horizon);
-        match &mut self.cells {
-            Cells::Continuous(c) => c.complete_above(pending, horizon),
-            Cells::Categorical(c) => c.complete_above(pending, horizon),
-        }
-    }
-
-    fn complete_all(&mut self) {
-        self.horizon = f64::NEG_INFINITY;
-        self.pending.clear();
-        match &mut self.cells {
-            Cells::Continuous(c) => c.complete_all(),
-            Cells::Categorical(c) => c.complete_all(),
-        }
+        let horizon = self.horizon;
+        with_cells!(&mut self.cells, c => c.complete_above(horizon));
     }
 
     fn completed_len(&self) -> usize {
-        match &self.cells {
-            Cells::Continuous(c) => c.done.len(),
-            Cells::Categorical(c) => c.done.len(),
-        }
+        with_cells!(&self.cells, c => c.done.len())
     }
 
     /// The completed cells as one batch, sorted by resolution then cell id, after the
@@ -896,7 +1037,8 @@ impl PointAggregator {
     /// large for one batch fails here; read it with [`Self::run`] or [`Self::next_output`],
     /// which split it.
     pub fn finish(mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
-        self.complete_all();
+        self.horizon = f64::NEG_INFINITY;
+        with_cells!(&mut self.cells, c => while !c.complete_rest(usize::MAX)? {});
         let mut batches = self.take_completed(projection)?;
         match (batches.pop_front(), batches.is_empty()) {
             (Some(batch), true) => Ok(batch),
@@ -956,35 +1098,38 @@ fn split_batches<R>(
     }
 }
 
-/// Key the cells `new_cells` lists (in parallel when there are many) and queue them for
-/// completion. A new cell's key must not be above the horizon: if it were, the cell
-/// would already have been completed, so the source broke its bound.
-fn key_new_cells(
+/// Key the cells `new_cells` lists (in parallel when there are many) for completion by
+/// latitude. A new cell's key must not be above the horizon: if it were, the cell would
+/// already have been completed, so the source broke its bound.
+fn key_new_cells<A: SpillAccumulator>(
     grid: GridKind,
     horizon: f64,
-    pending: &mut BinaryHeap<Pending>,
+    cells: &mut CellMaps<A>,
     new_cells: &mut Vec<(usize, u64)>,
     parallel: bool,
 ) -> Result<()> {
-    let key = |&(slot, cell): &(usize, u64)| Pending {
-        key: compute_cell_south_lat_for(grid, cell),
-        slot,
-        cell,
-    };
-    let keyed: Vec<Pending> = if parallel && new_cells.len() >= PARALLEL_MIN_POINTS {
+    let key = |&(slot, cell): &(usize, u64)| (slot, cell, compute_cell_south_lat_for(grid, cell));
+    let keyed: Vec<(usize, u64, f64)> = if parallel && new_cells.len() >= PARALLEL_MIN_POINTS {
         new_cells.par_iter().map(key).collect()
     } else {
         new_cells.iter().map(key).collect()
     };
     new_cells.clear();
-    if let Some(p) = keyed.iter().find(|p| p.key > horizon) {
+    if let Some(&(_, _, south)) = keyed.iter().find(|&&(_, _, south)| south > horizon) {
         return Err(DggsStreamError::InvalidParameter(format!(
-            "a point reached a cell south of latitude {}, which was complete: the points \
-             are not in the declared order",
-            p.key
+            "a point reached a cell south of latitude {south}, which was complete: the points \
+             are not in the declared order"
         )));
     }
-    pending.extend(keyed);
+    for (slot, cell, south) in keyed {
+        cells.maps[slot].push_eviction(
+            cell,
+            CellKeys {
+                key: south,
+                south_lat_upper: south,
+            },
+        );
+    }
     Ok(())
 }
 
@@ -1679,7 +1824,6 @@ mod tests {
         let (unordered, all) =
             run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
         let (sorted, streamed) = run_source(config, batches, PointOrder::NorthToSouth).unwrap();
-        assert_eq!(unordered.len(), 1);
         assert!(sorted.len() > 1, "cells were emitted before the end");
         assert_eq!(cell_stats(&sorted), cell_stats(&unordered));
         assert_eq!((streamed.points(), streamed.cell_count()), (40_000, 0));
@@ -1702,6 +1846,162 @@ mod tests {
             let in_order: Vec<_> = res.into_iter().zip(u64s(batch, "h3_index")).collect();
             assert_eq!(in_order, keys);
         }
+    }
+
+    /// Every output column of `batches`, keyed by (resolution, cell).
+    fn rows(batches: &[RecordBatch]) -> std::collections::BTreeMap<(u8, u64), Vec<(String, f64)>> {
+        let mut out = std::collections::BTreeMap::new();
+        for batch in batches {
+            let res = match column(batch, "resolution") {
+                ColumnArray::UInt8 { values, .. } => values.clone(),
+                other => panic!("{other:?}"),
+            };
+            let cells = u64s(batch, "h3_index");
+            let names: Vec<String> = batch
+                .schema
+                .fields
+                .iter()
+                .map(|f| f.name.clone())
+                .filter(|n| n != "resolution" && n != "h3_index")
+                .collect();
+            let columns: Vec<Vec<f64>> = names
+                .iter()
+                .map(|n| match column(batch, n) {
+                    ColumnArray::Float64 { values, .. } => values.clone(),
+                    ColumnArray::UInt64 { values, .. } => {
+                        values.iter().map(|&v| v as f64).collect()
+                    }
+                    ColumnArray::Int64 { values, .. } => values.iter().map(|&v| v as f64).collect(),
+                    _ => Vec::new(), // text columns (h3_hex) follow the cell id
+                })
+                .collect();
+            for i in 0..cells.len() {
+                let row = names
+                    .iter()
+                    .zip(&columns)
+                    .filter(|(_, c)| !c.is_empty())
+                    .map(|(n, c)| (n.clone(), c[i]))
+                    .collect();
+                assert!(
+                    out.insert((res[i], cells[i]), row).is_none(),
+                    "emitted twice"
+                );
+            }
+        }
+        out
+    }
+
+    /// Scattered points, so cells do not complete early, in batches.
+    fn scattered_batches(n: usize, per_batch: usize) -> Vec<RecordBatch> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let points: Vec<(f64, f64, f64)> = (0..n)
+            .map(|_| (-10.0 + 20.0 * next(), 40.0 + 15.0 * next(), 100.0 * next()))
+            .collect();
+        points
+            .chunks(per_batch)
+            .map(|chunk| {
+                let floats = |f: fn(&(f64, f64, f64)) -> f64| ColumnArray::Float64 {
+                    values: chunk.iter().map(f).collect(),
+                    validity: None,
+                };
+                RecordBatch::try_new(
+                    input_schema(true, false, false),
+                    vec![floats(|p| p.0), floats(|p| p.1), floats(|p| p.2)],
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn assert_same_rows(
+        got: &std::collections::BTreeMap<(u8, u64), Vec<(String, f64)>>,
+        want: &std::collections::BTreeMap<(u8, u64), Vec<(String, f64)>>,
+    ) {
+        assert_eq!(got.len(), want.len());
+        for (key, row) in want {
+            for ((name, a), (_, b)) in got[key].iter().zip(row) {
+                // Spilled states are merged, which groups floating-point sums differently.
+                let exact = ["count", "min", "max", "p50", "p90"].contains(&name.as_str());
+                if exact {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{name} of {key:?}");
+                } else {
+                    assert!(
+                        (a - b).abs() <= 1e-9 * b.abs().max(1.0),
+                        "{name} of {key:?}: {a} vs {b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spilled_cells_merge_to_the_in_memory_result() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 9]);
+        config.quantiles = QuantileTarget::parse_list("p50,p90").unwrap();
+        let batches = scattered_batches(60_000, 2_000);
+        config.aggregation_budget_bytes = 1 << 30;
+        let (memory, all) =
+            run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        assert_eq!(all.spill_run_count(), 0);
+        config.aggregation_budget_bytes = 2 * 64 * 1024;
+        let (spilled, agg) = run_source(config, batches, PointOrder::Unordered).unwrap();
+        assert!(agg.spill_run_count() > 1, "{} runs", agg.spill_run_count());
+        assert!(agg.spill_bytes_written() > 0);
+        assert!(
+            spilled.len() > 1,
+            "the remaining cells come out in bounded batches"
+        );
+        assert_same_rows(&rows(&spilled), &rows(&memory));
+        assert_eq!(agg.cell_count(), 0);
+    }
+
+    #[test]
+    fn one_large_batch_of_distinct_cells_stays_within_the_budget() {
+        // 200,000 scattered points at H3 resolution 12 are nearly all distinct cells: far
+        // more than the 512 KiB the maps may take, in one batch and one window.
+        let mut config = PointsConfig::new(GridKind::H3, vec![12]);
+        config.aggregation_budget_bytes = 1 << 30;
+        let batches = scattered_batches(200_000, 200_000);
+        assert_eq!(batches.len(), 1);
+        let (want, _) = run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        config.aggregation_budget_bytes = 1 << 20;
+        let (got, agg) = run_source(config, batches, PointOrder::Unordered).unwrap();
+        let budget = 1 << 19;
+        let peak = agg.peak_map_bytes();
+        assert!(agg.spill_run_count() > 1, "{} runs", agg.spill_run_count());
+        // Within a check interval's cells and a hash table's growth of the budget.
+        assert!(
+            peak < 2 * budget,
+            "peak {peak} bytes for a {budget} byte budget"
+        );
+        assert_same_rows(&rows(&got), &rows(&want));
+    }
+
+    #[test]
+    fn spilling_stops_early_completion_of_that_resolution_only() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![3, 10]);
+        config.aggregation_budget_bytes = 1 << 30;
+        let batches = sorted_batches(80_000, 1_000, false);
+        let (want, _) = run_source(config.clone(), batches.clone(), PointOrder::Unordered).unwrap();
+        let mut small = config;
+        small.aggregation_budget_bytes = 2 * 64 * 1024;
+        let (got, agg) = run_source(small, batches, PointOrder::NorthToSouth).unwrap();
+        assert!(agg.spill_run_count() > 0);
+        assert!(got.len() > 1);
+        // The coarse resolution, which never spills, still completes cells as it goes.
+        let first = rows(&got[..1]);
+        assert!(
+            first.keys().any(|&(res, _)| res == 3),
+            "{:?}",
+            first.keys().next()
+        );
+        assert_same_rows(&rows(&got), &rows(&want));
     }
 
     #[test]
@@ -1730,7 +2030,7 @@ mod tests {
             PointOrder::Unordered,
         )
         .unwrap();
-        assert_eq!(rows, all[0].num_rows);
+        assert_eq!(rows, all.iter().map(|b| b.num_rows).sum::<usize>());
     }
 
     #[test]
@@ -2025,6 +2325,14 @@ mod tests {
             agg.push_batch(batch).unwrap();
         }
         assert!(agg.finish(None).is_err());
+    }
+
+    #[test]
+    fn rejects_too_small_a_budget() {
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 9]);
+        config.aggregation_budget_bytes = 64 * 1024;
+        let err = PointAggregator::new(config).err().unwrap().to_string();
+        assert!(err.contains("aggregation_budget_bytes"), "{err}");
     }
 
     #[test]
