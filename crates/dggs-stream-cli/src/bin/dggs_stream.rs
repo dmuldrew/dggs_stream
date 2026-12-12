@@ -169,7 +169,8 @@ fn print_help() {
           --allowed-lateness <SECONDS>  Keep windows open this long for late points;\n                                     \
                                      later points are dropped and counted\n  \
           --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \
-          --partial                  Add a partial_state column for `merge`\n  \
+          --partial                  Add a mergeable partial_state column (hex in jsonl;\n                                     \
+                                     DuckDB: h3_merge_partials(unhex(partial_state)))\n  \
           --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
           --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
           tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\
