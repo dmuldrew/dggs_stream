@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import warnings
+from fractions import Fraction
 from typing import Any, Iterator, Optional, Sequence, Union
 
 from . import _native
@@ -54,7 +56,8 @@ class PointCellsReader:
         raise TypeError("PointCellsReader is returned by points_to_cells(..., stream=True)")
 
     @classmethod
-    def _open(cls, lib: Any, reader: Any, options: dict) -> "PointCellsReader":
+    def _open(cls, lib: Any, reader: Any, options: dict,
+              time_type: Any = None) -> "PointCellsReader":
         import pyarrow as pa  # type: ignore
 
         self = cls.__new__(cls)
@@ -62,6 +65,9 @@ class PointCellsReader:
         self._handle = None
         self._final = (0, 0)
         self._final_spills = 0
+        self._final_windows = (0, 0)
+        self._windowed = "window" in options
+        self._time_type = time_type
         capsule = reader.__arrow_c_stream__()
         stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
         err = ctypes.c_void_p(0)
@@ -76,8 +82,19 @@ class PointCellsReader:
         err = ctypes.c_void_p(0)
         empty = lib.dggs_stream_py_points_schema(handle, ctypes.byref(err))
         _raise_if_err(err)
-        self._schema = pa.table(_OwnedArrowStream(empty)).schema
+        self._schema = self._convert(pa.table(_OwnedArrowStream(empty))).schema
         return self
+
+    def _convert(self, data: Any) -> Any:
+        """`data` with its window columns in the time column's timestamp type."""
+        if self._time_type is None:
+            return data
+        for name in ("window_start", "window_end"):
+            index = data.schema.get_field_index(name)
+            if index >= 0:
+                field = data.schema.field(index).with_type(self._time_type)
+                data = data.set_column(index, field, data.column(index).cast(self._time_type))
+        return data
 
     @property
     def schema(self) -> Any:
@@ -111,6 +128,28 @@ class PointCellsReader:
             self._lib.dggs_stream_py_points_spill_stats(handle, ctypes.byref(runs), None)
         return runs.value
 
+    def _window_stats(self, handle: Any = None) -> "tuple[int, int]":
+        handle = handle or self._handle
+        if not handle:
+            return self._final_windows
+        late, windows = ctypes.c_uint64(0), ctypes.c_uint64(0)
+        if hasattr(self._lib, "dggs_stream_py_points_window_stats"):
+            self._lib.dggs_stream_py_points_window_stats(
+                handle, ctypes.byref(late), ctypes.byref(windows)
+            )
+        return late.value, windows.value
+
+    @property
+    def late_points(self) -> int:
+        """Points dropped so far because their window had closed when they arrived
+        (`window` scans only)."""
+        return self._window_stats()[0]
+
+    @property
+    def windows(self) -> int:
+        """Windows emitted so far (`window` scans only)."""
+        return self._window_stats()[1]
+
     @property
     def spill_runs(self) -> int:
         """Sorted runs of cells written to disk so far because the open cells outgrew
@@ -129,7 +168,7 @@ class PointCellsReader:
             self.close()
             _raise_if_err(err)
             raise StopIteration
-        table = pa.table(_OwnedArrowStream(ptr))
+        table = self._convert(pa.table(_OwnedArrowStream(ptr)))
         batches = table.to_batches()
         return batches[0] if batches else pa.RecordBatch.from_pylist([], schema=self._schema)
 
@@ -151,6 +190,10 @@ class PointCellsReader:
         metadata[b"skipped_points"] = str(skipped).encode()
         metadata[b"peak_cells"] = str(peak).encode()
         metadata[b"spill_runs"] = str(self.spill_runs).encode()
+        if self._windowed:
+            late, windows = self._window_stats()
+            metadata[b"late_points"] = str(late).encode()
+            metadata[b"windows"] = str(windows).encode()
         return table.replace_schema_metadata(metadata)
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
@@ -167,6 +210,7 @@ class PointCellsReader:
             self._lib.dggs_stream_py_points_stats(handle, ctypes.byref(skipped), ctypes.byref(peak))
             self._final = (skipped.value, peak.value)
             self._final_spills = self._spills(handle)
+            self._final_windows = self._window_stats(handle)
             self._lib.dggs_stream_py_points_free(handle)
 
     def __enter__(self) -> "PointCellsReader":
@@ -178,6 +222,42 @@ class PointCellsReader:
     def __del__(self) -> None:
         if getattr(self, "_handle", None) and _native._LIB is not None:
             self.close()
+
+
+_TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
+
+
+def _ticks(length: Any, time_type: Any, name: str, whole: bool) -> int:
+    """
+    A window length or lateness in ticks of the time column: seconds for timestamps,
+    converted exactly from the decimal as written, else the column's own units. A window
+    must be a whole positive number of ticks; a lateness is rounded up, so at least the
+    lateness asked for is allowed.
+    """
+    import pyarrow as pa  # type: ignore
+
+    if isinstance(length, bool) or not isinstance(length, (int, float)) or not math.isfinite(
+        length
+    ):
+        raise ValueError(f"{name} must be a finite number, got {length!r}")
+    ticks = Fraction(length) if isinstance(length, int) else Fraction(repr(length))
+    if pa.types.is_timestamp(time_type):
+        ticks *= _TICKS_PER_SECOND[time_type.unit]
+        unit = f"{time_type.unit} ticks"
+    elif pa.types.is_integer(time_type):
+        unit = "time units"
+    else:
+        raise ValueError(
+            f"the time column must be a timestamp or integer column, got {time_type}; "
+            "cast float times to integers (milliseconds, say)"
+        )
+    if whole:
+        if ticks <= 0 or ticks.denominator != 1:
+            raise ValueError(f"{name} must be a positive whole number of {unit}, got {length!r}")
+        return int(ticks)
+    if ticks < 0:
+        raise ValueError(f"{name} must not be negative, got {length!r}")
+    return math.ceil(ticks)
 
 
 def points_to_cells(
@@ -202,6 +282,9 @@ def points_to_cells(
     stream: bool = False,
     partial: bool = False,
     aggregation_budget_mb: Optional[int] = None,
+    time: Optional[str] = None,
+    window: Optional[float] = None,
+    allowed_lateness: Optional[float] = None,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -262,7 +345,23 @@ def points_to_cells(
 
     `stream=True` returns a `PointCellsReader` instead, which reads `points` only as its
     batches are asked for: with `order`, completed cells reach the caller while the input
-    is still being read, and neither side holds them all. Requires pyarrow.
+    is still being read, and neither side holds them all.
+
+    `window` aggregates per tumbling event-time window instead, for a live feed: `time`
+    names a timestamp or integer column, and `window` is the window length (seconds for
+    timestamps, else in the time column's units; windows are aligned to time 0, the epoch
+    for timestamps). The points are read in arrival order, which need not be time order.
+    The watermark trails the latest time read by `allowed_lateness` (same units, default
+    0), and a window closes once the watermark reaches its end: its cells are emitted then,
+    with `window_start` and `window_end` ahead of the other columns (int64 for integer times,
+    the original timestamp type for timestamps), so memory holds only the windows still open. A point whose window had already
+    closed when it arrived is late: it is dropped and counted under `late_points` in the
+    schema metadata (and on the reader). A point with a null time is skipped. Windows come
+    out in time order, each sorted by resolution and cell ID; `aggregation_budget_mb` is
+    shared by the windows open at once. `order` does not apply. With `partial=True`, merge
+    partial states per window (group by `window_start` too).
+
+    Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
 
@@ -282,6 +381,13 @@ def points_to_cells(
         sources["weight"] = weight
     if accuracy is not None:
         sources["accuracy"] = accuracy
+    windowed = window is not None or allowed_lateness is not None or time is not None
+    if windowed:
+        if time is None or window is None:
+            raise ValueError("windows need both a time column and a window length")
+        if order not in (None, "none"):
+            raise ValueError("windowed points are read in arrival order: leave order unset")
+        sources["time"] = time
     source = _as_batch_reader(points, batch_size, columns=list(sources.values()))
     if source is None:
         source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
@@ -289,7 +395,7 @@ def points_to_cells(
     missing = [src for src in sources.values() if src not in source.schema.names]
     if missing:
         raise ValueError(f"points have no column(s) {missing}; columns: {source.schema.names}")
-    paths = _parquet_paths(points)
+    paths = None if windowed else _parquet_paths(points)
     if paths is not None:
         # The file's metadata can show the order before any point is read.
         found = parquet_point_order(paths, lat)
@@ -310,6 +416,10 @@ def points_to_cells(
     types = {name: pa.float64() for name in sources}
     if kind == "categorical" and pa.types.is_integer(source.schema.field(value).type):
         types["value"] = pa.int64()
+    time_type = None
+    if windowed:
+        time_type = source.schema.field(time).type
+        types["time"] = pa.int64()
     schema = pa.schema(list(types.items()))
 
     def narrowed() -> Any:
@@ -355,8 +465,16 @@ def points_to_cells(
         options["columns"] = list(columns)
     if partial:
         options["partial"] = True
+    if windowed:
+        options["window"] = _ticks(window, time_type, "window", whole=True)
+        if allowed_lateness is not None:
+            options["allowed_lateness"] = _ticks(
+                allowed_lateness, time_type, "allowed_lateness", whole=False
+            )
+        if not pa.types.is_timestamp(time_type):
+            time_type = None
 
-    cells = PointCellsReader._open(lib, reader, options)
+    cells = PointCellsReader._open(lib, reader, options, time_type)
     return cells if stream else cells.read_all()
 
 

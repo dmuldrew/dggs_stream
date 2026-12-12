@@ -1,0 +1,144 @@
+"""`points_to_cells(time=..., window=...)`: point events per tumbling event-time window.
+Expected cells come from `lonlat_to_cell` over the points of each window, and the late
+points from replaying the watermark rule in plain Python."""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+from collections import Counter
+
+import pytest
+
+pa = pytest.importorskip("pyarrow")
+
+from dggs_stream import lonlat_to_cell, points_to_cells  # noqa: E402
+
+
+def pings(n: int, jitter: int, seed: int = 3) -> "pa.Table":
+    """Pings near San Francisco every 2 s of event time, arriving out of order by up to
+    `jitter` seconds."""
+    rng = random.Random(seed)
+    lons, lats, times = [], [], []
+    for i in range(n):
+        lons.append(-122.42 + rng.uniform(-0.03, 0.03))
+        lats.append(37.77 + rng.uniform(-0.03, 0.03))
+        times.append(2 * i - rng.randint(0, jitter))
+    return pa.table({"lon": lons, "lat": lats, "t": pa.array(times, pa.int64())})
+
+
+def expected(table, window, lateness, res):
+    """((window_start, cell) -> count, late) by replaying the watermark in Python."""
+    counts, late, latest = Counter(), 0, None
+    cols = table.to_pydict()
+    for lon, lat, t in zip(cols["lon"], cols["lat"], cols["t"]):
+        start = (t // window) * window
+        if latest is not None and start + window <= latest - lateness:
+            late += 1
+            continue
+        latest = t if latest is None else max(latest, t)
+        counts[(start, lonlat_to_cell(lon, lat, res))] += 1
+    return counts, late
+
+
+@pytest.mark.parametrize("lateness", [0, 15])
+@pytest.mark.parametrize("batch_size", [1, 37, 10_000])
+def test_windows_count_the_points_that_arrive_in_time(lateness, batch_size):
+    table = pings(800, jitter=20)
+    out = points_to_cells(table, 8, time="t", window=60, allowed_lateness=lateness,
+                          batch_size=batch_size)
+    want, late = expected(table, 60, lateness, 8)
+    assert int(out.schema.metadata[b"late_points"]) == late
+    if lateness == 0:
+        assert late > 0
+    got = Counter()
+    for start, end, cell, count in zip(*(out.column(c).to_pylist()
+                                         for c in ("window_start", "window_end", "h3_index",
+                                                   "count"))):
+        assert end == start + 60
+        got[(start, cell)] += count
+    assert got == want
+    assert int(out.schema.metadata[b"windows"]) == len({w for w, _ in want})
+    # Windows come out in time order.
+    starts = out.column("window_start").to_pylist()
+    assert starts == sorted(starts)
+
+
+def test_timestamp_windows_are_in_seconds_and_keep_the_type():
+    base = dt.datetime(2026, 12, 12, 8, 0, tzinfo=dt.timezone.utc)
+    times = [base + dt.timedelta(seconds=s) for s in (0, 30, 59.5, 61, 125)]
+    table = pa.table({
+        "lon": [-122.42] * 5,
+        "lat": [37.77] * 5,
+        "ts": pa.array(times, pa.timestamp("ms", tz="UTC")),
+    })
+    out = points_to_cells(table, 7, time="ts", window=60)
+    assert out.schema.field("window_start").type == pa.timestamp("ms", tz="UTC")
+    rows = sorted(zip(out.column("window_start").to_pylist(), out.column("count").to_pylist()))
+    assert rows == [
+        (base, 3.0),
+        (base + dt.timedelta(minutes=1), 1.0),
+        (base + dt.timedelta(minutes=2), 1.0),
+    ]
+    # A tenth of a second is exactly 100 ms.
+    tenths = points_to_cells(table, 7, time="ts", window=0.1)
+    assert len(tenths) == 5
+    with pytest.raises(ValueError, match="whole number"):
+        points_to_cells(table, 7, time="ts", window=0.0001)
+
+
+def test_streamed_windows_leave_before_the_input_ends():
+    table = pings(400, jitter=0)
+    reader = points_to_cells(table, 8, time="t", window=100, batch_size=10, stream=True)
+    first = reader.read_next_batch()
+    assert first.num_rows > 0
+    assert set(first.column("window_start").to_pylist()) == {0}
+    rest = reader.read_all()
+    assert reader.late_points == 0 and reader.windows == 8
+    assert min(rest.column("window_start").to_pylist()) == 100
+
+
+def test_null_times_are_skipped_and_columns_can_be_chosen():
+    table = pa.table({
+        "lon": [-122.42, -122.42, -122.42],
+        "lat": [37.77, 37.77, 37.77],
+        "t": pa.array([1, None, 2], pa.int64()),
+    })
+    out = points_to_cells(table, 8, time="t", window=10,
+                          columns=["h3_index", "window_end", "count"])
+    assert out.column_names == ["h3_index", "window_end", "count"]
+    assert out.column("count").to_pylist() == [2.0]
+    assert int(out.schema.metadata[b"skipped_points"]) == 1
+
+
+def test_window_arguments_are_checked():
+    table = pings(10, jitter=0)
+    with pytest.raises(ValueError, match="time column and a window"):
+        points_to_cells(table, 8, window=60)
+    with pytest.raises(ValueError, match="time column and a window"):
+        points_to_cells(table, 8, time="t")
+    with pytest.raises(ValueError, match="arrival order"):
+        points_to_cells(table, 8, time="t", window=60, order="north_to_south")
+    with pytest.raises(ValueError, match="whole number"):
+        points_to_cells(table, 8, time="t", window=1.5)
+    with pytest.raises(ValueError, match="negative"):
+        points_to_cells(table, 8, time="t", window=60, allowed_lateness=-1)
+    floats = table.set_column(2, "t", table.column("t").cast(pa.float64()))
+    with pytest.raises(ValueError, match="cast float times"):
+        points_to_cells(floats, 8, time="t", window=60)
+
+
+def test_integer_time_boundaries_are_int64():
+    table = pa.table({"lon": [0.0], "lat": [0.0], "t": pa.array([7], pa.int32())})
+    out = points_to_cells(table, 7, time="t", window=10)
+    for name in ("window_start", "window_end"):
+        assert out.schema.field(name).type == pa.int64()
+
+
+def test_large_integer_timestamp_window_keeps_its_last_tick():
+    size = 2**53 + 1
+    table = pa.table({"lon": [0.0], "lat": [0.0],
+                      "t": pa.array([size - 1], pa.int64()).cast(pa.timestamp("s"))})
+    out = points_to_cells(table, 7, time="t", window=size)
+    assert out.column("window_start").cast(pa.int64()).to_pylist() == [0]
+    assert out.column("window_end").cast(pa.int64()).to_pylist() == [size]
