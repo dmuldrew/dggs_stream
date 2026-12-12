@@ -6,8 +6,9 @@
 //! Float64 (class codes stay Int64 for a categorical scan), times to epoch milliseconds.
 //! A Parquet time column may be a TIMESTAMP (any unit), a DATE, or a plain number of
 //! seconds; an NDJSON time is a number of seconds or an RFC 3339 string. Windows are
-//! tumbling, `--window` seconds long; `window_start` and `window_end` are epoch
-//! milliseconds.
+//! tumbling, `--window` seconds long; sliding, starting every `--slide` seconds; or
+//! sessions per cell, closed by `--session-gap` seconds without a point. `window_start`
+//! and `window_end` are epoch milliseconds.
 //!
 //! JSON Lines output is flushed after every batch, so the windows of a live feed are
 //! written as they close. NDJSON input is read in batches of whatever has arrived (up to
@@ -95,8 +96,8 @@ pub struct Options {
     pub columns: InputColumns,
     pub config: PointsConfig,
     pub order: PointOrder,
-    /// Tumbling windows: (size, allowed lateness), in milliseconds.
-    pub window: Option<(i64, i64)>,
+    /// Event-time windows, in milliseconds.
+    pub window: Option<EventTimeWindows>,
     pub format: StreamOutputFormat,
 }
 
@@ -145,6 +146,8 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     let mut budget_mb = None;
     let mut order = PointOrder::Unordered;
     let mut window = None;
+    let mut slide = None;
+    let mut gap = None;
     let mut lateness = None;
     let mut format = StreamOutputFormat::Jsonl;
     let cells_only = |flag: &str| -> Result<()> {
@@ -274,6 +277,14 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                 cells_only(arg)?;
                 window = Some(seconds_to_ticks(arg, value()?, true)?)
             }
+            "--slide" => {
+                cells_only(arg)?;
+                slide = Some(seconds_to_ticks(arg, value()?, true)?)
+            }
+            "--session-gap" => {
+                cells_only(arg)?;
+                gap = Some(seconds_to_ticks(arg, value()?, true)?)
+            }
             "--allowed-lateness" => {
                 cells_only(arg)?;
                 lateness = Some(seconds_to_ticks(arg, value()?, false)?)
@@ -317,25 +328,43 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             "--kind categorical needs --value, the class column",
         ));
     }
-    let window = match (window, lateness) {
-        (None, None) => None,
-        (None, Some(_)) => return Err(invalid("--allowed-lateness needs --window")),
-        (Some(size), lateness) => {
-            if columns.time.is_none() {
-                return Err(invalid("--window needs --time, the event-time column"));
+    let lateness_given = lateness.is_some();
+    let lateness = lateness.unwrap_or(0);
+    let window =
+        match (window, slide, gap) {
+            (None, None, None) => {
+                if lateness_given {
+                    return Err(invalid(
+                        "--allowed-lateness needs --window or --session-gap",
+                    ));
+                }
+                None
             }
-            if order != PointOrder::Unordered {
-                return Err(invalid(
-                    "--window and --order cannot be combined: windows complete by time",
-                ));
-            }
-            let lateness = lateness.unwrap_or(0);
-            EventTimeWindows::new(size, lateness)?;
-            Some((size, lateness))
+            (None, Some(_), _) => return Err(invalid("--slide needs --window")),
+            (Some(_), _, Some(_)) => return Err(invalid(
+                "--window and --session-gap cannot be combined: choose fixed windows or sessions",
+            )),
+            (Some(size), slide, None) => Some(EventTimeWindows::sliding(
+                size,
+                slide.unwrap_or(size),
+                lateness,
+            )?),
+            (None, None, Some(gap)) => Some(EventTimeWindows::session(gap, lateness)?),
+        };
+    if window.is_some() {
+        if columns.time.is_none() {
+            return Err(invalid(
+                "--window and --session-gap need --time, the event-time column",
+            ));
         }
-    };
+        if order != PointOrder::Unordered {
+            return Err(invalid(
+                "windows and --order cannot be combined: windows complete by time",
+            ));
+        }
+    }
     if window.is_none() && columns.time.is_some() {
-        return Err(invalid("--time needs --window"));
+        return Err(invalid("--time needs --window or --session-gap"));
     }
     Ok((
         Options {
@@ -1091,8 +1120,7 @@ pub fn run(opts: &Options, writer: &mut dyn Write) -> Result<PointSummary> {
             summary.points = aggregator.points();
             summary.skipped = aggregator.skipped();
         }
-        (PointCommand::Cells, Some((size, lateness))) => {
-            let windows = EventTimeWindows::new(size, lateness)?;
+        (PointCommand::Cells, Some(windows)) => {
             let mut aggregator = WindowedPointAggregator::new(opts.config.clone(), windows)?;
             let schema = aggregator.output_schema(None)?;
             let mut source = EventTimeBatches::new(input, windows);
@@ -1143,7 +1171,10 @@ mod tests {
         .unwrap();
         assert_eq!(out.as_deref(), Some("cells.jsonl"));
         assert_eq!(opts.config.resolutions, vec![8, 9]);
-        assert_eq!(opts.window, Some((300_000, 30_001)));
+        assert_eq!(
+            opts.window,
+            Some(EventTimeWindows::new(300_000, 30_001).unwrap())
+        );
         assert_eq!(opts.columns.value.as_deref(), Some("speed"));
         assert_eq!(opts.config.accuracy.model, AccuracyModel::Gaussian);
         assert_eq!(opts.format, StreamOutputFormat::Jsonl);
@@ -1156,7 +1187,39 @@ mod tests {
             (
                 PointCommand::Cells,
                 &["-", "-r", "9", "--window", "60"][..],
-                "needs --time",
+                "need --time",
+            ),
+            (
+                PointCommand::Cells,
+                &["-", "-r", "9", "--session-gap", "60"][..],
+                "need --time",
+            ),
+            (
+                PointCommand::Cells,
+                &["-", "-r", "9", "--time", "t", "--slide", "60"][..],
+                "--slide needs --window",
+            ),
+            (
+                PointCommand::Cells,
+                &[
+                    "-", "-r", "9", "--time", "t", "--window", "60", "--slide", "90",
+                ][..],
+                "must not exceed",
+            ),
+            (
+                PointCommand::Cells,
+                &[
+                    "-",
+                    "-r",
+                    "9",
+                    "--time",
+                    "t",
+                    "--window",
+                    "60",
+                    "--session-gap",
+                    "9",
+                ][..],
+                "cannot be combined",
             ),
             (
                 PointCommand::Cells,
@@ -1308,6 +1371,46 @@ mod tests {
         // point are skipped.
         assert_eq!(summary.late, 1);
         assert_eq!(summary.skipped, 2);
+        assert_eq!(summary.windows, 2);
+    }
+
+    #[test]
+    fn aggregates_ndjson_points_into_sliding_windows_and_sessions() {
+        let input = "\
+{\"lon\": -122.4, \"lat\": 37.8, \"speed\": 10, \"t\": 1714521610}
+{\"lon\": -122.4, \"lat\": 37.8, \"speed\": 20, \"t\": 1714521620}
+{\"lon\": -122.4, \"lat\": 37.8, \"speed\": 30, \"t\": 1714521665}
+";
+        let start = 1_714_521_600_000i64;
+        let spans = |rows: &[Value]| -> Vec<(i64, i64, f64)> {
+            rows.iter()
+                .map(|r| {
+                    let int = |k: &str| r[k].as_i64().unwrap() - start;
+                    (
+                        int("window_start"),
+                        int("window_end"),
+                        r["count"].as_f64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let base = ["-r", "9", "--value", "speed", "--time", "t"];
+        let (rows, summary) = run_ndjson(
+            &[&base[..], &["--window", "60", "--slide", "30"]].concat(),
+            input,
+        );
+        assert_eq!(
+            spans(&rows),
+            [
+                (-30_000, 30_000, 2.0),
+                (0, 60_000, 2.0),
+                (30_000, 90_000, 1.0),
+                (60_000, 120_000, 1.0)
+            ]
+        );
+        assert_eq!(summary.windows, 4);
+        let (rows, summary) = run_ndjson(&[&base[..], &["--session-gap", "30"]].concat(), input);
+        assert_eq!(spans(&rows), [(10_000, 50_000, 2.0), (65_000, 95_000, 1.0)]);
         assert_eq!(summary.windows, 2);
     }
 
