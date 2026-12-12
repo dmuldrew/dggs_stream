@@ -310,10 +310,9 @@ mod tests {
         out
     }
 
-    #[test]
-    fn jsonl_batches_match_serde_json_byte_for_byte() {
-        let rows =
-            3 * JSONL_CHUNK_ROWS * JSONL_CHUNKS_PER_THREAD * rayon::current_num_threads() + 17;
+    /// `rows` rows of every column type, with nulls, non-finite floats, escapes and a
+    /// repeated name.
+    fn every_type_batch(rows: usize) -> RecordBatch {
         let schema = Arc::new(ColumnSchema::new(vec![
             ColumnField::new("z_float", ArrowDataType::Float64, true),
             ColumnField::new("a_uint", ArrowDataType::UInt64, false),
@@ -347,7 +346,7 @@ mod tests {
             }];
             histogram.push(&entries[..row % 2]);
         }
-        let batch = RecordBatch::try_new(
+        RecordBatch::try_new(
             schema,
             vec![
                 ColumnArray::Float64 {
@@ -391,15 +390,33 @@ mod tests {
                 ColumnArray::Histogram(histogram),
             ],
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn assert_matches_serde_json(batch: &RecordBatch) {
+        let mut out = Vec::new();
+        write_jsonl_batch(&mut out, batch).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(reference_lines(batch)).unwrap()
+        );
+    }
+
+    #[test]
+    fn jsonl_batches_match_serde_json_byte_for_byte() {
+        let batch = every_type_batch(60);
         for rows in [0, 1, 5, batch.num_rows] {
-            let part = batch.slice(0, rows);
-            let mut out = Vec::new();
-            write_jsonl_batch(&mut out, &part).unwrap();
-            assert_eq!(
-                String::from_utf8(out).unwrap(),
-                String::from_utf8(reference_lines(&part)).unwrap()
-            );
+            assert_matches_serde_json(&batch.slice(0, rows));
         }
+    }
+
+    #[test]
+    // Rayon trips crossbeam-epoch's Stacked Borrows issue under Miri, and the batch is large;
+    // the formatting itself is covered serially above.
+    #[cfg_attr(miri, ignore)]
+    fn parallel_jsonl_batches_match_serde_json_byte_for_byte() {
+        let rows =
+            3 * JSONL_CHUNK_ROWS * JSONL_CHUNKS_PER_THREAD * rayon::current_num_threads() + 17;
+        assert_matches_serde_json(&every_type_batch(rows));
     }
 }
