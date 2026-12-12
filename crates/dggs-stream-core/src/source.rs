@@ -19,8 +19,11 @@
 //! [`RasterChunks`](crate::source::RasterChunks) reads a raster mosaic's decoded chunks
 //! in batches; the raster controller
 //! ([`MultiHorizonStreamer`](crate::aggregator::multi_horizon::MultiHorizonStreamer))
-//! consumes it, keying cells in the mosaic's eviction space. An event-time key (for live
-//! feeds, which also needs time windows) is not yet defined.
+//! consumes it, keying cells in the mosaic's eviction space.
+//! [`TransferBlocks`](crate::source::TransferBlocks) reads the planned pixel blocks of the
+//! `interpolate` and `overlay` transfer modes with their windows;
+//! [`TransferStream`](crate::transfer::TransferStream) consumes it. An event-time key (for
+//! live feeds, which also needs time windows) is not yet defined.
 //!
 //! [`compute_cell_south_lat_for`]: crate::aggregator::horizon_streamer::compute_cell_south_lat_for
 //! [`PointAggregator::run`]: crate::points::PointAggregator::run
@@ -30,6 +33,7 @@ use crate::error::{DggsStreamError, Result};
 use crate::points::LAT_COLUMN;
 
 pub use crate::aggregator::multi_horizon::raster_source::RasterChunks;
+pub use crate::transfer::{TransferBlocks, TransferChunk};
 
 /// The ordered space a source's bounds and its consumer's cell keys are measured in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

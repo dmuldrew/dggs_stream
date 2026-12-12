@@ -975,12 +975,13 @@ Most of what a new input needs is already independent of the input. After the sa
 * **A bound for the chunks still unread**, the suffix bound the horizon already uses.
 * **The samples in each chunk:** a location *or* a footprint polygon, one or more values, and optionally a timestamp.
 
-**Status (unreleased).** The trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey`. Two sources implement it:
+**Status (unreleased).** The trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey`. Every raster scan and point scan reads through it:
 
 * `PointBatches` reads point batches sorted north to south, checks the order as it reads, and bounds the unread batches by the southernmost latitude read so far. `PointAggregator` (Python `points_to_cells(order="north_to_south")`, lazily with `stream=True`) completes cells as that bound passes them, keeps open cells in the raster engine's horizon maps and spill runs within `aggregation_budget_bytes`, and treats a new cell above the bound as an error, so a source that breaks its bound fails instead of emitting a cell twice. `sort_points` sorts Parquet into that order out of core.
 * `RasterChunks` wraps the prefetcher of the center-assignment controller and bounds the unread chunks in the mosaic's eviction space (`Latitude`, `RasterRows` for Albers reference rows, or `ColumnBands`). The controller reads its chunks and its horizon from the source alone.
+* `TransferBlocks` does the same for the `interpolate` and `overlay` transfer modes (and ground-area overlay): it returns each planned pixel block with the window the mode reads for it, owns the per-tile prefetcher and chunk cache, and bounds the unread blocks by the northernmost latitude their cells can reach. `TransferStream` reads its blocks, windows and horizon from it, and completes cells within a tile by the finer row and column-band floors the source reports.
 
-Still to do: the transfer-mode raster path (`TransferStream`, for `overlay` and `interpolate`) behind the trait; compaction and partitioned output for points; and the **scanline** (swaths) and **event-time** (live feeds) eviction keys, the latter with time windows in core.
+Still to do: compaction and partitioned output for points; and the **scanline** (swaths) and **event-time** (live feeds) eviction keys, the latter with time windows in core.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -1060,7 +1061,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 ### Suggested Order
 
-1. **Finish the source trait.** `TransferStream` behind `ChunkSource`, then the scanline and event-time keys. It is small and makes everything below cheaper, as `GridSpec` did for grids.
+1. **Finish the source trait.** Every raster and point reader is now behind `ChunkSource`; what remains are the scanline and event-time keys, each arriving with the first source that needs it. This makes everything below cheaper, as `GridSpec` did for grids.
 2. **Event-time windows in core**, and the point functions in DuckDB and the CLI: the live-feed path already has users, and this turns the stream-processor recipes into one call.
 3. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
 4. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
