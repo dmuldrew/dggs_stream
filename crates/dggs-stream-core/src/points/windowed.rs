@@ -1,14 +1,17 @@
-//! Point aggregation per tumbling event-time window, for live feeds: the consumer of
+//! Point aggregation per event-time window, for live feeds: the consumer of
 //! [`EventTimeBatches`].
 //!
-//! Each open window has its own [`PointAggregator`]. After each batch the source's bound,
-//! the negated watermark, passes the keys of the windows that have ended
-//! ([`EventTimeWindows::key_of`]); those windows are finished and their cells emitted, with
-//! `window_start` and `window_end` columns, so memory holds only the windows still open.
+//! With tumbling or sliding windows, each open window has its own [`PointAggregator`].
+//! After each batch the source's bound, the negated watermark, passes the keys of the
+//! windows that have ended ([`EventTimeWindows::key_of`]); those windows are finished and
+//! their cells emitted, with `window_start` and `window_end` columns, so memory holds only
+//! the windows still open. With session windows each cell keeps its own open sessions
+//! (see the `session` module), which close and are emitted the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use super::session::{new_store, SessionStore};
 use super::{PointAggregator, PointsConfig, WINDOW_COLUMN, WINDOW_END_COLUMN};
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
@@ -42,15 +45,20 @@ enum Pick {
     Cells,
 }
 
-/// Points aggregated per tumbling event-time window (see the module docs).
+/// Points aggregated per event-time window: tumbling, sliding, or sessions per cell (see
+/// the module docs).
 pub struct WindowedPointAggregator {
     /// Each window's configuration: the scan's, with the budget shared by the windows
     /// that can be open at once.
     config: PointsConfig,
     windows: EventTimeWindows,
     open: BTreeMap<i64, PointAggregator>,
-    /// Every window starting before this has been emitted.
+    /// Every window starting before this has been emitted (or is being emitted).
     closed_before: i64,
+    /// With session windows, every cell's sessions; `open` is then unused.
+    sessions: Option<Box<dyn SessionStore>>,
+    /// Batches of closed sessions not yet returned.
+    queued: VecDeque<RecordBatch>,
     /// Counters of the windows already emitted.
     points: u64,
     skipped: u64,
@@ -67,9 +75,16 @@ pub struct WindowedPointAggregator {
 impl WindowedPointAggregator {
     /// Aggregate per window of `windows`. `config.aggregation_budget_bytes` is shared by
     /// the windows that can be open at once ([`EventTimeWindows::max_open`]), each getting
-    /// at least the 64 KiB per resolution a point scan needs.
+    /// at least the 64 KiB per resolution a point scan needs. A sliding window aggregates
+    /// each point once per window holding it. Sessions are held in memory, without
+    /// spilling: one accumulator per open session of each cell.
     pub fn new(mut config: PointsConfig, windows: EventTimeWindows) -> Result<Self> {
         config.validate()?;
+        let sessions = if windows.is_session() {
+            Some(new_store(&config, windows)?)
+        } else {
+            None
+        };
         let floor = config.resolutions.len() * 64 * 1024;
         config.aggregation_budget_bytes =
             (config.aggregation_budget_bytes / windows.max_open().max(1)).max(floor);
@@ -78,6 +93,8 @@ impl WindowedPointAggregator {
             windows,
             open: BTreeMap::new(),
             closed_before: i64::MIN,
+            sessions,
+            queued: VecDeque::new(),
             points: 0,
             skipped: 0,
             spill_runs: 0,
@@ -154,12 +171,18 @@ impl WindowedPointAggregator {
 
     /// Points aggregated so far.
     pub fn points(&self) -> u64 {
+        if let Some(sessions) = &self.sessions {
+            return sessions.points();
+        }
         self.points + self.open.values().map(PointAggregator::points).sum::<u64>()
     }
 
     /// Points skipped so far for an invalid coordinate, value or weight, or a radius above
     /// `max_accuracy` (late and untimed points are counted by the source).
     pub fn skipped(&self) -> u64 {
+        if let Some(sessions) = &self.sessions {
+            return sessions.skipped();
+        }
         self.skipped
             + self
                 .open
@@ -168,9 +191,11 @@ impl WindowedPointAggregator {
                 .sum::<u64>()
     }
 
-    /// The most cells open at once across windows.
+    /// The most cells open at once across windows (with sessions, the most sessions).
     pub fn peak_cell_count(&self) -> usize {
-        self.peak_open
+        self.sessions
+            .as_ref()
+            .map_or(self.peak_open, |s| s.peak_open())
     }
 
     /// Sorted runs written to disk so far.
@@ -193,14 +218,20 @@ impl WindowedPointAggregator {
                 .sum::<u64>()
     }
 
-    /// Windows emitted so far.
+    /// Windows emitted so far; with sessions, sessions closed (including those
+    /// `min_count` then drops).
     pub fn windows_emitted(&self) -> u64 {
-        self.windows_emitted
+        self.sessions
+            .as_ref()
+            .map_or(self.windows_emitted, |s| s.closed())
     }
 
-    /// Windows open now.
+    /// Windows open now; with sessions, sessions open over all cells.
     pub fn open_windows(&self) -> usize {
-        self.open.range(self.closed_before..).count()
+        match &self.sessions {
+            Some(sessions) => sessions.open(),
+            None => self.open.range(self.closed_before..).count(),
+        }
     }
 
     /// Aggregate every batch of `source`, passing each closed window's cells to `emit`:
@@ -220,15 +251,21 @@ impl WindowedPointAggregator {
     /// Read batches of `source` until a window closes, and return a batch of its cells
     /// (of [`Self::schema`], or its `projection`); `None` once the source has ended and
     /// every window has been emitted. Windows come out in time order, each window's cells
-    /// sorted by resolution and cell id, in batches of about 8,192 cells. At least one
-    /// batch is returned, empty if no window had a cell. Pass the same source, with the
-    /// windows this aggregator was made with, and the same projection on every call. After
-    /// an error, returns `None`.
+    /// sorted by resolution and cell id, in batches of about 8,192 cells. With sessions,
+    /// each batch holds sessions closed by the same source batch, sorted by start,
+    /// resolution and cell id; a session's `window_start` is its first point's time and
+    /// its `window_end` its last point's time plus the gap. At least one batch is returned,
+    /// empty if no window had a cell. Pass the same source, with the windows this
+    /// aggregator was made with, and the same projection on every call. After an error,
+    /// returns `None`.
     pub fn next_output<I: Iterator<Item = Result<RecordBatch>>>(
         &mut self,
         source: &mut EventTimeBatches<I>,
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
+        if let Some(batch) = self.queued.pop_front() {
+            return Ok(Some(batch));
+        }
         if self.finished {
             return Ok(None);
         }
@@ -252,6 +289,9 @@ impl WindowedPointAggregator {
             )));
         }
         let (picks, inner) = self.split(projection)?;
+        if self.sessions.is_some() {
+            return self.step_sessions(source, &picks, inner.as_deref());
+        }
         loop {
             if let Some(batch) =
                 self.drain_closed(source.unread_bound(), &picks, inner.as_deref())?
@@ -264,7 +304,7 @@ impl WindowedPointAggregator {
                 if !self.emitted {
                     let mut empty = PointAggregator::new(self.config.clone())?;
                     if let Some(cells) = empty.next_output(&mut Ended, inner.as_deref())? {
-                        return Ok(Some(with_window(cells, &picks, 0, 0)?));
+                        return Ok(Some(with_window(cells, &picks, &[], &[])?));
                     }
                 }
                 return Ok(None);
@@ -272,6 +312,45 @@ impl WindowedPointAggregator {
             match source.next_chunk()? {
                 Some(batch) => self.push(&batch)?,
                 None => self.input_ended = true,
+            }
+        }
+    }
+
+    /// [`Self::step`] for session windows: read batches until sessions close.
+    fn step_sessions<I: Iterator<Item = Result<RecordBatch>>>(
+        &mut self,
+        source: &mut EventTimeBatches<I>,
+        picks: &[Pick],
+        inner: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        let sessions = self.sessions.as_mut().expect("session windows");
+        loop {
+            match source.next_chunk()? {
+                Some(batch) => sessions.push(&batch)?,
+                None => self.input_ended = true,
+            }
+            sessions.close(source.unread_bound());
+            for (cells, starts, ends) in sessions.take_closed(inner)? {
+                self.queued
+                    .push_back(with_window(cells, picks, &starts, &ends)?);
+            }
+            if let Some(batch) = self.queued.pop_front() {
+                self.emitted = true;
+                if self.input_ended && self.queued.is_empty() {
+                    self.finished = true;
+                }
+                return Ok(Some(batch));
+            }
+            if self.input_ended {
+                self.finished = true;
+                if !self.emitted {
+                    self.emitted = true;
+                    let mut empty = PointAggregator::new(self.config.clone())?;
+                    if let Some(cells) = empty.next_output(&mut Ended, inner)? {
+                        return Ok(Some(with_window(cells, picks, &[], &[])?));
+                    }
+                }
+                return Ok(None);
             }
         }
     }
@@ -327,10 +406,17 @@ impl WindowedPointAggregator {
                 break;
             }
             let end = self.windows.end_of(start);
-            self.closed_before = self.closed_before.max(end);
+            // Sliding windows overlap: only those starting up to this one are done.
+            self.closed_before = self.closed_before.max(start.saturating_add(1));
             while let Some(cells) = entry.get_mut().next_output(&mut Ended, inner)? {
                 if cells.num_rows > 0 {
-                    return Ok(Some(with_window(cells, picks, start, end)?));
+                    let rows = cells.num_rows;
+                    return Ok(Some(with_window(
+                        cells,
+                        picks,
+                        &vec![start; rows],
+                        &vec![end; rows],
+                    )?));
                 }
             }
             let aggregator = entry.remove();
@@ -351,9 +437,13 @@ fn window_fields() -> Vec<ColumnField> {
     ]
 }
 
-/// `cells` with the window's columns placed as `picks` says.
-fn with_window(cells: RecordBatch, picks: &[Pick], start: i64, end: i64) -> Result<RecordBatch> {
-    let rows = cells.num_rows;
+/// `cells` with each row's window `starts` and `ends` placed as `picks` says.
+fn with_window(
+    cells: RecordBatch,
+    picks: &[Pick],
+    starts: &[i64],
+    ends: &[i64],
+) -> Result<RecordBatch> {
     let window = window_fields();
     let mut fields_in = cells.schema.fields.iter().cloned();
     let mut columns_in = cells.columns.into_iter();
@@ -361,8 +451,8 @@ fn with_window(cells: RecordBatch, picks: &[Pick], start: i64, end: i64) -> Resu
     let mut columns = Vec::with_capacity(picks.len() + 1);
     for pick in picks {
         let (field, column) = match pick {
-            Pick::Start => (window[0].clone(), constant(start, rows)),
-            Pick::End => (window[1].clone(), constant(end, rows)),
+            Pick::Start => (window[0].clone(), int64(starts)),
+            Pick::End => (window[1].clone(), int64(ends)),
             Pick::Cells => (
                 fields_in.next().expect("one field per pick"),
                 columns_in.next().expect("one column per pick"),
@@ -376,9 +466,9 @@ fn with_window(cells: RecordBatch, picks: &[Pick], start: i64, end: i64) -> Resu
     RecordBatch::try_new(Arc::new(ColumnSchema::new(fields)), columns)
 }
 
-fn constant(value: i64, rows: usize) -> ColumnArray {
+fn int64(values: &[i64]) -> ColumnArray {
     ColumnArray::Int64 {
-        values: vec![value; rows],
+        values: values.to_vec(),
         validity: None,
     }
 }
@@ -494,30 +584,31 @@ mod tests {
         (collect(&out), source.late(), source.untimed())
     }
 
-    #[test]
-    fn each_window_matches_a_scan_of_its_points() {
-        let rows = pings(600, 40);
-        let windows = EventTimeWindows::new(100, 10).unwrap();
-        let (cells, late, _) = run(&rows, 64, windows);
-        assert!(
-            late > 0,
-            "the jitter beyond the lateness makes some points late"
-        );
-        // The reference: the points not late, scanned window by window.
-        let mut latest = i64::MIN;
+    /// The cells of `rows` per window, scanning each window's points with a plain
+    /// aggregator: a point goes to each of its windows still open when it arrives.
+    fn fixed_reference(
+        rows: &[(f64, f64, Option<i64>, f64)],
+        windows: EventTimeWindows,
+    ) -> (Cells, u64) {
+        let mut latest: Option<i64> = None;
         let mut by_window: BTreeMap<i64, Vec<_>> = BTreeMap::new();
         let mut dropped = 0;
-        for &row in &rows {
+        for &row in rows {
             let t = row.2.unwrap();
-            let start = windows.start_of(t);
-            if latest != i64::MIN && windows.end_of(start) <= latest - 10 {
+            let watermark = latest.map(|l| l - windows.allowed_lateness);
+            let open: Vec<i64> = windows
+                .starts_of(t)
+                .filter(|&s| watermark.is_none_or(|w| windows.end_of(s) > w))
+                .collect();
+            if open.is_empty() {
                 dropped += 1;
                 continue;
             }
-            latest = latest.max(t);
-            by_window.entry(start).or_default().push(row);
+            latest = Some(latest.map_or(t, |l| l.max(t)));
+            for start in open {
+                by_window.entry(start).or_default().push(row);
+            }
         }
-        assert_eq!(dropped, late);
         let mut expected = Cells::new();
         for (start, rows) in by_window {
             let mut plain = PointAggregator::new(config()).unwrap();
@@ -535,31 +626,277 @@ mod tests {
                 let windowed = with_window(
                     b.clone(),
                     &[Pick::Start, Pick::End],
-                    start,
-                    windows.end_of(start),
+                    &vec![start; n],
+                    &vec![windows.end_of(start); n],
                 )
                 .unwrap();
                 assert_eq!(windowed.num_rows, n);
                 expected.extend(collect(&[windowed]));
             }
         }
-        assert_eq!(cells.len(), expected.len());
-        for (key, (count, sum)) in &expected {
+        (expected, dropped)
+    }
+
+    fn assert_close(cells: &Cells, expected: &Cells) {
+        assert_eq!(
+            cells.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
+        for (key, (count, sum)) in expected {
             let (c, s) = cells[key];
             assert!(
                 (c - count).abs() < 1e-9 && (s - sum).abs() < 1e-9,
-                "{key:?}"
+                "{key:?}: {c} {s} vs {count} {sum}"
             );
         }
     }
 
     #[test]
+    fn each_window_matches_a_scan_of_its_points() {
+        let rows = pings(600, 40);
+        let windows = EventTimeWindows::new(100, 10).unwrap();
+        let (cells, late, _) = run(&rows, 64, windows);
+        assert!(
+            late > 0,
+            "the jitter beyond the lateness makes some points late"
+        );
+        let (expected, dropped) = fixed_reference(&rows, windows);
+        assert_eq!(dropped, late);
+        assert_close(&cells, &expected);
+    }
+
+    #[test]
+    fn sliding_windows_match_a_scan_of_each_window() {
+        let rows = pings(600, 40);
+        for (size, slide, lateness) in [(100, 25, 10), (90, 40, 0), (60, 7, 30)] {
+            let windows = EventTimeWindows::sliding(size, slide, lateness).unwrap();
+            let (cells, late, _) = run(&rows, 64, windows);
+            let (expected, dropped) = fixed_reference(&rows, windows);
+            assert_eq!(dropped, late, "{windows:?}");
+            assert_close(&cells, &expected);
+            // Every window is `size` long and starts on a multiple of `slide`.
+            assert!(cells
+                .keys()
+                .all(|k| k.1 - k.0 == size && k.0.rem_euclid(slide) == 0));
+        }
+    }
+
+    #[test]
+    fn sliding_points_go_to_each_open_window() {
+        let windows = EventTimeWindows::sliding(10, 5, 0).unwrap();
+        assert_eq!(windows.starts_of(7).collect::<Vec<_>>(), [0, 5]);
+        assert_eq!(windows.starts_of(-1).collect::<Vec<_>>(), [-10, -5]);
+        assert_eq!(windows.starts_of(10).collect::<Vec<_>>(), [5, 10]);
+        let uneven = EventTimeWindows::sliding(10, 4, 0).unwrap();
+        assert_eq!(uneven.starts_of(9).collect::<Vec<_>>(), [0, 4, 8]);
+        assert_eq!(uneven.starts_of(10).collect::<Vec<_>>(), [4, 8]);
+        // After 12, window [0, 10) has closed: 8 goes to [5, 15) only, and 3, whose
+        // windows [-5, 5) and [0, 10) have both closed, is late.
+        let at = |t: i64| (-122.4, 37.7, Some(t), 1.0);
+        let (cells, late, _) = run(&[at(12), at(8), at(3)], 1, windows);
+        assert_eq!(late, 1);
+        let counts: Vec<_> = cells
+            .iter()
+            .filter(|(k, _)| k.2 == 7)
+            .map(|(k, v)| (k.0, v.0))
+            .collect();
+        assert_eq!(counts, vec![(5, 2.0), (10, 1.0)]);
+        assert_eq!(windows.max_open(), 3);
+    }
+
+    /// Bursts of pings, 200 time units apart, out of order by up to `jitter`.
+    fn bursts(n: usize, jitter: i64) -> Vec<(f64, f64, Option<i64>, f64)> {
+        pings(n, jitter)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut row)| {
+                row.2 = row.2.map(|t| t + (i as i64 / 50) * 200);
+                row
+            })
+            .collect()
+    }
+
+    /// The sessions of `rows` per cell, found by sorting each cell's points by time and
+    /// splitting at gaps of `gap` or more: a point earlier than the watermark is late.
+    fn session_reference(
+        rows: &[(f64, f64, Option<i64>, f64)],
+        gap: i64,
+        lateness: i64,
+    ) -> (Cells, u64) {
+        let mut latest: Option<i64> = None;
+        let mut late = 0;
+        let mut per_cell: BTreeMap<(u8, u64), Vec<(i64, f64)>> = BTreeMap::new();
+        for &(lon, lat, t, value) in rows {
+            let t = t.unwrap();
+            if latest.is_some_and(|l| t < l - lateness) {
+                late += 1;
+                continue;
+            }
+            latest = Some(latest.map_or(t, |l| l.max(t)));
+            for res in [7, 9] {
+                let cell = GridKind::H3.cell_at(lat, lon, res).unwrap();
+                per_cell.entry((res, cell)).or_default().push((t, value));
+            }
+        }
+        let mut cells = Cells::new();
+        for ((res, cell), mut points) in per_cell {
+            points.sort_by_key(|p| p.0);
+            let mut first = 0;
+            for i in 1..=points.len() {
+                if i == points.len() || points[i].0 - points[i - 1].0 >= gap {
+                    let session = &points[first..i];
+                    let sum = session.iter().map(|p| p.1).sum();
+                    let key = (session[0].0, points[i - 1].0 + gap, res, cell);
+                    cells.insert(key, (session.len() as f64, sum));
+                    first = i;
+                }
+            }
+        }
+        (cells, late)
+    }
+
+    #[test]
+    fn sessions_match_a_split_of_each_cells_points() {
+        let rows = bursts(600, 40);
+        for (gap, lateness) in [(60, 40), (60, 0), (100, 20), (5, 10)] {
+            let windows = EventTimeWindows::session(gap, lateness).unwrap();
+            let (cells, late, _) = run(&rows, 64, windows);
+            let (expected, dropped) = session_reference(&rows, gap, lateness);
+            assert_eq!(dropped, late, "gap {gap}, lateness {lateness}");
+            assert_close(&cells, &expected);
+        }
+    }
+
+    #[test]
+    fn a_late_point_between_two_sessions_joins_them() {
+        let at = |t: i64| (-122.4, 37.7, Some(t), f64::from(t as i32));
+        let windows = EventTimeWindows::session(15, 20).unwrap();
+        // 0 and 20 are a gap apart, so two sessions, until 10 joins them.
+        let (cells, late, _) = run(&[at(0), at(20), at(10), at(100)], 1, windows);
+        assert_eq!(late, 0);
+        let sessions: Vec<_> = cells
+            .iter()
+            .filter(|(k, _)| k.2 == 9)
+            .map(|(k, v)| (k.0, k.1, v.0, v.1))
+            .collect();
+        assert_eq!(sessions, vec![(0, 35, 3.0, 30.0), (100, 115, 1.0, 100.0)]);
+        // Without 10 they stay apart.
+        let (cells, _, _) = run(&[at(0), at(20), at(100)], 1, windows);
+        assert_eq!(cells.keys().filter(|k| k.2 == 9).count(), 3);
+    }
+
+    #[test]
+    fn sessions_close_once_the_watermark_passes_their_gap() {
+        let read = Rc::new(Cell::new(0usize));
+        let counter = Rc::clone(&read);
+        let times = [0, 5, 14, 30, 31, 60];
+        let batches = times.into_iter().map(move |t| {
+            counter.set(counter.get() + 1);
+            batch(&[(-122.4, 37.7, Some(t), 1.0)])
+        });
+        let windows = EventTimeWindows::session(10, 0).unwrap();
+        let mut source = EventTimeBatches::new(batches, windows);
+        let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+        let first = aggregator.next_output(&mut source, None).unwrap().unwrap();
+        // The session 0..14 ends at 24, which time 30 passes: the fourth batch.
+        assert_eq!(read.get(), 4);
+        let cells = collect(&[first]);
+        assert!(cells.iter().all(|(k, v)| (k.0, k.1, v.0) == (0, 24, 3.0)));
+        assert_eq!(aggregator.open_windows(), 2, "one session per resolution");
+        let rest: Vec<_> =
+            std::iter::from_fn(|| aggregator.next_output(&mut source, None).unwrap()).collect();
+        let spans: std::collections::BTreeSet<_> =
+            collect(&rest).keys().map(|k| (k.0, k.1)).collect();
+        assert_eq!(spans, [(30, 41), (60, 70)].into());
+        assert_eq!(aggregator.windows_emitted(), 6);
+        assert_eq!(aggregator.points(), 6);
+        // A new session opens before the old one closes: two per resolution.
+        assert_eq!(aggregator.peak_cell_count(), 4);
+        // With no lateness, a point before the latest is late.
+        let at = |t: i64| (-122.4, 37.7, Some(t), 1.0);
+        let (_, late, _) = run(&[at(0), at(30), at(29), at(30)], 1, windows);
+        assert_eq!(late, 1);
+    }
+
+    #[test]
+    fn sessions_keep_categories_partials_and_projections() {
+        let windows = EventTimeWindows::session(10, 0).unwrap();
+        let mut config = config();
+        config.kind = crate::points::PointKind::Categorical;
+        config.partial = true;
+        let aggregator = WindowedPointAggregator::new(config.clone(), windows).unwrap();
+        let full = aggregator.schema().unwrap();
+        let projection: Vec<usize> = ["window_end", "h3_index", "resolution", "total_count"]
+            .iter()
+            .map(|n| full.index_of(n).unwrap())
+            .collect();
+        let schema = aggregator.output_schema(Some(&projection)).unwrap();
+        let rows = [
+            (-122.4, 37.7, Some(0), 2.0),
+            (-122.4, 37.7, Some(3), 2.0),
+            (-122.4, 37.7, Some(50), 3.0),
+        ];
+        let mut source = EventTimeBatches::new(vec![batch(&rows)].into_iter(), windows);
+        let mut aggregator = WindowedPointAggregator::new(config, windows).unwrap();
+        let mut out = Vec::new();
+        aggregator
+            .run(&mut source, Some(&projection), |b| {
+                out.push(b);
+                Ok(())
+            })
+            .unwrap();
+        let mut totals = Vec::new();
+        for b in &out {
+            assert_eq!(b.schema.as_ref(), &schema);
+            let Some(ColumnArray::Int64 { values: ends, .. }) = b.column_by_name("window_end")
+            else {
+                panic!("no window_end");
+            };
+            let Some(ColumnArray::Float64 { values: counts, .. }) = b.column_by_name("total_count")
+            else {
+                panic!("no total_count");
+            };
+            totals.extend(ends.iter().copied().zip(counts.iter().copied()));
+        }
+        totals.sort_by_key(|t| t.0);
+        assert_eq!(totals, [(13, 2.0), (13, 2.0), (60, 1.0), (60, 1.0)]);
+    }
+
+    #[test]
+    fn window_shapes_are_checked() {
+        assert_eq!(
+            EventTimeWindows::sliding(10, 10, 0).unwrap(),
+            EventTimeWindows::new(10, 0).unwrap()
+        );
+        assert!(EventTimeWindows::sliding(10, 20, 0).is_err());
+        assert!(EventTimeWindows::sliding(10, 0, 0).is_err());
+        assert!(EventTimeWindows::sliding(0, 0, 0).is_err());
+        assert!(EventTimeWindows::sliding(1025, 1, 0).is_err());
+        assert!(EventTimeWindows::sliding(1024, 1, 0).is_ok());
+        assert!(EventTimeWindows::session(0, 0).is_err());
+        assert!(EventTimeWindows::session(10, -1).is_err());
+        let session = EventTimeWindows::session(10, 5).unwrap();
+        assert!(session.is_session());
+        assert_eq!(session.starts_of(7).collect::<Vec<_>>(), [7]);
+        assert_eq!((session.end_of(7), session.max_open()), (17, 1));
+    }
+
+    #[test]
     fn results_do_not_depend_on_batching() {
         let rows = pings(500, 60);
-        let windows = EventTimeWindows::new(90, 20).unwrap();
-        let reference = run(&rows, 500, windows);
-        for chunk in [1, 7, 64] {
-            assert_eq!(run(&rows, chunk, windows), reference, "batches of {chunk}");
+        for windows in [
+            EventTimeWindows::new(90, 20).unwrap(),
+            EventTimeWindows::sliding(90, 30, 20).unwrap(),
+            EventTimeWindows::session(20, 20).unwrap(),
+        ] {
+            let reference = run(&rows, 500, windows);
+            for chunk in [1, 7, 64] {
+                assert_eq!(
+                    run(&rows, chunk, windows),
+                    reference,
+                    "{windows:?}, batches of {chunk}"
+                );
+            }
         }
     }
 

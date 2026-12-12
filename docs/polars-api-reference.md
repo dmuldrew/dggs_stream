@@ -491,7 +491,7 @@ points_to_cells(
     accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000, stream=False, partial=False, aggregation_budget_mb=None,
-    time=None, window=None, allowed_lateness=None,
+    time=None, window=None, allowed_lateness=None, slide=None, session_gap=None,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -520,6 +520,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 | `aggregation_budget_mb` | Memory for open cells, in MiB (default 64, as for raster scans). Past half of it, the largest resolution's cells are written to a sorted run on disk and merged back at the end |
 | `time`, `window`, `allowed_lateness` | Aggregate per tumbling event-time window ([below](#event-time-windows)): `time` names a timestamp or integer column, `window` is the window length and `allowed_lateness` how far the watermark trails the latest time read (seconds for timestamps, else the time column's units; lateness defaults to 0) |
+| `slide`, `session_gap` | `slide` (at most `window`) makes the windows [slide](#sliding-windows); `session_gap`, in place of `window`, aggregates per [session of each cell](#session-windows). Same units as `window` |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
@@ -598,6 +599,39 @@ cells = points_to_cells(pings, 9, time="ts", window=60, allowed_lateness=30, str
 for batch in cells:        # each window arrives as soon as the watermark passes it
     publish(batch)
 print(cells.late_points, cells.windows)
+```
+
+#### Sliding windows
+
+With `slide`, a window of length `window` starts every `slide`, so windows overlap and
+each point is aggregated in every window holding it (`window / slide` of them, rounded
+up or down). A window closes once the watermark reaches its end, as above, and a point is
+late only once all of its windows have closed: one out of order by a little still counts
+in its newer windows. At most `allowed_lateness / slide + window / slide + 1` windows are
+open at once, sharing `aggregation_budget_mb`, and a window may hold at most 1,024 slides.
+`slide == window` gives tumbling windows.
+
+```python
+# 10-minute windows every minute: a moving count of pings per cell.
+cells = points_to_cells(pings, 9, time="ts", window=600, slide=60, allowed_lateness=30)
+```
+
+#### Session windows
+
+With `session_gap`, each cell's points form sessions: a session is a run of the cell's
+points each less than `session_gap` after the one before. `window_start` is its first
+point's time and `window_end` its last point's time plus the gap, so two sessions of a cell
+are at least a gap apart. A point that falls within the gap of two sessions joins them
+into one. A session closes, and is emitted, once the watermark passes its end. Because a
+point could otherwise reach a session that has already been emitted, a point earlier than
+the watermark is late, which is stricter than for fixed windows: set `allowed_lateness` to
+how far out of order the feed arrives. Each batch of output holds the sessions closed by
+one input batch, sorted by start, resolution and cell id; `windows` counts the sessions
+closed. Open sessions are held in memory, one accumulator per session, without spilling.
+
+```python
+# Visits per cell: a cell's pings at most 5 minutes apart are one visit.
+visits = points_to_cells(pings, 10, time="ts", session_gap=300, allowed_lateness=60)
 ```
 
 ### `PointCellsReader`
