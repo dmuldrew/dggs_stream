@@ -27,7 +27,8 @@ struct PointOptions {
     config: PointsConfig,
     order: PointOrder,
     columns: Option<Vec<String>>,
-    /// Tumbling event-time windows, read from an Int64 `time` column.
+    /// Event-time windows (tumbling, sliding or sessions), read from an Int64 `time`
+    /// column.
     windows: Option<EventTimeWindows>,
 }
 
@@ -47,6 +48,8 @@ const SCAN_OPTIONS: &[&str] = &[
     "aggregation_budget_mb",
     "window",
     "allowed_lateness",
+    "slide",
+    "session_gap",
 ];
 
 /// Options `point_shares` takes.
@@ -185,18 +188,32 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
                 .ok_or_else(|| invalid(format!("'{key}' must be an integer number of time units"))),
         }
     };
-    let windows = match (ticks("window")?, ticks("allowed_lateness")?) {
-        (None, None) => None,
-        (None, Some(_)) => return Err(invalid("'allowed_lateness' needs 'window'")),
-        (Some(size), lateness) => {
-            if order != PointOrder::Unordered {
+    let lateness = ticks("allowed_lateness")?;
+    let windows = match (ticks("window")?, ticks("slide")?, ticks("session_gap")?) {
+        (None, None, None) => {
+            if lateness.is_some() {
                 return Err(invalid(
-                    "windowed points are read in arrival order: leave 'order' unset",
+                    "'allowed_lateness' needs 'window' or 'session_gap'",
                 ));
             }
-            Some(EventTimeWindows::new(size, lateness.unwrap_or(0))?)
+            None
         }
+        (None, Some(_), _) => return Err(invalid("'slide' needs 'window'")),
+        (Some(_), _, Some(_)) => {
+            return Err(invalid("pass 'window' or 'session_gap', not both"));
+        }
+        (Some(size), slide, None) => Some(EventTimeWindows::sliding(
+            size,
+            slide.unwrap_or(size),
+            lateness.unwrap_or(0),
+        )?),
+        (None, None, Some(gap)) => Some(EventTimeWindows::session(gap, lateness.unwrap_or(0))?),
     };
+    if windows.is_some() && order != PointOrder::Unordered {
+        return Err(invalid(
+            "windowed points are read in arrival order: leave 'order' unset",
+        ));
+    }
     let columns = text("columns")?.map(|s| {
         s.split(',')
             .map(|c| c.trim().to_string())
@@ -277,10 +294,11 @@ impl Scan {
 /// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
 /// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
 /// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (metres), `order` (`none`
-/// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window` and
-/// `allowed_lateness` (integer time units): with `window`, `input` also has an Int64 `time`
-/// column, read in arrival order, and cells are emitted per tumbling event-time window with
-/// `window_start` and `window_end` columns. Nothing is read from `input` until the first
+/// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window`, `slide`,
+/// `session_gap` and `allowed_lateness` (integer time units): with `window` or
+/// `session_gap`, `input` also has an Int64 `time` column, read in arrival order, and cells
+/// are emitted per tumbling window (sliding with `slide`, or per session of each cell with
+/// `session_gap`) with `window_start` and `window_end` columns. Nothing is read from `input` until the first
 /// `dggs_stream_py_points_next`. Free the reader with `dggs_stream_py_points_free`.
 ///
 /// # Safety
@@ -624,6 +642,21 @@ mod tests {
             .is_none());
         assert!(parse_options(Some(r#"{"resolutions":"5","allowed_lateness":5}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","window":0}"#)).is_err());
+        let sliding = parse_options(Some(r#"{"resolutions":"5","window":60,"slide":20}"#))
+            .unwrap()
+            .windows
+            .unwrap();
+        assert_eq!(sliding, EventTimeWindows::sliding(60, 20, 0).unwrap());
+        let session = parse_options(Some(r#"{"resolutions":"5","session_gap":30}"#))
+            .unwrap()
+            .windows
+            .unwrap();
+        assert!(session.is_session());
+        assert!(parse_options(Some(r#"{"resolutions":"5","slide":20}"#)).is_err());
+        assert!(
+            parse_options(Some(r#"{"resolutions":"5","window":60,"session_gap":20}"#)).is_err()
+        );
+        assert!(parse_options(Some(r#"{"resolutions":"5","window":60,"slide":90}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","window":1.5}"#)).is_err());
         assert!(parse_options(Some(
             r#"{"resolutions":"5","window":60,"order":"north_to_south"}"#

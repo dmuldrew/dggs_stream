@@ -166,6 +166,9 @@ fn print_help() {
           --time <COL>               Event time: TIMESTAMP/DATE, seconds, or RFC 3339 text\n  \
           --window <SECONDS>         Tumbling event-time windows (needs --time); window_start\n                                     \
                                      and window_end are epoch milliseconds\n  \
+          --slide <SECONDS>          Sliding windows: one starting this often (at most --window)\n  \
+          --session-gap <SECONDS>    Session windows per cell, closed by this long without a\n                                     \
+                                     point; window_end is the last point plus the gap\n  \
           --allowed-lateness <SECONDS>  Keep windows open this long for late points;\n                                     \
                                      later points are dropped and counted\n  \
           --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \

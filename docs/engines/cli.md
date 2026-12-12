@@ -158,6 +158,10 @@ dggs-stream-cli points pings.parquet -r 8 --lon x --lat y --value land_use --kin
 tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts \
     --window 300 --allowed-lateness 30
 
+# Visits per cell: pings in a cell at most 5 minutes apart are one session
+tail -f pings.ndjson | dggs-stream-cli points - -r 10 --time ts --session-gap 300 \
+    --allowed-lateness 60
+
 # Each ping's cells, to join back to the pings by their row number (`point`)
 dggs-stream-cli point-shares pings.parquet -r 9 --accuracy accuracy_m -o shares.jsonl
 ```
@@ -177,7 +181,15 @@ skips points with a larger radius.
 **Windows.** `--time` with `--window SECONDS` aggregates tumbling event-time windows aligned
 to the epoch, adding `window_start` and `window_end` columns in epoch milliseconds. A window
 closes once the latest time read, less `--allowed-lateness`, passes its end, and its cells
-are written then. A point whose window has closed is dropped and counted on stderr. The time
+are written then. A point whose window has closed is dropped and counted on stderr.
+`--slide SECONDS` (at most `--window`) starts a window that often, so windows overlap and
+each point counts in every window holding it; it is late only once all of them have closed.
+`--session-gap SECONDS`, in place of `--window`, aggregates sessions per cell: runs of the
+cell's points each less than the gap after the one before, from the first point
+(`window_start`) to the last plus the gap (`window_end`). A point within the gap of two
+sessions joins them, a session is written once the latest time read, less
+`--allowed-lateness`, passes its end, and a point earlier than that is late. Open sessions
+are held in memory. The time
 column may be a Parquet TIMESTAMP (any unit, or Spark's legacy INT96), DATE or a number of
 seconds, or in NDJSON a
 number of seconds or an RFC 3339 string (`2024-05-01T12:00:00Z`; no offset means UTC).

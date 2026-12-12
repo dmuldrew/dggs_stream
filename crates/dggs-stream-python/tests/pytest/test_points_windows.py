@@ -142,3 +142,110 @@ def test_large_integer_timestamp_window_keeps_its_last_tick():
     out = points_to_cells(table, 7, time="t", window=size)
     assert out.column("window_start").cast(pa.int64()).to_pylist() == [0]
     assert out.column("window_end").cast(pa.int64()).to_pylist() == [size]
+
+
+def expected_sliding(table, window, slide, lateness, res):
+    """((window_start, cell) -> count, late): each point in every window holding it that
+    is still open when it arrives."""
+    counts, late, latest = Counter(), 0, None
+    cols = table.to_pydict()
+    for lon, lat, t in zip(cols["lon"], cols["lat"], cols["t"]):
+        watermark = None if latest is None else latest - lateness
+        last = (t // slide) * slide
+        starts = [s for s in range(last, t - window, -slide)
+                  if watermark is None or s + window > watermark]
+        if not starts:
+            late += 1
+            continue
+        latest = t if latest is None else max(latest, t)
+        for start in starts:
+            counts[(start, lonlat_to_cell(lon, lat, res))] += 1
+    return counts, late
+
+
+@pytest.mark.parametrize("batch_size", [1, 37, 10_000])
+def test_sliding_windows_count_each_point_in_every_open_window(batch_size):
+    # Late only once its newest window has closed: out of order by more than 40 s.
+    table = pings(600, jitter=60)
+    out = points_to_cells(table, 8, time="t", window=60, slide=20, allowed_lateness=5,
+                          batch_size=batch_size)
+    want, late = expected_sliding(table, 60, 20, 5, 8)
+    assert late > 0
+    assert int(out.schema.metadata[b"late_points"]) == late
+    got = Counter()
+    for start, end, cell, count in zip(*(out.column(c).to_pylist()
+                                         for c in ("window_start", "window_end", "h3_index",
+                                                   "count"))):
+        assert end == start + 60 and start % 20 == 0
+        got[(start, cell)] += count
+    assert got == want
+
+
+def expected_sessions(table, gap, lateness, res):
+    """((start, end, cell) -> count, late): each cell's points split at gaps of `gap` or
+    more, after dropping points earlier than the watermark."""
+    per_cell, late, latest = {}, 0, None
+    cols = table.to_pydict()
+    for lon, lat, t in zip(cols["lon"], cols["lat"], cols["t"]):
+        if latest is not None and t < latest - lateness:
+            late += 1
+            continue
+        latest = t if latest is None else max(latest, t)
+        per_cell.setdefault(lonlat_to_cell(lon, lat, res), []).append(t)
+    sessions = Counter()
+    for cell, times in per_cell.items():
+        times.sort()
+        first = 0
+        for i in range(1, len(times) + 1):
+            if i == len(times) or times[i] - times[i - 1] >= gap:
+                sessions[(times[first], times[i - 1] + gap, cell)] += i - first
+                first = i
+    return sessions, late
+
+
+@pytest.mark.parametrize("batch_size", [1, 37, 10_000])
+def test_sessions_split_each_cells_points_at_gaps(batch_size):
+    table = pings(600, jitter=20)
+    out = points_to_cells(table, 7, time="t", session_gap=30, allowed_lateness=20,
+                          batch_size=batch_size)
+    want, late = expected_sessions(table, 30, 20, 7)
+    assert int(out.schema.metadata[b"late_points"]) == late
+    got = Counter()
+    for start, end, cell, count in zip(*(out.column(c).to_pylist()
+                                         for c in ("window_start", "window_end", "h3_index",
+                                                   "count"))):
+        got[(start, end, cell)] += count
+    assert got == want
+    assert int(out.schema.metadata[b"windows"]) == len(want)
+
+
+def test_sessions_keep_timestamp_types():
+    base = dt.datetime(2026, 12, 12, 8, 0, tzinfo=dt.timezone.utc)
+    times = [base + dt.timedelta(seconds=s) for s in (0, 20, 100)]
+    table = pa.table({
+        "lon": [-122.42] * 3,
+        "lat": [37.77] * 3,
+        "ts": pa.array(times, pa.timestamp("ms", tz="UTC")),
+    })
+    out = points_to_cells(table, 7, time="ts", session_gap=30)
+    assert out.schema.field("window_end").type == pa.timestamp("ms", tz="UTC")
+    rows = sorted(zip(out.column("window_start").to_pylist(),
+                      out.column("window_end").to_pylist(), out.column("count").to_pylist()))
+    assert rows == [
+        (base, base + dt.timedelta(seconds=50), 2.0),
+        (base + dt.timedelta(seconds=100), base + dt.timedelta(seconds=130), 1.0),
+    ]
+
+
+def test_sliding_and_session_arguments_are_checked():
+    table = pings(10, jitter=0)
+    with pytest.raises(ValueError, match="slide needs window"):
+        points_to_cells(table, 8, time="t", slide=10)
+    with pytest.raises(ValueError, match="not both"):
+        points_to_cells(table, 8, time="t", window=60, session_gap=10)
+    with pytest.raises(ValueError, match="time column"):
+        points_to_cells(table, 8, session_gap=10)
+    with pytest.raises(ValueError, match="must not exceed"):
+        points_to_cells(table, 8, time="t", window=60, slide=90)
+    with pytest.raises(ValueError, match="whole number"):
+        points_to_cells(table, 8, time="t", session_gap=0)

@@ -66,7 +66,7 @@ class PointCellsReader:
         self._final = (0, 0)
         self._final_spills = 0
         self._final_windows = (0, 0)
-        self._windowed = "window" in options
+        self._windowed = "window" in options or "session_gap" in options
         self._time_type = time_type
         capsule = reader.__arrow_c_stream__()
         stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
@@ -285,6 +285,8 @@ def points_to_cells(
     time: Optional[str] = None,
     window: Optional[float] = None,
     allowed_lateness: Optional[float] = None,
+    slide: Optional[float] = None,
+    session_gap: Optional[float] = None,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -361,6 +363,16 @@ def points_to_cells(
     shared by the windows open at once. `order` does not apply. With `partial=True`, merge
     partial states per window (group by `window_start` too).
 
+    `slide` (same units, at most `window`) makes the windows slide: one starts every
+    `slide`, so each point is aggregated in every window holding it, and is late only once
+    all of them have closed. `session_gap` (same units, in place of `window`) aggregates
+    per session of each cell instead: a run of the cell's points each less than
+    `session_gap` after the one before, with `window_start` its first point's time and
+    `window_end` its last point's time plus the gap. A point between two sessions within
+    the gap of both joins them. A session closes once the watermark passes its end, and a
+    point earlier than the watermark is late, since its session may already have closed.
+    Open sessions are held in memory, without spilling.
+
     Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
@@ -381,10 +393,16 @@ def points_to_cells(
         sources["weight"] = weight
     if accuracy is not None:
         sources["accuracy"] = accuracy
-    windowed = window is not None or allowed_lateness is not None or time is not None
+    windowed = any(x is not None for x in (window, allowed_lateness, time, slide, session_gap))
     if windowed:
-        if time is None or window is None:
-            raise ValueError("windows need both a time column and a window length")
+        if window is not None and session_gap is not None:
+            raise ValueError("pass window (fixed windows) or session_gap (sessions), not both")
+        if slide is not None and window is None:
+            raise ValueError("slide needs window")
+        if time is None or (window is None and session_gap is None):
+            raise ValueError(
+                "windows need both a time column and a window length (or session_gap)"
+            )
         if order not in (None, "none"):
             raise ValueError("windowed points are read in arrival order: leave order unset")
         sources["time"] = time
@@ -466,7 +484,14 @@ def points_to_cells(
     if partial:
         options["partial"] = True
     if windowed:
-        options["window"] = _ticks(window, time_type, "window", whole=True)
+        if window is not None:
+            options["window"] = _ticks(window, time_type, "window", whole=True)
+        if slide is not None:
+            options["slide"] = _ticks(slide, time_type, "slide", whole=True)
+            if options["slide"] > options["window"]:
+                raise ValueError(f"slide ({slide!r}) must not exceed the window ({window!r})")
+        if session_gap is not None:
+            options["session_gap"] = _ticks(session_gap, time_type, "session_gap", whole=True)
         if allowed_lateness is not None:
             options["allowed_lateness"] = _ticks(
                 allowed_lateness, time_type, "allowed_lateness", whole=False
