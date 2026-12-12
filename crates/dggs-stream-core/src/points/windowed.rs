@@ -434,7 +434,11 @@ impl WindowedPointAggregator {
                             groups.push((window_start, Vec::new()));
                             groups.len() - 1
                         }));
-                        window_start = window_start.saturating_add(slide);
+                        // The latest window may start at the last tick, past which none can.
+                        match window_start.checked_add(slide) {
+                            Some(start) => window_start = start,
+                            None => break,
+                        }
                     }
                 }
                 for &k in &targets {
@@ -951,29 +955,38 @@ mod tests {
 
     #[test]
     fn wide_sliding_fan_out_is_returned_in_bounded_chunks() {
-        // 600 points, each in 512 windows, in one batch: one row each, however many
-        // windows it goes to, in chunks of at most 50 rows.
+        // 600 points in 3 bursts far apart, each point in 10 windows, in one batch: one row
+        // each, in chunks of at most 50 window memberships, so 5 points.
         let rows: Vec<_> = (0..600)
             .map(|i| {
                 (
                     -122.4 + f64::from(i % 7) * 0.01,
                     37.7,
-                    Some(i64::from(i)),
+                    Some(i64::from(i / 200) * 1_000_000 + i64::from(i % 200)),
                     1.0,
                 )
             })
             .collect();
-        let windows = EventTimeWindows::sliding(512, 1, 0).unwrap();
+        let windows = EventTimeWindows::sliding(10, 1, 0).unwrap();
         let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
         source.set_chunk_rows(50);
         let mut total = 0;
         let mut chunks = 0;
         while let Some(chunk) = source.next_chunk().unwrap() {
-            assert!(chunk.num_rows <= 50, "{} rows", chunk.num_rows);
+            assert_eq!(chunk.num_rows, 5);
             total += chunk.num_rows;
             chunks += 1;
         }
-        assert_eq!((total, chunks), (600, 12));
+        assert_eq!((total, chunks), (600, 120));
+        // A point in more windows than the cap is a chunk of its own.
+        let wide = EventTimeWindows::sliding(512, 1, 0).unwrap();
+        let mut source = EventTimeBatches::new(std::iter::once(batch(&rows[..20])), wide);
+        source.set_chunk_rows(50);
+        let mut sizes = Vec::new();
+        while let Some(chunk) = source.next_chunk().unwrap() {
+            sizes.push(chunk.num_rows);
+        }
+        assert_eq!(sizes, vec![1; 20]);
         // The cells match an uncapped run.
         let run_capped = |cap: usize| {
             let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
@@ -989,6 +1002,29 @@ mod tests {
             collect(&out)
         };
         assert_eq!(run_capped(50), run_capped(usize::MAX));
+    }
+
+    #[test]
+    fn a_point_at_the_last_tick_is_aggregated() {
+        for windows in [
+            EventTimeWindows::new(1, 0).unwrap(),
+            EventTimeWindows::sliding(4, 2, 0).unwrap(),
+        ] {
+            let mut source = EventTimeBatches::new(
+                std::iter::once(batch(&[(-122.4, 37.7, Some(i64::MAX), 1.0)])),
+                windows,
+            );
+            let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+            let mut rows = 0;
+            aggregator
+                .run(&mut source, None, |b| {
+                    rows += b.num_rows;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(rows >= 1);
+            assert_eq!(aggregator.points(), 1);
+        }
     }
 
     #[test]

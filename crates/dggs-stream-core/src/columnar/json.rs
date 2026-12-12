@@ -14,8 +14,11 @@ use rayon::prelude::*;
 use crate::columnar::{ColumnArray, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 
-/// Rows of a batch formatted together by one thread in [`write_jsonl_batch`].
+/// Most rows of a batch formatted together by one thread in [`write_jsonl_batch`].
 const JSONL_CHUNK_ROWS: usize = 2048;
+
+/// Most text, by estimate, in one chunk of [`write_jsonl_batch`], unless one row is longer.
+const JSONL_CHUNK_BYTES: usize = 1 << 20;
 
 /// Chunks formatted per thread before [`write_jsonl_batch`] writes them, which bounds the
 /// text held in memory at once.
@@ -153,34 +156,79 @@ fn write_json_lines(
     Ok(())
 }
 
+/// About how many bytes row `row` of `column` takes as JSON, or `None` for a column whose
+/// values all take about the same.
+fn variable_json_bytes(column: &ColumnArray, row: usize) -> Option<usize> {
+    match column {
+        ColumnArray::Utf8 { values, .. } => Some(values[row].len() + 2),
+        ColumnArray::Binary { values, .. } => Some(values[row].len() * 2 + 2),
+        ColumnArray::Histogram(histogram) => {
+            let entries = histogram.offsets[row + 1].abs_diff(histogram.offsets[row]) as usize;
+            Some(entries * if histogram.binned { 72 } else { 48 } + 2)
+        }
+        _ => None,
+    }
+}
+
+/// The rows of `batch` cut into chunks of at most [`JSONL_CHUNK_ROWS`] rows and about
+/// [`JSONL_CHUNK_BYTES`] of text (a longer row is a chunk of its own).
+fn jsonl_chunks(batch: &RecordBatch, keys: &[(usize, Vec<u8>)]) -> Vec<Range<usize>> {
+    let rows = batch.num_rows;
+    // Each key, and a fixed-width value at most 24 characters (an f64 or i64).
+    let fixed: usize = keys.iter().map(|(_, key)| key.len() + 25).sum();
+    let variable: Vec<&ColumnArray> = keys
+        .iter()
+        .map(|(index, _)| &batch.columns[*index])
+        .filter(|column| rows > 0 && variable_json_bytes(column, 0).is_some())
+        .collect();
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for row in 0..rows {
+        let row_bytes = fixed
+            + variable
+                .iter()
+                .filter_map(|column| variable_json_bytes(column, row))
+                .sum::<usize>();
+        if row > start && (row - start >= JSONL_CHUNK_ROWS || bytes + row_bytes > JSONL_CHUNK_BYTES)
+        {
+            chunks.push(start..row);
+            (start, bytes) = (row, 0);
+        }
+        bytes += row_bytes;
+    }
+    if start < rows {
+        chunks.push(start..rows);
+    }
+    chunks
+}
+
 /// Write every row of `batch` to `writer` as a line of JSON: the object [`row_json_object`]
-/// gives, byte for byte as `serde_json` writes it, and a newline. Large batches are
-/// formatted on several threads, a few thousand rows at a time, and written in order.
+/// gives, byte for byte as `serde_json` writes it, and a newline. Rows are formatted in
+/// chunks of a few thousand rows or about a megabyte of text, several at a time on the
+/// rayon pool, and written in order, so the text held at once stays a few megabytes per
+/// thread.
 pub fn write_jsonl_batch<W: Write + ?Sized>(writer: &mut W, batch: &RecordBatch) -> Result<()> {
     let keys = json_keys(batch)?;
-    let rows = batch.num_rows;
-    if rows <= JSONL_CHUNK_ROWS {
+    let chunks = jsonl_chunks(batch, &keys);
+    let format = |rows: &Range<usize>| -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        write_json_lines(&mut out, batch, &keys, 0..rows)?;
-        writer.write_all(&out)?;
+        write_json_lines(&mut out, batch, &keys, rows.clone())?;
+        Ok(out)
+    };
+    if chunks.len() <= 1 {
+        for rows in &chunks {
+            writer.write_all(&format(rows)?)?;
+        }
         return Ok(());
     }
-    let round_rows = JSONL_CHUNK_ROWS * JSONL_CHUNKS_PER_THREAD * rayon::current_num_threads();
-    for round_start in (0..rows).step_by(round_rows) {
-        let round_end = (round_start + round_rows).min(rows);
-        let chunks = (round_start..round_end)
-            .step_by(JSONL_CHUNK_ROWS)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|start| {
-                let mut out = Vec::new();
-                let end = (start + JSONL_CHUNK_ROWS).min(round_end);
-                write_json_lines(&mut out, batch, &keys, start..end)?;
-                Ok(out)
-            })
+    let round = JSONL_CHUNKS_PER_THREAD * rayon::current_num_threads();
+    for round_chunks in chunks.chunks(round) {
+        let texts = round_chunks
+            .par_iter()
+            .map(format)
             .collect::<Result<Vec<_>>>()?;
-        for chunk in chunks {
-            writer.write_all(&chunk)?;
+        for text in texts {
+            writer.write_all(&text)?;
         }
     }
     Ok(())
@@ -418,5 +466,62 @@ mod tests {
         let rows =
             3 * JSONL_CHUNK_ROWS * JSONL_CHUNKS_PER_THREAD * rayon::current_num_threads() + 17;
         assert_matches_serde_json(&every_type_batch(rows));
+    }
+
+    #[test]
+    // Rayon trips crossbeam-epoch's Stacked Borrows issue under Miri.
+    #[cfg_attr(miri, ignore)]
+    fn wide_histogram_rows_are_written_in_small_chunks() {
+        let schema = Arc::new(ColumnSchema::new(vec![
+            ColumnField::new("cell", ArrowDataType::UInt64, false),
+            ColumnField::new("histogram", ArrowDataType::BinHistogram, false),
+        ]));
+        let rows = 120;
+        let mut histogram = HistogramColumn::new(true);
+        for row in 0..rows {
+            // Row 7 alone is wider than a chunk.
+            let bins = if row == 7 { 20_000 } else { 1_000 };
+            let entries: Vec<HistogramEntry> = (0..bins)
+                .map(|bin| HistogramEntry {
+                    class: 0,
+                    lower: bin as f64 / 8.0,
+                    upper: (bin + 1) as f64 / 8.0,
+                    weight: (row * bin % 7) as f64,
+                })
+                .collect();
+            histogram.push(&entries);
+        }
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                ColumnArray::UInt64 {
+                    values: (0..rows as u64).collect(),
+                    validity: None,
+                },
+                ColumnArray::Histogram(histogram),
+            ],
+        )
+        .unwrap();
+        let keys = json_keys(&batch).unwrap();
+        let chunks = jsonl_chunks(&batch, &keys);
+        assert!(chunks.len() > 2, "{chunks:?}");
+        assert!(chunks.contains(&(7..8)), "{chunks:?}");
+        assert_eq!(chunks.first().unwrap().start, 0);
+        assert_eq!(chunks.last().unwrap().end, rows);
+        for pair in chunks.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+        let mut out = Vec::new();
+        for chunk in &chunks {
+            out.clear();
+            write_json_lines(&mut out, &batch, &keys, chunk.clone()).unwrap();
+            // The estimate holds the text of every chunk but a single wide row near the cap.
+            assert!(
+                chunk.len() == 1 || out.len() <= 2 * JSONL_CHUNK_BYTES,
+                "{}",
+                out.len()
+            );
+        }
+        assert_matches_serde_json(&batch);
     }
 }

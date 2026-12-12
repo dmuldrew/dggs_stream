@@ -404,7 +404,7 @@ def measure_memory(scenario: str, engine: str, path: Path, args, workdir: Path) 
     """Peak PSS (MiB) of one untimed run of `engine` in a fresh process, by kind."""
     command = [
         sys.executable, str(Path(__file__).resolve()), "--one", scenario, engine, str(path),
-        "--parallelism", str(args.parallelism), "--cli", str(args.cli),
+        "--parallelism", str(args.parallelism), "--cli", str(args.cli.resolve()),
     ]
     # Without the gateway settings PyFlink leaves here, so the run starts its own JVM.
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYFLINK_")}

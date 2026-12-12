@@ -314,8 +314,10 @@ impl EventTimeWindows {
     }
 }
 
-/// Most rows [`EventTimeBatches`] returns in one chunk: a larger input batch is returned in
-/// several chunks.
+/// Most points [`EventTimeBatches`] returns in one chunk, each counted once per window it
+/// goes to (sessions: once): a larger input batch is returned in several chunks, so the
+/// windows a chunk opens before the windows it closes are drained stay bounded. A point
+/// going to more windows than this is a chunk of its own.
 pub const MAX_CHUNK_ROWS: usize = 1 << 20;
 
 /// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
@@ -346,7 +348,7 @@ pub struct EventTimeBatches<I> {
     windows: EventTimeWindows,
     /// An input batch only partly returned, and the first row not yet judged.
     pending: Option<(RecordBatch, usize)>,
-    /// Rows per chunk, before the last point's windows ([`MAX_CHUNK_ROWS`]).
+    /// Points per chunk, each counted once per window it goes to ([`MAX_CHUNK_ROWS`]).
     chunk_rows: usize,
     /// The latest time read; `None` before any.
     latest: Option<i64>,
@@ -434,10 +436,12 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
         let capacity = (rows - from).min(self.chunk_rows);
         let mut keep = Vec::with_capacity(capacity);
         let mut starts = Vec::with_capacity(if session { 0 } else { capacity });
+        // The points kept, counted once per window they go to.
+        let mut held = 0usize;
         // The first row left for the next chunk.
         let mut next = rows;
         for (i, &t) in values.iter().enumerate().skip(from) {
-            if keep.len() >= self.chunk_rows {
+            if held >= self.chunk_rows {
                 // The rest waits for the next call: the bound, the watermark of the points
                 // judged so far, already holds for every point not yet judged.
                 next = i;
@@ -452,6 +456,7 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             if session {
                 if watermark.is_none_or(|w| t >= w) {
                     keep.push(i);
+                    held += 1;
                 }
             } else {
                 // A window is open unless it ended at or before the watermark of the points
@@ -461,8 +466,17 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                     .starts_of(t)
                     .find(|&start| watermark.is_none_or(|w| self.windows.end_of(start) > w));
                 if let Some(start) = open {
+                    let (_, slide) = self.windows.span();
+                    let windows = usize::try_from((self.windows.start_of(t) - start) / slide)
+                        .map_or(usize::MAX, |n| n.saturating_add(1));
+                    if held > 0 && held.saturating_add(windows) > self.chunk_rows {
+                        // This point waits for the next chunk, unjudged.
+                        next = i;
+                        break;
+                    }
                     keep.push(i);
                     starts.push(start);
+                    held = held.saturating_add(windows);
                 }
             }
             if keep.len() == before {
