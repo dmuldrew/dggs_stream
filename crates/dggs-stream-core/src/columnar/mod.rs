@@ -546,6 +546,61 @@ impl ColumnArray {
         }
     }
 
+    /// The rows at `indices`, in that order.
+    pub fn take(&self, indices: &[usize]) -> Self {
+        fn pick<T: Clone>(values: &[T], indices: &[usize]) -> Vec<T> {
+            indices.iter().map(|&i| values[i].clone()).collect()
+        }
+        let valid = |v: &Option<Vec<bool>>| v.as_ref().map(|b| pick(b, indices));
+        match self {
+            ColumnArray::UInt64 { values, validity } => ColumnArray::UInt64 {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Int64 { values, validity } => ColumnArray::Int64 {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::UInt8 { values, validity } => ColumnArray::UInt8 {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Float64 { values, validity } => ColumnArray::Float64 {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Boolean { values, validity } => ColumnArray::Boolean {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Utf8 { values, validity } => ColumnArray::Utf8 {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Binary { values, validity } => ColumnArray::Binary {
+                values: pick(values, indices),
+                validity: valid(validity),
+            },
+            ColumnArray::Histogram(column) => {
+                let mut out = HistogramColumn {
+                    binned: column.binned,
+                    offsets: vec![0],
+                    ..HistogramColumn::default()
+                };
+                for &i in indices {
+                    let row = column.slice(i, i + 1);
+                    out.classes.extend(row.classes);
+                    out.lower.extend(row.lower);
+                    out.upper.extend(row.upper);
+                    out.weights.extend(row.weights);
+                    let last = *out.offsets.last().expect("starts with 0");
+                    out.offsets.push(last + row.offsets[1]);
+                }
+                ColumnArray::Histogram(out)
+            }
+        }
+    }
+
     /// Slice the array to `[offset..offset + length]`.
     pub fn slice(&self, offset: usize, length: usize) -> Self {
         let end = (offset + length).min(self.len());
