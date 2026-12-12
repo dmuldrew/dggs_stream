@@ -897,7 +897,6 @@ impl PointAggregator {
         let Points {
             lons,
             lats,
-            weights,
             accuracy,
             ..
         } = points;
@@ -910,70 +909,85 @@ impl PointAggregator {
             ));
         }
         let max_accuracy = self.config.max_accuracy.unwrap_or(f64::INFINITY);
-        let grid = self.config.grid;
-        let resolutions = &self.resolutions;
-        let pattern = &self.pattern;
         let valid = |i: usize| points.is_valid(i, max_accuracy);
-        let indexer = Indexer {
-            grid,
-            resolutions,
-            pattern,
-        };
         // Points are taken in windows of about `window_shares` shares, so memory stays
         // bounded. Within a window indexing runs in parallel, since it dominates; the cell
         // maps are then updated in input order, which keeps every sum's order (and result)
         // independent of threads and of the window size.
-        let window = indexer.window_points(self.window_shares, accuracy.is_some());
+        let window = self
+            .indexer()
+            .window_points(self.window_shares, accuracy.is_some());
         let parallel = rayon::current_thread_index().is_none();
-        let config = &self.config;
         let mut placed = 0u64;
-        // Cells created in the current window, keyed after it.
-        let mut new_cells: Vec<(usize, u64)> = Vec::new();
-        let mut unchecked = 0;
         let mut start = 0;
         while start < n {
             let end = (start + window).min(n);
-            let chunks = indexer.shares_in(lons, lats, accuracy, start..end, &valid, parallel);
-            let mut last_point = None;
-            for share in chunks.iter().flatten() {
-                if last_point != Some(share.point) {
-                    last_point = Some(share.point);
-                    placed += 1;
-                }
-                let i = share.point;
-                let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
-                let is_new = with_cells!(&mut self.cells, c => c.update(
-                    share.slot,
-                    share.cell,
-                    || PointAcc::fresh(config),
-                    |acc| acc.add(&points, i, weight),
-                ));
-                if is_new {
-                    new_cells.push((share.slot, share.cell));
-                }
-                unchecked += 1;
-                if unchecked == BUDGET_CHECK_SHARES {
-                    unchecked = 0;
-                    let horizon = self.horizon;
-                    with_cells!(&mut self.cells, c => {
-                        if c.over_budget() {
-                            // Key the window's new cells first: a spill takes a map's keys too.
-                            key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
-                            c.spill_over_budget()?;
-                        }
-                    });
-                }
-            }
-            let horizon = self.horizon;
-            with_cells!(&mut self.cells, c => {
-                key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
-                c.spill_over_budget()?;
-            });
+            let chunks =
+                self.indexer()
+                    .shares_in(lons, lats, accuracy, start..end, &valid, parallel);
+            placed += placed_points(&chunks);
+            self.apply_shares(&points, chunks.iter().flatten())?;
             start = end;
         }
         self.points += placed;
         self.skipped += n as u64 - placed;
         self.peak_open = self.peak_open.max(self.cell_count());
+        Ok(())
+    }
+
+    fn indexer(&self) -> Indexer<'_> {
+        Indexer {
+            grid: self.config.grid,
+            resolutions: &self.resolutions,
+            pattern: &self.pattern,
+        }
+    }
+
+    /// Add indexed `shares` of `points` (checked) to their cells, in order, spilling past
+    /// the budget: [`Self::push`] after indexing. Counts no points: the caller does.
+    fn apply_shares<'s>(
+        &mut self,
+        points: &Points<'_>,
+        shares: impl IntoIterator<Item = &'s Share>,
+    ) -> Result<()> {
+        let grid = self.config.grid;
+        let parallel = rayon::current_thread_index().is_none();
+        let config = &self.config;
+        // Only a scan completing cells by latitude keys them.
+        let keyed = self.evicting;
+        // Cells created since they were last keyed.
+        let mut new_cells: Vec<(usize, u64)> = Vec::new();
+        let mut unchecked = 0;
+        for share in shares {
+            let i = share.point;
+            let weight = points.weight(i) * share.fraction;
+            let is_new = with_cells!(&mut self.cells, c => c.update(
+                share.slot,
+                share.cell,
+                || PointAcc::fresh(config),
+                |acc| acc.add(points, i, weight),
+            ));
+            if is_new && keyed {
+                new_cells.push((share.slot, share.cell));
+            }
+            unchecked += 1;
+            if unchecked == BUDGET_CHECK_SHARES {
+                unchecked = 0;
+                let horizon = self.horizon;
+                with_cells!(&mut self.cells, c => {
+                    if c.over_budget() {
+                        // Key the new cells first: a spill takes a map's keys too.
+                        key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
+                        c.spill_over_budget()?;
+                    }
+                });
+            }
+        }
+        let horizon = self.horizon;
+        with_cells!(&mut self.cells, c => {
+            key_new_cells(grid, horizon, c, &mut new_cells, parallel)?;
+            c.spill_over_budget()?;
+        });
         Ok(())
     }
 
@@ -1241,6 +1255,19 @@ fn key_new_cells<A: SpillAccumulator>(
         );
     }
     Ok(())
+}
+
+/// The number of points with at least one share in `chunks` (shares come in point order).
+fn placed_points(chunks: &[Vec<Share>]) -> u64 {
+    let mut last = None;
+    let mut placed = 0;
+    for share in chunks.iter().flatten() {
+        if last != Some(share.point) {
+            last = Some(share.point);
+            placed += 1;
+        }
+    }
+    placed
 }
 
 /// What indexing a point needs: the grid, the sorted resolutions and the spread pattern.
