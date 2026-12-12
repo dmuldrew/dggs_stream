@@ -289,7 +289,15 @@ impl ContinuousAccumulator {
     #[inline(always)]
     pub fn mean(&self) -> f64 {
         if self.count > 0.0 {
-            self.sum / self.count
+            let mean = self.sum / self.count;
+            // Floating-point summation can round `sum / count` an ulp or two outside
+            // `[min, max]`; keeping it within the observed range makes constant-valued
+            // cells report their exact value.
+            if mean.is_finite() && self.min <= self.max {
+                mean.max(self.min).min(self.max)
+            } else {
+                mean
+            }
         } else {
             f64::NAN
         }
@@ -455,5 +463,41 @@ mod tests {
         a.merge(&b);
         assert!(a.quantiles.is_some());
         assert_eq!(a.quantile(0.5), 3.0);
+    }
+
+    #[test]
+    fn mean_stays_within_observed_min_and_max() {
+        // Constant 0.99 with unit weights drifts 1-2 ulps in raw `sum / count` at some counts.
+        let mut saw_raw_drift = false;
+        let mut unit = ContinuousAccumulator::default();
+        for _ in 1..=200 {
+            unit.update(0.99);
+            if unit.sum / unit.count != 0.99 {
+                saw_raw_drift = true;
+            }
+            assert_eq!(unit.mean(), 0.99);
+        }
+        assert!(
+            saw_raw_drift,
+            "expected floating-point drift in raw sum / count"
+        );
+
+        // Fractional weights and merged accumulators keep constant values exact too.
+        let mut half_a = ContinuousAccumulator::default();
+        let mut half_b = ContinuousAccumulator::default();
+        for _ in 0..7 {
+            half_a.update_weighted(0.99, 0.1);
+            half_b.update_weighted(0.99, 0.1);
+        }
+        half_a.merge(&half_b);
+        assert_eq!(half_a.mean(), 0.99);
+
+        // Non-constant and empty accumulators preserve standard behavior.
+        let empty = ContinuousAccumulator::default();
+        assert!(empty.mean().is_nan());
+        let mut varied = ContinuousAccumulator::default();
+        varied.update(1.0);
+        varied.update(3.0);
+        assert_eq!(varied.mean(), 2.0);
     }
 }
