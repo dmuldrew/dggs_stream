@@ -498,10 +498,6 @@ coordinate (latitude outside ±90°, non-finite longitude) gives an empty list, 
 drops the point either way. An out-of-range resolution, an unknown grid or model and a
 sample count outside 1–1024 are errors.
 
-A NULL *literal* for `accuracy` (`point_shares(lon, lat, 9, NULL)`) makes DuckDB fold the
-whole call to NULL before it runs. Leave the argument out instead. A NULL accuracy *column
-value* places that point at its coordinate as described.
-
 ### Point aggregates
 
 | Aggregate | Returns | Description |
@@ -542,6 +538,9 @@ SELECT s.cell, point_class_stats(land_use, s.fraction).majority_class
 FROM pings, UNNEST(point_shares(lon, lat, 8)) AS u(s)
 GROUP BY s.cell;
 ```
+
+The aggregates also work as window functions (`point_stats(...) OVER (...)`), including
+sliding frames.
 
 `partial_state` columns written by `dggs-stream-cli points --partial` merge the same way;
 in JSON Lines they are hex, so unhex them first: `h3_merge_partials(unhex(partial_state))`.

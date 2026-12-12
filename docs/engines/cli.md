@@ -165,8 +165,8 @@ dggs-stream-cli point-shares pings.parquet -r 9 --accuracy accuracy_m -o shares.
 **Columns.** `--lon` and `--lat` name the coordinate columns (default `lon` and `lat`).
 `--value`, `--weight`, `--accuracy` and `--time` are optional; without `--value` each point
 counts 1, so `count` and `sum` are (weighted) point counts. Parquet columns must be top-level
-INT32, INT64, FLOAT or DOUBLE (write DECIMAL columns as DOUBLE); a categorical `--value` keeps
-integer class codes exact. A point with a null coordinate, value or weight, an invalid
+INT32, INT64, FLOAT or DOUBLE, signed or unsigned (write DECIMAL columns as DOUBLE); a
+categorical `--value` keeps integer class codes exact. A point with a null coordinate, value or weight, an invalid
 coordinate, or a non-positive weight is skipped, and the skipped count is printed on stderr.
 
 **Accuracy.** `--accuracy` gives a radius in metres: the point is split into
@@ -178,13 +178,15 @@ skips points with a larger radius.
 to the epoch, adding `window_start` and `window_end` columns in epoch milliseconds. A window
 closes once the latest time read, less `--allowed-lateness`, passes its end, and its cells
 are written then. A point whose window has closed is dropped and counted on stderr. The time
-column may be a Parquet TIMESTAMP (any unit), DATE or a number of seconds, or in NDJSON a
+column may be a Parquet TIMESTAMP (any unit, or Spark's legacy INT96), DATE or a number of
+seconds, or in NDJSON a
 number of seconds or an RFC 3339 string (`2024-05-01T12:00:00Z`; no offset means UTC).
 
 **Live feeds.** NDJSON on stdin is read in batches of whatever has arrived, so a slow feed is
 not held back to fill a batch. JSON Lines output (the default, `--format jsonl`) is flushed
 after every batch, so each window appears as soon as it closes; `--format ipc` writes one
-binary stream. Without `--window`, cells are complete only at the end of the input, unless the
+binary stream. With stdin input, `-o file` writes the file in place, so it grows as windows
+close (other inputs write a temporary file and rename it at the end). Without `--window`, cells are complete only at the end of the input, unless the
 input is sorted north to south and `--order north_to_south` says so.
 
 **Other options** mirror `points_to_cells`: `--grid`, `--quantiles`, `--min-count`,
