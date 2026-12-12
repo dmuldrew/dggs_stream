@@ -162,6 +162,18 @@ def test_context_weights_a_vague_ping_over_the_hazard_it_may_be_in(lookup):
     assert outside == {"high_hazard": None, "hazard_class": None, "people": None, "coverage": 0.0}
 
 
+def test_build_lookup_empty_and_duplicate_high_classes(rasters, tmp_path):
+    hazard, population, _ = rasters
+    empty_tbl = wl.build_lookup(hazard, population, high_classes=())
+    mapped = [v for v in empty_tbl.column("high_hazard").to_pylist() if v is not None]
+    assert mapped and all(v == 0.0 for v in mapped)
+    dup_tbl = wl.build_lookup(hazard, population, high_classes=(4, 4, 5))
+    ref_tbl = wl.build_lookup(hazard, population, high_classes=(4, 5))
+    assert dup_tbl.column("high_hazard").to_pylist() == pytest.approx(
+        ref_tbl.column("high_hazard").to_pylist(), nan_ok=True
+    )
+
+
 # -- the Flink job ---------------------------------------------------------------------------
 
 

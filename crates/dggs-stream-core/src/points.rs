@@ -18,6 +18,7 @@
 //! cell, since a point's H3 parent at a coarse resolution is not always the coarse cell
 //! holding the point.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -146,13 +147,12 @@ impl AccuracySpread {
     }
 }
 
-/// The point `distance_m` metres from (`lat`, `lon`) along `bearing` (radians from north)
+/// The point `delta` radians from (`lat`, `lon`) along `bearing` (radians from north)
 /// on a sphere, as (lat, lon) in degrees. Valid across the poles and the antimeridian.
-fn destination(lat: f64, lon: f64, distance_m: f64, bearing: f64) -> (f64, f64) {
+fn destination_radians(lat: f64, lon: f64, delta: f64, bearing: f64) -> (f64, f64) {
     // Rotate the point's unit vector p towards the tangent direction of the bearing,
     // built from the local north (n) and east (e) vectors. At the exact poles `lon` still
     // fixes the basis, so bearings fan out rather than collapse onto one meridian.
-    let delta = distance_m / EARTH_RADIUS_M;
     let (sin_phi, cos_phi) = lat.to_radians().sin_cos();
     let (sin_lambda, cos_lambda) = lon.to_radians().sin_cos();
     let (sin_d, cos_d) = delta.sin_cos();
@@ -235,7 +235,7 @@ impl PointsConfig {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.resolutions.is_empty() {
             return Err(DggsStreamError::InvalidParameter(
                 "points_to_cells needs at least one resolution".into(),
@@ -527,11 +527,12 @@ impl PointAggregator {
             PointKind::Categorical => Cells::Categorical(CellMaps::new(n, budget, directory)),
         };
         let pattern = config.accuracy.pattern();
-        // The farthest sample, in degrees of arc, padded for rounding in `destination`.
+        // The farthest sample, in degrees of arc, padded for rounding in `destination_radians`.
         let farthest = pattern.iter().map(|&(d, _)| d).fold(0.0, f64::max);
         let margin_deg = config.max_accuracy.map_or(0.0, |r| {
-            (farthest * r / EARTH_RADIUS_M).to_degrees() * (1.0 + 1e-9) + 1e-9
+            (((r / EARTH_RADIUS_M) * farthest).to_degrees() * (1.0 + 1e-9) + 1e-9).min(360.0)
         });
+        let window_shares = (budget / 128).clamp(1024, WINDOW_SHARES);
         Ok(Self {
             config,
             resolutions,
@@ -539,7 +540,7 @@ impl PointAggregator {
             pattern,
             points: 0,
             skipped: 0,
-            window_shares: WINDOW_SHARES,
+            window_shares,
             evicting: false,
             horizon: f64::INFINITY,
             margin_deg,
@@ -649,7 +650,7 @@ impl PointAggregator {
                 && (-90.0..=90.0).contains(&lats[i])
                 && value.is_finite()
                 && (weight.is_finite() && weight > 0.0)
-                && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
+                && accuracy.is_none_or(|a| !a[i].is_finite() || a[i] <= max_accuracy)
         };
         let indexer = Indexer {
             grid,
@@ -687,12 +688,15 @@ impl PointAggregator {
             };
             let mut last_point = None;
             for share in chunks.iter().flatten() {
-                if last_point != Some(share.point) {
-                    last_point = Some(share.point);
-                    placed += 1;
-                }
                 let i = share.point;
                 let weight = weights.map_or(1.0, |w| w[i]) * share.fraction;
+                if !(weight > 0.0 && weight.is_finite()) {
+                    continue;
+                }
+                if last_point != Some(i) {
+                    last_point = Some(i);
+                    placed += 1;
+                }
                 let is_new = match &mut self.cells {
                     Cells::Continuous(c) => c.update(
                         share.slot,
@@ -824,7 +828,7 @@ impl PointAggregator {
                 })
                 .collect()
         });
-        self.skipped += (lon.0.len() - keep.len()) as u64;
+        let dropped = (lon.0.len() - keep.len()) as u64;
         self.push(Points {
             lons: &lons,
             lats: &lats,
@@ -832,7 +836,9 @@ impl PointAggregator {
             classes: classes.as_deref(),
             weights: weights.as_deref(),
             accuracy: accuracy.as_deref(),
-        })
+        })?;
+        self.skipped += dropped;
+        Ok(())
     }
 
     /// The output schema: the raster scans' continuous or wide categorical schema, without
@@ -899,6 +905,10 @@ impl PointAggregator {
         if self.finished {
             return Ok(None);
         }
+        if let Err(err) = self.output_schema(projection) {
+            self.finished = true;
+            return Err(err);
+        }
         let result = self.step(source, projection);
         if result.is_err() {
             self.finished = true;
@@ -938,6 +948,7 @@ impl PointAggregator {
                 self.push_batch(&batch)?;
                 if self.evicting {
                     self.advance(source.unread_bound());
+                    self.retain_completed();
                     if self.completed_len() >= EMIT_ROWS {
                         self.emitted = true;
                         return self.emit_completed(projection);
@@ -947,15 +958,20 @@ impl PointAggregator {
             self.ending = true;
             self.horizon = f64::NEG_INFINITY;
         }
-        let all = with_cells!(&mut self.cells, c => c.complete_rest(EMIT_ROWS)?);
-        if all {
-            self.finished = true;
+        loop {
+            let all = with_cells!(&mut self.cells, c => c.complete_rest(EMIT_ROWS)?);
+            self.retain_completed();
+            if all {
+                self.finished = true;
+            }
+            if self.completed_len() > 0 || (all && !self.emitted) {
+                self.emitted = true;
+                return self.emit_completed(projection);
+            }
+            if all {
+                return Ok(None);
+            }
         }
-        if self.completed_len() > 0 || (all && !self.emitted) {
-            self.emitted = true;
-            return self.emit_completed(projection);
-        }
-        Ok(None)
     }
 
     /// Complete the cells that no sample at or south of `bound` (plus the spread margin)
@@ -966,6 +982,20 @@ impl PointAggregator {
         with_cells!(&mut self.cells, c => c.complete_above(horizon));
     }
 
+    fn retain_completed(&mut self) {
+        let min_count = self.config.min_count.unwrap_or(0.0);
+        match &mut self.cells {
+            Cells::Continuous(c) => {
+                c.done
+                    .retain(|(_, _, acc)| acc.count > 0.0 && acc.count >= min_count);
+            }
+            Cells::Categorical(c) => {
+                c.done
+                    .retain(|(_, _, acc)| acc.total_count > 0.0 && acc.total_count >= min_count);
+            }
+        }
+    }
+
     fn completed_len(&self) -> usize {
         with_cells!(&self.cells, c => c.done.len())
     }
@@ -973,15 +1003,15 @@ impl PointAggregator {
     /// The completed cells as one batch, sorted by resolution then cell id, after the
     /// `min_count` filter.
     fn take_completed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<RecordBatch>> {
+        self.output_schema(projection)?;
+        self.retain_completed();
         let grid = self.config.grid;
-        let min_count = self.config.min_count.unwrap_or(0.0);
         let policy = OutputPolicy::default();
         let resolutions = &self.resolutions;
         let (partial, budget) = (self.config.partial, self.partial_batch_bytes);
         match &mut self.cells {
             Cells::Continuous(c) => {
                 let mut done = std::mem::take(&mut c.done);
-                done.retain(|(_, _, acc)| acc.count >= min_count);
                 done.sort_unstable_by_key(|&(slot, cell, _)| (slot, cell));
                 let records: Vec<_> = done
                     .into_iter()
@@ -1008,7 +1038,6 @@ impl PointAggregator {
             }
             Cells::Categorical(c) => {
                 let mut done = std::mem::take(&mut c.done);
-                done.retain(|(_, _, acc)| acc.total_count >= min_count);
                 done.sort_unstable_by_key(|&(slot, cell, _)| (slot, cell));
                 let records: Vec<_> = done
                     .into_iter()
@@ -1037,6 +1066,7 @@ impl PointAggregator {
     /// large for one batch fails here; read it with [`Self::run`] or [`Self::next_output`],
     /// which split it.
     pub fn finish(mut self, projection: Option<&[usize]>) -> Result<RecordBatch> {
+        self.output_schema(projection)?;
         self.horizon = f64::NEG_INFINITY;
         with_cells!(&mut self.cells, c => while !c.complete_rest(usize::MAX)? {});
         let mut batches = self.take_completed(projection)?;
@@ -1179,11 +1209,12 @@ impl Indexer<'_> {
                 }
                 continue;
             };
+            let delta_unit = radius / EARTH_RADIUS_M;
             samples.clear();
             samples.extend(
                 pattern
                     .iter()
-                    .map(|&(d, bearing)| destination(lat, lon, d * radius, bearing)),
+                    .map(|&(d, bearing)| destination_radians(lat, lon, d * delta_unit, bearing)),
             );
             let total = samples.len() as f64;
             for (slot, &res) in resolutions.iter().enumerate() {
@@ -1303,7 +1334,7 @@ pub fn point_shares(
     let valid = |i: usize| {
         lons[i].is_finite()
             && (-90.0..=90.0).contains(&lats[i])
-            && accuracy.is_none_or(|a| a[i].is_nan() || a[i] <= max_accuracy)
+            && accuracy.is_none_or(|a| !a[i].is_finite() || a[i] <= max_accuracy)
     };
     let indexer = Indexer {
         grid: config.grid,
@@ -1343,16 +1374,18 @@ pub fn point_shares(
 /// `accuracy` (Float64). A null coordinate gives no rows; a null accuracy places the point
 /// at its coordinate. Point indices are the batch's row numbers.
 pub fn point_shares_batch(config: &PointsConfig, batch: &RecordBatch) -> Result<PointShares> {
-    let column = |name: &str| -> Result<Option<Vec<f64>>> {
+    let column = |name: &str| -> Result<Option<Cow<'_, [f64]>>> {
         match batch.column_by_name(name) {
             None => Ok(None),
             Some(ColumnArray::Float64 { values, validity }) => Ok(Some(match validity {
-                None => values.clone(),
-                Some(valid) => values
-                    .iter()
-                    .zip(valid)
-                    .map(|(&v, &ok)| if ok { v } else { f64::NAN })
-                    .collect(),
+                None => Cow::Borrowed(values.as_slice()),
+                Some(valid) => Cow::Owned(
+                    values
+                        .iter()
+                        .zip(valid)
+                        .map(|(&v, &ok)| if ok { v } else { f64::NAN })
+                        .collect(),
+                ),
             })),
             Some(other) => Err(DggsStreamError::InvalidParameter(format!(
                 "point column '{name}' must be Float64, got {:?}",
@@ -1596,6 +1629,9 @@ mod tests {
 
     #[test]
     fn destination_moves_along_the_sphere() {
+        fn destination(lat_deg: f64, lon_deg: f64, dist_m: f64, bearing: f64) -> (f64, f64) {
+            destination_radians(lat_deg, lon_deg, dist_m / EARTH_RADIUS_M, bearing)
+        }
         // 111.2 km north of the equator is about 1 degree.
         let (lat, lon) = destination(0.0, 10.0, 111_195.0, 0.0);
         assert!((lat - 1.0).abs() < 1e-3 && (lon - 10.0).abs() < 1e-9);
@@ -1613,6 +1649,9 @@ mod tests {
     #[test]
     fn destination_fans_out_from_the_poles() {
         use std::f64::consts::FRAC_PI_2;
+        fn destination(lat_deg: f64, lon_deg: f64, dist_m: f64, bearing: f64) -> (f64, f64) {
+            destination_radians(lat_deg, lon_deg, dist_m / EARTH_RADIUS_M, bearing)
+        }
         for pole in [90.0, -90.0] {
             let lons: Vec<f64> = (0..4)
                 .map(|k| {
@@ -2343,5 +2382,86 @@ mod tests {
         categorical.kind = PointKind::Categorical;
         let mut agg = PointAggregator::new(categorical).unwrap();
         assert!(agg.push(pts(&[0.0], &[0.0], None, None)).is_err());
+    }
+
+    #[test]
+    fn regression_fixes_for_partial_projection_underflow_accuracy_and_empty_batches() {
+        // 1. finish() and run() validate partial projection upfront.
+        let mut partial = PointsConfig::new(GridKind::H3, vec![5]);
+        partial.partial = true;
+        let agg_finish = PointAggregator::new(partial.clone()).unwrap();
+        assert!(agg_finish.finish(Some(&[2, 3])).is_err());
+        let mut agg_run = PointAggregator::new(partial).unwrap();
+        let mut src = PointBatches::new(std::iter::empty(), PointOrder::Unordered);
+        assert!(agg_run.next_output(&mut src, Some(&[2, 3])).is_err());
+
+        // 2. Subnormal weight underflowing to 0.0 after accuracy split (`1e-323 / 32.0 == 0.0`)
+        // is skipped without emitting a 0-count cell.
+        let mut agg = PointAggregator::new(PointsConfig::new(GridKind::H3, vec![10])).unwrap();
+        agg.push(Points {
+            lons: &[-122.4],
+            lats: &[37.7],
+            weights: Some(&[1e-323]),
+            accuracy: Some(&[5000.0]),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(agg.points(), 0);
+        assert_eq!(agg.skipped(), 1);
+        let batch = agg.finish(None).unwrap();
+        assert_eq!(batch.num_rows, 0);
+
+        // 3. `min_count` suppresses empty mid-stream batches under north-to-south eviction.
+        let mut min_cfg = PointsConfig::new(GridKind::H3, vec![8]);
+        min_cfg.min_count = Some(100_000.0);
+        let batches = sorted_batches(EMIT_ROWS + 500, 1000, false);
+        let mut agg_min = PointAggregator::new(min_cfg).unwrap();
+        let mut src_min = PointBatches::new(batches.into_iter().map(Ok), PointOrder::NorthToSouth);
+        let mut emitted = Vec::new();
+        agg_min
+            .run(&mut src_min, None, |b| {
+                emitted.push(b);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].num_rows, 0);
+
+        // 4. Failing push_batch with nulls does not inflate skipped count.
+        let cat_cfg = PointsConfig {
+            kind: PointKind::Categorical,
+            ..PointsConfig::new(GridKind::H3, vec![5])
+        };
+        let mut cat_agg = PointAggregator::new(cat_cfg).unwrap();
+        let bad_batch = RecordBatch::try_new(
+            input_schema(false, false, false),
+            vec![
+                ColumnArray::Float64 {
+                    values: vec![0.0, 0.0],
+                    validity: Some(vec![true, false]),
+                },
+                ColumnArray::Float64 {
+                    values: vec![0.0, 0.0],
+                    validity: Some(vec![true, false]),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(cat_agg.push_batch(&bad_batch).is_err());
+        assert_eq!(cat_agg.skipped(), 0);
+
+        // 5. `+inf` accuracy with `max_accuracy` falls back to point coordinate like `NaN`, and
+        // huge finite Gaussian radius does not overflow `d * radius` to `inf`.
+        let mut spread_cfg = PointsConfig::new(GridKind::H3, vec![5]);
+        spread_cfg.max_accuracy = Some(1000.0);
+        let shares_inf =
+            point_shares(&spread_cfg, &[-122.4], &[37.7], Some(&[f64::INFINITY])).unwrap();
+        assert_eq!(shares_inf.fraction, vec![1.0]);
+
+        let mut gauss_cfg = PointsConfig::new(GridKind::H3, vec![3]);
+        gauss_cfg.accuracy.model = AccuracyModel::Gaussian;
+        let shares_huge = point_shares(&gauss_cfg, &[-122.4], &[37.7], Some(&[1e308])).unwrap();
+        let sum_huge: f64 = shares_huge.fraction.iter().sum();
+        assert!((sum_huge - 1.0).abs() < 1e-12, "sum={sum_huge}");
     }
 }

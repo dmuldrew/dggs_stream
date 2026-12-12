@@ -32,6 +32,7 @@ its native library) on every TaskManager.
 from __future__ import annotations
 
 import math
+import os
 import sys
 from collections import Counter
 from typing import Iterable, Sequence
@@ -77,6 +78,8 @@ PINGS_COLUMNS = """
 
 def kafka_source_ddl(topic: str = "pings", bootstrap: str = "localhost:9092") -> str:
     """The pings table read from Kafka (needs the flink-sql-connector-kafka jar)."""
+    topic = topic.replace("'", "''")
+    bootstrap = bootstrap.replace("'", "''")
     return f"""
         CREATE TABLE pings ({PINGS_COLUMNS}) WITH (
             'connector' = 'kafka',
@@ -90,6 +93,7 @@ def kafka_source_ddl(topic: str = "pings", bootstrap: str = "localhost:9092") ->
 
 def file_source_ddl(path: str) -> str:
     """The same table read from newline-delimited JSON, for tests and backfills."""
+    path = path.replace("'", "''")
     return f"""
         CREATE TABLE pings ({PINGS_COLUMNS}) WITH (
             'connector' = 'filesystem',
@@ -158,7 +162,7 @@ def plain_sql(t_env: StreamTableEnvironment, resolution: int = 9):
         """
         SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
         FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
-        WHERE cell IS NOT NULL
+        WHERE cell IS NOT NULL AND speed IS NOT NULL
         GROUP BY window_start, window_end, cell"""
     )
 
@@ -179,6 +183,7 @@ def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9
                SUM(fraction) AS points,
                SUM(fraction * speed) / SUM(fraction) AS mean_speed
         FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
+        WHERE speed IS NOT NULL
         GROUP BY window_start, window_end, resolution, cell"""
     )
 
@@ -216,6 +221,7 @@ class CellValue(ScalarFunction):
 def enrich_sql(t_env: StreamTableEnvironment, cells_path: str, column: str = "mean",
                name: str = "elevation"):
     """Each ping with `column` of its cell (a floating-point statistic) as `name`."""
+    t_env.add_python_file(os.path.abspath(__file__))
     t_env.create_temporary_function(
         "cell_value",
         udf(CellValue(cells_path, column), result_type=DataTypes.DOUBLE(), func_type="pandas"),
@@ -283,6 +289,8 @@ class MergeCells(ProcessWindowFunction):
             quantiles=QUANTILES,
             columns=STATS,
         )
+        if merged.num_rows == 0:
+            return
         start, res, cell = key
         yield Row(start, res, cell, *(merged.column(c)[0].as_py() for c in STATS))
 
@@ -313,14 +321,17 @@ def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 
         .with_timestamp_assigner(EventTime())
     )
     partials = (
-        timed.key_by(lambda r: r.device % shards, key_type=Types.LONG())
+        timed.key_by(lambda r: (r.device or 0) % shards, key_type=Types.LONG())
         .window(TumblingEventTimeWindows.of(window))
         .process(PartialCells(resolutions), output_type=PARTIAL_TYPE)
     )
     # A window's output is stamped with the window's last millisecond, so the same
     # tumbling window collects every shard's partials of a cell.
     return (
-        partials.key_by(lambda r: (r[0], r[1], r[2]))
+        partials.key_by(
+            lambda r: (r[0], r[1], r[2]),
+            key_type=Types.TUPLE([Types.LONG(), Types.INT(), Types.LONG()]),
+        )
         .window(TumblingEventTimeWindows.of(window))
         .process(MergeCells(), output_type=RESULT_TYPE)
     )
@@ -364,10 +375,13 @@ class TrackVisits(KeyedProcessFunction):
         self.previous = runtime_context.get_state(
             ValueStateDescriptor("previous", Types.PICKLED_BYTE_ARRAY())
         )
+        self.expiry = runtime_context.get_state(ValueStateDescriptor("expiry", Types.LONG()))
 
     def process_element(self, value, ctx):
         if not _valid_position(value.lon, value.lat):
             return
+        if value.ts <= ctx.timer_service().current_watermark():
+            return  # behind the track already walked
         last = self.previous.value()
         if last is not None and value.ts < last[0]:
             return  # behind the track already walked
@@ -377,13 +391,26 @@ class TrackVisits(KeyedProcessFunction):
 
     def on_timer(self, timestamp, ctx):
         due = sorted(ts for ts in self.pending.keys() if ts <= timestamp)
-        fixes = [] if self.previous.value() is None else [self.previous.value()]
+        prev = self.previous.value()
+        fixes = [] if prev is None else [prev]
         for ts in due:
             fixes.extend(self.pending.get(ts))
             self.pending.remove(ts)
+        timers = ctx.timer_service()
         if not due:
+            if prev is not None and timestamp > prev[0] + self.max_gap_ms:
+                self.previous.clear()
+                self.expiry.clear()
             return
         self.previous.update(fixes[-1])
+        if math.isfinite(self.max_gap_ms):
+            exp = fixes[-1][0] + math.floor(self.max_gap_ms) + 1
+            old = self.expiry.value()
+            if old != exp:
+                if old is not None:
+                    timers.delete_event_time_timer(old)
+                timers.register_event_time_timer(exp)
+                self.expiry.update(exp)
         if len(fixes) < 2:
             return
         visits = dggs_stream.track_cells(
@@ -477,6 +504,7 @@ class StayPoints(KeyedProcessFunction):
         self.last = runtime_context.get_state(
             ValueStateDescriptor("last", Types.PICKLED_BYTE_ARRAY())
         )
+        self.expiry = runtime_context.get_state(ValueStateDescriptor("expiry", Types.LONG()))
 
     def process_element(self, value, ctx):
         if not _valid_position(value.lon, value.lat):
@@ -485,10 +513,7 @@ class StayPoints(KeyedProcessFunction):
             return  # late: the fixes up to the watermark are decided
         waiting = self.pending.get(value.ts) or []
         self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
-        timers = ctx.timer_service()
-        timers.register_event_time_timer(value.ts)
-        # When this ping can no longer be extended, if it is still the newest.
-        timers.register_event_time_timer(value.ts + int(self.max_gap_ms) + 1)
+        ctx.timer_service().register_event_time_timer(value.ts)
 
     def _stays(self, fixes, pending: bool):
         out = dggs_stream.stay_points(
@@ -539,12 +564,29 @@ class StayPoints(KeyedProcessFunction):
             run = list(zip(*(rest.column(c).to_pylist() for c in ("ts", "lon", "lat"))))
             self.run.update(run)
             anchor, last = run[0], run[-1]
+        timers = ctx.timer_service()
         if anchor is not None and timestamp > last[0] + self.max_gap_ms:
             stays.append(self._stays(list(self.run.get()), pending=False)[0])
             self.run.clear()
+            self.anchor.clear()
+            self.last.clear()
+            self.expiry.clear()
             anchor = last = None
-        self.anchor.update(anchor)
-        self.last.update(last)
+        elif anchor is not None:
+            self.anchor.update(anchor)
+            self.last.update(last)
+            if math.isfinite(self.max_gap_ms):
+                exp = last[0] + math.floor(self.max_gap_ms) + 1
+                old = self.expiry.value()
+                if old != exp:
+                    if old is not None:
+                        timers.delete_event_time_timer(old)
+                    timers.register_event_time_timer(exp)
+                    self.expiry.update(exp)
+        else:
+            self.anchor.clear()
+            self.last.clear()
+            self.expiry.clear()
         device = ctx.get_current_key()
         for table in stays:
             for row in table.to_pylist():

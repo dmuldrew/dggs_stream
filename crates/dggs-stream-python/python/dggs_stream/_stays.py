@@ -8,11 +8,9 @@ from fractions import Fraction
 from typing import Any, Optional, Sequence, Union
 
 from ._native import _get_lib, _raise_if_err
-from ._options import GRIDS, _normalize_grid
+from ._options import _TICKS_PER_SECOND, _normalize_grid, _require_resolution
 from ._points import point_shares
 from ._tracks import _sorted_fixes, _unit_vectors
-
-_TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
 
 
 def _bound(value: float, time_type: Any, at_least: bool) -> float:
@@ -26,6 +24,8 @@ def _bound(value: float, time_type: Any, at_least: bool) -> float:
 
     if not pa.types.is_timestamp(time_type):
         return float(value)
+    if math.isinf(value):
+        return float("inf")
     ticks = Fraction(repr(float(value))) * _TICKS_PER_SECOND[time_type.unit]
     return float(math.ceil(ticks) if at_least else math.floor(ticks))
 
@@ -86,21 +86,28 @@ def stay_points(
         raise ImportError("stay_points requires numpy") from e
     import pyarrow as pa  # type: ignore
 
-    if not (isinstance(radius, (int, float)) and math.isfinite(radius) and radius >= 0):
+    if (
+        isinstance(radius, bool)
+        or not (isinstance(radius, (int, float)) and math.isfinite(radius) and radius >= 0)
+    ):
         raise ValueError(f"radius must be a non-negative number of metres, got {radius!r}")
-    if not (isinstance(min_duration, (int, float)) and math.isfinite(min_duration)
-            and min_duration >= 0):
+    if (
+        isinstance(min_duration, bool)
+        or not (isinstance(min_duration, (int, float)) and math.isfinite(min_duration)
+                and min_duration >= 0)
+    ):
         raise ValueError(f"min_duration must be non-negative, got {min_duration!r}")
-    if max_gap is not None and not max_gap >= 0:
+    if max_gap is not None and (
+        isinstance(max_gap, bool)
+        or not isinstance(max_gap, (int, float))
+        or math.isnan(max_gap)
+        or not max_gap >= 0
+    ):
         raise ValueError(f"max_gap must be non-negative, got {max_gap!r}")
     index = None
     if resolution is not None:
         grid = _normalize_grid(grid)
-        resolution = int(resolution)
-        if not 0 <= resolution <= GRIDS[grid]:
-            raise ValueError(
-                f"resolution {resolution} is outside {grid}'s range 0-{GRIDS[grid]}"
-            )
+        resolution = _require_resolution(resolution, grid)
         index = f"{grid}_index"
     elif grid is not None:
         raise ValueError("grid is only used with a resolution")
@@ -118,8 +125,9 @@ def stay_points(
     t = np.ascontiguousarray(fx.time, dtype=np.int64 if integral else np.float64)
     starts = np.ascontiguousarray(np.r_[True, ~fx.same_track][:n], dtype=np.uint8)
     out_first, out_last = np.empty(n, np.uint64), np.empty(n, np.uint64)
-    pend_first, pend_end = np.empty(n, np.uint64), np.empty(n, np.uint64)
-    pend_count = ctypes.c_uint64(0)
+    pend_first = np.empty(n, np.uint64) if pending else None
+    pend_end = np.empty(n, np.uint64) if pending else None
+    pend_count = ctypes.c_uint64(0) if pending else None
     err = ctypes.c_void_p(0)
     f64p, i64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int64)
     u8p, u64p = ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint64)
@@ -136,9 +144,9 @@ def stay_points(
         1 if pending else 0,
         out_first.ctypes.data_as(u64p),
         out_last.ctypes.data_as(u64p),
-        pend_first.ctypes.data_as(u64p),
-        pend_end.ctypes.data_as(u64p),
-        ctypes.byref(pend_count),
+        pend_first.ctypes.data_as(u64p) if pend_first is not None else None,
+        pend_end.ctypes.data_as(u64p) if pend_end is not None else None,
+        ctypes.byref(pend_count) if pend_count is not None else None,
         ctypes.byref(err),
     )
     _raise_if_err(err)
@@ -192,6 +200,7 @@ def stay_points(
     stays = pa.Table.from_arrays(columns, schema=pa.schema(fields))
     if not pending:
         return stays
+    assert pend_first is not None and pend_end is not None and pend_count is not None
     kept = [np.arange(a, b) for a, b in zip(pend_first[: pend_count.value].astype(np.int64),
                                              pend_end[: pend_count.value].astype(np.int64))]
     rows = np.concatenate(kept) if kept else np.empty(0, np.int64)

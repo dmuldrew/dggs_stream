@@ -53,23 +53,29 @@ def build_lookup(
         population_path, resolution, transfer="overlay", mass_preserve=True
     )
     # The histogram is JSON text of class shares, such as {"3": 0.4455, "5": 0.5545}.
+    classes = tuple(dict.fromkeys(int(c) for c in high_classes))
     hist = pl.col("histogram")
-    high = sum(
-        hist.str.json_path_match(f'$["{int(c)}"]').cast(pl.Float64).fill_null(0.0)
-        for c in high_classes
+    has_hazard = hist.is_not_null() & (hist != "{}")
+    high = (
+        sum(
+            (hist.str.json_path_match(f'$["{c}"]').cast(pl.Float64).fill_null(0.0) for c in classes),
+            pl.lit(0.0, dtype=pl.Float64),
+        )
+        if classes
+        else pl.lit(0.0, dtype=pl.Float64)
     )
     cells = hazard.select(
         "h3_index",
         "resolution",
         "histogram",
         "majority_class",
-        pl.when(hist.is_null()).then(None).otherwise(high).alias("high_hazard"),
+        pl.when(has_hazard).then(high).otherwise(None).alias("high_hazard"),
     ).join(
         population.select("h3_index", "resolution", pl.col("sum").alias("people")),
         on=["h3_index", "resolution"],
         how="full",
         coalesce=True,
-    ).with_columns(hazard_mapped=hist.is_not_null().cast(pl.Float64))
+    ).with_columns(hazard_mapped=has_hazard.cast(pl.Float64))
     table = cells.sort("h3_index").to_arrow()
     if out_path is not None:
         import pyarrow.parquet as pq

@@ -332,6 +332,9 @@ class _Operator:
             def register_event_time_timer(_, t):
                 operator.timers.add(t)
 
+            def delete_event_time_timer(_, t):
+                operator.timers.discard(t)
+
             def current_watermark(_):
                 return operator.watermark
 
@@ -417,3 +420,24 @@ def test_stay_points_operator_matches_stay_points_on_random_tracks():
             resolution=9,
         )
         assert op.out == [(0, *r.values()) for r in whole.to_pylist()], trial
+
+
+def test_stay_points_and_track_visits_use_single_expiry_timer_and_clear_state():
+    stays_op = _Operator(pf.StayPoints(40.0, 60_000, 60_000, 9))
+    for i in range(10):
+        stays_op.ping(i * 10_000, 2.3, 48.85)
+        stays_op.advance(i * 10_000)
+        # Only one active expiry timer is scheduled rather than one per ping.
+        assert len(stays_op.timers) <= 1
+    stays_op.advance(10**12)
+    assert len(stays_op.out) == 1
+    assert stays_op.f.anchor.value() is None and stays_op.f.last.value() is None
+    assert stays_op.f.expiry.value() is None
+
+    track_op = _Operator(pf.TrackVisits(9, 60_000.0))
+    track_op.ping(0, 2.3, 48.85)
+    track_op.advance(10_000)
+    track_op.ping(5_000, 2.31, 48.86)  # behind watermark: dropped
+    assert track_op.f.previous.value()[0] == 0
+    track_op.advance(100_000)  # past max_gap: previous state cleared
+    assert track_op.f.previous.value() is None and track_op.f.expiry.value() is None

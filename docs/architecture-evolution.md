@@ -617,6 +617,8 @@ The raster reader is now behind the trait too: `RasterChunks` wraps the prefetch
 
 **Positioning:** Flink, Arroyo and RisingWave can already window and group by a cell id. The distinctive feature would be **enrichment**: tagging each live position with precomputed raster statistics for its cell (bathymetry, land cover, protected-area fraction). That is a lookup against tables this engine already produces, and it is hard to get elsewhere.
 
+**Status (unreleased):** `points_to_cells(partial=True)` and `point_shares` expose the spatial kernel (with optional accuracy radii and weighted statistics) over Arrow streams, alongside `CellLookup`/`enrich_points`, `track_cells`, and `stay_points`. [`examples/streaming`](../examples/streaming) and [`stream-processors.md`](stream-processors.md) demonstrate integration on top of Kafka (`kafka_microbatch.py`) and PyFlink (`pyflink_cells.py`, `pyflink_wildfire.py`) without pulling broker or Flink runtime dependencies into core.
+
 ### Suggested Order
 
 1. **The source trait and eviction-space refactor.** It is small, and it makes everything below cheaper, in the same way `GridSpec` did for grids.

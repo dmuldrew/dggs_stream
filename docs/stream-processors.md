@@ -48,6 +48,7 @@ def h3_cell(lon, lat, resolution):
 ```sql
 SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed
 FROM TABLE(TUMBLE(TABLE celled, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
+WHERE cell IS NOT NULL AND speed IS NOT NULL
 GROUP BY window_start, window_end, cell
 ```
 
@@ -73,6 +74,7 @@ SELECT window_start, resolution, cell,
        SUM(fraction) AS points,
        SUM(fraction * speed) / SUM(fraction) AS mean_speed
 FROM TABLE(TUMBLE(TABLE spread, DESCRIPTOR(rowtime), INTERVAL '1' MINUTE))
+WHERE speed IS NOT NULL
 GROUP BY window_start, window_end, resolution, cell
 ```
 
@@ -317,11 +319,12 @@ them, so they are joined in event-time order whatever order they arrive in:
 
 ```python
 def process_element(self, value, ctx):
-    ...  # drop a ping without a valid position, or behind the last joined one
+    ...  # drop a ping without a valid position, at/behind the watermark, or behind the last joined one
     self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
     ctx.timer_service().register_event_time_timer(value.ts)
 
 def on_timer(self, timestamp, ctx):
+    ...  # advance self.previous, maintain a single expiry timer (last_ts + max_gap + 1) to clear idle state
     fixes = [self.previous.value()] + [pings due by `timestamp`, in time order]
     self.previous.update(fixes[-1])
     for row in dggs_stream.track_cells(table_of(fixes), 9, time="ts", max_gap=...).to_pylist():
@@ -360,8 +363,6 @@ def process_element(self, value, ctx):
     ...  # drop a ping without a valid position, or at or behind the watermark
     self.pending.put(value.ts, waiting + [(value.ts, value.lon, value.lat)])
     ctx.timer_service().register_event_time_timer(value.ts)
-    # When this ping can no longer be extended, if it is still the newest.
-    ctx.timer_service().register_event_time_timer(value.ts + max_gap + 1)
 
 def on_timer(self, timestamp, ctx):
     due = [pings due by `timestamp`, in time order]
@@ -372,8 +373,10 @@ def on_timer(self, timestamp, ctx):
                                               time="ts", max_gap=max_gap, resolution=9,
                                               pending=True)
         self.run.update(rest)
-    if timestamp > newest + max_gap:        # no later ping can join: decide the rest too
+    if timestamp > newest + max_gap:        # no later ping can join: decide the rest and .clear() state
         stays += dggs_stream.stay_points(table_of(self.run), ...)
+    else:                                   # keep a single expiry timer (newest + max_gap + 1), deleting any prior one
+        ...
     ...  # emit stays
 ```
 
@@ -382,10 +385,11 @@ def on_timer(self, timestamp, ctx):
 the watermark is dropped: the fixes before it are decided and their stays may already be
 out, so a late ping inside a closed gap must not start a stay of its own.
 
-The second timer matters. Without it, a device's last stay would wait for its next ping,
-possibly hours later. The state per device is bounded by its longest stay plus the
-watermark delay. The PyFlink test checks the job's stays against `stay_points` over each
-whole track.
+The single expiry timer (updated as `last` advances and cleared with `.clear()` when the
+run closes) matters: without it, a device's last stay would wait for its next ping,
+possibly hours later, and finished devices would retain empty keys in Flink state. The
+state per device is bounded by its longest stay plus the watermark delay. The PyFlink
+test checks the job's stays against `stay_points` over each whole track.
 
 ## A Micro-Batch Kafka Consumer without Flink
 
@@ -409,9 +413,10 @@ example uses SQLite; any transactional store works the same way.
 Deciding what is late must not depend on how polls happen to split the stream, or a replay
 after a crash could count differently. Each record is therefore judged in order against
 its **own partition's** watermark, which depends only on the partition's order, which Kafka
-keeps; a window closes only when the lowest partition watermark passes it. As in Flink
-without an idleness timeout, an idle partition holds windows open. Partitions are
-registered when Kafka assigns them, so a window waits for partitions not read yet.
+keeps; a window closes only when the lowest active partition watermark passes it. Partitions
+are registered when Kafka assigns them (so a window waits for partitions not read yet) and
+marked inactive on revocation/loss (preserving their stored offsets without stalling watermarks
+while unassigned). The SQLite store enables WAL mode and a busy timeout.
 
 The remaining failure cases are handled explicitly:
 

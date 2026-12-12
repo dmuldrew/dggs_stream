@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import operator
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -186,6 +187,40 @@ def _kind_option_names(options: Mapping[str, Any], format: str) -> List[str]:
 
 #: The supported grids and their finest resolution.
 GRIDS: Dict[str, int] = {"h3": 15, "a5": 30, "s2": 30, "healpix": 29}
+
+#: Timestamp ticks per second by PyArrow timestamp unit.
+_TICKS_PER_SECOND: Dict[str, int] = {
+    "s": 1,
+    "ms": 1_000,
+    "us": 1_000_000,
+    "ns": 1_000_000_000,
+}
+
+
+def _require_resolution(resolution: Any, grid: str) -> int:
+    """Validate and return an integer resolution for `grid` (rejecting bools/floats)."""
+    if isinstance(resolution, bool):
+        raise ValueError(f"resolution must be an int, got {resolution!r}")
+    try:
+        res = operator.index(resolution)
+    except TypeError as e:
+        raise ValueError(f"resolution must be an int, got {resolution!r}") from e
+    if not 0 <= res <= GRIDS[grid]:
+        raise ValueError(f"resolution {res} is outside {grid}'s range 0-{GRIDS[grid]}")
+    return res
+
+
+def _validate_batch_size(batch_size: Any) -> int:
+    """Validate and return a positive integer `batch_size` (rejecting bools/floats)."""
+    if isinstance(batch_size, bool):
+        raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
+    try:
+        chunk = operator.index(batch_size)
+    except TypeError as e:
+        raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}") from e
+    if chunk <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size!r}")
+    return chunk
 
 
 def _may_roll_up_nested(grid: str, categorical: bool, options: Dict[str, Any]) -> bool:

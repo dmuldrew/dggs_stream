@@ -9,8 +9,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import _native
 from ._native import (
-    _capsule_destructor,
     _get_lib,
+    _new_capsule,
     _raise_if_err,
     _warn_transform_failures,
 )
@@ -38,9 +38,7 @@ class _OwnedArrowStream:
         ptr, self._ptr = self._ptr, None
         if not ptr:
             raise RuntimeError("Arrow stream was already consumed")
-        return ctypes.pythonapi.PyCapsule_New(
-            ptr, b"arrow_array_stream", _capsule_destructor("stream")
-        )
+        return _new_capsule(ptr, b"arrow_array_stream", "stream")
 
     def __del__(self) -> None:
         if self._ptr and _native._LIB is not None:
@@ -251,9 +249,7 @@ class RasterArrowStream:
             _raise_if_err(err)
             if not ptr:
                 raise RuntimeError("Failed to create ArrowSchema")
-            return ctypes.pythonapi.PyCapsule_New(
-                ptr, b"arrow_schema", _capsule_destructor("schema")
-            )
+            return _new_capsule(ptr, b"arrow_schema", "schema")
         self._has_v2(lib)  # raises when options need a newer library
         create = lib.dggs_stream_py_create_arrow_schema
         if self.partition is not None:
@@ -268,9 +264,7 @@ class RasterArrowStream:
         _raise_if_err(err)
         if not ptr:
             raise RuntimeError("Failed to create ArrowSchema")
-        return ctypes.pythonapi.PyCapsule_New(
-            ptr, b"arrow_schema", _capsule_destructor("schema")
-        )
+        return _new_capsule(ptr, b"arrow_schema", "schema")
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         lib = _get_lib()
@@ -299,9 +293,7 @@ class RasterArrowStream:
         _raise_if_err(err)
         if not ptr:
             raise RuntimeError("Failed to create ArrowArrayStream")
-        return ctypes.pythonapi.PyCapsule_New(
-            ptr, b"arrow_array_stream", _capsule_destructor("stream")
-        )
+        return _new_capsule(ptr, b"arrow_array_stream", "stream")
 
     def to_dict(self) -> Dict[str, List[Any]]:
         """Materialize the scan into a Python dictionary of column lists."""

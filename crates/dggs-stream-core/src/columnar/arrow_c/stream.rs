@@ -27,9 +27,10 @@ pub struct ArrowArrayStream {
 }
 
 // SAFETY: `StreamPrivateData` holds an `Arc<ColumnSchema>`, a `Send` iterator
-// and a `CString`, so the stream may be driven and released from another thread
-// as long as calls are not concurrent, which the C Stream Interface already
-// forbids.
+// and a `CString`, so streams built by `from_iterator` may be driven and released
+// from another thread as long as calls are not concurrent (which the C Stream
+// Interface forbids). Callers importing a foreign `ArrowArrayStream` must ensure
+// it is likewise safe to use and release from whichever thread drives or drops it.
 unsafe impl Send for ArrowArrayStream {}
 
 struct StreamPrivateData {
@@ -199,13 +200,33 @@ impl ArrowArrayStream {
         Ok(schema)
     }
 
+    fn last_error_message(&mut self, rc: c_int) -> String {
+        if let Some(err_fn) = self.get_last_error {
+            // SAFETY: the stream's own callback, called on an active stream.
+            let ptr = unsafe { err_fn(self) };
+            if !ptr.is_null() {
+                // SAFETY: a non-null last-error is a NUL-terminated string valid until
+                // the next call on the stream; we copy it now.
+                return unsafe { CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+        format!("ArrowArrayStream error code {rc}")
+    }
+
     /// The stream's schema, to pass to [`Self::next_batch`].
     ///
     /// # Safety
     /// `self` must be a valid, unreleased `ArrowArrayStream`.
     pub unsafe fn read_schema(&mut self) -> Result<Arc<ColumnSchema>> {
+        if self.release.is_none() {
+            return Err(DggsStreamError::InvalidParameter(
+                "ArrowArrayStream is released".into(),
+            ));
+        }
         let get_schema_fn = self.get_schema.ok_or_else(|| {
-            DggsStreamError::InvalidParameter("ArrowArrayStream is released".into())
+            DggsStreamError::InvalidParameter("ArrowArrayStream missing get_schema".into())
         })?;
         let mut raw_schema = ArrowSchema::empty();
         // SAFETY: `self` is a valid unreleased stream (caller contract) and
@@ -213,10 +234,7 @@ impl ArrowArrayStream {
         // whose (empty) contents need no release if overwritten.
         let rc = unsafe { get_schema_fn(self, &mut raw_schema) };
         if rc != 0 {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "ArrowArrayStream.get_schema failed with code {}",
-                rc
-            )));
+            return Err(DggsStreamError::StreamFailed(self.last_error_message(rc)));
         }
         // SAFETY: `get_schema` returned 0, so `raw_schema` is now a valid,
         // unreleased schema owned by us.
@@ -229,6 +247,11 @@ impl ArrowArrayStream {
     /// `self` must be a valid, unreleased `ArrowArrayStream` and `schema` the one
     /// [`Self::read_schema`] returned for it.
     pub unsafe fn next_batch(&mut self, schema: &Arc<ColumnSchema>) -> Result<Option<RecordBatch>> {
+        if self.release.is_none() {
+            return Err(DggsStreamError::InvalidParameter(
+                "ArrowArrayStream is released".into(),
+            ));
+        }
         let get_next_fn = self.get_next.ok_or_else(|| {
             DggsStreamError::InvalidParameter("ArrowArrayStream missing get_next".into())
         })?;
@@ -237,22 +260,7 @@ impl ArrowArrayStream {
         // is its own callback; `raw_array` is writable storage for one array.
         let rc = unsafe { get_next_fn(self, &mut raw_array) };
         if rc != 0 {
-            let msg = if let Some(err_fn) = self.get_last_error {
-                // SAFETY: the stream's own callback, called on the stream.
-                let ptr = unsafe { err_fn(self) };
-                if !ptr.is_null() {
-                    // SAFETY: a non-null last-error is a NUL-terminated string
-                    // valid until the next call on the stream; we copy it now.
-                    unsafe { CStr::from_ptr(ptr) }
-                        .to_string_lossy()
-                        .into_owned()
-                } else {
-                    format!("ArrowArrayStream error code {}", rc)
-                }
-            } else {
-                format!("ArrowArrayStream error code {}", rc)
-            };
-            return Err(DggsStreamError::StreamFailed(msg));
+            return Err(DggsStreamError::StreamFailed(self.last_error_message(rc)));
         }
         if raw_array.release.is_none() {
             return Ok(None);
@@ -303,7 +311,8 @@ impl ArrowArrayStream {
     /// first. The stream is released when the iterator is dropped.
     ///
     /// # Safety
-    /// `self` must be a valid, unreleased `ArrowArrayStream`.
+    /// `self` must be a valid, unreleased `ArrowArrayStream`, and any foreign stream must
+    /// be safe to drive and release from the owning thread (and across threads if moved).
     pub unsafe fn into_batches(mut self) -> Result<ArrowStreamBatches> {
         // SAFETY: forwards the caller's contract.
         let schema = unsafe { self.read_schema() }?;
@@ -323,5 +332,45 @@ impl Drop for ArrowArrayStream {
             // single release the C Stream Interface requires.
             unsafe { rel(self) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::columnar::{ArrowDataType, ColumnField};
+
+    #[test]
+    fn released_stream_rejects_read_schema_and_next_batch() {
+        let schema = Arc::new(ColumnSchema::new(vec![ColumnField::new(
+            "x",
+            ArrowDataType::Float64,
+            false,
+        )]));
+        let mut stream = ArrowArrayStream::from_iterator(Arc::clone(&schema), std::iter::empty());
+        // Simulate a broken consumer/stream whose `release` is already None while callbacks exist.
+        unsafe extern "C" fn dummy_schema(
+            _s: *mut ArrowArrayStream,
+            _out: *mut ArrowSchema,
+        ) -> c_int {
+            0
+        }
+        if let Some(rel) = stream.release {
+            // SAFETY: `rel` is `stream`'s own release callback on a live stream.
+            unsafe { rel(&mut stream) };
+        }
+        stream.get_schema = Some(dummy_schema);
+        assert!(stream.release.is_none());
+        assert!(stream.get_schema.is_some());
+        // SAFETY: tests guard against calling into a released stream.
+        assert!(unsafe { stream.read_schema() }
+            .unwrap_err()
+            .to_string()
+            .contains("released"));
+        // SAFETY: tests guard against calling into a released stream.
+        assert!(unsafe { stream.next_batch(&schema) }
+            .unwrap_err()
+            .to_string()
+            .contains("released"));
     }
 }

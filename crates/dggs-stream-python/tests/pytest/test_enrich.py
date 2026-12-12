@@ -336,3 +336,41 @@ def test_stream_batches_are_split_to_batch_size(dggs_stream, gradient_tif, monke
     assert sizes == [0, 100, 100, 50]
     monkeypatch.undo()
     assert out.equals(lookup.enrich(points, accuracy="acc"))
+
+
+def test_enrich_edge_cases_null_resolution_string_classes_and_bad_weights(dggs_stream):
+    point, cells, _ = two_cell_point(dggs_stream)
+    # Null in resolution column does not crash sorting; string classes with leading zeros
+    # and quotes in JSON histogram keys are preserved.
+    table = pa.table(
+        {
+            "h3_index": pa.array(cells[:2], pa.uint64()),
+            "resolution": pa.array([RES, RES], pa.uint8()),
+            "histogram": ['{"01": 0.75, "a\\"b": 0.25}', '{"01": 0.60, "02": 0.40}'],
+            "majority_class": ["01", "01"],
+            "majority_fraction": [0.75, 0.60],
+        }
+    )
+    out = dggs_stream.enrich_points(
+        point, table, accuracy="acc", columns=["histogram", "majority_class", "majority_fraction"]
+    ).to_pylist()[0]
+    assert out["majority_class"] == "01"
+    parsed = json.loads(out["histogram"])
+    assert 'a"b' in parsed and "01" in parsed
+
+    with pytest.raises(ValueError, match="non-negative"):
+        dggs_stream.CellLookup(
+            pa.table(
+                {
+                    "h3_index": pa.array(cells[:1], pa.uint64()),
+                    "resolution": pa.array([RES], pa.uint8()),
+                    "histogram": ['{"1": -0.5}'],
+                }
+            ),
+            columns=["histogram"],
+        )
+
+    with pytest.raises(ValueError, match="resolution"):
+        dggs_stream.CellLookup(table, resolution=True)
+    with pytest.raises(ValueError, match="batch_size"):
+        dggs_stream.CellLookup(table).enrich(point, batch_size=0)

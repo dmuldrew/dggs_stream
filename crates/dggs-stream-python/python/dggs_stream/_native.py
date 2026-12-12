@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 import warnings
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -45,12 +46,22 @@ def _find_native_library() -> str:
 
 
 _LIB: Optional[ctypes.CDLL] = None
+_LIB_LOCK = threading.Lock()
 
 
 def _get_lib() -> ctypes.CDLL:
     global _LIB
     if _LIB is not None:
         return _LIB
+
+    with _LIB_LOCK:
+        if _LIB is not None:
+            return _LIB
+        return _load_lib_locked()
+
+
+def _load_lib_locked() -> ctypes.CDLL:
+    global _LIB
 
     lib = ctypes.CDLL(_find_native_library())
     if not hasattr(lib, "dggs_stream_py_create_arrow_schema"):
@@ -478,18 +489,26 @@ def _get_lib() -> ctypes.CDLL:
 
 _PYCAPSULE_DESTRUCTOR = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 
-ctypes.pythonapi.PyCapsule_New.argtypes = [
+# Private callable wrappers so we never overwrite `argtypes` / `restype` on the
+# process-wide `ctypes.pythonapi` singleton.
+_pycapsule_new = ctypes.PYFUNCTYPE(
+    ctypes.py_object,
     ctypes.c_void_p,
     ctypes.c_char_p,
     _PYCAPSULE_DESTRUCTOR,
-]
-ctypes.pythonapi.PyCapsule_New.restype = ctypes.py_object
+)(("PyCapsule_New", ctypes.pythonapi))
 
-ctypes.pythonapi.PyCapsule_GetName.argtypes = [ctypes.c_void_p]
-ctypes.pythonapi.PyCapsule_GetName.restype = ctypes.c_void_p
+_pycapsule_get_name = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(
+    ("PyCapsule_GetName", ctypes.pythonapi)
+)
 
-ctypes.pythonapi.PyCapsule_GetPointer.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-ctypes.pythonapi.PyCapsule_GetPointer.restype = ctypes.c_void_p
+_pycapsule_get_pointer = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+    ("PyCapsule_GetPointer", ctypes.pythonapi)
+)
+
+
+def _new_capsule(ptr: int, name: bytes, kind: str) -> Any:
+    return _pycapsule_new(ptr, name, _capsule_destructor(kind))
 
 
 # `PyCapsule_GetPointer` taking the capsule as a Python object (the prototype above takes
@@ -504,8 +523,8 @@ def _capsule_pointer(capsule_ptr: int) -> Optional[int]:
     # `used_arrow_array_stream`), so look it up by whatever name it has now.
     # The outer struct is still ours to free; a consumed payload has its
     # `release` set to NULL, which the native free skips.
-    name = ctypes.pythonapi.PyCapsule_GetName(capsule_ptr)
-    return ctypes.pythonapi.PyCapsule_GetPointer(capsule_ptr, name)
+    name = _pycapsule_get_name(capsule_ptr)
+    return _pycapsule_get_pointer(capsule_ptr, name)
 
 
 @_PYCAPSULE_DESTRUCTOR

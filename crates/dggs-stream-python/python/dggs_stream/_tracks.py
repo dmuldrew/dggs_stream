@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Any, List, NamedTuple, Optional, Sequence, Union
 
-from ._options import GRIDS, _normalize_grid
+from ._options import _TICKS_PER_SECOND, _normalize_grid, _require_resolution
 from ._points import _as_batch_reader, point_shares
 
 # Mean Earth radius (IUGG), metres: great-circle distances and the grids' mean cell areas.
@@ -63,11 +64,25 @@ class _Segments:
 
         angle = self.angle[seg]
         sin = np.sin(angle)
-        short = sin < 1e-15
-        safe = np.where(short, 1.0, sin)
-        wa = np.where(short, 1.0 - f, np.sin((1.0 - f) * angle) / safe)
-        wb = np.where(short, f, np.sin(f * angle) / safe)
+        short = angle < 1e-7
+        antipodal = angle > np.pi - 1e-7
+        normal = ~(short | antipodal)
+        safe = np.where(normal, sin, 1.0)
+        wa = np.where(normal, np.sin((1.0 - f) * angle) / safe, 1.0 - f)
+        wb = np.where(normal, np.sin(f * angle) / safe, f)
         p = wa[:, None] * self.a[seg] + wb[:, None] * self.b[seg]
+        if np.any(antipodal):
+            idx = np.flatnonzero(antipodal)
+            a_vec = self.a[seg[idx]]
+            ref = np.where(
+                (np.abs(a_vec[:, 2]) < 0.9)[:, None],
+                np.array([[0.0, 0.0, 1.0]]),
+                np.array([[1.0, 0.0, 0.0]]),
+            )
+            u = np.cross(a_vec, ref)
+            u /= np.linalg.norm(u, axis=1, keepdims=True)
+            ang = f[idx] * np.pi
+            p[idx] = np.cos(ang)[:, None] * a_vec + np.sin(ang)[:, None] * u
         lon = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
         lat = np.degrees(np.arctan2(p[:, 2], np.hypot(p[:, 0], p[:, 1])))
         return lon, lat
@@ -124,6 +139,12 @@ def _block_runs(segments: _Segments, parent: Any, lo: Any, hi: Any, n: Any,
         if not len(i_piece):
             break
         mid = 0.5 * (f_lo + f_hi)
+        can_split = (mid > f_lo) & (mid < f_hi)
+        if not np.any(can_split):
+            break
+        if not np.all(can_split):
+            i_piece, f_lo, f_hi = i_piece[can_split], f_lo[can_split], f_hi[can_split]
+            c_lo, c_hi, mid = c_lo[can_split], c_hi[can_split], mid[can_split]
         c_mid = segments.cells(parent[i_piece], mid)
         all_piece.append(i_piece)
         all_f.append(mid)
@@ -267,8 +288,11 @@ def _sorted_fixes(fixes: Any, lon: str, lat: str, time: str,
         """Dictionary-encoded track ids by value, for sorting and comparing."""
         return col.cast(col.type.value_type) if pa.types.is_dictionary(col.type) else col
 
-    sort_keys = [(k, "ascending") for k in keys] + [("__t", "ascending")]
-    keyed = pa.table({**{k: decoded(table.column(k)) for k in keys}, "__t": pa.array(tt)})
+    time_key = "__t"
+    while time_key in keys:
+        time_key = "_" + time_key
+    sort_keys = [(k, "ascending") for k in keys] + [(time_key, "ascending")]
+    keyed = pa.table({**{k: decoded(table.column(k)) for k in keys}, time_key: pa.array(tt)})
     order = pc.sort_indices(keyed, sort_keys=sort_keys).to_numpy()
     table, x, y, tt = table.take(pa.array(order)), x[order], y[order], tt[order]
     same = np.ones(max(len(tt) - 1, 0), dtype=bool)
@@ -338,14 +362,17 @@ def track_cells(
     import pyarrow as pa  # type: ignore
 
     grid = _normalize_grid(grid)
-    resolution = int(resolution)
-    if not 0 <= resolution <= GRIDS[grid]:
-        raise ValueError(f"resolution {resolution} is outside {grid}'s range 0-{GRIDS[grid]}")
+    resolution = _require_resolution(resolution, grid)
     if step is None:
         step = _default_step(grid, resolution)
-    elif not (math.isfinite(step) and step > 0):
+    elif isinstance(step, bool) or not isinstance(step, (int, float)) or not (math.isfinite(step) and step > 0):
         raise ValueError(f"step must be a positive number of metres, got {step!r}")
-    if max_gap is not None and not max_gap >= 0:
+    if max_gap is not None and (
+        isinstance(max_gap, bool)
+        or not isinstance(max_gap, (int, float))
+        or math.isnan(max_gap)
+        or not max_gap >= 0
+    ):
         raise ValueError(f"max_gap must be non-negative, got {max_gap!r}")
     index = f"{grid}_index"
     produced = [index, "enter", "exit", "duration", "distance", "entered", "exited"]
@@ -353,8 +380,19 @@ def track_cells(
     table, x, y, tt, unit = fx.table, fx.lon, fx.lat, fx.time, fx.unit
     time_type, timestamp, keys = fx.time_type, fx.timestamp, fx.keys
     joined = fx.same_track.copy()
-    if max_gap is not None:
-        joined &= (tt[1:] - tt[:-1]) * unit <= max_gap
+    if max_gap is not None and not math.isinf(max_gap):
+        if timestamp:
+            max_ticks = math.floor(Fraction(repr(float(max_gap))) * _TICKS_PER_SECOND[time_type.unit])
+            if max_ticks < (1 << 64):
+                diff = tt[1:].astype(np.uint64) - tt[:-1].astype(np.uint64)
+                joined &= diff <= np.uint64(max_ticks)
+        elif pa.types.is_integer(time_type):
+            max_ticks = math.floor(max_gap)
+            if max_ticks < (1 << 64):
+                diff = tt[1:].astype(np.uint64) - tt[:-1].astype(np.uint64)
+                joined &= diff <= np.uint64(max_ticks)
+        else:
+            joined &= (tt[1:] - tt[:-1]) <= float(max_gap)
     first_fix = np.flatnonzero(joined)
 
     v = _unit_vectors(x, y)
@@ -368,31 +406,38 @@ def track_cells(
 
     # Times and distances of each piece, then pieces joined across fixes into visits: a
     # piece ending at a fix continues into the next segment's first piece when that
-    # segment starts at the same fix (the same position, so the same cell).
+    # segment starts at the same fix and cell.
     t0 = tt[first_fix][run_seg]
     dt = (tt[first_fix + 1][run_seg] - t0).astype(np.float64)
     enter_off, leave_off = start * dt, end * dt
     distance = (end - start) * segments.length[run_seg]
     seg_continues = np.r_[False, first_fix[1:] == first_fix[:-1] + 1]
     piece_first = np.r_[True, run_seg[1:] != run_seg[:-1]] if len(run_seg) else np.empty(0, bool)
-    continues = piece_first & seg_continues[run_seg]
+    same_cell = np.r_[False, run_cell[1:] == run_cell[:-1]] if len(run_seg) else np.empty(0, bool)
+    continues = piece_first & seg_continues[run_seg] & same_cell
     visit_starts = np.flatnonzero(~continues)
     visit_ends = np.r_[visit_starts[1:], len(run_seg)][: len(visit_starts)] - 1
     entered = start[visit_starts] > 0.0
     exited = end[visit_ends] < 1.0
     enter_base, enter_off = t0[visit_starts], enter_off[visit_starts]
     leave_base, leave_off = t0[visit_ends], leave_off[visit_ends]
-    if timestamp:  # whole units of the timestamp
-        enter_off, leave_off = np.rint(enter_off), np.rint(leave_off)
-    duration = ((leave_base - enter_base) + (leave_off - enter_off)) * unit
     distance = np.add.reduceat(distance, visit_starts) if len(visit_starts) else distance
     cell = run_cell[visit_starts]
     owner = first_fix[run_seg[visit_starts]]
 
     if timestamp:
-        enter_arr = pa.array(enter_base + enter_off.astype(np.int64)).cast(time_type)
-        exit_arr = pa.array(leave_base + leave_off.astype(np.int64)).cast(time_type)
+        enter_ticks = enter_base + np.rint(enter_off).astype(np.int64)
+        t1 = tt[first_fix + 1][run_seg[visit_ends]]
+        exit_ticks = np.where(
+            end[visit_ends] == 1.0,
+            t1,
+            leave_base + np.rint(leave_off).astype(np.int64),
+        )
+        duration = (exit_ticks.astype(np.uint64) - enter_ticks.astype(np.uint64)).astype(np.float64) * unit
+        enter_arr = pa.array(enter_ticks).cast(time_type)
+        exit_arr = pa.array(exit_ticks).cast(time_type)
     else:
+        duration = ((leave_base - enter_base) + (leave_off - enter_off)) * unit
         enter_arr = pa.array(enter_base + enter_off, pa.float64())
         exit_arr = pa.array(leave_base + leave_off, pa.float64())
     columns = [table.column(k).take(pa.array(owner, pa.int64())) for k in keys]

@@ -248,4 +248,20 @@ def test_errors():
         stay_points(t, 1.0, 1, track="fixes")
     with pytest.raises(ValueError, match="no column"):
         stay_points(t, 1.0, 1, time="when")
+    for bad_res in (True, 8.5):
+        with pytest.raises(ValueError, match="resolution"):
+            stay_points(t, 1.0, 1, resolution=bad_res)
+    with pytest.raises(ValueError, match="radius"):
+        stay_points(t, True, 1)
+    with pytest.raises(ValueError, match="max_gap"):
+        stay_points(t, 1.0, 1, max_gap=float("nan"))
+    # Infinite max_gap on timestamps behaves as unbounded instead of crashing Fraction.
+    ts = pa.table(
+        {
+            "time": pa.array([0, 60_000, 120_000], pa.timestamp("ms")),
+            "lon": [2.0] * 3,
+            "lat": [48.0] * 3,
+        }
+    )
+    assert stay_points(ts, 10.0, 60.0, max_gap=float("inf")).column("fixes").to_pylist() == [3]
     assert "stay_points" in dggs_stream.__all__

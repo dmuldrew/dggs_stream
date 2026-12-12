@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Sequence
@@ -44,7 +45,7 @@ class Message:
 
     partition: int
     offset: int
-    value: bytes
+    value: Optional[bytes]
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,14 @@ class WindowConfig:
     quantiles: str = "p50,p90"
     grid: str = "h3"
     topic: str = "pings"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.window_ms, bool) or self.window_ms <= 0:
+            raise ValueError(f"window_ms must be a positive integer, got {self.window_ms!r}")
+        if isinstance(self.allowed_lateness_ms, bool) or self.allowed_lateness_ms < 0:
+            raise ValueError(
+                f"allowed_lateness_ms must be non-negative, got {self.allowed_lateness_ms!r}"
+            )
 
     @property
     def stats(self) -> list:
@@ -74,7 +83,7 @@ _MAX = 1 << 62
 
 
 def _number(x: Any) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 def _parse(value: Optional[bytes], config: WindowConfig) -> "tuple[Optional[dict], str]":
@@ -87,7 +96,8 @@ def _parse(value: Optional[bytes], config: WindowConfig) -> "tuple[Optional[dict
         return None, "invalid JSON"
     if not isinstance(rec, dict):
         return None, "not a JSON object"
-    if not isinstance(rec.get("ts"), int) or isinstance(rec.get("ts"), bool):
+    ts = rec.get("ts")
+    if not isinstance(ts, int) or isinstance(ts, bool) or not (-(1 << 63) <= ts <= _I64_MAX):
         return None, "ts is not an integer (epoch milliseconds)"
     if not (_number(rec.get("lon")) and _number(rec.get("lat"))):
         return None, "lon or lat is not a number"
@@ -118,13 +128,16 @@ class CellStore:
     def __init__(self, path: str, config: Optional[WindowConfig] = None):
         self.config = config = config or WindowConfig()
         self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA journal_mode=WAL;")
+        self.db.execute("PRAGMA busy_timeout=5000;")
         stats = ", ".join(f'"{s}" REAL' for s in config.stats)
         with self.db:
             self.db.executescript(
                 f"""
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
-                    partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER);
+                    partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER,
+                    active INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
                 CREATE TABLE IF NOT EXISTS quarantine (
                     partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
@@ -137,6 +150,9 @@ class CellStore:
                     PRIMARY KEY (window_start, resolution, cell));
                 """
             )
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(offsets)").fetchall()}
+            if "active" not in cols:
+                self.db.execute("ALTER TABLE offsets ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
             # A store belongs to one topic and one window definition: offsets, windows and
             # partial states mean nothing under another.
             settings = json.dumps(
@@ -161,6 +177,15 @@ class CellStore:
                     f"{row[0]}; use a new database for {settings}"
                 )
 
+    def close(self) -> None:
+        self.db.close()
+
+    def __enter__(self) -> "CellStore":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
     # -- state kept with the results ------------------------------------------------------
 
     def add_partitions(self, partitions: Iterable[int]) -> None:
@@ -170,9 +195,28 @@ class CellStore:
         """
         with self.db:
             self.db.executemany(
-                "INSERT OR IGNORE INTO offsets VALUES (?, NULL, ?)",
+                "INSERT INTO offsets VALUES (?, NULL, ?, 1) ON CONFLICT(partition) DO UPDATE SET active = 1",
                 ((p, _MIN) for p in partitions),
             )
+
+    def remove_partitions(self, partitions: Iterable[int]) -> None:
+        """
+        Mark revoked or lost partitions inactive while keeping their stored offsets, so an
+        unassigned partition does not stall watermarks while awaiting reassignment.
+        """
+        parts = list(partitions)
+        if not parts:
+            return
+        with self.db:
+            self.db.executemany(
+                "UPDATE offsets SET active = 0 WHERE partition = ?",
+                ((p,) for p in parts),
+            )
+            remaining = self.db.execute(
+                "SELECT COUNT(*) FROM offsets WHERE active = 1"
+            ).fetchone()[0]
+            if remaining > 0:
+                self._close_windows(self.watermark)
 
     def next_offset(self, partition: int) -> Optional[int]:
         row = self.db.execute(
@@ -192,8 +236,8 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """The lowest partition watermark (ms): windows ending at or before it close."""
-        row = self.db.execute("SELECT MIN(watermark) FROM offsets").fetchone()
+        """The lowest active partition watermark (ms): windows ending at or before it close."""
+        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE active = 1").fetchone()
         return _MIN if row[0] is None else row[0]
 
     @property
@@ -247,8 +291,8 @@ class CellStore:
             for start, records in windows.items():
                 self._add_partials(start, records)
             self.db.executemany(
-                "INSERT INTO offsets VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
-                "next_offset = excluded.next_offset, watermark = excluded.watermark",
+                "INSERT INTO offsets VALUES (?, ?, ?, 1) ON CONFLICT(partition) DO UPDATE SET "
+                "next_offset = excluded.next_offset, watermark = excluded.watermark, active = 1",
                 ((p, offset, mark) for p, (offset, mark) in partitions.items()),
             )
             if late:
@@ -258,7 +302,9 @@ class CellStore:
     def flush(self) -> None:
         """Close every open window, e.g. at the end of a bounded replay."""
         with self.db:
-            self._close_windows(_MAX)
+            row = self.db.execute("SELECT MAX(window_start) FROM partials").fetchone()
+            if row[0] is not None:
+                self._close_windows(row[0] + self.config.window_ms)
 
     def _add_partials(self, start: int, records: list) -> None:
         cfg = self.config
@@ -339,7 +385,9 @@ class CellStore:
         if window_start is not None:
             sql += " WHERE window_start = ?"
             args = (window_start,)
-        rows = self.db.execute(sql + " ORDER BY window_start, resolution, cell", args).fetchall()
+        rows = self.db.execute(
+            sql + " ORDER BY window_start, resolution, (cell < 0), cell", args
+        ).fetchall()
         names = ["window_start", "resolution", f"{cfg.grid}_index", *cfg.stats]
         cols = list(zip(*rows)) if rows else [[] for _ in names]
         types = [pa.int64(), pa.uint8(), pa.uint64()] + [pa.float64()] * len(cfg.stats)
@@ -400,7 +448,12 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
             p.offset = OFFSET_BEGINNING if stored is None else stored
         c.assign(partitions)
 
-    consumer.subscribe([store.config.topic], on_assign=on_assign)
+    def on_revoke(c: Any, partitions: list) -> None:
+        store.remove_partitions(p.partition for p in partitions)
+
+    consumer.subscribe(
+        [store.config.topic], on_assign=on_assign, on_revoke=on_revoke, on_lost=on_revoke
+    )
     return consumer
 
 
@@ -412,8 +465,12 @@ def main() -> None:
     parser.add_argument("--window-seconds", type=int, default=60)
     args = parser.parse_args()
     config = WindowConfig(window_ms=args.window_seconds * 1000, topic=args.topic)
-    store = CellStore(args.db, config)
-    run(kafka_consumer(args.bootstrap, store), store)
+    with CellStore(args.db, config) as store:
+        consumer = kafka_consumer(args.bootstrap, store)
+        try:
+            run(consumer, store)
+        finally:
+            consumer.close()
 
 
 if __name__ == "__main__":

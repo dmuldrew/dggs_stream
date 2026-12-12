@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Dict, List, Optional, Sequence
 
-from ._options import GRIDS, _normalize_grid
+from ._options import GRIDS, _normalize_grid, _require_resolution, _validate_batch_size
 from ._points import _as_batch_reader, point_shares
 
 # Columns a raster scan writes that are not per-cell statistics.
@@ -31,16 +32,20 @@ def _class_order(key: Any) -> Any:
 def _majority(shares: Dict[Any, float]) -> Any:
     """(class, share) of the largest share; ties go to the smaller class."""
     k = min(shares, key=lambda c: (-shares[c], _class_order(c)))
-    try:
-        return int(k), shares[k]
-    except (TypeError, ValueError):
-        return k, shares[k]
+    return k, shares[k]
 
 
 def _as_shares(items: Any) -> Optional[Dict[Any, float]]:
     """(key, weight) pairs as shares summing to 1; None for a histogram with no weight
     (a cell without valid pixels)."""
-    pairs = [(k, float(w)) for k, w in items if w is not None]
+    pairs = []
+    for k, w in items:
+        if w is None:
+            continue
+        fw = float(w)
+        if not math.isfinite(fw) or fw < 0.0:
+            raise ValueError(f"histogram weight must be finite and non-negative, got {w!r}")
+        pairs.append((k, fw))
     total = sum(w for _, w in pairs)
     if not pairs or total <= 0:
         return None
@@ -144,7 +149,7 @@ class _Histograms:
                 elif self.kind == "bins":
                     out.append(json.dumps([[lo, hi, round(h[(lo, hi)], 6)] for lo, hi in ordered(h)]))
                 else:
-                    out.append("{" + ", ".join(f'"{k}": {h[k]:.4f}' for k in ordered(h)) + "}")
+                    out.append("{" + ", ".join(f"{json.dumps(str(k))}: {h[k]:.4f}" for k in ordered(h)) + "}")
             return pa.array(out, self.type)
         rows: List[Any] = []
         for h in shares:
@@ -200,19 +205,23 @@ class CellLookup:
             raise ValueError(f"cells have no {self.index} column; columns: {names}")
 
         if "resolution" in names:
-            present = sorted(pc.unique(table.column("resolution")).to_pylist())
+            present = sorted(r for r in pc.unique(table.column("resolution")).to_pylist() if r is not None)
             if resolution is None:
                 if len(present) != 1:
                     raise ValueError(
                         f"cells hold resolutions {present}: pass resolution= to choose one"
                     )
-                resolution = present[0]
-            elif present and int(resolution) not in present:
-                raise ValueError(f"cells hold resolutions {present}, not {resolution}")
-            table = table.filter(pc.equal(table.column("resolution"), int(resolution)))
+                resolution = _require_resolution(present[0], self.grid)
+            else:
+                resolution = _require_resolution(resolution, self.grid)
+                if present and resolution not in present:
+                    raise ValueError(f"cells hold resolutions {present}, not {resolution}")
+            table = table.filter(pc.equal(table.column("resolution"), resolution))
         elif resolution is None:
             raise ValueError("cells have no resolution column: pass resolution=")
-        self.resolution = int(resolution)
+        else:
+            resolution = _require_resolution(resolution, self.grid)
+        self.resolution = resolution
 
         ids = table.column(self.index).combine_chunks()
         if pa.types.is_int64(ids.type):
@@ -223,7 +232,14 @@ class CellLookup:
             raise ValueError(f"{self.index} has nulls")
         if pc.count_distinct(ids).as_py() != len(ids):
             raise ValueError(f"cells repeat {self.index} values: each cell may appear once")
+        order = pc.sort_indices(ids)
+        ids = pc.take(ids, order)
+        table = table.take(order)
         self.ids = ids
+        try:
+            self._ids_np = ids.to_numpy(zero_copy_only=False)
+        except Exception:
+            self._ids_np = None
 
         if columns is None:
             columns = [
@@ -256,6 +272,7 @@ class CellLookup:
         # class and share are read from the mix rather than voted between cells.
         self._histograms: Optional[_Histograms] = None
         self._from_histogram: List[str] = []
+        self._hist_valid_arr: Any = None
         if _HISTOGRAM in names:
             uses = [c for c in columns if c == _HISTOGRAM]
             hist: Optional[_Histograms] = None
@@ -270,6 +287,7 @@ class CellLookup:
                 if uses:
                     self._histograms = hist
                     self._from_histogram = uses
+                    self._hist_valid_arr = pa.array(hist.valid, pa.bool_())
                 if _HISTOGRAM in columns:
                     self.types[_HISTOGRAM] = hist.type
 
@@ -313,7 +331,8 @@ class CellLookup:
         """
         import pyarrow as pa  # type: ignore
 
-        reader = _as_batch_reader(points, batch_size)
+        chunk = _validate_batch_size(batch_size)
+        reader = _as_batch_reader(points, chunk)
         if reader is None:
             raise ValueError("points is empty: pass at least a schema")
         added = [prefix + c for c in self.columns] + ([coverage] if coverage else [])
@@ -336,7 +355,6 @@ class CellLookup:
         # One empty batch first, so empty input still has every column and all checks run.
         empty = pa.RecordBatch.from_pylist([], schema=reader.schema)
         tables = [self._enrich_batch(empty, options, prefix, coverage)]
-        chunk = max(1, int(batch_size))
         for batch in reader:  # streams keep their producer's batches: slice them too
             for offset in range(0, batch.num_rows, chunk):
                 tables.append(self._enrich_batch(batch.slice(offset, chunk), options, prefix, coverage))
@@ -354,7 +372,20 @@ class CellLookup:
             grid=self.grid,
             **options,
         )
-        rows = pc.index_in(shares.column(self.index), value_set=self.ids)
+        if self._ids_np is not None:
+            import numpy as np  # type: ignore
+
+            q = shares.column(self.index).to_numpy(zero_copy_only=False)
+            if len(self._ids_np) == 0 or len(q) == 0:
+                rows = pa.array([None] * len(q), type=pa.int64())
+            else:
+                idx = np.searchsorted(self._ids_np, q)
+                in_bounds = idx < len(self._ids_np)
+                matched = np.zeros(len(q), dtype=bool)
+                matched[in_bounds] = self._ids_np[idx[in_bounds]] == q[in_bounds]
+                rows = pa.array(idx, type=pa.int64(), mask=~matched)
+        else:
+            rows = pc.index_in(shares.column(self.index), value_set=self.ids)
         present = pa.table(
             {
                 "point": shares.column("point"),
@@ -370,7 +401,7 @@ class CellLookup:
 
         out = pa.Table.from_batches([batch])
         histograms = None
-        if self._histograms is not None:
+        if self._histograms is not None and not (options["accuracy"] is None and self._histograms.verbatim):
             histograms = self._combine_histograms(present, n)
         for name in self.columns:
             out = out.append_column(
@@ -392,12 +423,11 @@ class CellLookup:
 
         values = self.values[name]
         typ = self.types[name]
-        from_histogram = histograms is not None and name in self._from_histogram
-        if from_histogram:
+        is_hist_col = self._histograms is not None and name in self._from_histogram
+        if is_hist_col:
             # Cells without histogram data (NoData) count for coverage but not here.
             assert self._histograms is not None
-            valid = pa.array(self._histograms.valid, pa.bool_())
-            present = present.filter(pc.take(valid, present.column("row")))
+            present = present.filter(pc.take(self._hist_valid_arr, present.column("row")))
         taken = pc.take(values, present.column("row"))
         shares = present.append_column("value", taken).filter(pc.is_valid(taken))
         # A point whose shares with a value all lie in one cell takes that value as is.
@@ -409,6 +439,9 @@ class CellLookup:
         single = pc.equal(per_point.column("row_min"), per_point.column("row_max"))
         verbatim = pc.take(values, per_point.column("row_min"))
 
+        if histograms is None and is_hist_col:
+            return scatter(points, verbatim)
+        from_histogram = histograms is not None and is_hist_col
         if from_histogram:
             combined = pc.take(histograms[name], points)
             if name == _HISTOGRAM and not self._histograms.verbatim:
@@ -468,7 +501,18 @@ class CellLookup:
                 cls[point], best[point] = _majority(normalised)
         out: Dict[str, Any] = {_HISTOGRAM: hist.encode(shares)}
         if "majority_class" in self.types:
-            out["majority_class"] = pa.array(cls).cast(self.types["majority_class"])
+            cls_type = self.types["majority_class"]
+            if pa.types.is_string(cls_type) or pa.types.is_large_string(cls_type):
+                coerced = [None if c is None else str(c) for c in cls]
+                out["majority_class"] = pa.array(coerced, cls_type)
+            elif pa.types.is_integer(cls_type):
+                coerced = [None if c is None else int(c) for c in cls]
+                out["majority_class"] = pa.array(coerced, pa.int64()).cast(cls_type)
+            elif pa.types.is_floating(cls_type):
+                coerced = [None if c is None else float(c) for c in cls]
+                out["majority_class"] = pa.array(coerced, pa.float64()).cast(cls_type)
+            else:
+                out["majority_class"] = pa.array(cls).cast(cls_type)
         if "majority_fraction" in self.types:
             out["majority_fraction"] = pa.array(best, pa.float64()).cast(
                 self.types["majority_fraction"]
