@@ -1,4 +1,7 @@
-use super::planning::{widened_window_bytes, window_bytes_per_chunk_row};
+use super::planning::{
+    interpolate_margins, interpolate_window_cols, plan_run_chunk_misses, spawn_run_prefetcher,
+    widened_window_bytes, window_bytes_per_chunk_row, BlockLayout, PrefetchSettings,
+};
 use super::workers::{row_bands, run_fits, sample_owner, DeferredBudget};
 use super::*;
 use crate::aggregator::accumulator::ContinuousAccumulator;
@@ -88,12 +91,12 @@ fn projected_final_tile_finishes_cells_at_their_last_row() {
     };
     let reference = drain(scan());
     let mut split = scan();
-    let last = split.blocks.pop().unwrap();
+    let last = split.source.blocks.pop().unwrap();
     assert_eq!((last.tile, last.rows.clone()), (1, 0..64));
     // Split the final tile explicitly so this small regression is independent
     // of the production planner's target block size.
     for rows in [0..32, 32..64] {
-        split.blocks.push(Block {
+        split.source.blocks.push(Block {
             extent: raw_block_extent(&mosaic.tiles[1], &rows, &last.cols),
             last_of_tile: rows.end == 64,
             rows,
@@ -101,7 +104,7 @@ fn projected_final_tile_finishes_cells_at_their_last_row() {
         });
     }
     split.advance_until_completed(1).unwrap();
-    assert_eq!(split.next_block, 2);
+    assert_eq!(split.source.next, 2);
     assert!(!split.output.is_empty());
     assert!(split.pending[0]
         .values()
@@ -815,7 +818,7 @@ fn nested_rollup_clips_once_for_categorical_and_per_resolution_for_continuous() 
     let mut categorical =
         TransferStream::<CategoricalAccumulator>::new(mosaic(), &config(vec![12, 14])).unwrap();
     while categorical.drain_into(256, |_, _, _, _| {}).unwrap() > 0 {}
-    assert_eq!(categorical.overlay_passes, categorical.blocks.len());
+    assert_eq!(categorical.overlay_passes, categorical.source.blocks.len());
 
     let drain = |resolutions: Vec<u8>| {
         let mut stream =
@@ -828,7 +831,7 @@ fn nested_rollup_clips_once_for_categorical_and_per_resolution_for_continuous() 
             .unwrap()
             > 0
         {}
-        (cells, stream.overlay_passes, stream.blocks.len())
+        (cells, stream.overlay_passes, stream.source.blocks.len())
     };
     let (multi, passes, blocks) = drain(vec![12, 14]);
     assert_eq!(passes, 2 * blocks, "continuous scans clip every resolution");
@@ -1404,7 +1407,7 @@ fn nearest_blocks_stay_within_one_chunk_row_on_a_one_row_budget() {
             vec![1],
         )
         .unwrap();
-        for block in &stream.blocks {
+        for block in &stream.source.blocks {
             let rows = block.rows.len() as u32;
             straddlers_possible |= rows > 1 && !chunk_height.is_multiple_of(rows);
             assert_eq!(
@@ -1457,7 +1460,10 @@ fn windows_are_planned_within_the_decode_budget() {
             };
             let reference = open(None);
             let bounded = open(Some(budget));
-            assert!(bounded.blocks.len() > reference.blocks.len(), "{mode:?}");
+            assert!(
+                bounded.source.blocks.len() > reference.source.blocks.len(),
+                "{mode:?}"
+            );
             let row_margin = match mode {
                 TransferMode::Interpolate(method) => {
                     interpolate_margins(
@@ -1472,7 +1478,7 @@ fn windows_are_planned_within_the_decode_budget() {
                 }
                 _ => 0,
             };
-            for block in &bounded.blocks {
+            for block in &bounded.source.blocks {
                 let rows = block.rows.start.saturating_sub(row_margin)
                     ..(block.rows.end + row_margin).min(tile.reader.metadata.height);
                 let chunk_rows = rows.end.div_ceil(chunk_height) - rows.start / chunk_height;
@@ -1890,7 +1896,7 @@ fn overlay_skips_nodata_chunks_with_identical_results() {
 
     // Compare against forcing DenseF64 cache so chunk-run pruning is disabled.
     let mut dense_stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
-    dense_stream.cache = ChunkCache::dense_only();
+    dense_stream.source.cache = ChunkCache::dense_only();
     let mut dense = BTreeMap::new();
     while dense_stream
         .drain_into(256, |_, _, id, acc| {
@@ -1963,7 +1969,7 @@ fn direct_overlay_bypasses_pending_for_block_interior_cells() {
         single_cfg.profile = Some(single_profile.clone());
         let single_stream =
             TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &single_cfg).unwrap();
-        assert_eq!(single_stream.blocks.len(), 1);
+        assert_eq!(single_stream.source.blocks.len(), 1);
         let single = drain(single_stream);
         assert!(!single.is_empty());
         assert_eq!(
@@ -1978,7 +1984,7 @@ fn direct_overlay_bypasses_pending_for_block_interior_cells() {
         multi_cfg.profile = Some(multi_profile.clone());
         let mut multi_stream =
             TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &multi_cfg).unwrap();
-        assert!(multi_stream.blocks.len() > 1);
+        assert!(multi_stream.source.blocks.len() > 1);
         // Process the first block and confirm only seam cells entered `pending`.
         multi_stream.advance_until_completed(1).unwrap();
         let pending_after_first = multi_stream.pending[0].len();
@@ -2025,8 +2031,8 @@ fn direct_overlay_emits_interior_and_seam_cells_in_block_order() {
     cfg.transfer = TransferMode::OVERLAY;
     cfg.decode_budget_bytes = 32 * 8 * 4;
     let mut stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
-    assert!(stream.blocks.len() > 1);
-    for _ in 0..stream.blocks.len() {
+    assert!(stream.source.blocks.len() > 1);
+    for _ in 0..stream.source.blocks.len() {
         let queued = stream.output.len();
         stream.process_next().unwrap();
         assert!(stream
@@ -2304,6 +2310,7 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
     assert!(
         tight_stream
+            .source
             .blocks
             .iter()
             .any(|b| b.cols.len() < width as usize),
@@ -2314,14 +2321,14 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
     let tile = &mosaic.tiles[0];
     let (misses, covered, max_window_chunks) = plan_run_chunk_misses(
         tile,
-        &tight_stream.blocks,
+        &tight_stream.source.blocks,
         &[1],
         TransferMode::OVERLAY,
         tight_cfg.grid,
         9,
         &SamplingPattern::default(),
     );
-    assert_eq!(covered, tight_stream.blocks.len());
+    assert_eq!(covered, tight_stream.source.blocks.len());
     assert_eq!(misses.len(), 32);
     assert!(
         (max_window_chunks + 1) * chunk_bytes <= tight_cfg.decode_budget_bytes,
@@ -2346,7 +2353,7 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
     // Step the first block and confirm the parallel prefetcher actually spawned.
     tight_stream.process_next().unwrap();
     assert!(
-        tight_stream.prefetcher.is_some(),
+        tight_stream.source.prefetcher.is_some(),
         "parallel prefetcher must stay active on column-banded wide tiles"
     );
     let actual = drain_cont(tight_stream);
@@ -2383,7 +2390,11 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
         tweak(&mut cfg);
         let stream = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
         assert!(
-            stream.blocks.iter().all(|b| b.cols.len() == width as usize),
+            stream
+                .source
+                .blocks
+                .iter()
+                .all(|b| b.cols.len() == width as usize),
             "mean-filtered scans must not split column bands"
         );
     }
@@ -2393,7 +2404,7 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
     let run = |cfg: &MultiResolutionConfig| {
         let mut s = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
         let (mut out, mut peak) = (BTreeMap::new(), 0usize);
-        while s.next_block < s.blocks.len() {
+        while s.source.next < s.source.blocks.len() {
             s.process_next().unwrap();
             peak = peak.max(s.pending.iter().map(HashMap::len).sum());
             while let Some((res, id, acc)) = s.output.pop_front() {
@@ -2401,7 +2412,11 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
             }
         }
         assert!(s.pending.iter().all(HashMap::is_empty));
-        let banded = s.blocks.iter().any(|b| b.cols.len() < width as usize);
+        let banded = s
+            .source
+            .blocks
+            .iter()
+            .any(|b| b.cols.len() < width as usize);
         (out, peak, banded)
     };
     let mut cov_base = base_cfg.clone();
@@ -2437,10 +2452,10 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
 
     // The precomputed block layout matches a direct scan of the plan.
     let banded = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
-    let layout = BlockLayout::new(&banded.blocks);
-    for (i, block) in banded.blocks.iter().enumerate() {
+    let layout = BlockLayout::new(&banded.source.blocks);
+    for (i, block) in banded.source.blocks.iter().enumerate() {
         let mut want = BlockNeighbors::default();
-        for (j, other) in banded.blocks.iter().enumerate() {
+        for (j, other) in banded.source.blocks.iter().enumerate() {
             if i == j || other.tile != block.tile {
                 continue;
             }
@@ -2454,7 +2469,7 @@ fn wide_tiled_overlay_splits_column_bands_keeps_prefetch_active_and_matches_full
             want.right |= other.cols.end > block.cols.end;
         }
         assert_eq!(layout.neighbors[i], want, "block {i}");
-        let floor = banded.blocks[i..]
+        let floor = banded.source.blocks[i..]
             .iter()
             .take_while(|b| b.tile == block.tile)
             .map(|b| b.rows.start)
@@ -2631,6 +2646,7 @@ fn wide_tiled_interpolate_splits_column_bands_keeps_prefetch_active_and_matches_
             TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &tight_cfg).unwrap();
         assert!(
             tight_stream
+                .source
                 .blocks
                 .iter()
                 .any(|b| b.cols.len() < width as usize),
@@ -2640,7 +2656,7 @@ fn wide_tiled_interpolate_splits_column_bands_keeps_prefetch_active_and_matches_
         let expected = drain_cont(base_stream);
         tight_stream.process_next().unwrap();
         assert!(
-            tight_stream.prefetcher.is_some(),
+            tight_stream.source.prefetcher.is_some(),
             "{label}: parallel prefetcher must stay active on column-banded wide tiles"
         );
         let actual = drain_cont(tight_stream);
@@ -2855,6 +2871,7 @@ fn column_banded_overlays_match_full_width_without_direct_emission() {
     ) -> (BTreeMap<(u8, u64), A>, bool) {
         let mut s = TransferStream::<A>::new(mosaic.clone(), cfg).unwrap();
         let banded = s
+            .source
             .blocks
             .iter()
             .any(|b| b.cols.len() < s.mosaic.tiles[b.tile].reader.metadata.width as usize);
@@ -2908,4 +2925,134 @@ fn column_banded_overlays_match_full_width_without_direct_emission() {
             }
         }
     }
+}
+
+/// The transfer reader as a `ChunkSource`: blocks in plan order, each with the window its
+/// mode reads, and a bound that never rises and no cell of a later block crosses.
+#[test]
+fn transfer_blocks_return_planned_windows_under_falling_bounds() {
+    use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
+    use crate::source::EvictionKey;
+    use crate::transfer::Interpolation;
+
+    let raster = geographic_multi_strip_raster(32, 64, 8, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::open(
+            &[raster.path().to_path_buf()],
+            None,
+            None,
+            OverlapRule::First,
+        )
+        .unwrap(),
+    );
+    for mode in [
+        TransferMode::OVERLAY,
+        TransferMode::Interpolate(Interpolation::Bilinear),
+    ] {
+        let mut cfg = MultiResolutionConfig::new(vec![10, 9]);
+        cfg.transfer = mode;
+        cfg.decode_budget_bytes = 32 * 8 * 4;
+        let mut stream =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        let planned = stream.source.blocks.clone();
+        assert!(planned.len() > 1, "{mode:?}");
+        assert_eq!(stream.source().eviction_key(), EvictionKey::Latitude);
+        assert_eq!(stream.source().len(), planned.len());
+
+        // Read the source directly: every block once, in order, with its window.
+        let mut reader =
+            TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), &cfg).unwrap();
+        let mut bound = reader.source.unread_bound();
+        let mut seen = 0;
+        while let Some(chunk) = reader.source.next_chunk().unwrap() {
+            assert_eq!(chunk.index(), seen, "{mode:?}");
+            assert_eq!(chunk.tile(), planned[seen].tile);
+            let (rows, cols) = chunk.pixels();
+            assert_eq!(
+                (rows.clone(), cols),
+                (planned[seen].rows.clone(), planned[seen].cols.clone())
+            );
+            assert!(chunk.has_window(), "{mode:?}: block {seen} has no window");
+            let window = chunk.window.as_ref().unwrap().rows();
+            assert!(
+                window.start <= rows.start && rows.end <= window.end,
+                "{mode:?}"
+            );
+            assert_eq!(
+                chunk.window_cols.is_some(),
+                matches!(mode, TransferMode::Interpolate(_)),
+                "{mode:?}"
+            );
+            seen += 1;
+            assert_eq!(reader.source().returned(), seen);
+            let next = reader.source.unread_bound();
+            assert!(next <= bound, "{mode:?}: bound rose from {bound} to {next}");
+            bound = next;
+        }
+        assert_eq!(seen, planned.len());
+        assert!(reader.source().is_exhausted());
+        assert_eq!(reader.source.unread_bound(), f64::NEG_INFINITY);
+
+        // Drive the stream: the cells a block touches all start south of the bound
+        // that held before the block was read.
+        while !stream.source.is_exhausted() {
+            let before = stream.source.unread_bound();
+            let queued = stream.output.len();
+            stream.process_next().unwrap();
+            let touched = stream
+                .output
+                .iter()
+                .skip(queued)
+                .map(|&(_, id, _)| id)
+                .chain(stream.pending.iter().flat_map(|m| m.keys().copied()));
+            for cell in touched {
+                let south = compute_cell_south_lat_for(cfg.grid, cell);
+                assert!(
+                    south <= before,
+                    "{mode:?}: cell {cell:x} starts at {south} > {before}"
+                );
+            }
+        }
+        assert!(stream.is_finished() || !stream.output.is_empty());
+    }
+}
+
+/// A block that fails counts as read, and the stream stays failed.
+#[test]
+fn a_failed_block_is_not_read_again() {
+    let raster = geographic_multi_strip_raster(32, 64, 8, -9999.0, &[]);
+    let mosaic = Arc::new(
+        MosaicReader::open(
+            &[raster.path().to_path_buf()],
+            None,
+            None,
+            OverlapRule::First,
+        )
+        .unwrap(),
+    );
+    let mut cfg = MultiResolutionConfig::single(9);
+    cfg.transfer = TransferMode::OVERLAY;
+    cfg.decode_budget_bytes = 32 * 8 * 4;
+    cfg.strict_transforms = true;
+    let mut stream = TransferStream::<ContinuousAccumulator>::new(mosaic, &cfg).unwrap();
+    // A block none of whose samples map is a transform failure, fatal when strict.
+    stream.source.blocks[1].extent = None;
+    let ok = stream.source.next_chunk().unwrap().unwrap();
+    assert!(ok.has_window());
+    let lost = stream.source.next_chunk().unwrap().unwrap();
+    assert!(
+        !lost.has_window(),
+        "no window is read for a block without an extent"
+    );
+    let mut stream =
+        TransferStream::<ContinuousAccumulator>::new(stream.mosaic.clone(), &cfg).unwrap();
+    stream.source.blocks[1].extent = None;
+    stream.process_next().unwrap();
+    assert!(stream.process_next().is_err());
+    assert_eq!(stream.source().returned(), 2);
+    let err = stream
+        .advance_until_completed(usize::MAX)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(stream.source().returned(), 2, "{err}");
 }

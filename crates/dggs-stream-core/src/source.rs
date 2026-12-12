@@ -1,8 +1,8 @@
 //! Inputs read as an ordered list of chunks, each with a certified bound, so that cells
 //! finish (and leave memory) before the input ends.
 //!
-//! This is the source abstraction described under "Beyond Rasters" in
-//! `docs/architecture-evolution.md`. A [`ChunkSource`](crate::source::ChunkSource) supplies three things:
+//! This is the source abstraction described under "Future Directions" in the
+//! repository `README.md`. A [`ChunkSource`](crate::source::ChunkSource) supplies three things:
 //!
 //! * its chunks, in order ([`ChunkSource::next_chunk`](crate::source::ChunkSource::next_chunk));
 //! * a bound on the samples of every chunk not yet returned
@@ -19,17 +19,26 @@
 //! [`RasterChunks`](crate::source::RasterChunks) reads a raster mosaic's decoded chunks
 //! in batches; the raster controller
 //! ([`MultiHorizonStreamer`](crate::aggregator::multi_horizon::MultiHorizonStreamer))
-//! consumes it, keying cells in the mosaic's eviction space. An event-time key (for live
-//! feeds, which also needs time windows) is not yet defined.
+//! consumes it, keying cells in the mosaic's eviction space.
+//! [`TransferBlocks`](crate::source::TransferBlocks) reads the planned pixel blocks of the
+//! `interpolate` and `overlay` transfer modes with their windows;
+//! [`TransferStream`](crate::transfer::TransferStream) consumes it.
+//! [`EventTimeBatches`](crate::source::EventTimeBatches) reads the point batches of a live
+//! feed in arrival order and assigns each point a tumbling event-time window;
+//! [`WindowedPointAggregator`](crate::points::WindowedPointAggregator) consumes it,
+//! completing each window's cells once the watermark passes the window's end.
 //!
 //! [`compute_cell_south_lat_for`]: crate::aggregator::horizon_streamer::compute_cell_south_lat_for
 //! [`PointAggregator::run`]: crate::points::PointAggregator::run
 
+use crate::columnar::{ArrowDataType, ColumnField, ColumnSchema};
 use crate::columnar::{ColumnArray, RecordBatch};
 use crate::error::{DggsStreamError, Result};
-use crate::points::LAT_COLUMN;
+use crate::points::{LAT_COLUMN, TIME_COLUMN, WINDOW_COLUMN};
+use std::sync::Arc;
 
 pub use crate::aggregator::multi_horizon::raster_source::RasterChunks;
+pub use crate::transfer::{TransferBlocks, TransferChunk};
 
 /// The ordered space a source's bounds and its consumer's cell keys are measured in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +56,11 @@ pub enum EvictionKey {
     /// ([`EvictionSpace::ColumnBands`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::ColumnBands)).
     /// Only the raster reader's own consumer can key cells in it.
     ColumnBands,
+    /// Negated event time, in integer ticks of the time column's unit: a bound is the
+    /// negated watermark, and a (cell, window) key is the negated last tick of its window
+    /// ([`EventTimeWindows::key_of`]), so a window completes once the watermark reaches its
+    /// end. Only [`EventTimeBatches`] supplies it.
+    EventTime,
 }
 
 /// An input read as ordered chunks with certified bounds.
@@ -155,6 +169,348 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for PointBatches<I> {
     fn unread_bound(&self) -> f64 {
         // Unordered batches leave the bound at infinity until the end.
         self.bound
+    }
+}
+
+/// Most windows a sliding window can put one point in: `size / slide`, rounded up.
+pub const MAX_WINDOWS_PER_POINT: i64 = 1024;
+
+/// The shape of [`EventTimeWindows`], in ticks of the time column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    /// Windows `[k * size, (k + 1) * size)`: each point lies in one.
+    Tumbling { size: i64 },
+    /// Windows `[k * slide, k * slide + size)`, overlapping when `slide < size`: each point
+    /// lies in `size / slide` of them (rounded up or down), and is aggregated in each.
+    Sliding { size: i64, slide: i64 },
+    /// Session windows per cell: a cell's session is a run of its points in which each
+    /// follows the one before by less than `gap`, from its first point to its last plus
+    /// `gap`. A point a gap or more after the cell's last point starts a new session, and a
+    /// point between two sessions closer than `gap` to both joins them into one.
+    Session { gap: i64 },
+}
+
+/// Event-time windows over a stream of point batches: tumbling, sliding, or sessions per
+/// cell ([`WindowKind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventTimeWindows {
+    pub kind: WindowKind,
+    /// How far the watermark trails the latest time read, in ticks: points out of order by
+    /// up to this much are never late.
+    pub allowed_lateness: i64,
+}
+
+impl EventTimeWindows {
+    /// Tumbling windows of `size` ticks.
+    pub fn new(size: i64, allowed_lateness: i64) -> Result<Self> {
+        Self::checked(WindowKind::Tumbling { size }, allowed_lateness)
+    }
+
+    /// Sliding windows of `size` ticks starting every `slide` ticks; `slide` must be at
+    /// most `size`, and equal to it gives tumbling windows.
+    pub fn sliding(size: i64, slide: i64, allowed_lateness: i64) -> Result<Self> {
+        let kind = if slide == size {
+            WindowKind::Tumbling { size }
+        } else {
+            WindowKind::Sliding { size, slide }
+        };
+        Self::checked(kind, allowed_lateness)
+    }
+
+    /// Session windows per cell, closed by `gap` ticks without a point.
+    pub fn session(gap: i64, allowed_lateness: i64) -> Result<Self> {
+        Self::checked(WindowKind::Session { gap }, allowed_lateness)
+    }
+
+    fn checked(kind: WindowKind, allowed_lateness: i64) -> Result<Self> {
+        let positive = |name: &str, v: i64| {
+            if v <= 0 {
+                Err(DggsStreamError::InvalidParameter(format!(
+                    "{name} must be a positive number of time units, got {v}"
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        match kind {
+            WindowKind::Tumbling { size } => positive("window", size)?,
+            WindowKind::Sliding { size, slide } => {
+                positive("window", size)?;
+                positive("slide", slide)?;
+                if slide > size {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "slide ({slide}) must not exceed the window ({size}): points between \
+                         windows would belong to none"
+                    )));
+                }
+                let per_point = (size - 1) / slide + 1;
+                if per_point > MAX_WINDOWS_PER_POINT {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "a window of {size} sliding by {slide} puts each point in {per_point} \
+                         windows; at most {MAX_WINDOWS_PER_POINT} are allowed"
+                    )));
+                }
+            }
+            WindowKind::Session { gap } => positive("session gap", gap)?,
+        }
+        if allowed_lateness < 0 {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "allowed_lateness must not be negative, got {allowed_lateness}"
+            )));
+        }
+        Ok(Self {
+            kind,
+            allowed_lateness,
+        })
+    }
+
+    /// Whether these are session windows, whose bounds depend on each cell's points.
+    pub fn is_session(&self) -> bool {
+        matches!(self.kind, WindowKind::Session { .. })
+    }
+
+    /// The length and spacing of the windows; for sessions, those of a lone point's
+    /// session `[t, t + gap)`, one starting at every tick.
+    fn span(&self) -> (i64, i64) {
+        match self.kind {
+            WindowKind::Tumbling { size } => (size, size),
+            WindowKind::Sliding { size, slide } => (size, slide),
+            WindowKind::Session { gap } => (gap, 1),
+        }
+    }
+
+    /// The start of the latest window holding time `t`; for sessions, `t`.
+    pub fn start_of(&self, t: i64) -> i64 {
+        let slide = self.span().1;
+        t.div_euclid(slide).saturating_mul(slide)
+    }
+
+    /// The starts of every window holding time `t`, earliest first; for sessions, `t`.
+    pub fn starts_of(&self, t: i64) -> impl Iterator<Item = i64> {
+        let (size, slide) = self.span();
+        let last = self.start_of(t);
+        let count = if self.is_session() {
+            1
+        } else {
+            // Windows starting after `t - size`, one every `slide`, up to `last`.
+            (last - self.start_of(t.saturating_sub(size))) / slide
+        };
+        (0..count).rev().map(move |k| last - k * slide)
+    }
+
+    /// The end (exclusive) of the window starting at `start`; for sessions, the end of a
+    /// session whose last point is at `start`.
+    pub fn end_of(&self, start: i64) -> i64 {
+        start.saturating_add(self.span().0)
+    }
+
+    /// The [`EvictionKey::EventTime`] key of the window starting at `start` (for sessions,
+    /// of a session whose last point is at `start`): its negated last tick.
+    pub fn key_of(&self, start: i64) -> f64 {
+        -((self.end_of(start) - 1) as f64)
+    }
+
+    /// The most windows open at once: those ending after the watermark and starting at or
+    /// before the latest time read. Sessions are open per cell, so this is 1 for them.
+    pub fn max_open(&self) -> usize {
+        if self.is_session() {
+            return 1;
+        }
+        let (size, slide) = self.span();
+        let open = (self.allowed_lateness.saturating_add(size) / slide).saturating_add(1);
+        usize::try_from(open).unwrap_or(usize::MAX)
+    }
+}
+
+/// Most rows [`EventTimeBatches`] returns in one chunk, plus the windows of the point that
+/// reaches it: a batch whose points fan out into more sliding windows than this is returned
+/// in several chunks, so memory does not grow with a batch's whole fan-out.
+pub const MAX_CHUNK_ROWS: usize = 1 << 20;
+
+/// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
+/// in arrival order, as a [`ChunkSource`] in event time. Each batch carries an Int64
+/// `time` column, in ticks of any unit (epoch milliseconds, say).
+///
+/// The watermark is the latest time read minus [`EventTimeWindows::allowed_lateness`].
+/// Points are judged one by one in input order, so the result does not depend on how the
+/// input is batched:
+///
+/// * Tumbling and sliding windows: a window has closed once the watermark reaches its end.
+///   A point goes to each of its windows still open, as one row per window with the
+///   window's start in an Int64 `window_start` column in place of `time`; a point whose
+///   windows have all closed is late.
+/// * Sessions: a point earlier than the watermark is late, since the session it would have
+///   joined may have closed. The others keep their `time` column.
+///
+/// Late points are dropped and counted ([`Self::late`]), and so are points with a null
+/// time ([`Self::untimed`]). The bound after a batch is the negated watermark: every point
+/// still to come lies in a window, or extends a session to a last point, whose key
+/// ([`EventTimeWindows::key_of`]) is at or below it.
+pub struct EventTimeBatches<I> {
+    batches: I,
+    windows: EventTimeWindows,
+    /// An input batch only partly returned, and the first row not yet judged.
+    pending: Option<(RecordBatch, usize)>,
+    /// Rows per chunk, before the last point's windows ([`MAX_CHUNK_ROWS`]).
+    chunk_rows: usize,
+    /// The latest time read; `None` before any.
+    latest: Option<i64>,
+    ended: bool,
+    late: u64,
+    untimed: u64,
+}
+
+impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
+    pub fn new(batches: I, windows: EventTimeWindows) -> Self {
+        Self {
+            batches,
+            windows,
+            pending: None,
+            chunk_rows: MAX_CHUNK_ROWS,
+            latest: None,
+            ended: false,
+            late: 0,
+            untimed: 0,
+        }
+    }
+
+    pub fn windows(&self) -> EventTimeWindows {
+        self.windows
+    }
+
+    /// The latest time read minus the allowed lateness; `None` before any point.
+    pub fn watermark(&self) -> Option<i64> {
+        self.latest
+            .map(|t| t.saturating_sub(self.windows.allowed_lateness))
+    }
+
+    /// Whether the input has ended: every point has been returned.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_chunk_rows(&mut self, rows: usize) {
+        self.chunk_rows = rows;
+    }
+
+    /// Points dropped because their window had closed before they arrived.
+    pub fn late(&self) -> u64 {
+        self.late
+    }
+
+    /// Points dropped because their time was null.
+    pub fn untimed(&self) -> u64 {
+        self.untimed
+    }
+}
+
+impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I> {
+    type Chunk = RecordBatch;
+
+    fn eviction_key(&self) -> EvictionKey {
+        EvictionKey::EventTime
+    }
+
+    fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
+        let (batch, from) = match self.pending.take() {
+            Some(pending) => pending,
+            None => match self.batches.next().transpose()? {
+                Some(batch) => (batch, 0),
+                None => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+            },
+        };
+        let Some(time_index) = batch.schema.index_of(TIME_COLUMN) else {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "windowed point batches need an Int64 '{TIME_COLUMN}' column"
+            )));
+        };
+        let ColumnArray::Int64 { values, validity } = &batch.columns[time_index] else {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "point column '{TIME_COLUMN}' must be Int64, got {:?}",
+                batch.columns[time_index].data_type()
+            )));
+        };
+        let session = self.windows.is_session();
+        let rows = values.len();
+        let capacity = (rows - from).min(self.chunk_rows);
+        let mut keep = Vec::with_capacity(capacity);
+        let mut starts = Vec::with_capacity(if session { 0 } else { capacity });
+        // The first row left for the next chunk.
+        let mut next = rows;
+        for (i, &t) in values.iter().enumerate().skip(from) {
+            if keep.len() >= self.chunk_rows {
+                // The rest waits for the next call: the bound, the watermark of the points
+                // judged so far, already holds for every point not yet judged.
+                next = i;
+                break;
+            }
+            if validity.as_ref().is_some_and(|v| !v[i]) {
+                self.untimed += 1;
+                continue;
+            }
+            let watermark = self.watermark();
+            let before = keep.len();
+            if session {
+                if watermark.is_none_or(|w| t >= w) {
+                    keep.push(i);
+                }
+            } else {
+                // A window is open unless it ended at or before the watermark of the points
+                // before this one.
+                for start in self.windows.starts_of(t) {
+                    if watermark.is_none_or(|w| self.windows.end_of(start) > w) {
+                        keep.push(i);
+                        starts.push(start);
+                    }
+                }
+            }
+            if keep.len() == before {
+                self.late += 1;
+                continue;
+            }
+            self.latest = Some(self.latest.map_or(t, |l| l.max(t)));
+        }
+        // Sliding windows can repeat a row, so compare indices rather than lengths.
+        let every_row = keep.len() == rows && keep.iter().enumerate().all(|(j, &i)| i == j);
+        let mut fields = Vec::with_capacity(batch.schema.fields.len());
+        let mut columns = Vec::with_capacity(batch.columns.len());
+        for (index, (field, column)) in batch.schema.fields.iter().zip(&batch.columns).enumerate() {
+            if (index == time_index && !session) || field.name == WINDOW_COLUMN {
+                continue;
+            }
+            fields.push(field.clone());
+            columns.push(if every_row {
+                column.clone()
+            } else {
+                column.take(&keep)
+            });
+        }
+        if !session {
+            fields.push(ColumnField::new(WINDOW_COLUMN, ArrowDataType::Int64, false));
+            columns.push(ColumnArray::Int64 {
+                values: starts,
+                validity: None,
+            });
+        }
+        let chunk = RecordBatch::try_new(Arc::new(ColumnSchema::new(fields)), columns)?;
+        if next < rows {
+            self.pending = Some((batch, next));
+        }
+        Ok(Some(chunk))
+    }
+
+    fn unread_bound(&self) -> f64 {
+        if self.ended {
+            return f64::NEG_INFINITY;
+        }
+        // Consumers that need exactness (a nanosecond watermark has more digits than an
+        // f64) compare `watermark()` and `ended()` instead. Every point still to come lies in a window ending after the watermark, whose
+        // last tick is at or after it; or, for sessions, is at or after the watermark.
+        self.watermark().map_or(f64::INFINITY, |w| -(w as f64))
     }
 }
 

@@ -297,6 +297,24 @@ SELECT
 FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8);
 ```
 
+### Points and windows
+
+`point_shares` lists each point's cells, spread over its accuracy radius when it has one. The
+point aggregates compute the cell statistics, and `time_bucket` makes the windows
+([reference](../sql-api-reference.md#points-point_shares-and-the-point-aggregates)):
+
+```sql
+SELECT s.cell AS h3_index,
+       time_bucket(INTERVAL 5 MINUTE, ts) AS window_start,
+       point_stats(speed, s.fraction).mean AS mean_speed,
+       sum(s.fraction) AS pings
+FROM read_parquet('pings.parquet'), UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+GROUP BY ALL;
+```
+
+`point_partial` and `point_class_partial` keep mergeable states instead, which
+`h3_merge_partials` and `h3_merge_categorical_partials` combine into longer or sliding windows.
+
 ### Spatial joins
 
 ```sql
@@ -708,6 +726,7 @@ The root crate keeps these symbols in the shared library through
 | `a5_*`, `s2_*`, `healpix_*` | the same table functions and scalars on the A5, Google S2 and HEALPix grids: `{grid}_raster_continuous_aggregate` (aliases `{grid}_raster_continuous`, `read_raster_{grid}`, `raster_to_{grid}`, `raster_{grid}`), `{grid}_raster_categorical_aggregate`, `{grid}_raster_to_parquet`, `{grid}_raster_to_pmtiles`; `{grid}_to_string`, `string_to_{grid}`, `{grid}_to_lat`, `{grid}_to_lng`, `{grid}_get_resolution`, `{grid}_is_valid` / `{grid}_is_valid_cell`, `{grid}_to_wkb`, `{grid}_to_geometry` / `{grid}_cell_to_geometry`, `{grid}_cell_to_parent`, `{grid}_lonlat_to_cell`, `{grid}_polygon_to_cells`. Resolutions: A5 and S2 0–30, HEALPix 0–29 (H3 0–15). Cell ids are `UBIGINT` (S2 ids can have the top bit set); HEALPix ids are NUNIQ, `4 * 4^depth + nested_pixel`. Output columns are `{grid}_index` / `{grid}_hex`; the `h3_` table functions also take `grid := 'a5' \| 's2' \| 'healpix'`. | table / scalar | [`table_function.rs`](../../crates/dggs-stream-duckdb/src/functions/table_function.rs), [`scalar.rs`](../../crates/dggs-stream-duckdb/src/functions/scalar.rs) |
 | `lonlat_to_cell`, `cell_to_string`, `string_to_cell`, `cell_is_valid`, `cell_to_lat`, `cell_to_lng`, `cell_resolution`, `cell_to_parent`, `cell_to_wkb`, `cell_to_geometry`, `polygon_to_cells` | scalar, with an optional trailing grid name (H3 when left out) | [`scalar.rs`](../../crates/dggs-stream-duckdb/src/functions/scalar.rs), [`generic_scalar.rs`](../../crates/dggs-stream-duckdb/src/functions/generic_scalar.rs) |
 | `h3_raster_plan_partitions`; `h3_merge_partials`, `h3_merge_categorical_partials`, `h3_merge_ground_area_partials`, `h3_merge_categorical_ground_area_partials` | table; aggregates | [`partition_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/partition_functions.rs) |
+| `point_shares` (`STRUCT(cell, fraction)[]`); `point_stats`, `point_class_stats`, `point_partial`, `point_class_partial` | scalar; aggregates | [`point_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/point_functions.rs) |
 | `pmtiles` (DuckDB 2.0 build) | `COPY ... TO ... (FORMAT pmtiles)` format | [`copy_function.rs`](../../crates/dggs-stream-duckdb/src/functions/copy_function.rs) |
 | `dggs_stream_use_duckdb_fs`, `dggs_stream_fetch_workers`, `dggs_stream_decode_budget_mb`, `dggs_stream_workers` (DuckDB 2.0 build) | session options (`SET`) | [`config.rs`](../../crates/dggs-stream-duckdb/src/functions/config.rs) |
 

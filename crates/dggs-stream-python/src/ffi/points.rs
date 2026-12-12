@@ -5,14 +5,14 @@ use std::ptr;
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
-use dggs_stream_core::columnar::{ArrowArrayStream, ArrowStreamBatches, ColumnSchema};
+use dggs_stream_core::columnar::{ArrowArrayStream, ArrowStreamBatches, ColumnSchema, RecordBatch};
 use dggs_stream_core::error::{catch_unwind_or, DggsStreamError, Result};
 use dggs_stream_core::points::{
     point_shares_batch, point_shares_schema, AccuracyModel, PointAggregator, PointKind,
-    PointsConfig, MAX_ACCURACY_SAMPLES,
+    PointsConfig, WindowedPointAggregator, MAX_ACCURACY_SAMPLES,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
-use dggs_stream_core::source::{PointBatches, PointOrder};
+use dggs_stream_core::source::{EventTimeBatches, EventTimeWindows, PointBatches, PointOrder};
 use dggs_stream_core::GridKind;
 use serde_json::Value;
 
@@ -27,6 +27,9 @@ struct PointOptions {
     config: PointsConfig,
     order: PointOrder,
     columns: Option<Vec<String>>,
+    /// Event-time windows (tumbling, sliding or sessions), read from an Int64 `time`
+    /// column.
+    windows: Option<EventTimeWindows>,
 }
 
 /// Options `points_to_cells` takes.
@@ -43,6 +46,10 @@ const SCAN_OPTIONS: &[&str] = &[
     "order",
     "partial",
     "aggregation_budget_mb",
+    "window",
+    "allowed_lateness",
+    "slide",
+    "session_gap",
 ];
 
 /// Options `point_shares` takes.
@@ -172,6 +179,41 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
             ))
         })?,
     };
+    let ticks = |key: &str| -> Result<Option<i64>> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_i64()
+                .map(Some)
+                .ok_or_else(|| invalid(format!("'{key}' must be an integer number of time units"))),
+        }
+    };
+    let lateness = ticks("allowed_lateness")?;
+    let windows = match (ticks("window")?, ticks("slide")?, ticks("session_gap")?) {
+        (None, None, None) => {
+            if lateness.is_some() {
+                return Err(invalid(
+                    "'allowed_lateness' needs 'window' or 'session_gap'",
+                ));
+            }
+            None
+        }
+        (None, Some(_), _) => return Err(invalid("'slide' needs 'window'")),
+        (Some(_), _, Some(_)) => {
+            return Err(invalid("pass 'window' or 'session_gap', not both"));
+        }
+        (Some(size), slide, None) => Some(EventTimeWindows::sliding(
+            size,
+            slide.unwrap_or(size),
+            lateness.unwrap_or(0),
+        )?),
+        (None, None, Some(gap)) => Some(EventTimeWindows::session(gap, lateness.unwrap_or(0))?),
+    };
+    if windows.is_some() && order != PointOrder::Unordered {
+        return Err(invalid(
+            "windowed points are read in arrival order: leave 'order' unset",
+        ));
+    }
     let columns = text("columns")?.map(|s| {
         s.split(',')
             .map(|c| c.trim().to_string())
@@ -182,16 +224,66 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
         config,
         order,
         columns,
+        windows,
     })
 }
 
 /// A point scan read one output batch at a time: the input stream, the aggregator and the
 /// output projection.
 pub struct PyPointsReader {
-    aggregator: PointAggregator,
-    source: PointBatches<ArrowStreamBatches>,
+    scan: Scan,
     projection: Option<Vec<usize>>,
     schema: Arc<ColumnSchema>,
+}
+
+/// A point scan over all the input, or per event-time window.
+enum Scan {
+    Whole {
+        aggregator: PointAggregator,
+        source: PointBatches<ArrowStreamBatches>,
+    },
+    Windowed {
+        aggregator: WindowedPointAggregator,
+        source: EventTimeBatches<ArrowStreamBatches>,
+    },
+}
+
+impl Scan {
+    fn next(&mut self, projection: Option<&[usize]>) -> Result<Option<RecordBatch>> {
+        match self {
+            Scan::Whole { aggregator, source } => aggregator.next_output(source, projection),
+            Scan::Windowed { aggregator, source } => aggregator.next_output(source, projection),
+        }
+    }
+
+    /// Points skipped: invalid coordinate, value or weight, radius above `max_accuracy`,
+    /// or a null time.
+    fn skipped(&self) -> u64 {
+        match self {
+            Scan::Whole { aggregator, .. } => aggregator.skipped(),
+            Scan::Windowed { aggregator, source } => aggregator.skipped() + source.untimed(),
+        }
+    }
+
+    fn peak_cells(&self) -> usize {
+        match self {
+            Scan::Whole { aggregator, .. } => aggregator.peak_cell_count(),
+            Scan::Windowed { aggregator, .. } => aggregator.peak_cell_count(),
+        }
+    }
+
+    fn spills(&self) -> (u64, u64) {
+        match self {
+            Scan::Whole { aggregator, .. } => (
+                aggregator.spill_run_count(),
+                aggregator.spill_bytes_written(),
+            ),
+            Scan::Windowed { aggregator, .. } => (
+                aggregator.spill_run_count(),
+                aggregator.spill_bytes_written(),
+            ),
+        }
+    }
 }
 
 /// Open a lazy point scan.
@@ -201,8 +293,12 @@ pub struct PyPointsReader {
 /// metres). It is moved: on return the caller's struct is marked released, whatever the
 /// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
 /// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
-/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (metres) and `order` (`none`
-/// or `north_to_south`). Nothing is read from `input` until the first
+/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (metres), `order` (`none`
+/// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window`, `slide`,
+/// `session_gap` and `allowed_lateness` (integer time units): with `window` or
+/// `session_gap`, `input` also has an Int64 `time` column, read in arrival order, and cells
+/// are emitted per tumbling window (sliding with `slide`, or per session of each cell with
+/// `session_gap`) with `window_start` and `window_end` columns. Nothing is read from `input` until the first
 /// `dggs_stream_py_points_next`. Free the reader with `dggs_stream_py_points_free`.
 ///
 /// # Safety
@@ -235,9 +331,20 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
                 config,
                 order,
                 columns,
+                windows,
             } = parse_options(options.as_deref())?;
+            let windowed = match windows {
+                Some(windows) => Some((
+                    WindowedPointAggregator::new(config.clone(), windows)?,
+                    windows,
+                )),
+                None => None,
+            };
             let aggregator = PointAggregator::new(config)?;
-            let full = aggregator.schema();
+            let full = match &windowed {
+                Some((windowed, _)) => windowed.schema()?,
+                None => aggregator.schema(),
+            };
             let projection = match columns {
                 None => None,
                 Some(names) => Some(
@@ -250,13 +357,22 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
                         .collect::<Result<Vec<_>>>()?,
                 ),
             };
-            let schema = Arc::new(aggregator.output_schema(projection.as_deref())?);
-            let source = PointBatches::new(owned.into_batches()?, order);
+            let (scan, schema) = match windowed {
+                Some((aggregator, windows)) => {
+                    let schema = aggregator.output_schema(projection.as_deref())?;
+                    let source = EventTimeBatches::new(owned.into_batches()?, windows);
+                    (Scan::Windowed { aggregator, source }, schema)
+                }
+                None => {
+                    let schema = aggregator.output_schema(projection.as_deref())?;
+                    let source = PointBatches::new(owned.into_batches()?, order);
+                    (Scan::Whole { aggregator, source }, schema)
+                }
+            };
             Ok(Box::into_raw(Box::new(PyPointsReader {
-                aggregator,
-                source,
+                scan,
                 projection,
-                schema,
+                schema: Arc::new(schema),
             })))
         })
         .unwrap_or(ptr::null_mut())
@@ -310,9 +426,7 @@ pub unsafe extern "C" fn dggs_stream_py_points_next(
             return ptr::null_mut();
         };
         ffi_call("points_next", out_err, || {
-            let next = reader
-                .aggregator
-                .next_output(&mut reader.source, reader.projection.as_deref())?;
+            let next = reader.scan.next(reader.projection.as_deref())?;
             Ok(next.map_or(ptr::null_mut(), |batch| {
                 Box::into_raw(Box::new(ArrowArrayStream::from_iterator(
                     Arc::clone(&reader.schema),
@@ -343,10 +457,10 @@ pub unsafe extern "C" fn dggs_stream_py_points_stats(
             return;
         };
         if let Some(out) = out_skipped.as_mut() {
-            *out = reader.aggregator.skipped();
+            *out = reader.scan.skipped();
         }
         if let Some(out) = out_peak_cells.as_mut() {
-            *out = reader.aggregator.peak_cell_count() as u64;
+            *out = reader.scan.peak_cells() as u64;
         }
     }
 }
@@ -368,11 +482,42 @@ pub unsafe extern "C" fn dggs_stream_py_points_spill_stats(
         let Some(reader) = reader.as_ref() else {
             return;
         };
+        let (runs, bytes) = reader.scan.spills();
         if let Some(out) = out_runs.as_mut() {
-            *out = reader.aggregator.spill_run_count();
+            *out = runs;
         }
         if let Some(out) = out_bytes.as_mut() {
-            *out = reader.aggregator.spill_bytes_written();
+            *out = bytes;
+        }
+    }
+}
+
+/// Window counters of a windowed point scan so far: points dropped as late (their window
+/// had closed when they arrived) and windows emitted. Zero for a scan without windows.
+///
+/// # Safety
+/// `reader` must be null or a live reader from `dggs_stream_py_points_open`;
+/// `out_late` and `out_windows` must be NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_points_window_stats(
+    reader: *const PyPointsReader,
+    out_late: *mut u64,
+    out_windows: *mut u64,
+) {
+    // SAFETY: as the caller contract states.
+    unsafe {
+        let Some(reader) = reader.as_ref() else {
+            return;
+        };
+        let (late, windows) = match &reader.scan {
+            Scan::Whole { .. } => (0, 0),
+            Scan::Windowed { aggregator, source } => (source.late(), aggregator.windows_emitted()),
+        };
+        if let Some(out) = out_late.as_mut() {
+            *out = late;
+        }
+        if let Some(out) = out_windows.as_mut() {
+            *out = windows;
         }
     }
 }
@@ -492,6 +637,40 @@ mod tests {
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_samples":0}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","accuracy_model":"box"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","bogus":1}"#)).is_err());
+        let windowed = parse_options(Some(
+            r#"{"resolutions":"5","window":60,"allowed_lateness":5}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            windowed.windows,
+            Some(EventTimeWindows::new(60, 5).unwrap())
+        );
+        assert!(parse_options(Some(r#"{"resolutions":"5"}"#))
+            .unwrap()
+            .windows
+            .is_none());
+        assert!(parse_options(Some(r#"{"resolutions":"5","allowed_lateness":5}"#)).is_err());
+        assert!(parse_options(Some(r#"{"resolutions":"5","window":0}"#)).is_err());
+        let sliding = parse_options(Some(r#"{"resolutions":"5","window":60,"slide":20}"#))
+            .unwrap()
+            .windows
+            .unwrap();
+        assert_eq!(sliding, EventTimeWindows::sliding(60, 20, 0).unwrap());
+        let session = parse_options(Some(r#"{"resolutions":"5","session_gap":30}"#))
+            .unwrap()
+            .windows
+            .unwrap();
+        assert!(session.is_session());
+        assert!(parse_options(Some(r#"{"resolutions":"5","slide":20}"#)).is_err());
+        assert!(
+            parse_options(Some(r#"{"resolutions":"5","window":60,"session_gap":20}"#)).is_err()
+        );
+        assert!(parse_options(Some(r#"{"resolutions":"5","window":60,"slide":90}"#)).is_err());
+        assert!(parse_options(Some(r#"{"resolutions":"5","window":1.5}"#)).is_err());
+        assert!(parse_options(Some(
+            r#"{"resolutions":"5","window":60,"order":"north_to_south"}"#
+        ))
+        .is_err());
         assert!(parse_options(Some(r#"{"grid":"h3"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","kind":"auto"}"#)).is_err());
     }

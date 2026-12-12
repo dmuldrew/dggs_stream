@@ -84,7 +84,12 @@ pub unsafe extern "C" fn dggs_stream_init(db: duckdb_database) -> bool {
                 return false;
             }
 
-            // 7. v1.5.6 API only: `SET dggs_stream_*` session options and the
+            // 7. Point functions: `point_shares` and the point aggregates
+            if functions::register_point_functions(con).is_err() {
+                return false;
+            }
+
+            // 8. v1.5.6 API only: `SET dggs_stream_*` session options and the
             //    `COPY ... (FORMAT pmtiles)` function.
             #[cfg(feature = "duckdb-api-v1_5_6")]
             {

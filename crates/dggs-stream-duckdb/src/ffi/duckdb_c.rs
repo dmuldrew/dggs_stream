@@ -577,6 +577,7 @@ duckdb_api! {
         scalar_function: duckdb_scalar_function,
         name: *const c_char,
     );
+    [213] pub fn duckdb_scalar_function_set_special_handling(scalar_function: duckdb_scalar_function);
     [215] pub fn duckdb_scalar_function_add_parameter(
         scalar_function: duckdb_scalar_function,
         type_: duckdb_logical_type,

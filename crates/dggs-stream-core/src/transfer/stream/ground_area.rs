@@ -504,13 +504,13 @@ mod tests {
         let run = |ends: &[u32]| {
             let mut stream =
                 TransferStream::<AreaAccumulator>::new(mosaic.clone(), &config).unwrap();
-            let whole = stream.blocks.pop().unwrap();
-            assert!(stream.blocks.is_empty() && whole.rows == (0..height));
+            let whole = stream.source.blocks.pop().unwrap();
+            assert!(stream.source.blocks.is_empty() && whole.rows == (0..height));
             // Cut the raster explicitly, independent of the planner's block size.
             let mut start = 0;
             for &end in ends {
                 let rows = start..end;
-                stream.blocks.push(Block {
+                stream.source.blocks.push(Block {
                     extent: raw_block_extent(&mosaic.tiles[0], &rows, &whole.cols),
                     last_of_tile: end == height,
                     rows,

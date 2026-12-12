@@ -6,10 +6,12 @@ mod edges;
 mod geometry;
 mod ground_area;
 mod planning;
+mod source;
 mod workers;
 pub use accumulators::{Filters, TransferAccumulator};
 pub(crate) use ground_area::ground_area_overlay;
 pub use ground_area::{scan_ground_area_categorical_overlay, scan_ground_area_overlay};
+pub use source::{TransferBlocks, TransferChunk};
 
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
@@ -33,6 +35,7 @@ use crate::scalar_ops::{
     grid_polygon_to_cells_wkb_into, ContainmentMode, PolygonToCellsError,
     POLYGON_TO_CELLS_MAX_CELLS,
 };
+use crate::source::ChunkSource;
 use cell_clip::{
     project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, OverlapClipper, SeamRun,
 };
@@ -43,10 +46,8 @@ use geometry::{
     to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, wraps_longitude, ProjectedRings,
 };
 use planning::{
-    interpolate_margins, interpolate_window_cols, pad_block_extent, partition_blocks,
-    plan_run_chunk_misses, plan_tile, prune_blocks_to_bbox, raw_block_extent, spawn_run_prefetcher,
-    widened_window_bytes, window_bytes_per_chunk_row, BlockLayout, BlockNeighbors, ColumnFloor,
-    PrefetchSettings, WindowCols,
+    pad_block_extent, partition_blocks, plan_tile, prune_blocks_to_bbox, raw_block_extent,
+    window_bytes_per_chunk_row, BlockNeighbors, ColumnFloor, WindowCols,
 };
 use workers::{
     clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
@@ -322,20 +323,8 @@ pub struct TransferStream<A: TransferAccumulator> {
     remapper: Option<Arc<CategoryRemapper>>,
     /// Bins of a binned histogram scan: a value's class is the index of its bin.
     histogram_bins: Option<Arc<crate::histogram::HistogramBins>>,
-    blocks: Vec<Block>,
-    /// Neighbor and completion lookups over `blocks`, built on first use.
-    block_layout: Option<BlockLayout>,
-    /// `horizon[i]`: the northernmost latitude any cell of blocks `i..` can reach.
-    horizon: Vec<f64>,
-    next_block: usize,
-    decode_workers: usize,
-    fetch_workers: usize,
-    prefetch_chunks: usize,
-    decode_budget_bytes: usize,
-    prefetcher: Option<PrefetchedChunkReader>,
-    prefetch_run_end: usize,
-    cache: ChunkCache,
-    cache_tile: usize,
+    /// The planned blocks, their windows and the bound on the blocks still unread.
+    source: TransferBlocks,
     /// Chunks read for interpolation samples outside a block's window.
     on_demand: OnDemandWindows,
     pending: Vec<HashMap<u64, Pending<A>, CellIdBuildHasher>>,
@@ -543,22 +532,23 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     raw_block_extent(&mosaic.tiles[block.tile], &block.rows, &block.cols);
             }
         }
-        let overlay = matches!(mode, TransferMode::Overlay { .. });
-        // Everything a later block can still emit lies south of this latitude.
-        let mut horizon = vec![f64::NEG_INFINITY; blocks.len() + 1];
-        for i in (0..blocks.len()).rev() {
-            let reach = match &blocks[i].extent {
-                Some(extent) => resolutions
-                    .iter()
-                    .map(|&res| {
-                        pad_block_extent(extent, grid, res, overlay)[3]
-                            + grid.spec().max_cell_radius_deg(res)
-                    })
-                    .fold(f64::NEG_INFINITY, f64::max),
-                None => f64::NEG_INFINITY,
-            };
-            horizon[i] = horizon[i + 1].max(reach);
-        }
+        let selection = BandSelection {
+            band: config.band,
+            nodata: config.custom_nodata,
+            // Classes are stored values; bins are in calibrated units.
+            apply_scale_offset: config.apply_scale_offset
+                && (!A::CATEGORICAL || histogram_bins.is_some()),
+        };
+        let source = TransferBlocks::new(
+            Arc::clone(&mosaic),
+            config,
+            mode,
+            sampling.clone(),
+            bands.clone(),
+            selection,
+            &resolutions,
+            blocks,
+        );
         Ok(Self {
             mosaic,
             grid,
@@ -568,13 +558,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             sampling,
             bands,
             overlap_parallelism: OverlapParallelism::from_workers(config.aggregation_workers)?,
-            selection: BandSelection {
-                band: config.band,
-                nodata: config.custom_nodata,
-                // Classes are stored values; bins are in calibrated units.
-                apply_scale_offset: config.apply_scale_offset
-                    && (!A::CATEGORICAL || histogram_bins.is_some()),
-            },
+            selection,
             emit_nodata: config.nodata_policy == NodataPolicy::Emit,
             bbox: config.bbox,
             track_quantiles: config.track_quantiles(),
@@ -602,18 +586,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             },
             remapper: config.remapper.clone(),
             histogram_bins,
-            blocks,
-            block_layout: None,
-            horizon,
-            next_block: 0,
-            decode_workers: config.decode_workers,
-            fetch_workers: config.fetch_workers,
-            prefetch_chunks: config.prefetch_chunks,
-            decode_budget_bytes: config.decode_budget_bytes,
-            prefetcher: None,
-            prefetch_run_end: 0,
-            cache: ChunkCache::default(),
-            cache_tile: usize::MAX,
+            source,
             on_demand: OnDemandWindows::new(config.profile.clone()),
             pending: (0..res_count)
                 .map(|_| HashMap::with_hasher(CellIdBuildHasher))
@@ -635,19 +608,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
         })
     }
 
-    /// The plan's neighbor and completion lookups, built once on first use (after any
-    /// test has finished editing `blocks`).
-    fn layout(&mut self) -> &BlockLayout {
-        if self
-            .block_layout
-            .as_ref()
-            .is_none_or(|l| l.row_floor.len() != self.blocks.len())
-        {
-            self.block_layout = Some(BlockLayout::new(&self.blocks));
-        }
-        self.block_layout.as_ref().expect("built above")
-    }
-
     /// Run a serialization step under this stream's `aggregation_workers` budget:
     /// `f` receives whether it may use Rayon, and runs on the dedicated pool when one
     /// is configured.
@@ -659,9 +619,14 @@ impl<A: TransferAccumulator> TransferStream<A> {
         }
     }
 
+    /// The stream's reader: its planned blocks and the bound on those not yet read.
+    pub fn source(&self) -> &TransferBlocks {
+        &self.source
+    }
+
     /// Whether every cell has been drained.
     pub fn is_finished(&self) -> bool {
-        self.next_block >= self.blocks.len() && self.output.is_empty()
+        self.source.is_exhausted() && self.output.is_empty()
     }
 
     /// Every cell not yet drained lies south of this latitude (`-inf` once finished).
@@ -670,7 +635,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             // Cells already built may lie north of the remaining blocks.
             return f64::INFINITY;
         }
-        self.horizon[self.next_block.min(self.blocks.len())]
+        self.source.unread_bound()
     }
 
     /// Cells whose position could not be taken through the raster's CRS.
@@ -682,7 +647,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
     /// every block is processed.
     pub fn advance_until_completed(&mut self, min_rows: usize) -> Result<()> {
         self.check_failed()?;
-        while self.output.len() < min_rows && self.next_block < self.blocks.len() {
+        while self.output.len() < min_rows && !self.source.is_exhausted() {
             self.process_next()?;
         }
         Ok(())
@@ -702,7 +667,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 drained += 1;
                 continue;
             }
-            if self.next_block >= self.blocks.len() {
+            if self.source.is_exhausted() {
                 break;
             }
             self.process_next()?;
@@ -717,17 +682,33 @@ impl<A: TransferAccumulator> TransferStream<A> {
         }
     }
 
-    /// Process the next block. A failure is latched: the block is already passed, so
-    /// resuming would silently drop its contribution.
+    /// Read and process the next block. A failure is latched: the block is already
+    /// passed, so resuming would silently drop its contribution.
     fn process_next(&mut self) -> Result<()> {
-        let block_idx = self.next_block;
-        let block = self.blocks[block_idx].clone();
-        self.next_block += 1;
-        let result = self.process(block_idx, &block);
-        if let Err(e) = &result {
+        use crate::run_profile::{Counter, Phase, PhaseTimer};
+        // The block's time, window reading included, is the transfer kernel's.
+        let timer = self.profile.as_ref().map(|_| PhaseTimer::start());
+        let outcome = match self.source.next_chunk() {
+            Ok(Some(chunk)) => {
+                let pixels = chunk.block.rows.len() as u64 * chunk.block.cols.len() as u64;
+                self.process_block(chunk).map(|()| pixels)
+            }
+            Ok(None) => Ok(0),
+            Err(e) => Err(e),
+        };
+        if let (Some(profile), Some(timer)) = (&self.profile, timer) {
+            timer.stop(profile, Phase::Kernel);
+            profile.count(Counter::Windows, 1);
+            profile.count(Counter::PixelsRead, *outcome.as_ref().unwrap_or(&0));
+            profile.peak(
+                Counter::PeakDecodedBytes,
+                self.source.decoded_bytes() as u64,
+            );
+        }
+        if let Err(e) = &outcome {
             self.failure = Some(e.to_string());
         }
-        result
+        outcome.map(|_| ())
     }
 
     fn record_failures(&mut self, failures: u64) -> Result<()> {
@@ -747,177 +728,55 @@ impl<A: TransferAccumulator> TransferStream<A> {
         Ok(())
     }
 
-    /// Read a window of `tile`, timed as decoding when no background prefetcher is running.
-    fn load_window(
-        &mut self,
-        tile: &TileDescriptor,
-        rows: Range<u32>,
-        cols: Range<u32>,
-        gap: Option<&Range<u32>>,
-    ) -> Result<RowWindow> {
-        use crate::run_profile::{Phase, PhaseTimer};
-        let window_timer = self.profile.as_ref().map(|_| PhaseTimer::start());
-        let decode_timer = self
-            .prefetcher
-            .is_none()
-            .then(|| self.profile.as_ref().map(|_| PhaseTimer::start()))
-            .flatten();
-        let window = RowWindow::load_bands_skipping(
-            tile,
-            &self.bands,
-            self.selection,
-            rows,
-            cols,
-            gap,
-            &mut self.cache,
-            self.prefetcher.as_ref(),
-            self.profile.as_deref(),
-        )?;
-        if let (Some(profile), Some(timer)) = (&self.profile, decode_timer) {
-            timer.stop(profile, Phase::Decode);
-        }
-        if let (Some(profile), Some(timer)) = (&self.profile, window_timer) {
-            timer.stop(profile, Phase::TransferWindowLoad);
-        }
-        Ok(window)
-    }
-
-    fn process(&mut self, block_idx: usize, block: &Block) -> Result<()> {
-        use crate::run_profile::{Counter, Phase, PhaseTimer};
-        let timer = self.profile.as_ref().map(|_| PhaseTimer::start());
-        let outcome = self.process_block(block_idx, block);
-        if let (Some(profile), Some(timer)) = (&self.profile, timer) {
-            // The block's time, window reading included, is the transfer kernel's.
-            timer.stop(profile, Phase::Kernel);
-            profile.count(Counter::Windows, 1);
-            profile.count(
-                Counter::PixelsRead,
-                block.rows.len() as u64 * block.cols.len() as u64,
-            );
-            profile.peak(
-                Counter::PeakDecodedBytes,
-                self.cache.decoded_bytes(self.prefetcher.as_ref()) as u64,
-            );
-        }
-        outcome
-    }
-
-    fn process_block(&mut self, block_idx: usize, block: &Block) -> Result<()> {
+    fn process_block(&mut self, chunk: TransferChunk) -> Result<()> {
+        let TransferChunk {
+            index: block_idx,
+            block,
+            window,
+            window_cols,
+        } = chunk;
+        let block = &block;
         let block_output_start = self.output.len();
-        if block_idx >= self.prefetch_run_end || self.cache_tile != block.tile {
-            self.cache.clear_and_recycle(self.prefetcher.as_ref());
-            self.prefetcher = None;
-            self.cache_tile = block.tile;
-            let run_end = block_idx
-                + self.blocks[block_idx..]
-                    .iter()
-                    .take_while(|b| b.tile == block.tile)
-                    .count();
-            let tile = &self.mosaic.tiles[block.tile];
-            let coarsest_res = self.resolutions.iter().copied().min().unwrap_or(0);
-            let (misses, blocks_covered, max_window_chunks) = plan_run_chunk_misses(
-                tile,
-                &self.blocks[block_idx..run_end],
-                &self.bands,
-                self.mode,
-                self.grid,
-                coarsest_res,
-                &self.sampling,
-            );
-            self.prefetch_run_end = block_idx + blocks_covered;
-            let chunk_width = tile.reader.chunk_layout.chunk_width.max(1);
-            let run_row_chunks = self.blocks[block_idx..self.prefetch_run_end]
-                .iter()
-                .map(|b| (b.cols.end.div_ceil(chunk_width) - b.cols.start / chunk_width) as usize)
-                .max()
-                .unwrap_or(tile.reader.chunk_layout.chunks_across as usize);
-            self.prefetcher = spawn_run_prefetcher(
-                tile,
-                misses,
-                max_window_chunks,
-                run_row_chunks,
-                &PrefetchSettings {
-                    decode_budget_bytes: self.decode_budget_bytes,
-                    resident_bytes: widened_window_bytes(tile, self.bands.len(), max_window_chunks),
-                    decode_workers: self.decode_workers,
-                    fetch_workers: self.fetch_workers,
-                    prefetch_chunks: self.prefetch_chunks,
-                    profile: self.profile.as_ref(),
-                    skip_all_nodata: supports_native_tiled_window(tile, self.bands.len())
-                        .then(|| self.selection.nodata.or(tile.reader.metadata.nodata)),
-                },
-            );
-        }
-        match &block.extent {
-            None if A::GROUND_AREA => return Err(ground_area::invalid_extent()),
-            None => self.record_failures(1)?,
-            Some(extent) => {
-                let mosaic = Arc::clone(&self.mosaic);
-                let tile = &mosaic.tiles[block.tile];
-                match self.mode {
-                    TransferMode::Interpolate(method) => {
-                        let coarsest_res = self.resolutions.iter().copied().min().unwrap_or(0);
-                        let (row_margin, col_margin) = interpolate_margins(
-                            tile,
-                            self.grid,
-                            coarsest_res,
-                            method,
-                            &self.sampling,
-                            self.bands.len(),
-                        );
-                        let rows = block.rows.start.saturating_sub(row_margin)
-                            ..block.rows.end.saturating_add(row_margin);
-                        let cols = interpolate_window_cols(tile, &block.cols, col_margin);
-                        let window =
-                            self.load_window(tile, rows, cols.cols.clone(), cols.gap.as_ref())?;
-                        for res_idx in 0..self.resolutions.len() {
-                            let res = self.resolutions[res_idx];
-                            let bbox = pad_block_extent(extent, self.grid, res, false);
-                            self.interpolate_block_for_res(
-                                res, block, bbox, &window, method, &cols,
-                            )?;
-                        }
-                        // Deferred windows end with the block, before the next window
-                        // waits for prefetched chunks their budget held back.
-                        self.on_demand.release(self.prefetcher.as_ref());
+        match (&block.extent, window) {
+            (None, _) if A::GROUND_AREA => return Err(ground_area::invalid_extent()),
+            (None, _) => self.record_failures(1)?,
+            (Some(extent), Some(window)) => match self.mode {
+                TransferMode::Interpolate(method) => {
+                    let cols = window_cols.expect("interpolate windows carry their columns");
+                    for res_idx in 0..self.resolutions.len() {
+                        let res = self.resolutions[res_idx];
+                        let bbox = pad_block_extent(extent, self.grid, res, false);
+                        self.interpolate_block_for_res(res, block, bbox, &window, method, &cols)?;
                     }
-                    TransferMode::Overlay {
-                        weighted,
-                        mass_preserve,
-                    } => {
-                        let window =
-                            self.load_window(tile, block.rows.clone(), block.cols.clone(), None)?;
-                        if let Some(finest_idx) = self.nested_rollup_finest {
-                            let res = self.resolutions[finest_idx];
-                            let bbox = pad_block_extent(extent, self.grid, res, true);
-                            self.overlay_block_for_res(
-                                finest_idx,
-                                block_idx,
-                                block,
-                                bbox,
-                                &window,
-                                weighted,
-                                mass_preserve,
-                            )?;
-                        } else {
-                            for res_idx in 0..self.resolutions.len() {
-                                let res = self.resolutions[res_idx];
-                                let bbox = pad_block_extent(extent, self.grid, res, true);
-                                self.overlay_block_for_res(
-                                    res_idx,
-                                    block_idx,
-                                    block,
-                                    bbox,
-                                    &window,
-                                    weighted,
-                                    mass_preserve,
-                                )?;
-                            }
-                        }
-                    }
-                    TransferMode::AssignCenters | TransferMode::Auto => {}
+                    // Deferred windows end with the block, before the next window
+                    // waits for prefetched chunks their budget held back.
+                    self.on_demand.release(self.source.prefetcher());
                 }
-            }
+                TransferMode::Overlay {
+                    weighted,
+                    mass_preserve,
+                } => {
+                    let finest = self.nested_rollup_finest;
+                    for res_idx in 0..self.resolutions.len() {
+                        if finest.is_some_and(|f| f != res_idx) {
+                            continue;
+                        }
+                        let res = self.resolutions[res_idx];
+                        let bbox = pad_block_extent(extent, self.grid, res, true);
+                        self.overlay_block_for_res(
+                            res_idx,
+                            block_idx,
+                            block,
+                            bbox,
+                            &window,
+                            weighted,
+                            mass_preserve,
+                        )?;
+                    }
+                }
+                TransferMode::AssignCenters | TransferMode::Auto => {}
+            },
+            (Some(_), None) => {}
         }
         if let Some(profile) = &self.profile {
             let pending_bytes: usize = self
@@ -1152,12 +1011,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
             ((window_rows.end - 1) / chunk_height - window_rows.start / chunk_height + 1) as usize
         };
         let budget = DeferredBudget {
-            prefetcher: self.prefetcher.as_ref(),
-            serial_bytes_left: self.decode_budget_bytes.saturating_sub(
+            prefetcher: self.source.prefetcher(),
+            serial_bytes_left: self.source.decode_budget_bytes.saturating_sub(
                 window_chunk_rows.saturating_mul(window_bytes_per_chunk_row(tile, bands.len())),
             ),
             main_tile: tile.tile_idx,
-            main_cache: &self.cache,
+            main_cache: self.source.cache(),
         };
         // Cells needing samples outside the window are read on demand, serially and in
         // cell order, so results do not depend on the worker count.
@@ -1242,7 +1101,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             left: any_left,
             right: any_right,
             overlaps: overlaps_other,
-        } = self.layout().neighbors[block_idx];
+        } = self.source.neighbors(block_idx);
         let resolution = self.resolutions[res_idx];
         let mosaic = Arc::clone(&self.mosaic);
         let tile = &mosaic.tiles[block.tile];
@@ -1956,25 +1815,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
 
     /// Move the cells no later pixel can reach from `pending` to the output.
     fn finish_cells(&mut self, block: &Block) {
-        let last_overall = self.next_block >= self.blocks.len();
-        let next_block = self.next_block;
-        let same_tile_next = self
-            .blocks
-            .get(next_block)
-            .is_some_and(|b| b.tile == block.tile);
-        let (end, col_floor) = if same_tile_next {
-            let layout = self.layout();
-            (
-                i64::from(layout.row_floor[next_block]),
-                layout.col_floor(next_block),
-            )
-        } else {
-            (i64::from(block.rows.end), None)
-        };
-        let floor = Completion {
-            rows: end,
-            cols: col_floor,
-        };
+        let (last_overall, floor) = self.source.completion(block);
         if let Some(finest_idx) = self.nested_rollup_finest {
             self.finish_resolution_cells(finest_idx, block, last_overall, &floor, true);
         }

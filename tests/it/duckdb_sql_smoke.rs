@@ -1605,3 +1605,189 @@ fn real_sql_v156_grid_files_follow_duckdb_file_access() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_point_functions_match_points_to_cells() {
+    use dggs_stream::core::columnar::ColumnArray;
+    use dggs_stream::core::grid::GridKind;
+    use dggs_stream::core::points::{PointAggregator, PointKind, Points, PointsConfig};
+    use std::collections::BTreeMap;
+
+    let duckdb = DuckDbHarness::new();
+    // Points around San Francisco with values, classes, weights and accuracy radii (some
+    // missing, so those points sit at their coordinate).
+    let n = 300;
+    let lons: Vec<f64> = (0..n).map(|i| -122.45 + (i % 17) as f64 * 0.0009).collect();
+    let lats: Vec<f64> = (0..n).map(|i| 37.78 + (i % 23) as f64 * 0.0007).collect();
+    let values: Vec<f64> = (0..n).map(|i| (i * 7 % 50) as f64 * 0.5).collect();
+    let classes: Vec<i64> = (0..n).map(|i| (i % 4) as i64 + 1).collect();
+    let weights: Vec<f64> = (0..n).map(|i| 1.0 + (i % 3) as f64).collect();
+    let accuracy: Vec<f64> = (0..n)
+        .map(|i| {
+            if i % 5 == 0 {
+                f64::NAN
+            } else {
+                20.0 + (i % 7) as f64 * 15.0
+            }
+        })
+        .collect();
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let a = if accuracy[i].is_nan() {
+                "NULL".to_string()
+            } else {
+                accuracy[i].to_string()
+            };
+            format!(
+                "({}, {}, {}, {}, {}, {a})",
+                lons[i], lats[i], values[i], classes[i], weights[i]
+            )
+        })
+        .collect();
+    let pts = format!(
+        "(SELECT * FROM (VALUES {}) t(lon, lat, v, cls, w, acc))",
+        rows.join(", ")
+    );
+
+    let core = |kind: PointKind| {
+        let mut config = PointsConfig::new(GridKind::H3, vec![9]);
+        config.kind = kind;
+        let mut agg = PointAggregator::new(config).unwrap();
+        agg.push(Points {
+            lons: &lons,
+            lats: &lats,
+            values: (kind == PointKind::Continuous).then_some(&values[..]),
+            classes: (kind == PointKind::Categorical).then_some(&classes[..]),
+            weights: Some(&weights),
+            accuracy: Some(&accuracy),
+        })
+        .unwrap();
+        agg.finish(None).unwrap()
+    };
+    let column = |batch: &dggs_stream::core::columnar::RecordBatch, name: &str| -> Vec<f64> {
+        match batch.column_by_name(name).unwrap() {
+            ColumnArray::Float64 { values, .. } => values.clone(),
+            ColumnArray::Int64 { values, .. } => values.iter().map(|&v| v as f64).collect(),
+            ColumnArray::UInt64 { values, .. } => values.iter().map(|&v| v as f64).collect(),
+            other => panic!("unexpected column type {:?}", other.data_type()),
+        }
+    };
+    let continuous = core(PointKind::Continuous);
+    let categorical = core(PointKind::Categorical);
+    let cells = |batch: &dggs_stream::core::columnar::RecordBatch| -> Vec<u64> {
+        match batch.column_by_name("h3_index").unwrap() {
+            ColumnArray::UInt64 { values, .. } => values.clone(),
+            other => panic!("unexpected cell column type {:?}", other.data_type()),
+        }
+    };
+    let mut expected: BTreeMap<u64, [f64; 4]> = BTreeMap::new();
+    for (k, cell) in cells(&continuous).into_iter().enumerate() {
+        let e = expected.entry(cell).or_default();
+        e[0] = column(&continuous, "count")[k];
+        e[1] = column(&continuous, "mean")[k];
+    }
+    for (k, cell) in cells(&categorical).into_iter().enumerate() {
+        let e = expected.entry(cell).or_default();
+        e[2] = column(&categorical, "majority_class")[k];
+        e[3] = column(&categorical, "total_count")[k];
+    }
+
+    // The same aggregation in SQL: unnest the shares, weight by fraction, group by cell.
+    let out = duckdb.query(&format!(
+        "SELECT cell, (st).count, (st).mean, (cs).majority_class, (cs).total_count \
+         FROM (SELECT s.cell AS cell, point_stats(v, w * s.fraction) st, \
+                      point_class_stats(cls, w * s.fraction) cs \
+               FROM {pts}, UNNEST(point_shares(lon, lat, 9, acc)) AS u(s) \
+               GROUP BY s.cell) ORDER BY 1"
+    ));
+    let got: Vec<(u64, Vec<f64>)> = out
+        .lines()
+        .map(|l| {
+            let mut fields = l.split(',').map(str::trim);
+            let cell = fields.next().unwrap().parse().unwrap();
+            (cell, fields.map(|v| v.parse().unwrap()).collect())
+        })
+        .collect();
+    assert_eq!(got.len(), expected.len(), "cells differ:\n{out}");
+    for ((got_cell, row), (cell, e)) in got.iter().zip(&expected) {
+        assert_eq!(got_cell, cell);
+        for k in 0..4 {
+            assert!(
+                (row[k] - e[k]).abs() <= 1e-9 * e[k].abs().max(1.0),
+                "cell {cell}: column {k} is {} in SQL, {} in core",
+                row[k],
+                e[k]
+            );
+        }
+    }
+
+    // Partial states merge with h3_merge_partials into the single aggregation.
+    let merged = duckdb.query(&format!(
+        "WITH p AS (SELECT s.cell, cls % 2 AS part, point_partial(v, w * s.fraction) ps \
+                    FROM {pts}, UNNEST(point_shares(lon, lat, 9, acc)) AS u(s) GROUP BY ALL), \
+              m AS (SELECT cell, h3_merge_partials(ps) st FROM p GROUP BY cell), \
+              d AS (SELECT s.cell, point_stats(v, w * s.fraction) st \
+                    FROM {pts}, UNNEST(point_shares(lon, lat, 9, acc)) AS u(s) GROUP BY ALL) \
+         SELECT count(*) = {} AND max(abs((m.st).mean - (d.st).mean)) < 1e-9 \
+                AND max(abs((m.st).count - (d.st).count)) < 1e-9 \
+         FROM m JOIN d USING (cell)",
+        expected.len()
+    ));
+    assert_eq!(merged.trim(), "true");
+
+    // Window frames reuse states across frames (DuckDB's segment tree): combining must
+    // leave each source intact, for the point aggregates and the partial merges alike.
+    let frames = duckdb.query(
+        "SELECT count(*) FILTER (WHERE c <> e OR k <> e) FROM ( \
+           SELECT (point_stats(1.0) OVER w).count c, \
+                  (point_class_stats(i % 3) OVER w).total_count k, count(*) OVER w e \
+           FROM range(500) t(i) \
+           WINDOW w AS (ORDER BY i ROWS BETWEEN 63 PRECEDING AND CURRENT ROW)); \
+         SELECT count(*) FILTER (WHERE c <> e) FROM ( \
+           SELECT (h3_merge_partials(p) OVER w).count c, count(*) OVER w e \
+           FROM (SELECT i, point_partial(1.0) OVER (ROWS CURRENT ROW) p \
+                 FROM range(500) t(i)) \
+           WINDOW w AS (ORDER BY i ROWS BETWEEN 63 PRECEDING AND CURRENT ROW))",
+    );
+    assert_eq!(frames.lines().collect::<Vec<_>>(), ["0", "0"]);
+
+    // Shares: a point at its coordinate is one cell of fraction 1; a spread point's
+    // fractions sum to 1; NULL inputs give NULL and invalid coordinates no shares.
+    let shares = duckdb.query(
+        "SELECT point_shares(-122.4, 37.8, 9)[1].fraction = 1 \
+                AND len(point_shares(-122.4, 37.8, 9)) = 1 \
+                AND abs(list_sum([s.fraction FOR s IN point_shares(-122.4, 37.8, 9, 400.0)]) - 1) < 1e-12 \
+                AND len(point_shares(-122.4, 37.8, 9, 400.0)) > 1 \
+                AND len(point_shares(-122.4, 37.8, 9, 400.0, 'h3', 'gaussian', 64)) > 1 \
+                AND len(point_shares(-122.4, 37.8, 12, 10.0, 's2')) >= 1 \
+                AND point_shares(-122.4, 37.8, 9, NULL)[1].fraction = 1 \
+                AND point_shares(NULL::DOUBLE, 37.8, 9) IS NULL \
+                AND len(point_shares(-122.4, 95.0, 9)) = 0 \
+                AND point_stats(NULL::DOUBLE) IS NULL",
+    );
+    assert_eq!(shares.trim(), "true");
+
+    let ext = quoted(&duckdb.extension);
+    for (sql, expected) in [
+        (
+            "SELECT point_shares(0, 0, 16)",
+            "resolution 16 is outside H3's range",
+        ),
+        (
+            "SELECT point_shares(0, 0, 5, 10.0, 'hex')",
+            "unknown grid 'hex'",
+        ),
+        (
+            "SELECT point_shares(0, 0, 5, 10.0, 'h3', 'square', 8)",
+            "unknown accuracy model 'square'",
+        ),
+        (
+            "SELECT point_shares(0, 0, 5, 10.0, 'h3', 'disk', 0)",
+            "samples must be",
+        ),
+    ] {
+        let err = try_query_cli(&duckdb.cli, &format!("LOAD {ext}; {sql}")).unwrap_err();
+        assert!(err.contains(expected), "expected {expected:?} in: {err}");
+    }
+}

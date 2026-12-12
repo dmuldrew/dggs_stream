@@ -35,7 +35,7 @@ pub use interp::{interpolate, Interpolation};
 pub(crate) use stream::ground_area_overlay;
 pub use stream::{
     scan_ground_area_categorical_overlay, scan_ground_area_overlay, TransferAccumulator,
-    TransferStream,
+    TransferBlocks, TransferChunk, TransferStream,
 };
 pub use window::RowWindow;
 
