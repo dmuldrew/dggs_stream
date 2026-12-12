@@ -87,6 +87,8 @@ fn print_help() {
           dggs-stream-cli ipc <input.tif> [options]        Stream binary Columnar IPC to stdout or -o <file>\n  \
           dggs-stream-cli jsonl <input.tif> [options]      Stream JSONEachRow (NDJSON) to stdout or -o <file>\n  \
           dggs-stream-cli polyfill <input.geojson|-> [--grid GRID] [-r R] [--containment MODE] [-o cells.jsonl]\n  \
+          dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
+          dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
@@ -149,6 +151,28 @@ fn print_help() {
           --partition-by-parent-res <R>  parquet: write a new Hive dataset by H3 parent at resolution R\n  \
           --cell-column <NAME>        parquet-to-pmtiles: cell column, integer or hex (default: grid-specific index,\n  \
           \x20                          h3_hex, h3, cell or hex, whichever comes first)\n\n\
+        Points (`points`, `point-shares`; Parquet, NDJSON, or NDJSON on stdin with -):\n  \
+          --lon, --lat <COL>         Coordinate columns, degrees (default: lon, lat)\n  \
+          --value <COL>              Value to aggregate (categorical: class codes); without it,\n                                     \
+                                     each point counts 1\n  \
+          --weight <COL>             Positive point weights\n  \
+          --accuracy <COL>           Accuracy radius in metres: spread the point over it\n  \
+          --accuracy-model <M>       disk (default) or gaussian (68% within the radius)\n  \
+          --accuracy-samples <N>     Samples a spread point is split into (default: 32)\n  \
+          --max-accuracy <M>         Skip points with a larger radius\n  \
+          --kind <K>                 continuous (default) or categorical\n  \
+          --quantiles <LIST>         Quantile columns (continuous), e.g. p50,p90\n  \
+          --min-count <N>            Drop cells with fewer (weighted) points\n  \
+          --time <COL>               Event time: TIMESTAMP/DATE, seconds, or RFC 3339 text\n  \
+          --window <SECONDS>         Tumbling event-time windows (needs --time); window_start\n                                     \
+                                     and window_end are epoch milliseconds\n  \
+          --allowed-lateness <SECONDS>  Keep windows open this long for late points;\n                                     \
+                                     later points are dropped and counted\n  \
+          --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \
+          --partial                  Add a partial_state column for `merge`\n  \
+          --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
+          --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
+          tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
           ipc --partition <SPEC|@FILE>   Scan one partition (adds a partial_state column)\n  \
@@ -215,6 +239,37 @@ fn main() {
         }),
         "polyfill" => dggs_stream_cli::polyfill::parse_args(rest)
             .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
+        "points" | "point-shares" => {
+            use dggs_stream_cli::points::{parse_args, run, PointCommand};
+            let command = if subcmd == "points" {
+                PointCommand::Cells
+            } else {
+                PointCommand::Shares
+            };
+            parse_args(command, rest).and_then(|(opts, out)| {
+                let summary = with_output(out, |w| run(&opts, w))?;
+                let mut notes = Vec::new();
+                if summary.skipped > 0 {
+                    notes.push(format!("skipped {} invalid", summary.skipped));
+                }
+                if summary.late > 0 {
+                    notes.push(format!("dropped {} late", summary.late));
+                }
+                if !notes.is_empty() {
+                    eprintln!(
+                        "dggs-stream-cli {subcmd}: {} of {} points: {}",
+                        notes.join(", "),
+                        summary.points + summary.skipped + summary.late,
+                        if summary.windows > 0 {
+                            format!("{} windows written", summary.windows)
+                        } else {
+                            format!("{} rows written", summary.rows)
+                        }
+                    );
+                }
+                Ok(summary.rows)
+            })
+        }
         "plan" => parse_plan_args(rest).and_then(|args| {
             let plan = plan_raster_partitions(
                 &args.input_path,

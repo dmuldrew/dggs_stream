@@ -47,7 +47,7 @@ use crate::raster::mosaic::MosaicReader;
 pub const PARTIAL_STATE_COLUMN: &str = "partial_state";
 
 /// Upper bound on one decoded partial state, guarding against corrupt input.
-const STATE_LIMIT: usize = 64 << 20;
+pub(super) const STATE_LIMIT: usize = 64 << 20;
 
 // -----------------------------------------------------------------------------------------
 // Scan support
@@ -387,7 +387,7 @@ const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
 ];
 
 /// A merged cell, boxed behind the pointer stored in DuckDB's aggregate state.
-trait MergeState: Sized {
+pub(super) trait MergeState: Sized {
     const FIELDS: &'static [(&'static str, DuckDBType)];
     fn decode(bytes: &[u8]) -> Result<Self>;
     fn merge(&mut self, other: &Self);
@@ -406,9 +406,9 @@ trait MergeState: Sized {
 
 /// A merged cell and the `decimals` its rows asked for, boxed behind the pointer stored
 /// in DuckDB's aggregate state.
-struct Merged<S> {
-    cell: S,
-    decimals: Option<u8>,
+pub(super) struct Merged<S> {
+    pub(super) cell: S,
+    pub(super) decimals: Option<u8>,
 }
 
 impl<S: MergeState> Merged<S> {
@@ -448,7 +448,7 @@ unsafe fn put_opt(v: duckdb_vector, row: usize, value: Option<f64>) {
 
 /// # Safety
 /// `v` must be a live, writable vector of `T` with capacity above `row`.
-unsafe fn put<T>(v: duckdb_vector, row: usize, value: T) {
+pub(super) unsafe fn put<T>(v: duckdb_vector, row: usize, value: T) {
     // SAFETY: caller contract.
     unsafe { *(duckdb_vector_get_data(v) as *mut T).add(row) = value };
 }
@@ -606,28 +606,28 @@ impl MergeState for CategoricalAreaAccumulator {
 }
 
 /// The pointer slot DuckDB allocates for each group's state.
-type Slot<S> = *mut *mut Merged<S>;
+pub(super) type Slot<S> = *mut *mut Merged<S>;
 
 /// Report a failure from an aggregate callback (errors and panics).
 ///
 /// # Safety
 /// `info` must be the function info DuckDB passed to the running callback.
-unsafe fn agg_guard(info: duckdb_function_info, body: impl FnOnce() -> Result<()>) {
+pub(super) unsafe fn agg_guard(info: duckdb_function_info, body: impl FnOnce() -> Result<()>) {
     let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(Ok(())) => return,
         Ok(Err(e)) => e.to_string(),
-        Err(_) => "panic in dggs_stream partial-state merge".to_string(),
+        Err(_) => "panic in a dggs_stream aggregate".to_string(),
     };
     let message = CString::new(message).unwrap_or_default();
     // SAFETY: `info` is live (caller contract); DuckDB copies the message.
     unsafe { duckdb_aggregate_function_set_error(info, message.as_ptr()) };
 }
 
-unsafe extern "C" fn state_size(_info: duckdb_function_info) -> idx_t {
+pub(super) unsafe extern "C" fn state_size(_info: duckdb_function_info) -> idx_t {
     size_of::<*mut c_void>() as idx_t
 }
 
-unsafe extern "C" fn state_init<S: MergeState>(
+pub(super) unsafe extern "C" fn state_init<S: MergeState>(
     _info: duckdb_function_info,
     state: duckdb_aggregate_state,
 ) {
@@ -635,7 +635,7 @@ unsafe extern "C" fn state_init<S: MergeState>(
     unsafe { *(state as Slot<S>) = std::ptr::null_mut() };
 }
 
-unsafe extern "C" fn state_destroy<S: MergeState>(
+pub(super) unsafe extern "C" fn state_destroy<S: MergeState>(
     states: *mut duckdb_aggregate_state,
     count: idx_t,
 ) {
@@ -708,7 +708,7 @@ unsafe extern "C" fn state_update<S: MergeState, const ROUNDED: bool>(
     }
 }
 
-unsafe extern "C" fn state_combine<S: MergeState>(
+pub(super) unsafe extern "C" fn state_combine<S: MergeState>(
     info: duckdb_function_info,
     source: *mut duckdb_aggregate_state,
     target: *mut duckdb_aggregate_state,
@@ -738,7 +738,7 @@ unsafe extern "C" fn state_combine<S: MergeState>(
     }
 }
 
-unsafe extern "C" fn state_finalize<S: MergeState>(
+pub(super) unsafe extern "C" fn state_finalize<S: MergeState>(
     info: duckdb_function_info,
     source: *mut duckdb_aggregate_state,
     result: duckdb_vector,

@@ -14,6 +14,7 @@ mod export;
 mod ground_area;
 mod merge;
 mod partition;
+pub mod points;
 pub mod polyfill;
 mod stream;
 

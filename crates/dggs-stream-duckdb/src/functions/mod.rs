@@ -46,6 +46,8 @@ pub mod parquet_table_function;
 pub mod partition_functions;
 /// Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
 pub mod pmtiles_table_function;
+/// Point functions: `point_shares` and the point aggregates (`point_stats`, ...).
+pub mod point_functions;
 /// Shared bind/init/scan driver for the raster aggregation table functions.
 pub(crate) mod raster_table;
 /// `raster_to_cells`: the grid- and kind-generic raster aggregation table function.
@@ -75,6 +77,8 @@ pub use parquet_table_function::register_parquet_table_function;
 pub use partition_functions::{register_merge_functions, register_plan_partitions_function};
 /// Registers the `h3_raster_to_pmtiles` DuckDB table function for direct PMTiles export.
 pub use pmtiles_table_function::register_pmtiles_table_function;
+/// Registers `point_shares` and the point aggregates.
+pub use point_functions::register_point_functions;
 /// Registers helper scalar functions (e.g. `h3_to_string`) with DuckDB.
 pub use scalar::register_scalar_functions;
 /// Registers the `dggs_stream` DuckDB table function for continuous raster aggregation.
