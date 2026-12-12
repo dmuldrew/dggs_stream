@@ -4,9 +4,10 @@
 //! Each cell keeps its open sessions, sorted by time and at least `gap` apart. A point's
 //! share of a cell joins the session it falls within `gap` of, extending it, and merges
 //! the next session into it when the two come within `gap`; otherwise it opens a session.
-//! A session closes once the source's bound, the negated watermark, passes its key
-//! ([`EventTimeWindows::key_of`] of its last point): every point still to come is at or
-//! after the watermark, so none can reach it.
+//! A session closes once the watermark reaches its end, its last point plus the gap (the
+//! integer form of the source's bound passing its key, [`EventTimeWindows::key_of`] of its
+//! last point): every point still to come is at or after the watermark, so none can reach
+//! it.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -26,8 +27,8 @@ pub(super) trait SessionStore: Send {
     /// Add a batch of [`EventTimeBatches`](crate::source::EventTimeBatches) in session
     /// mode: points with their `time`.
     fn push(&mut self, batch: &RecordBatch) -> Result<()>;
-    /// Close the sessions whose key is above `bound`.
-    fn close(&mut self, bound: f64);
+    /// Close the sessions ending (last point plus the gap) at or before `limit`.
+    fn close(&mut self, limit: i64);
     /// Take the closed sessions passing `min_count`, sorted by start, resolution and cell,
     /// as batches of about [`EMIT_ROWS`] cells (`projection` of the cell columns).
     fn take_closed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<SessionBatch>>;
@@ -129,9 +130,9 @@ impl<A: PointAcc> SessionCells<A> {
             .insert((list[j].last, slot, cell, list[j].first));
     }
 
-    fn close(&mut self, bound: f64) {
+    fn close(&mut self, limit: i64) {
         while let Some(&(last, slot, cell, first)) = self.closing.first() {
-            if self.windows.key_of(last) <= bound {
+            if self.windows.end_of(last) > limit {
                 break;
             }
             self.closing.pop_first();
@@ -263,8 +264,8 @@ impl<A: PointAcc> SessionStore for Sessions<A> {
         Ok(())
     }
 
-    fn close(&mut self, bound: f64) {
-        self.cells.close(bound);
+    fn close(&mut self, limit: i64) {
+        self.cells.close(limit);
     }
 
     fn take_closed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<SessionBatch>> {

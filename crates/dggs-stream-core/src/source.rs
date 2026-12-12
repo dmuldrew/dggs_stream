@@ -314,6 +314,11 @@ impl EventTimeWindows {
     }
 }
 
+/// Most rows [`EventTimeBatches`] returns in one chunk, plus the windows of the point that
+/// reaches it: a batch whose points fan out into more sliding windows than this is returned
+/// in several chunks, so memory does not grow with a batch's whole fan-out.
+pub const MAX_CHUNK_ROWS: usize = 1 << 20;
+
 /// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
 /// in arrival order, as a [`ChunkSource`] in event time. Each batch carries an Int64
 /// `time` column, in ticks of any unit (epoch milliseconds, say).
@@ -336,6 +341,10 @@ impl EventTimeWindows {
 pub struct EventTimeBatches<I> {
     batches: I,
     windows: EventTimeWindows,
+    /// An input batch only partly returned, and the first row not yet judged.
+    pending: Option<(RecordBatch, usize)>,
+    /// Rows per chunk, before the last point's windows ([`MAX_CHUNK_ROWS`]).
+    chunk_rows: usize,
     /// The latest time read; `None` before any.
     latest: Option<i64>,
     ended: bool,
@@ -348,6 +357,8 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
         Self {
             batches,
             windows,
+            pending: None,
+            chunk_rows: MAX_CHUNK_ROWS,
             latest: None,
             ended: false,
             late: 0,
@@ -363,6 +374,16 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
     pub fn watermark(&self) -> Option<i64> {
         self.latest
             .map(|t| t.saturating_sub(self.windows.allowed_lateness))
+    }
+
+    /// Whether the input has ended: every point has been returned.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_chunk_rows(&mut self, rows: usize) {
+        self.chunk_rows = rows;
     }
 
     /// Points dropped because their window had closed before they arrived.
@@ -384,9 +405,15 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
     }
 
     fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
-        let Some(batch) = self.batches.next().transpose()? else {
-            self.ended = true;
-            return Ok(None);
+        let (batch, from) = match self.pending.take() {
+            Some(pending) => pending,
+            None => match self.batches.next().transpose()? {
+                Some(batch) => (batch, 0),
+                None => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+            },
         };
         let Some(time_index) = batch.schema.index_of(TIME_COLUMN) else {
             return Err(DggsStreamError::InvalidParameter(format!(
@@ -400,9 +427,19 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             )));
         };
         let session = self.windows.is_session();
-        let mut keep = Vec::with_capacity(values.len());
-        let mut starts = Vec::with_capacity(values.len());
-        for (i, &t) in values.iter().enumerate() {
+        let rows = values.len();
+        let capacity = (rows - from).min(self.chunk_rows);
+        let mut keep = Vec::with_capacity(capacity);
+        let mut starts = Vec::with_capacity(if session { 0 } else { capacity });
+        // The first row left for the next chunk.
+        let mut next = rows;
+        for (i, &t) in values.iter().enumerate().skip(from) {
+            if keep.len() >= self.chunk_rows {
+                // The rest waits for the next call: the bound, the watermark of the points
+                // judged so far, already holds for every point not yet judged.
+                next = i;
+                break;
+            }
             if validity.as_ref().is_some_and(|v| !v[i]) {
                 self.untimed += 1;
                 continue;
@@ -430,7 +467,7 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             self.latest = Some(self.latest.map_or(t, |l| l.max(t)));
         }
         // Sliding windows can repeat a row, so compare indices rather than lengths.
-        let every_row = keep.len() == values.len() && keep.iter().enumerate().all(|(j, &i)| i == j);
+        let every_row = keep.len() == rows && keep.iter().enumerate().all(|(j, &i)| i == j);
         let mut fields = Vec::with_capacity(batch.schema.fields.len());
         let mut columns = Vec::with_capacity(batch.columns.len());
         for (index, (field, column)) in batch.schema.fields.iter().zip(&batch.columns).enumerate() {
@@ -451,14 +488,19 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                 validity: None,
             });
         }
-        RecordBatch::try_new(Arc::new(ColumnSchema::new(fields)), columns).map(Some)
+        let chunk = RecordBatch::try_new(Arc::new(ColumnSchema::new(fields)), columns)?;
+        if next < rows {
+            self.pending = Some((batch, next));
+        }
+        Ok(Some(chunk))
     }
 
     fn unread_bound(&self) -> f64 {
         if self.ended {
             return f64::NEG_INFINITY;
         }
-        // Every point still to come lies in a window ending after the watermark, whose
+        // Consumers that need exactness (a nanosecond watermark has more digits than an
+        // f64) compare `watermark()` and `ended()` instead. Every point still to come lies in a window ending after the watermark, whose
         // last tick is at or after it; or, for sessions, is at or after the watermark.
         self.watermark().map_or(f64::INFINITY, |w| -(w as f64))
     }

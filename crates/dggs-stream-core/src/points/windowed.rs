@@ -293,9 +293,7 @@ impl WindowedPointAggregator {
             return self.step_sessions(source, &picks, inner.as_deref());
         }
         loop {
-            if let Some(batch) =
-                self.drain_closed(source.unread_bound(), &picks, inner.as_deref())?
-            {
+            if let Some(batch) = self.drain_closed(close_limit(source), &picks, inner.as_deref())? {
                 self.emitted = true;
                 return Ok(Some(batch));
             }
@@ -329,7 +327,7 @@ impl WindowedPointAggregator {
                 Some(batch) => sessions.push(&batch)?,
                 None => self.input_ended = true,
             }
-            sessions.close(source.unread_bound());
+            sessions.close(close_limit(source));
             for (cells, starts, ends) in sessions.take_closed(inner)? {
                 self.queued
                     .push_back(with_window(cells, picks, &starts, &ends)?);
@@ -393,16 +391,16 @@ impl WindowedPointAggregator {
         Ok(())
     }
 
-    /// Emit the windows whose key is above `bound`, in time order.
+    /// Emit the windows ending at or before `limit` ([`close_limit`]), in time order.
     fn drain_closed(
         &mut self,
-        bound: f64,
+        limit: i64,
         picks: &[Pick],
         inner: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
         while let Some(mut entry) = self.open.first_entry() {
             let start = *entry.key();
-            if self.windows.key_of(start) <= bound {
+            if self.windows.end_of(start) > limit {
                 break;
             }
             let end = self.windows.end_of(start);
@@ -427,6 +425,19 @@ impl WindowedPointAggregator {
             self.windows_emitted += 1;
         }
         Ok(None)
+    }
+}
+
+/// Windows ending at or before this have closed: the source's watermark, `i64::MAX` once
+/// it has ended, `i64::MIN` before any point. This is the integer form of the source's
+/// bound (a window's key, its negated last tick, is above the negated watermark exactly
+/// when the window ends at or before the watermark), compared exactly: nanosecond times
+/// have more digits than an `f64`, so adjacent ticks can share one.
+fn close_limit<I: Iterator<Item = Result<RecordBatch>>>(source: &EventTimeBatches<I>) -> i64 {
+    if source.ended() {
+        i64::MAX
+    } else {
+        source.watermark().unwrap_or(i64::MIN)
     }
 }
 
@@ -860,6 +871,71 @@ mod tests {
         }
         totals.sort_by_key(|t| t.0);
         assert_eq!(totals, [(13, 2.0), (13, 2.0), (60, 1.0), (60, 1.0)]);
+    }
+
+    #[test]
+    fn wide_sliding_fan_out_is_returned_in_bounded_chunks() {
+        // 600 points, each in 512 windows, in one batch.
+        let rows: Vec<_> = (0..600)
+            .map(|i| {
+                (
+                    -122.4 + f64::from(i % 7) * 0.01,
+                    37.7,
+                    Some(i64::from(i)),
+                    1.0,
+                )
+            })
+            .collect();
+        let windows = EventTimeWindows::sliding(512, 1, 0).unwrap();
+        let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
+        source.set_chunk_rows(5_000);
+        let mut total = 0;
+        let mut chunks = 0;
+        while let Some(chunk) = source.next_chunk().unwrap() {
+            assert!(chunk.num_rows < 5_000 + 512, "{} rows", chunk.num_rows);
+            total += chunk.num_rows;
+            chunks += 1;
+        }
+        assert_eq!(total, 600 * 512);
+        assert!(chunks >= 60, "{chunks} chunks");
+        // The cells match an uncapped run.
+        let run_capped = |cap: usize| {
+            let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
+            source.set_chunk_rows(cap);
+            let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+            let mut out = Vec::new();
+            aggregator
+                .run(&mut source, None, |b| {
+                    out.push(b);
+                    Ok(())
+                })
+                .unwrap();
+            collect(&out)
+        };
+        assert_eq!(run_capped(5_000), run_capped(usize::MAX));
+    }
+
+    #[test]
+    fn nanosecond_boundaries_close_windows_and_sessions_exactly() {
+        // 2026-12-12 08:00 UTC in nanoseconds: its previous tick is the same f64.
+        let b: i64 = 1_797_062_400_000_000_000;
+        assert_eq!((b - 1) as f64, b as f64);
+        let at = |t: i64| batch(&[(-122.4, 37.7, Some(t), 1.0)]);
+        for windows in [
+            EventTimeWindows::sliding(60_000_000_000, 30_000_000_000, 0).unwrap(),
+            EventTimeWindows::session(10, 0).unwrap(),
+        ] {
+            // A live feed: two pings, then nothing (reading further would block).
+            let feed = [at(b - 10), at(b)]
+                .into_iter()
+                .chain(std::iter::from_fn(|| panic!("read past the pings")));
+            let mut source = EventTimeBatches::new(feed, windows);
+            let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+            let first = aggregator.next_output(&mut source, None).unwrap().unwrap();
+            let ends: std::collections::BTreeSet<_> =
+                collect(&[first]).keys().map(|k| k.1).collect();
+            assert_eq!(ends, [b].into(), "{windows:?}");
+        }
     }
 
     #[test]
