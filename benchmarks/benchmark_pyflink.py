@@ -28,8 +28,10 @@ Scenarios (`--scenarios`):
 
 Every engine uses the same watermark (latest time minus 10 s) and the same late-point rule,
 so each run's (window, cell) row count and total point count are compared, and a mismatch
-is flagged. Times are wall clock, end to end, including each Flink job's mini-cluster
-start-up: compare against the built-in floor to see what Python adds.
+is flagged. Times are wall clock, end to end: Flink jobs write their windows to a JSON file
+sink (read back afterwards, untimed), and each includes its mini-cluster start-up, so
+compare against the built-in floor to see what Python adds. An untimed warm-up job runs
+first, since the first job also starts the JVM gateway.
 
 Setup (PyFlink supports Python 3.9-3.12 and needs Java 11+):
 
@@ -56,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,8 +202,11 @@ def shares_udtf(resolutions, samples: int):
     return shares
 
 
-def run_flink(path: Path, variant: str, scenario: str, parallelism: int) -> dict:
-    """Run one Flink job and collect its rows: (rows, total points)."""
+def run_flink(path: Path, variant: str, scenario: str, parallelism: int, out: Path) -> dict:
+    """Run one Flink job into a JSON file sink, then read the files back for its rows and
+    total points. (Collecting results to the client with `execute().collect()` runs at
+    under a thousand rows a second, which would time the client rather than the job.)"""
+    shutil.rmtree(out, ignore_errors=True)
     t_env = flink_env(parallelism)
     sliding = scenario == "sliding"
     start = time.perf_counter()
@@ -232,19 +238,33 @@ def run_flink(path: Path, variant: str, scenario: str, parallelism: int) -> dict
             CREATE TEMPORARY VIEW src AS
             SELECT rowtime, speed, 9 AS res, {cell} AS cell, CAST(1 AS DOUBLE) AS w FROM pings"""
         )
-    query = f"""
-        SELECT window_start, res, cell, SUM(w) AS points,
-               SUM(w * speed) / SUM(w) AS mean_speed
+    t_env.execute_sql(
+        f"""
+        CREATE TABLE sink (
+            window_start STRING, res INT, cell BIGINT, points DOUBLE, mean_speed DOUBLE
+        ) WITH ('connector' = 'filesystem', 'path' = '{out}', 'format' = 'json')"""
+    )
+    t_env.execute_sql(
+        f"""
+        INSERT INTO sink
+        SELECT CAST(window_start AS STRING), res, cell, SUM(w),
+               SUM(w * speed) / SUM(w)
         FROM {window_clause('src', sliding)}
         WHERE cell IS NOT NULL
         GROUP BY window_start, window_end, res, cell"""
+    ).wait()
+    seconds = time.perf_counter() - start
     rows = 0
     points: dict = {}
-    with t_env.sql_query(query).execute().collect() as results:
-        for row in results:
-            rows += 1
-            points[row[1]] = points.get(row[1], 0.0) + float(row[3])
-    return {"seconds": time.perf_counter() - start, "rows": rows, "points": points}
+    for part in out.rglob("*"):
+        if not part.is_file() or part.name.startswith("."):
+            continue
+        with part.open() as f:
+            for line in f:
+                row = json.loads(line)
+                rows += 1
+                points[row["res"]] = points.get(row["res"], 0.0) + row["points"]
+    return {"seconds": seconds, "rows": rows, "points": points}
 
 
 # -- dggs_stream -------------------------------------------------------------------------
@@ -356,7 +376,7 @@ def main() -> None:
             print("warm-up: one small Flink job ...", file=sys.stderr, flush=True)
             warm = workdir / "warm-up.ndjson"
             write_pings(warm, 1_000, 5, spread=False)
-            run_flink(warm, "scalar", "plain", args.parallelism)
+            run_flink(warm, "scalar", "plain", args.parallelism, workdir / "warm-up-out")
         for scenario in args.scenarios.split(","):
             n = args.spread_points if scenario == "spread" else args.points
             path = workdir / f"pings-{scenario}.ndjson"
@@ -369,11 +389,12 @@ def main() -> None:
                     continue
                 if engine.startswith("flink-"):
                     variant = engine.removeprefix("flink-")
-                    fn = lambda: run_flink(path, variant, scenario, args.parallelism)  # noqa: E731
+                    out = workdir / f"flink-{scenario}-{variant}"
+                    fn = partial(run_flink, path, variant, scenario, args.parallelism, out)
                 elif engine == "python":
-                    fn = lambda: run_python(path, scenario)  # noqa: E731
+                    fn = partial(run_python, path, scenario)
                 else:
-                    fn = lambda: run_cli(args.cli, path, scenario, workdir)  # noqa: E731
+                    fn = partial(run_cli, args.cli, path, scenario, workdir)
                 print(f"{scenario}: {engine} ...", file=sys.stderr, flush=True)
                 r = best_of(args.runs, fn)
                 r.update(scenario=scenario, engine=engine, input_points=n)
