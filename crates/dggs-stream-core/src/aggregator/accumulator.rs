@@ -63,9 +63,10 @@ impl ContinuousAccumulator {
             return Self::default();
         }
         let exact = ExactWeight::from_weight(weight);
+        let weight = exact.to_f64();
         Self {
             sum: val * weight,
-            count: exact.to_f64(),
+            count: weight,
             weight: exact,
             min: val,
             max: val,
@@ -210,13 +211,14 @@ impl ContinuousAccumulator {
         if !is_valid_weight(weight) || !val.is_finite() {
             return;
         }
-        self.update_valid(val, weight, ExactWeight::from_weight(weight));
+        self.update_valid(val, ExactWeight::from_weight(weight));
     }
 
     /// [`Self::update_weighted`] for a finite `val` and a valid `weight` already
     /// converted to `exact`, so callers that also need the exact weight convert it once.
     #[inline(always)]
-    pub(crate) fn update_valid(&mut self, val: f64, weight: f64, exact: ExactWeight) {
+    pub(crate) fn update_valid(&mut self, val: f64, exact: ExactWeight) {
+        let weight = exact.to_f64();
         debug_assert!(is_valid_weight(weight) && val.is_finite());
         if let Some(ref mut q) = self.quantiles {
             q.update_exact(val, exact);
@@ -225,7 +227,7 @@ impl ContinuousAccumulator {
         if self.count == 0.0 {
             self.sum = val * weight;
             self.weight = exact;
-            self.count = exact.to_f64();
+            self.count = weight;
             self.min = val;
             self.max = val;
             self.m2 = 0.0;
@@ -416,6 +418,16 @@ impl ContinuousAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_weight_preserves_a_constant_value() {
+        let weight = 1.5 * crate::aggregator::exact::MIN_WEIGHT;
+        let mut stats = ContinuousAccumulator::new_weighted(1.0, weight);
+        assert_eq!(stats.sum / stats.count, 1.0);
+        stats.update_weighted(1.0, weight);
+        assert_eq!(stats.sum / stats.count, 1.0);
+        assert_eq!(stats.m2, 0.0);
+    }
 
     #[test]
     fn constructors_reject_the_same_invalid_inputs_as_updates() {

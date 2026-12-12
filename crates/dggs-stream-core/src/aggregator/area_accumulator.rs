@@ -68,7 +68,7 @@ impl AreaAccumulator {
             return Err(overflow());
         };
         self.pixel_count = pixels;
-        self.area_stats.update_valid(value, area, exact_area);
+        self.area_stats.update_valid(value, exact_area);
         Ok(())
     }
 
