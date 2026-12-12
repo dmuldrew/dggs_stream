@@ -1,0 +1,269 @@
+[
+  {
+    "seconds": 2.4701687879999668,
+    "rows": 14685,
+    "points": {
+      "9": 1000000.0
+    },
+    "all_seconds": [
+      3.737806070999966,
+      2.9456636589999903,
+      2.4701687879999668
+    ],
+    "scenario": "plain",
+    "engine": "flink-builtin",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 941,
+      "driver_mib": 134,
+      "jvm_mib": 808
+    }
+  },
+  {
+    "seconds": 9.739036380000016,
+    "rows": 129272,
+    "points": {
+      "9": 1000000.0
+    },
+    "all_seconds": [
+      10.941829111999994,
+      9.950538046999952,
+      9.739036380000016
+    ],
+    "scenario": "plain",
+    "engine": "flink-scalar",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 1142,
+      "driver_mib": 140,
+      "jvm_mib": 766,
+      "other_mib": 4,
+      "udf_workers_mib": 432
+    }
+  },
+  {
+    "seconds": 7.979363568999986,
+    "rows": 129272,
+    "points": {
+      "9": 1000000.0
+    },
+    "all_seconds": [
+      9.681835566000018,
+      8.200535238999976,
+      7.979363568999986
+    ],
+    "scenario": "plain",
+    "engine": "flink-pandas",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 1141,
+      "driver_mib": 143,
+      "jvm_mib": 763,
+      "other_mib": 4,
+      "udf_workers_mib": 432
+    }
+  },
+  {
+    "seconds": 0.5071443269999918,
+    "rows": 129272,
+    "points": {
+      "9": 1000000.0
+    },
+    "all_seconds": [
+      0.570657213000004,
+      0.5071443269999918,
+      0.5273959520000062
+    ],
+    "scenario": "plain",
+    "engine": "python",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 320,
+      "driver_mib": 320
+    }
+  },
+  {
+    "seconds": 0.5854070710000201,
+    "rows": 129272,
+    "points": {
+      "9": 1000000.0
+    },
+    "all_seconds": [
+      0.5854070710000201,
+      0.6302889419999929,
+      0.6838420269999688
+    ],
+    "scenario": "plain",
+    "engine": "cli",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 14,
+      "cli_mib": 14
+    }
+  },
+  {
+    "seconds": 13.074127913999973,
+    "rows": 70418,
+    "points": {
+      "7": 50000.0,
+      "9": 50000.0
+    },
+    "all_seconds": [
+      13.074127913999973,
+      13.282089872000029,
+      13.243421875000024
+    ],
+    "scenario": "spread",
+    "engine": "flink-udtf",
+    "input_points": 50000,
+    "memory": {
+      "peak_mib": 1130,
+      "driver_mib": 143,
+      "jvm_mib": 807,
+      "other_mib": 4,
+      "udf_workers_mib": 433
+    }
+  },
+  {
+    "seconds": 0.3974818720000144,
+    "rows": 70418,
+    "points": {
+      "7": 50000.0,
+      "9": 50000.0
+    },
+    "all_seconds": [
+      0.4191840419999835,
+      0.40737681500002054,
+      0.3974818720000144
+    ],
+    "scenario": "spread",
+    "engine": "python",
+    "input_points": 50000,
+    "memory": {
+      "peak_mib": 115,
+      "driver_mib": 115
+    }
+  },
+  {
+    "seconds": 0.4436850090000348,
+    "rows": 70418,
+    "points": {
+      "7": 50000.0,
+      "9": 50000.0
+    },
+    "all_seconds": [
+      0.4436850090000348,
+      0.4574086729999749,
+      0.4692151419999959
+    ],
+    "scenario": "spread",
+    "engine": "cli",
+    "input_points": 50000,
+    "memory": {
+      "peak_mib": 12,
+      "cli_mib": 12
+    }
+  },
+  {
+    "seconds": 2.3465911250000318,
+    "rows": 16845,
+    "points": {
+      "9": 10000000.0
+    },
+    "all_seconds": [
+      2.5445797910000465,
+      2.543653699999993,
+      2.3465911250000318
+    ],
+    "scenario": "sliding",
+    "engine": "flink-builtin",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 743,
+      "driver_mib": 134,
+      "jvm_mib": 610
+    }
+  },
+  {
+    "seconds": 9.215046402999974,
+    "rows": 150572,
+    "points": {
+      "9": 10000000.0
+    },
+    "all_seconds": [
+      10.229275589999986,
+      9.215046402999974,
+      9.958780423000007
+    ],
+    "scenario": "sliding",
+    "engine": "flink-scalar",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 1133,
+      "driver_mib": 140,
+      "jvm_mib": 873,
+      "other_mib": 4,
+      "udf_workers_mib": 433
+    }
+  },
+  {
+    "seconds": 7.651954471000067,
+    "rows": 150572,
+    "points": {
+      "9": 10000000.0
+    },
+    "all_seconds": [
+      7.894885999000053,
+      7.651954471000067,
+      8.505200668999919
+    ],
+    "scenario": "sliding",
+    "engine": "flink-pandas",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 1131,
+      "driver_mib": 143,
+      "jvm_mib": 887,
+      "other_mib": 4,
+      "udf_workers_mib": 432
+    }
+  },
+  {
+    "seconds": 0.6853178149999621,
+    "rows": 150572,
+    "points": {
+      "9": 10000000.0
+    },
+    "all_seconds": [
+      0.7415323489999537,
+      0.7118531279999161,
+      0.6853178149999621
+    ],
+    "scenario": "sliding",
+    "engine": "python",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 310,
+      "driver_mib": 310
+    }
+  },
+  {
+    "seconds": 0.7536006130000032,
+    "rows": 150572,
+    "points": {
+      "9": 10000000.0
+    },
+    "all_seconds": [
+      0.7536006130000032,
+      0.8356413820000625,
+      0.8629627200000414
+    ],
+    "scenario": "sliding",
+    "engine": "cli",
+    "input_points": 1000000,
+    "memory": {
+      "peak_mib": 17,
+      "cli_mib": 17
+    }
+  }
+]

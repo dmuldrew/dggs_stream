@@ -8,11 +8,14 @@
 //! the windows still open. With session windows each cell keeps its own open sessions
 //! (see the `session` module), which close and are emitted the same way.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::session::{new_store, SessionStore};
-use super::{PointAggregator, PointsConfig, WINDOW_COLUMN, WINDOW_END_COLUMN};
+use super::{
+    placed_points, read_batch, Indexer, PointAggregator, Points, PointsConfig, Share, TIME_COLUMN,
+    WINDOW_COLUMN, WINDOW_END_COLUMN, WINDOW_SHARES,
+};
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 use crate::source::{ChunkSource, EventTimeBatches, EventTimeWindows, EvictionKey};
@@ -51,6 +54,10 @@ pub struct WindowedPointAggregator {
     /// Each window's configuration: the scan's, with the budget shared by the windows
     /// that can be open at once.
     config: PointsConfig,
+    /// The configuration's resolutions sorted and deduplicated, and its spread pattern, as
+    /// [`PointAggregator`] indexes them: shares are indexed here once for all windows.
+    resolutions: Vec<u8>,
+    pattern: Vec<(f64, f64)>,
     windows: EventTimeWindows,
     open: BTreeMap<i64, PointAggregator>,
     /// Every window starting before this has been emitted (or is being emitted).
@@ -88,7 +95,13 @@ impl WindowedPointAggregator {
         let floor = config.resolutions.len() * 64 * 1024;
         config.aggregation_budget_bytes =
             (config.aggregation_budget_bytes / windows.max_open().max(1)).max(floor);
+        let mut resolutions = config.resolutions.clone();
+        resolutions.sort_unstable();
+        resolutions.dedup();
+        let pattern = config.accuracy.pattern();
         Ok(Self {
+            resolutions,
+            pattern,
             config,
             windows,
             open: BTreeMap::new(),
@@ -174,7 +187,7 @@ impl WindowedPointAggregator {
         if let Some(sessions) = &self.sessions {
             return sessions.points();
         }
-        self.points + self.open.values().map(PointAggregator::points).sum::<u64>()
+        self.points
     }
 
     /// Points skipped so far for an invalid coordinate, value or weight, or a radius above
@@ -184,11 +197,6 @@ impl WindowedPointAggregator {
             return sessions.skipped();
         }
         self.skipped
-            + self
-                .open
-                .values()
-                .map(PointAggregator::skipped)
-                .sum::<u64>()
     }
 
     /// The most cells open at once across windows (with sessions, the most sessions).
@@ -355,40 +363,114 @@ impl WindowedPointAggregator {
 
     /// Add a batch of [`EventTimeBatches`]: each point goes to its window's aggregator.
     fn push(&mut self, batch: &RecordBatch) -> Result<()> {
-        let Some(ColumnArray::Int64 { values: starts, .. }) = batch.column_by_name(WINDOW_COLUMN)
-        else {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "windowed point batches need an Int64 '{WINDOW_COLUMN}' column"
-            )));
+        let int = |name: &str| match batch.column_by_name(name) {
+            Some(ColumnArray::Int64 { values, .. }) => Ok(values.as_slice()),
+            _ => Err(DggsStreamError::InvalidParameter(format!(
+                "windowed point batches need an Int64 '{name}' column"
+            ))),
         };
-        let mut rows: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-        for (i, &start) in starts.iter().enumerate() {
-            rows.entry(start).or_default().push(i);
-        }
-        for (start, rows) in rows {
-            if start < self.closed_before && !self.open.contains_key(&start) {
-                return Err(DggsStreamError::InvalidParameter(format!(
-                    "a point of window {start} arrived after the window was emitted: the \
-                     source broke its bound"
-                )));
-            }
-            let aggregator = match self.open.entry(start) {
-                std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-                std::collections::btree_map::Entry::Vacant(v) => {
-                    v.insert(PointAggregator::new(self.config.clone())?)
-                }
-            };
-            if rows.len() == batch.num_rows {
-                aggregator.push_batch(batch)?;
-            } else {
-                let columns = batch.columns.iter().map(|c| c.take(&rows)).collect();
-                aggregator
-                    .push_batch(&RecordBatch::try_new(Arc::clone(&batch.schema), columns)?)?;
-            }
-        }
+        let (firsts, times) = (int(WINDOW_COLUMN)?, int(TIME_COLUMN)?);
+        let kind = self.config.kind;
+        let ((), dropped) = read_batch(batch, kind, |points, rows| {
+            self.add(points, rows, firsts, times)
+        })?;
+        self.skipped += dropped;
         let open: usize = self.open.values().map(PointAggregator::cell_count).sum();
         self.peak_open = self.peak_open.max(open);
         Ok(())
+    }
+
+    /// Index `points` once and add each point's shares to every window it goes to: from
+    /// its first open window (`firsts`) to the latest holding its time (`times`), indexed
+    /// by its batch row (`rows`, when null rows were dropped).
+    fn add(
+        &mut self,
+        points: Points<'_>,
+        rows: Option<&[usize]>,
+        firsts: &[i64],
+        times: &[i64],
+    ) -> Result<()> {
+        let points = points.checked(self.config.kind)?;
+        let max_accuracy = self.config.max_accuracy.unwrap_or(f64::INFINITY);
+        let valid = |i: usize| points.is_valid(i, max_accuracy);
+        let (size, slide) = self.windows.span();
+        // Shares are held once per window they go to, so index fewer points at a time.
+        let fan = usize::try_from((size - 1) / slide + 1).unwrap_or(usize::MAX);
+        let spread = points.accuracy.is_some();
+        let parallel = rayon::current_thread_index().is_none();
+        let window = self
+            .indexer()
+            .window_points((WINDOW_SHARES / fan).max(1), spread);
+        let n = points.lons.len();
+        let mut start = 0;
+        while start < n {
+            let end = (start + window).min(n);
+            let chunks = self.indexer().shares_in(
+                points.lons,
+                points.lats,
+                points.accuracy,
+                start..end,
+                &valid,
+                parallel,
+            );
+            let placed = placed_points(&chunks);
+            self.points += placed;
+            self.skipped += (end - start) as u64 - placed;
+            // Each window's shares, in point order. Points close in time go to the same
+            // windows, so the windows of the last point are reused while they last.
+            let mut groups: Vec<(i64, Vec<&Share>)> = Vec::new();
+            let mut group_of: HashMap<i64, usize> = HashMap::new();
+            let mut span: Option<(i64, i64)> = None;
+            let mut targets: Vec<usize> = Vec::new();
+            for share in chunks.iter().flatten() {
+                let row = rows.map_or(share.point, |r| r[share.point]);
+                let windows = (firsts[row], self.windows.start_of(times[row]));
+                if span != Some(windows) {
+                    span = Some(windows);
+                    targets.clear();
+                    let mut window_start = windows.0;
+                    while window_start <= windows.1 {
+                        targets.push(*group_of.entry(window_start).or_insert_with(|| {
+                            groups.push((window_start, Vec::new()));
+                            groups.len() - 1
+                        }));
+                        // The latest window may start at the last tick, past which none can.
+                        match window_start.checked_add(slide) {
+                            Some(start) => window_start = start,
+                            None => break,
+                        }
+                    }
+                }
+                for &k in &targets {
+                    groups[k].1.push(share);
+                }
+            }
+            for (window_start, shares) in groups {
+                if window_start < self.closed_before && !self.open.contains_key(&window_start) {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "a point of window {window_start} arrived after the window was \
+                         emitted: the source broke its bound"
+                    )));
+                }
+                let aggregator = match self.open.entry(window_start) {
+                    std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(PointAggregator::new(self.config.clone())?)
+                    }
+                };
+                aggregator.apply_shares(&points, shares)?;
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
+    fn indexer(&self) -> Indexer<'_> {
+        Indexer {
+            grid: self.config.grid,
+            resolutions: &self.resolutions,
+            pattern: &self.pattern,
+        }
     }
 
     /// Emit the windows ending at or before `limit` ([`close_limit`]), in time order.
@@ -418,8 +500,6 @@ impl WindowedPointAggregator {
                 }
             }
             let aggregator = entry.remove();
-            self.points += aggregator.points();
-            self.skipped += aggregator.skipped();
             self.spill_runs += aggregator.spill_run_count();
             self.spill_bytes += aggregator.spill_bytes_written();
             self.windows_emitted += 1;
@@ -875,29 +955,38 @@ mod tests {
 
     #[test]
     fn wide_sliding_fan_out_is_returned_in_bounded_chunks() {
-        // 600 points, each in 512 windows, in one batch.
+        // 600 points in 3 bursts far apart, each point in 10 windows, in one batch: one row
+        // each, in chunks of at most 50 window memberships, so 5 points.
         let rows: Vec<_> = (0..600)
             .map(|i| {
                 (
                     -122.4 + f64::from(i % 7) * 0.01,
                     37.7,
-                    Some(i64::from(i)),
+                    Some(i64::from(i / 200) * 1_000_000 + i64::from(i % 200)),
                     1.0,
                 )
             })
             .collect();
-        let windows = EventTimeWindows::sliding(512, 1, 0).unwrap();
+        let windows = EventTimeWindows::sliding(10, 1, 0).unwrap();
         let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
-        source.set_chunk_rows(5_000);
+        source.set_chunk_rows(50);
         let mut total = 0;
         let mut chunks = 0;
         while let Some(chunk) = source.next_chunk().unwrap() {
-            assert!(chunk.num_rows < 5_000 + 512, "{} rows", chunk.num_rows);
+            assert_eq!(chunk.num_rows, 5);
             total += chunk.num_rows;
             chunks += 1;
         }
-        assert_eq!(total, 600 * 512);
-        assert!(chunks >= 60, "{chunks} chunks");
+        assert_eq!((total, chunks), (600, 120));
+        // A point in more windows than the cap is a chunk of its own.
+        let wide = EventTimeWindows::sliding(512, 1, 0).unwrap();
+        let mut source = EventTimeBatches::new(std::iter::once(batch(&rows[..20])), wide);
+        source.set_chunk_rows(50);
+        let mut sizes = Vec::new();
+        while let Some(chunk) = source.next_chunk().unwrap() {
+            sizes.push(chunk.num_rows);
+        }
+        assert_eq!(sizes, vec![1; 20]);
         // The cells match an uncapped run.
         let run_capped = |cap: usize| {
             let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
@@ -912,7 +1001,30 @@ mod tests {
                 .unwrap();
             collect(&out)
         };
-        assert_eq!(run_capped(5_000), run_capped(usize::MAX));
+        assert_eq!(run_capped(50), run_capped(usize::MAX));
+    }
+
+    #[test]
+    fn a_point_at_the_last_tick_is_aggregated() {
+        for windows in [
+            EventTimeWindows::new(1, 0).unwrap(),
+            EventTimeWindows::sliding(4, 2, 0).unwrap(),
+        ] {
+            let mut source = EventTimeBatches::new(
+                std::iter::once(batch(&[(-122.4, 37.7, Some(i64::MAX), 1.0)])),
+                windows,
+            );
+            let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+            let mut rows = 0;
+            aggregator
+                .run(&mut source, None, |b| {
+                    rows += b.num_rows;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(rows >= 1);
+            assert_eq!(aggregator.points(), 1);
+        }
     }
 
     #[test]

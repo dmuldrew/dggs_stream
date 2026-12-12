@@ -16,11 +16,12 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::Range;
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
 use dggs_stream_core::columnar::ipc::write_ipc_stream;
-use dggs_stream_core::columnar::json::row_json_object;
+use dggs_stream_core::columnar::json::write_jsonl_batch;
 use dggs_stream_core::columnar::{
     ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
 };
@@ -36,6 +37,9 @@ use dggs_stream_core::source::{EventTimeBatches, EventTimeWindows, PointBatches,
 use parquet::basic::{ConvertedType, LogicalType, TimeUnit, Type as PhysicalType};
 use parquet::column::reader::ColumnReader;
 use parquet::file::reader::{FileReader, SerializedFileReader};
+use rayon::prelude::*;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::StreamOutputFormat;
@@ -482,6 +486,21 @@ impl Builder {
         }
     }
 
+    /// Add the values of `other`, a builder for the same target.
+    fn append(&mut self, other: Self) {
+        match (self, other) {
+            (Self::Float(values, valid), Self::Float(more, more_valid)) => {
+                values.extend(more);
+                valid.extend(more_valid);
+            }
+            (Self::Int(values, valid), Self::Int(more, more_valid)) => {
+                values.extend(more);
+                valid.extend(more_valid);
+            }
+            _ => unreachable!("builders for one column share a target"),
+        }
+    }
+
     fn finish(self) -> ColumnArray {
         let validity = |valid: Vec<bool>| (!valid.iter().all(|&v| v)).then_some(valid);
         match self {
@@ -534,7 +553,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// offset means UTC) as epoch milliseconds.
 pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     let b = text.trim().as_bytes();
-    let digits = |range: std::ops::Range<usize>| -> Option<i64> {
+    let digits = |range: Range<usize>| -> Option<i64> {
         let part = b.get(range)?;
         if part.is_empty() || !part.iter().all(u8::is_ascii_digit) {
             return None;
@@ -602,58 +621,281 @@ pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     Some(seconds * TICKS_PER_SECOND + millis)
 }
 
+/// An NDJSON value read for a wanted column. A missing key and `null` are both
+/// [`Field::Missing`], as a lookup that skips nulls finds them.
+#[derive(Debug, Clone, Default)]
+enum Field {
+    #[default]
+    Missing,
+    Number(serde_json::Number),
+    String(String),
+    /// A boolean, array or object: never a valid point value.
+    Other,
+}
+
+impl Field {
+    fn of(value: Option<&Value>) -> Self {
+        match value {
+            None | Some(Value::Null) => Self::Missing,
+            Some(Value::Number(n)) => Self::Number(n.clone()),
+            Some(Value::String(s)) => Self::String(s.clone()),
+            Some(_) => Self::Other,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct FieldVisitor;
+        impl<'de> Visitor<'de> for FieldVisitor {
+            type Value = Field;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Field, E> {
+                Ok(Field::Missing)
+            }
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<Field, E> {
+                Ok(Field::Other)
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<Field, E> {
+                Ok(Field::Number(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<Field, E> {
+                Ok(Field::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<Field, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Field::Other, Field::Number))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Field, E> {
+                Ok(Field::String(v.to_owned()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Field, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Field::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Field, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Field::Other)
+            }
+        }
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+/// Reads one NDJSON object into `fields`, one per wanted column, without building the
+/// whole object: other keys are skipped unparsed. A key given twice keeps its last value,
+/// as `serde_json` does. Anything but an object is an error.
+struct RowSeed<'a> {
+    wanted: &'a [Wanted],
+    fields: &'a mut [Field],
+}
+
+/// Which wanted columns (a bit each) read a key.
+struct KeySeed<'a>(&'a [Wanted]);
+
+impl<'de> DeserializeSeed<'de> for KeySeed<'_> {
+    type Value = u64;
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<u64, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for KeySeed<'_> {
+    type Value = u64;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_str<E>(self, key: &str) -> std::result::Result<u64, E> {
+        Ok(self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.source == key)
+            .fold(0, |mask, (i, _)| mask | 1 << i))
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for RowSeed<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RowSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+        while let Some(mask) = map.next_key_seed(KeySeed(self.wanted))? {
+            if mask == 0 {
+                map.next_value::<IgnoredAny>()?;
+                continue;
+            }
+            let field: Field = map.next_value()?;
+            for (i, slot) in self.fields.iter_mut().enumerate() {
+                if mask & 1 << i != 0 {
+                    *slot = field.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// NDJSON lines read into one batch, parsed a chunk at a time on several threads.
+const NDJSON_CHUNK_LINES: usize = 4096;
+
 /// NDJSON points, one object per line, read in batches of what has arrived.
 struct NdjsonPoints {
     reader: BufReader<Box<dyn Read>>,
     wanted: Vec<Wanted>,
-    line: String,
+    /// The lines of the batch being read, end to end.
+    text: Vec<u8>,
+    /// Each non-blank line of the batch: where it is in `text` (trimmed), and its number.
+    lines: Vec<(Range<usize>, u64)>,
     line_number: u64,
     done: bool,
 }
 
-impl NdjsonPoints {
-    fn push_row(&self, builders: &mut [Builder], row: &Value) -> Result<()> {
-        let object = row.as_object().ok_or_else(|| {
+/// Add one point's `fields` (from NDJSON line `line_number`) to `builders`.
+fn push_fields(
+    wanted: &[Wanted],
+    builders: &mut [Builder],
+    fields: &[Field],
+    line_number: u64,
+) -> Result<()> {
+    for ((w, builder), field) in wanted.iter().zip(builders.iter_mut()).zip(fields) {
+        let bad = || {
             invalid(format!(
-                "NDJSON line {} is not a JSON object",
-                self.line_number
+                "NDJSON line {line_number}: '{}' must be {}",
+                w.source,
+                if w.target == Target::Time {
+                    "a number of seconds or an RFC 3339 string"
+                } else {
+                    "a number"
+                }
             ))
-        })?;
-        for (w, builder) in self.wanted.iter().zip(builders.iter_mut()) {
-            let value = object.get(&w.source).filter(|v| !v.is_null());
-            let bad = || {
-                invalid(format!(
-                    "NDJSON line {}: '{}' must be {}",
-                    self.line_number,
-                    w.source,
-                    if w.target == Target::Time {
-                        "a number of seconds or an RFC 3339 string"
-                    } else {
-                        "a number"
-                    }
-                ))
-            };
-            match (w.target, value) {
-                (_, None) => builder.push_float(None),
-                (Target::Time, Some(Value::String(s))) => {
-                    builder.push_int(Some(parse_rfc3339_ms(s).ok_or_else(bad)?))
-                }
-                (Target::Time, Some(Value::Number(n))) => {
-                    let ms = match n.as_i64() {
-                        Some(s) => s.checked_mul(TICKS_PER_SECOND),
-                        None => n
-                            .as_f64()
-                            .map(|s| (s * TICKS_PER_SECOND as f64).floor())
-                            .filter(|ms| ms.abs() < 9.0e15)
-                            .map(|ms| ms as i64),
-                    };
-                    builder.push_int(Some(ms.ok_or_else(bad)?))
-                }
-                (Target::Class, Some(Value::Number(n))) if n.as_i64().is_some() => {
-                    builder.push_int(n.as_i64())
-                }
-                (_, Some(Value::Number(n))) => builder.push_float(n.as_f64()),
-                (_, Some(_)) => return Err(bad()),
+        };
+        match (w.target, field) {
+            (_, Field::Missing) => builder.push_float(None),
+            (Target::Time, Field::String(s)) => {
+                builder.push_int(Some(parse_rfc3339_ms(s).ok_or_else(bad)?))
+            }
+            (Target::Time, Field::Number(n)) => {
+                let ms = match n.as_i64() {
+                    Some(s) => s.checked_mul(TICKS_PER_SECOND),
+                    None => n
+                        .as_f64()
+                        .map(|s| (s * TICKS_PER_SECOND as f64).floor())
+                        .filter(|ms| ms.abs() < 9.0e15)
+                        .map(|ms| ms as i64),
+                };
+                builder.push_int(Some(ms.ok_or_else(bad)?))
+            }
+            (Target::Class, Field::Number(n)) if n.as_i64().is_some() => {
+                builder.push_int(n.as_i64())
+            }
+            (_, Field::Number(n)) => builder.push_float(n.as_f64()),
+            (_, Field::String(_) | Field::Other) => return Err(bad()),
+        }
+    }
+    Ok(())
+}
+
+/// Read NDJSON line `line_number` into `fields`, one per wanted column.
+fn read_fields(
+    wanted: &[Wanted],
+    fields: &mut [Field],
+    text: &str,
+    line_number: u64,
+) -> Result<()> {
+    fields.fill(Field::Missing);
+    let mut de = serde_json::Deserializer::from_str(text);
+    let read = RowSeed { wanted, fields }
+        .deserialize(&mut de)
+        .and_then(|()| de.end());
+    if read.is_ok() {
+        return Ok(());
+    }
+    // Not an object of the expected shape: read it as any JSON value, for the same error
+    // (or the same values) as reading the whole row would give.
+    let row: Value = serde_json::from_str(text)
+        .map_err(|e| invalid(format!("NDJSON line {line_number}: {e}")))?;
+    let object = row
+        .as_object()
+        .ok_or_else(|| invalid(format!("NDJSON line {line_number} is not a JSON object")))?;
+    for (w, field) in wanted.iter().zip(fields.iter_mut()) {
+        *field = Field::of(object.get(&w.source));
+    }
+    Ok(())
+}
+
+/// Convert the NDJSON lines of `chunk`, in `text`, to columns.
+fn parse_lines(
+    wanted: &[Wanted],
+    text: &[u8],
+    chunk: &[(Range<usize>, u64)],
+) -> Result<Vec<Builder>> {
+    let mut builders: Vec<Builder> = wanted
+        .iter()
+        .map(|w| Builder::new(w.target, chunk.len()))
+        .collect();
+    let mut fields = vec![Field::Missing; wanted.len()];
+    for (range, line_number) in chunk {
+        // Every line was checked to be UTF-8 as it was read.
+        let text = std::str::from_utf8(&text[range.clone()])
+            .map_err(|e| invalid(format!("NDJSON line {line_number}: {e}")))?;
+        read_fields(wanted, &mut fields, text, *line_number)?;
+        push_fields(wanted, &mut builders, &fields, *line_number)?;
+    }
+    Ok(builders)
+}
+
+impl NdjsonPoints {
+    /// Read the lines of the next batch into `text` and `lines`: up to [`BATCH_ROWS`]
+    /// non-blank lines, or fewer once no complete line is buffered.
+    fn read_lines(&mut self) -> Result<()> {
+        self.text.clear();
+        self.lines.clear();
+        loop {
+            let start = self.text.len();
+            if self.reader.read_until(b'\n', &mut self.text)? == 0 {
+                self.done = true;
+                break;
+            }
+            self.line_number += 1;
+            let line = std::str::from_utf8(&self.text[start..]).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )
+            })?;
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                let offset = start + (trimmed.as_ptr() as usize - line.as_ptr() as usize);
+                self.lines
+                    .push((offset..offset + trimmed.len(), self.line_number));
+            }
+            // Hand over what has arrived rather than wait for more: once no complete line
+            // is buffered, the next read may block (a partial line stays buffered).
+            let rows = self.lines.len();
+            if rows >= BATCH_ROWS || (rows > 0 && !self.reader.buffer().contains(&b'\n')) {
+                break;
             }
         }
         Ok(())
@@ -663,34 +905,22 @@ impl NdjsonPoints {
         if self.done {
             return Ok(None);
         }
-        let mut builders: Vec<Builder> = self
-            .wanted
-            .iter()
-            .map(|w| Builder::new(w.target, 1024))
-            .collect();
-        let mut rows = 0;
-        loop {
-            self.line.clear();
-            if self.reader.read_line(&mut self.line)? == 0 {
-                self.done = true;
-                break;
-            }
-            self.line_number += 1;
-            let text = self.line.trim();
-            if !text.is_empty() {
-                let row: Value = serde_json::from_str(text)
-                    .map_err(|e| invalid(format!("NDJSON line {}: {e}", self.line_number)))?;
-                self.push_row(&mut builders, &row)?;
-                rows += 1;
-            }
-            // Hand over what has arrived rather than wait for more: once no complete line
-            // is buffered, the next read may block (a partial line stays buffered).
-            if rows >= BATCH_ROWS || (rows > 0 && !self.reader.buffer().contains(&b'\n')) {
-                break;
-            }
-        }
-        if rows == 0 {
+        self.read_lines()?;
+        if self.lines.is_empty() {
             return Ok(None);
+        }
+        // The first error in line order is the one reported.
+        let mut chunks = self
+            .lines
+            .par_chunks(NDJSON_CHUNK_LINES)
+            .map(|chunk| parse_lines(&self.wanted, &self.text, chunk))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter();
+        let mut builders = chunks.next().unwrap_or_default();
+        for chunk in chunks {
+            for (builder, part) in builders.iter_mut().zip(chunk) {
+                builder.append(part);
+            }
         }
         batch_of(&self.wanted, builders).map(Some)
     }
@@ -1009,7 +1239,8 @@ fn open_input(opts: &Options) -> Result<PointInput> {
         PointInput::Ndjson(NdjsonPoints {
             reader,
             wanted: wanted.clone(),
-            line: String::new(),
+            text: Vec::new(),
+            lines: Vec::new(),
             line_number: 0,
             done: false,
         })
@@ -1069,11 +1300,7 @@ fn write_batches(
         StreamOutputFormat::Jsonl => {
             let mut rows = 0;
             while let Some(batch) = next()? {
-                for row in 0..batch.num_rows {
-                    serde_json::to_writer(&mut *writer, &row_json_object(&batch, row))
-                        .map_err(|e| DggsStreamError::StreamFailed(e.to_string()))?;
-                    writer.write_all(b"\n")?;
-                }
+                write_jsonl_batch(writer, &batch)?;
                 rows += batch.num_rows;
                 writer.flush()?;
             }
@@ -1604,13 +1831,157 @@ mod tests {
                 b"{\"lon\": 1, \"lat\": 2}\n{\"lon\": 3, \"lat\": 4}\n{\"lon\": 5,",
             ]))),
             wanted,
-            line: String::new(),
+            text: Vec::new(),
+            lines: Vec::new(),
             line_number: 0,
             done: false,
         };
         // Two complete lines come out without reading again for the rest of the third.
         assert_eq!(points.next_batch().unwrap().unwrap().num_rows, 2);
         assert!(points.next_batch().is_err());
+    }
+
+    /// Every batch of `input`, read as NDJSON points with `wanted` columns.
+    fn read_ndjson(wanted: &[Wanted], input: &str) -> Result<Vec<RecordBatch>> {
+        let mut points = NdjsonPoints {
+            reader: BufReader::new(Box::new(io::Cursor::new(input.as_bytes().to_vec()))),
+            wanted: wanted.to_vec(),
+            text: Vec::new(),
+            lines: Vec::new(),
+            line_number: 0,
+            done: false,
+        };
+        std::iter::from_fn(|| points.next_batch().transpose()).collect()
+    }
+
+    /// `input` read line by line through whole `serde_json` values.
+    fn read_ndjson_values(wanted: &[Wanted], input: &str) -> Result<RecordBatch> {
+        let mut builders: Vec<Builder> = wanted.iter().map(|w| Builder::new(w.target, 0)).collect();
+        for (index, line) in input.lines().enumerate() {
+            let line_number = index as u64 + 1;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let row: Value = serde_json::from_str(line)
+                .map_err(|e| invalid(format!("NDJSON line {line_number}: {e}")))?;
+            let object = row.as_object().ok_or_else(|| {
+                invalid(format!("NDJSON line {line_number} is not a JSON object"))
+            })?;
+            let fields: Vec<Field> = wanted
+                .iter()
+                .map(|w| Field::of(object.get(&w.source)))
+                .collect();
+            push_fields(wanted, &mut builders, &fields, line_number)?;
+        }
+        batch_of(wanted, builders)
+    }
+
+    #[test]
+    fn ndjson_reads_only_the_wanted_keys_as_whole_values_would() {
+        let wanted = |source: [&str; 5]| -> Vec<Wanted> {
+            [
+                LON_COLUMN,
+                LAT_COLUMN,
+                VALUE_COLUMN,
+                WEIGHT_COLUMN,
+                TIME_COLUMN,
+            ]
+            .into_iter()
+            .zip(source)
+            .zip([
+                Target::Float,
+                Target::Float,
+                Target::Class,
+                Target::Float,
+                Target::Time,
+            ])
+            .map(|((name, source), target)| Wanted {
+                source: source.into(),
+                name,
+                target,
+            })
+            .collect()
+        };
+        // The value and the weight read the same key.
+        let wanted = wanted(["lon", "lat", "v", "v", "t"]);
+        let line = |i: usize| {
+            match i % 9 {
+            0 => format!(r#"{{"lon": {i}.5, "lat": -{i}, "v": {i}, "t": {i}.25}}"#),
+            1 => format!(
+                r#"{{"l\u006fn": 1e-3, "lat": 2, "v": 2.6, "t": "2024-05-01T12:00:0{}Z"}}"#,
+                i % 10
+            ),
+            2 => format!(r#"{{"lon": 1, "lon": {i}, "lat": null, "v": null, "t": {i}}}"#),
+            3 => format!(
+                r#"{{"extra": {{"lon": [1, {{"v": 9}}], "s": "x\"y"}}, "lon": 3, "lat": 4, "t": -{i}}}"#
+            ),
+            4 => r#"  {"lat": 18446744073709551615, "v": -9223372036854775808, "lon": -0, "t": 1.7e9}  "#.into(),
+            5 => "   ".into(),
+            6 => format!(r#"{{"lon": 5, "lat": 6, "v": 7, "lon": null, "t": {i}000}}"#),
+            7 => "{}".into(),
+            _ => r#"{"t": 0, "v": 1, "flag": true, "list": [], "lon": 1.0000000000000002, "lat": 2}"#.into(),
+        }
+        };
+        // Enough lines for several batches, each parsed in several chunks.
+        let input: String = (0..2 * BATCH_ROWS + 1234).map(|i| line(i) + "\n").collect();
+        let batches = read_ndjson(&wanted, &input).unwrap();
+        assert!(batches.len() >= 2);
+        let expected = read_ndjson_values(&wanted, &input).unwrap();
+        let mut start = 0;
+        for batch in &batches {
+            let part = expected.slice(start, batch.num_rows);
+            for (got, want) in batch.columns.iter().zip(&part.columns) {
+                assert_eq!(format!("{got:?}"), format!("{want:?}"));
+            }
+            start += batch.num_rows;
+        }
+        assert_eq!(start, expected.num_rows);
+    }
+
+    #[test]
+    fn ndjson_reports_the_first_bad_line() {
+        let wanted = vec![
+            Wanted {
+                source: "lon".into(),
+                name: LON_COLUMN,
+                target: Target::Float,
+            },
+            Wanted {
+                source: "lat".into(),
+                name: LAT_COLUMN,
+                target: Target::Float,
+            },
+        ];
+        let good = r#"{"lon": 1, "lat": 2}"#;
+        for (bad, message) in [
+            ("[1, 2]", "NDJSON line 10001 is not a JSON object"),
+            ("{\"lon\": 1,", "NDJSON line 10001: EOF while parsing"),
+            (r#"{"lon": 1} 2"#, "NDJSON line 10001: trailing characters"),
+            (
+                r#"{"lon": true, "lat": 2}"#,
+                "NDJSON line 10001: 'lon' must be a number",
+            ),
+            (
+                r#"{"lon": "1", "lat": 2}"#,
+                "NDJSON line 10001: 'lon' must be a number",
+            ),
+        ] {
+            // Bad lines in two chunks: the earlier one is reported.
+            let input: String = (1..=20_000)
+                .map(|n| {
+                    if n == 10_001 || n == 15_000 {
+                        bad
+                    } else {
+                        good
+                    }
+                })
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let error = read_ndjson(&wanted, &input).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+            let error = read_ndjson_values(&wanted, &input).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
     }
 
     /// A Parquet file with `lon`, `lat` (DOUBLE), `class` (UINT_32, INT32), `big` (UINT_64,
