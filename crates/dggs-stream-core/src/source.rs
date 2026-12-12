@@ -271,7 +271,7 @@ impl EventTimeWindows {
 
     /// The length and spacing of the windows; for sessions, those of a lone point's
     /// session `[t, t + gap)`, one starting at every tick.
-    fn span(&self) -> (i64, i64) {
+    pub(crate) fn span(&self) -> (i64, i64) {
         match self.kind {
             WindowKind::Tumbling { size } => (size, size),
             WindowKind::Sliding { size, slide } => (size, slide),
@@ -322,9 +322,10 @@ impl EventTimeWindows {
     }
 }
 
-/// Most rows [`EventTimeBatches`] returns in one chunk, plus the windows of the point that
-/// reaches it: a batch whose points fan out into more sliding windows than this is returned
-/// in several chunks, so memory does not grow with a batch's whole fan-out.
+/// Most points [`EventTimeBatches`] returns in one chunk, each counted once per window it
+/// goes to (sessions: once): a larger input batch is returned in several chunks, so the
+/// windows a chunk opens before the windows it closes are drained stay bounded. A point
+/// going to more windows than this is a chunk of its own.
 pub const MAX_CHUNK_ROWS: usize = 1 << 20;
 
 /// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
@@ -336,11 +337,15 @@ pub const MAX_CHUNK_ROWS: usize = 1 << 20;
 /// input is batched:
 ///
 /// * Tumbling and sliding windows: a window has closed once the watermark reaches its end.
-///   A point goes to each of its windows still open, as one row per window with the
-///   window's start in an Int64 `window_start` column in place of `time`; a point whose
-///   windows have all closed is late.
+///   A point goes to each of its windows still open: those from the start in its added
+///   Int64 `window_start` column, the earliest still open, to the latest holding its
+///   `time` ([`EventTimeWindows::start_of`]), one every slide. Open windows are always the
+///   latest of a point's windows, since later windows end later. A point whose windows
+///   have all closed is late.
 /// * Sessions: a point earlier than the watermark is late, since the session it would have
-///   joined may have closed. The others keep their `time` column.
+///   joined may have closed.
+///
+/// Each point kept is one row, with its `time`.
 ///
 /// Late points are dropped and counted ([`Self::late`]), and so are points with a null
 /// time ([`Self::untimed`]). The bound after a batch is the negated watermark: every point
@@ -351,7 +356,7 @@ pub struct EventTimeBatches<I> {
     windows: EventTimeWindows,
     /// An input batch only partly returned, and the first row not yet judged.
     pending: Option<(RecordBatch, usize)>,
-    /// Rows per chunk, before the last point's windows ([`MAX_CHUNK_ROWS`]).
+    /// Points per chunk, each counted once per window it goes to ([`MAX_CHUNK_ROWS`]).
     chunk_rows: usize,
     /// The latest time read; `None` before any.
     latest: Option<i64>,
@@ -439,10 +444,12 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
         let capacity = (rows - from).min(self.chunk_rows);
         let mut keep = Vec::with_capacity(capacity);
         let mut starts = Vec::with_capacity(if session { 0 } else { capacity });
+        // The points kept, counted once per window they go to.
+        let mut held = 0usize;
         // The first row left for the next chunk.
         let mut next = rows;
         for (i, &t) in values.iter().enumerate().skip(from) {
-            if keep.len() >= self.chunk_rows {
+            if held >= self.chunk_rows {
                 // The rest waits for the next call: the bound, the watermark of the points
                 // judged so far, already holds for every point not yet judged.
                 next = i;
@@ -457,15 +464,27 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             if session {
                 if watermark.is_none_or(|w| t >= w) {
                     keep.push(i);
+                    held += 1;
                 }
             } else {
                 // A window is open unless it ended at or before the watermark of the points
-                // before this one.
-                for start in self.windows.starts_of(t) {
-                    if watermark.is_none_or(|w| self.windows.end_of(start) > w) {
-                        keep.push(i);
-                        starts.push(start);
+                // before this one; the first open one is enough, as later ones end later.
+                let open = self
+                    .windows
+                    .starts_of(t)
+                    .find(|&start| watermark.is_none_or(|w| self.windows.end_of(start) > w));
+                if let Some(start) = open {
+                    let (_, slide) = self.windows.span();
+                    let windows = usize::try_from((self.windows.start_of(t) - start) / slide)
+                        .map_or(usize::MAX, |n| n.saturating_add(1));
+                    if held > 0 && held.saturating_add(windows) > self.chunk_rows {
+                        // This point waits for the next chunk, unjudged.
+                        next = i;
+                        break;
                     }
+                    keep.push(i);
+                    starts.push(start);
+                    held = held.saturating_add(windows);
                 }
             }
             if keep.len() == before {
@@ -474,12 +493,11 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             }
             self.latest = Some(self.latest.map_or(t, |l| l.max(t)));
         }
-        // Sliding windows can repeat a row, so compare indices rather than lengths.
         let every_row = keep.len() == rows && keep.iter().enumerate().all(|(j, &i)| i == j);
         let mut fields = Vec::with_capacity(batch.schema.fields.len());
         let mut columns = Vec::with_capacity(batch.columns.len());
         for (index, (field, column)) in batch.schema.fields.iter().zip(&batch.columns).enumerate() {
-            if (index == time_index && !session) || field.name == WINDOW_COLUMN {
+            if index != time_index && field.name == WINDOW_COLUMN {
                 continue;
             }
             fields.push(field.clone());

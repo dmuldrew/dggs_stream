@@ -1503,6 +1503,7 @@ dependencies = [
  "geojson",
  "h3o",
  "parquet 60.2.0",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
