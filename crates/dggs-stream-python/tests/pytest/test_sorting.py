@@ -298,18 +298,20 @@ def test_wide_rows_make_smaller_row_groups(tmp_path):
 
 
 def test_parquet_point_order_and_partial_column_unification(tmp_path):
-    # Multi-row-group file with sorting metadata but no min/max stats cannot prove cross-group order.
-    t = pa.table({"lat": [10.0, 0.0, 20.0, 15.0], "lon": [1.0] * 4})
-    no_stats = tmp_path / "no_stats.parquet"
-    with pq.ParquetWriter(
-        no_stats,
-        t.schema,
-        write_statistics=False,
-        sorting_columns=[pq.SortingColumn(0, descending=True)],
-    ) as w:
-        w.write_table(t.slice(0, 2))
-        w.write_table(t.slice(2, 2))
-    assert parquet_point_order(no_stats) == "unknown"
+    # Multi-row-group file with sorting metadata but no min/max stats cannot prove
+    # cross-group order. Writing sorting metadata needs pyarrow >= 15.
+    if DECLARES:
+        t = pa.table({"lat": [10.0, 0.0, 20.0, 15.0], "lon": [1.0] * 4})
+        no_stats = tmp_path / "no_stats.parquet"
+        with pq.ParquetWriter(
+            no_stats,
+            t.schema,
+            write_statistics=False,
+            sorting_columns=[pq.SortingColumn(0, descending=True)],
+        ) as w:
+            w.write_table(t.slice(0, 2))
+            w.write_table(t.slice(2, 2))
+        assert parquet_point_order(no_stats) == "unknown"
 
     # `_parquet_reader` unifies missing/duplicate requested columns across files.
     p1, p2 = tmp_path / "p1.parquet", tmp_path / "p2.parquet"

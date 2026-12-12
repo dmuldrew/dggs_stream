@@ -473,7 +473,12 @@ class ArrowArrayStream(ctypes.Structure):
         ("private_data", ctypes.c_void_p),
     ]
 
-c_stream_ptr = ctypes.pythonapi.PyCapsule_GetPointer(id(stream_cap), b"arrow_array_stream")
+# Declare the prototype here: ctypes.pythonapi's default restype is a C int, which
+# truncates the pointer, and dggs_stream no longer sets it process-wide.
+capsule_get_pointer = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_char_p)(
+    ("PyCapsule_GetPointer", ctypes.pythonapi)
+)
+c_stream_ptr = capsule_get_pointer(stream_cap, b"arrow_array_stream")
 c_stream = ArrowArrayStream.from_address(c_stream_ptr)
 total_c_rows = 0
 while True:
