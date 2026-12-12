@@ -1736,6 +1736,22 @@ fn real_sql_point_functions_match_points_to_cells() {
     ));
     assert_eq!(merged.trim(), "true");
 
+    // Window frames reuse states across frames (DuckDB's segment tree): combining must
+    // leave each source intact, for the point aggregates and the partial merges alike.
+    let frames = duckdb.query(
+        "SELECT count(*) FILTER (WHERE c <> e OR k <> e) FROM ( \
+           SELECT (point_stats(1.0) OVER w).count c, \
+                  (point_class_stats(i % 3) OVER w).total_count k, count(*) OVER w e \
+           FROM range(500) t(i) \
+           WINDOW w AS (ORDER BY i ROWS BETWEEN 63 PRECEDING AND CURRENT ROW)); \
+         SELECT count(*) FILTER (WHERE c <> e) FROM ( \
+           SELECT (h3_merge_partials(p) OVER w).count c, count(*) OVER w e \
+           FROM (SELECT i, point_partial(1.0) OVER (ROWS CURRENT ROW) p \
+                 FROM range(500) t(i)) \
+           WINDOW w AS (ORDER BY i ROWS BETWEEN 63 PRECEDING AND CURRENT ROW))",
+    );
+    assert_eq!(frames.lines().collect::<Vec<_>>(), ["0", "0"]);
+
     // Shares: a point at its coordinate is one cell of fraction 1; a spread point's
     // fractions sum to 1; NULL inputs give NULL and invalid coordinates no shares.
     let shares = duckdb.query(
@@ -1745,6 +1761,7 @@ fn real_sql_point_functions_match_points_to_cells() {
                 AND len(point_shares(-122.4, 37.8, 9, 400.0)) > 1 \
                 AND len(point_shares(-122.4, 37.8, 9, 400.0, 'h3', 'gaussian', 64)) > 1 \
                 AND len(point_shares(-122.4, 37.8, 12, 10.0, 's2')) >= 1 \
+                AND point_shares(-122.4, 37.8, 9, NULL)[1].fraction = 1 \
                 AND point_shares(NULL::DOUBLE, 37.8, 9) IS NULL \
                 AND len(point_shares(-122.4, 95.0, 9)) = 0 \
                 AND point_stats(NULL::DOUBLE) IS NULL",

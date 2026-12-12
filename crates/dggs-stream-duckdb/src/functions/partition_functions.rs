@@ -387,7 +387,7 @@ const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
 ];
 
 /// A merged cell, boxed behind the pointer stored in DuckDB's aggregate state.
-pub(super) trait MergeState: Sized {
+pub(super) trait MergeState: Sized + Clone {
     const FIELDS: &'static [(&'static str, DuckDBType)];
     fn decode(bytes: &[u8]) -> Result<Self>;
     fn merge(&mut self, other: &Self);
@@ -406,6 +406,7 @@ pub(super) trait MergeState: Sized {
 
 /// A merged cell and the `decimals` its rows asked for, boxed behind the pointer stored
 /// in DuckDB's aggregate state.
+#[derive(Clone)]
 pub(super) struct Merged<S> {
     pub(super) cell: S,
     pub(super) decimals: Option<u8>,
@@ -642,7 +643,7 @@ pub(super) unsafe extern "C" fn state_destroy<S: MergeState>(
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for i in 0..count as usize {
             // SAFETY: `states` holds `count` initialized slots; each non-null pointer is a
-            // `Box<S>` we own, freed here exactly once (combine nulls moved-out slots).
+            // `Box<S>` we own, freed here exactly once (combine copies, so no two slots share a box).
             unsafe {
                 let slot = *states.add(i) as Slot<S>;
                 let boxed = std::mem::replace(&mut *slot, std::ptr::null_mut());
@@ -708,29 +709,28 @@ unsafe extern "C" fn state_update<S: MergeState, const ROUNDED: bool>(
     }
 }
 
+/// Merge each source state into its target, leaving the source as it is: DuckDB's window
+/// executor combines the nodes of its segment tree into many frames, so a source can be
+/// read again (and is freed by [`state_destroy`]).
 pub(super) unsafe extern "C" fn state_combine<S: MergeState>(
     info: duckdb_function_info,
     source: *mut duckdb_aggregate_state,
     target: *mut duckdb_aggregate_state,
     count: idx_t,
 ) {
-    // SAFETY: both arrays hold `count` initialized slots. A moved-out source pointer is
-    // nulled, so each box is owned by exactly one slot.
+    // SAFETY: both arrays hold `count` initialized slots, each null or a box this
+    // aggregate owns; a source box is only read here, and a target gets its own copy.
     unsafe {
         agg_guard(info, || {
             for i in 0..count as usize {
                 let src = *source.add(i) as Slot<S>;
                 let tgt = *target.add(i) as Slot<S>;
-                let moved = std::mem::replace(&mut *src, std::ptr::null_mut());
-                if moved.is_null() {
+                let Some(from) = (*src).as_ref() else {
                     continue;
-                }
+                };
                 match (*tgt).as_mut() {
-                    Some(acc) => {
-                        let other = Box::from_raw(moved);
-                        acc.absorb(&other)?;
-                    }
-                    None => *tgt = moved,
+                    Some(acc) => acc.absorb(from)?,
+                    None => *tgt = Box::into_raw(Box::new(from.clone())),
                 }
             }
             Ok(())

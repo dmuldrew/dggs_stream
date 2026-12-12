@@ -248,7 +248,17 @@ fn main() {
                 PointCommand::Shares
             };
             parse_args(command, rest).and_then(|(opts, out)| {
-                let summary = with_output(out, |w| run(&opts, w))?;
+                let summary = match out {
+                    // A live feed never ends, so write the file in place as windows close
+                    // rather than publishing a temporary file at the end.
+                    Some(path) if opts.input == "-" => {
+                        let mut writer = BufWriter::new(File::create(path)?);
+                        let summary = run(&opts, &mut writer)?;
+                        writer.flush()?;
+                        summary
+                    }
+                    out => with_output(out, |w| run(&opts, w))?,
+                };
                 let mut notes = Vec::new();
                 if summary.skipped > 0 {
                     notes.push(format!("skipped {} invalid", summary.skipped));

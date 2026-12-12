@@ -510,6 +510,9 @@ pub unsafe fn register_point_functions(con: duckdb_connection) -> Result<(), Str
             }
             duckdb_scalar_function_set_return_type(f, shares);
             duckdb_scalar_function_set_function(f, scalar_point_shares);
+            // The kernel handles NULLs itself: a NULL accuracy places the point at its
+            // coordinate rather than making the row NULL.
+            duckdb_scalar_function_set_special_handling(f);
             ok &= duckdb_add_scalar_function_to_set(set, f) == DuckDBState::Success;
             duckdb_destroy_scalar_function(&mut f);
         }

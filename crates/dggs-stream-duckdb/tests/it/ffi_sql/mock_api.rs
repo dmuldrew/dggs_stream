@@ -988,6 +988,12 @@ pub unsafe extern "C" fn duckdb_destroy_scalar_function(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn duckdb_scalar_function_set_special_handling(
+    _scalar_function: duckdb_scalar_function,
+) {
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn duckdb_scalar_function_set_name(
     scalar_function: duckdb_scalar_function,
     name: *const c_char,
@@ -1267,6 +1273,7 @@ fn install_mock_api_locked() {
         duckdb_scalar_function_set_error,
         duckdb_scalar_function_set_function,
         duckdb_scalar_function_set_name,
+        duckdb_scalar_function_set_special_handling,
         duckdb_scalar_function_set_return_type,
         duckdb_table_function_add_named_parameter,
         duckdb_table_function_add_parameter,

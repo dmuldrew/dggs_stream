@@ -520,7 +520,15 @@ pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
     }
     let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
     let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=month_days).contains(&day) || hour > 23 || minute > 59 {
         return None;
     }
     if second > 60 {
@@ -547,7 +555,11 @@ pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
         None => 0,
         Some(b'Z' | b'z') if i + 1 == b.len() => 0,
         Some(&sign @ (b'+' | b'-')) if b.len() == i + 6 && b[i + 3] == b':' => {
-            let minutes = digits(i + 1..i + 3)? * 60 + digits(i + 4..i + 6)?;
+            let (hours, minutes) = (digits(i + 1..i + 3)?, digits(i + 4..i + 6)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let minutes = hours * 60 + minutes;
             if sign == b'+' {
                 minutes
             } else {
@@ -642,8 +654,9 @@ impl NdjsonPoints {
                 self.push_row(&mut builders, &row)?;
                 rows += 1;
             }
-            // Hand over what has arrived rather than wait for more.
-            if rows >= BATCH_ROWS || (rows > 0 && self.reader.buffer().is_empty()) {
+            // Hand over what has arrived rather than wait for more: once no complete line
+            // is buffered, the next read may block (a partial line stays buffered).
+            if rows >= BATCH_ROWS || (rows > 0 && !self.reader.buffer().contains(&b'\n')) {
                 break;
             }
         }
@@ -665,12 +678,21 @@ enum ParquetScale {
     Days,
 }
 
+/// A Parquet leaf column read as a wanted column.
+#[derive(Debug, Clone, Copy)]
+struct Leaf {
+    index: usize,
+    scale: ParquetScale,
+    /// An unsigned integer (`UINT_*`), stored in a signed physical type.
+    unsigned: bool,
+}
+
 /// Parquet points, read row group by row group and cut into batches.
 struct ParquetPoints {
     reader: SerializedFileReader<File>,
     wanted: Vec<Wanted>,
-    /// Per wanted column: the leaf index and its conversion.
-    leaves: Vec<(usize, ParquetScale)>,
+    /// Per wanted column: its leaf and conversion.
+    leaves: Vec<Leaf>,
     next_group: usize,
     /// The current row group's columns, and the next row to hand out.
     pending: Option<(Vec<ColumnArray>, usize, usize)>,
@@ -704,13 +726,17 @@ impl ParquetPoints {
                     w.source
                 )));
             }
-            if !matches!(
-                physical,
-                PhysicalType::INT32
-                    | PhysicalType::INT64
-                    | PhysicalType::FLOAT
-                    | PhysicalType::DOUBLE
-            ) {
+            // INT96 is the legacy timestamp encoding (Spark's default): times only.
+            let int96_time = physical == PhysicalType::INT96 && w.target == Target::Time;
+            if !int96_time
+                && !matches!(
+                    physical,
+                    PhysicalType::INT32
+                        | PhysicalType::INT64
+                        | PhysicalType::FLOAT
+                        | PhysicalType::DOUBLE
+                )
+            {
                 return Err(invalid(format!(
                     "Parquet column '{}' must be numeric (or a timestamp), got {physical}",
                     w.source
@@ -731,15 +757,33 @@ impl ParquetPoints {
                     per_second: 1_000_000,
                 },
                 (Some(LogicalType::Date), _) | (_, ConvertedType::DATE) => ParquetScale::Days,
+                _ if int96_time => ParquetScale::Timestamp {
+                    per_second: 1_000_000_000,
+                },
                 _ => ParquetScale::Plain,
             };
+            // Unsigned integers are stored in the signed physical types.
+            let unsigned = matches!(
+                column.logical_type_ref(),
+                Some(LogicalType::Integer(t)) if !t.is_signed
+            ) || matches!(
+                column.converted_type(),
+                ConvertedType::UINT_8
+                    | ConvertedType::UINT_16
+                    | ConvertedType::UINT_32
+                    | ConvertedType::UINT_64
+            );
             if w.target != Target::Time && !matches!(scale, ParquetScale::Plain) {
                 return Err(invalid(format!(
                     "Parquet column '{}' is a date or timestamp; only --time may be one",
                     w.source
                 )));
             }
-            leaves.push((index, scale));
+            leaves.push(Leaf {
+                index,
+                scale,
+                unsigned,
+            });
         }
         Ok(Self {
             reader,
@@ -751,13 +795,13 @@ impl ParquetPoints {
     }
 
     /// Read leaf `index` of row group `group` into a builder for `target`.
-    fn read_column(
-        &self,
-        group: usize,
-        index: usize,
-        scale: ParquetScale,
-        target: Target,
-    ) -> Result<ColumnArray> {
+    fn read_column(&self, group: usize, leaf: Leaf, w: &Wanted) -> Result<ColumnArray> {
+        let Leaf {
+            index,
+            scale,
+            unsigned,
+        } = leaf;
+        let target = w.target;
         let rg = self.reader.get_row_group(group).map_err(parquet_error)?;
         let rows = rg.metadata().num_rows() as usize;
         let nullable = rg.metadata().column(index).column_descr().max_def_level() > 0;
@@ -812,22 +856,44 @@ impl ParquetPoints {
             }};
         }
         let is_time = target == Target::Time;
+        // An unsigned value beyond `i64` cannot be a class code or a time.
+        let mut too_large = false;
+        let push_integer = |v: Option<i64>, builder: &mut Builder| {
+            if is_time {
+                builder.push_int(v.and_then(ticks))
+            } else {
+                builder.push_int(v)
+            }
+        };
         match rg.get_column_reader(index).map_err(parquet_error)? {
             ColumnReader::Int32ColumnReader(r) => read_all!(r, |v: Option<i32>| {
-                let v = v.map(i64::from);
-                if is_time {
-                    builder.push_int(v.and_then(ticks))
-                } else {
-                    builder.push_int(v)
-                }
+                let v = v.map(|v| {
+                    if unsigned {
+                        i64::from(v as u32)
+                    } else {
+                        i64::from(v)
+                    }
+                });
+                push_integer(v, &mut builder)
             }),
             ColumnReader::Int64ColumnReader(r) => read_all!(r, |v: Option<i64>| {
-                if is_time {
-                    builder.push_int(v.and_then(ticks))
-                } else {
-                    builder.push_int(v)
+                match v {
+                    Some(v) if unsigned && v < 0 => {
+                        if target == Target::Float {
+                            builder.push_float(Some(v as u64 as f64))
+                        } else {
+                            too_large = true;
+                            builder.push_int(None)
+                        }
+                    }
+                    v => push_integer(v, &mut builder),
                 }
             }),
+            ColumnReader::Int96ColumnReader(r) => {
+                read_all!(r, |v: Option<parquet::data_type::Int96>| {
+                    builder.push_int(v.map(|t| t.to_millis()))
+                })
+            }
             ColumnReader::FloatColumnReader(r) => read_all!(r, |v: Option<f32>| {
                 let v = v.map(f64::from);
                 if is_time {
@@ -844,6 +910,14 @@ impl ParquetPoints {
                 }
             }),
             _ => unreachable!("checked when the file was opened"),
+        }
+        if too_large {
+            return Err(invalid(format!(
+                "Parquet column '{}' holds unsigned values above {}, which do not fit {}",
+                w.source,
+                i64::MAX,
+                if is_time { "a time" } else { "a class code" }
+            )));
         }
         Ok(builder.finish())
     }
@@ -873,7 +947,7 @@ impl ParquetPoints {
                 .leaves
                 .iter()
                 .zip(&self.wanted)
-                .map(|(&(index, scale), w)| self.read_column(group, index, scale, w.target))
+                .map(|(&leaf, w)| self.read_column(group, leaf, w))
                 .collect::<Result<Vec<_>>>()?;
             let rows = columns.first().map_or(0, ColumnArray::len);
             self.pending = Some((columns, 0, rows));
@@ -1156,7 +1230,17 @@ mod tests {
             Some(1_709_208_000_123)
         );
         assert_eq!(parse_rfc3339_ms("1969-12-31T23:59:59Z"), Some(-1000));
+        assert_eq!(
+            parse_rfc3339_ms("2000-02-29T00:00:00Z"),
+            Some(951_782_400_000)
+        );
         for bad in [
+            "2024-02-30T00:00:00Z",
+            "2023-02-29T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+            "2024-04-31T00:00:00Z",
+            "2024-01-01T00:00:00+00:99",
+            "2024-01-01T00:00:00+24:00",
             "2024-13-01T00:00:00Z",
             "2024-01-01",
             "2024-01-01T00:00:00+0200",
@@ -1382,6 +1466,134 @@ mod tests {
             let err = run(&opts, &mut Vec::new()).unwrap_err().to_string();
             assert!(err.contains(expected), "expected {expected:?} in {err}");
         }
+    }
+
+    /// Reads `chunks` one per call, then fails as a blocked pipe would.
+    struct Chunks(Vec<&'static [u8]>);
+
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(io::Error::other("the feed has no more bytes yet"));
+            }
+            let chunk = self.0.remove(0);
+            buf[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    #[test]
+    fn hands_over_complete_lines_before_a_partial_one() {
+        let wanted = vec![
+            Wanted {
+                source: "lon".into(),
+                name: LON_COLUMN,
+                target: Target::Float,
+            },
+            Wanted {
+                source: "lat".into(),
+                name: LAT_COLUMN,
+                target: Target::Float,
+            },
+        ];
+        let mut points = NdjsonPoints {
+            reader: BufReader::new(Box::new(Chunks(vec![
+                b"{\"lon\": 1, \"lat\": 2}\n{\"lon\": 3, \"lat\": 4}\n{\"lon\": 5,",
+            ]))),
+            wanted,
+            line: String::new(),
+            line_number: 0,
+            done: false,
+        };
+        // Two complete lines come out without reading again for the rest of the third.
+        assert_eq!(points.next_batch().unwrap().unwrap().num_rows, 2);
+        assert!(points.next_batch().is_err());
+    }
+
+    /// A Parquet file with `lon`, `lat` (DOUBLE), `class` (UINT_32, INT32), `big` (UINT_64,
+    /// INT64) and `t` (INT96).
+    fn write_unsigned_parquet(path: &std::path::Path, big: &[i64]) {
+        use parquet::data_type::{DoubleType, Int32Type, Int64Type, Int96, Int96Type};
+        use parquet::file::properties::WriterProperties;
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+        let schema = parse_message_type(
+            "message points { required double lon; required double lat; \
+             required int32 class (INTEGER(32,false)); required int64 big (INTEGER(64,false)); \
+             required int96 t; }",
+        )
+        .unwrap();
+        let mut writer = SerializedFileWriter::new(
+            File::create(path).unwrap(),
+            Arc::new(schema),
+            Arc::new(WriterProperties::builder().build()),
+        )
+        .unwrap();
+        let n = big.len();
+        let mut group = writer.next_row_group().unwrap();
+        for k in 0..2 {
+            let mut col = group.next_column().unwrap().unwrap();
+            let v = if k == 0 { -122.4 } else { 37.8 };
+            col.typed::<DoubleType>()
+                .write_batch(&vec![v; n], None, None)
+                .unwrap();
+            col.close().unwrap();
+        }
+        // 3,000,000,000 as a UINT_32 is stored as a negative INT32.
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<Int32Type>()
+            .write_batch(&vec![3_000_000_000u32 as i32; n], None, None)
+            .unwrap();
+        col.close().unwrap();
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<Int64Type>()
+            .write_batch(big, None, None)
+            .unwrap();
+        col.close().unwrap();
+        // 2024-05-01T00:00:10Z: Julian day 2460432, 10 s of nanoseconds.
+        let nanos = 10_000_000_000u64;
+        let mut t = Int96::new();
+        t.set_data(nanos as u32, (nanos >> 32) as u32, 2_460_432);
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<Int96Type>()
+            .write_batch(&vec![t; n], None, None)
+            .unwrap();
+        col.close().unwrap();
+        group.close().unwrap();
+        writer.close().unwrap();
+    }
+
+    #[test]
+    fn reads_unsigned_integers_and_int96_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unsigned.parquet");
+        write_unsigned_parquet(&path, &[5, 7]);
+        let file = path.to_str().unwrap();
+        let cli = |extra: &[&str]| {
+            let mut list = vec![file, "-r", "9", "--time", "t", "--window", "60"];
+            list.extend_from_slice(extra);
+            let (opts, _) = parse_args(PointCommand::Cells, &args(&list)).unwrap();
+            let mut out = Vec::new();
+            run(&opts, &mut out).map(|_| {
+                String::from_utf8(out)
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let rows = cli(&["--value", "class", "--kind", "categorical"]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["majority_class"], 3_000_000_000i64);
+        assert_eq!(rows[0]["window_start"], 1_714_521_600_000i64);
+        // A UINT_64 above i64::MAX is a large weight, not a negative one, but no class.
+        write_unsigned_parquet(&path, &[5, u64::MAX as i64]);
+        let rows = cli(&["--weight", "big"]).unwrap();
+        assert_eq!(rows[0]["count"], 5.0 + u64::MAX as f64);
+        let err = cli(&["--value", "big", "--kind", "categorical"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unsigned values above"), "{err}");
     }
 
     #[test]
