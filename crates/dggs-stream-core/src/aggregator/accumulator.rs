@@ -1,3 +1,4 @@
+use crate::aggregator::exact::{is_valid_weight, ExactWeight};
 use crate::aggregator::quantiles::QuantileSketch;
 
 /// Pixel accumulator for continuous cell statistics with single-pass Welford online variance
@@ -5,7 +6,12 @@ use crate::aggregator::quantiles::QuantileSketch;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContinuousAccumulator {
     pub sum: f64,
+    /// Sum of observation weights, `weight` rounded to the nearest `f64`. Read it freely;
+    /// change it only through the accumulator's methods, which keep it equal to `weight`.
     pub count: f64,
+    /// The exact sum of observation weights (see [`ExactWeight`]): merges and spills add
+    /// it in any order and get the same `count`.
+    pub(crate) weight: ExactWeight,
     pub min: f64,
     pub max: f64,
     pub m2: f64, // Sum of squared deviations from mean (Welford's algorithm)
@@ -21,6 +27,7 @@ impl Default for ContinuousAccumulator {
         Self {
             sum: 0.0,
             count: 0.0,
+            weight: ExactWeight::ZERO,
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
             m2: 0.0,
@@ -40,6 +47,7 @@ impl ContinuousAccumulator {
         Self {
             sum: val,
             count: 1.0,
+            weight: ExactWeight::ONE,
             min: val,
             max: val,
             m2: 0.0,
@@ -51,12 +59,15 @@ impl ContinuousAccumulator {
     /// Initialize with a finite pixel value and positive finite weight, or empty if invalid.
     #[inline(always)]
     pub fn new_weighted(val: f64, weight: f64) -> Self {
-        if !val.is_finite() || !(weight.is_finite() && weight > 0.0) {
+        if !val.is_finite() || !is_valid_weight(weight) {
             return Self::default();
         }
+        let exact = ExactWeight::from_weight(weight);
+        let weight = exact.to_f64();
         Self {
             sum: val * weight,
             count: weight,
+            weight: exact,
             min: val,
             max: val,
             m2: 0.0,
@@ -82,9 +93,30 @@ impl ContinuousAccumulator {
         max: f64,
         m2: f64,
     ) -> Self {
+        Self::from_exact_stats(
+            sum,
+            ExactWeight::from_f64(count).unwrap_or(ExactWeight::ZERO),
+            sum_w2,
+            min,
+            max,
+            m2,
+        )
+    }
+
+    /// Initialize with raw stats whose weight sum is already exact, without quantiles
+    #[inline(always)]
+    pub fn from_exact_stats(
+        sum: f64,
+        weight: ExactWeight,
+        sum_w2: f64,
+        min: f64,
+        max: f64,
+        m2: f64,
+    ) -> Self {
         Self {
             sum,
-            count,
+            count: weight.to_f64(),
+            weight,
             min,
             max,
             m2,
@@ -99,6 +131,7 @@ impl ContinuousAccumulator {
         Self {
             sum: 0.0,
             count: 0.0,
+            weight: ExactWeight::ZERO,
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
             m2: 0.0,
@@ -127,6 +160,7 @@ impl ContinuousAccumulator {
     pub fn clear(&mut self) {
         self.sum = 0.0;
         self.count = 0.0;
+        self.weight = ExactWeight::ZERO;
         self.min = f64::INFINITY;
         self.max = f64::NEG_INFINITY;
         self.m2 = 0.0;
@@ -151,6 +185,7 @@ impl ContinuousAccumulator {
         if self.count == 0.0 {
             self.sum = val;
             self.count = 1.0;
+            self.weight = ExactWeight::ONE;
             self.min = val;
             self.max = val;
             self.m2 = 0.0;
@@ -160,7 +195,7 @@ impl ContinuousAccumulator {
 
         let delta = val - (self.sum / self.count);
         self.sum += val;
-        self.count += 1.0;
+        self.add_weight(ExactWeight::ONE);
         self.sum_w2 += 1.0;
         let delta2 = val - (self.sum / self.count);
         self.m2 += delta * delta2;
@@ -173,15 +208,25 @@ impl ContinuousAccumulator {
     pub fn update_weighted(&mut self, val: f64, weight: f64) {
         // NaN slips past `weight <= 0.0`; require a positive finite weight and
         // a finite value so neither can poison the running statistics.
-        if !(weight.is_finite() && weight > 0.0) || !val.is_finite() {
+        if !is_valid_weight(weight) || !val.is_finite() {
             return;
         }
+        self.update_valid(val, ExactWeight::from_weight(weight));
+    }
+
+    /// [`Self::update_weighted`] for a finite `val` and a valid `weight` already
+    /// converted to `exact`, so callers that also need the exact weight convert it once.
+    #[inline(always)]
+    pub(crate) fn update_valid(&mut self, val: f64, exact: ExactWeight) {
+        let weight = exact.to_f64();
+        debug_assert!(is_valid_weight(weight) && val.is_finite());
         if let Some(ref mut q) = self.quantiles {
-            q.update(val, weight);
+            q.update_exact(val, exact);
         }
 
         if self.count == 0.0 {
             self.sum = val * weight;
+            self.weight = exact;
             self.count = weight;
             self.min = val;
             self.max = val;
@@ -192,7 +237,7 @@ impl ContinuousAccumulator {
 
         let old_mean = self.sum / self.count;
         self.sum += val * weight;
-        self.count += weight;
+        self.add_weight(exact);
         self.sum_w2 += weight * weight;
         let new_mean = self.sum / self.count;
         self.m2 += weight * (val - old_mean) * (val - new_mean);
@@ -249,6 +294,7 @@ impl ContinuousAccumulator {
         if self.count == 0.0 {
             self.sum = other.sum;
             self.count = other.count;
+            self.weight = other.weight;
             self.min = other.min;
             self.max = other.max;
             self.m2 = other.m2;
@@ -270,7 +316,7 @@ impl ContinuousAccumulator {
         let delta = mean2 - mean1;
 
         self.sum += other.sum;
-        self.count += other.count;
+        self.add_weight(other.weight);
         self.sum_w2 += other.sum_w2;
         self.m2 += other.m2 + delta * delta * (n1 * n2 / (n1 + n2));
         self.min = self.min.min(other.min);
@@ -285,11 +331,32 @@ impl ContinuousAccumulator {
         // span kernels feed `self.quantiles` separately from the stats merge.
     }
 
+    /// Add `weight` to the exact weight sum and refresh `count`.
+    #[inline(always)]
+    fn add_weight(&mut self, weight: ExactWeight) {
+        self.weight.add_assign(weight);
+        self.count = self.weight.to_f64();
+    }
+
+    /// The exact sum of observation weights.
+    #[inline(always)]
+    pub fn exact_weight(&self) -> ExactWeight {
+        self.weight
+    }
+
     /// Calculate arithmetic mean
     #[inline(always)]
     pub fn mean(&self) -> f64 {
         if self.count > 0.0 {
-            self.sum / self.count
+            let mean = self.sum / self.count;
+            // `count` is an exact sum rounded once and `sum` a floating-point sum, so
+            // their roundings differ; the true mean lies within [min, max], and keeping
+            // it there makes the mean of constant values exact.
+            if mean.is_finite() && self.min <= self.max {
+                mean.max(self.min).min(self.max)
+            } else {
+                mean
+            }
         } else {
             f64::NAN
         }
@@ -351,6 +418,16 @@ impl ContinuousAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_weight_preserves_a_constant_value() {
+        let weight = 1.5 * crate::aggregator::exact::MIN_WEIGHT;
+        let mut stats = ContinuousAccumulator::new_weighted(1.0, weight);
+        assert_eq!(stats.sum / stats.count, 1.0);
+        stats.update_weighted(1.0, weight);
+        assert_eq!(stats.sum / stats.count, 1.0);
+        assert_eq!(stats.m2, 0.0);
+    }
 
     #[test]
     fn constructors_reject_the_same_invalid_inputs_as_updates() {

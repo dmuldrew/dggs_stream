@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 
 use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::exact::{is_valid_weight, ExactWeight, MAX_WEIGHT};
 use crate::aggregator::multi_horizon::partial::PartialState;
 use crate::aggregator::multi_horizon::sharded_map::AccumulatorMerge;
 use crate::aggregator::multi_horizon::spill::SpillAccumulator;
@@ -12,10 +13,14 @@ use crate::error::{DggsStreamError, Result};
 ///
 /// `pixel_count` is the sum of retained pixel fractions. The underlying
 /// accumulator's count is retained area in square metres and its sum is the
-/// area-weighted value sum, with units of value times square metres.
+/// area-weighted value sum, with units of value times square metres. The pixel
+/// count and retained area are exact sums ([`ExactWeight`]), independent of the
+/// order contributions arrive in; contributions below
+/// [`MIN_WEIGHT`](crate::aggregator::exact::MIN_WEIGHT) (in pixels or m²) are negligible
+/// and are left out.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AreaAccumulator {
-    pixel_count: f64,
+    pixel_count: ExactWeight,
     area_stats: ContinuousAccumulator,
 }
 
@@ -41,25 +46,45 @@ impl AreaAccumulator {
             || !(0.0 < pixel_fraction && pixel_fraction <= 1.0)
             || !area.is_finite()
             || area <= 0.0
-            || !(self.pixel_count + pixel_fraction).is_finite()
-            || !(self.area_stats.count + area).is_finite()
+            || area > MAX_WEIGHT
             || !(area * value).is_finite()
             || !(self.area_stats.sum + area * value).is_finite()
             || !(area * area).is_finite()
             || !(self.area_stats.sum_w2 + area * area).is_finite()
         {
-            return Err(DggsStreamError::InvalidParameter(
-                "invalid or overflowing area-weighted pixel contribution".into(),
-            ));
+            return Err(overflow());
         }
-        self.pixel_count += pixel_fraction;
-        self.area_stats.update_weighted(value, area);
+        // Negligible areas are left out here and from the covered area alike
+        // (`ExactWeight::from_weight_or_zero`).
+        if !is_valid_weight(area) {
+            return Ok(());
+        }
+        let exact_area = ExactWeight::from_weight(area);
+        let pixels = self
+            .pixel_count
+            .checked_add(ExactWeight::from_weight_or_zero(pixel_fraction));
+        let retained = self.area_stats.exact_weight().checked_add(exact_area);
+        let (Some(pixels), Some(_)) = (pixels, retained) else {
+            return Err(overflow());
+        };
+        self.pixel_count = pixels;
+        self.area_stats.update_valid(value, exact_area);
         Ok(())
     }
 
     /// Sum of retained pixel fractions.
     pub fn pixel_count(&self) -> f64 {
+        self.pixel_count.to_f64()
+    }
+
+    /// The exact sum of retained pixel fractions.
+    pub fn exact_pixel_count(&self) -> ExactWeight {
         self.pixel_count
+    }
+
+    /// The exact retained area in square metres.
+    pub fn exact_retained_area_m2(&self) -> ExactWeight {
+        self.area_stats.exact_weight()
     }
 
     /// Retained ground area in square metres.
@@ -81,14 +106,14 @@ impl AreaAccumulator {
     /// can overflow; such a state must not be emitted.
     pub fn is_finite(&self) -> bool {
         let s = &self.area_stats;
-        [self.pixel_count, s.count, s.sum, s.m2, s.sum_w2]
+        [s.count, s.sum, s.m2, s.sum_w2]
             .iter()
             .all(|v| v.is_finite())
     }
 
     /// Merge a disjoint contribution state into this state.
     pub fn merge(&mut self, other: &Self) {
-        self.pixel_count += other.pixel_count;
+        self.pixel_count.add_assign(other.pixel_count);
         self.area_stats.merge(&other.area_stats);
     }
 
@@ -101,16 +126,20 @@ impl AreaAccumulator {
         if unit.count == 0.0 {
             return Ok(());
         }
-        if !area_m2.is_finite() || area_m2 <= 0.0 || unit.quantiles.is_some() {
-            return Err(DggsStreamError::InvalidParameter(
-                "invalid or overflowing area-weighted pixel contribution".into(),
-            ));
+        let area = unit.count * area_m2;
+        if !area_m2.is_finite() || area_m2 <= 0.0 || unit.quantiles.is_some() || area > MAX_WEIGHT {
+            return Err(overflow());
         }
+        if !is_valid_weight(area) {
+            return Ok(());
+        }
+        // The span's area enters as one weight, as its covered area does, so a fully
+        // valid span's retained area equals its covered area exactly.
         let span = Self {
-            pixel_count: unit.count,
-            area_stats: ContinuousAccumulator::from_weighted_stats(
+            pixel_count: unit.exact_weight(),
+            area_stats: ContinuousAccumulator::from_exact_stats(
                 unit.sum * area_m2,
-                unit.count * area_m2,
+                ExactWeight::from_weight(area),
                 unit.count * area_m2 * area_m2,
                 unit.min,
                 unit.max,
@@ -119,20 +148,30 @@ impl AreaAccumulator {
         };
         if !span.is_finite() || !span.area_stats.min.is_finite() || !span.area_stats.max.is_finite()
         {
-            return Err(DggsStreamError::InvalidParameter(
-                "invalid or overflowing area-weighted pixel contribution".into(),
-            ));
+            return Err(overflow());
+        }
+        if self.pixel_count.checked_add(span.pixel_count).is_none()
+            || self
+                .exact_retained_area_m2()
+                .checked_add(span.exact_retained_area_m2())
+                .is_none()
+        {
+            return Err(overflow());
         }
         let mut merged = self.clone();
         merged.merge(&span);
         if !merged.is_finite() {
-            return Err(DggsStreamError::InvalidParameter(
-                "invalid or overflowing area-weighted pixel contribution".into(),
-            ));
+            return Err(overflow());
         }
         *self = merged;
         Ok(())
     }
+}
+
+fn overflow() -> DggsStreamError {
+    DggsStreamError::InvalidParameter(
+        "invalid or overflowing area-weighted pixel contribution".into(),
+    )
 }
 
 impl AccumulatorMerge for AreaAccumulator {
@@ -152,17 +191,11 @@ impl SpillAccumulator for AreaAccumulator {
     }
 
     fn read_state(input: &mut impl Read, limit: usize) -> io::Result<Self> {
-        let mut bytes = [0u8; 8];
+        let mut bytes = [0u8; crate::aggregator::exact::ENCODED_BYTES];
         input.read_exact(&mut bytes)?;
-        let pixel_count = f64::from_le_bytes(bytes);
-        if !pixel_count.is_finite() || pixel_count < 0.0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid pixel count",
-            ));
-        }
+        let pixel_count = ExactWeight::from_le_bytes(bytes);
         let area_stats = ContinuousAccumulator::read_state(input, limit)?;
-        if (pixel_count == 0.0) != (area_stats.count == 0.0) {
+        if pixel_count.is_zero() != area_stats.exact_weight().is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "inconsistent area state",

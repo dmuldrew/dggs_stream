@@ -678,8 +678,10 @@ fn test_inline_continuous_kernel_uses_larger_windows() {
     };
     let (inline, inline_jobs) = run(false);
     let (sketch, sketch_jobs) = run(true);
+    // A sketch-free accumulator (80 bytes, with its exact weight sum) is charged
+    // about a third of a sketch's 1 KiB per sample.
     assert!(
-        inline_jobs * 3 <= sketch_jobs,
+        inline_jobs * 5 <= sketch_jobs * 2,
         "expected far fewer jobs without quantiles: {inline_jobs} vs {sketch_jobs}"
     );
     assert_eq!(inline.len(), sketch.len());

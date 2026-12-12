@@ -267,7 +267,7 @@ const MIXED_RES: [u8; 2] = [6, 8];
 const MIXED_BUDGET: usize = 8 << 20;
 /// Categorical states (heap class maps) are larger, so the same split needs
 /// a larger budget.
-const MIXED_CATEGORICAL_BUDGET: usize = 16 << 20;
+const MIXED_CATEGORICAL_BUDGET: usize = 28 << 20;
 const UNBOUNDED: usize = 1 << 30;
 
 fn mixed_spill_config(budget: usize) -> MultiResolutionConfig {
@@ -434,4 +434,75 @@ fn mixed_resolution_categorical_spill_with_compaction_matches_in_memory_referenc
     let spilled = stream_categorical(&path, &config);
     spilled.assert_only_fine_spilled();
     assert_eq!(spilled.cells, reference);
+}
+
+/// Five-point sampling gives every sample a weight of 0.2, which f64 sums round
+/// differently in different orders. Weight sums are exact, so a spilled scan and one
+/// with another worker count reproduce the in-memory counts, quantiles and class
+/// weights bit for bit.
+#[test]
+fn fractional_weights_survive_spills_and_worker_counts_bit_for_bit() {
+    use dggs_stream_core::aggregator::sampling::SamplingPattern;
+    let config = |budget: usize, workers: usize| {
+        let mut config = mixed_spill_config(budget);
+        config.sampling = SamplingPattern::five_point();
+        config.aggregation_workers = Some(workers);
+        config
+    };
+
+    let (_file, path) =
+        mixed_spill_builder().create_f32_tempfile(|c, r| 1.0 + ((c / 4 + r / 6) % 5) as f32);
+    let continuous = |budget, workers| {
+        let mut config = config(budget, workers);
+        config.quantiles = QuantileTarget::parse_list("p50").unwrap();
+        stream_continuous(&path, &config)
+    };
+    let reference = continuous(UNBOUNDED, 1);
+    assert_eq!(reference.spills, [0, 0]);
+    assert!(
+        reference
+            .cells
+            .values()
+            .any(|&(count, ..)| count.fract() != 0.0),
+        "partial cells must have fractional counts"
+    );
+    for (budget, workers) in [(UNBOUNDED, 4), (MIXED_BUDGET, 4), (MIXED_BUDGET, 1)] {
+        let other = continuous(budget, workers);
+        if budget == MIXED_BUDGET {
+            assert!(other.spills[1] > 1, "spills: {:?}", other.spills);
+        }
+        assert_eq!(other.cells.len(), reference.cells.len());
+        for (key, &(count, _, min, max, p50)) in &reference.cells {
+            let &(c, _, lo, hi, q) = &other.cells[key];
+            assert_eq!(c.to_bits(), count.to_bits(), "{key:?} {budget} {workers}");
+            assert_eq!((lo, hi), (min, max), "{key:?}");
+            assert_eq!(q.to_bits(), p50.to_bits(), "{key:?} {budget} {workers}");
+        }
+    }
+
+    let (_file, path) =
+        mixed_spill_builder().create_tempfile(|c, r| (1 + (c / 3 * 7 + r / 3 * 13) % 100) as u8);
+    let reference = stream_categorical(&path, &config(UNBOUNDED, 1));
+    assert_eq!(reference.spills, [0, 0]);
+    for (budget, workers) in [
+        (UNBOUNDED, 4),
+        (MIXED_CATEGORICAL_BUDGET, 4),
+        (MIXED_CATEGORICAL_BUDGET, 1),
+    ] {
+        let other = stream_categorical(&path, &config(budget, workers));
+        if budget != UNBOUNDED {
+            assert!(other.spills[1] > 1, "spills: {:?}", other.spills);
+        }
+        assert_eq!(other.cells.len(), reference.cells.len());
+        for (key, classes) in &reference.cells {
+            let bits = |m: &BTreeMap<i64, f64>| -> Vec<(i64, u64)> {
+                m.iter().map(|(&k, v)| (k, v.to_bits())).collect()
+            };
+            assert_eq!(
+                bits(&other.cells[key]),
+                bits(classes),
+                "{key:?} {budget} {workers}"
+            );
+        }
+    }
 }

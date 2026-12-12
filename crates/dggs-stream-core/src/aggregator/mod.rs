@@ -28,6 +28,7 @@ pub mod area_categorical;
 pub mod categorical;
 /// Hashing for maps keyed by raw grid cell indices.
 pub mod cell_hash;
+pub mod exact;
 /// Exact H3 indexing of a WGS84 point.
 pub mod h3_scanline;
 /// Southernmost scan-line horizon eviction engine for single-resolution streaming.

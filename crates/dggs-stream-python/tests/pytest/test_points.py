@@ -503,3 +503,46 @@ def test_a_small_budget_spills_and_merges_to_the_same_cells():
     assert reader.spill_runs > 0
     with pytest.raises(ValueError, match="aggregation_budget_mb"):
         points_to_cells(table, 5, lon="x", lat="y", aggregation_budget_mb=0)
+
+
+def test_fractional_weights_match_bit_for_bit_after_spills():
+    # Weight sums are exact, so weighted counts and quantiles of a spilled run equal
+    # an in-memory run's exactly, even with weights like 0.1 that f64 sums round.
+    rng = random.Random(5)
+    n = 60_000
+    table = pa.table(
+        {
+            "x": [rng.uniform(-10, 10) for _ in range(n)],
+            "y": [rng.uniform(40, 55) for _ in range(n)],
+            "v": [rng.uniform(0, 100) for _ in range(n)],
+            "w": [rng.choice([0.1, 0.3, rng.uniform(1e-6, 3.0)]) for _ in range(n)],
+        }
+    )
+    args = dict(lon="x", lat="y", value="v", weight="w", quantiles="p50", batch_size=4_000)
+    memory = points_to_cells(table, [5, 9], aggregation_budget_mb=1024, **args)
+    spilled = points_to_cells(table, [5, 9], aggregation_budget_mb=1, **args)
+    assert int(spilled.schema.metadata[b"spill_runs"]) > 0
+    key = [("resolution", "ascending"), ("h3_index", "ascending")]
+    a, b = spilled.sort_by(key), memory.sort_by(key)
+    assert any(c % 1 for c in b.column("count").to_pylist())
+    for name in ("resolution", "h3_index", "count", "min", "max", "p50"):
+        assert a.column(name).equals(b.column(name)), name
+
+
+def test_weighted_percentile_exactly_on_a_bucket_edge():
+    # Nine zeros and three hundreds weighing 0.1 each: p75 is exactly the edge of the
+    # zero bucket, which exact weight sums keep, alone or with other percentiles.
+    table = pa.table(
+        {
+            "lon": [2.35] * 12,
+            "lat": [48.86] * 12,
+            "v": [0.0] * 9 + [100.0] * 3,
+            "w": [0.1] * 12,
+        }
+    )
+    alone = points_to_cells(table, 7, value="v", weight="w", quantiles="p75")
+    assert alone.column("p75").to_pylist() == [0.0]
+    both = points_to_cells(table, 7, value="v", weight="w", quantiles="p50,p75,p90")
+    assert both.column("p75").to_pylist() == [0.0]
+    assert both.column("p50").to_pylist() == [0.0]
+    assert both.column("p90").to_pylist()[0] > 90.0

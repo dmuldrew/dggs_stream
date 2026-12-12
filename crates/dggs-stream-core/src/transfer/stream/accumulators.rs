@@ -4,6 +4,7 @@ use super::cell_clip::DirectSpanDriver;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::category_via_f64;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
+use crate::aggregator::exact::{is_valid_weight, ExactWeight, ScaledTotal};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::remap::CategoryRemapper;
@@ -78,8 +79,8 @@ pub trait TransferAccumulator: Send + 'static {
         self.add(value, weight);
     }
     /// Discard bands below the required area. Keep the cell if any band qualifies.
-    fn retain_covered(&mut self, valid: &[f64], required: f64) -> bool {
-        valid[0] >= required
+    fn retain_covered(&mut self, valid: &[ExactWeight], required: &ScaledTotal) -> bool {
+        valid[0].reaches(required)
     }
     /// Whether anything was added.
     fn has_samples(&self) -> bool;
@@ -385,10 +386,10 @@ impl TransferAccumulator for Vec<ContinuousAccumulator> {
     fn passes(&self, _: &Filters) -> bool {
         true
     } // Single-band row filters are rejected at bind time.
-    fn retain_covered(&mut self, valid: &[f64], required: f64) -> bool {
+    fn retain_covered(&mut self, valid: &[ExactWeight], required: &ScaledTotal) -> bool {
         let mut keep = false;
         for (stats, &area) in self.iter_mut().zip(valid) {
-            if area >= required {
+            if area.reaches(required) {
                 keep = true;
             } else {
                 stats.clear();
@@ -576,7 +577,8 @@ struct ShiftedContinuousCell {
     anchor: f64,
     has_anchor: bool,
     unit_count: usize,
-    count: f64,
+    /// Exact sum of the fractional weights; unit pixels are counted in `unit_count`.
+    count: ExactWeight,
     sum_w2: f64,
     sd: [f64; 2],
     s2: [f64; 2],
@@ -591,7 +593,7 @@ impl Default for ShiftedContinuousCell {
             anchor: 0.0,
             has_anchor: false,
             unit_count: 0,
-            count: 0.0,
+            count: ExactWeight::ZERO,
             sum_w2: 0.0,
             sd: [0.0; 2],
             s2: [0.0; 2],
@@ -604,14 +606,14 @@ impl Default for ShiftedContinuousCell {
 impl ShiftedContinuousCell {
     #[inline(always)]
     fn add_weighted<T: SimdSpanAccumulate>(&mut self, raw: T, nd: Option<T>, weight: f64) {
-        if !raw.is_valid(nd) {
+        if !raw.is_valid(nd) || !is_valid_weight(weight) {
             return;
         }
         let v = raw.to_f64_val();
         if !self.has_anchor {
             self.anchor = v;
             self.has_anchor = true;
-            self.count = weight;
+            self.count = ExactWeight::from_weight(weight);
             self.sum_w2 = weight * weight;
             self.min = v;
             self.max = v;
@@ -619,7 +621,7 @@ impl ShiftedContinuousCell {
         }
         let d = v - self.anchor;
         let wd = weight * d;
-        self.count += weight;
+        self.count.add_assign(ExactWeight::from_weight(weight));
         self.sum_w2 += weight * weight;
         self.sd[0] += wd;
         self.s2[0] += wd * d;
@@ -662,7 +664,10 @@ impl ShiftedContinuousCell {
             return Some(ContinuousAccumulator::default());
         }
         let unit = self.unit_count as f64;
-        let count = self.count + unit;
+        let exact_count = self
+            .count
+            .saturating_add(ExactWeight::from_count(self.unit_count as u64));
+        let count = exact_count.to_f64();
         let sum_w2 = self.sum_w2 + unit;
         let sum_d = self.sd[0] + self.sd[1];
         let sum_d2 = self.s2[0] + self.s2[1];
@@ -682,8 +687,13 @@ impl ShiftedContinuousCell {
             }
             raw_m2.max(0.0)
         };
-        Some(ContinuousAccumulator::from_weighted_stats(
-            sum, count, sum_w2, self.min, self.max, m2,
+        Some(ContinuousAccumulator::from_exact_stats(
+            sum,
+            exact_count,
+            sum_w2,
+            self.min,
+            self.max,
+            m2,
         ))
     }
 }
@@ -691,6 +701,27 @@ impl ShiftedContinuousCell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_cutoffs_compare_exact_valid_and_covered_areas() {
+        // Nine of twelve equal fractional areas valid: exactly the 0.75 cutoff, for a
+        // single band and for each band of a multi-band cell.
+        let area = 47.91114319937499;
+        let w = ExactWeight::from_weight(area);
+        let covered: ExactWeight = std::iter::repeat_n(w, 12).sum();
+        let nine: ExactWeight = std::iter::repeat_n(w, 9).sum();
+        let eight: ExactWeight = std::iter::repeat_n(w, 8).sum();
+        let required = ScaledTotal::new(covered, 0.75);
+        let mut single = ContinuousAccumulator::default();
+        assert!(single.retain_covered(&[nine], &required));
+        assert!(!single.retain_covered(&[eight], &required));
+        let mut bands = vec![
+            ContinuousAccumulator::new(1.0),
+            ContinuousAccumulator::new(2.0),
+        ];
+        assert!(bands.retain_covered(&[nine, eight], &required));
+        assert!(bands[0].has_samples() && !bands[1].has_samples());
+    }
 
     #[test]
     fn shifted_continuous_cell_matches_welford_and_falls_back_on_cancellation() {

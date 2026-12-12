@@ -1,14 +1,17 @@
 //! Mergeable state for ordinary continuous weighted overlay. The continuous
-//! accumulator's count is valid area. Missing pixels only increase covered area.
+//! accumulator's count is valid area. Missing pixels only increase covered area. Both
+//! are exact sums, so a fully valid cell's valid area equals its covered area whatever
+//! order partitions merge in.
 use super::{Filters, TransferAccumulator};
 use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::exact::ExactWeight;
 use crate::aggregator::multi_horizon::{decode_partial_state, encode_partial_state};
 use crate::error::{DggsStreamError, Result};
 
 #[derive(Default)]
 pub(crate) struct OverlayPartial {
     pub stats: ContinuousAccumulator,
-    pub covered: f64,
+    pub covered: ExactWeight,
 }
 
 impl TransferAccumulator for OverlayPartial {
@@ -18,15 +21,16 @@ impl TransferAccumulator for OverlayPartial {
     fn empty(quantiles: bool) -> Self {
         Self {
             stats: ContinuousAccumulator::empty(quantiles),
-            covered: 0.0,
+            covered: ExactWeight::ZERO,
         }
     }
     fn merge_from(&mut self, other: &Self) {
-        self.covered += other.covered;
+        self.covered.add_assign(other.covered);
         self.stats.merge(&other.stats);
     }
     fn cover(&mut self, area: f64) {
-        self.covered += area;
+        self.covered
+            .add_assign(ExactWeight::from_weight_or_zero(area));
     }
     fn add(&mut self, value: f64, weight: f64) {
         self.stats.add(value, weight);
@@ -47,7 +51,7 @@ impl TransferAccumulator for OverlayPartial {
             .add_band_native_unit_slice(0, samples, nodata, scaling)
     }
     fn has_samples(&self) -> bool {
-        self.covered > 0.0
+        !self.covered.is_zero()
     }
     fn passes(&self, _: &Filters) -> bool {
         true
@@ -56,7 +60,7 @@ impl TransferAccumulator for OverlayPartial {
 
 impl OverlayPartial {
     // Versioned envelope around the standard continuous partial.
-    const PREFIX: &'static [u8] = b"DGOV\x01";
+    const PREFIX: &'static [u8] = b"DGOV\x02";
     pub fn is_encoded(bytes: &[u8]) -> bool {
         bytes.starts_with(Self::PREFIX)
     }
@@ -82,10 +86,12 @@ impl OverlayPartial {
             || DggsStreamError::InvalidParameter("invalid weighted overlay partial state".into());
         let bytes = bytes.strip_prefix(Self::PREFIX).ok_or_else(invalid)?;
         let (minimum, bytes) = bytes.split_first_chunk::<8>().ok_or_else(invalid)?;
-        let (covered, bytes) = bytes.split_first_chunk::<8>().ok_or_else(invalid)?;
+        let (covered, bytes) = bytes
+            .split_first_chunk::<{ crate::aggregator::exact::ENCODED_BYTES }>()
+            .ok_or_else(invalid)?;
         let minimum = f64::from_le_bytes(*minimum);
-        let covered = f64::from_le_bytes(*covered);
-        if !(0.0..=1.0).contains(&minimum) || !covered.is_finite() || covered <= 0.0 {
+        let covered = ExactWeight::from_le_bytes(*covered);
+        if !(0.0..=1.0).contains(&minimum) || covered.is_zero() {
             return Err(invalid());
         }
         Ok((

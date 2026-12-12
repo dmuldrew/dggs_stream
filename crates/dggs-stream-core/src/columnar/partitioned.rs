@@ -767,7 +767,7 @@ fn merge_overlay(
             let cell = cells
                 .entry((cols.resolution[i], cols.h3_index[i]))
                 .or_default();
-            cell.covered += partial.covered;
+            cell.covered.add_assign(partial.covered);
             cell.stats.merge(&partial.stats);
         }
     }
@@ -795,6 +795,33 @@ fn overlay_filters(config: &MultiResolutionConfig) -> Filters {
 
 fn keep_overlay(p: &OverlayPartial, minimum: f64, policy: NodataPolicy, filters: &Filters) -> bool {
     (p.stats.has_samples() || policy == NodataPolicy::Emit)
-        && p.stats.count >= minimum * p.covered
+        && p.stats
+            .exact_weight()
+            .reaches(&crate::aggregator::exact::ScaledTotal::new(
+                p.covered, minimum,
+            ))
         && p.stats.passes(filters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merged_overlay_cells_exactly_at_the_coverage_cutoff_are_kept() {
+        // Nine valid of twelve equal fractional areas, merged from partitions.
+        let area = 47.91114319937499;
+        let mut cell = OverlayPartial::empty(false);
+        for i in 0..12 {
+            let mut part = OverlayPartial::empty(false);
+            part.cover(area);
+            if i % 4 != 0 {
+                part.add(1.0, area);
+            }
+            cell.merge_from(&part);
+        }
+        let filters = Filters::default();
+        assert!(keep_overlay(&cell, 0.75, NodataPolicy::Omit, &filters));
+        assert!(!keep_overlay(&cell, 0.76, NodataPolicy::Omit, &filters));
+    }
 }

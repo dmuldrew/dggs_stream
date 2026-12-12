@@ -814,7 +814,8 @@ far below 1; estimates are also clamped to the cell's exact `min` and `max`. Onl
 subnormal magnitudes (below `quantiles::ZERO_THRESHOLD`, which is `f64::MIN_POSITIVE`)
 are counted in the exact zero bucket. Data spanning many orders of magnitude keeps
 about 115 buckets per decade per sign. When `min == max` exactly, every quantile is
-`min`. NaN, infinite and non-positive weights are ignored by `update`.
+`min`. Weights outside [`exact::MIN_WEIGHT`, `exact::MAX_WEIGHT`] (2^-128 to 2^62),
+including NaN, infinite and non-positive ones, are ignored by `update`.
 
 `dggs_stream_core::aggregator::multi_horizon::QuantilePlan` builds on it for
 `QuantileTarget` lists: `QuantilePlan::new(&targets)` deduplicates the probabilities

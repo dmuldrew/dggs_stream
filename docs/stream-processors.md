@@ -21,7 +21,8 @@ against a batch run over each window's points
 A window's cells equal `points_to_cells` over the points whose event time falls in the
 window, however the points were split across tasks or batches:
 
-- `count`, `min`, `max`, quantiles (`p50`, ...) and categorical counts are equal exactly;
+- `count`, `min`, `max`, quantiles (`p50`, ...) and categorical counts are equal exactly,
+  also with fractional weights or accuracy spreads (weight sums are added exactly);
 - `sum`, `mean` and `stddev` are equal up to floating-point summation order (about
   1e-15 relative).
 

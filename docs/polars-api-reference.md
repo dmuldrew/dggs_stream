@@ -504,7 +504,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `points` | A PyArrow Table, RecordBatch or list of them, a RecordBatchReader, a Polars DataFrame, anything exposing `__arrow_c_stream__`, or Parquet: a file path, a directory of `*.parquet` files (in name order) or a list of paths, of which only the columns used are read |
 | `lon`, `lat` | Coordinate columns, WGS84 degrees (any numeric type) |
 | `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
-| `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
+| `weight` | Positive point weights, from 2^-75 (about 2.6e-23) to 2^62 (about 4.6e18); `count` is then the sum of weights and every statistic is weighted |
 | `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
 | `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
 | `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
@@ -527,7 +527,7 @@ cross the antimeridian and the poles.
 The output has the raster scans' columns, so point and raster aggregates join on the cell
 id and resolution. It is sorted by resolution, then cell id (with `order`, each record
 batch is: see below). Points with an invalid coordinate, a null or non-finite value, a
-weight that is not positive, or a radius above `max_accuracy` are skipped; their number is
+weight outside that range, or a radius above `max_accuracy` are skipped; their number is
 in the table's schema metadata under `skipped_points`, the most cells held at once
 under `peak_cells`, and the runs spilled to disk under `spill_runs`.
 
@@ -536,11 +536,9 @@ than memory work. Open cells live in the raster scans' cell maps, within
 `aggregation_budget_mb`: when they outgrow it, the largest resolution's cells are written to
 a sorted run on disk and merged back at the end, so memory stays bounded however many
 distinct cells the points reach (merging groups floating-point sums differently, so `sum`,
-`mean` and `stddev` can differ from an in-memory run in the last digits). With fractional
-`weight`s, `count` and the quantile sketches' bin weights are such sums too: a cell whose
-weighted count lands exactly on `min_count`, or a weighted quantile whose rank lands
-exactly on a bin boundary, can come out differently after a spill, as after
-`merge_partials` or a raster scan's own spill. Unit weights are exact. In any order, no
+`mean` and `stddev` can differ from an in-memory run in the last digits). Weight sums are
+exact, so `count`, quantiles and categorical counts match an in-memory run bit for bit,
+also with fractional `weight`s. In any order, no
 cell can be finished before the input ends. With `order="north_to_south"`, a
 cell is complete once the southernmost point read so far (plus `max_accuracy`, for
 spreads) lies south of it, the latitude rule the raster scans use, so memory holds a band
@@ -602,8 +600,10 @@ with pq.ParquetWriter("footfall.parquet", cells.schema) as writer:
 With `partial=True`, each row also holds the cell's state in a `partial_state` column, in
 the format of partitioned raster scans. Runs over different parts of the points (windows
 on parallel workers, Spark tasks, days of a backfill) then combine with `merge_partials`
-into exactly the table one run over all of them gives, up to floating-point summation
-order. Quantile sketches and categorical counts merge as well. Filters such as
+into exactly the table one run over all of them gives. Quantile sketches and categorical
+counts merge as well. Weight sums (`count`, quantile bins, class counts) are added exactly,
+so they match bit for bit even with fractional weights; `sum`, `mean` and `stddev` are
+equal up to floating-point summation order. Filters such as
 `min_count` apply to merged cells only, which matters for a k-anonymity threshold: a cell
 too small in every part can pass once merged, and must not be dropped before.
 
