@@ -27,6 +27,7 @@ h3o.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rayon.workspace = true
 
 tempfile.workspace = true
 

@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use crate::columnar::json::row_json_object;
+use crate::columnar::json::write_jsonl_batch;
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
 
@@ -537,13 +537,8 @@ where
     let mut total_rows = 0usize;
     for batch_res in batches {
         let batch = batch_res?;
-        for row in 0..batch.num_rows {
-            let line = serde_json::to_string(&row_json_object(&batch, row))
-                .map_err(|e| DggsStreamError::StreamFailed(e.to_string()))?;
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
-            total_rows += 1;
-        }
+        write_jsonl_batch(writer, &batch)?;
+        total_rows += batch.num_rows;
     }
     writer.flush()?;
     Ok(total_rows)
