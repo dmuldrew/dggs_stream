@@ -240,11 +240,11 @@ def _ticks(length: Any, time_type: Any, name: str, whole: bool) -> int:
         length
     ):
         raise ValueError(f"{name} must be a finite number, got {length!r}")
+    ticks = Fraction(length) if isinstance(length, int) else Fraction(repr(length))
     if pa.types.is_timestamp(time_type):
-        ticks = Fraction(repr(float(length))) * _TICKS_PER_SECOND[time_type.unit]
+        ticks *= _TICKS_PER_SECOND[time_type.unit]
         unit = f"{time_type.unit} ticks"
     elif pa.types.is_integer(time_type):
-        ticks = Fraction(repr(float(length))) if isinstance(length, float) else Fraction(length)
         unit = "time units"
     else:
         raise ValueError(
@@ -353,8 +353,8 @@ def points_to_cells(
     for timestamps). The points are read in arrival order, which need not be time order.
     The watermark trails the latest time read by `allowed_lateness` (same units, default
     0), and a window closes once the watermark reaches its end: its cells are emitted then,
-    with `window_start` and `window_end` columns (in the time column's type) ahead of the
-    others, so memory holds only the windows still open. A point whose window had already
+    with `window_start` and `window_end` ahead of the other columns (int64 for integer times,
+    the original timestamp type for timestamps), so memory holds only the windows still open. A point whose window had already
     closed when it arrived is late: it is dropped and counted under `late_points` in the
     schema metadata (and on the reader). A point with a null time is skipped. Windows come
     out in time order, each sorted by resolution and cell ID; `aggregation_budget_mb` is
