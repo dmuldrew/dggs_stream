@@ -659,7 +659,7 @@ stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 
 
 | Function | What it does |
 | :--- | :--- |
-| `points_to_cells` | Points onto cells at several resolutions, with values, weights, quantiles, categorical classes and accuracy radii spread over the cells they cover; within `aggregation_budget_mb`, spilling past it; `partial=True` for states that `merge_partials` combines across windows or days |
+| `points_to_cells` | Points onto cells at several resolutions, with values, weights, quantiles, categorical classes and accuracy radii spread over the cells they cover; within `aggregation_budget_mb`, spilling past it; `partial=True` for states that `merge_partials` combines across windows or days; `time=`, `window=` for tumbling event-time windows emitted as the watermark passes them |
 | `point_shares` | Each point's cells and fractions, for stream processors that keep their own window state |
 | `sort_points` | Sorts point Parquet north to south out of core, so `order="north_to_south"` scans stream |
 | `enrich_points` / `CellLookup` | Tags points with the statistics of their cells from a raster scan |
@@ -981,12 +981,14 @@ Most of what a new input needs is already independent of the input. After the sa
 * `RasterChunks` wraps the prefetcher of the center-assignment controller and bounds the unread chunks in the mosaic's eviction space (`Latitude`, `RasterRows` for Albers reference rows, or `ColumnBands`). The controller reads its chunks and its horizon from the source alone.
 * `TransferBlocks` does the same for the `interpolate` and `overlay` transfer modes (and ground-area overlay): it returns each planned pixel block with the window the mode reads for it, owns the per-tile prefetcher and chunk cache, and bounds the unread blocks by the northernmost latitude their cells can reach. `TransferStream` reads its blocks, windows and horizon from it, and completes cells within a tile by the finer row and column-band floors the source reports.
 
-Still to do: compaction and partitioned output for points; and the **scanline** (swaths) and **event-time** (live feeds) eviction keys, the latter with time windows in core.
+* `EventTimeBatches` reads a live feed in arrival order with an `EvictionKey::EventTime` bound: the negated watermark (latest time read minus the allowed lateness). It assigns each point a tumbling window and drops points whose window had already closed. `WindowedPointAggregator` keeps one point aggregator per open window and emits a window's cells once the watermark passes its end (Python `points_to_cells(time=..., window=...)`).
+
+Still to do: compaction and partitioned output for points, and the **scanline** key, which will arrive with the first swath reader.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python) |
-| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Partly shipped**: windowing lives in the stream processor |
+| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python): tumbling windows in core; sliding and session windows still in the stream processor |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon `overlay` | Strong fit, not started |
@@ -1001,7 +1003,9 @@ Still to do: compaction and partitioned output for points; and the **scanline** 
 * `track_cells`: great-circle interpolation between sparse pings, so time in cell and transits count the cells no fix lands in.
 * `stay_points`: stay-point detection, with `pending=True` for runs a live batch cannot close yet ([port-call worked example](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes)).
 
-**Still to do.** The eviction rule with an event-time key in core: cells close when the **watermark** passes the end of their window, keyed by (cell, window), with memory bounded by active windows × active cells. That needs tumbling, sliding and session windows; allowed lateness and a rule for late records; flushing each window to Arrow, Parquet or NDJSON; and NDJSON or Arrow IPC on stdin for the CLI, mirroring its output side. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag. The point functions are Python-only today; DuckDB (`points_to_cells` as a table function over a query), SedonaDB and the CLI are the next bindings.
+**In core now.** The eviction rule with an event-time key: cells are keyed by (cell, window) and close when the **watermark** passes the end of their window, with memory bounded by open windows × their cells. `points_to_cells(time=..., window=..., allowed_lateness=...)` runs tumbling windows, drops and counts late points, and streams each window out as it closes.
+
+**Still to do.** Sliding and session windows; a per-partition watermark for multi-partition topics (the [micro-batch consumer](docs/stream-processors.md#a-micro-batch-kafka-consumer-without-flink) does this today); and NDJSON or Arrow IPC on stdin for the CLI, mirroring its output side. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag. The point functions are Python-only today; DuckDB (`points_to_cells` as a table function over a query), SedonaDB and the CLI are the next bindings.
 
 #### 2. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
 
@@ -1061,12 +1065,11 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 ### Suggested Order
 
-1. **Finish the source trait.** Every raster and point reader is now behind `ChunkSource`; what remains are the scanline and event-time keys, each arriving with the first source that needs it. This makes everything below cheaper, as `GridSpec` did for grids.
-2. **Event-time windows in core**, and the point functions in DuckDB and the CLI: the live-feed path already has users, and this turns the stream-processor recipes into one call.
-3. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
-4. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
-5. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
-6. **Swaths.** Depend on the footprint and time-binning work from steps 3 and 4.
+1. **The point functions in DuckDB and the CLI**, with sliding and session windows: every raster and point reader is behind `ChunkSource` and tumbling event-time windows are in core, so this is mostly bindings.
+2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
+3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
+4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
+5. **Swaths.** They bring the scanline key, and depend on the footprint and time-binning work from steps 2 and 3.
 
 ---
 

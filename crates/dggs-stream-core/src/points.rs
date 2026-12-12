@@ -41,6 +41,9 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::source::{ChunkSource, EvictionKey};
 
+mod windowed;
+pub use windowed::WindowedPointAggregator;
+
 /// Batches of at least this many points are indexed in parallel.
 const PARALLEL_MIN_POINTS: usize = 4096;
 
@@ -68,6 +71,12 @@ pub const LAT_COLUMN: &str = "lat";
 pub const VALUE_COLUMN: &str = "value";
 pub const WEIGHT_COLUMN: &str = "weight";
 pub const ACCURACY_COLUMN: &str = "accuracy";
+/// Event times of a windowed scan: Int64 ticks of any unit ([`crate::source::EventTimeBatches`]).
+pub const TIME_COLUMN: &str = "time";
+/// The start of each point's (and output cell's) event-time window.
+pub const WINDOW_COLUMN: &str = "window_start";
+/// The end (exclusive) of each output cell's event-time window.
+pub const WINDOW_END_COLUMN: &str = "window_end";
 
 /// Mean Earth radius (IUGG), in metres, for offsetting samples within an accuracy radius.
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
@@ -927,6 +936,11 @@ impl PointAggregator {
                     return Err(DggsStreamError::InvalidParameter(format!(
                         "point cells cannot be keyed in a raster's eviction space ({key:?})"
                     )));
+                }
+                EvictionKey::EventTime => {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "an event-time source needs a WindowedPointAggregator".into(),
+                    ));
                 }
             };
             if self.evicting {

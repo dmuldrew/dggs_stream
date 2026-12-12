@@ -22,15 +22,20 @@
 //! consumes it, keying cells in the mosaic's eviction space.
 //! [`TransferBlocks`](crate::source::TransferBlocks) reads the planned pixel blocks of the
 //! `interpolate` and `overlay` transfer modes with their windows;
-//! [`TransferStream`](crate::transfer::TransferStream) consumes it. An event-time key (for
-//! live feeds, which also needs time windows) is not yet defined.
+//! [`TransferStream`](crate::transfer::TransferStream) consumes it.
+//! [`EventTimeBatches`](crate::source::EventTimeBatches) reads the point batches of a live
+//! feed in arrival order and assigns each point a tumbling event-time window;
+//! [`WindowedPointAggregator`](crate::points::WindowedPointAggregator) consumes it,
+//! completing each window's cells once the watermark passes the window's end.
 //!
 //! [`compute_cell_south_lat_for`]: crate::aggregator::horizon_streamer::compute_cell_south_lat_for
 //! [`PointAggregator::run`]: crate::points::PointAggregator::run
 
+use crate::columnar::{ArrowDataType, ColumnField, ColumnSchema};
 use crate::columnar::{ColumnArray, RecordBatch};
 use crate::error::{DggsStreamError, Result};
-use crate::points::LAT_COLUMN;
+use crate::points::{LAT_COLUMN, TIME_COLUMN, WINDOW_COLUMN};
+use std::sync::Arc;
 
 pub use crate::aggregator::multi_horizon::raster_source::RasterChunks;
 pub use crate::transfer::{TransferBlocks, TransferChunk};
@@ -51,6 +56,11 @@ pub enum EvictionKey {
     /// ([`EvictionSpace::ColumnBands`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::ColumnBands)).
     /// Only the raster reader's own consumer can key cells in it.
     ColumnBands,
+    /// Negated event time, in integer ticks of the time column's unit: a bound is the
+    /// negated watermark, and a (cell, window) key is the negated last tick of its window
+    /// ([`EventTimeWindows::key_of`]), so a window completes once the watermark reaches its
+    /// end. Only [`EventTimeBatches`] supplies it.
+    EventTime,
 }
 
 /// An input read as ordered chunks with certified bounds.
@@ -151,6 +161,187 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for PointBatches<I> {
     fn unread_bound(&self) -> f64 {
         // Unordered batches leave the bound at infinity until the end.
         self.bound
+    }
+}
+
+/// Tumbling event-time windows over a stream of point batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventTimeWindows {
+    /// Window length in ticks of the time column; windows are `[k * size, (k + 1) * size)`.
+    pub size: i64,
+    /// How far the watermark trails the latest time read, in ticks: points out of order by
+    /// up to this much are never late.
+    pub allowed_lateness: i64,
+}
+
+impl EventTimeWindows {
+    pub fn new(size: i64, allowed_lateness: i64) -> Result<Self> {
+        if size <= 0 {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "window must be a positive number of time units, got {size}"
+            )));
+        }
+        if allowed_lateness < 0 {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "allowed_lateness must not be negative, got {allowed_lateness}"
+            )));
+        }
+        Ok(Self {
+            size,
+            allowed_lateness,
+        })
+    }
+
+    /// The start of the window holding time `t`.
+    pub fn start_of(&self, t: i64) -> i64 {
+        t.div_euclid(self.size).saturating_mul(self.size)
+    }
+
+    /// The end (exclusive) of the window starting at `start`.
+    pub fn end_of(&self, start: i64) -> i64 {
+        start.saturating_add(self.size)
+    }
+
+    /// The [`EvictionKey::EventTime`] key of the window starting at `start`: its negated
+    /// last tick.
+    pub fn key_of(&self, start: i64) -> f64 {
+        -((self.end_of(start) - 1) as f64)
+    }
+
+    /// The most windows open at once: those ending after the watermark and starting at or
+    /// before the latest time read.
+    pub fn max_open(&self) -> usize {
+        usize::try_from(self.allowed_lateness / self.size + 2).unwrap_or(usize::MAX)
+    }
+}
+
+/// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
+/// in arrival order, as a [`ChunkSource`] in event time. Each batch carries an Int64
+/// `time` column, in ticks of any unit (epoch milliseconds, say).
+///
+/// The watermark is the latest time read minus [`EventTimeWindows::allowed_lateness`], and
+/// a window has closed once the watermark reaches its end. Each batch returned holds the
+/// points whose window was still open when they were read, judged point by point in input
+/// order so the result does not depend on how the input is batched, with their window's
+/// start in an Int64 `window_start` column in place of `time`. The others are late:
+/// dropped and counted ([`Self::late`]). Points with a null time are dropped and counted
+/// too ([`Self::untimed`]). The bound after a batch is the negated watermark: every point
+/// still to come lies in a window whose key ([`EventTimeWindows::key_of`]) is at or below
+/// it.
+pub struct EventTimeBatches<I> {
+    batches: I,
+    windows: EventTimeWindows,
+    /// The latest time read; `None` before any.
+    latest: Option<i64>,
+    ended: bool,
+    late: u64,
+    untimed: u64,
+}
+
+impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
+    pub fn new(batches: I, windows: EventTimeWindows) -> Self {
+        Self {
+            batches,
+            windows,
+            latest: None,
+            ended: false,
+            late: 0,
+            untimed: 0,
+        }
+    }
+
+    pub fn windows(&self) -> EventTimeWindows {
+        self.windows
+    }
+
+    /// The latest time read minus the allowed lateness; `None` before any point.
+    pub fn watermark(&self) -> Option<i64> {
+        self.latest
+            .map(|t| t.saturating_sub(self.windows.allowed_lateness))
+    }
+
+    /// Points dropped because their window had closed before they arrived.
+    pub fn late(&self) -> u64 {
+        self.late
+    }
+
+    /// Points dropped because their time was null.
+    pub fn untimed(&self) -> u64 {
+        self.untimed
+    }
+}
+
+impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I> {
+    type Chunk = RecordBatch;
+
+    fn eviction_key(&self) -> EvictionKey {
+        EvictionKey::EventTime
+    }
+
+    fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
+        let Some(batch) = self.batches.next().transpose()? else {
+            self.ended = true;
+            return Ok(None);
+        };
+        let Some(time_index) = batch.schema.index_of(TIME_COLUMN) else {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "windowed point batches need an Int64 '{TIME_COLUMN}' column"
+            )));
+        };
+        let ColumnArray::Int64 { values, validity } = &batch.columns[time_index] else {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "point column '{TIME_COLUMN}' must be Int64, got {:?}",
+                batch.columns[time_index].data_type()
+            )));
+        };
+        let mut keep = Vec::with_capacity(values.len());
+        let mut starts = Vec::with_capacity(values.len());
+        for (i, &t) in values.iter().enumerate() {
+            if validity.as_ref().is_some_and(|v| !v[i]) {
+                self.untimed += 1;
+                continue;
+            }
+            let start = self.windows.start_of(t);
+            // Late: its window ended at or before the watermark of the points before it.
+            if self
+                .watermark()
+                .is_some_and(|w| self.windows.end_of(start) <= w)
+            {
+                self.late += 1;
+                continue;
+            }
+            self.latest = Some(self.latest.map_or(t, |l| l.max(t)));
+            keep.push(i);
+            starts.push(start);
+        }
+        let mut fields = Vec::with_capacity(batch.schema.fields.len());
+        let mut columns = Vec::with_capacity(batch.columns.len());
+        for (index, (field, column)) in batch.schema.fields.iter().zip(&batch.columns).enumerate() {
+            if index == time_index || field.name == WINDOW_COLUMN {
+                continue;
+            }
+            fields.push(field.clone());
+            columns.push(if keep.len() == column.len() {
+                column.clone()
+            } else {
+                column.take(&keep)
+            });
+        }
+        fields.push(ColumnField::new(WINDOW_COLUMN, ArrowDataType::Int64, false));
+        columns.push(ColumnArray::Int64 {
+            values: starts,
+            validity: None,
+        });
+        RecordBatch::try_new(Arc::new(ColumnSchema::new(fields)), columns).map(Some)
+    }
+
+    fn unread_bound(&self) -> f64 {
+        if self.ended {
+            return f64::NEG_INFINITY;
+        }
+        // Every point still to come lies in a window ending after the watermark, whose
+        // last tick is at or after it.
+        self.watermark().map_or(f64::INFINITY, |w| -(w as f64))
     }
 }
 
