@@ -491,7 +491,6 @@ points_to_cells(
     accuracy=None, accuracy_model="disk", accuracy_samples=32, max_accuracy=None,
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000, stream=False, partial=False, aggregation_budget_mb=None,
-    time=None, window=None, allowed_lateness=None,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -519,7 +518,6 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 | `aggregation_budget_mb` | Memory for open cells, in MiB (default 64, as for raster scans). Past half of it, the largest resolution's cells are written to a sorted run on disk and merged back at the end |
-| `time`, `window`, `allowed_lateness` | Aggregate per tumbling event-time window ([below](#event-time-windows)): `time` names a timestamp or integer column, `window` is the window length and `allowed_lateness` how far the watermark trails the latest time read (seconds for timestamps, else the time column's units; lateness defaults to 0) |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
@@ -557,49 +555,6 @@ row-group latitude statistics prove it unsorted raises at once rather than partw
 A file that [`sort_points`](#sort_points) declared sorted, scanned without `order`, warns
 that `order="north_to_south"` would let it stream (`order="none"` silences this).
 
-### Event-time windows
-
-With `time` and `window`, the points are a live feed read in arrival order, and cells are
-aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` from time 0
-(the epoch, for timestamps):
-
-- **Watermark.** The latest time read minus `allowed_lateness`. A window closes once the
-  watermark reaches its end; its cells are emitted then and its memory freed, so a scan
-  holds only the windows still open (at most `allowed_lateness / window + 2`), and
-  `aggregation_budget_mb` is shared among them.
-- **Late points.** A point whose window had already closed when it arrived is dropped and
-  counted under `late_points` (schema metadata, and on the reader). Lateness is judged
-  point by point in input order, so the result does not depend on `batch_size` or on how
-  a stream is batched. A null time skips the point (`skipped_points`).
-- **Output.** `window_start` and `window_end` (in the time column's type: timestamps keep
-  their unit and time zone) come before the usual columns. Windows come out in time
-  order, each sorted by resolution and cell id; `windows` in the metadata counts them.
-  `columns` can name the window columns, in any position.
-- **Units.** For timestamps, `window` and `allowed_lateness` are seconds, converted
-  exactly from the decimal as written (`0.1` is 100 ms); a window must be a whole number
-  of the column's ticks, and a lateness is rounded up to one. For integer times (epoch
-  milliseconds, say) they are in the column's units. Cast float times to integers first.
-- **With other options.** `order` does not apply (the feed is read as it arrives).
-  Accuracy spreads, weights, categorical values, quantiles and `min_count` work per window.
-  With `partial=True`, merge partial states per window: group by `window_start` as well as
-  the cell when calling `merge_partials`.
-
-Each window's cells equal `points_to_cells` over the points of that window that were not
-late. One watermark covers the whole input; for a Kafka topic with several partitions,
-where lateness should be judged per partition, use the
-[micro-batch consumer](stream-processors.md#a-micro-batch-kafka-consumer-without-flink)
-or a stream processor's windows instead.
-
-```python
-from dggs_stream import points_to_cells
-
-# Pings with a millisecond timestamp, out of order by up to 30 s: per-minute footfall.
-cells = points_to_cells(pings, 9, time="ts", window=60, allowed_lateness=30, stream=True)
-for batch in cells:        # each window arrives as soon as the watermark passes it
-    publish(batch)
-print(cells.late_points, cells.windows)
-```
-
 ### `PointCellsReader`
 
 `points_to_cells(..., stream=True)` returns a reader instead of a table. Each batch is
@@ -614,9 +569,9 @@ in cell-id order.
 | `schema` | The `pyarrow.Schema` of the batches |
 | `read_next_batch()` | The next `pyarrow.RecordBatch`; raises `StopIteration` at the end |
 | iteration | Yields `pyarrow.RecordBatch`es |
-| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points`, `peak_cells` and `spill_runs` in its schema metadata (and `late_points` and `windows` for a windowed scan) |
+| `read_all()` | The remaining batches as a `pa.Table`, with `skipped_points`, `peak_cells` and `spill_runs` in its schema metadata |
 | `__arrow_c_stream__` | Read by Polars, DuckDB or PyArrow (`pa.table(reader)`, `pl.from_arrow(reader)`) |
-| `skipped_points`, `peak_cells`, `spill_runs`, `late_points`, `windows` | Counts so far, final once the reader is exhausted (the last two for windowed scans) |
+| `skipped_points`, `peak_cells`, `spill_runs` | Counts so far, final once the reader is exhausted |
 | `close()`, `with` | End the scan early and release the input |
 
 The batches can be read once. An error, such as input out of the declared order, raises
