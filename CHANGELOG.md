@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The "Beyond Rasters" plan moved from `docs/architecture-evolution.md` to the README's [Future Directions](README.md#future-directions), with each input source's status (sorted point Parquet shipped, live feeds partly shipped) and directions beyond new inputs. The README also gains a [Points, Tracks and Live Feeds](README.md#points-tracks-and-live-feeds) section and states that local NTv2 grid shifts are accepted.
 - Raster scans now default to `transfer="auto"`. The same call can return different cells, counts, and aggregates. Set `transfer="assign_centers"` to reproduce the previous pixel-centre behavior. PostgreSQL and the legacy Rust compatibility export wrappers retain centre assignment.
 
 - `MultiResolutionConfig::column_band_eviction` (default `true`) lets a center-assignment scan finish cells by column band when one tile row of cells would not fit its aggregation map. The PMTiles raster exporters turn it off, because they release tiles by the latitude horizon alone and would otherwise buffer every band's finished tiles.

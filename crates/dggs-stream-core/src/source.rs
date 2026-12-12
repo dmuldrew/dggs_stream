@@ -1,8 +1,8 @@
 //! Inputs read as an ordered list of chunks, each with a certified bound, so that cells
 //! finish (and leave memory) before the input ends.
 //!
-//! This is the source abstraction described under "Beyond Rasters" in
-//! `docs/architecture-evolution.md`. A [`ChunkSource`](crate::source::ChunkSource) supplies three things:
+//! This is the source abstraction described under "Future Directions" in the
+//! repository `README.md`. A [`ChunkSource`](crate::source::ChunkSource) supplies three things:
 //!
 //! * its chunks, in order ([`ChunkSource::next_chunk`](crate::source::ChunkSource::next_chunk));
 //! * a bound on the samples of every chunk not yet returned
