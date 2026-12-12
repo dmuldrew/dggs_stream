@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import numbers
 import warnings
 from fractions import Fraction
 from typing import Any, Iterator, Optional, Sequence, Union
@@ -393,14 +394,14 @@ def points_to_cells(
     if min_count is not None:
         if (
             isinstance(min_count, bool)
-            or not isinstance(min_count, (int, float))
+            or not isinstance(min_count, numbers.Real)
             or not math.isfinite(min_count)
         ):
             raise ValueError(f"min_count must be a finite number, got {min_count!r}")
     if max_accuracy is not None:
         if (
             isinstance(max_accuracy, bool)
-            or not isinstance(max_accuracy, (int, float))
+            or not isinstance(max_accuracy, numbers.Real)
             or not math.isfinite(max_accuracy)
         ):
             raise ValueError(f"max_accuracy must be finite, got {max_accuracy!r}")
@@ -565,7 +566,7 @@ def point_shares(
     if max_accuracy is not None:
         if (
             isinstance(max_accuracy, bool)
-            or not isinstance(max_accuracy, (int, float))
+            or not isinstance(max_accuracy, numbers.Real)
             or not math.isfinite(max_accuracy)
         ):
             raise ValueError(f"max_accuracy must be finite, got {max_accuracy!r}")

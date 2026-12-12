@@ -407,7 +407,8 @@ class TrackVisits(KeyedProcessFunction):
             exp = fixes[-1][0] + math.floor(self.max_gap_ms) + 1
             old = self.expiry.value()
             if old != exp:
-                if old is not None:
+                # Flink keeps one timer per key and time: a buffered ping may share it.
+                if old is not None and not self.pending.contains(old):
                     timers.delete_event_time_timer(old)
                 timers.register_event_time_timer(exp)
                 self.expiry.update(exp)
@@ -579,7 +580,8 @@ class StayPoints(KeyedProcessFunction):
                 exp = last[0] + math.floor(self.max_gap_ms) + 1
                 old = self.expiry.value()
                 if old != exp:
-                    if old is not None:
+                    # Flink keeps one timer per key and time: a buffered ping may share it.
+                    if old is not None and not self.pending.contains(old):
                         timers.delete_event_time_timer(old)
                     timers.register_event_time_timer(exp)
                     self.expiry.update(exp)

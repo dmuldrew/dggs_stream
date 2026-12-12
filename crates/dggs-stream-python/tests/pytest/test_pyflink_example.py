@@ -307,6 +307,9 @@ class _Map(dict):
     def remove(self, k):
         del self[k]
 
+    def contains(self, k):
+        return k in self
+
 
 class _Operator:
     """Drives one key of a KeyedProcessFunction: state, event-time timers, watermark."""
@@ -441,3 +444,17 @@ def test_stay_points_and_track_visits_use_single_expiry_timer_and_clear_state():
     assert track_op.f.previous.value()[0] == 0
     track_op.advance(100_000)  # past max_gap: previous state cleared
     assert track_op.f.previous.value() is None and track_op.f.expiry.value() is None
+
+
+def test_expiry_update_keeps_a_buffered_pings_timer():
+    # Flink keeps one event-time timer per key and time. With a 100 ms gap, the fix at
+    # 0 ms sets the expiry timer at 101 ms; a ping at 101 ms shares that timer. When the
+    # 50 ms fix moves the expiry to 151 ms, the 101 ms timer must stay for the ping.
+    for function in (pf.TrackVisits(9, 100.0), pf.StayPoints(40.0, 60_000, 100, 9)):
+        op = _Operator(function)
+        op.ping(0, 8.54, 47.37)
+        op.advance(0)
+        op.ping(50, 8.54, 47.37)
+        op.ping(101, 8.54, 47.37)
+        op.advance(101)
+        assert 101 not in function.pending, type(function).__name__

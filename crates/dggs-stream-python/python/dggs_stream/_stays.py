@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import numbers
 from fractions import Fraction
 from typing import Any, Optional, Sequence, Union
 
@@ -88,18 +89,18 @@ def stay_points(
 
     if (
         isinstance(radius, bool)
-        or not (isinstance(radius, (int, float)) and math.isfinite(radius) and radius >= 0)
+        or not (isinstance(radius, numbers.Real) and math.isfinite(radius) and radius >= 0)
     ):
         raise ValueError(f"radius must be a non-negative number of metres, got {radius!r}")
     if (
         isinstance(min_duration, bool)
-        or not (isinstance(min_duration, (int, float)) and math.isfinite(min_duration)
+        or not (isinstance(min_duration, numbers.Real) and math.isfinite(min_duration)
                 and min_duration >= 0)
     ):
         raise ValueError(f"min_duration must be non-negative, got {min_duration!r}")
     if max_gap is not None and (
         isinstance(max_gap, bool)
-        or not isinstance(max_gap, (int, float))
+        or not isinstance(max_gap, numbers.Real)
         or math.isnan(max_gap)
         or not max_gap >= 0
     ):
@@ -127,7 +128,8 @@ def stay_points(
     out_first, out_last = np.empty(n, np.uint64), np.empty(n, np.uint64)
     pend_first = np.empty(n, np.uint64) if pending else None
     pend_end = np.empty(n, np.uint64) if pending else None
-    pend_count = ctypes.c_uint64(0) if pending else None
+    # Always writable: libraries before the null checks write the count unconditionally.
+    pend_count = ctypes.c_uint64(0)
     err = ctypes.c_void_p(0)
     f64p, i64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int64)
     u8p, u64p = ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint64)
@@ -146,7 +148,7 @@ def stay_points(
         out_last.ctypes.data_as(u64p),
         pend_first.ctypes.data_as(u64p) if pend_first is not None else None,
         pend_end.ctypes.data_as(u64p) if pend_end is not None else None,
-        ctypes.byref(pend_count) if pend_count is not None else None,
+        ctypes.byref(pend_count),
         ctypes.byref(err),
     )
     _raise_if_err(err)
@@ -200,7 +202,7 @@ def stay_points(
     stays = pa.Table.from_arrays(columns, schema=pa.schema(fields))
     if not pending:
         return stays
-    assert pend_first is not None and pend_end is not None and pend_count is not None
+    assert pend_first is not None and pend_end is not None
     kept = [np.arange(a, b) for a, b in zip(pend_first[: pend_count.value].astype(np.int64),
                                              pend_end[: pend_count.value].astype(np.int64))]
     rows = np.concatenate(kept) if kept else np.empty(0, np.int64)

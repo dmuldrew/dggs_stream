@@ -325,3 +325,14 @@ def test_antipodal_and_nanosecond_gap_and_track_column_t():
     # A tiny but feasible step still finds every crossing and the whole duration.
     fine = track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=0.05)
     assert pc.sum(fine["duration"]).as_py() == pytest.approx(10.0)
+
+
+def test_numpy_scalars_are_accepted_as_numbers():
+    fixes = pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]})
+    want = track_cells(fixes, 8, step=20.0, max_gap=60)
+    got = track_cells(fixes, 8, step=np.float32(20.0), max_gap=np.int64(60))
+    assert got.equals(want)
+    with pytest.raises(ValueError, match="step"):
+        track_cells(fixes, 8, step=True)
+    with pytest.raises(ValueError, match="max_gap"):
+        track_cells(fixes, 8, max_gap=np.float64("nan"))

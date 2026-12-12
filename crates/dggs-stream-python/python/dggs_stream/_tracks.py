@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 from fractions import Fraction
 from typing import Any, List, NamedTuple, Optional, Sequence, Union
 
@@ -376,11 +377,11 @@ def track_cells(
     resolution = _require_resolution(resolution, grid)
     if step is None:
         step = _default_step(grid, resolution)
-    elif isinstance(step, bool) or not isinstance(step, (int, float)) or not (math.isfinite(step) and step > 0):
+    elif isinstance(step, bool) or not isinstance(step, numbers.Real) or not (math.isfinite(step) and step > 0):
         raise ValueError(f"step must be a positive number of metres, got {step!r}")
     if max_gap is not None and (
         isinstance(max_gap, bool)
-        or not isinstance(max_gap, (int, float))
+        or not isinstance(max_gap, numbers.Real)
         or math.isnan(max_gap)
         or not max_gap >= 0
     ):

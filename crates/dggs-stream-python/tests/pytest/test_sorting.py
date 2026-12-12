@@ -239,6 +239,23 @@ def test_columns_of_every_file_are_kept(tmp_path):
         sort_points(parts, out)
 
 
+def test_projected_read_casts_later_files_to_the_first_type(tmp_path):
+    # Speeds stored as Float64 in one file and Int64 in the next are read as Float64,
+    # as the first file has them, when only the aggregated columns are read.
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    pq.write_table(
+        pa.table({"lon": [8.54], "lat": [47.37], "speed": [1.5]}), parts / "a.parquet"
+    )
+    pq.write_table(
+        pa.table({"lon": [8.54], "lat": [47.37], "speed": pa.array([3], pa.int64())}),
+        parts / "b.parquet",
+    )
+    got = points_to_cells(parts, 7, value="speed")
+    assert got.column("count").to_pylist() == [2]
+    assert got.column("sum").to_pylist() == [4.5]
+
+
 def test_spill_files_open_at_once_are_bounded(tmp_path, monkeypatch):
     from dggs_stream import _sorting
 

@@ -53,12 +53,18 @@ def _parquet_reader(paths: Sequence[str], columns: Optional[Sequence[str]],
     if columns is not None:
         req = list(dict.fromkeys(columns))
         projected = [pa.schema([s.field(c) for c in req if c in s.names]) for s in schemas]
+        # Each requested column as the first file holding it has it; later files' batches
+        # are cast to that type (e.g. Int64 speeds into a Float64 column), as before.
+        schema = pa.schema(
+            [next(s.field(c) for s in projected if c in s.names)
+             for c in req if any(c in s.names for s in projected)]
+        )
     else:
         projected = schemas
-    try:
-        schema = pa.unify_schemas(projected)
-    except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
-        raise ValueError(f"the Parquet files' columns do not match: {e}") from e
+        try:
+            schema = pa.unify_schemas(projected)
+        except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
+            raise ValueError(f"the Parquet files' columns do not match: {e}") from e
     partial = {n for n in schema.names if any(n not in s.names for s in projected)}
     schema = pa.schema(
         [f.with_nullable(True) if f.name in partial else f for f in schema],
