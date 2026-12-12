@@ -638,8 +638,9 @@ In Rust the same steps are `plan_partitions`, `MultiResolutionConfig::partition`
 ### Points, Tracks and Live Feeds
 
 Point events (GPS fixes, AIS pings, geolocated requests) aggregate onto the same grids and
-into the same schemas as raster scans, so the two join on the cell id. These functions are
-in the Python package today:
+into the same schemas as raster scans, so the two join on the cell id. The Python package
+has the full set below; DuckDB and the CLI have the aggregation and shares (next
+subsection).
 
 ```python
 import dggs_stream as ds
@@ -671,6 +672,22 @@ windows and in an exactly-once micro-batch Kafka consumer, with two worked examp
 [wildfire hazard alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
 [port calls and shipping lanes](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes).
 Reference: [Polars API](docs/polars-api-reference.md#points_to_cells).
+
+**In DuckDB and the CLI.** SQL gets the shares and the aggregates; a `GROUP BY` with
+`time_bucket` makes the windows ([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)).
+The CLI reads Parquet, NDJSON, or NDJSON on stdin for a live feed, and writes each window as
+it closes ([CLI guide](docs/engines/cli.md#points)):
+
+```sql
+SELECT s.cell AS h3_index, time_bucket(INTERVAL 5 MINUTE, ts) AS window_start,
+       point_stats(speed, s.fraction) AS st          -- point_class_stats for classes
+FROM pings, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+GROUP BY ALL;
+```
+
+```sh
+tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300
+```
 
 ---
 
@@ -987,8 +1004,8 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python) |
-| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python): tumbling windows in core; sliding and session windows still in the stream processor |
+| Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
+| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python; CLI and DuckDB for point aggregation): tumbling windows in core; sliding and session windows still in the stream processor or SQL |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon `overlay` | Strong fit, not started |
@@ -1005,7 +1022,9 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 **In core now.** The eviction rule with an event-time key: cells are keyed by (cell, window) and close when the **watermark** passes the end of their window, with memory bounded by open windows × their cells. `points_to_cells(time=..., window=..., allowed_lateness=...)` runs tumbling windows, drops and counts late points, and streams each window out as it closes.
 
-**Still to do.** Sliding and session windows; a per-partition watermark for multi-partition topics (the [micro-batch consumer](docs/stream-processors.md#a-micro-batch-kafka-consumer-without-flink) does this today); and NDJSON or Arrow IPC on stdin for the CLI, mirroring its output side. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag. The point functions are Python-only today; DuckDB (`points_to_cells` as a table function over a query), SedonaDB and the CLI are the next bindings.
+**In DuckDB and the CLI.** DuckDB has `point_shares` and the point aggregates (`point_stats`, `point_class_stats`, and `point_partial` / `point_class_partial` for `h3_merge_partials`), so windows are a `GROUP BY time_bucket(...)` and sliding windows a merge of partial states. The CLI's `points` reads Parquet, NDJSON files or NDJSON on stdin, runs tumbling windows with allowed lateness, and flushes each closed window; `point-shares` lists the shares.
+
+**Still to do.** Sliding and session windows in core; a per-partition watermark for multi-partition topics (the [micro-batch consumer](docs/stream-processors.md#a-micro-batch-kafka-consumer-without-flink) does this today); Arrow IPC on stdin for the CLI; and tracks, stay points and enrichment in DuckDB and the CLI, plus SedonaDB bindings. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag.
 
 #### 2. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
 
@@ -1065,7 +1084,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 ### Suggested Order
 
-1. **The point functions in DuckDB and the CLI**, with sliding and session windows: every raster and point reader is behind `ChunkSource` and tumbling event-time windows are in core, so this is mostly bindings.
+1. **The rest of the point functions in DuckDB and the CLI** (tracks, stay points, enrichment), with sliding and session windows in core. Aggregation and shares are bound in both already.
 2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
 3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
 4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.

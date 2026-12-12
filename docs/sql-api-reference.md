@@ -461,6 +461,91 @@ They apply to `h3_raster_continuous_aggregate`, `h3_raster_categorical_aggregate
 
 ---
 
+## Points: `point_shares` and the point aggregates
+
+Point events (GPS fixes, AIS pings, geolocated requests) aggregate in plain SQL: `point_shares`
+lists the cells a point falls in, and the point aggregates compute cell statistics over them.
+A query unnests the shares and groups by cell, and by `time_bucket(...)` for windows. These are
+the same shares and accumulators as Python's `points_to_cells`, so the results match it (see
+the [Polars reference](polars-api-reference.md#points_to_cells)).
+
+```sql
+-- Mean speed and ping count per resolution-9 cell and 5-minute window,
+-- each ping spread over its accuracy radius
+SELECT s.cell AS h3_index,
+       time_bucket(INTERVAL 5 MINUTE, ts) AS window_start,
+       point_stats(speed, s.fraction) AS st
+FROM pings, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+GROUP BY ALL;
+```
+
+### `point_shares(lon, lat, resolution [, accuracy [, grid [, model, samples]]])`
+
+Returns `STRUCT(cell UBIGINT, fraction DOUBLE)[]`: one entry of fraction 1 for a point at its
+coordinate, or one per cell its accuracy disk reaches, with fractions summing to 1.
+
+| Argument | Type | Description |
+| :--- | :--- | :--- |
+| `lon`, `lat` | `DOUBLE` | WGS84 degrees |
+| `resolution` | `BIGINT` | One resolution of `grid` (H3 0–15, A5 and S2 0–30, HEALPix 0–29) |
+| `accuracy` | `DOUBLE` | Accuracy radius in metres. The point is split into `samples` equal samples over the radius. A NULL, non-finite or non-positive radius places the point at its coordinate |
+| `grid` | `VARCHAR` | `'h3'` (default), `'a5'`, `'s2'` or `'healpix'` |
+| `model` | `VARCHAR` | `'disk'` (default: uniform over the disk) or `'gaussian'` (68% within the radius, as phones report horizontal accuracy) |
+| `samples` | `BIGINT` | Samples per spread point, 1–1024 (default 32) |
+
+A NULL `lon`, `lat`, `resolution`, `grid`, `model` or `samples` gives NULL. An invalid
+coordinate (latitude outside ±90°, non-finite longitude) gives an empty list, so `UNNEST`
+drops the point either way. An out-of-range resolution, an unknown grid or model and a
+sample count outside 1–1024 are errors.
+
+A NULL *literal* for `accuracy` (`point_shares(lon, lat, 9, NULL)`) makes DuckDB fold the
+whole call to NULL before it runs. Leave the argument out instead. A NULL accuracy *column
+value* places that point at its coordinate as described.
+
+### Point aggregates
+
+| Aggregate | Returns | Description |
+| :--- | :--- | :--- |
+| `point_stats(value DOUBLE [, weight DOUBLE])` | `STRUCT(mean, stddev, count, min, max, sum)` | Weighted continuous statistics, the columns of `h3_merge_partials`. `count` is the sum of weights |
+| `point_class_stats(class BIGINT [, weight DOUBLE])` | `STRUCT(majority_class, majority_fraction, majority_count, unique_classes, total_count, histogram, shannon_entropy, entropy, distinct_classes)` | Weighted class counts, the columns of `h3_merge_categorical_partials` |
+| `point_partial(value DOUBLE [, weight DOUBLE])` | `BLOB` | The mergeable state of `point_stats`, for `h3_merge_partials` |
+| `point_class_partial(class BIGINT [, weight DOUBLE])` | `BLOB` | The mergeable state of `point_class_stats`, for `h3_merge_categorical_partials` |
+
+Pass `s.fraction` (times any point weight) as the weight, so a spread point adds its share
+to each cell and `count` holds expected numbers of points. To count points without a value,
+use `point_stats(1, s.fraction)` or `sum(s.fraction)`. A row with a NULL or non-finite value,
+or a NULL, non-finite or non-positive weight, adds nothing. A group to which nothing was
+added is NULL.
+
+### Windows and merging
+
+Tumbling windows are a `GROUP BY time_bucket(...)`. Partial states give longer or sliding
+windows without rescanning the points: aggregate small buckets once, then merge them.
+
+```sql
+-- One-minute partial states...
+CREATE TABLE minute_cells AS
+SELECT s.cell, time_bucket(INTERVAL 1 MINUTE, ts) AS minute,
+       point_partial(speed, s.fraction) AS partial_state
+FROM pings, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+GROUP BY ALL;
+
+-- ...merged into 15-minute windows that slide by one minute
+SELECT c.cell, w.minute AS window_end, h3_merge_partials(c.partial_state) AS st
+FROM minute_cells c
+JOIN (SELECT DISTINCT minute FROM minute_cells) w
+  ON c.minute > w.minute - INTERVAL 15 MINUTE AND c.minute <= w.minute
+GROUP BY ALL;
+
+-- Categorical: land-use class of each ping, dominant class per cell
+SELECT s.cell, point_class_stats(land_use, s.fraction).majority_class
+FROM pings, UNNEST(point_shares(lon, lat, 8)) AS u(s)
+GROUP BY s.cell;
+```
+
+`partial_state` columns written by `dggs-stream-cli points --partial` merge the same way;
+in JSON Lines they are hex, so unhex them first: `h3_merge_partials(unhex(partial_state))`.
+
 ## Scalar Helper Functions
 
 ### Grid-generic functions
