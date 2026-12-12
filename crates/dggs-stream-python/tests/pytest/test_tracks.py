@@ -317,6 +317,11 @@ def test_antipodal_and_nanosecond_gap_and_track_column_t():
     assert ns_visits.column("enter")[0].as_py().timestamp() == pytest.approx(1_767_225_600.0)
     assert ns_visits.column("exit")[-1].as_py() == ts[1].as_py()
 
-    # Tiny step: bisection converges without hanging even below float64 precision.
-    tiny = track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=1e-20)
-    assert pc.sum(tiny["duration"]).as_py() == pytest.approx(10.0)
+    # A step too small to sample the track (about 1e23 samples) fails cleanly instead
+    # of overflowing the sample count.
+    with pytest.raises(ValueError, match="too small"):
+        track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=1e-20)
+
+    # A tiny but feasible step still finds every crossing and the whole duration.
+    fine = track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=0.05)
+    assert pc.sum(fine["duration"]).as_py() == pytest.approx(10.0)

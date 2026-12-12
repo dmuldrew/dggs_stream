@@ -172,6 +172,11 @@ def _block_runs(segments: _Segments, parent: Any, lo: Any, hi: Any, n: Any,
     return parent[run_piece], run_cell, start, end
 
 
+#: The most samples one segment may take: beyond this the sample count overflows int64
+#: and fractions of the segment are no longer distinct in float64.
+_MAX_SEGMENT_SAMPLES = float(1 << 52)
+
+
 def _runs(segments: _Segments, step: float) -> Any:
     """
     Per segment, the cells the path passes through in order, as (segment, cell, start,
@@ -184,7 +189,13 @@ def _runs(segments: _Segments, step: float) -> Any:
     """
     import numpy as np  # type: ignore
 
-    n = np.maximum(1, np.ceil(segments.length / step)).astype(np.int64)
+    samples = np.maximum(1.0, np.ceil(segments.length / step))
+    if len(samples) and not samples.max() <= _MAX_SEGMENT_SAMPLES:
+        raise ValueError(
+            f"step {step!r} m is too small for this track: a segment would need "
+            f"{samples.max():.3g} samples (at most {_MAX_SEGMENT_SAMPLES:.3g})"
+        )
+    n = samples.astype(np.int64)
     pieces = (n + _PIECE_SAMPLES - 1) // _PIECE_SAMPLES
     parent = np.repeat(np.arange(len(n)), pieces)
     k = np.arange(len(parent)) - np.repeat(np.cumsum(pieces) - pieces, pieces)

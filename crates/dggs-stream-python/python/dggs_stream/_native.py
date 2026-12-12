@@ -505,11 +505,13 @@ _pycapsule_new = ctypes.PYFUNCTYPE(
     _PYCAPSULE_DESTRUCTOR,
 )(("PyCapsule_New", ctypes.pythonapi))
 
-_pycapsule_get_name = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(
+# PYFUNCTYPE, not CFUNCTYPE: these are CPython API calls, so they must keep the GIL
+# (as `ctypes.pythonapi`'s own functions do) rather than release it around the call.
+_pycapsule_get_name = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(
     ("PyCapsule_GetName", ctypes.pythonapi)
 )
 
-_pycapsule_get_pointer = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+_pycapsule_get_pointer = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
     ("PyCapsule_GetPointer", ctypes.pythonapi)
 )
 
