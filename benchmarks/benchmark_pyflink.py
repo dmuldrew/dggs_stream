@@ -33,6 +33,12 @@ sink (read back afterwards, untimed), and each includes its mini-cluster start-u
 compare against the built-in floor to see what Python adds. An untimed warm-up job runs
 first, since the first job also starts the JVM gateway.
 
+With `--memory` (Linux), each engine also runs once more, untimed, in a fresh process, and
+its peak memory is sampled every 20 ms from `/proc`: the proportional set size (PSS, so
+shared libraries are not counted once per process) of every process the run starts, by
+kind. A Flink run counts its Python driver, JVM and Python UDF workers; a dggs_stream
+Python run, its Python process (pyarrow's JSON read included); a CLI run, the CLI alone.
+
 Setup (PyFlink supports Python 3.9-3.12 and needs Java 11+):
 
     cargo build --release -p dggs-stream-python --lib
@@ -345,6 +351,94 @@ LABELS = {
 }
 
 
+# -- memory ------------------------------------------------------------------------------
+
+def _process_tree(root: int) -> list[int]:
+    """`root` and every process below it."""
+    children: dict[int, list[int]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    tree, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        tree.append(pid)
+        todo += children.get(pid, [])
+    return tree
+
+
+def _pss_kib(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
+def _process_kind(pid: int, root: int) -> str:
+    if pid == root:
+        return "driver"
+    try:
+        name = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+    except OSError:
+        return "other"
+    if name == "java":
+        return "jvm"
+    if name.startswith("python"):
+        return "udf_workers"
+    if name == "dggs-stream-cli":
+        return "cli"
+    return "other"
+
+
+def measure_memory(scenario: str, engine: str, path: Path, args, workdir: Path) -> dict:
+    """Peak PSS (MiB) of one untimed run of `engine` in a fresh process, by kind."""
+    command = [
+        sys.executable, str(Path(__file__).resolve()), "--one", scenario, engine, str(path),
+        "--parallelism", str(args.parallelism), "--cli", str(args.cli),
+    ]
+    # Without the gateway settings PyFlink leaves here, so the run starts its own JVM.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYFLINK_")}
+    proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            cwd=workdir, env=env)
+    counted = {"cli"} if engine == "cli" else None
+    peak_total, peak = 0, {}
+    while proc.poll() is None:
+        now: dict[str, int] = {}
+        for pid in _process_tree(proc.pid):
+            kind = _process_kind(pid, proc.pid)
+            now[kind] = now.get(kind, 0) + _pss_kib(pid)
+        now = {k: v for k, v in now.items() if counted is None or k in counted}
+        peak_total = max(peak_total, sum(now.values()))
+        for kind, kib in now.items():
+            peak[kind] = max(peak.get(kind, 0), kib)
+        time.sleep(0.02)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{scenario} {engine} memory run failed: {proc.stderr.read().decode()}")
+    return {"peak_mib": round(peak_total / 1024),
+            **{f"{k}_mib": round(v / 1024) for k, v in sorted(peak.items())}}
+
+
+def engine_run(engine: str, scenario: str, path: Path, args, workdir: Path):
+    """A function that runs `engine` once on `path` and returns its result."""
+    if engine.startswith("flink-"):
+        variant = engine.removeprefix("flink-")
+        out = workdir / f"flink-{scenario}-{variant}-{time.monotonic_ns()}"
+        return partial(run_flink, path, variant, scenario, args.parallelism, out)
+    if engine == "python":
+        return partial(run_python, path, scenario)
+    return partial(run_cli, args.cli, path, scenario, workdir)
+
+
 def best_of(runs: int, fn) -> dict:
     results = [fn() for _ in range(runs)]
     best = min(results, key=lambda r: r["seconds"])
@@ -365,7 +459,19 @@ def main() -> None:
     parser.add_argument("--cli", type=Path, default=ROOT / "target/release/dggs-stream-cli")
     parser.add_argument("--markdown", action="store_true")
     parser.add_argument("--json", type=Path, help="also write the results here")
+    parser.add_argument("--memory", action="store_true",
+                        help="also measure each engine's peak memory (Linux), in one more run")
+    parser.add_argument("--one", nargs=3, metavar=("SCENARIO", "ENGINE", "INPUT"),
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.one:
+        # A --memory run: one engine, once, in this fresh process.
+        scenario, engine, path = args.one
+        engine_run(engine, scenario, Path(path), args, Path.cwd())()
+        return
+    if args.memory and not Path("/proc/self/smaps_rollup").exists():
+        parser.error("--memory needs Linux /proc/<pid>/smaps_rollup")
 
     wanted = set(args.engines.split(",")) if args.engines else None
     workdir = Path(tempfile.mkdtemp(prefix="dggs-pyflink-bench-"))
@@ -387,17 +493,12 @@ def main() -> None:
                 if engine == "cli" and not args.cli.exists():
                     print(f"skip cli: {args.cli} not built", file=sys.stderr)
                     continue
-                if engine.startswith("flink-"):
-                    variant = engine.removeprefix("flink-")
-                    out = workdir / f"flink-{scenario}-{variant}"
-                    fn = partial(run_flink, path, variant, scenario, args.parallelism, out)
-                elif engine == "python":
-                    fn = partial(run_python, path, scenario)
-                else:
-                    fn = partial(run_cli, args.cli, path, scenario, workdir)
                 print(f"{scenario}: {engine} ...", file=sys.stderr, flush=True)
-                r = best_of(args.runs, fn)
+                r = best_of(args.runs, lambda e=engine, sc=scenario, p=path:
+                            engine_run(e, sc, p, args, workdir)())
                 r.update(scenario=scenario, engine=engine, input_points=n)
+                if args.memory:
+                    r["memory"] = measure_memory(scenario, engine, path, args, workdir)
                 results.append(r)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -405,6 +506,21 @@ def main() -> None:
     report(results, args)
     if args.json:
         args.json.write_text(json.dumps(results, indent=2, default=str))
+
+
+MEMORY_KINDS = {"jvm": "JVM", "udf_workers": "Python UDF workers", "driver": "Python",
+                "cli": "CLI", "other": "other"}
+
+
+def memory_cells(memory: dict | None) -> list[str]:
+    """The peak memory and its largest parts, for the report."""
+    if not memory:
+        return ["", ""]
+    parts = [(memory[f"{k}_mib"], label) for k, label in MEMORY_KINDS.items()
+             if memory.get(f"{k}_mib")]
+    parts.sort(reverse=True)
+    return [f"{memory['peak_mib']:,}",
+            ", ".join(f"{label} {mib:,}" for mib, label in parts if mib >= 1)]
 
 
 def report(results: list, args) -> None:
@@ -419,6 +535,9 @@ def report(results: list, args) -> None:
         print(f"{scenario}:" if not args.markdown else f"**{scenario}**")
         print()
         header = ["Engine", "Seconds", "Points/s", "Rows", "Points counted", "Matches"]
+        memory = any("memory" in r for r in rows)
+        if memory:
+            header += ["Peak memory (MiB)", "Of which"]
         lines = []
         for r in rows:
             total = sum(r["points"].values())
@@ -439,6 +558,8 @@ def report(results: list, args) -> None:
                 f"{total:,.1f}",
                 match,
             ])
+            if memory:
+                lines[-1] += memory_cells(r.get("memory"))
         if args.markdown:
             print("| " + " | ".join(header) + " |")
             print("| " + " | ".join(["---"] * len(header)) + " |")
