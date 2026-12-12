@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [Core Engineering](engineering.md) · [Architecture Comparison](architecture-comparison.md) · [Optimal Raster Format](optimal-raster-format.md)
 
-This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The document closes with the input sources beyond rasters that the same streaming design could take on.
+This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The input sources beyond rasters that the same design could stream are listed under [Future Directions](../README.md#future-directions) in the README.
 
 More importantly, it documents the **engineering hypotheses that failed**, the **subtle geodetic and concurrency bugs uncovered under continental-scale stress testing**, and the **systems lessons learned** along the way.
 
@@ -536,92 +536,6 @@ These reported measurements used the original endpoint-probing implementation (`
 
 ---
 
-## Beyond Rasters: Input Sources the Same Design Could Stream
+## Beyond Rasters
 
-Every phase above is about rasters, but the engine's central rule never mentions pixels: *a cell is sealed once its certified bound passes the bound of every chunk still unread* (Lesson 29). Any input that can say, before it is read, roughly where each of its pieces lies can stream the same way, with finished cells leaving memory early. This section records the input sources that fit that rule, what each would reuse, and what each would need. None of it is scheduled. It is here so that later design decisions keep these paths open.
-
-### Prerequisite: One Source Trait, Several Eviction Keys
-
-Most of what a new input needs is already independent of the input. After the sample stage, spans, run accumulation, spilling, compaction, partitioning and the three outputs (Arrow, GeoParquet, PMTiles) are shared. Phase 9 made the grid a table (`GridSpec`) and the pixel-to-cell rule a parameter (`transfer`). The next step in that direction is to put the raster reader behind a trait that supplies three things:
-
-* **An ordered list of chunks**, each with a certified bound in some eviction space.
-* **A bound for the chunks still unread**, the suffix bound the horizon already uses.
-* **The samples in each chunk:** a location *or* a footprint polygon, one or more values, and optionally a timestamp.
-
-`multi_horizon::eviction_space` already distinguishes latitude from raster row. It would gain **scanline index** (for swaths) and **event time** (for live feeds). With that refactor in place, each source below is mostly a reader plus its test suite, not a change to the engine.
-
-**Status (unreleased):** the trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey` of `None` or `Latitude`; a latitude cell key is `compute_cell_south_lat_for`, the same key as `EvictionSpace::Latitude`. Its first implementation is `PointBatches`, which reads point batches sorted north to south, checks the order as it reads, and bounds the unread batches by the southernmost latitude read so far. `PointAggregator::run` and `next_output` (Python `points_to_cells(order="north_to_south")`, lazily with `stream=True`) complete cells as that bound passes them, and treats a new cell above the bound as an error, so a source that breaks its bound fails instead of emitting a cell twice.
-
-The raster reader is now behind the trait too: `RasterChunks` wraps the prefetcher of the center-assignment controller (`MultiHorizonStreamer`), returns decoded chunks in batches sized for the horizon maps, and bounds the unread chunks in the mosaic's eviction space (`EvictionKey::Latitude`, `RasterRows` for Albers reference rows, or `ColumnBands`). The controller reads its chunks and its horizon from the source alone. Points in turn keep their open cells in the controller's horizon maps (`ShardedResolutionMap`) and spill runs (`SpillRuns`), within `aggregation_budget_bytes`: past the budget the largest resolution is spilled as a sorted run and merged at the end, as raster resolutions are, rather than growing a separate hash map without bound. Still to do: the transfer-mode raster path (`TransferStream`, for `overlay` and `interpolate`) behind the trait, compaction and partitioned output for points, and the scanline and event-time keys (event time also needs time windows).
-
-| Source | Chunk | Certified bound from | Eviction key | Sample → cell | Fit |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `overlay` or `sample` | Strong |
-| Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong |
-| Spatially sorted GeoParquet | Row group | bbox covering-column statistics | Latitude | Point, line length, polygon `overlay` | Strong for lines and polygons |
-| Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good, with new work |
-| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, or track segment | Different eviction rule |
-
-### 1. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
-
-**Why it fits:** Zarr and NetCDF metadata give every chunk's extent before any data is read, which is what pruning and eviction need. Regular latitude/longitude grids take the identity fast path. Rotated-pole grids (common in regional climate models such as CORDEX) are not covered yet: they use a rotated-pole CRS (PROJ's `ob_tran`), whereas the existing rotated-grid correctness tests exercise affine rotation and shear of an EPSG:4326 geotransform. Supporting them would mean confirming the CRS path (`proj4rs`) handles `ob_tran` and adding correctness and eviction tests of their own.
-
-**Already in place:** the main obstacle was that climate pixels (0.25° ERA5 is about 28 km) are coarser than most useful cells. The `sample` and `overlay` / `mass_preserve` transfer modes (Lesson 28) now cover that case, and `auto` resolution picks a sensible starting resolution.
-
-**The design question is time.** Two chunk layouts are common, and they need opposite traversal orders:
-* **One time step over a large area**, such as `(time=1, y=720, x=1440)`. Traverse time-major: each step is one raster pass, cells close per step, and memory is one step's horizon.
-* **Many time steps over a small area**, such as `(time=365, y=32, x=32)`, a layout chosen for time-series reads. Traverse space-major with one accumulator per (cell, step). Memory grows with the number of steps. Offer `time_agg := 'mean' | 'max' | ...` to fold time away, or a long `({grid}_index, time, ...)` output emitted as each cell closes.
-
-**Open issues:**
-* **Ground-area weighting.** On global latitude/longitude grids, pixel area shrinks with cos(latitude). `overlay` weights by the overlapped fraction of each pixel, not by the pixel's ground area, so a global mean is still biased toward high latitudes. A `weighting := 'area'` option should arrive with this source.
-* **Dependencies.** Zarr can be read in pure Rust. NetCDF4 and HDF5 normally link the C libraries, which would break the pure-Rust claim, so they belong behind a feature flag. Reading NetCDF through kerchunk / VirtualiZarr reference files, which present its chunks as a Zarr store, avoids the C dependency. GRIB2 reduced Gaussian grids (native ERA5) are not regular, so they belong with swaths (section 4).
-
-### 2. Point Clouds (COPC / LAZ)
-
-**Why it fits:** every node of a COPC file has a known cube, and the hierarchy is in the header, so the whole read order can be planned from metadata, as partition plans are today.
-
-**Ordering is the subtle part.** COPC stores a subsample at every depth, so the points for any location are spread across the root and every node beneath it. A cell is complete only when every node covering it, at every depth, has been read. Sorting all nodes by north bound, in descending order, with coarse nodes first among ties, reads the root and the northern coarse nodes first, and the suffix-bound rule then holds unchanged. The cost is that coarse nodes scatter points into cells that stay open longer. Coarse levels hold a small share of the points, but the memory budget documentation should state this.
-
-**Statistics people want:** point density and return-number statistics; ground elevation (min or mean z of class 2 points); top of canopy (max z, or a high quantile from the existing sketch); class fractions (buildings, vegetation, water) through the categorical kernel; and canopy height (top of canopy minus ground), either as two accumulators in one pass or as a join against a DEM aggregated to the same cells.
-
-**Open issues:** every point is transformed, not only pixel centres. Point clouds usually come in UTM or state plane with a vertical datum, so the datum caveats in [`crs-and-projection.md`](crs-and-projection.md) extend to three dimensions. Run accumulation saves less, because points within a node are not in span order; sorting each node's points by cell first recovers most of it.
-
-### 3. Spatially Sorted GeoParquet (Points, Lines, Polygons)
-
-**Why it fits:** GeoParquet 1.1 bbox covering columns give each row group min/max statistics. All of them sit in the footer, so the reader can choose its own row-group order (descending north bound) before reading a row. Polygon fill and exact-overlap weighting already exist (`{grid}_polygon_to_cells`, `overlay`).
-
-**Effectiveness depends on how the file is sorted.** In Hilbert- or geohash-sorted files, row groups are compact and cells evict early. In an unsorted file every row group spans the whole extent, so nothing closes before the end and the scan falls back to spilling. The reader should detect this from the footer and warn, and a helper that sorts a file spatially would make the fast path easy to reach.
-
-**Where the value is:**
-* **Points alone add little.** `GROUP BY` on a cell id in DuckDB already does this, and it spills.
-* **Lines and polygons with exact coverage are the edge.** Examples: road length per cell, or area-weighted sums such as splitting each census tract's population across cells by the fraction of the tract each covers.
-* **Dasymetric mapping combines this source with the raster engine.** Each polygon's total is split using raster weights, for example putting population only on built-up land cover pixels. Few tools do this in bounded memory, and it extends the land cover and census tracts example in the README directly.
-
-### 4. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
-
-**Why it fits:** the data still arrives in scanlines, and per-pixel latitude/longitude arrays give exact geolocation, so chunk bounds are computed from the coordinates themselves rather than certified from a projection.
-
-**New work:**
-* **Eviction by scanline, not latitude.** An orbit file runs north, crosses near a pole and comes back south, so latitude is not monotone across a granule. Either split each granule into monotone segments at the turning latitude, or key cells by scanline block, the way Lesson 29 keys Albers cells by row.
-* **Footprints.** Sentinel-5P pixels are several kilometres across and come with corner coordinates. Each pixel should be assigned by its footprint polygon, which is what `overlay` already does for regular pixels, not by its centre.
-* **Overlap.** The bow-tie overlap between adjacent MODIS and VIIRS scans, and the overlap between successive orbits, go through the existing `OverlapRule`.
-* **Quality masks.** A quality filter, such as Sentinel-5P's `qa_value` threshold, must be a first-class parameter. Without it, the output is misleading.
-* **Composites.** Users mostly want a daily or monthly mean per cell across many orbits, so this source depends on the time-binned accumulators from section 1.
-* **Dependencies.** The same HDF5 question as NetCDF.
-
-### 5. Real-Time Feeds (AIS, GPS, IoT)
-
-**Why it fits the word "stream":** this is what most readers picture first. The eviction rule is the same idea with a different key: cells close when the **event-time watermark** passes the end of their window, instead of when the latitude horizon passes them. The key becomes (cell, window), and memory is bounded by active windows × active cells.
-
-**New work:** tumbling, sliding and session windows; an allowed-lateness setting, and a rule for records that arrive after their window has closed; flushing each window to Arrow, Parquet or NDJSON; and interpolating tracks. A ship that reports every few minutes crosses cells between fixes, so walking the grid path between consecutive positions is what makes "time in cell" or "vessel transits per cell" correct. The cheapest input is NDJSON or Arrow IPC on stdin, which mirrors the CLI's output side. Kafka clients are C-backed, so Kafka support belongs behind a feature flag.
-
-**Positioning:** Flink, Arroyo and RisingWave can already window and group by a cell id. The distinctive feature would be **enrichment**: tagging each live position with precomputed raster statistics for its cell (bathymetry, land cover, protected-area fraction). That is a lookup against tables this engine already produces, and it is hard to get elsewhere.
-
-### Suggested Order
-
-1. **The source trait and eviction-space refactor.** It is small, and it makes everything below cheaper, in the same way `GridSpec` did for grids.
-2. **Zarr with a time axis.** It is the closest source to the raster path, can stay pure Rust, reuses the Phase 9 transfer modes, and serves a large climate audience.
-3. **GeoParquet lines and polygons, plus dasymetric weighting.** This reuses polygon fill and `overlay`, and it is the most distinctive capability on this list.
-4. **COPC.** It fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but it brings 3D datum work.
-5. **Swaths.** They depend on the footprint and time-binning work from steps 2 and 3.
-6. **Real-time feeds.** Last, and only if the project wants "stream" to mean live data. Until then, the README's first line should say that the engine streams files in one pass, so that readers do not expect a real-time system.
+The input sources beyond rasters that the same streaming design could take on, and how far each has come, are now kept in the README's [Future Directions](../README.md#future-directions).
