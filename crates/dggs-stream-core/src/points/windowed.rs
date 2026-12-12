@@ -6,7 +6,7 @@
 //! ([`EventTimeWindows::key_of`]); those windows are finished and their cells emitted, with
 //! `window_start` and `window_end` columns, so memory holds only the windows still open.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{PointAggregator, PointsConfig, WINDOW_COLUMN, WINDOW_END_COLUMN};
@@ -59,7 +59,7 @@ pub struct WindowedPointAggregator {
     windows_emitted: u64,
     /// Most cells open at once, across windows.
     peak_open: usize,
-    queued: VecDeque<RecordBatch>,
+    input_ended: bool,
     emitted: bool,
     finished: bool,
 }
@@ -84,7 +84,7 @@ impl WindowedPointAggregator {
             spill_bytes: 0,
             windows_emitted: 0,
             peak_open: 0,
-            queued: VecDeque::new(),
+            input_ended: false,
             emitted: false,
             finished: false,
         })
@@ -200,7 +200,7 @@ impl WindowedPointAggregator {
 
     /// Windows open now.
     pub fn open_windows(&self) -> usize {
-        self.open.len()
+        self.open.range(self.closed_before..).count()
     }
 
     /// Aggregate every batch of `source`, passing each closed window's cells to `emit`:
@@ -229,9 +229,6 @@ impl WindowedPointAggregator {
         source: &mut EventTimeBatches<I>,
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
-        if let Some(batch) = self.queued.pop_front() {
-            return Ok(Some(batch));
-        }
         if self.finished {
             return Ok(None);
         }
@@ -255,25 +252,28 @@ impl WindowedPointAggregator {
             )));
         }
         let (picks, inner) = self.split(projection)?;
-        while let Some(batch) = source.next_chunk()? {
-            self.push(&batch)?;
-            self.close(source.unread_bound(), &picks, inner.as_deref())?;
-            if let Some(batch) = self.queued.pop_front() {
+        loop {
+            if let Some(batch) =
+                self.drain_closed(source.unread_bound(), &picks, inner.as_deref())?
+            {
                 self.emitted = true;
                 return Ok(Some(batch));
             }
-        }
-        self.close(f64::NEG_INFINITY, &picks, inner.as_deref())?;
-        self.finished = true;
-        if self.queued.is_empty() && !self.emitted {
-            // An aggregator that saw no point emits one empty batch of its schema.
-            let mut empty = PointAggregator::new(self.config.clone())?;
-            if let Some(cells) = empty.next_output(&mut Ended, inner.as_deref())? {
-                self.queued.push_back(with_window(cells, &picks, 0, 0)?);
+            if self.input_ended {
+                self.finished = true;
+                if !self.emitted {
+                    let mut empty = PointAggregator::new(self.config.clone())?;
+                    if let Some(cells) = empty.next_output(&mut Ended, inner.as_deref())? {
+                        return Ok(Some(with_window(cells, &picks, 0, 0)?));
+                    }
+                }
+                return Ok(None);
+            }
+            match source.next_chunk()? {
+                Some(batch) => self.push(&batch)?,
+                None => self.input_ended = true,
             }
         }
-        self.emitted = true;
-        Ok(self.queued.pop_front())
     }
 
     /// Add a batch of [`EventTimeBatches`]: each point goes to its window's aggregator.
@@ -315,28 +315,32 @@ impl WindowedPointAggregator {
     }
 
     /// Emit the windows whose key is above `bound`, in time order.
-    fn close(&mut self, bound: f64, picks: &[Pick], inner: Option<&[usize]>) -> Result<()> {
-        while let Some(entry) = self.open.first_entry() {
+    fn drain_closed(
+        &mut self,
+        bound: f64,
+        picks: &[Pick],
+        inner: Option<&[usize]>,
+    ) -> Result<Option<RecordBatch>> {
+        while let Some(mut entry) = self.open.first_entry() {
             let start = *entry.key();
             if self.windows.key_of(start) <= bound {
                 break;
             }
-            let mut aggregator = entry.remove();
             let end = self.windows.end_of(start);
-            while let Some(cells) = aggregator.next_output(&mut Ended, inner)? {
+            self.closed_before = self.closed_before.max(end);
+            while let Some(cells) = entry.get_mut().next_output(&mut Ended, inner)? {
                 if cells.num_rows > 0 {
-                    self.queued
-                        .push_back(with_window(cells, picks, start, end)?);
+                    return Ok(Some(with_window(cells, picks, start, end)?));
                 }
             }
+            let aggregator = entry.remove();
             self.points += aggregator.points();
             self.skipped += aggregator.skipped();
             self.spill_runs += aggregator.spill_run_count();
             self.spill_bytes += aggregator.spill_bytes_written();
             self.windows_emitted += 1;
-            self.closed_before = self.closed_before.max(end);
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -586,6 +590,28 @@ mod tests {
         // Negative times fall in windows that start below zero.
         let (cells, _, _) = run(&[at(Some(-1))], 1, windows);
         assert!(cells.keys().all(|k| (k.0, k.1) == (-10, 0)));
+    }
+
+    #[test]
+    fn spilled_window_drains_one_batch_at_a_time() {
+        let rows: Vec<_> = (0..20_000)
+            .map(|i| (-120.0 + f64::from(i) * 0.001, 40.0, Some(0), 1.0))
+            .collect();
+        let windows = EventTimeWindows::new(10, 0).unwrap();
+        let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
+        let mut cfg = PointsConfig::new(GridKind::H3, vec![14]);
+        cfg.aggregation_budget_bytes = 64 * 1024;
+        let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+        let first = agg.next_output(&mut source, None).unwrap().unwrap();
+        assert!(agg.spill_run_count() > 0);
+        assert!(agg.open.contains_key(&0));
+        assert!(first.num_rows < rows.len());
+        let mut total = first.num_rows;
+        while let Some(batch) = agg.next_output(&mut source, None).unwrap() {
+            total += batch.num_rows;
+        }
+        assert_eq!(total, rows.len());
+        assert_eq!(agg.windows_emitted(), 1);
     }
 
     #[test]

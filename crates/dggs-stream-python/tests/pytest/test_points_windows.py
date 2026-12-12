@@ -126,3 +126,19 @@ def test_window_arguments_are_checked():
     floats = table.set_column(2, "t", table.column("t").cast(pa.float64()))
     with pytest.raises(ValueError, match="cast float times"):
         points_to_cells(floats, 8, time="t", window=60)
+
+
+def test_integer_time_boundaries_are_int64():
+    table = pa.table({"lon": [0.0], "lat": [0.0], "t": pa.array([7], pa.int32())})
+    out = points_to_cells(table, 7, time="t", window=10)
+    for name in ("window_start", "window_end"):
+        assert out.schema.field(name).type == pa.int64()
+
+
+def test_large_integer_timestamp_window_keeps_its_last_tick():
+    size = 2**53 + 1
+    table = pa.table({"lon": [0.0], "lat": [0.0],
+                      "t": pa.array([size - 1], pa.int64()).cast(pa.timestamp("s"))})
+    out = points_to_cells(table, 7, time="t", window=size)
+    assert out.column("window_start").cast(pa.int64()).to_pylist() == [0]
+    assert out.column("window_end").cast(pa.int64()).to_pylist() == [size]
