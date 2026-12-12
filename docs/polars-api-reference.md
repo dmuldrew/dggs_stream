@@ -571,8 +571,8 @@ aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` f
   counted under `late_points` (schema metadata, and on the reader). Lateness is judged
   point by point in input order, so the result does not depend on `batch_size` or on how
   a stream is batched. A null time skips the point (`skipped_points`).
-- **Output.** `window_start` and `window_end` (in the time column's type: timestamps keep
-  their unit and time zone) come before the usual columns. Windows come out in time
+- **Output.** `window_start` and `window_end` (int64 for integer times, or the input timestamp type
+  including its unit and time zone) come before the usual columns. Windows come out in time
   order, each sorted by resolution and cell id; `windows` in the metadata counts them.
   `columns` can name the window columns, in any position.
 - **Units.** For timestamps, `window` and `allowed_lateness` are seconds, converted
