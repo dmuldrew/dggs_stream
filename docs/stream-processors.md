@@ -11,6 +11,14 @@ statistics. Time, state and delivery stay with the stream processor:
 | Point → cells, accuracy spread, cell ids, parents | dggs_stream (`lonlat_to_cell`, `point_shares`) |
 | Mergeable cell statistics (sums, moments, quantile sketches, class counts) | dggs_stream (`points_to_cells(partial=True)`, `merge_partials`) |
 
+For a single feed that needs no exactly-once delivery (a replay of a day's pings, a
+socket, one Kafka partition), `points_to_cells(time=..., window=...)` does the windowing
+itself: tumbling event-time windows, a watermark that trails the latest time by
+`allowed_lateness`, late points dropped and counted, and each window emitted as soon as
+the watermark passes it ([Event-time windows](polars-api-reference.md#event-time-windows)).
+The rest of this guide is for when a stream processor or a transactional consumer owns
+time and state.
+
 Both examples below live in [`examples/streaming`](../examples/streaming) and are tested
 against a batch run over each window's points
 ([`test_streaming_examples.py`](../crates/dggs-stream-python/tests/pytest/test_streaming_examples.py),
