@@ -139,6 +139,70 @@ with `--containment` (default `center`). The default grid is H3.
 With `--containment full`, S2, HEALPix and A5 can return cells covered jointly by parts
 of one feature that share an edge at ±180°. Holes and gaps still exclude cells.
 
+## Points
+
+`points` aggregates point events onto cells, as Python's
+[`points_to_cells`](../polars-api-reference.md#points_to_cells) does, and `point-shares` lists
+each point's cells and fractions, as [`point_shares`](../polars-api-reference.md#point_shares)
+does. Both read a Parquet file, an NDJSON file (one JSON object per line), or NDJSON on stdin
+(`-`) for a live feed.
+
+```sh
+# Mean speed per resolution-8 and -9 cell, each ping spread over its accuracy radius
+dggs-stream-cli points pings.parquet -r 8,9 --value speed --accuracy accuracy_m -o cells.jsonl
+
+# Dominant land-use class of the pings per cell, columns named x and y
+dggs-stream-cli points pings.parquet -r 8 --lon x --lat y --value land_use --kind categorical
+
+# A live feed: 5-minute windows, written as each closes; points up to 30 s late still count
+tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts \
+    --window 300 --allowed-lateness 30
+
+# Each ping's cells, to join back to the pings by their row number (`point`)
+dggs-stream-cli point-shares pings.parquet -r 9 --accuracy accuracy_m -o shares.jsonl
+```
+
+**Columns.** `--lon` and `--lat` name the coordinate columns (default `lon` and `lat`).
+`--value`, `--weight`, `--accuracy` and `--time` are optional; without `--value` each point
+counts 1, so `count` and `sum` are (weighted) point counts. Parquet columns must be top-level
+INT32, INT64, FLOAT or DOUBLE, signed or unsigned (write DECIMAL columns as DOUBLE); a
+categorical `--value` keeps integer class codes exact. A point with a null coordinate, value or weight, an invalid
+coordinate, or a non-positive weight is skipped, and the skipped count is printed on stderr.
+
+**Accuracy.** `--accuracy` gives a radius in metres: the point is split into
+`--accuracy-samples` equal samples (default 32) over a disk (`--accuracy-model disk`, the
+default) or a circular normal with 68% within the radius (`gaussian`). `--max-accuracy`
+skips points with a larger radius.
+
+**Windows.** `--time` with `--window SECONDS` aggregates tumbling event-time windows aligned
+to the epoch, adding `window_start` and `window_end` columns in epoch milliseconds. A window
+closes once the latest time read, less `--allowed-lateness`, passes its end, and its cells
+are written then. A point whose window has closed is dropped and counted on stderr. The time
+column may be a Parquet TIMESTAMP (any unit, or Spark's legacy INT96), DATE or a number of
+seconds, or in NDJSON a
+number of seconds or an RFC 3339 string (`2024-05-01T12:00:00Z`; no offset means UTC).
+
+**Live feeds.** NDJSON on stdin is read in batches of whatever has arrived, so a slow feed is
+not held back to fill a batch. JSON Lines output (the default, `--format jsonl`) is flushed
+after every batch, so each window appears as soon as it closes; `--format ipc` writes one
+binary stream. With stdin input, `-o file` writes the file in place, so it grows as windows
+close (other inputs write a temporary file and rename it at the end). Without `--window`, cells are complete only at the end of the input, unless the
+input is sorted north to south and `--order north_to_south` says so.
+
+**Other options** mirror `points_to_cells`: `--grid`, `--quantiles`, `--min-count`,
+`--aggregation-budget-mb` (memory for open cells before they spill to disk) and `--partial`,
+which adds a mergeable `partial_state` column (hex in JSON Lines). Merge partial outputs, for
+example several days or shards, in DuckDB:
+
+```sql
+SELECT h3_index, resolution, h3_merge_partials(unhex(partial_state)) AS cell
+FROM read_json_auto(['day1.jsonl', 'day2.jsonl'])
+GROUP BY ALL;
+```
+
+`point-shares` writes `point` (the row number in the input), `resolution`, the grid's index
+column and `fraction`, in point order. Points it would skip have no rows.
+
 ## Output Formats
 
 ### `jsonl`
