@@ -671,6 +671,7 @@ checked against a single `points_to_cells` run on the same pings. Two jobs:
 | PyFlink SQL + pandas UDF ([`plain_sql`](../examples/streaming/pyflink_cells.py)) | 8.0 s (scalar UDF: 9.7 s) | not available in SQL | Flink tasks | Flink owns time, state, checkpoints and joins; plain SQL | Python UDF workers: ~1.1 GiB peak against 320 MiB; 1–2 s job start-up; no quantiles |
 | PyFlink table function ([`spread_sql`](../examples/streaming/pyflink_cells.py)) | — | spread without quantiles: 100k pings in 13.1 s | Flink tasks | Accuracy spread in SQL | Row at a time (PyFlink has no vectorized table function): ~4,000 pings/s |
 | PyFlink DataStream two-stage ([`partial_quantiles`](../examples/streaming/pyflink_cells.py)) | — | ~1,500 pings/s (20k pings in 13–15 s), flat from 1 to 4 tasks | Flink tasks, in principle | Quantiles and other sketches in Flink; merges whole shards of cells per call | Per-record Python transport dominates: CPUs about half idle, no speed-up with parallelism on one machine |
+| [Flink Java + JNI](#high-throughput-flink-native-jvm-operators-via-jni) ([`examples/flink-java`](../examples/flink-java/README.md)): SQL scalar UDF; two-stage DataStream job | 3.8 s on 1 task, 2.4 s on 4 | 11.1 s on 1 task, 9.1 s on 4 | Flink tasks (1.5× on 4 tasks for SQL; 1.2× for two-stage) | No Python workers: 3× PyFlink SQL for plain cells, and quantiles at ~110,000 pings/s against ~1,500; Flink owns state, checkpoints and joins | A JVM project plus a native library to build and ship per platform; the bridge jar must sit in `$FLINK_HOME/lib` to share one TaskManager; one Rayon pool per JVM, so tasks on one machine contend for the same cores |
 
 Choosing:
 
@@ -682,9 +683,10 @@ Choosing:
 - **Exactly-once on one node:** `kafka_microbatch.py`.
 - **When one node cannot keep up:** `kafka_sharded.py`, the only option here that scaled
   close to linearly with workers.
-- **Already on Flink:** use the SQL jobs for plain cells and accuracy spread. Use the
-  two-stage DataStream job for quantiles only at low rates, since it does not scale with
-  parallelism in PyFlink.
+- **Already on Flink:** prefer the Java + JNI operators, which run the plain and
+  quantile jobs within 1.3–9× of in process. With PyFlink, use the SQL jobs for plain
+  cells and accuracy spread, and the two-stage DataStream job for quantiles only at low
+  rates, since it does not scale with parallelism there.
 
 Sources: the NDJSON-read, CLI and PyFlink SQL figures from
 [`benchmarks/results/pyflink.md`](../benchmarks/results/pyflink.md) (PyFlink 2.3.1,
@@ -694,8 +696,9 @@ parallelism 4, job start-up included); the sharded rows and the in-memory
 `--points 1000000 --workers 1,2,4` (one Rayon thread per worker); the micro-batch row
 from feeding `CellStore` batches of 10,000 records in process, so its time includes JSON
 parsing and SQLite commits but not the broker. The PyFlink two-stage row was measured on
-20,000 pings, since it runs at about 1,500 pings a second. Single runs; best of 3 for the
-rows from `pyflink.md`.
+20,000 pings, since it runs at about 1,500 pings a second. The Flink Java row is from
+`examples/flink-java`'s `ScalingBenchmark --parallelism 1,2,4` (Flink 2.2 local mini-cluster,
+JDK 21; job start-up included). Single runs; best of 3 for the rows from `pyflink.md`.
 
 ## Practical Notes
 
