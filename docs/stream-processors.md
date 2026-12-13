@@ -95,11 +95,12 @@ so totals are conserved.
 Flink cannot merge quantiles, standard deviations or class distributions itself, and a
 single task should not hold a whole window. Instead, each task pre-aggregates its own
 points in each window with `points_to_cells(partial=True)`, whose rows carry a mergeable
-`partial_state`, and a second stage keyed by cell merges them with `merge_partials`:
+`partial_state`, and a second stage keyed by a hash of the cell merges them with
+`merge_partials`:
 
 ```text
 pings ─key by device shard─▶ tumbling window ─▶ points_to_cells(partial=True)
-      ─key by (window, resolution, cell)─▶ tumbling window ─▶ merge_partials ─▶ cells
+      ─key by (window, hash(cell) % merge shards)─▶ tumbling window ─▶ merge_partials ─▶ cells
 ```
 
 `partial_quantiles` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)
@@ -108,6 +109,34 @@ with the window's last millisecond, so the second, identical tumbling window col
 shard's partials of a cell. Pass `merge_partials` the same `quantiles` as the partial run.
 Apply filters such as `min_count` (a k-anonymity threshold) only at the merge: a cell too
 small in every shard can pass once merged.
+
+Sizing the two stages:
+
+- **Merge many cells per call.** `merge_partials` groups its input by (resolution, cell)
+  itself, so key the merge by a shard of cells, not by cell: one Python call, Arrow table
+  and native merge per cell costs far more than the merge. On 100k pings, keying by cell
+  took 272 s at parallelism 1 and grew slower as parallelism rose. Hash the cell before
+  taking it modulo the shard count (`merge_shard` uses the SplitMix64 finalizer): H3
+  indexes below resolution 15 end in runs of 1 bits, so `cell % n` is one shard for all.
+- **Keep device shards few.** Every device shard splits a cell's points over one more
+  partial row. Partials save shuffle only where a shard sees many points per cell and
+  window. On 5M pings over the San Francisco Bay Area (2,000 devices), stage 1 sent this
+  share of the raw pings' bytes (48 per ping; a partial row is about 82 bytes of payload,
+  125 to 800 with p50/p90 sketches):
+
+  | Cells, window | 1 shard | 4 shards | 16 shards | 64 shards |
+  | --- | --- | --- | --- | --- |
+  | res 7, 1 min | 0.6% | 2.1% | 7.5% | 17% |
+  | res 9, 15 min | 1.7% | 6.4% | 21% | 37% |
+  | res 9, 1 min | 23% | 70% | 118% | 137% |
+  | res 9, 1 min, p50/p90 | 55% | 122% | 189% | 216% |
+  | res 11, 1 min | 157% | 167% | 169% | 170% |
+
+  So use about one device shard per task. With cells this fine for the window, where most
+  cells hold one point (resolution 11 here), skip stage 1: key the raw pings by cell
+  shard and call `points_to_cells` once per (window, shard).
+  [`benchmark_pyflink_scaling.py`](../benchmarks/benchmark_pyflink_scaling.py) measures
+  this on your own resolutions and windows (`--parts shuffle`).
 
 ### High-Throughput Flink: Native JVM Operators via JNI
 
