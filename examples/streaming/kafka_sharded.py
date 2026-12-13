@@ -765,6 +765,10 @@ class MergeShardStore:
                         raise ValueError(f"unknown source_partition {env.source_partition}")
                     prev_end, prev_wm, prev_flushed = src_row
                     new_end = env.offset_end if prev_end is None else max(prev_end, env.offset_end)
+                    self.db.execute(
+                        "DELETE FROM seen_batches WHERE source_partition = ? AND offset_end <= ?",
+                        (env.source_partition, new_end),
+                    )
                     new_wm = max(prev_wm, env.watermark)
                     new_flushed = 1 if (prev_flushed or env.flush) else 0
                     self.db.execute(
@@ -866,6 +870,7 @@ class MergeShardStore:
 
 def combine_shard_tables(tables: Iterable[pa.Table], grid: str = "h3") -> pa.Table:
     """Concatenate shard result tables into one globally sorted table."""
+    tables = list(tables)
     non_empty = [t for t in tables if t.num_rows > 0]
     if not non_empty:
         first = next(iter(tables), None)
@@ -892,10 +897,10 @@ def run_ingest_kafka(
     max_idle_polls: Optional[int] = None,
 ) -> None:
     """Run one Tier 1 ingest worker with Kafka transactions (`send_offsets_to_transaction`)."""
-    from confluent_kafka import Consumer, Producer, TopicPartition  # type: ignore
+    from confluent_kafka import OFFSET_BEGINNING, Consumer, Producer, TopicPartition  # type: ignore
 
     checkpoint = PartitionCheckpoint(checkpoint_db, config) if checkpoint_db else None
-    worker = IngestWorker(config, checkpoint=checkpoint)
+    worker = IngestWorker(config)
     producer = Producer(
         {
             "bootstrap.servers": bootstrap,
@@ -910,9 +915,29 @@ def run_ingest_kafka(
             "group.id": group,
             "enable.auto.commit": False,
             "auto.offset.reset": "error",
+            "isolation.level": "read_committed",
         }
     )
-    consumer.subscribe([config.topic])
+    def on_assign(c: Any, partitions: list) -> None:
+        committed = c.committed(partitions)
+        for part in committed:
+            if part.error is not None:
+                raise RuntimeError(f"Cannot restore Kafka partition: {part.error}")
+            # Older commits can have a watermark in a matching local checkpoint.
+            wm = _MIN
+            if part.metadata:
+                wm = int(part.metadata)
+            elif checkpoint is not None:
+                cached_offset, cached_wm = checkpoint.load(part.partition)
+                if part.offset == cached_offset:
+                    wm = cached_wm
+            offset = part.offset if part.offset >= 0 else None
+            worker.restore_state(part.partition, offset, wm)
+            if offset is None:
+                part.offset = OFFSET_BEGINNING
+        c.assign(committed)
+
+    consumer.subscribe([config.topic], on_assign=on_assign)
     idle = 0
     try:
         while max_idle_polls is None or idle < max_idle_polls:
@@ -932,7 +957,8 @@ def run_ingest_kafka(
                     for frame in frames:
                         producer.produce(config.partials_topic, value=frame, partition=shard)
                 tp_offsets = [
-                    TopicPartition(config.topic, p, off) for p, (off, _) in res.offsets.items()
+                    TopicPartition(config.topic, p, off, str(wm))
+                    for p, (off, wm) in res.offsets.items()
                 ]
                 if tp_offsets:
                     producer.send_offsets_to_transaction(
@@ -942,6 +968,8 @@ def run_ingest_kafka(
             except Exception:
                 producer.abort_transaction()
                 raise
+            if checkpoint is not None:
+                checkpoint.save((p, off, wm) for p, (off, wm) in res.offsets.items())
     finally:
         consumer.close()
         if checkpoint is not None:

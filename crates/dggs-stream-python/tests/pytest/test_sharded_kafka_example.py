@@ -467,3 +467,47 @@ def test_multiprocess_workers_match_batch_run(tmp_path):
                 all_msgs.append(ks.Message(p, off, line.rstrip(b"\r\n")))
     want = batch_reference(all_msgs, cfg)
     assert_tables_match(got, want)
+
+
+def test_empty_shard_generator_keeps_schema():
+    empty = pa.table({"window_start": pa.array([], pa.int64()), "count": pa.array([], pa.float64())})
+    assert ks.combine_shard_tables(iter([empty])).schema == empty.schema
+
+
+def test_kafka_transaction_restores_watermark_after_handoff(tmp_path):
+    import os
+    from uuid import uuid4
+
+    bootstrap = os.environ.get("DGGS_TEST_KAFKA_BOOTSTRAP")
+    if not bootstrap:
+        pytest.skip("set DGGS_TEST_KAFKA_BOOTSTRAP to run the live Kafka test")
+    from confluent_kafka import Consumer, Producer, TopicPartition
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    prefix = f"dggs-test-{uuid4().hex}"
+    cfg = ks.ShardedConfig(topic=prefix, partials_topic=prefix + "-partials",
+                           source_partitions=1, merge_shards=1, allowed_lateness_ms=0)
+    kafka = {"bootstrap.servers": bootstrap}
+    admin = AdminClient(kafka)
+    topics = [cfg.topic, cfg.partials_topic]
+    for future in admin.create_topics([NewTopic(t, 1, 1) for t in topics]).values():
+        future.result(20)
+
+    producer = Producer(kafka)
+    observer = Consumer({**kafka, "group.id": prefix, "enable.auto.commit": False})
+    try:
+        for offset, ts in enumerate([T0 + cfg.window_ms, T0]):
+            producer.produce(cfg.topic, json.dumps({"ts": ts, "lon": 2, "lat": 48, "speed": 5}))
+            assert producer.flush(10) == 0
+            ks.run_ingest_kafka(bootstrap, cfg, group=prefix, transactional_id=prefix,
+                                checkpoint_db=str(tmp_path / f"worker-{offset}.sqlite"),
+                                timeout=0.5, max_idle_polls=10)
+            part = observer.committed([TopicPartition(cfg.topic, 0)], timeout=10)[0]
+            assert part.offset == offset + 1
+            assert int(part.metadata) == T0 + cfg.window_ms
+            with ks.PartitionCheckpoint(str(tmp_path / f"worker-{offset}.sqlite"), cfg) as db:
+                assert db.load(0) == (part.offset, int(part.metadata))
+    finally:
+        observer.close()
+        for future in admin.delete_topics(topics).values():
+            future.result(20)

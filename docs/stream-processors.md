@@ -573,7 +573,9 @@ pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=
    and serializes each shard slice into one binary Arrow IPC frame (`PartialEnvelope`).
    After emitting all `PartialEnvelope`s for a source partition batch, it emits one
    `WatermarkEnvelope` per merge shard. Using a transactional Kafka `Producer`
-   (`send_offsets_to_transaction`) commits source offsets and produced envelopes atomically.
+   (`send_offsets_to_transaction`) commits source offsets, watermarks (in offset metadata), and produced
+   envelopes atomically. A worker restores both offset and watermark when assigned a partition.
+   Give each concurrently running ingest worker its own stable `--transactional-id`.
 2. **Tier 2 (`MergeShardStore`)**: a second consumer group reads `pings.partials` with
    `isolation.level="read_committed"`, opening one independent SQLite store per assigned
    merge shard (zero cross-shard locks). Because Kafka preserves order within each
