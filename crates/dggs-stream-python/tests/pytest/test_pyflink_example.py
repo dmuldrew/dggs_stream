@@ -11,7 +11,7 @@ import datetime as dt
 import json
 import random
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import pytest
@@ -118,14 +118,30 @@ def test_spread_sql_matches_points_to_cells(pings_file):
         assert mean == pytest.approx(row["mean"], rel=1e-9)
 
 
-def test_partial_quantiles_equal_a_batch_run():
+def test_merge_shard_spreads_h3_cells():
+    rng = random.Random(3)
+    for res in (7, 9, 11):
+        cells = {
+            dggs_stream.lonlat_to_cell(2.25 + rng.random() * 0.2, 48.8 + rng.random() * 0.12, res)
+            for _ in range(2_000)
+        }
+        # `cell % 16` is the same for every one of these cells: their low bits are all 1.
+        assert len({c % 16 for c in cells}) == 1
+        counts = Counter(pf.merge_shard(c, 16) for c in cells)
+        assert len(counts) == 16
+        assert max(counts.values()) < 2 * len(cells) / 16
+
+
+@pytest.mark.parametrize("merge_shards", [1, 32])
+def test_partial_quantiles_equal_a_batch_run(merge_shards):
     recs = records(seed=9)
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_python_executable(sys.executable)
     env.set_parallelism(2)
     rows = [Row(r["device"], r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in recs]
     pings = env.from_collection(rows, type_info=pf.PING_TYPE)
-    with pf.partial_quantiles(pings, resolutions=(7, 9), shards=4).execute_and_collect() as it:
+    cells = pf.partial_quantiles(pings, resolutions=(7, 9), shards=4, merge_shards=merge_shards)
+    with cells.execute_and_collect() as it:
         got = [tuple(r) for r in it]
     want = {w: batch(rs, [7, 9], quantiles=pf.QUANTILES) for w, rs in by_window(recs).items()}
     assert len(got) == sum(len(v) for v in want.values())
