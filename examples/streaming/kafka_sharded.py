@@ -56,10 +56,10 @@ _U64 = 1 << 64
 _I64_MAX = (1 << 63) - 1
 _MIN = -(1 << 62)
 
-_MAGIC = b"DGSP\x01"
+_MAGIC = b"DGSP\x02"
 _TAG_PARTIAL = 1
 _TAG_WATERMARK = 2
-_PARTIAL_STRUCT = struct.Struct("<5sbqqqqq")
+_PARTIAL_STRUCT = struct.Struct("<5sbqqqqqi")
 _WATERMARK_STRUCT = struct.Struct("<5sbqqq?")
 
 
@@ -93,7 +93,11 @@ class QuarantinedRecord:
 
 @dataclass(frozen=True)
 class PartialEnvelope:
-    """Packed Arrow IPC partial states for one `(source_partition, window_start, shard)`."""
+    """
+    Packed Arrow IPC partial states for one `(source_partition, window_start, shard)`.
+    A slice larger than `ShardedConfig.max_record_bytes` is split into several envelopes,
+    numbered by `piece`, so that each fits in one Kafka record.
+    """
 
     source_partition: int
     offset_start: int
@@ -101,6 +105,7 @@ class PartialEnvelope:
     window_start: int
     merge_shard: int
     ipc_bytes: bytes
+    piece: int = 0
 
 
 @dataclass(frozen=True)
@@ -124,6 +129,10 @@ class ShardedConfig:
     grid: str = "h3"
     topic: str = "pings"
     partials_topic: str = "pings.partials"
+    # Dead-letter topic for pings that cannot be parsed (None: count and drop them).
+    quarantine_topic: Optional[str] = "pings.quarantine"
+    # Largest partials record to produce; below Kafka's default 1 MB `message.max.bytes`.
+    max_record_bytes: int = 900_000
     source_partitions: int = 16
     merge_shards: int = 32
     idle_timeout_ms: Optional[int] = None
@@ -134,6 +143,7 @@ class ShardedConfig:
             ("allowed_lateness_ms", self.allowed_lateness_ms, 0),
             ("source_partitions", self.source_partitions, 1),
             ("merge_shards", self.merge_shards, 1),
+            ("max_record_bytes", self.max_record_bytes, 1024),
         ):
             if isinstance(val, bool) or not isinstance(val, int) or val < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}, got {val!r}")
@@ -219,6 +229,7 @@ def encode_envelope(envelope: Union[PartialEnvelope, WatermarkEnvelope]) -> byte
             envelope.offset_end,
             envelope.window_start,
             envelope.merge_shard,
+            envelope.piece,
         )
         return header + envelope.ipc_bytes
     if isinstance(envelope, WatermarkEnvelope):
@@ -241,8 +252,12 @@ def decode_envelope(data: bytes) -> Union[PartialEnvelope, WatermarkEnvelope]:
     if tag == _TAG_PARTIAL:
         if len(data) < _PARTIAL_STRUCT.size:
             raise ValueError("truncated PartialEnvelope")
-        _, _, src_p, off_start, off_end, win_start, shard = _PARTIAL_STRUCT.unpack_from(data, 0)
-        return PartialEnvelope(src_p, off_start, off_end, win_start, shard, data[_PARTIAL_STRUCT.size :])
+        _, _, src_p, off_start, off_end, win_start, shard, piece = _PARTIAL_STRUCT.unpack_from(
+            data, 0
+        )
+        return PartialEnvelope(
+            src_p, off_start, off_end, win_start, shard, data[_PARTIAL_STRUCT.size :], piece
+        )
     if tag == _TAG_WATERMARK:
         if len(data) != _WATERMARK_STRUCT.size:
             raise ValueError("invalid WatermarkEnvelope length")
@@ -252,7 +267,12 @@ def decode_envelope(data: bytes) -> Union[PartialEnvelope, WatermarkEnvelope]:
 
 
 def _number(x: Any) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:  # a JSON integer too large for a float
+        return False
 
 
 def _parse_record(value: Optional[bytes], config: ShardedConfig) -> Tuple[Optional[dict], str]:
@@ -332,6 +352,23 @@ class PartitionCheckpoint:
                 "next_offset = excluded.next_offset, watermark = excluded.watermark",
                 updates,
             )
+
+
+def _ipc_stream(table: pa.Table) -> bytes:
+    sink = pa.BufferOutputStream()
+    with ipc.new_stream(sink, table.schema) as writer:
+        writer.write_table(table)
+    return sink.getvalue().to_pybytes()
+
+
+def _ipc_pieces(table: pa.Table, budget: int) -> List[bytes]:
+    """`table` as Arrow IPC streams of at most `budget` bytes each, halving the rows until
+    each fits. A single row larger than `budget` is still sent, alone."""
+    blob = _ipc_stream(table)
+    if len(blob) <= budget or table.num_rows <= 1:
+        return [blob]
+    half = table.num_rows // 2
+    return _ipc_pieces(table.slice(0, half), budget) + _ipc_pieces(table.slice(half), budget)
 
 
 @dataclass
@@ -436,18 +473,18 @@ class IngestWorker:
             while end_idx < n and sorted_shards[end_idx] == shard:
                 end_idx += 1
             chunk = sorted_partial.slice(start_idx, end_idx - start_idx)
-            sink = pa.BufferOutputStream()
-            with ipc.new_stream(sink, chunk.schema) as writer:
-                writer.write_table(chunk)
-            env = PartialEnvelope(
-                source_partition=source_partition,
-                offset_start=offset_start,
-                offset_end=offset_end,
-                window_start=window_start,
-                merge_shard=shard,
-                ipc_bytes=sink.getvalue().to_pybytes(),
-            )
-            envelopes_by_shard[shard].append(encode_envelope(env))
+            budget = cfg.max_record_bytes - _PARTIAL_STRUCT.size
+            for piece, blob in enumerate(_ipc_pieces(chunk, budget)):
+                env = PartialEnvelope(
+                    source_partition=source_partition,
+                    offset_start=offset_start,
+                    offset_end=offset_end,
+                    window_start=window_start,
+                    merge_shard=shard,
+                    ipc_bytes=blob,
+                    piece=piece,
+                )
+                envelopes_by_shard[shard].append(encode_envelope(env))
             start_idx = end_idx
 
     def process_batch(self, messages: Iterable[Message]) -> IngestBatchResult:
@@ -620,7 +657,8 @@ class MergeShardStore:
                     offset_start INTEGER,
                     offset_end INTEGER,
                     window_start INTEGER,
-                    PRIMARY KEY (source_partition, offset_start, offset_end, window_start));
+                    piece INTEGER,
+                    PRIMARY KEY (source_partition, offset_start, offset_end, window_start, piece));
                 CREATE TABLE IF NOT EXISTS staged_partials (
                     window_start INTEGER, ipc_bytes BLOB);
                 CREATE INDEX IF NOT EXISTS staged_partials_window
@@ -739,8 +777,9 @@ class MergeShardStore:
                             )
                     seen = self.db.execute(
                         "SELECT 1 FROM seen_batches WHERE source_partition = ? "
-                        "AND offset_start = ? AND offset_end = ? AND window_start = ?",
-                        (env.source_partition, env.offset_start, env.offset_end, env.window_start),
+                        "AND offset_start = ? AND offset_end = ? AND window_start = ? AND piece = ?",
+                        (env.source_partition, env.offset_start, env.offset_end, env.window_start,
+                         env.piece),
                     ).fetchone()
                     if seen is not None:
                         continue
@@ -752,8 +791,9 @@ class MergeShardStore:
                             (env.window_start, env.ipc_bytes),
                         )
                     self.db.execute(
-                        "INSERT INTO seen_batches VALUES (?, ?, ?, ?)",
-                        (env.source_partition, env.offset_start, env.offset_end, env.window_start),
+                        "INSERT INTO seen_batches VALUES (?, ?, ?, ?, ?)",
+                        (env.source_partition, env.offset_start, env.offset_end, env.window_start,
+                         env.piece),
                     )
                 else:
                     src_row = self.db.execute(
@@ -886,6 +926,16 @@ def combine_shard_tables(tables: Iterable[pa.Table], grid: str = "h3") -> pa.Tab
 # -- Live Kafka runners (confluent-kafka imported lazily) --------------------------------
 
 
+def quarantine_headers(topic: str, q: QuarantinedRecord) -> List[Tuple[str, bytes]]:
+    """Kafka headers of a dead-letter record: where the ping came from and why it failed."""
+    return [
+        ("source_topic", topic.encode()),
+        ("source_partition", str(q.partition).encode()),
+        ("source_offset", str(q.offset).encode()),
+        ("reason", q.reason.encode()),
+    ]
+
+
 def run_ingest_kafka(
     bootstrap: str,
     config: ShardedConfig,
@@ -896,7 +946,11 @@ def run_ingest_kafka(
     timeout: float = 1.0,
     max_idle_polls: Optional[int] = None,
 ) -> None:
-    """Run one Tier 1 ingest worker with Kafka transactions (`send_offsets_to_transaction`)."""
+    """
+    Run one Tier 1 ingest worker with Kafka transactions (`send_offsets_to_transaction`).
+    Unparseable pings go to `config.quarantine_topic` in the same transaction as the
+    partials and source offsets, keyed `topic:partition:offset` with the reason in headers.
+    """
     from confluent_kafka import OFFSET_BEGINNING, Consumer, Producer, TopicPartition  # type: ignore
 
     checkpoint = PartitionCheckpoint(checkpoint_db, config) if checkpoint_db else None
@@ -956,6 +1010,14 @@ def run_ingest_kafka(
                 for shard, frames in res.envelopes_by_shard.items():
                     for frame in frames:
                         producer.produce(config.partials_topic, value=frame, partition=shard)
+                if config.quarantine_topic:
+                    for q in res.quarantined:
+                        producer.produce(
+                            config.quarantine_topic,
+                            key=f"{config.topic}:{q.partition}:{q.offset}".encode(),
+                            value=q.payload,
+                            headers=quarantine_headers(config.topic, q),
+                        )
                 tp_offsets = [
                     TopicPartition(config.topic, p, off, str(wm))
                     for p, (off, wm) in res.offsets.items()
@@ -974,6 +1036,32 @@ def run_ingest_kafka(
         consumer.close()
         if checkpoint is not None:
             checkpoint.close()
+
+
+def assign_merge_shards(
+    consumer: Any, partitions: list, get_store: Any, shard_dir: Path, offset_beginning: int
+) -> None:
+    """
+    Resume each assigned partials partition at its store's offset. A store only holds
+    what it has merged, so a shard whose store is missing or behind the start of the
+    retained log (a shard moved to a host without its database, after retention deleted
+    older partials) cannot be rebuilt by replay: refuse it rather than silently serve
+    a shard without its history.
+    """
+    for p in partitions:
+        stored = get_store(p.partition).next_offset()
+        low, _ = consumer.get_watermark_offsets(p, timeout=10, cached=False)
+        if (0 if stored is None else stored) < low:
+            held = "no state" if stored is None else f"state up to offset {stored}"
+            raise RuntimeError(
+                f"merge shard {p.partition}: {shard_dir / f'shard-{p.partition}.sqlite'} has "
+                f"{held}, but {p.topic} partition {p.partition} now begins at offset {low}, "
+                "so the partials before it are gone. Restore the shard's database from its "
+                "previous owner (keep each shard's database on storage that follows the "
+                "shard), or keep the partials topic's full history."
+            )
+        p.offset = offset_beginning if stored is None else stored
+    consumer.assign(partitions)
 
 
 def run_merge_kafka(
@@ -1008,10 +1096,7 @@ def run_merge_kafka(
     )
 
     def on_assign(c: Any, partitions: list) -> None:
-        for p in partitions:
-            stored = get_store(p.partition).next_offset()
-            p.offset = OFFSET_BEGINNING if stored is None else stored
-        c.assign(partitions)
+        assign_merge_shards(c, partitions, get_store, root, OFFSET_BEGINNING)
 
     def on_revoke(c: Any, partitions: list) -> None:
         for p in partitions:
@@ -1217,6 +1302,8 @@ def main() -> None:
     p_ing.add_argument("--bootstrap", default="localhost:9092")
     p_ing.add_argument("--topic", default="pings")
     p_ing.add_argument("--partials-topic", default="pings.partials")
+    p_ing.add_argument("--quarantine-topic", default="pings.quarantine",
+                       help="dead-letter topic for unparseable pings ('' to drop them)")
     p_ing.add_argument("--group", default="dggs-ingest")
     p_ing.add_argument("--transactional-id", default="dggs-ingest-0")
     p_ing.add_argument("--source-partitions", type=int, default=16)
@@ -1245,6 +1332,7 @@ def main() -> None:
             window_ms=args.window_seconds * 1000,
             topic=args.topic,
             partials_topic=args.partials_topic,
+            quarantine_topic=args.quarantine_topic or None,
             source_partitions=args.source_partitions,
             merge_shards=args.merge_shards,
         )

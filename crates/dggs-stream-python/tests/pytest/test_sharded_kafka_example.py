@@ -511,3 +511,176 @@ def test_kafka_transaction_restores_watermark_after_handoff(tmp_path):
         observer.close()
         for future in admin.delete_topics(topics).values():
             future.result(20)
+
+
+def test_oversized_shard_slices_split_into_replay_safe_pieces(tmp_path):
+    # One merge shard and a small record budget: each (partition, window) slice needs
+    # several pieces. Each must fit, and replaying them all must count each once.
+    cfg = ks.ShardedConfig(source_partitions=2, merge_shards=1, max_record_bytes=4096)
+    msgs = make_messages(n=3_000, minutes=2, partitions=2, seed=21)
+    worker = ks.IngestWorker(cfg)
+    frames = []
+    for batch in in_batches(msgs, seed=4, max_size=1_500):
+        frames += worker.process_batch(batch).envelopes_by_shard[0]
+    frames += worker.flush_envelopes()[0]
+    partials = [ks.decode_envelope(f) for f in frames]
+    partials = [e for e in partials if isinstance(e, ks.PartialEnvelope)]
+    assert all(len(f) <= cfg.max_record_bytes for f in frames)
+    pieces = Counter((e.source_partition, e.offset_start, e.window_start) for e in partials)
+    assert max(pieces.values()) > 1
+    for key, n in pieces.items():
+        got = sorted(e.piece for e in partials if (e.source_partition, e.offset_start, e.window_start) == key)
+        assert got == list(range(n))
+
+    with ks.MergeShardStore(str(tmp_path / "shard-0.sqlite"), 0, cfg) as store:
+        # Every partial delivered twice before its watermark, at new merge offsets.
+        offset = 0
+        for frame in frames:
+            env = ks.decode_envelope(frame)
+            copies = 2 if isinstance(env, ks.PartialEnvelope) else 1
+            for _ in range(copies):
+                store.process([ks.PartialMessage(0, offset, frame)])
+                offset += 1
+        assert_tables_match(store.cells(), batch_reference(msgs, cfg))
+
+
+def test_numbers_too_large_for_a_float_are_quarantined():
+    cfg = ks.ShardedConfig(source_partitions=1, merge_shards=2)
+    huge = "1" + "0" * 400
+    good = {"ts": T0, "lon": 2.3, "lat": 48.8, "speed": 5.0, "acc": 15.0}
+    values = [
+        json.dumps(good).encode(),
+        json.dumps(good).replace('"lon": 2.3', f'"lon": {huge}').encode(),
+        json.dumps(good).replace('"speed": 5.0', f'"speed": {huge}').encode(),
+    ]
+    res = ks.IngestWorker(cfg).process_batch([ks.Message(0, i, v) for i, v in enumerate(values)])
+    assert [(q.offset, q.reason) for q in res.quarantined] == [
+        (1, "lon or lat is not a number"), (2, "speed is not a number")]
+    assert res.offsets == {0: (3, T0 - cfg.allowed_lateness_ms)}
+
+
+class _FakeConsumer:
+    def __init__(self, low):
+        self.low = low
+        self.assigned = None
+
+    def get_watermark_offsets(self, partition, timeout=None, cached=False):
+        return self.low[partition.partition], 1_000
+
+    def assign(self, partitions):
+        self.assigned = [(p.partition, p.offset) for p in partitions]
+
+
+class _Partition:
+    def __init__(self, partition, topic="pings.partials"):
+        self.topic, self.partition, self.offset = topic, partition, None
+
+
+def test_merge_assignment_refuses_a_shard_whose_history_expired(tmp_path):
+    cfg = ks.ShardedConfig(source_partitions=1, merge_shards=3)
+    stores = {s: ks.MergeShardStore(str(tmp_path / f"shard-{s}.sqlite"), s, cfg) for s in range(3)}
+    try:
+        with stores[1].db:
+            stores[1].db.execute("INSERT INTO merge_offsets VALUES (1, 40)")
+        # Shard 0: no state, log from 0. Shard 1: state at 40, log from 30. Both resume.
+        consumer = _FakeConsumer({0: 0, 1: 30, 2: 0})
+        ks.assign_merge_shards(consumer, [_Partition(0), _Partition(1)], stores.get, tmp_path, -2)
+        assert consumer.assigned == [(0, -2), (1, 40)]
+        # A shard without its database, or behind the retained log, is refused.
+        for shard, low in ((2, 5), (1, 41)):
+            consumer = _FakeConsumer({shard: low})
+            with pytest.raises(RuntimeError, match=f"merge shard {shard}: .* begins at offset {low}"):
+                ks.assign_merge_shards(consumer, [_Partition(shard)], stores.get, tmp_path, -2)
+            assert consumer.assigned is None
+    finally:
+        for st in stores.values():
+            st.close()
+
+
+def _live_kafka():
+    import os
+
+    bootstrap = os.environ.get("DGGS_TEST_KAFKA_BOOTSTRAP")
+    if not bootstrap:
+        pytest.skip("set DGGS_TEST_KAFKA_BOOTSTRAP to run the live Kafka test")
+    return bootstrap
+
+
+def test_kafka_ingest_quarantines_and_splits_records(tmp_path):
+    from uuid import uuid4
+
+    bootstrap = _live_kafka()
+    from confluent_kafka import Consumer, Producer
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    prefix = f"dggs-test-{uuid4().hex}"
+    cfg = ks.ShardedConfig(topic=prefix, partials_topic=prefix + "-partials",
+                           quarantine_topic=prefix + "-quarantine", source_partitions=1,
+                           merge_shards=1, max_record_bytes=4096)
+    kafka = {"bootstrap.servers": bootstrap}
+    admin = AdminClient(kafka)
+    topics = [cfg.topic, cfg.partials_topic, cfg.quarantine_topic]
+    for future in admin.create_topics([NewTopic(t, 1, 1) for t in topics]).values():
+        future.result(20)
+    msgs = [m for m in make_messages(n=600, minutes=1, partitions=1, seed=3)]
+    producer = Producer(kafka)
+    reader = Consumer({**kafka, "group.id": prefix + "-reader", "auto.offset.reset": "earliest",
+                       "isolation.level": "read_committed"})
+    try:
+        for m in msgs[:300]:
+            producer.produce(cfg.topic, m.value)
+        producer.produce(cfg.topic, b"{not json")
+        for m in msgs[300:]:
+            producer.produce(cfg.topic, m.value)
+        assert producer.flush(10) == 0
+        ks.run_ingest_kafka(bootstrap, cfg, group=prefix, transactional_id=prefix,
+                            timeout=0.5, max_idle_polls=20)
+
+        reader.subscribe([cfg.quarantine_topic, cfg.partials_topic])
+        records = []
+        for _ in range(20):
+            records += [r for r in reader.consume(1_000, 0.5) if r.error() is None]
+        dead = [r for r in records if r.topic() == cfg.quarantine_topic]
+        assert len(dead) == 1
+        assert dead[0].value() == b"{not json"
+        assert dead[0].key() == f"{cfg.topic}:0:300".encode()
+        assert dict(dead[0].headers())["reason"] == b"invalid JSON"
+        partials = [r for r in records if r.topic() == cfg.partials_topic]
+        assert all(len(r.value()) <= cfg.max_record_bytes for r in partials)
+        pieces = [e.piece for e in map(ks.decode_envelope, (r.value() for r in partials))
+                  if isinstance(e, ks.PartialEnvelope)]
+        assert max(pieces) > 0
+    finally:
+        reader.close()
+        for future in admin.delete_topics(topics).values():
+            future.result(20)
+
+
+def test_kafka_merge_refuses_a_shard_without_its_history(tmp_path):
+    from uuid import uuid4
+
+    bootstrap = _live_kafka()
+    from confluent_kafka import Producer, TopicPartition
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    prefix = f"dggs-test-{uuid4().hex}"
+    cfg = ks.ShardedConfig(partials_topic=prefix, source_partitions=1, merge_shards=1)
+    kafka = {"bootstrap.servers": bootstrap}
+    admin = AdminClient(kafka)
+    for future in admin.create_topics([NewTopic(prefix, 1, 1)]).values():
+        future.result(20)
+    try:
+        producer = Producer(kafka)
+        frame = ks.encode_envelope(ks.WatermarkEnvelope(0, 1, T0))
+        for _ in range(3):
+            producer.produce(prefix, frame, partition=0)
+        assert producer.flush(10) == 0
+        # Retention deleted the first two partials records.
+        for future in admin.delete_records([TopicPartition(prefix, 0, 2)]).values():
+            future.result(20)
+        with pytest.raises(RuntimeError, match="merge shard 0: .* begins at offset 2"):
+            ks.run_merge_kafka(bootstrap, cfg, str(tmp_path / "shards"), group=prefix,
+                               timeout=0.5, max_idle_polls=10)
+    finally:
+        for future in admin.delete_topics([prefix]).values():
+            future.result(20)

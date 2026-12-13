@@ -576,6 +576,11 @@ pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=
    (`send_offsets_to_transaction`) commits source offsets, watermarks (in offset metadata), and produced
    envelopes atomically. A worker restores both offset and watermark when assigned a partition.
    Give each concurrently running ingest worker its own stable `--transactional-id`.
+   A shard slice larger than `max_record_bytes` (default 900 kB, under Kafka's 1 MB
+   default record limit) is split into numbered pieces, each deduplicated on replay.
+   Pings that cannot be parsed go to a dead-letter topic (`--quarantine-topic`, default
+   `pings.quarantine`) in the same transaction, keyed `topic:partition:offset`, with the
+   source and the reason in record headers.
 2. **Tier 2 (`MergeShardStore`)**: a second consumer group reads `pings.partials` with
    `isolation.level="read_committed"`, opening one independent SQLite store per assigned
    merge shard (zero cross-shard locks). Because Kafka preserves order within each
@@ -583,6 +588,12 @@ pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=
    after all partials up to that source offset. Once the lowest non-flushed, non-idle
    source partition watermark passes a window's end, shard `s` concatenates its staged
    Arrow IPC blobs and merges them in one `merge_partials` call.
+   A shard's database holds its finished windows and the partials offset it has merged,
+   so it must follow the shard: keep each `shard-<s>.sqlite` on storage that moves with
+   the shard (a persistent volume per shard), or pin shards to hosts. Replaying the
+   partials topic rebuilds a shard only while the topic still holds its whole history; a
+   merge worker refuses a shard whose database is missing or behind the start of the
+   retained log, rather than serve it without its history.
 
 Use [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py) when a single node
 easily handles your ingest rate, [`kafka_sharded.py`](../examples/streaming/kafka_sharded.py)
