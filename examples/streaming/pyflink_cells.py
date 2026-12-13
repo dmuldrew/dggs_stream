@@ -13,8 +13,8 @@ aggregation, and enrichment:
    `fraction * value`). Each point still counts once in total.
 3. `partial_quantiles`: quantiles and other sketch statistics. A window function runs
    `points_to_cells(partial=True)` on each key's points in a window; a second window,
-   keyed by cell, merges every partial of that cell with `merge_partials`. Results equal
-   a batch run over each window's points.
+   keyed by a hash of the cell, merges each key's partials in one `merge_partials`
+   call. Results equal a batch run over each window's points.
 
 `enrich_sql` tags each ping with a statistic of its cell from a raster scan's output
 (`CellLookup` in a vectorized UDF), weighting pings with an accuracy radius over cells.
@@ -274,7 +274,9 @@ STATS = ["count", "mean", "stddev", "min", "max", "p50", "p90"]
 
 
 class MergeCells(ProcessWindowFunction):
-    """Every partial of one cell in one window → its final statistics."""
+    """Every partial of one (window, merge shard) → final statistics of its cells, in one
+    `merge_partials` call. Calling it once per cell instead costs a Python call, an Arrow
+    table and a native merge per cell, which dominates the job (several times slower)."""
 
     def process(self, key, context, elements: Iterable[Row]):
         rows = list(elements)
@@ -287,12 +289,25 @@ class MergeCells(ProcessWindowFunction):
                 }
             ),
             quantiles=QUANTILES,
-            columns=STATS,
+            columns=["resolution", "h3_index", *STATS],
         )
-        if merged.num_rows == 0:
-            return
-        start, res, cell = key
-        yield Row(start, res, cell, *(merged.column(c)[0].as_py() for c in STATS))
+        start = key[0]
+        columns = [merged.column(c).to_pylist() for c in ["resolution", "h3_index", *STATS]]
+        for res, cell, *stats in zip(*columns):
+            yield Row(start, res, cell, *stats)
+
+
+_MASK64 = (1 << 64) - 1
+
+
+def merge_shard(cell: int, shards: int) -> int:
+    """The merge shard of a cell. An H3 index below resolution 15 ends in runs of 1 bits
+    (its unused finer digits), so `cell % shards` would put every cell in one shard: the
+    bits are mixed first (the SplitMix64 finalizer)."""
+    x = cell & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return (x ^ (x >> 31)) % shards
 
 
 PING_TYPE = Types.ROW_NAMED(
@@ -309,11 +324,16 @@ RESULT_TYPE = Types.ROW_NAMED(
 
 
 def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 4,
-                      window_minutes: int = 1):
+                      window_minutes: int = 1, merge_shards: int = 32):
     """
     Level 3: per-window cell statistics with quantiles. `pings` is a DataStream of
     PING_TYPE rows (ts in epoch milliseconds). Points are pre-aggregated per shard of
-    devices, so no task sees a whole window; partials are then merged per cell.
+    devices, so no task sees a whole window; the partials are then merged per
+    (window, merge shard), a hash of the cell, so each merge call takes many cells.
+
+    Each extra device shard splits a cell's points over more partial rows, so keep
+    `shards` near the number of tasks. `merge_shards` bounds the merge stage's
+    parallelism per window; a few times the job's parallelism is enough.
     """
     window = Time.minutes(window_minutes)
     timed = pings.assign_timestamps_and_watermarks(
@@ -329,8 +349,8 @@ def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 
     # tumbling window collects every shard's partials of a cell.
     return (
         partials.key_by(
-            lambda r: (r[0], r[1], r[2]),
-            key_type=Types.TUPLE([Types.LONG(), Types.INT(), Types.LONG()]),
+            lambda r: (r[0], merge_shard(r[2], merge_shards)),
+            key_type=Types.TUPLE([Types.LONG(), Types.INT()]),
         )
         .window(TumblingEventTimeWindows.of(window))
         .process(MergeCells(), output_type=RESULT_TYPE)
