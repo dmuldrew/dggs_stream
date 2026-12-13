@@ -307,6 +307,9 @@ class _Map(dict):
     def remove(self, k):
         del self[k]
 
+    def contains(self, k):
+        return k in self
+
 
 class _Operator:
     """Drives one key of a KeyedProcessFunction: state, event-time timers, watermark."""
@@ -331,6 +334,9 @@ class _Operator:
         class Timers:
             def register_event_time_timer(_, t):
                 operator.timers.add(t)
+
+            def delete_event_time_timer(_, t):
+                operator.timers.discard(t)
 
             def current_watermark(_):
                 return operator.watermark
@@ -417,3 +423,38 @@ def test_stay_points_operator_matches_stay_points_on_random_tracks():
             resolution=9,
         )
         assert op.out == [(0, *r.values()) for r in whole.to_pylist()], trial
+
+
+def test_stay_points_and_track_visits_use_single_expiry_timer_and_clear_state():
+    stays_op = _Operator(pf.StayPoints(40.0, 60_000, 60_000, 9))
+    for i in range(10):
+        stays_op.ping(i * 10_000, 2.3, 48.85)
+        stays_op.advance(i * 10_000)
+        # Only one active expiry timer is scheduled rather than one per ping.
+        assert len(stays_op.timers) <= 1
+    stays_op.advance(10**12)
+    assert len(stays_op.out) == 1
+    assert stays_op.f.anchor.value() is None and stays_op.f.last.value() is None
+    assert stays_op.f.expiry.value() is None
+
+    track_op = _Operator(pf.TrackVisits(9, 60_000.0))
+    track_op.ping(0, 2.3, 48.85)
+    track_op.advance(10_000)
+    track_op.ping(5_000, 2.31, 48.86)  # behind watermark: dropped
+    assert track_op.f.previous.value()[0] == 0
+    track_op.advance(100_000)  # past max_gap: previous state cleared
+    assert track_op.f.previous.value() is None and track_op.f.expiry.value() is None
+
+
+def test_expiry_update_keeps_a_buffered_pings_timer():
+    # Flink keeps one event-time timer per key and time. With a 100 ms gap, the fix at
+    # 0 ms sets the expiry timer at 101 ms; a ping at 101 ms shares that timer. When the
+    # 50 ms fix moves the expiry to 151 ms, the 101 ms timer must stay for the ping.
+    for function in (pf.TrackVisits(9, 100.0), pf.StayPoints(40.0, 60_000, 100, 9)):
+        op = _Operator(function)
+        op.ping(0, 8.54, 47.37)
+        op.advance(0)
+        op.ping(50, 8.54, 47.37)
+        op.ping(101, 8.54, 47.37)
+        op.advance(101)
+        assert 101 not in function.pending, type(function).__name__

@@ -413,7 +413,7 @@ impl WindowedPointAggregator {
                 &valid,
                 parallel,
             );
-            let placed = placed_points(&chunks);
+            let placed = placed_points(&points, &chunks);
             self.points += placed;
             self.skipped += (end - start) as u64 - placed;
             // Each window's shares, in point order. Points close in time go to the same

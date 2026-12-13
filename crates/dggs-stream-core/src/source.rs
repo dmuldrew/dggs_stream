@@ -108,6 +108,7 @@ pub struct PointBatches<I> {
     batches: I,
     order: PointOrder,
     bound: f64,
+    done: bool,
 }
 
 impl<I: Iterator<Item = Result<RecordBatch>>> PointBatches<I> {
@@ -116,6 +117,7 @@ impl<I: Iterator<Item = Result<RecordBatch>>> PointBatches<I> {
             batches,
             order,
             bound: f64::INFINITY,
+            done: false,
         }
     }
 }
@@ -131,8 +133,12 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for PointBatches<I> {
     }
 
     fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
+        if self.done {
+            return Ok(None);
+        }
         let Some(batch) = self.batches.next().transpose()? else {
             self.bound = f64::NEG_INFINITY;
+            self.done = true;
             return Ok(None);
         };
         if self.order == PointOrder::NorthToSouth {
@@ -142,18 +148,20 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for PointBatches<I> {
                 return Ok(Some(batch));
             };
             // Points the aggregator skips (null or outside -90..=90) do not count.
+            // Track a local bound and commit only once the entire batch validates.
+            let mut bound = self.bound;
             for (i, &lat) in values.iter().enumerate() {
                 if !(-90.0..=90.0).contains(&lat) || validity.as_ref().is_some_and(|v| !v[i]) {
                     continue;
                 }
-                if lat > self.bound {
+                if lat > bound {
                     return Err(DggsStreamError::InvalidParameter(format!(
-                        "points are not sorted north to south: latitude {lat} follows {}",
-                        self.bound
+                        "points are not sorted north to south: latitude {lat} follows {bound}"
                     )));
                 }
-                self.bound = lat;
+                bound = lat;
             }
+            self.bound = bound;
         }
         Ok(Some(batch))
     }
@@ -575,6 +583,32 @@ mod tests {
             PointOrder::NorthToSouth,
         );
         assert!(within.next_chunk().is_err());
+
+        // Mid-batch failure leaves `unread_bound()` intact, and EOF latches `done`.
+        let mut mid = PointBatches::new(
+            vec![batch(&[50.0, 40.0, 45.0])].into_iter(),
+            PointOrder::NorthToSouth,
+        );
+        assert!(mid.next_chunk().is_err());
+        assert_eq!(mid.unread_bound(), f64::INFINITY);
+
+        struct PulseThenValue(u8);
+        impl Iterator for PulseThenValue {
+            type Item = Result<RecordBatch>;
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Some(batch(&[50.0])),
+                    2 => None,
+                    3 => Some(batch(&[40.0])),
+                    _ => None,
+                }
+            }
+        }
+        let mut non_fused = PointBatches::new(PulseThenValue(0), PointOrder::NorthToSouth);
+        assert!(non_fused.next_chunk().unwrap().is_some());
+        assert!(non_fused.next_chunk().unwrap().is_none());
+        assert!(non_fused.next_chunk().unwrap().is_none());
     }
 
     #[test]

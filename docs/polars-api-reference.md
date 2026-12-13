@@ -515,7 +515,7 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
 | `min_count` | Drop cells with fewer (weighted) points, e.g. as a k-anonymity threshold before sharing aggregates |
 | `columns` | Output columns to keep, in order |
-| `batch_size` | Rows per batch when `points` is a table or Parquet |
+| `batch_size` | Positive integer rows per batch when `points` is a table or Parquet |
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 | `aggregation_budget_mb` | Memory for open cells, in MiB (default 64, as for raster scans). Past half of it, the largest resolution's cells are written to a sorted run on disk and merged back at the end |
@@ -778,10 +778,11 @@ their order by `lat`. Only the metadata is read:
 | :--- | :--- |
 | `"north_to_south"` | Every row group declares itself sorted by `lat`, descending, as `sort_points` writes with pyarrow 15 or later |
 | `"unsorted"` | The row groups' latitude statistics prove the points are not sorted north to south: a row group reaches north of a point earlier in the file |
-| `"unknown"` | Neither. The order within a row group cannot be seen from metadata |
+| `"unknown"` | Neither. The order within a row group cannot be seen from metadata, or a multi-group file lacks valid min/max bounds for all row groups |
 
-A row group with latitudes outside [-90, 90], which scans skip, is inconclusive.
-`points_to_cells` runs this check on Parquet input.
+A row group with missing min/max statistics or latitudes outside [-90, 90] (which scans
+skip) is inconclusive: a multi-row-group file with any inconclusive group reports `"unknown"`
+even if its row groups carry `sorting_columns`. `points_to_cells` runs this check on Parquet input.
 
 ---
 
@@ -917,7 +918,7 @@ column(s) (a device or vessel id; `None` makes all fixes one track) and are join
 
 | Argument | Meaning |
 | :--- | :--- |
-| `max_gap` | Fixes further apart in time are not joined: the track restarts at the later one. Seconds for timestamps, else the time column's unit |
+| `max_gap` | Fixes further apart in time are not joined: the track restarts at the later one. Seconds for timestamps (converted to exact whole ticks), else the time column's unit |
 | `step` | Sample spacing along each segment, in metres; defaults to 1/16 of the side of a mean-area cell. Cell changes are located by bisection to 1/256 of a step, so only a path clipping a cell corner for less than a step can miss it |
 
 Returns a PyArrow Table, ordered by track and time:

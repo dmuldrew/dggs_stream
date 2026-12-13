@@ -293,3 +293,30 @@ def test_run_stops_on_consumer_errors(tmp_path):
     with pytest.raises(RuntimeError, match="out of range"):
         km.run(consumer, store, max_idle_polls=2)
     assert store.next_offset(messages[0].partition) is None  # nothing of the poll kept
+
+
+def test_partition_revocation_flush_reuse_and_input_guards(tmp_path):
+    with pytest.raises(ValueError, match="window_ms"):
+        km.WindowConfig(window_ms=0)
+    with km.CellStore(str(tmp_path / "revoked.sqlite"), CONFIG) as store:
+        store.add_partitions([0, 1])
+        # Partition 1 stays idle; revoking it lets partition 0 close window 0.
+        store.process([message(0, 0, ping(1)), message(0, 1, ping(75))])
+        assert store.cells(T0).num_rows == 0
+        store.remove_partitions([1])
+        assert store.cells(T0).num_rows == 2
+        assert store.cells(T0).column("count").to_pylist() == [1.0, 1.0]
+        # Flushing does not seal _MAX, so later windows still process cleanly.
+        store.flush()
+        assert store.cells(T0 + 60_000).num_rows == 2
+        store.process([message(0, 2, ping(130))])
+        store.flush()
+        assert store.cells(T0 + 120_000).num_rows == 2
+
+        # NaN and out-of-range int64 timestamps are quarantined rather than poisoning JSON/SQLite.
+        bad = [
+            km.Message(0, 3, b'{"ts": 1767225600000, "lon": NaN, "lat": 48.86, "speed": 1.0}'),
+            km.Message(0, 4, json.dumps({"ts": 1 << 63, "lon": 2.35, "lat": 48.86}).encode()),
+        ]
+        store.process(bad)
+        assert store.quarantined == 2

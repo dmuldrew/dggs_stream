@@ -44,11 +44,11 @@ impl Times<'_> {
         }
     }
 
-    /// `t[b] - t[a]`, computed in the times' own type.
-    fn diff(&self, a: usize, b: usize) -> f64 {
+    /// Whether `t[b] < t[a]` (out of order).
+    fn is_earlier(&self, a: usize, b: usize) -> bool {
         match self {
-            Times::Int(t) => t[b].wrapping_sub(t[a]) as f64,
-            Times::Float(t) => t[b] - t[a],
+            Times::Int(t) => t[b] < t[a],
+            Times::Float(t) => t[b] < t[a],
         }
     }
 
@@ -56,7 +56,19 @@ impl Times<'_> {
     /// at least `bound` when it is at least `bound`'s ceiling.
     fn spans(&self, a: usize, b: usize, bound: f64) -> bool {
         match self {
-            Times::Int(t) => t[b].wrapping_sub(t[a]) >= bound.ceil() as i64,
+            Times::Int(t) => {
+                let delta = i128::from(t[b]) - i128::from(t[a]);
+                if bound <= 0.0 {
+                    delta >= 0
+                } else {
+                    let ceil = bound.ceil();
+                    if ceil >= (1u128 << 64) as f64 {
+                        false
+                    } else {
+                        delta >= ceil as i128
+                    }
+                }
+            }
             Times::Float(t) => t[b] - t[a] >= bound,
         }
     }
@@ -64,7 +76,19 @@ impl Times<'_> {
     /// `t[b] - t[a] <= bound`, exactly for integer times (against `bound`'s floor).
     fn within(&self, a: usize, b: usize, bound: f64) -> bool {
         match self {
-            Times::Int(t) => t[b].wrapping_sub(t[a]) <= bound.floor() as i64,
+            Times::Int(t) => {
+                let delta = i128::from(t[b]) - i128::from(t[a]);
+                if bound < 0.0 {
+                    false
+                } else {
+                    let floor = bound.floor();
+                    if floor >= (1u128 << 64) as f64 {
+                        true
+                    } else {
+                        delta <= floor as i128
+                    }
+                }
+            }
             Times::Float(t) => t[b] - t[a] <= bound,
         }
     }
@@ -149,7 +173,7 @@ pub fn find_stays(
                 "stays: fix {i} has no valid time"
             )));
         }
-        if i > 0 && !track_start[i] && time.diff(i - 1, i) < 0.0 {
+        if i > 0 && !track_start[i] && time.is_earlier(i - 1, i) {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "stays: fix {i} is earlier than the fix before it in its track"
             )));
@@ -188,14 +212,15 @@ pub fn find_stays(
                 }
             }
             // An anchor too close to the end of its segment for any run to last long
-            // enough is skipped without scanning, unless later fixes could extend it.
+            // enough is skipped without scanning, unless later fixes could extend it;
+            // no later anchor in this gap-joined segment can span `min_duration` either.
             let open = keep_pending && segment_end == end;
             if !open && !time.spans(i, segment_end - 1, min_duration) {
-                i += 1;
+                i = segment_end;
                 continue;
             }
             let mut j = i + 1;
-            while j < end && joined(j - 1, j) && close(i, j) {
+            while j < segment_end && close(i, j) {
                 j += 1;
             }
             if j == end && keep_pending {
@@ -339,6 +364,28 @@ mod tests {
             run(&lat, &t, &[0], params(5.0, 2e9, Some(1e9 - 0.5)), false).ranges,
             vec![]
         );
+
+        // Large signed `i64` timestamps crossing zero must not wrap around.
+        let wide_lat = [0.0, 0.0];
+        let wide_t = [-5_000_000_000_000_000_000i64, 5_000_000_000_000_000_000i64];
+        let wide = run(&wide_lat, &wide_t, &[0], params(5.0, 1e18, None), false);
+        assert_eq!(wide.ranges, vec![(0, 1)]);
+        // Bound beyond the max possible `i64` difference (`2^64 - 1`) must not saturate to `i64::MAX`.
+        assert!(
+            run(&wide_lat, &wide_t, &[0], params(5.0, 2e19, None), false)
+                .ranges
+                .is_empty()
+        );
+        // Decreasing timestamps across signed half must be rejected as out of order.
+        let bad = find_stays(
+            &[0.0, 0.0],
+            &wide_lat,
+            Times::Int(&[5_000_000_000_000_000_000, -5_000_000_000_000_000_000]),
+            &[true, false],
+            params(5.0, 1.0, None),
+            false,
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

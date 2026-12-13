@@ -293,3 +293,46 @@ def test_errors():
         track_cells(fixes.append_column("s", pa.array(["x"])), 8, time="s")
     with pytest.raises(ValueError, match="clash"):
         track_cells(fixes.append_column("enter", pa.array([1])), 8, track="enter")
+    for bad_res in (True, 8.5):
+        with pytest.raises(ValueError, match="resolution"):
+            track_cells(fixes, bad_res)
+    with pytest.raises(ValueError, match="step"):
+        track_cells(fixes, 8, step=True)
+    with pytest.raises(ValueError, match="max_gap"):
+        track_cells(fixes, 8, max_gap=float("nan"))
+
+
+def test_antipodal_and_nanosecond_gap_and_track_column_t():
+    # Antipodal segment: intermediate samples stay finite (no NaN from sin(pi) == 0).
+    antipodal = pa.table({"lon": [0.0, 180.0], "lat": [0.0, 0.0], "time": [0.0, 1000.0]})
+    visits = track_cells(antipodal, 2, step=500_000.0)
+    assert visits.num_rows > 1
+    assert pc.sum(visits["duration"]).as_py() == pytest.approx(1000.0)
+
+    # Nanosecond timestamps far past 2^53: exact 15s max_gap distinguishes +0ns from +1ns.
+    base_ns = 1_767_225_600_000_000_000
+    ts = pa.array([base_ns, base_ns + 15_000_000_000, base_ns + 30_000_000_001], pa.timestamp("ns"))
+    ns_fixes = pa.table({"__t": [1, 1, 1], "lon": [8.5, 8.52, 8.54], "lat": [47.3] * 3, "time": ts})
+    ns_visits = track_cells(ns_fixes, 8, track="__t", max_gap=15.0)
+    assert ns_visits.column("enter")[0].as_py().timestamp() == pytest.approx(1_767_225_600.0)
+    assert ns_visits.column("exit")[-1].as_py() == ts[1].as_py()
+
+    # A step too small to sample the track (about 1e23 samples) fails cleanly instead
+    # of overflowing the sample count.
+    with pytest.raises(ValueError, match="too small"):
+        track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=1e-20)
+
+    # A tiny but feasible step still finds every crossing and the whole duration.
+    fine = track_cells(pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]}), 8, step=0.05)
+    assert pc.sum(fine["duration"]).as_py() == pytest.approx(10.0)
+
+
+def test_numpy_scalars_are_accepted_as_numbers():
+    fixes = pa.table({"lon": [8.5, 8.52], "lat": [47.3, 47.3], "time": [0.0, 10.0]})
+    want = track_cells(fixes, 8, step=20.0, max_gap=60)
+    got = track_cells(fixes, 8, step=np.float32(20.0), max_gap=np.int64(60))
+    assert got.equals(want)
+    with pytest.raises(ValueError, match="step"):
+        track_cells(fixes, 8, step=True)
+    with pytest.raises(ValueError, match="max_gap"):
+        track_cells(fixes, 8, max_gap=np.float64("nan"))

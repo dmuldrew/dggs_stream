@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import tempfile
@@ -48,25 +49,42 @@ def _parquet_reader(paths: Sequence[str], columns: Optional[Sequence[str]],
     if not paths:
         raise ValueError("no Parquet files to read")
     first = pq.read_schema(paths[0])
+    schemas = [first] + [pq.read_schema(p) for p in paths[1:]]
     if columns is not None:
-        schema = pa.schema([first.field(c) for c in columns if c in first.names],
-                           metadata=first.metadata)
+        req = list(dict.fromkeys(columns))
+        projected = [pa.schema([s.field(c) for c in req if c in s.names]) for s in schemas]
+        # Each requested column as the first file holding it has it; later files' batches
+        # are cast to that type (e.g. Int64 speeds into a Float64 column), as before.
+        schema = pa.schema(
+            [next(s.field(c) for s in projected if c in s.names)
+             for c in req if any(c in s.names for s in projected)]
+        )
     else:
-        schemas = [first] + [pq.read_schema(p) for p in paths[1:]]
+        projected = schemas
         try:
-            schema = pa.unify_schemas(schemas)
+            schema = pa.unify_schemas(projected)
         except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
             raise ValueError(f"the Parquet files' columns do not match: {e}") from e
-        partial = {n for n in schema.names if any(n not in s.names for s in schemas)}
-        schema = pa.schema(
-            [f.with_nullable(True) if f.name in partial else f for f in schema],
-            metadata=first.metadata,
-        )
+    partial = {n for n in schema.names if any(n not in s.names for s in projected)}
+    schema = pa.schema(
+        [f.with_nullable(True) if f.name in partial else f for f in schema],
+        metadata=first.metadata,
+    )
 
     def batches() -> Iterator[Any]:
         for path in paths:
             with pq.ParquetFile(path) as f:
                 names = [n for n in schema.names if n in f.schema_arrow.names]
+                if not names:
+                    remaining = f.metadata.num_rows
+                    while remaining > 0:
+                        rows = min(remaining, batch_size)
+                        yield pa.RecordBatch.from_arrays(
+                            [pa.nulls(rows, field.type) for field in schema],
+                            schema=schema,
+                        )
+                        remaining -= rows
+                    continue
                 for batch in f.iter_batches(batch_size=batch_size, columns=names):
                     yield pa.RecordBatch.from_arrays(
                         [
@@ -100,7 +118,7 @@ def parquet_point_order(points: Union[PathLike, Sequence[PathLike]], lat: str = 
     paths = _parquet_paths(points)
     if paths is None:
         raise TypeError("parquet_point_order takes a Parquet file, directory or list of files")
-    declared, groups = True, 0
+    declared, groups, unbounded = True, 0, False
     south = float("inf")  # the southmost latitude seen so far
     for path in paths:
         meta = pq.ParquetFile(path).metadata
@@ -118,13 +136,17 @@ def parquet_point_order(points: Union[PathLike, Sequence[PathLike]], lat: str = 
                 declared = False
             stats = group.column(index).statistics
             if stats is None or not stats.has_min_max:
+                unbounded = True
                 continue
             lo, hi = float(stats.min), float(stats.max)
             if not (-90.0 <= lo <= hi <= 90.0):
+                unbounded = True
                 continue
             if hi > south:
                 return "unsorted"
             south = min(south, lo)
+    if groups > 1 and unbounded:
+        declared = False
     return "north_to_south" if declared and groups else "unknown"
 
 
@@ -233,7 +255,12 @@ class _Sorter:
         def bin_of(lat: Any) -> Any:
             if hi <= lo:
                 return np.zeros(len(lat), dtype=np.int64)
-            f = (hi - lat) / (hi - lo) * bins
+            span = hi - lo
+            if math.isinf(span):
+                half_hi, half_lo = hi * 0.5, lo * 0.5
+                f = ((half_hi - lat * 0.5) / (half_hi - half_lo)) * bins
+            else:
+                f = (hi - lat) / span * bins
             return np.clip(f, 0, bins - 1).astype(np.int64)
 
         # Pass 1: how many rows fall in each latitude bin, and how much the rows take.
@@ -286,28 +313,30 @@ class _Sorter:
         band_lo = np.full(bands, np.inf)
         band_hi = np.full(bands, -np.inf)
         invalid = 0
-        for batch in read():
-            table = _table(batch)
-            lat = self.latitudes(batch)
-            finite = np.isfinite(lat)
-            ids = np.where(finite, band_of_bin[bin_of(np.where(finite, lat, lo))], bands)
-            order = np.argsort(ids, kind="stable")
-            ids, lat = ids[order], lat[order]
-            table = table.take(order)
-            cuts = np.flatnonzero(np.r_[True, ids[1:] != ids[:-1], True])
-            for a, b in zip(cuts[:-1], cuts[1:]):
-                band = int(ids[a])
-                if band == bands:
-                    invalid += int(b - a)
-                else:
-                    band_lo[band] = min(band_lo[band], lat[a:b].min())
-                    band_hi[band] = max(band_hi[band], lat[a:b].max())
-                if band not in writers:
-                    writers[band] = self.spill(f"{prefix}{band}.parquet")
-                    self.peak_open = max(self.peak_open, len(writers))
-                writers[band].write_table(table.slice(a, b - a))
-        for w in writers.values():
-            w.close()
+        try:
+            for batch in read():
+                table = _table(batch)
+                lat = self.latitudes(batch)
+                finite = np.isfinite(lat)
+                ids = np.where(finite, band_of_bin[bin_of(np.where(finite, lat, lo))], bands)
+                order = np.argsort(ids, kind="stable")
+                ids, lat = ids[order], lat[order]
+                table = table.take(order)
+                cuts = np.flatnonzero(np.r_[True, ids[1:] != ids[:-1], True])
+                for a, b in zip(cuts[:-1], cuts[1:]):
+                    band = int(ids[a])
+                    if band == bands:
+                        invalid += int(b - a)
+                    else:
+                        band_lo[band] = min(band_lo[band], lat[a:b].min())
+                        band_hi[band] = max(band_hi[band], lat[a:b].max())
+                    if band not in writers:
+                        writers[band] = self.spill(f"{prefix}{band}.parquet")
+                        self.peak_open = max(self.peak_open, len(writers))
+                    writers[band].write_table(table.slice(a, b - a))
+        finally:
+            for w in writers.values():
+                w.close()
         for band in sorted(writers):
             path = os.path.join(self.work, f"{prefix}{band}.parquet")
             self.spilled_bytes += os.path.getsize(path)
@@ -382,9 +411,9 @@ def sort_points(
     import pyarrow as pa  # type: ignore
     import pyarrow.parquet as pq  # type: ignore
 
-    if not (isinstance(memory_mb, int) and memory_mb > 0):
+    if isinstance(memory_mb, bool) or not (isinstance(memory_mb, int) and memory_mb > 0):
         raise ValueError(f"memory_mb must be a positive integer, got {memory_mb!r}")
-    if not (isinstance(row_group_size, int) and row_group_size > 0):
+    if isinstance(row_group_size, bool) or not (isinstance(row_group_size, int) and row_group_size > 0):
         raise ValueError(f"row_group_size must be a positive integer, got {row_group_size!r}")
     paths = _parquet_paths(points)
     if paths is not None:
@@ -420,13 +449,15 @@ def sort_points(
         leaf = sum(_leaves(schema.field(i).type) for i in range(schema.names.index(lat)))
         options["sorting_columns"] = [sorting(leaf, descending=True, nulls_first=False)]
     budget = memory_mb * (1 << 20)
-    work = tempfile.mkdtemp(prefix="dggs_sort_", dir=None if temp_dir is None else str(temp_dir))
-    # Written beside the destination and moved over it only once complete, so a failed
-    # sort leaves any earlier file (or a file the destination links to) untouched.
-    fd, partial = tempfile.mkstemp(prefix=f".{os.path.basename(destination)}.",
-                                   suffix=".tmp", dir=os.path.dirname(destination) or ".")
-    os.close(fd)
+    work: Optional[str] = None
+    partial: Optional[str] = None
     try:
+        work = tempfile.mkdtemp(prefix="dggs_sort_", dir=None if temp_dir is None else str(temp_dir))
+        # Written beside the destination and moved over it only once complete, so a failed
+        # sort leaves any earlier file (or a file the destination links to) untouched.
+        fd, partial = tempfile.mkstemp(prefix=f".{os.path.basename(destination)}.",
+                                       suffix=".tmp", dir=os.path.dirname(destination) or ".")
+        os.close(fd)
         with pq.ParquetWriter(partial, schema, **options) as writer:
             out = _Output(writer, row_group_size, budget // 4)
             sorter = _Sorter(schema, lat, budget, work)
@@ -434,8 +465,9 @@ def sort_points(
             out.close()
         os.replace(partial, destination)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        if os.path.exists(partial):
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+        if partial is not None and os.path.exists(partial):
             os.remove(partial)
     return {
         "rows": out.written,

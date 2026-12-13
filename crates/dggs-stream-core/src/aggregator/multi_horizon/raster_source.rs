@@ -174,7 +174,9 @@ impl RasterChunks {
         let mut len = 0;
         for chunk in upcoming.iter().take(self.batch_size) {
             let layout = &self.mosaic.tiles[chunk.tile_idx].reader.chunk_layout;
-            pixels += layout.chunk_width as usize * layout.chunk_height as usize;
+            pixels = pixels.saturating_add(
+                (layout.chunk_width as usize).saturating_mul(layout.chunk_height as usize),
+            );
             len += 1;
             if pixels >= self.batch_pixels {
                 break;
@@ -202,6 +204,7 @@ impl ChunkSource for RasterChunks {
         if items.is_empty() {
             let total = self.mosaic.chunk_refs.len();
             if self.returned != total {
+                self.abort();
                 return Err(DggsStreamError::StreamFailed(format!(
                     "Prefetch ended after {} of {} chunks",
                     self.returned, total
@@ -210,7 +213,15 @@ impl ChunkSource for RasterChunks {
             self.abort();
             return Ok(None);
         }
-        self.returned += items.len();
+        let next_returned = self.returned.saturating_add(items.len());
+        if next_returned > self.mosaic.chunk_refs.len() {
+            self.abort();
+            return Err(DggsStreamError::StreamFailed(format!(
+                "Prefetch yielded {next_returned} chunks, expected at most {}",
+                self.mosaic.chunk_refs.len()
+            )));
+        }
+        self.returned = next_returned;
         Ok(Some(items))
     }
 

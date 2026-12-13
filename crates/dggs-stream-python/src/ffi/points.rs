@@ -319,6 +319,10 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
             set_c_err(out_err, "input stream is NULL");
             return ptr::null_mut();
         }
+        if (*input).release.is_none() {
+            set_c_err(out_err, "input stream is already released");
+            return ptr::null_mut();
+        }
         let owned = ptr::read(input);
         (*input).release = None;
         let options = opt_cstr(options);
@@ -562,12 +566,17 @@ pub unsafe extern "C" fn dggs_stream_py_point_shares(
             set_c_err(out_err, "input stream is NULL");
             return ptr::null_mut();
         }
+        if (*input).release.is_none() {
+            set_c_err(out_err, "input stream is already released");
+            return ptr::null_mut();
+        }
         let owned = ptr::read(input);
         (*input).release = None;
         let options = opt_cstr(options);
         ffi_call("point_shares", out_err, move || {
             let PointOptions { config, .. } =
                 parse_options_for(options.as_deref(), SHARE_OPTIONS, "point_shares")?;
+            config.validate()?;
             let schema = point_shares_schema(config.grid);
             let mut offset = 0u64;
             let mut out = Vec::new();
@@ -664,5 +673,40 @@ mod tests {
         .is_err());
         assert!(parse_options(Some(r#"{"grid":"h3"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","kind":"auto"}"#)).is_err());
+    }
+
+    #[test]
+    fn released_stream_and_empty_shares_options_are_checked() {
+        use std::ffi::{CStr, CString};
+
+        let schema = Arc::new(ColumnSchema::new(vec![]));
+        let mut released = ArrowArrayStream::from_iterator(Arc::clone(&schema), std::iter::empty());
+        if let Some(rel) = released.release {
+            // SAFETY: `rel` is `released`'s own release callback on a live stream.
+            unsafe { rel(&mut released) };
+        }
+        let mut err: *mut c_char = ptr::null_mut();
+        // SAFETY: valid test pointers (`&mut released`, `&mut err`); released stream returns error.
+        let res = unsafe { dggs_stream_py_points_open(&mut released, ptr::null(), &mut err) };
+        assert!(res.is_null());
+        assert!(!err.is_null());
+        // SAFETY: `err` is an NUL-terminated error string allocated by `dggs_stream_py_points_open`.
+        let msg = unsafe { CStr::from_ptr(err) }
+            .to_string_lossy()
+            .into_owned();
+        // SAFETY: `err` was allocated by our FFI error helper and has not been freed yet.
+        unsafe { crate::dggs_stream_py_free_string(err) };
+        assert!(msg.contains("released"), "{msg}");
+
+        let mut empty_stream = ArrowArrayStream::from_iterator(schema, std::iter::empty());
+        let bad_opts = CString::new(r#"{"resolutions":[5],"max_accuracy":-1.0}"#).unwrap();
+        let mut err2: *mut c_char = ptr::null_mut();
+        // SAFETY: valid live empty stream, valid C string options, and non-null `err2` out-ptr.
+        let shares =
+            unsafe { dggs_stream_py_point_shares(&mut empty_stream, bad_opts.as_ptr(), &mut err2) };
+        assert!(shares.is_null());
+        assert!(!err2.is_null());
+        // SAFETY: `err2` was allocated by `dggs_stream_py_point_shares` and is freed once.
+        unsafe { crate::dggs_stream_py_free_string(err2) };
     }
 }

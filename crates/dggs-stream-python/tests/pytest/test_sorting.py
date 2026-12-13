@@ -239,6 +239,23 @@ def test_columns_of_every_file_are_kept(tmp_path):
         sort_points(parts, out)
 
 
+def test_projected_read_casts_later_files_to_the_first_type(tmp_path):
+    # Speeds stored as Float64 in one file and Int64 in the next are read as Float64,
+    # as the first file has them, when only the aggregated columns are read.
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    pq.write_table(
+        pa.table({"lon": [8.54], "lat": [47.37], "speed": [1.5]}), parts / "a.parquet"
+    )
+    pq.write_table(
+        pa.table({"lon": [8.54], "lat": [47.37], "speed": pa.array([3], pa.int64())}),
+        parts / "b.parquet",
+    )
+    got = points_to_cells(parts, 7, value="speed")
+    assert got.column("count").to_pylist() == [2]
+    assert got.column("sum").to_pylist() == [4.5]
+
+
 def test_spill_files_open_at_once_are_bounded(tmp_path, monkeypatch):
     from dggs_stream import _sorting
 
@@ -278,3 +295,29 @@ def test_wide_rows_make_smaller_row_groups(tmp_path):
     assert sum(sizes) == n
     # A quarter of 1 MiB holds about 64 rows of 4 KiB, not the 131,072 asked for.
     assert max(sizes) <= 128, sizes
+
+
+def test_parquet_point_order_and_partial_column_unification(tmp_path):
+    # Multi-row-group file with sorting metadata but no min/max stats cannot prove
+    # cross-group order. Writing sorting metadata needs pyarrow >= 15.
+    if DECLARES:
+        t = pa.table({"lat": [10.0, 0.0, 20.0, 15.0], "lon": [1.0] * 4})
+        no_stats = tmp_path / "no_stats.parquet"
+        with pq.ParquetWriter(
+            no_stats,
+            t.schema,
+            write_statistics=False,
+            sorting_columns=[pq.SortingColumn(0, descending=True)],
+        ) as w:
+            w.write_table(t.slice(0, 2))
+            w.write_table(t.slice(2, 2))
+        assert parquet_point_order(no_stats) == "unknown"
+
+    # `_parquet_reader` unifies missing/duplicate requested columns across files.
+    p1, p2 = tmp_path / "p1.parquet", tmp_path / "p2.parquet"
+    pq.write_table(pa.table({"lon": [1.0], "lat": [2.0]}), p1)
+    pq.write_table(pa.table({"lon": [3.0], "lat": [4.0], "v": [5.0]}), p2)
+    out = dggs_stream.points_to_cells([str(p1), str(p2)], 5, value="v")
+    assert out.num_rows == 1
+    assert out.schema.metadata[b"skipped_points"] == b"1"
+    assert out.column("mean").to_pylist() == [5.0]

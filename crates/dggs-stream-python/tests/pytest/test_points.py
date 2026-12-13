@@ -503,3 +503,19 @@ def test_a_small_budget_spills_and_merges_to_the_same_cells():
     assert reader.spill_runs > 0
     with pytest.raises(ValueError, match="aggregation_budget_mb"):
         points_to_cells(table, 5, lon="x", lat="y", aggregation_budget_mb=0)
+
+
+def test_points_validation_rejects_bad_batch_size_and_non_finite_limits():
+    table = pa.table({"lon": [2.35], "lat": [48.86]})
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match="batch_size"):
+            points_to_cells(table, 5, batch_size=bad)
+        with pytest.raises(ValueError, match="batch_size"):
+            dggs_stream.point_shares(table, 5, batch_size=bad)
+    for bad in (float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="min_count"):
+            points_to_cells(table, 5, min_count=bad)
+        with pytest.raises(ValueError, match="max_accuracy"):
+            points_to_cells(table, 5, max_accuracy=bad)
+        with pytest.raises(ValueError, match="max_accuracy"):
+            dggs_stream.point_shares(table, 5, max_accuracy=bad)

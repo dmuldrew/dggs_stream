@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import numbers
 import warnings
 from fractions import Fraction
 from typing import Any, Iterator, Optional, Sequence, Union
@@ -12,7 +13,7 @@ from typing import Any, Iterator, Optional, Sequence, Union
 from . import _native
 from ._arrow import _OwnedArrowStream
 from ._native import _capsule_object_pointer, _get_lib, _raise_if_err
-from ._options import _normalize_grid
+from ._options import _normalize_grid, _validate_batch_size
 from ._partitions import _as_pyarrow_table
 from ._sorting import _parquet_paths, _parquet_reader, parquet_point_order
 
@@ -79,10 +80,14 @@ class PointCellsReader:
         if not handle:
             raise RuntimeError("points_to_cells failed")
         self._handle = handle
-        err = ctypes.c_void_p(0)
-        empty = lib.dggs_stream_py_points_schema(handle, ctypes.byref(err))
-        _raise_if_err(err)
-        self._schema = self._convert(pa.table(_OwnedArrowStream(empty))).schema
+        try:
+            err = ctypes.c_void_p(0)
+            empty = lib.dggs_stream_py_points_schema(handle, ctypes.byref(err))
+            _raise_if_err(err)
+            self._schema = self._convert(pa.table(_OwnedArrowStream(empty))).schema
+        except Exception:
+            self.close()
+            raise
         return self
 
     def _convert(self, data: Any) -> Any:
@@ -381,10 +386,25 @@ def points_to_cells(
     if not hasattr(lib, "dggs_stream_py_points_open"):
         raise RuntimeError("points_to_cells requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
+    batch_size = _validate_batch_size(batch_size)
     if kind not in ("continuous", "categorical"):
         raise ValueError(f"kind must be 'continuous' or 'categorical', got {kind!r}")
     if kind == "categorical" and value is None:
         raise ValueError("kind='categorical' needs a value column of class codes")
+    if min_count is not None:
+        if (
+            isinstance(min_count, bool)
+            or not isinstance(min_count, numbers.Real)
+            or not math.isfinite(min_count)
+        ):
+            raise ValueError(f"min_count must be a finite number, got {min_count!r}")
+    if max_accuracy is not None:
+        if (
+            isinstance(max_accuracy, bool)
+            or not isinstance(max_accuracy, numbers.Real)
+            or not math.isfinite(max_accuracy)
+        ):
+            raise ValueError(f"max_accuracy must be finite, got {max_accuracy!r}")
 
     sources = {"lon": lon, "lat": lat}
     if value is not None:
@@ -500,7 +520,10 @@ def points_to_cells(
             time_type = None
 
     cells = PointCellsReader._open(lib, reader, options, time_type)
-    return cells if stream else cells.read_all()
+    if stream:
+        return cells
+    with cells:
+        return cells.read_all()
 
 
 def point_shares(
@@ -539,6 +562,14 @@ def point_shares(
     if not hasattr(lib, "dggs_stream_py_point_shares"):
         raise RuntimeError("point_shares requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
+    batch_size = _validate_batch_size(batch_size)
+    if max_accuracy is not None:
+        if (
+            isinstance(max_accuracy, bool)
+            or not isinstance(max_accuracy, numbers.Real)
+            or not math.isfinite(max_accuracy)
+        ):
+            raise ValueError(f"max_accuracy must be finite, got {max_accuracy!r}")
     sources = {"lon": lon, "lat": lat}
     if accuracy is not None:
         sources["accuracy"] = accuracy
