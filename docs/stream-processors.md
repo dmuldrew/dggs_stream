@@ -138,6 +138,25 @@ Sizing the two stages:
   cells hold one point (resolution 11 here), skip stage 1: key the raw pings by cell
   shard and call `points_to_cells` once per (window, shard).
 
+### High-Throughput Flink: Native JVM Operators via JNI
+
+PyFlink DataStream jobs cross JVM ↔ Python Beam gRPC per record, which keeps CPUs idle
+and prevents DataStream scaling across cores. When you need full Flink throughput without
+Python workers, [`examples/flink-java`](../examples/flink-java/README.md) calls
+`libdggs_stream_python`'s C ABI and Arrow C Data Interface (`dggs_stream_py_points_open`,
+`dggs_stream_py_merge_partials_v2`, `dggs_stream_py_grid_lonlat_to_cell`) directly from
+Java 17/21 Flink operators via a small C11 JNI bridge
+([`dggs_flink_jni.c`](../examples/flink-java/native/dggs_flink_jni.c)):
+
+- `H3CellScalarFunction` runs `plain_sql` cell assignment directly inside Flink SQL's JVM
+  operators.
+- `DggsFlinkJobs.twoStageBatched` runs `points_to_cells(partial=True)` and
+  `merge_partials` over primitive arrays, routing Stage-1 partials by SplitMix64
+  `mergeShard` as packed `PackedPartial` POJOs.
+- Leave `RAYON_NUM_THREADS` unset (or set to the TaskManager's CPU core quota); do
+  not set `RAYON_NUM_THREADS=1` in a multi-slot JVM because all slots share one Rayon
+  global thread pool.
+
 ## Enrichment
 
 Stream processors can already group by a cell id; what they lack is what is *in* the
