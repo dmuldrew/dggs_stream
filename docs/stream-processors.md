@@ -552,6 +552,44 @@ The tests cover a crash mid-batch followed by a replay from older offsets, diffe
 boundaries and partition interleavings (with late records), and quarantined records. In
 each case the result must equal a batch run over the window's points.
 
+## Scaling Out Without Flink: Partitioned Workers and a Sharded Merge Tier
+
+`kafka_microbatch.py` writes one topic's partitions into one SQLite database, which bounds
+throughput to a single writer process. To scale horizontally across machines and cores
+without Flink's JVM/Beam overhead, [`kafka_sharded.py`](../examples/streaming/kafka_sharded.py)
+splits the pipeline into two Kafka consumer groups linked by an intermediate partials
+topic (`pings.partials`, with `merge_shards` partitions):
+
+```text
+pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=True)
+                     ─▶ pings.partials (S merge shards, SplitMix64(cell) % S)
+                     ─▶ Tier 2: MergeShardStore group (1 independent store per shard)
+```
+
+1. **Tier 1 (`IngestWorker`)**: each worker process consumes its assigned `pings`
+   partitions, parses JSON batches with `pyarrow.json` (falling back per record when a
+   batch contains invalid or quarantined payloads), computes `points_to_cells(partial=True)`
+   per window, partitions the resulting Arrow table by SplitMix64 `merge_shard(cell, S)`,
+   and serializes each shard slice into one binary Arrow IPC frame (`PartialEnvelope`).
+   After emitting all `PartialEnvelope`s for a source partition batch, it emits one
+   `WatermarkEnvelope` per merge shard. Using a transactional Kafka `Producer`
+   (`send_offsets_to_transaction`) commits source offsets and produced envelopes atomically.
+2. **Tier 2 (`MergeShardStore`)**: a second consumer group reads `pings.partials` with
+   `isolation.level="read_committed"`, opening one independent SQLite store per assigned
+   merge shard (zero cross-shard locks). Because Kafka preserves order within each
+   `(source_partition, merge_shard)` stream, a `WatermarkEnvelope` only reaches shard `s`
+   after all partials up to that source offset. Once the lowest non-flushed, non-idle
+   source partition watermark passes a window's end, shard `s` concatenates its staged
+   Arrow IPC blobs and merges them in one `merge_partials` call.
+
+Use [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py) when a single node
+easily handles your ingest rate, [`kafka_sharded.py`](../examples/streaming/kafka_sharded.py)
+when you want multi-node scale-out without a JVM stream processor, and
+[`pyflink_cells.py`](../examples/streaming/pyflink_cells.py) when you already operate a
+Flink cluster that owns stateful joins, tracks, or stays.
+[`benchmark_sharded_workers.py`](../benchmarks/benchmark_sharded_workers.py) measures how
+the two-tier worker pool scales across independent processes.
+
 ## Practical Notes
 
 - **Event time in JSON.** The examples' records carry `ts` in epoch milliseconds. Flink's
