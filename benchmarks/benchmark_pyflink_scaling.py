@@ -18,8 +18,8 @@ and what the documented scale-out layout (`points_to_cells(partial=True)` per sh
   resolution). Splitting matters: a source task reads its files one after another, so
   with several time-ordered files per task, the later files arrive behind the watermark
   and are dropped as late.
-- `shuffle`: the bytes the two-stage layout sends from stage 1 to the merge (key plus
-  partial state per row), against sending the raw pings (6 fields of 8 bytes), by
+- `shuffle`: the payload bytes the two-stage layout sends from stage 1 to the merge (key
+  plus partial state per row, without serialization framing), against sending the raw pings (6 fields of 8 bytes), by
   resolution, window length and number of device shards. In process, no Flink.
 
 Each timed run also reports how busy the machine's CPUs were (from `/proc/stat`, Linux),
@@ -56,7 +56,7 @@ from benchmark_pyflink import LATENESS_S, run_flink, write_pings  # noqa: E402
 
 MERGE_SHARDS = 16
 RAW_BYTES = 6 * 8  # device, ts, lon, lat, speed, acc
-KEY_BYTES = 8 + 1 + 8  # window start, resolution, cell
+KEY_BYTES = 8 + 4 + 8  # window start, resolution, cell: PARTIAL_TYPE's long, int, long
 
 
 # -- helpers -----------------------------------------------------------------------------
@@ -295,6 +295,7 @@ def shuffle_volume(path: Path, shard_counts: list[int]) -> list[dict]:
                 part = table.filter(pa.array(device % shards == s))
                 out = dggs_stream.points_to_cells(
                     part, res, value="speed", time="ts", window=minutes * 60, partial=True,
+                    allowed_lateness=LATENESS_S,
                     quantiles="p50,p90" if quantiles else None,
                     columns=["resolution", "h3_index"],
                 )
