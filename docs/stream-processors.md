@@ -121,16 +121,16 @@ Sizing the two stages:
 - **Keep device shards few.** Every device shard splits a cell's points over one more
   partial row. Partials save shuffle only where a shard sees many points per cell and
   window. On 5M pings over the San Francisco Bay Area (2,000 devices), stage 1 sent this
-  share of the raw pings' bytes (48 per ping; a partial row is about 79 bytes, 125 to 800
-  with p50/p90 sketches):
+  share of the raw pings' bytes (48 per ping; a partial row is about 82 bytes of payload,
+  125 to 800 with p50/p90 sketches):
 
   | Cells, window | 1 shard | 4 shards | 16 shards | 64 shards |
   | --- | --- | --- | --- | --- |
-  | res 7, 1 min | 0.6% | 2.1% | 7.2% | 17% |
-  | res 9, 15 min | 1.7% | 6.1% | 20% | 35% |
-  | res 9, 1 min | 22% | 67% | 114% | 132% |
-  | res 9, 1 min, p50/p90 | 55% | 119% | 185% | 211% |
-  | res 11, 1 min | 151% | 161% | 163% | 164% |
+  | res 7, 1 min | 0.6% | 2.1% | 7.5% | 17% |
+  | res 9, 15 min | 1.7% | 6.4% | 21% | 37% |
+  | res 9, 1 min | 23% | 70% | 118% | 137% |
+  | res 9, 1 min, p50/p90 | 55% | 122% | 189% | 216% |
+  | res 11, 1 min | 157% | 167% | 169% | 170% |
 
   So use about one device shard per task. With cells this fine for the window, where most
   cells hold one point (resolution 11 here), skip stage 1: key the raw pings by cell
