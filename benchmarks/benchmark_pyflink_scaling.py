@@ -9,11 +9,11 @@ and what the documented scale-out layout (`points_to_cells(partial=True)` per sh
   mean) and `spread` (accuracy spread at resolutions 7 and 9, with p50/p90) pings.
 - `flink`: at each `--parallelism`, with the pings split into one file per source task:
   - **SQL + pandas UDF**: the plain query of `benchmark_pyflink.py`.
-  - **two-stage, per-cell merge**: `partial_quantiles` from
-    `examples/streaming/pyflink_cells.py`, as documented: partials per (device shard,
+  - **two-stage, per-cell merge**: the layout of `partial_quantiles` in
+    `examples/streaming/pyflink_cells.py` as first written: partials per (device shard,
     window), then one `merge_partials` call per (window, resolution, cell).
-  - **two-stage, batched merge**: the same partials, merged per (window, cell hash % 16),
-    so each `merge_partials` call takes many cells at once.
+  - **two-stage, batched merge**: the same partials, merged per (window, hashed cell %
+    16), so each `merge_partials` call takes many cells at once.
   Each run is checked against `points_to_cells` on the same pings (rows and points per
   resolution). Splitting matters: a source task reads its files one after another, so
   with several time-ordered files per task, the later files arrive behind the watermark
@@ -154,7 +154,7 @@ def run_threads(path: Path, job: str, threads: int) -> dict:
 
 
 def two_stage_reference(path: Path) -> dict:
-    """What `partial_quantiles` computes, in one `points_to_cells` call."""
+    """What the two-stage jobs compute, in one `points_to_cells` call."""
     import dggs_stream
 
     out = dggs_stream.points_to_cells(
@@ -166,8 +166,18 @@ def two_stage_reference(path: Path) -> dict:
                                            out.column("count").to_pylist())}
 
 
-def merge_cell_batch():
-    """A window function merging every partial of one (window, cell hash) key at once."""
+def cell_shard(cell: int, shards: int) -> int:
+    """A cell's merge shard. H3 indexes below resolution 15 end in runs of 1 bits (the
+    unused finer digits), so `cell % shards` sends every cell to one shard: mix first
+    (the SplitMix64 finalizer)."""
+    x = cell & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (x ^ (x >> 31)) % shards
+
+
+def merge_window():
+    """A window function merging every partial of its key, one `merge_partials` call."""
     import pyarrow as pa
     import pyflink_cells as pf
     from pyflink.common import Row
@@ -175,14 +185,14 @@ def merge_cell_batch():
 
     import dggs_stream
 
-    class MergeCellBatch(ProcessWindowFunction):
+    class MergePartials(ProcessWindowFunction):
         def process(self, key, context, elements):
             rows = list(elements)
             merged = dggs_stream.merge_partials(
                 pa.table({
-                    "resolution": pa.array([r[2] for r in rows], pa.uint8()),
-                    "h3_index": pa.array([r[3] for r in rows], pa.int64()),
-                    dggs_stream.PARTIAL_STATE_COLUMN: pa.array([r[4] for r in rows],
+                    "resolution": pa.array([r[1] for r in rows], pa.uint8()),
+                    "h3_index": pa.array([r[2] for r in rows], pa.int64()),
+                    dggs_stream.PARTIAL_STATE_COLUMN: pa.array([r[3] for r in rows],
                                                                pa.binary()),
                 }),
                 quantiles=pf.QUANTILES,
@@ -191,21 +201,20 @@ def merge_cell_batch():
             columns = [merged.column(c).to_pylist()
                        for c in ["resolution", "h3_index", *pf.STATS]]
             for values in zip(*columns):
-                yield Row(key[0], *values)
+                yield Row(rows[0][0], *values)
 
-    return MergeCellBatch()
+    return MergePartials()
 
 
-def batched_quantiles(pings, resolutions=(7, 9), shards: int = 4):
-    """`partial_quantiles`, with the merge keyed by (window, cell % MERGE_SHARDS)."""
+def two_stage(pings, merge: str, shards: int, resolutions=(7, 9)):
+    """Partials per (device shard, window), merged either per (window, resolution, cell),
+    one `merge_partials` call per cell, or per (window, cell hash % MERGE_SHARDS)."""
     import pyflink_cells as pf
-    from pyflink.common import Duration, Row, Types, WatermarkStrategy
+    from pyflink.common import Duration, Types, WatermarkStrategy
     from pyflink.common.time import Time
     from pyflink.datastream.window import TumblingEventTimeWindows
 
     window = Time.minutes(1)
-    keyed_type = Types.ROW([Types.LONG(), Types.INT(), Types.INT(), Types.LONG(),
-                            Types.PRIMITIVE_ARRAY(Types.BYTE())])
     partials = (
         pings.assign_timestamps_and_watermarks(
             WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(LATENESS_S))
@@ -213,15 +222,15 @@ def batched_quantiles(pings, resolutions=(7, 9), shards: int = 4):
         .key_by(lambda r: (r.device or 0) % shards, key_type=Types.LONG())
         .window(TumblingEventTimeWindows.of(window))
         .process(pf.PartialCells(resolutions), output_type=pf.PARTIAL_TYPE)
-        .map(lambda r: Row(r[0], r[2] % MERGE_SHARDS, r[1], r[2], r[3]),
-             output_type=keyed_type)
     )
-    return (
-        partials.key_by(lambda r: (r[0], r[1]),
-                        key_type=Types.TUPLE([Types.LONG(), Types.INT()]))
-        .window(TumblingEventTimeWindows.of(window))
-        .process(merge_cell_batch(), output_type=pf.RESULT_TYPE)
-    )
+    if merge == "per-cell":
+        keyed = partials.key_by(lambda r: (r[0], r[1], r[2]),
+                                key_type=Types.TUPLE([Types.LONG(), Types.INT(), Types.LONG()]))
+    else:
+        keyed = partials.key_by(lambda r: (r[0], cell_shard(r[2], MERGE_SHARDS)),
+                                key_type=Types.TUPLE([Types.LONG(), Types.INT()]))
+    return (keyed.window(TumblingEventTimeWindows.of(window))
+            .process(merge_window(), output_type=pf.RESULT_TYPE))
 
 
 def run_two_stage(path: Path, merge: str, parallelism: int, shards: int, out: Path) -> dict:
@@ -244,10 +253,7 @@ def run_two_stage(path: Path, merge: str, parallelism: int, shards: int, out: Pa
     )
     pings = t_env.to_data_stream(t_env.from_path("pings")).map(
         lambda r: r, output_type=pf.PING_TYPE)
-    if merge == "per-cell":
-        cells = pf.partial_quantiles(pings, resolutions=(7, 9), shards=shards)
-    else:
-        cells = batched_quantiles(pings, resolutions=(7, 9), shards=shards)
+    cells = two_stage(pings, merge, shards)
     t_env.execute_sql(
         "CREATE TABLE sink (window_start BIGINT, resolution INT, h3_index BIGINT, "
         + ", ".join(f"`{s}` DOUBLE" for s in pf.STATS)
