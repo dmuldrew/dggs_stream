@@ -26,6 +26,38 @@ import org.junit.jupiter.api.io.TempDir;
 class DggsFlinkTest {
 
     @Test
+    void pingUsesTopLevelEventTime() {
+        Ping ping = Ping.parseJson("{\"metadata\":{\"ts\":1},\"ts\":9007199254740993}");
+        assertEquals(9007199254740993L, ping.ts);
+        assertThrows(IllegalArgumentException.class, () -> Ping.parseJson("{\"ts\":null}"));
+    }
+
+    @Test
+    void optionalPercentilesFollowTheNativeSchema() {
+        String spec = "p90";
+        PartialBatch partial = DggsNative.pointsToPartials(
+                new double[] {2.35}, new double[] {48.86}, new double[] {5.0},
+                null, false, "h3_index",
+                DggsFlinkJobs.pointsOptionsJson("h3", new int[] {9}, spec, "h3_index", true));
+        CellStatsBatch merged = DggsNative.mergePartials(
+                partial.resolutions, partial.cells, partial.stateOffsets, partial.stateBytes,
+                "h3_index", DggsFlinkJobs.STATS, null, DggsFlinkJobs.mergeOptionsJson("h3", spec));
+        assertEquals(1, merged.numRows());
+        org.junit.jupiter.api.Assertions.assertNull(merged.stats[5]);
+        assertTrue(Double.isFinite(merged.stats[6][0]));
+        byte[] paddedState = java.util.Arrays.copyOf(partial.stateBytes, partial.stateBytes.length + 1);
+        assertThrows(RuntimeException.class, () -> DggsNative.mergePartials(
+                partial.resolutions, partial.cells, partial.stateOffsets, paddedState,
+                "h3_index", DggsFlinkJobs.STATS, null, DggsFlinkJobs.mergeOptionsJson("h3", spec)));
+        CellResult row = new CellResult();
+        row.indexColumn = "s2_index";
+        row.cell = Long.MIN_VALUE;
+        assertTrue(row.toJsonLine().contains("\"s2_index\":9223372036854775808"));
+        row.p50 = Double.NaN;
+        assertTrue(row.toJsonLine().contains("\"p50\":null"));
+    }
+
+    @Test
     void nativeJniRoundtripAndSplitMix64Spread() {
         int h3 = DggsNative.gridCode("h3");
         assertTrue(h3 >= 0);

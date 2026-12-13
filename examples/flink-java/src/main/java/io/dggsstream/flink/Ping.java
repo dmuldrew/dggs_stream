@@ -1,6 +1,9 @@
 package io.dggsstream.flink;
 
 import java.io.Serializable;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 
 /** Flink POJO representing one GPS ping event. */
 public final class Ping implements Serializable {
@@ -24,59 +27,39 @@ public final class Ping implements Serializable {
         this.acc = acc;
     }
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     public static long extractTs(String line) {
-        String raw = extractToken(line, "\"ts\"");
-        return raw == null || raw.equals("null") ? Long.MIN_VALUE : Long.parseLong(raw);
+        return parseJson(line).ts;
     }
 
     public static Ping parseJson(String line) {
-        long dev = parseLongField(line, "\"device\"", 0L);
-        long ts = extractTs(line);
-        double lon = parseDoubleField(line, "\"lon\"");
-        double lat = parseDoubleField(line, "\"lat\"");
-        double speed = parseDoubleField(line, "\"speed\"");
-        double acc = parseDoubleField(line, "\"acc\"");
-        return new Ping(dev, ts, lon, lat, speed, acc);
+        final JsonNode ping;
+        try {
+            ping = JSON.readTree(line);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid ping JSON", e);
+        }
+        if (ping == null || !ping.isObject()) {
+            throw new IllegalArgumentException("Expected a ping object");
+        }
+        JsonNode device = ping.path("device");
+        long id = device.isMissingNode() || device.isNull() ? 0L : integer(device, "device");
+        return new Ping(id, integer(ping.path("ts"), "ts"),
+                number(ping, "lon"), number(ping, "lat"), number(ping, "speed"), number(ping, "acc"));
     }
 
-    private static long parseLongField(String line, String key, long fallback) {
-        String raw = extractToken(line, key);
-        if (raw == null || raw.equals("null")) {
-            return fallback;
+    private static long integer(JsonNode node, String name) {
+        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+            throw new IllegalArgumentException("Expected a 64-bit integer for " + name);
         }
-        return Long.parseLong(raw);
+        return node.longValue();
     }
 
-    private static double parseDoubleField(String line, String key) {
-        String raw = extractToken(line, key);
-        if (raw == null || raw.equals("null")) {
-            return Double.NaN;
-        }
-        return Double.parseDouble(raw);
-    }
-
-    private static String extractToken(String line, String key) {
-        int idx = line.indexOf(key);
-        if (idx < 0) {
-            return null;
-        }
-        int colon = line.indexOf(':', idx + key.length());
-        if (colon < 0) {
-            return null;
-        }
-        int start = colon + 1;
-        int n = line.length();
-        while (start < n && (line.charAt(start) == ' ' || line.charAt(start) == '\t')) {
-            start++;
-        }
-        int end = start;
-        while (end < n) {
-            char c = line.charAt(end);
-            if (c == ',' || c == '}' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                break;
-            }
-            end++;
-        }
-        return start < end ? line.substring(start, end) : null;
+    private static double number(JsonNode ping, String name) {
+        JsonNode field = ping.path(name);
+        if (field.isMissingNode() || field.isNull()) return Double.NaN;
+        if (!field.isNumber()) throw new IllegalArgumentException("Expected a number for " + name);
+        return field.doubleValue();
     }
 }

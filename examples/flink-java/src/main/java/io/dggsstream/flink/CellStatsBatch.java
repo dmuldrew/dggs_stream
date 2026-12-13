@@ -4,6 +4,8 @@ package io.dggsstream.flink;
 public final class CellStatsBatch {
     public final byte[] resolutions;
     public final long[] cells;
+    /** Requested columns in order. A merge without an explicit projection leaves an
+     * unconfigured p50 or p90 column null when rows are returned. */
     public final double[][] stats;
 
     public CellStatsBatch(byte[] resolutions, long[] cells, double[][] stats) {

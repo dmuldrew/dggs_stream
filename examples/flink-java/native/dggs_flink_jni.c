@@ -534,11 +534,11 @@ static struct ArrowArray *copy_jdouble_column(
     return alloc_primitive_array(len, nulls, bmp, buf);
 }
 
-static int find_col_idx(const struct ArrowSchema *schema, const char *name) {
+static int find_col_idx(const struct ArrowSchema *schema, const char *name, const char *format) {
     for (int64_t i = 0; i < schema->n_children; i++) {
         const char *cname = schema->children[i]->name;
         if (cname != NULL && strcmp(cname, name) == 0) {
-            return (int)i;
+            return strcmp(schema->children[i]->format, format) == 0 ? (int)i : -2;
         }
     }
     return -1;
@@ -588,9 +588,9 @@ static jobject drain_partial_stream(
             free(batches);
             return NULL;
         }
-        res_idx = find_col_idx(&schema, "resolution");
-        cell_idx = find_col_idx(&schema, grid_index_col);
-        state_idx = find_col_idx(&schema, "partial_state");
+        res_idx = find_col_idx(&schema, "resolution", "C");
+        cell_idx = find_col_idx(&schema, grid_index_col, "L");
+        state_idx = find_col_idx(&schema, "partial_state", "z");
         schema_parsed = 1;
         if (schema.release != NULL) {
             schema.release(&schema);
@@ -646,9 +646,9 @@ static jobject drain_partial_stream(
                     throw_runtime(env, "points_next get_schema failed");
                     goto fail;
                 }
-                res_idx = find_col_idx(&schema, "resolution");
-                cell_idx = find_col_idx(&schema, grid_index_col);
-                state_idx = find_col_idx(&schema, "partial_state");
+                res_idx = find_col_idx(&schema, "resolution", "C");
+                cell_idx = find_col_idx(&schema, grid_index_col, "L");
+                state_idx = find_col_idx(&schema, "partial_state", "z");
                 schema_parsed = 1;
                 if (schema.release != NULL) {
                     schema.release(&schema);
@@ -775,7 +775,8 @@ static jobject drain_stats_stream(
     struct ArrowArrayStream *single_stream,
     const char *grid_index_col,
     const char **stat_cols,
-    int num_stats) {
+    int num_stats,
+    int optional_quantiles) {
     typedef struct {
         struct ArrowArray array;
     } BatchItem;
@@ -808,10 +809,10 @@ static jobject drain_stats_stream(
             throw_runtime(env, msg ? msg : "get_schema failed");
             goto fail;
         }
-        res_idx = find_col_idx(&schema, "resolution");
-        cell_idx = find_col_idx(&schema, grid_index_col);
+        res_idx = find_col_idx(&schema, "resolution", "C");
+        cell_idx = find_col_idx(&schema, grid_index_col, "L");
         for (int s = 0; s < num_stats; s++) {
-            stat_idx[s] = find_col_idx(&schema, stat_cols[s]);
+            stat_idx[s] = find_col_idx(&schema, stat_cols[s], "g");
         }
         schema_parsed = 1;
         if (schema.release != NULL) {
@@ -864,10 +865,10 @@ static jobject drain_stats_stream(
                     throw_runtime(env, "points_next get_schema failed");
                     goto fail;
                 }
-                res_idx = find_col_idx(&schema, "resolution");
-                cell_idx = find_col_idx(&schema, grid_index_col);
+                res_idx = find_col_idx(&schema, "resolution", "C");
+                cell_idx = find_col_idx(&schema, grid_index_col, "L");
                 for (int st = 0; st < num_stats; st++) {
-                    stat_idx[st] = find_col_idx(&schema, stat_cols[st]);
+                    stat_idx[st] = find_col_idx(&schema, stat_cols[st], "g");
                 }
                 schema_parsed = 1;
                 if (schema.release != NULL) {
@@ -914,6 +915,10 @@ static jobject drain_stats_stream(
             goto fail;
         }
         for (int s = 0; s < num_stats; s++) {
+            if (optional_quantiles && stat_idx[s] == -1 &&
+                (strcmp(stat_cols[s], "p50") == 0 || strcmp(stat_cols[s], "p90") == 0)) {
+                continue;
+            }
             if (stat_idx[s] < 0) {
                 throw_runtime(env, "missing requested stat column");
                 goto fail;
@@ -938,6 +943,9 @@ static jobject drain_stats_stream(
         goto fail;
     }
     for (int s = 0; s < num_stats; s++) {
+        if (total_rows > 0 && stat_idx[s] < 0) {
+            continue; /* Optional percentile absent from the output schema. */
+        }
         stat_jarrs[s] = (*env)->NewDoubleArray(env, (jsize)total_rows);
         if (stat_jarrs[s] == NULL) {
             free(stat_jarrs);
@@ -959,6 +967,7 @@ static jobject drain_stats_stream(
         (*env)->SetLongArrayRegion(env, jcells, (jsize)row_cursor, (jsize)n, id_ptr);
 
         for (int s = 0; s < num_stats; s++) {
+            if (stat_idx[s] < 0) continue;
             const struct ArrowArray *c_st = arr->children[stat_idx[s]];
             const double *vals = (const double *)c_st->buffers[1] + c_st->offset + arr->offset;
             if (c_st->null_count == 0 || c_st->buffers[0] == NULL) {
@@ -1228,7 +1237,7 @@ JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativePointsToCell
     if (reader != NULL) {
         const char *grid_col = (*env)->GetStringUTFChars(env, jgridIndexCol, NULL);
         if (grid_col != NULL) {
-            out = drain_stats_stream(env, reader, NULL, grid_col, stat_cols, num_stats);
+            out = drain_stats_stream(env, reader, NULL, grid_col, stat_cols, num_stats, 0);
             (*env)->ReleaseStringUTFChars(env, jgridIndexCol, grid_col);
         }
         g_points_free(reader);
@@ -1285,6 +1294,19 @@ JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativeMergePartial
         (*env)->GetLongArrayRegion(env, jcells, 0, (jsize)len, (jlong *)cell_buf);
     }
     (*env)->GetIntArrayRegion(env, jstateOffsets, 0, (jsize)(len + 1), (jint *)off_buf);
+    /* Validate the copied offsets before handing their buffer to Arrow. */
+    int valid = off_buf[0] == 0 && off_buf[len] == nbytes;
+    for (int64_t i = 0; valid && i < len; i++) {
+        valid = off_buf[i] <= off_buf[i + 1];
+    }
+    if (!valid) {
+        free(res_buf);
+        free(cell_buf);
+        free(off_buf);
+        free(data_buf);
+        throw_runtime(env, "partial state offsets must span the byte buffer in order");
+        return NULL;
+    }
     if (nbytes > 0) {
         (*env)->GetByteArrayRegion(env, jstateBytes, 0, (jsize)nbytes, (jbyte *)data_buf);
     }
@@ -1368,7 +1390,7 @@ JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativeMergePartial
         stat_cols[i] = (*env)->GetStringUTFChars(env, stat_jstrs[i], NULL);
     }
 
-    jobject out = drain_stats_stream(env, NULL, out_stream, grid_col, stat_cols, num_stats);
+    jobject out = drain_stats_stream(env, NULL, out_stream, grid_col, stat_cols, num_stats, jcolumnsCsv == NULL);
 
     for (int i = 0; i < num_stats; i++) {
         if (stat_cols[i] != NULL) {

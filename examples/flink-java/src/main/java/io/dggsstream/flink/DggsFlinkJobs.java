@@ -66,8 +66,8 @@ public final class DggsFlinkJobs {
                     .filter(p -> {
                         try {
                             return Files.size(p) > 0;
-                        } catch (Exception e) {
-                            return false;
+                        } catch (java.io.IOException e) {
+                            throw new java.io.UncheckedIOException(e);
                         }
                     })
                     .sorted()
@@ -83,12 +83,14 @@ public final class DggsFlinkJobs {
                     new TextLineInputFormat(),
                     new org.apache.flink.core.fs.Path(file.toUri()))
                     .build();
-            WatermarkStrategy<String> wm = WatermarkStrategy
-                    .<String>forBoundedOutOfOrderness(Duration.ofMillis(latenessMs))
-                    .withTimestampAssigner((line, ts) -> Ping.extractTs(line));
-            branches.add(env.fromSource(src, wm, "pings-" + i)
+            WatermarkStrategy<Ping> wm = WatermarkStrategy
+                    .<Ping>forBoundedOutOfOrderness(Duration.ofMillis(latenessMs))
+                    .withTimestampAssigner((ping, ts) -> ping.ts);
+            branches.add(env.fromSource(src, WatermarkStrategy.noWatermarks(), "pings-" + i)
                     .setParallelism(1)
                     .map(Ping::parseJson)
+                    .setParallelism(1)
+                    .assignTimestampsAndWatermarks(wm)
                     .setParallelism(1));
         }
         DataStream<Ping> union = branches.get(0);
@@ -232,13 +234,11 @@ public final class DggsFlinkJobs {
         private static final long serialVersionUID = 1L;
 
         private final String indexCol;
-        private final String columnsCsv;
         private final String optionsJson;
 
         public MergeWindowFunction(String quantiles, String grid) {
             String q = quantiles == null ? "" : quantiles;
             this.indexCol = indexColumn(grid);
-            this.columnsCsv = "resolution," + indexCol + "," + String.join(",", STATS);
             this.optionsJson = mergeOptionsJson(grid, q);
         }
 
@@ -259,7 +259,7 @@ public final class DggsFlinkJobs {
                     combined.stateBytes,
                     indexCol,
                     STATS,
-                    columnsCsv,
+                    null, // native schema includes only the configured percentiles
                     optionsJson);
             long windowStart = key.f0;
             int n = merged.numRows();
@@ -271,7 +271,7 @@ public final class DggsFlinkJobs {
             double[] p50 = merged.stats[5];
             double[] p90 = merged.stats[6];
             for (int i = 0; i < n; i++) {
-                out.collect(new CellResult(
+                CellResult result = new CellResult(
                         windowStart,
                         Byte.toUnsignedInt(merged.resolutions[i]),
                         merged.cells[i],
@@ -280,8 +280,10 @@ public final class DggsFlinkJobs {
                         std[i],
                         min[i],
                         max[i],
-                        p50[i],
-                        p90[i]));
+                        p50 == null ? Double.NaN : p50[i],
+                        p90 == null ? Double.NaN : p90[i]);
+                result.indexColumn = indexCol;
+                out.collect(result);
             }
         }
     }

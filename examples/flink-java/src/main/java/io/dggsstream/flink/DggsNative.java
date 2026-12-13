@@ -2,6 +2,7 @@ package io.dggsstream.flink;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * JNI bridge to {@code libdggs_stream_python} and its Arrow C Data Interface entry points.
@@ -89,6 +90,18 @@ public final class DggsNative {
         return nativeLonLatToCell(gridCode, lon, lat, resolution);
     }
 
+    private static void checkPointColumns(double[] lons, double[] lats, double[] values,
+                                          String gridIndexCol) {
+        Objects.requireNonNull(lons, "lons");
+        Objects.requireNonNull(lats, "lats");
+        Objects.requireNonNull(values, "values");
+        Objects.requireNonNull(gridIndexCol, "gridIndexCol");
+    }
+
+    private static void checkStats(String[] statCols) {
+        for (String stat : statCols) Objects.requireNonNull(stat, "stat column");
+    }
+
     public static PartialBatch pointsToPartials(
             double[] lons,
             double[] lats,
@@ -98,6 +111,7 @@ public final class DggsNative {
             String gridIndexCol,
             String optionsJson) {
         ensureLoaded();
+        checkPointColumns(lons, lats, values, gridIndexCol);
         return nativePointsToPartials(lons, lats, values, accuracies, hasAcc, gridIndexCol, optionsJson);
     }
 
@@ -111,6 +125,8 @@ public final class DggsNative {
             String[] statCols,
             String optionsJson) {
         ensureLoaded();
+        checkPointColumns(lons, lats, values, gridIndexCol);
+        checkStats(statCols);
         return nativePointsToCells(
                 lons, lats, values, accuracies, hasAcc, gridIndexCol, statCols, optionsJson);
     }
@@ -125,6 +141,12 @@ public final class DggsNative {
             String columnsCsv,
             String optionsJson) {
         ensureLoaded();
+        Objects.requireNonNull(resolutions, "resolutions");
+        Objects.requireNonNull(cells, "cells");
+        Objects.requireNonNull(stateOffsets, "stateOffsets");
+        Objects.requireNonNull(stateBytes, "stateBytes");
+        Objects.requireNonNull(gridIndexCol, "gridIndexCol");
+        checkStats(statCols);
         return nativeMergePartials(
                 resolutions, cells, stateOffsets, stateBytes, gridIndexCol, statCols, columnsCsv, optionsJson);
     }
