@@ -31,7 +31,11 @@ public final class DggsFlinkJobs {
 
     private DggsFlinkJobs() {}
 
-    /** Level 1: per-window cell count and mean speed via an in-JVM scalar UDF. */
+    /**
+     * Level 1: per-window cell count and mean speed via an in-JVM scalar UDF. Pings without
+     * a speed are left out, as in {@code pyflink_cells.plain_sql}, so {@code points} counts
+     * the observations {@code mean_speed} averages.
+     */
     public static Table plainSql(StreamTableEnvironment tEnv, int resolution) {
         return plainSql(tEnv, "pings", resolution);
     }
@@ -49,7 +53,8 @@ public final class DggsFlinkJobs {
                 "SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed "
                         + "FROM TABLE(TUMBLE(TABLE " + celledView + ", "
                         + "DESCRIPTOR(rowtime), INTERVAL '1' MINUTE)) "
-                        + "WHERE cell IS NOT NULL GROUP BY window_start, window_end, cell");
+                        + "WHERE cell IS NOT NULL AND speed IS NOT NULL "
+                        + "GROUP BY window_start, window_end, cell");
     }
 
     /**
@@ -139,8 +144,9 @@ public final class DggsFlinkJobs {
                 .process(new MergeWindowFunction(quantiles, grid));
     }
 
+    /** The native output's index column: the grid name in lower case, then {@code _index}. */
     static String indexColumn(String grid) {
-        return grid + "_index";
+        return grid.trim().toLowerCase(java.util.Locale.ROOT) + "_index";
     }
 
     static String pointsOptionsJson(

@@ -24,23 +24,43 @@ public final class DggsNative {
             if (initialized) {
                 return;
             }
-            String jniPath = System.getenv("DGGS_FLINK_JNI_LIB");
-            if (jniPath != null && !jniPath.isEmpty()) {
-                System.load(jniPath);
-            } else {
-                Path localSo = Path.of("native/libdggs_flink_jni.so");
-                Path localDylib = Path.of("native/libdggs_flink_jni.dylib");
-                if (Files.exists(localSo)) {
-                    System.load(localSo.toAbsolutePath().toString());
-                } else if (Files.exists(localDylib)) {
-                    System.load(localDylib.toAbsolutePath().toString());
-                } else {
-                    System.loadLibrary("dggs_flink_jni");
+            try {
+                loadBridge();
+            } catch (UnsatisfiedLinkError e) {
+                String msg = String.valueOf(e.getMessage());
+                if (!msg.contains("already loaded in another classloader")) {
+                    throw e;
                 }
+                UnsatisfiedLinkError shared = new UnsatisfiedLinkError(
+                        "The JVM can bind the dggs JNI bridge to only one classloader, and another "
+                                + "job's classloader already holds it. When several jobs share a "
+                                + "TaskManager, load " + DggsNative.class.getName() + " from Flink's "
+                                + "parent classloader: put this example's jar in $FLINK_HOME/lib and "
+                                + "set classloader.parent-first-patterns.additional: io.dggsstream.flink. "
+                                + "(see examples/flink-java/README.md). " + msg);
+                shared.initCause(e);
+                throw shared;
             }
             String coreLib = resolveCoreLibPath();
             nativeInit(coreLib);
             initialized = true;
+        }
+    }
+
+    private static void loadBridge() {
+        String jniPath = System.getenv("DGGS_FLINK_JNI_LIB");
+        if (jniPath != null && !jniPath.isEmpty()) {
+            System.load(jniPath);
+            return;
+        }
+        Path localSo = Path.of("native/libdggs_flink_jni.so");
+        Path localDylib = Path.of("native/libdggs_flink_jni.dylib");
+        if (Files.exists(localSo)) {
+            System.load(localSo.toAbsolutePath().toString());
+        } else if (Files.exists(localDylib)) {
+            System.load(localDylib.toAbsolutePath().toString());
+        } else {
+            System.loadLibrary("dggs_flink_jni");
         }
     }
 

@@ -5,7 +5,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT_PATH="${1:-}"
 
 if [[ -z "${JAVA_HOME:-}" ]]; then
-    JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        # /usr/bin/javac is Apple's launcher stub; java_home finds the installed JDK.
+        JAVA_HOME="$(/usr/libexec/java_home)"
+    else
+        JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+    fi
 fi
 
 OS="$(uname -s)"

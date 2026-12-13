@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -55,6 +59,94 @@ class DggsFlinkTest {
         assertTrue(row.toJsonLine().contains("\"s2_index\":9223372036854775808"));
         row.p50 = Double.NaN;
         assertTrue(row.toJsonLine().contains("\"p50\":null"));
+    }
+
+    @Test
+    void plainSqlLeavesOutPingsWithoutSpeed(@TempDir Path tmp) throws Exception {
+        List<Ping> pings = ScalingBenchmark.generatePings(600, 3.0, false, 6L);
+        Path dir = Files.createDirectories(tmp.resolve("null-speed"));
+        StringBuilder lines = new StringBuilder();
+        Map<String, double[]> want = new HashMap<>();  // window:cell -> {count, sum}
+        int h3 = DggsNative.gridCode("h3");
+        for (int i = 0; i < pings.size(); i++) {
+            Ping p = pings.get(i);
+            boolean noSpeed = i % 5 == 0;
+            lines.append("{\"device\":").append(p.device).append(",\"ts\":").append(p.ts)
+                    .append(",\"lon\":").append(p.lon).append(",\"lat\":").append(p.lat)
+                    .append(",\"speed\":").append(noSpeed ? "null" : Double.toString(p.speed))
+                    .append(",\"acc\":null}\n");
+            if (!noSpeed) {
+                long w = p.ts - Math.floorMod(p.ts, 60_000L);
+                double[] acc = want.computeIfAbsent(
+                        w + ":" + DggsNative.lonlatToCell(h3, p.lon, p.lat, 9), k -> new double[2]);
+                acc[0] += 1;
+                acc[1] += p.speed;
+            }
+        }
+        Files.writeString(dir.resolve("part-0.ndjson"), lines, StandardCharsets.UTF_8);
+
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        StreamTableEnvironment tEnv = StreamTableEnvironment.create(env);
+        tEnv.getConfig().setLocalTimeZone(ZoneId.of("UTC"));
+        tEnv.executeSql(String.format(
+                "CREATE TABLE pings ("
+                        + "device BIGINT, ts BIGINT, lon DOUBLE, lat DOUBLE, speed DOUBLE, acc DOUBLE,"
+                        + "rowtime AS TO_TIMESTAMP_LTZ(ts, 3),"
+                        + "WATERMARK FOR rowtime AS rowtime - INTERVAL '10' SECOND"
+                        + ") WITH ('connector' = 'filesystem', 'path' = '%s', 'format' = 'json')",
+                dir.toAbsolutePath()));
+        Map<String, double[]> got = new HashMap<>();
+        try (CloseableIterator<Row> it = DggsFlinkJobs.plainSql(tEnv, "pings", 9).execute().collect()) {
+            while (it.hasNext()) {
+                Row r = it.next();
+                long winMs = r.<java.time.LocalDateTime>getFieldAs(0)
+                        .atZone(ZoneId.of("UTC")).toInstant().toEpochMilli();
+                long pts = r.getFieldAs(2);
+                double mean = r.getFieldAs(3);
+                got.put(winMs + ":" + r.<Long>getFieldAs(1), new double[] {pts, mean});
+            }
+        }
+        assertEquals(want.size(), got.size());
+        for (Map.Entry<String, double[]> e : want.entrySet()) {
+            double[] g = got.get(e.getKey());
+            assertEquals(e.getValue()[0], g[0], 0.0, e.getKey());
+            assertEquals(e.getValue()[1] / e.getValue()[0], g[1], 1e-9, e.getKey());
+        }
+    }
+
+    @Test
+    void mixedCaseGridNamesUseTheNativeIndexColumn() {
+        assertEquals("h3_index", DggsFlinkJobs.indexColumn("H3"));
+        assertEquals("healpix_index", DggsFlinkJobs.indexColumn(" HEALPix "));
+        String col = DggsFlinkJobs.indexColumn("H3");
+        PartialBatch partial = DggsNative.pointsToPartials(
+                new double[] {2.35}, new double[] {48.86}, new double[] {5.0}, null, false, col,
+                DggsFlinkJobs.pointsOptionsJson("H3", new int[] {9}, "", col, true));
+        assertEquals(1, partial.numRows());
+    }
+
+    @Test
+    void aSecondJobClassloaderIsToldToShareTheBridge() throws Exception {
+        DggsNative.ensureLoaded();  // this classloader holds the bridge, as a first job would
+        URL classes = DggsNative.class.getProtectionDomain().getCodeSource().getLocation();
+        // A job classloader that loads its own copy of the classes (child-first) fails ...
+        try (URLClassLoader job = new URLClassLoader(new URL[] {classes}, ClassLoader.getPlatformClassLoader())) {
+            Class<?> copy = job.loadClass(DggsNative.class.getName());
+            assertTrue(copy != DggsNative.class);
+            java.lang.reflect.InvocationTargetException e = assertThrows(
+                    java.lang.reflect.InvocationTargetException.class,
+                    () -> copy.getMethod("ensureLoaded").invoke(null));
+            assertTrue(e.getCause() instanceof UnsatisfiedLinkError);
+            assertTrue(e.getCause().getMessage().contains("classloader.parent-first-patterns.additional"),
+                    e.getCause().getMessage());
+        }
+        // ... while one that takes them from the parent, as with $FLINK_HOME/lib, shares it.
+        try (URLClassLoader job = new URLClassLoader(new URL[] {classes}, DggsNative.class.getClassLoader())) {
+            Class<?> shared = job.loadClass(DggsNative.class.getName());
+            assertTrue(shared == DggsNative.class);
+            shared.getMethod("ensureLoaded").invoke(null);
+        }
     }
 
     @Test

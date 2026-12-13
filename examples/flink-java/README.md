@@ -5,6 +5,21 @@
 - **`H3CellScalarFunction`**: Flink SQL `ScalarFunction` calling `dggs_stream_py_grid_lonlat_to_cell` in-process.
 - **`DggsFlinkJobs.twoStageBatched`**: Stage 1 (`PartialWindowFunction`) calls `dggs_stream_py_points_open` / `points_next` with `partial=True` per `(device_shard, window)` and splits partials by SplitMix64 `mergeShard(cell, mergeShards)` into compact `PackedPartial` POJOs; Stage 2 (`MergeWindowFunction`) merges each `(window, merge_shard)` key in one `dggs_stream_py_merge_partials_v2` call.
 
+## Several Jobs in One TaskManager
+
+The JVM binds a JNI library to the first classloader that loads it, and Flink gives each
+job its own user-code classloader. In a session cluster, a second job on the same
+TaskManager would fail with `UnsatisfiedLinkError: ... already loaded in another
+classloader`. Load the bridge once, from Flink's parent classloader:
+
+1. Copy the example's jar (`mvn package`, `target/dggs-flink-java-*.jar`) into
+   `$FLINK_HOME/lib` on every TaskManager.
+2. In the Flink configuration, set
+   `classloader.parent-first-patterns.additional: io.dggsstream.flink.` so jobs use the
+   parent's copy of these classes even when their own jars bundle them.
+
+Application clusters (one job per cluster) need neither step.
+
 ## Build & Test
 
 1. Build the Rust shared library:
