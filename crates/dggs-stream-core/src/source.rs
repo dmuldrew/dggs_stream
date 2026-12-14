@@ -195,7 +195,7 @@ pub enum WindowKind {
 /// share of the budget) and no point is late.
 pub const UNBOUNDED_LATENESS: i64 = i64::MAX;
 
-/// The default [`EventTimeBatches::max_late_fraction`]: a run in which more than half of
+/// The default of [`EventTimeBatches::with_max_late_fraction`]: a run in which more than half of
 /// the timed points were late fails rather than return the rest.
 pub const DEFAULT_MAX_LATE_FRACTION: f64 = 0.5;
 
