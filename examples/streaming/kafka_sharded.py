@@ -10,7 +10,7 @@ partitions):
    Each worker process parses its assigned partitions in Arrow batches, aggregates each
    window with `points_to_cells(partial=True)` using native Rayon threads, splits each
    partial table by `(window_start, merge_shard(cell, S))` (SplitMix64 finalizer), packs
-   each shard slice into one Arrow IPC stream blob (`PartialEnvelope`), and sends it to
+   each shard slice into numbered Arrow IPC frames (`PartialEnvelope`), and sends them to
    partition `merge_shard` of `pings.partials` followed by a per-source-partition
    `WatermarkEnvelope`. Transactional Kafka writes (`send_offsets_to_transaction`) bind
    source offsets and emitted envelopes atomically.
@@ -19,7 +19,7 @@ partitions):
    locks). Because Kafka preserves order per `(source_partition, merge_shard)`, a
    `WatermarkEnvelope` only arrives on shard `s` after all `PartialEnvelope`s up to that
    offset on shard `s`. Once the lowest active source partition watermark passes a
-   window's end, the shard merges its staged Arrow IPC blobs in one `merge_partials` call.
+   window's end, the shard merges complete groups of cells from its staged Arrow IPC blobs.
 
 Core worker and store logic require only `pyarrow` and `dggs_stream`; `confluent-kafka`
 is imported only by the live Kafka runners (`run_ingest_kafka`, `run_merge_kafka`).
@@ -55,6 +55,10 @@ import dggs_stream
 _U64 = 1 << 64
 _I64_MAX = (1 << 63) - 1
 _MIN = -(1 << 62)
+
+# Small windows bypass disk sorting. Large windows stream complete cell groups.
+_MERGE_BYTES = 16 * 1024 * 1024
+_MERGE_KEYS = 8192
 
 _MAGIC = b"DGSP\x02"
 _TAG_PARTIAL = 1
@@ -363,10 +367,16 @@ def _ipc_stream(table: pa.Table) -> bytes:
 
 def _ipc_pieces(table: pa.Table, budget: int) -> List[bytes]:
     """`table` as Arrow IPC streams of at most `budget` bytes each, halving the rows until
-    each fits. A single row larger than `budget` is still sent, alone."""
+    each fits. An indivisible oversized state fails before the offset advances."""
     blob = _ipc_stream(table)
-    if len(blob) <= budget or table.num_rows <= 1:
+    if len(blob) <= budget:
         return [blob]
+    if table.num_rows <= 1:
+        raise ValueError(
+            f"single partial requires {len(blob) + _PARTIAL_STRUCT.size} bytes, "
+            f"exceeding max_record_bytes={budget + _PARTIAL_STRUCT.size}"
+        )
+    del blob
     half = table.num_rows // 2
     return _ipc_pieces(table.slice(0, half), budget) + _ipc_pieces(table.slice(half), budget)
 
@@ -593,13 +603,13 @@ class IngestWorker:
             for shard in range(cfg.merge_shards):
                 envelopes_by_shard[shard].append(wm_bytes)
 
-            self._states[partition] = (next_off, wm)
             offsets_out[partition] = (offset_end, wm)
             checkpoint_updates.append((partition, next_off, wm))
 
         if checkpoint_updates and self.checkpoint is not None:
             self.checkpoint.save(checkpoint_updates)
 
+        self._states.update(offsets_out)
         return IngestBatchResult(
             envelopes_by_shard=envelopes_by_shard,
             quarantined=quarantined,
@@ -627,7 +637,7 @@ class MergeShardStore:
     Tier 2 transactional store for one merge shard.
 
     Each merge shard is independent (zero cross-shard coordination) and merges all
-    staged Arrow IPC blobs for a window in a single `dggs_stream.merge_partials` call
+    staged Arrow IPC blobs for a window in complete cell groups
     once every active source partition's watermark passes the window end.
     """
 
@@ -718,10 +728,14 @@ class MergeShardStore:
         """Lowest non-flushed, non-idle source partition watermark."""
         cfg = self.config
         if cfg.idle_timeout_ms is not None and now_ms is not None:
+            # A partial's source remains active across polls and restarts until
+            # its trailing watermark atomically clears the deduplication rows.
             cutoff = now_ms - cfg.idle_timeout_ms
             row = self.db.execute(
                 "SELECT MIN(watermark) FROM source_state "
-                "WHERE flushed = 0 AND (updated_at_ms IS NULL OR updated_at_ms >= ?)",
+                "WHERE flushed = 0 AND (updated_at_ms IS NULL OR updated_at_ms >= ? "
+                "OR EXISTS (SELECT 1 FROM seen_batches b "
+                "WHERE b.source_partition = source_state.source_partition))",
                 (cutoff,),
             ).fetchone()
         else:
@@ -858,37 +872,87 @@ class MergeShardStore:
                 r[0]
                 for r in self.db.execute(
                     "SELECT DISTINCT window_start FROM staged_partials "
-                    "WHERE window_start + ? <= ? ORDER BY window_start",
-                    (cfg.window_ms, watermark),
+                    "WHERE window_start <= ? ORDER BY window_start",
+                    (max(-(1 << 63), watermark - cfg.window_ms),),
                 )
             ]
         index = f"{cfg.grid}_index"
         for start in starts:
-            blobs = [
-                r[0]
-                for r in self.db.execute(
-                    "SELECT ipc_bytes FROM staged_partials WHERE window_start = ?", (start,)
+            for combined in self._merge_groups(start, index):
+                merged = dggs_stream.merge_partials(
+                    combined,
+                    quantiles=cfg.quantiles,
+                    grid=cfg.grid,
+                    columns=["resolution", index, *cfg.stats],
                 )
-            ]
-            tables = []
-            for blob in blobs:
-                with ipc.open_stream(pa.py_buffer(blob)) as reader:
-                    tables.append(reader.read_all())
-            combined = tables[0] if len(tables) == 1 else pa.concat_tables(tables)
-            merged = dggs_stream.merge_partials(
-                combined,
-                quantiles=cfg.quantiles,
-                grid=cfg.grid,
-                columns=["resolution", index, *cfg.stats],
-            )
-            values = [merged.column(c).to_pylist() for c in ["resolution", index, *cfg.stats]]
-            marks = ", ".join("?" * (3 + len(cfg.stats)))
-            self.db.executemany(
-                f"INSERT OR REPLACE INTO cells VALUES ({marks})",
-                ((start, r, _signed(c), *rest) for r, c, *rest in zip(*values)),
-            )
+                values = [merged.column(c).to_pylist() for c in ["resolution", index, *cfg.stats]]
+                marks = ", ".join("?" * (3 + len(cfg.stats)))
+                self.db.executemany(
+                    f"INSERT OR REPLACE INTO cells VALUES ({marks})",
+                    ((start, r, _signed(c), *rest) for r, c, *rest in zip(*values)),
+                )
             self.db.execute("DELETE FROM staged_partials WHERE window_start = ?", (start,))
         return len(starts)
+
+    def _merge_groups(self, start: int, index: str) -> Iterable[pa.RecordBatchReader]:
+        """Keep a hot key together while bounding input batches and distinct output keys."""
+        schema = pa.schema([("resolution", pa.uint8()), (index, pa.uint64()),
+                            ("partial_state", pa.binary())])
+        total = self.db.execute(
+            "SELECT SUM(length(ipc_bytes)) FROM staged_partials WHERE window_start = ?", (start,)
+        ).fetchone()[0]
+
+        def batches():
+            for (blob,) in self.db.execute(
+                "SELECT ipc_bytes FROM staged_partials WHERE window_start = ? ORDER BY rowid",
+                (start,),
+            ):
+                with ipc.open_stream(pa.py_buffer(blob)) as reader:
+                    for batch in reader:
+                        yield pa.RecordBatch.from_arrays([batch.column(n) for n in schema.names], schema=schema)
+
+        if total <= _MERGE_BYTES:
+            yield pa.RecordBatchReader.from_batches(schema, batches())
+            return
+
+        # SQLite orders the states on disk. Equal keys retain their arrival order.
+        self.db.execute("CREATE TEMP TABLE IF NOT EXISTS merge_rows (res INTEGER, cell INTEGER, state BLOB)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS temp.merge_keys ON merge_rows(res, cell)")
+        for batch in batches():
+            self.db.executemany(
+                "INSERT INTO merge_rows VALUES (?, ?, ?)",
+                ((r, _signed(cell), state) for r, cell, state in
+                 zip(*(column.to_pylist() for column in batch.columns))),
+            )
+
+        def ordered_batches(first, last):
+            rows = self.db.execute(
+                "SELECT res, cell, state FROM merge_rows WHERE (res, cell) BETWEEN (?, ?) AND (?, ?) "
+                "ORDER BY res, cell, rowid", (*first, *last),
+            )
+            chunk = []
+            buffered = 0
+            for row in rows:
+                chunk.append(row)
+                buffered += len(row[2])
+                if len(chunk) >= 1024 or buffered >= _MERGE_BYTES:
+                    yield make_batch(chunk)
+                    chunk.clear()
+                    buffered = 0
+            if chunk:
+                yield make_batch(chunk)
+
+        def make_batch(chunk):
+            res, cells, states = zip(*chunk)
+            return pa.RecordBatch.from_arrays(
+                [pa.array(res, pa.uint8()), pa.array([c % _U64 for c in cells], pa.uint64()),
+                 pa.array(states, pa.binary())], schema=schema,
+            )
+
+        keys = self.db.execute("SELECT DISTINCT res, cell FROM merge_rows ORDER BY res, cell")
+        while group := keys.fetchmany(_MERGE_KEYS):
+            yield pa.RecordBatchReader.from_batches(schema, ordered_batches(group[0], group[-1]))
+        self.db.execute("DELETE FROM merge_rows")
 
     def cells(self, window_start: Optional[int] = None) -> pa.Table:
         """Final rows on this shard, sorted by `(window_start, resolution, cell)`."""
@@ -1197,19 +1261,25 @@ def _merge_worker_task(args: tuple) -> int:
     for s in shards:
         with MergeShardStore(str(Path(db_dir) / f"shard-{s}.sqlite"), s, cfg) as store:
             msgs: List[PartialMessage] = []
+            buffered_bytes = 0
             offset = 0
             for wid in range(ingest_workers):
                 path = Path(stage_dir) / f"from-w{wid}-shard-{s}.bin"
                 if not path.exists():
                     continue
-                data = path.read_bytes()
-                pos = 0
-                while pos < len(data):
-                    (length,) = struct.unpack_from("<I", data, pos)
-                    pos += 4
-                    msgs.append(PartialMessage(s, offset, data[pos : pos + length]))
-                    pos += length
-                    offset += 1
+                with path.open("rb") as frames:
+                    while header := frames.read(4):
+                        (length,) = struct.unpack("<I", header)
+                        data = frames.read(length)
+                        if len(data) != length:
+                            raise ValueError(f"truncated partial in {path}")
+                        msgs.append(PartialMessage(s, offset, data))
+                        offset += 1
+                        buffered_bytes += length
+                        if len(msgs) >= 256 or buffered_bytes >= _MERGE_BYTES:
+                            store.process(msgs)
+                            msgs.clear()
+                            buffered_bytes = 0
             if msgs:
                 store.process(msgs)
             total_rows += store.db.execute("SELECT COUNT(*) FROM cells").fetchone()[0]
