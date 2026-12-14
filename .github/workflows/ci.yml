@@ -37,6 +37,7 @@ jobs:
       wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
+      flink_java: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.flink_java == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
@@ -74,6 +75,14 @@ jobs:
             # The PMTiles viewer and its browser test.
             viewer:
               - 'pmtiles_viewer/**'
+              - '.github/workflows/ci.yml'
+            # Native-JVM Flink operators, C11 JNI bridge, and the Rust C ABI they call.
+            flink_java:
+              - 'examples/flink-java/**'
+              - 'crates/dggs-stream-python/**'
+              - 'crates/dggs-stream-core/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
               - '.github/workflows/ci.yml'
 
   # Loads pmtiles_viewer/index.html in headless Chromium against the committed fixture
@@ -653,6 +662,44 @@ jobs:
           .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest) '
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest -ra -p no:cacheprovider
 
+  # Builds the C11 JNI bridge against the freshly compiled libdggs_stream_python.so
+  # and runs the Flink Java operator unit tests on a local mini-cluster so C ABI
+  # changes cannot silently break examples/flink-java.
+  flink-java:
+    name: Flink Java + JNI
+    needs: [changes]
+    if: needs.changes.outputs.flink_java == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: flink-java
+
+      - name: Build the Python cdylib
+        run: cargo build --locked --profile ci-test -p dggs-stream-python --lib
+
+      - name: Compile JNI bridge and run Flink Java tests
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+          DGGS_FLINK_JNI_LIB: ${{ runner.temp }}/libdggs_flink_jni.so
+        run: |
+          if [[ -n "${JAVA_HOME_17_X64:-}" ]]; then
+            export JAVA_HOME="$JAVA_HOME_17_X64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+          java -version
+          mvn -version
+          ./examples/flink-java/native/build.sh "$DGGS_FLINK_JNI_LIB"
+          mvn -B -f examples/flink-java/pom.xml test
+
   # dggs-stream-sedona is a standalone workspace (DataFusion pinned to SedonaDB's version, plus
   # its Python bindings), so the --workspace jobs above never see it. The `sedona-e2e` suite is left to manual runs:
   # it compiles SedonaDB from git.
@@ -809,7 +856,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
+    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, flink-java, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
