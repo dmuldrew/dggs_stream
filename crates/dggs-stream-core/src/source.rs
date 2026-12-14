@@ -297,27 +297,44 @@ impl EventTimeWindows {
 
     /// The starts of every window holding time `t`, earliest first; for sessions, `t`.
     pub fn starts_of(&self, t: i64) -> impl Iterator<Item = i64> {
+        self.exact_starts(t)
+            .map(|start| start.max(i128::from(i64::MIN)) as i64)
+    }
+
+    // Keep starts distinct below the first Int64 tick until lateness is decided.
+    fn exact_starts(&self, t: i64) -> impl Iterator<Item = i128> {
         let (size, slide) = self.span();
-        let last = self.start_of(t);
+        let offset = t.rem_euclid(slide);
+        let last = i128::from(t) - i128::from(offset);
         let count = if self.is_session() {
             1
         } else {
-            // Windows starting after `t - size`, one every `slide`, up to `last`.
-            (last - self.start_of(t.saturating_sub(size))) / slide
+            (size - 1 - offset) / slide + 1
         };
-        (0..count).rev().map(move |k| last - k * slide)
+        (0..count).rev().map(move |k| last - i128::from(k * slide))
     }
 
     /// The end (exclusive) of the window starting at `start`; for sessions, the end of a
     /// session whose last point is at `start`.
     pub fn end_of(&self, start: i64) -> i64 {
-        start.saturating_add(self.span().0)
+        self.exclusive_end(start).min(i128::from(i64::MAX)) as i64
+    }
+
+    pub(crate) fn exclusive_end(&self, start: i64) -> i128 {
+        let (size, slide) = self.span();
+        // A clipped first window still ends on the original grid.
+        let aligned = if start == i64::MIN {
+            i128::from(start) - i128::from(start.rem_euclid(slide))
+        } else {
+            i128::from(start)
+        };
+        aligned + i128::from(size)
     }
 
     /// The [`EvictionKey::EventTime`] key of the window starting at `start` (for sessions,
     /// of a session whose last point is at `start`): its negated last tick.
     pub fn key_of(&self, start: i64) -> f64 {
-        -((self.end_of(start) - 1) as f64)
+        -((self.exclusive_end(start) - 1) as f64)
     }
 
     /// The most windows open at once: those ending after the watermark and starting at or
@@ -368,6 +385,7 @@ pub struct EventTimeBatches<I> {
     pending: Option<(RecordBatch, usize)>,
     /// Points per chunk, each counted once per window it goes to ([`MAX_CHUNK_ROWS`]).
     chunk_rows: usize,
+    drain_on_advance: bool,
     /// The latest time read; `None` before any.
     latest: Option<i64>,
     ended: bool,
@@ -385,6 +403,7 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
             windows,
             pending: None,
             chunk_rows: MAX_CHUNK_ROWS,
+            drain_on_advance: false,
             latest: None,
             ended: false,
             late: 0,
@@ -439,6 +458,11 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
     /// Whether the input has ended: every point has been returned.
     pub fn ended(&self) -> bool {
         self.ended
+    }
+
+    pub(crate) fn limit_window_chunks(&mut self, rows: usize) {
+        self.chunk_rows = self.chunk_rows.min(rows.max(1));
+        self.drain_on_advance = true;
     }
 
     #[cfg(test)]
@@ -515,14 +539,30 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                     held += 1;
                 }
             } else {
-                // A window is open unless it ended at or before the watermark of the points
-                // before this one; the first open one is enough, as later ones end later.
-                let open = self
-                    .windows
-                    .starts_of(t)
-                    .find(|&start| watermark.is_none_or(|w| self.windows.end_of(start) > w));
+                // Let the consumer drain on each advance of the latest window.
+                // Keep the advancing row pending until this chunk has been applied.
+                if self.drain_on_advance
+                    && held > 0
+                    && self.latest.is_some_and(|latest| {
+                        self.windows.start_of(t) > self.windows.start_of(latest)
+                    })
+                {
+                    next = i;
+                    break;
+                }
+                let (size, slide) = self.windows.span();
+                // The earliest open window determines whether any required start
+                // is unrepresentable. Closed windows never need an output key.
+                let open = self.windows.exact_starts(t).find(|&start| {
+                    watermark.is_none_or(|w| start + i128::from(size) > i128::from(w))
+                });
                 if let Some(start) = open {
-                    let (_, slide) = self.windows.span();
+                    if slide < size && start < i128::from(i64::MIN) {
+                        return Err(DggsStreamError::InvalidParameter(
+                            "sliding window start precedes the minimum Int64 tick".into(),
+                        ));
+                    }
+                    let start = start.max(i128::from(i64::MIN)) as i64;
                     let windows = usize::try_from((self.windows.start_of(t) - start) / slide)
                         .map_or(usize::MAX, |n| n.saturating_add(1));
                     if held > 0 && held.saturating_add(windows) > self.chunk_rows {

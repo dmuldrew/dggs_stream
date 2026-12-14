@@ -257,6 +257,10 @@ impl WindowedPointAggregator {
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
         if let Some(batch) = self.queued.pop_front() {
+            // Done once the input has ended and nothing is left: no batch queued and, for
+            // tumbling or sliding windows, no window still in the store.
+            self.finished =
+                self.input_ended && self.queued.is_empty() && self.cells.open_bins() == 0;
             return Ok(Some(batch));
         }
         if self.finished {
@@ -285,6 +289,7 @@ impl WindowedPointAggregator {
         if self.sessions.is_some() {
             return self.step_sessions(source, &picks, inner.as_deref());
         }
+        source.limit_window_chunks((self.config.aggregation_budget_bytes / 128).max(1024));
         loop {
             if let Some(batch) = self.drain_closed(close_limit(source), &picks, inner.as_deref())? {
                 self.emitted = true;
@@ -456,7 +461,7 @@ impl WindowedPointAggregator {
     /// emitted.
     fn drain_closed(
         &mut self,
-        limit: i64,
+        limit: i128,
         picks: &[Pick],
         inner: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
@@ -465,7 +470,10 @@ impl WindowedPointAggregator {
             if let Some(batch) = self.queued.pop_front() {
                 return Ok(Some(batch));
             }
-            let Some(last) = self.cells.last_bin(|start| windows.end_of(start) <= limit) else {
+            let Some(last) = self
+                .cells
+                .last_bin(|start| windows.exclusive_end(start) <= limit)
+            else {
                 return Ok(None);
             };
             // Sliding windows overlap: only those starting up to the last are done.
@@ -488,16 +496,12 @@ impl WindowedPointAggregator {
     }
 }
 
-/// Windows ending at or before this have closed: the source's watermark, `i64::MAX` once
-/// it has ended, `i64::MIN` before any point. This is the integer form of the source's
-/// bound (a window's key, its negated last tick, is above the negated watermark exactly
-/// when the window ends at or before the watermark), compared exactly: nanosecond times
-/// have more digits than an `f64`, so adjacent ticks can share one.
-fn close_limit<I: Iterator<Item = Result<RecordBatch>>>(source: &EventTimeBatches<I>) -> i64 {
+/// EOF also closes windows whose exclusive end lies beyond the last tick.
+fn close_limit<I: Iterator<Item = Result<RecordBatch>>>(source: &EventTimeBatches<I>) -> i128 {
     if source.ended() {
-        i64::MAX
+        i128::MAX
     } else {
-        source.watermark().unwrap_or(i64::MIN)
+        i128::from(source.watermark().unwrap_or(i64::MIN))
     }
 }
 
