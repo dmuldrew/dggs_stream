@@ -181,7 +181,12 @@ skips points with a larger radius.
 **Windows.** `--time` with `--window SECONDS` aggregates tumbling event-time windows aligned
 to the epoch, adding `window_start` and `window_end` columns in epoch milliseconds. A window
 closes once the latest time read, less `--allowed-lateness`, passes its end, and its cells
-are written then. A point whose window has closed is dropped and counted on stderr.
+are written then. A point whose window has closed is dropped and counted on stderr; if more
+than `--max-late-fraction` of the timed points (default 0.5) were late, the run fails
+instead, since the input is far from time order. For input in no time order, such as a
+historical file, `--allowed-lateness inf` keeps every window open until the input ends, so
+no point is late (each window spills past its share of the budget; a finite lateness that
+covers the disorder is faster).
 `--slide SECONDS` (at most `--window`) starts a window that often, so windows overlap and
 each point counts in every window holding it; it is late only once all of them have closed.
 `--session-gap SECONDS`, in place of `--window`, aggregates sessions per cell: runs of the

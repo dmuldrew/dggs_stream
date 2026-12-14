@@ -169,8 +169,12 @@ fn print_help() {
           --slide <SECONDS>          Sliding windows: one starting this often (at most --window)\n  \
           --session-gap <SECONDS>    Session windows per cell, closed by this long without a\n                                     \
                                      point; window_end is the last point plus the gap\n  \
-          --allowed-lateness <SECONDS>  Keep windows open this long for late points;\n                                     \
-                                     later points are dropped and counted\n  \
+          --allowed-lateness <SECONDS|inf>  Keep windows open this long for late points;\n                                     \
+                                     later points are dropped and counted (default: 0).\n                                     \
+                                     `inf` keeps every window open until the input ends,\n                                     \
+                                     for input in no time order (a historical file)\n  \
+          --max-late-fraction <F>    Fail if more than this fraction of points are late\n                                     \
+                                     (default: 0.5; 1 accepts any)\n  \
           --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \
           --partial                  Add a mergeable partial_state column (hex in jsonl;\n                                     \
                                      DuckDB: h3_merge_partials(unhex(partial_state)))\n  \

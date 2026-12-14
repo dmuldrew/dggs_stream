@@ -292,6 +292,7 @@ def points_to_cells(
     allowed_lateness: Optional[float] = None,
     slide: Optional[float] = None,
     session_gap: Optional[float] = None,
+    max_late_fraction: Optional[float] = None,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -363,7 +364,14 @@ def points_to_cells(
     with `window_start` and `window_end` ahead of the other columns (int64 for integer times,
     the original timestamp type for timestamps), so memory holds only the windows still open. A point whose window had already
     closed when it arrived is late: it is dropped and counted under `late_points` in the
-    schema metadata (and on the reader). A point with a null time is skipped. Windows come
+    schema metadata (and on the reader). If more than `max_late_fraction` of the timed
+    points (default 0.5) turn out late, the input is far from time order and the scan
+    raises once the input ends rather than return windows missing most of it; pass 1 to
+    accept any number of drops. For input in no time order, such as a historical file,
+    pass `allowed_lateness=math.inf`: every window then stays open until the input ends
+    (spilling past its share of `aggregation_budget_mb`), and no point is late. If you
+    know how far out of order the input can be, a finite `allowed_lateness` covering it
+    is faster. A point with a null time is skipped. Windows come
     out in time order, each sorted by resolution and cell ID; `aggregation_budget_mb` is
     shared by the windows open at once. `order` does not apply. With `partial=True`, merge
     partial states per window (group by `window_start` too).
@@ -413,7 +421,10 @@ def points_to_cells(
         sources["weight"] = weight
     if accuracy is not None:
         sources["accuracy"] = accuracy
-    windowed = any(x is not None for x in (window, allowed_lateness, time, slide, session_gap))
+    windowed = any(
+        x is not None
+        for x in (window, allowed_lateness, time, slide, session_gap, max_late_fraction)
+    )
     if windowed:
         if window is not None and session_gap is not None:
             raise ValueError("pass window (fixed windows) or session_gap (sessions), not both")
@@ -512,10 +523,20 @@ def points_to_cells(
                 raise ValueError(f"slide ({slide!r}) must not exceed the window ({window!r})")
         if session_gap is not None:
             options["session_gap"] = _ticks(session_gap, time_type, "session_gap", whole=True)
-        if allowed_lateness is not None:
+        if allowed_lateness == math.inf:
+            options["allowed_lateness"] = "unbounded"
+        elif allowed_lateness is not None:
             options["allowed_lateness"] = _ticks(
                 allowed_lateness, time_type, "allowed_lateness", whole=False
             )
+        if max_late_fraction is not None:
+            if isinstance(max_late_fraction, bool) or not (
+                isinstance(max_late_fraction, (int, float)) and 0 <= max_late_fraction <= 1
+            ):
+                raise ValueError(
+                    f"max_late_fraction must be a number between 0 and 1, got {max_late_fraction!r}"
+                )
+            options["max_late_fraction"] = float(max_late_fraction)
         if not pa.types.is_timestamp(time_type):
             time_type = None
 

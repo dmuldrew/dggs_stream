@@ -5,6 +5,7 @@ points from replaying the watermark rule in plain Python."""
 from __future__ import annotations
 
 import datetime as dt
+import math
 import random
 from collections import Counter
 
@@ -297,3 +298,63 @@ def test_expired_sliding_starts_below_int64_are_ignored(batch_size):
     assert partial["window_start"].to_pylist() == list(range(first, first + 10, 2))
     assert partial["count"].to_pylist() == [2., 1., 1., 1., 1.]
     assert partial.schema.metadata[b"late_points"] == b"0"
+
+
+def _window_counts(out) -> Counter:
+    return Counter({
+        (start, cell): count
+        for start, cell, count in zip(*(out.column(c).to_pylist()
+                                         for c in ("window_start", "h3_index", "count")))
+    })
+
+
+def test_input_mostly_out_of_time_order_raises_instead_of_dropping_it():
+    table = pings(800, jitter=0).take(list(range(799, -1, -1)))  # newest first
+    with pytest.raises(RuntimeError, match="max_late_fraction") as err:
+        points_to_cells(table, 8, time="t", window=60)
+    assert "math.inf" not in str(err.value)  # the message names the option, not Python
+    assert "unbounded" in str(err.value)
+    # Accepting the drops returns what arrived in time.
+    out = points_to_cells(table, 8, time="t", window=60, max_late_fraction=1)
+    _, late = expected(table, 60, 0, 8)
+    assert int(out.schema.metadata[b"late_points"]) == late > 400
+
+
+def test_some_late_points_are_still_dropped_and_counted():
+    # Jitter beyond the lateness: a few late points, well under half.
+    table = pings(800, jitter=20)
+    out = points_to_cells(table, 8, time="t", window=60)
+    _, late = expected(table, 60, 0, 8)
+    assert 0 < int(out.schema.metadata[b"late_points"]) == late < 400
+    with pytest.raises(RuntimeError, match="max_late_fraction"):
+        points_to_cells(table, 8, time="t", window=60, max_late_fraction=0)
+
+
+@pytest.mark.parametrize("batch_size", [1, 64, 10_000])
+def test_unbounded_lateness_aggregates_unsorted_history_exactly(batch_size):
+    table = pings(800, jitter=0)
+    order = list(range(800))
+    random.Random(5).shuffle(order)
+    shuffled = table.take(order)
+    want = _window_counts(points_to_cells(table, 8, time="t", window=60))
+    out = points_to_cells(shuffled, 8, time="t", window=60, allowed_lateness=math.inf,
+                          batch_size=batch_size)
+    assert int(out.schema.metadata[b"late_points"]) == 0
+    assert _window_counts(out) == want
+    starts = out.column("window_start").to_pylist()
+    assert starts == sorted(starts)
+    # Sliding windows and sessions too.
+    for kwargs in ({"window": 60, "slide": 20}, {"session_gap": 10}):
+        sorted_out = points_to_cells(table, 8, time="t", **kwargs)
+        any_order = points_to_cells(shuffled, 8, time="t", allowed_lateness=math.inf,
+                                    batch_size=batch_size, **kwargs)
+        assert sorted(any_order.to_pylist(), key=str) == sorted(sorted_out.to_pylist(), key=str)
+
+
+def test_max_late_fraction_is_checked():
+    table = pings(10, jitter=0)
+    for bad in (-0.1, 1.5, True, "half", math.nan):
+        with pytest.raises(ValueError, match="max_late_fraction"):
+            points_to_cells(table, 8, time="t", window=60, max_late_fraction=bad)
+    with pytest.raises(ValueError, match="window"):
+        points_to_cells(table, 8, time="t", max_late_fraction=0.5)

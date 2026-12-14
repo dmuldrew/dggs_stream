@@ -33,7 +33,10 @@ use dggs_stream_core::points::{
     MAX_ACCURACY_SAMPLES, TIME_COLUMN, VALUE_COLUMN, WEIGHT_COLUMN,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
-use dggs_stream_core::source::{EventTimeBatches, EventTimeWindows, PointBatches, PointOrder};
+use dggs_stream_core::source::{
+    EventTimeBatches, EventTimeWindows, PointBatches, PointOrder, DEFAULT_MAX_LATE_FRACTION,
+    UNBOUNDED_LATENESS,
+};
 use parquet::basic::{ConvertedType, LogicalType, TimeUnit, Type as PhysicalType};
 use parquet::column::reader::ColumnReader;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -102,7 +105,18 @@ pub struct Options {
     pub order: PointOrder,
     /// Event-time windows, in milliseconds.
     pub window: Option<EventTimeWindows>,
+    /// Fail when more than this fraction of the timed points are late (windowed runs).
+    pub max_late_fraction: f64,
     pub format: StreamOutputFormat,
+}
+
+/// `inf` or `unbounded` (any case): an allowed lateness that keeps every window open until
+/// the input ends.
+fn is_unbounded(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "inf" | "infinity" | "unbounded"
+    )
 }
 
 /// Seconds as whole milliseconds: exactly for the window (`exact`), rounded up for a
@@ -153,6 +167,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     let mut slide = None;
     let mut gap = None;
     let mut lateness = None;
+    let mut max_late_fraction = None;
     let mut format = StreamOutputFormat::Jsonl;
     let cells_only = |flag: &str| -> Result<()> {
         if command == PointCommand::Shares {
@@ -291,7 +306,22 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             }
             "--allowed-lateness" => {
                 cells_only(arg)?;
-                lateness = Some(seconds_to_ticks(arg, value()?, false)?)
+                let text = value()?;
+                lateness = Some(if is_unbounded(text) {
+                    UNBOUNDED_LATENESS
+                } else {
+                    seconds_to_ticks(arg, text, false)?
+                })
+            }
+            "--max-late-fraction" => {
+                cells_only(arg)?;
+                let fraction = number(arg, value()?)?;
+                if !(0.0..=1.0).contains(&fraction) {
+                    return Err(invalid(format!(
+                        "{arg} must be between 0 and 1, got {fraction}"
+                    )));
+                }
+                max_late_fraction = Some(fraction)
             }
             path if (path == "-" || !path.starts_with('-')) && input.is_none() => {
                 input = Some(arg.clone())
@@ -342,6 +372,11 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                         "--allowed-lateness needs --window or --session-gap",
                     ));
                 }
+                if max_late_fraction.is_some() {
+                    return Err(invalid(
+                        "--max-late-fraction needs --window or --session-gap",
+                    ));
+                }
                 None
             }
             (None, Some(_), _) => return Err(invalid("--slide needs --window")),
@@ -378,6 +413,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             config,
             order,
             window,
+            max_late_fraction: max_late_fraction.unwrap_or(DEFAULT_MAX_LATE_FRACTION),
             format,
         },
         output,
@@ -1350,7 +1386,8 @@ pub fn run(opts: &Options, writer: &mut dyn Write) -> Result<PointSummary> {
         (PointCommand::Cells, Some(windows)) => {
             let mut aggregator = WindowedPointAggregator::new(opts.config.clone(), windows)?;
             let schema = aggregator.output_schema(None)?;
-            let mut source = EventTimeBatches::new(input, windows);
+            let mut source = EventTimeBatches::new(input, windows)
+                .with_max_late_fraction(opts.max_late_fraction)?;
             summary.rows = write_batches(opts.format, &schema, writer, || {
                 aggregator.next_output(&mut source, None)
             })?;
@@ -1599,6 +1636,114 @@ mod tests {
         assert_eq!(summary.late, 1);
         assert_eq!(summary.skipped, 2);
         assert_eq!(summary.windows, 2);
+    }
+
+    #[test]
+    fn unsorted_input_fails_unless_lateness_is_unbounded() {
+        // Newest first: with no lateness, every point after the first is late.
+        let input: String = (0..10)
+            .rev()
+            .map(|m| {
+                format!(
+                    "{{\"lon\": -122.4, \"lat\": 37.8, \"speed\": {m}, \"t\": {}}}\n",
+                    m * 60
+                )
+            })
+            .collect();
+        let list = [
+            "-r", "9", "--value", "speed", "--time", "t", "--window", "60",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("points.ndjson");
+        std::fs::write(&path, &input).unwrap();
+        let mut full = vec![path.to_str().unwrap()];
+        full.extend_from_slice(&list);
+        let (opts, _) = parse_args(PointCommand::Cells, &args(&full)).unwrap();
+        assert_eq!(opts.max_late_fraction, DEFAULT_MAX_LATE_FRACTION);
+        let err = run(&opts, &mut Vec::new()).unwrap_err().to_string();
+        assert!(err.contains("9 of 10 timed points"), "{err}");
+
+        let (rows, summary) =
+            run_ndjson(&[&list[..], &["--max-late-fraction", "1"]].concat(), &input);
+        assert_eq!((rows.len(), summary.late), (1, 9));
+
+        for unbounded in ["inf", "unbounded", "INF"] {
+            let (rows, summary) = run_ndjson(
+                &[&list[..], &["--allowed-lateness", unbounded]].concat(),
+                &input,
+            );
+            assert_eq!((rows.len(), summary.late, summary.windows), (10, 0, 10));
+            let starts: Vec<i64> = rows
+                .iter()
+                .map(|r| r["window_start"].as_i64().unwrap())
+                .collect();
+            assert!(starts.windows(2).all(|w| w[0] < w[1]), "{starts:?}");
+        }
+    }
+
+    #[test]
+    fn checks_the_late_options() {
+        let parse = |list: &[&str]| parse_args(PointCommand::Cells, &args(list));
+        let (opts, _) = parse(&[
+            "-",
+            "-r",
+            "9",
+            "--time",
+            "t",
+            "--window",
+            "60",
+            "--allowed-lateness",
+            "inf",
+            "--max-late-fraction",
+            "0.25",
+        ])
+        .unwrap();
+        assert_eq!(opts.window.unwrap().allowed_lateness, UNBOUNDED_LATENESS);
+        assert_eq!(opts.max_late_fraction, 0.25);
+        for (list, expected) in [
+            (
+                &[
+                    "-",
+                    "-r",
+                    "9",
+                    "--time",
+                    "t",
+                    "--window",
+                    "60",
+                    "--max-late-fraction",
+                    "2",
+                ][..],
+                "between 0 and 1",
+            ),
+            (
+                &["-", "-r", "9", "--max-late-fraction", "0.5"][..],
+                "needs --window",
+            ),
+            (
+                &[
+                    "-",
+                    "-r",
+                    "9",
+                    "--time",
+                    "t",
+                    "--window",
+                    "60",
+                    "--allowed-lateness",
+                    "forever",
+                ][..],
+                "number of seconds",
+            ),
+        ] {
+            let err = parse(list).unwrap_err().to_string();
+            assert!(err.contains(expected), "{list:?}: {err}");
+        }
+        let err = parse_args(
+            PointCommand::Shares,
+            &args(&["-", "-r", "9", "--max-late-fraction", "1"]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not `point-shares`"), "{err}");
     }
 
     #[test]
