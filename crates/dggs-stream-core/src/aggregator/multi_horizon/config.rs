@@ -389,7 +389,7 @@ pub struct MultiResolutionConfig {
     /// Optional factory resolving raster byte sources through a host file
     /// system (e.g. a database file-system layer). None uses mmap for local
     /// files and the built-in HTTP range client for remote URLs.
-    pub remote_source_factory: Option<crate::raster::http_range::RemoteSourceFactory>,
+    pub remote_source_factory: Option<crate::io::http_range::RemoteSourceFactory>,
     /// Whether cells that received only NoData samples are output (default: omitted).
     pub nodata_policy: NodataPolicy,
     /// Under [`NodataPolicy::Emit`], the value the statistics of an all-NoData cell

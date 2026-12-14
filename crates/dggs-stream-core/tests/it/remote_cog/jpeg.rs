@@ -120,7 +120,7 @@ fn jpeg_ycbcr_http_bbox_fetches_only_selected_tile() {
         .unwrap()
         .chunk_info
         .unwrap();
-    let probe = dggs_stream_core::raster::http_range::DEFAULT_BLOCK_SIZE;
+    let probe = dggs_stream_core::io::http_range::DEFAULT_BLOCK_SIZE;
     let first = info.chunk_offsets[0] as usize;
     let mut bytes = original[..first].to_vec();
     let entry = ifd_entry(&mut bytes, 324);

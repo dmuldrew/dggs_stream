@@ -56,7 +56,7 @@ fn twelve_band_range_scan_decodes_only_selected_planes_and_alpha() {
         let reader = GeoTiffStreamReader::open(format!("{}/fixture.tif", server.url_base)).unwrap();
         // The probe holds the first block. Every subsequent body byte must
         // belong to a selected tile or alpha tile outside that block.
-        let probe = dggs_stream_core::raster::http_range::DEFAULT_BLOCK_SIZE as u64;
+        let probe = dggs_stream_core::io::http_range::DEFAULT_BLOCK_SIZE as u64;
         let info = reader.chunk_info.as_ref().unwrap();
         let planar_transfer = probe
             + info

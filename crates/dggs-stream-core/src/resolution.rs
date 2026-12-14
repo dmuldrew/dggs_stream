@@ -168,7 +168,7 @@ impl ResolutionSpec {
         grid: GridKind,
         paths: &[PathBuf],
         custom_crs: Option<&str>,
-        remote_source_factory: Option<&crate::raster::http_range::RemoteSourceFactory>,
+        remote_source_factory: Option<&crate::io::http_range::RemoteSourceFactory>,
     ) -> Result<Vec<u8>> {
         match self {
             Self::Fixed(resolutions) => Ok(resolutions.clone()),

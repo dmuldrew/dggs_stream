@@ -128,7 +128,16 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 | [`mosaic.rs`](../crates/dggs-stream-core/src/raster/mosaic.rs) | Multi-file directory, globbing, and VRT mosaic ingestion. Resolves directory globs and file lists, orders chunks from multiple files north-to-south for scanline horizon streaming, and provides centroid Voronoi cutline ownership tests for overlap resolution (`cutline`, `first`, `average`). |
 | [`prefetch.rs`](../crates/dggs-stream-core/src/raster/prefetch.rs) | Asynchronous local prefetching. `prefetch/ordered_queue.rs` is the bounded ring buffer connecting multi-threaded background decompression workers to the aggregator in strict sequence order with backpressure; `prefetch/budget.rs` accounts decoded bytes; `prefetch/buffer_pool.rs` retains reusable buffers; `prefetch/cache.rs` bounds per-worker mosaic decoders; `prefetch/chunk_reader.rs` and `prefetch/mosaic_reader.rs` compose those primitives into background workers; `prefetch/worker.rs` holds the panic containment the decode workers share. |
 | [`remote_prefetch.rs`](../crates/dggs-stream-core/src/raster/remote_prefetch.rs) | Parallel asynchronous chunk prefetching for remote COGs. `remote_prefetch/types.rs` coalesces nearby chunk ranges into single HTTP requests; `remote_prefetch/state.rs` owns byte-budgeted shared response buffers; `remote_prefetch/queue.rs` schedules workers and consumer-priority retrieval over the retrying HTTP transport. Chunks (`PrefetchedChunk`) are slices of a shared response buffer. |
-| [`http_range.rs`](../crates/dggs-stream-core/src/raster/http_range.rs) | Cloud-native HTTP/HTTPS/S3 range request transport. Implements URL normalization, `ByteCache` block caching (bounded, least recently used), exponential backoff retries, byte validation, and a standard `Read + Seek` adapter (`HttpRangeReader`) enabling remote COG files to be treated identically to local files. The `RemoteTransport` trait and `RemoteSourceFactory` let an engine supply its own byte source (the DuckDB 2.0 build reads through DuckDB's file system this way). Split into `transport.rs` (HTTP, redirects, retries, ETag consistency), `auth.rs` (which hosts receive which credentials), `cache.rs`, `source.rs` and `reader.rs`. |
+
+---
+
+### [`dggs-stream-core/src/io/`](../crates/dggs-stream-core/src/io) — Byte-Range Input
+
+Format-independent byte access shared by every reader: raster tiles today, and the NTv2 grid files of datum shifts. It sits outside `raster/` so that future readers (Zarr, COPC, GeoParquet) reuse it without depending on the raster engine; `raster::http_range` re-exports it for existing callers.
+
+| File | Responsibility |
+| :--- | :--- |
+| [`http_range.rs`](../crates/dggs-stream-core/src/io/http_range.rs) | Cloud-native HTTP/HTTPS/S3 range request transport. Implements URL normalization, `ByteCache` block caching (bounded, least recently used), exponential backoff retries, byte validation, and a standard `Read + Seek` adapter (`HttpRangeReader`) enabling remote COG files to be treated identically to local files. The `RemoteTransport` trait and `RemoteSourceFactory` let an engine supply its own byte source (the DuckDB 2.0 build reads through DuckDB's file system this way). Split into `transport.rs` (HTTP, redirects, retries, ETag consistency), `auth.rs` (which hosts receive which credentials), `cache.rs`, `source.rs` and `reader.rs`. |
 
 ---
 

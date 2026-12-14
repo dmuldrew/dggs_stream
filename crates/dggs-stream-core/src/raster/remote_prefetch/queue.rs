@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 use rustc_hash::FxHashMap;
 
 use crate::error::{DggsStreamError, Result};
+use crate::io::http_range::RemoteHttpSource;
 use crate::raster::geotiff::GeoTiffStreamReader;
-use crate::raster::http_range::RemoteHttpSource;
 use crate::raster::mosaic::MosaicReader;
 
 use super::state::{

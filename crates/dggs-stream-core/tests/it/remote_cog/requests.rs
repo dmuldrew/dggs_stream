@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::Ordering;
 
+use dggs_stream_core::io::http_range::{normalize_url, HttpTransport, RemoteHttpSource};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
-use dggs_stream_core::raster::http_range::{normalize_url, HttpTransport, RemoteHttpSource};
 
 use super::{MockHttpServer, ENV_MUTEX};
 use crate::helpers;

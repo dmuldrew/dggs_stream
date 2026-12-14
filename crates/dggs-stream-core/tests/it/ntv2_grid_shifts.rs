@@ -720,10 +720,10 @@ fn mosaic_tiles_one_turn_apart_are_owned_once_with_a_grid() {
 fn served_files(
     files: Vec<(String, Vec<u8>)>,
 ) -> (
-    dggs_stream_core::raster::http_range::RemoteSourceFactory,
+    dggs_stream_core::io::http_range::RemoteSourceFactory,
     Arc<std::sync::Mutex<Vec<String>>>,
 ) {
-    use dggs_stream_core::raster::http_range::{
+    use dggs_stream_core::io::http_range::{
         ProbeResult, RemoteHttpSource, RemoteSourceFactory, RemoteTransport,
     };
     struct Bytes(Vec<u8>);

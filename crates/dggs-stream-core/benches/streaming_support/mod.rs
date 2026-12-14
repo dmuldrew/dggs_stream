@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dggs_stream_core::error::{DggsStreamError, Result};
-use dggs_stream_core::raster::http_range::{
+use dggs_stream_core::io::http_range::{
     ProbeResult, RemoteHttpSource, RemoteSourceFactory, RemoteTransport,
 };
 use tempfile::NamedTempFile;

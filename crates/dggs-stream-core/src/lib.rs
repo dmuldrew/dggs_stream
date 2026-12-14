@@ -21,6 +21,8 @@ pub mod error;
 /// Configurable DGGS grid backends (H3, A5, S2 and HEALPix).
 pub mod grid;
 pub mod histogram;
+/// Byte-range reads of local and remote inputs (HTTP, HTTPS, S3), shared by every reader.
+pub mod io;
 /// The `kind` option: continuous measurements or categorical class codes.
 pub mod kind;
 /// Native Parquet and GeoParquet streaming export.
