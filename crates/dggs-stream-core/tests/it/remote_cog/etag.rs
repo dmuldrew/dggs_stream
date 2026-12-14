@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
-use dggs_stream_core::raster::http_range::{HttpTransport, RemoteHttpSource};
+use dggs_stream_core::io::http_range::{HttpTransport, RemoteHttpSource};
 
 use super::MockHttpServer;
 

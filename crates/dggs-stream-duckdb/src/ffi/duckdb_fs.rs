@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use dggs_stream_core::error::DggsStreamError;
 use dggs_stream_core::error::Result;
-use dggs_stream_core::raster::http_range::{ProbeResult, RemoteTransport};
+use dggs_stream_core::io::http_range::{ProbeResult, RemoteTransport};
 
 use super::duckdb_c::*;
 use super::duckdb_c_v156::*;

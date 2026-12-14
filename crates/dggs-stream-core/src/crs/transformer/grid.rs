@@ -26,7 +26,7 @@ use proj4rs::proj::Proj;
 
 use crate::crs::ntv2::Ntv2Grid;
 use crate::error::{DggsStreamError, Result};
-use crate::raster::http_range::{RemoteHttpSource, RemoteSourceFactory};
+use crate::io::http_range::{RemoteHttpSource, RemoteSourceFactory};
 
 /// Upper bound on the nodes of one grid file over all its subgrids
 /// (8 bytes each in memory, 128 MiB in all). National grids are well below it.

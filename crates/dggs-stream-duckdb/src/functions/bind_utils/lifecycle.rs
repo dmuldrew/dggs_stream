@@ -20,7 +20,7 @@ pub const H3_AREA_M2: [f64; 16] = [
 pub fn estimate_raster_cardinality(
     resolved_paths: &[PathBuf],
     resolutions: &[u8],
-    remote_source_factory: Option<&dggs_stream_core::raster::http_range::RemoteSourceFactory>,
+    remote_source_factory: Option<&dggs_stream_core::io::http_range::RemoteSourceFactory>,
 ) -> u64 {
     estimate_raster_cardinality_for(
         GridKind::H3,
@@ -35,7 +35,7 @@ pub fn estimate_raster_cardinality_for(
     grid: GridKind,
     resolved_paths: &[PathBuf],
     resolutions: &[u8],
-    remote_source_factory: Option<&dggs_stream_core::raster::http_range::RemoteSourceFactory>,
+    remote_source_factory: Option<&dggs_stream_core::io::http_range::RemoteSourceFactory>,
 ) -> u64 {
     if let Some(first_path) = resolved_paths.first() {
         if let Ok(reader) =
@@ -148,7 +148,7 @@ pub unsafe fn open_mosaic_or_set_error(
     bbox: Option<[f64; 4]>,
     source_crs: Option<&str>,
     overlap_rule: OverlapRule,
-    remote_source_factory: Option<&dggs_stream_core::raster::http_range::RemoteSourceFactory>,
+    remote_source_factory: Option<&dggs_stream_core::io::http_range::RemoteSourceFactory>,
 ) -> Option<Arc<MosaicReader>> {
     match MosaicReader::open_with_remote_source_factory(
         paths,

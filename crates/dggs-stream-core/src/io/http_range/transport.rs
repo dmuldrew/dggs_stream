@@ -257,7 +257,7 @@ impl HttpTransport {
     }
 
     /// Cap the body size accepted when a server ignores Range and returns the
-    /// whole file; see [`crate::raster::http_range::DEFAULT_MAX_FULL_BODY_BYTES`].
+    /// whole file; see [`crate::io::http_range::DEFAULT_MAX_FULL_BODY_BYTES`].
     pub fn with_max_full_body_bytes(mut self, max: u64) -> Self {
         self.max_full_body_bytes = max;
         self

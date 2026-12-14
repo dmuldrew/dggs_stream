@@ -23,7 +23,7 @@ use proj_tokens::{fast_path_accepts, parse_opt_f64};
 pub use tm::TmCertificate;
 
 use crate::error::{DggsStreamError, Result};
-use crate::raster::http_range::RemoteSourceFactory;
+use crate::io::http_range::RemoteSourceFactory;
 use proj4rs::proj::Proj;
 
 const WGS84_A: f64 = 6378137.0; // WGS84 semi-major axis in meters

@@ -665,7 +665,7 @@ fn codecs(c: &mut Criterion) {
 
 fn remote(c: &mut Criterion) {
     use dggs_stream_core::aggregator::multi_horizon::multiband::Bands;
-    use dggs_stream_core::raster::http_range::DEFAULT_BLOCK_SIZE;
+    use dggs_stream_core::io::http_range::DEFAULT_BLOCK_SIZE;
     use dggs_stream_core::raster::remote_prefetch::{
         coalesce_chunk_ranges, ChunkLocation, DEFAULT_MAX_COALESCE_BYTES, DEFAULT_MAX_COALESCE_GAP,
     };

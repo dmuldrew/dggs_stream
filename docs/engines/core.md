@@ -567,7 +567,7 @@ By default local paths are memory-mapped and remote URLs use the built-in HTTP/S
 client (`http(s)://` and `s3://`; any other `scheme://` path counts as remote but is
 rejected by that client). An engine can supply its own byte source instead:
 
-- Implement `raster::http_range::RemoteTransport` (`fetch_range(start, end, expected_total)`
+- Implement `io::http_range::RemoteTransport` (`fetch_range(start, end, expected_total)`
   returning exactly those bytes, and `probe(initial_len)` reporting the total size). It must
   be safe to call from several threads, because prefetch and decode workers share it.
 - Wrap a closure that opens one in `RemoteSourceFactory::new(|path| ...)`, building the
