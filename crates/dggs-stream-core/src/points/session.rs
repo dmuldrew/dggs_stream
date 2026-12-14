@@ -28,7 +28,7 @@ pub(super) trait SessionStore: Send {
     /// mode: points with their `time`.
     fn push(&mut self, batch: &RecordBatch) -> Result<()>;
     /// Close the sessions ending (last point plus the gap) at or before `limit`.
-    fn close(&mut self, limit: i64);
+    fn close(&mut self, limit: i128);
     /// Take the closed sessions passing `min_count`, sorted by start, resolution and cell,
     /// as batches of about [`EMIT_ROWS`] cells (`projection` of the cell columns).
     fn take_closed(&mut self, projection: Option<&[usize]>) -> Result<VecDeque<SessionBatch>>;
@@ -66,7 +66,7 @@ struct Session<A> {
 struct SessionCells<A> {
     windows: EventTimeWindows,
     /// Each cell's open sessions by (slot, cell id), sorted by time.
-    open: HashMap<(usize, u64), Vec<Session<A>>>,
+    open: HashMap<(usize, u64), VecDeque<Session<A>>>,
     /// `(last, slot, cell, first)` of every open session, so the oldest close first.
     closing: BTreeSet<(i64, usize, u64, i64)>,
     /// `(slot, cell, first, last, accumulator)` of the sessions closed and not yet taken.
@@ -94,8 +94,8 @@ impl<A: PointAcc> SessionCells<A> {
         let list = self.open.entry((slot, cell)).or_default();
         // The first session not ending a gap or more before `t`: the only one `t` can join
         // from the left, and since sessions are a gap apart, the one it joins if any.
-        let j = list.partition_point(|s| s.last.saturating_add(gap) <= t);
-        if j == list.len() || list[j].first.saturating_sub(gap) >= t {
+        let j = list.partition_point(|s| i128::from(s.last) + i128::from(gap) <= i128::from(t));
+        if j == list.len() || i128::from(list[j].first) - i128::from(gap) >= i128::from(t) {
             let mut acc = fresh();
             add(&mut acc);
             list.insert(
@@ -118,8 +118,10 @@ impl<A: PointAcc> SessionCells<A> {
         session.last = session.last.max(t);
         add(&mut session.acc);
         // A point between two sessions within a gap of both joins them.
-        while j + 1 < list.len() && list[j + 1].first < list[j].last.saturating_add(gap) {
-            let next = list.remove(j + 1);
+        while j + 1 < list.len()
+            && i128::from(list[j + 1].first) < i128::from(list[j].last) + i128::from(gap)
+        {
+            let next = list.remove(j + 1).expect("next session exists");
             self.closing.remove(&(next.last, slot, cell, next.first));
             let session = &mut list[j];
             session.acc.merge(&next.acc);
@@ -130,9 +132,9 @@ impl<A: PointAcc> SessionCells<A> {
             .insert((list[j].last, slot, cell, list[j].first));
     }
 
-    fn close(&mut self, limit: i64) {
+    fn close(&mut self, limit: i128) {
         while let Some(&(last, slot, cell, first)) = self.closing.first() {
-            if self.windows.end_of(last) > limit {
+            if self.windows.exclusive_end(last) > limit {
                 break;
             }
             self.closing.pop_first();
@@ -140,11 +142,11 @@ impl<A: PointAcc> SessionCells<A> {
                 .open
                 .get_mut(&(slot, cell))
                 .expect("a closing session is open");
-            let k = list
-                .iter()
-                .position(|s| s.first == first)
+            // Disjoint sessions are ordered by both first and last tick.
+            let session = list
+                .pop_front()
                 .expect("a closing session is in its cell's list");
-            let session = list.remove(k);
+            debug_assert_eq!(session.first, first);
             if list.is_empty() {
                 self.open.remove(&(slot, cell));
             }
@@ -264,7 +266,7 @@ impl<A: PointAcc> SessionStore for Sessions<A> {
         Ok(())
     }
 
-    fn close(&mut self, limit: i64) {
+    fn close(&mut self, limit: i128) {
         self.cells.close(limit);
     }
 

@@ -586,7 +586,11 @@ aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` f
 - **Output.** `window_start` and `window_end` (int64 for integer times, or the input timestamp type
   including its unit and time zone) come before the usual columns. Windows come out in time
   order, each sorted by resolution and cell id; `windows` in the metadata counts them.
-  `columns` can name the window columns, in any position.
+  `columns` can name the window columns, in any position. At the limits of signed 64-bit
+  time, output bounds are clipped to the representable range. A window ending beyond
+  the last tick closes at end of input. An overlapping sliding window that starts
+  before the first representable tick raises an error only if it is still open when
+  the point arrives. The watermark excludes expired windows before this check.
 - **Units.** For timestamps, `window` and `allowed_lateness` are seconds, converted
   exactly from the decimal as written (`0.1` is 100 ms); a window must be a whole number
   of the column's ticks, and a lateness is rounded up to one. For integer times (epoch
