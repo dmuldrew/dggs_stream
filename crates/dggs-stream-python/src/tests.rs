@@ -124,3 +124,61 @@ fn test_py_h3_to_wkb_fits_odd_res_pentagon() {
         0
     );
 }
+
+#[test]
+fn merge_config_matches_a_scan_config_without_a_raster() {
+    use crate::ffi::args::{build_merge_config, build_py_scan_config_v2};
+    let columns = CString::new("h3_index,count,partial_state").unwrap();
+    let option_sets = [
+        None,
+        Some(r#"{"grid":"s2","min_count":2,"quantiles":"p50,p90","decimals":3}"#),
+        Some(r#"{"min_mean":1.5,"max_mean":9,"nodata_policy":"emit"}"#),
+        Some(r#"{"min_majority_fraction":0.5,"remap":"1:2"}"#),
+        Some(r#"{"quantiles":"p50","categorical":true}"#),
+        Some(r#"{"workers":0}"#),
+        Some(r#"{"unknown":1}"#),
+        Some("not json"),
+    ];
+    for categorical in [false, true] {
+        for options in option_sets {
+            let options = options.map(|o| CString::new(o).unwrap());
+            let options_ptr = options.as_ref().map_or(ptr::null(), |o| o.as_ptr());
+            for cols in [ptr::null(), columns.as_ptr()] {
+                // SAFETY: every pointer is null or a live CString.
+                let (merge, scan) = unsafe {
+                    (
+                        build_merge_config(categorical, cols, options_ptr),
+                        build_py_scan_config_v2(
+                            c"merge".as_ptr(),
+                            ptr::null(),
+                            i32::from(categorical),
+                            ptr::null(),
+                            ptr::null(),
+                            0,
+                            0.0,
+                            ptr::null(),
+                            cols,
+                            -1,
+                            options_ptr,
+                        ),
+                    )
+                };
+                let show = |r: &dggs_stream_core::error::Result<PyScanConfig>| match r {
+                    Ok(cfg) => format!(
+                        "{:?}",
+                        PyScanConfig {
+                            path: String::new(),
+                            ..cfg.clone()
+                        }
+                    ),
+                    Err(e) => format!("error: {e}"),
+                };
+                assert_eq!(
+                    show(&merge),
+                    show(&scan),
+                    "categorical {categorical}, options {options:?}"
+                );
+            }
+        }
+    }
+}

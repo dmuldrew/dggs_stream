@@ -11,7 +11,7 @@ use dggs_stream_core::columnar::{
 };
 
 use crate::config::PyScanConfig;
-use crate::ffi::args::{build_py_scan_config_v2, kind_options, placeholder_partition};
+use crate::ffi::args::{build_merge_config, kind_options, placeholder_partition};
 use crate::ffi::v2::{
     batch_reader_from_config, dggs_stream_py_create_arrow_schema_v2,
     dggs_stream_py_plan_partitions_v2, with_scan_config, PartitionRequirement,
@@ -240,27 +240,14 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             };
             let merge_categorical = given_categorical.unwrap_or(inferred_categorical);
             let merge_ground_area = given_ground_area.unwrap_or(inferred_ground_area);
-            let effective_categorical = c_int::from(merge_categorical);
-            let mut cfg = build_py_scan_config_v2(
-                c"merge".as_ptr(),
-                ptr::null(),
-                effective_categorical,
-                ptr::null(),
-                ptr::null(),
-                0,
-                0.0,
-                ptr::null(),
-                columns,
-                -1,
-                options,
-            )?;
+            let mut cfg = build_merge_config(merge_categorical, columns, options)?;
             cfg.ground_area = merge_ground_area;
             // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
             // (always appended by those scans) is accepted rather than unknown.
-            let projection = PyRasterScanner::new(PyScanConfig {
+            let projection = PyScanConfig {
                 partition: Some(placeholder_partition()),
                 ..cfg.clone()
-            })
+            }
             .resolve_projection()?;
             let mut config = MultiResolutionConfig::new(cfg.resolutions.clone());
             cfg.apply_cell_options(&mut config);
