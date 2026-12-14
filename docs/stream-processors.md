@@ -92,6 +92,11 @@ GROUP BY window_start, window_end, resolution, cell
 fraction-weighted mean its `mean`. The fractions of each point sum to 1 per resolution,
 so totals are conserved.
 
+> Note: `spread_sql` is a **low-rate reference example** (~3,000 pings/s) because PyFlink
+> has no vectorized table function. For high-throughput accuracy spread, use
+> [High-Throughput Flink: Native JVM Operators via JNI](#high-throughput-flink-native-jvm-operators-via-jni)
+> or [`kafka_sharded.py`](../examples/streaming/kafka_sharded.py).
+
 ### 3. Sketch Statistics: Partial States
 
 Flink cannot merge quantiles, standard deviations or class distributions itself, and a
@@ -106,7 +111,11 @@ pings ─key by device shard─▶ tumbling window ─▶ points_to_cells(partia
 ```
 
 `partial_quantiles` in [`pyflink_cells.py`](../examples/streaming/pyflink_cells.py)
-implements this with two `ProcessWindowFunction`s. A window's output records are stamped
+implements this with two `ProcessWindowFunction`s as a **low-rate reference example**
+(~1,200–2,000 pings/s; PyFlink DataStream does not scale across cores). For production
+Flink throughput, use `DggsFlinkJobs.twoStageBatched` in
+[High-Throughput Flink: Native JVM Operators via JNI](#high-throughput-flink-native-jvm-operators-via-jni).
+A window's output records are stamped
 with the window's last millisecond, so the second, identical tumbling window collects every
 shard's partials of a cell. Pass `merge_partials` the same `quantiles` as the partial run.
 Apply filters such as `min_count` (a k-anonymity threshold) only at the merge: a cell too
@@ -725,4 +734,7 @@ runs at `p=1,4,10` for `two-stage`. Single runs.
   more than 1 GiB of states.
 - **Testing.** `test_streaming_examples.py` runs in CI. `test_pyflink_example.py` runs the
   three Flink jobs on a local mini-cluster and is skipped unless `apache-flink` (and Java)
-  are installed; it was last run with PyFlink 2.3.1 and Java 21.
+  are installed; it was last run with PyFlink 2.3.1 and Java 21. The `flink-java` job in
+  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) compiles `dggs_flink_jni.c`
+  against `libdggs_stream_python.so` and runs `examples/flink-java`'s Maven test suite
+  whenever `examples/flink-java` or the Rust C ABI changes.

@@ -8,13 +8,18 @@ aggregation, and enrichment:
 
 1. `plain_sql`: one cell per point. A scalar UDF gives the cell; Flink SQL's window
    aggregation does the rest (COUNT, AVG, ...).
-2. `spread_sql`: GPS accuracy. A table function returns `point_shares`' (resolution, cell,
-   fraction) rows per point, and the window aggregation sums `fraction` (and
-   `fraction * value`). Each point still counts once in total.
-3. `partial_quantiles`: quantiles and other sketch statistics. A window function runs
-   `points_to_cells(partial=True)` on each key's points in a window; a second window,
-   keyed by a hash of the cell, merges each key's partials in one `merge_partials`
-   call. Results equal a batch run over each window's points.
+2. `spread_sql`: GPS accuracy (low-rate reference example). A row-at-a-time table function
+   returns `point_shares`' (resolution, cell, fraction) rows per point, and the window
+   aggregation sums `fraction` (and `fraction * value`). Each point still counts once in
+   total. Because PyFlink has no vectorized table function, high-throughput workloads should
+   use `examples/flink-java` (or `kafka_sharded.py` without Flink).
+3. `partial_quantiles`: quantiles and other sketch statistics (low-rate reference example).
+   A window function runs `points_to_cells(partial=True)` on each key's points in a
+   window; a second window, keyed by a hash of the cell, merges each key's partials in one
+   `merge_partials` call. Results equal a batch run over each window's points. Because
+   PyFlink DataStream crosses JVM ↔ Python Beam gRPC per record and does not scale across
+   cores, high-throughput Flink workloads should use `DggsFlinkJobs.twoStageBatched` in
+   `examples/flink-java` (or `kafka_sharded.py` without Flink).
 
 `enrich_sql` tags each ping with a statistic of its cell from a raster scan's output
 (`CellLookup` in a vectorized UDF), weighting pings with an accuracy radius over cells.
@@ -168,7 +173,12 @@ def plain_sql(t_env: StreamTableEnvironment, resolution: int = 9):
 
 
 def spread_sql(t_env: StreamTableEnvironment, resolutions: Sequence[int] = (7, 9)):
-    """Level 2: points spread over their accuracy radius, weighted sums per cell."""
+    """
+    Level 2 (low-rate reference example): points spread over their accuracy radius,
+    weighted sums per cell. Runs row-at-a-time (~3,000 pings/s) because PyFlink has no
+    vectorized table function; for high-throughput Flink workloads see `examples/flink-java`
+    (or `kafka_sharded.py` without Flink).
+    """
     t_env.create_temporary_function("cell_shares", cell_shares(resolutions))
     t_env.execute_sql(
         """
@@ -326,10 +336,15 @@ RESULT_TYPE = Types.ROW_NAMED(
 def partial_quantiles(pings, resolutions: Sequence[int] = (7, 9), shards: int = 4,
                       window_minutes: int = 1, merge_shards: int = 32):
     """
-    Level 3: per-window cell statistics with quantiles. `pings` is a DataStream of
-    PING_TYPE rows (ts in epoch milliseconds). Points are pre-aggregated per shard of
-    devices, so no task sees a whole window; the partials are then merged per
+    Level 3 (low-rate reference example): per-window cell statistics with quantiles. `pings`
+    is a DataStream of PING_TYPE rows (ts in epoch milliseconds). Points are pre-aggregated
+    per shard of devices, so no task sees a whole window; the partials are then merged per
     (window, merge shard), a hash of the cell, so each merge call takes many cells.
+
+    PyFlink DataStream crosses JVM ↔ Python Beam gRPC per record (~1,200–2,000 pings/s and
+    regresses past `p=4`); for production Flink throughput, use
+    `DggsFlinkJobs.twoStageBatched` in `examples/flink-java` (or `kafka_sharded.py` without
+    Flink).
 
     Each extra device shard splits a cell's points over more partial rows, so keep
     `shards` near the number of tasks. `merge_shards` bounds the merge stage's
