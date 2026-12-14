@@ -132,6 +132,19 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 
 ---
 
+### Point Events — [`points.rs`](../crates/dggs-stream-core/src/points.rs), [`points/`](../crates/dggs-stream-core/src/points), [`cells.rs`](../crates/dggs-stream-core/src/cells.rs)
+
+Points, and the pings of live feeds, aggregated onto cells. Points are read from a `ChunkSource` (`source.rs`: `PointBatches`, or `EventTimeBatches` with a watermark), indexed into weighted shares of cells, and added to a cell store.
+
+| File | Responsibility |
+| :--- | :--- |
+| [`cells.rs`](../crates/dggs-stream-core/src/cells.rs) | `CellStore` (crate-private): the open cells of a scan in slots keyed by (time bin, resolution), each a `ShardedResolutionMap` with its own `SpillRuns`, under one memory budget. Past half of it the largest slots, of whichever bins, spill to sorted runs until the maps take a quarter of it. Cells leave by key (a south-latitude bound passing them, for sources sorted north to south) or by bin (every slot of the bins up to a limit, read out in cell-id order and merged from disk if spilled). A scan without time uses bin 0; meant for any source whose samples become weighted shares of cells. |
+| [`points.rs`](../crates/dggs-stream-core/src/points.rs) | `PointsConfig`, `PointAggregator`: validation, indexing (with accuracy spreads) in parallel windows of shares, then updates in input order to the cell store; output batches (`partial_state` too). |
+| [`points/windowed.rs`](../crates/dggs-stream-core/src/points/windowed.rs) | `WindowedPointAggregator`: tumbling and sliding event-time windows. One cell store holds every open window, binned by window start, so the open windows share the budget; windows whose end the watermark passes are read out in time order with `window_start` and `window_end`. |
+| [`points/session.rs`](../crates/dggs-stream-core/src/points/session.rs) | Session windows per cell, in memory. |
+
+---
+
 ### [`dggs-stream-core/src/aggregator/`](../crates/dggs-stream-core/src/aggregator) — Statistical Accumulation & Scanline Horizon Engine
 
 #### Core Accumulation & Pixel Processing
