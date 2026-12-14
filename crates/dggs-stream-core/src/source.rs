@@ -190,13 +190,23 @@ pub enum WindowKind {
     Session { gap: i64 },
 }
 
+/// An `allowed_lateness` that never closes a window before the input ends: for input in no
+/// time order, such as a historical file, every window stays open (spilling past its
+/// share of the budget) and no point is late.
+pub const UNBOUNDED_LATENESS: i64 = i64::MAX;
+
+/// The default [`EventTimeBatches::max_late_fraction`]: a run in which more than half of
+/// the timed points were late fails rather than return the rest.
+pub const DEFAULT_MAX_LATE_FRACTION: f64 = 0.5;
+
 /// Event-time windows over a stream of point batches: tumbling, sliding, or sessions per
 /// cell ([`WindowKind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTimeWindows {
     pub kind: WindowKind,
     /// How far the watermark trails the latest time read, in ticks: points out of order by
-    /// up to this much are never late.
+    /// up to this much are never late. [`UNBOUNDED_LATENESS`] keeps every window open until
+    /// the input ends.
     pub allowed_lateness: i64,
 }
 
@@ -363,6 +373,9 @@ pub struct EventTimeBatches<I> {
     ended: bool,
     late: u64,
     untimed: u64,
+    /// Points with a time judged so far, late ones included.
+    timed: u64,
+    max_late_fraction: f64,
 }
 
 impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
@@ -376,7 +389,41 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
             ended: false,
             late: 0,
             untimed: 0,
+            timed: 0,
+            max_late_fraction: DEFAULT_MAX_LATE_FRACTION,
         }
+    }
+
+    /// Fail at the end of the input if more than `fraction` of the timed points were late
+    /// (default [`DEFAULT_MAX_LATE_FRACTION`]). So many late points mean the input is far
+    /// from time order, and the windows emitted would miss most of it. `1` accepts any
+    /// number of late points.
+    pub fn with_max_late_fraction(mut self, fraction: f64) -> Result<Self> {
+        if !(0.0..=1.0).contains(&fraction) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "max_late_fraction must be between 0 and 1, got {fraction}"
+            )));
+        }
+        self.max_late_fraction = fraction;
+        Ok(self)
+    }
+
+    /// The error for a run whose late points exceed [`Self::with_max_late_fraction`].
+    fn check_late(&self) -> Result<()> {
+        if self.late == 0 || self.late as f64 <= self.max_late_fraction * self.timed as f64 {
+            return Ok(());
+        }
+        Err(DggsStreamError::InvalidParameter(format!(
+            "{} of {} timed points ({:.1}%) arrived after their windows had closed and were \
+             dropped, more than max_late_fraction ({}) allows: the input is far from time \
+             order. Sort it by time, raise allowed_lateness to cover how far out of order it \
+             is, or make allowed_lateness unbounded to keep every window open until the input \
+             ends (for historical data). Set max_late_fraction to 1 to accept the drops.",
+            self.late,
+            self.timed,
+            100.0 * self.late as f64 / self.timed as f64,
+            self.max_late_fraction
+        )))
     }
 
     pub fn windows(&self) -> EventTimeWindows {
@@ -424,6 +471,7 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                 Some(batch) => (batch, 0),
                 None => {
                     self.ended = true;
+                    self.check_late()?;
                     return Ok(None);
                 }
             },
@@ -487,6 +535,8 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                     held = held.saturating_add(windows);
                 }
             }
+            // Judged now: a point deferred to the next chunk above is counted there.
+            self.timed += 1;
             if keep.len() == before {
                 self.late += 1;
                 continue;

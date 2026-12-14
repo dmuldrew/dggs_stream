@@ -12,7 +12,10 @@ use dggs_stream_core::points::{
     PointsConfig, WindowedPointAggregator, MAX_ACCURACY_SAMPLES,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
-use dggs_stream_core::source::{EventTimeBatches, EventTimeWindows, PointBatches, PointOrder};
+use dggs_stream_core::source::{
+    EventTimeBatches, EventTimeWindows, PointBatches, PointOrder, DEFAULT_MAX_LATE_FRACTION,
+    UNBOUNDED_LATENESS,
+};
 use dggs_stream_core::GridKind;
 use serde_json::Value;
 
@@ -30,6 +33,8 @@ struct PointOptions {
     /// Event-time windows (tumbling, sliding or sessions), read from an Int64 `time`
     /// column.
     windows: Option<EventTimeWindows>,
+    /// With windows: fail when more than this fraction of the timed points are late.
+    max_late_fraction: f64,
 }
 
 /// Options `points_to_cells` takes.
@@ -48,6 +53,7 @@ const SCAN_OPTIONS: &[&str] = &[
     "aggregation_budget_mb",
     "window",
     "allowed_lateness",
+    "max_late_fraction",
     "slide",
     "session_gap",
 ];
@@ -188,12 +194,32 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
                 .ok_or_else(|| invalid(format!("'{key}' must be an integer number of time units"))),
         }
     };
-    let lateness = ticks("allowed_lateness")?;
+    // An integer number of time units, or "unbounded": every window open until the end.
+    let lateness = match obj.get("allowed_lateness") {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("unbounded") => Some(UNBOUNDED_LATENESS),
+        _ => ticks("allowed_lateness")?,
+    };
+    let max_late_fraction = match obj.get("max_late_fraction") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_f64() {
+            Some(f) if (0.0..=1.0).contains(&f) => Some(f),
+            _ => {
+                return Err(invalid(
+                    "'max_late_fraction' must be a number between 0 and 1",
+                ))
+            }
+        },
+    };
     let windows = match (ticks("window")?, ticks("slide")?, ticks("session_gap")?) {
         (None, None, None) => {
             if lateness.is_some() {
                 return Err(invalid(
                     "'allowed_lateness' needs 'window' or 'session_gap'",
+                ));
+            }
+            if max_late_fraction.is_some() {
+                return Err(invalid(
+                    "'max_late_fraction' needs 'window' or 'session_gap'",
                 ));
             }
             None
@@ -225,6 +251,7 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
         order,
         columns,
         windows,
+        max_late_fraction: max_late_fraction.unwrap_or(DEFAULT_MAX_LATE_FRACTION),
     })
 }
 
@@ -332,6 +359,7 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
                 order,
                 columns,
                 windows,
+                max_late_fraction,
             } = parse_options(options.as_deref())?;
             let windowed = match windows {
                 Some(windows) => Some((
@@ -360,7 +388,8 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
             let (scan, schema) = match windowed {
                 Some((aggregator, windows)) => {
                     let schema = aggregator.output_schema(projection.as_deref())?;
-                    let source = EventTimeBatches::new(owned.into_batches()?, windows);
+                    let source = EventTimeBatches::new(owned.into_batches()?, windows)
+                        .with_max_late_fraction(max_late_fraction)?;
                     (Scan::Windowed { aggregator, source }, schema)
                 }
                 None => {
