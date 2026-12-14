@@ -5,16 +5,12 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
-use dggs_stream_core::aggregator::{NodataPolicy, SamplingPattern};
-use dggs_stream_core::columnar::ground_area::{
-    categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
-};
+use dggs_stream_core::columnar::ground_area::GroundAreaBatchReader;
 use dggs_stream_core::columnar::json::batches_to_columnar_json;
-use dggs_stream_core::columnar::multiband::{wide_schema, MultiBandBatchReader};
+use dggs_stream_core::columnar::multiband::MultiBandBatchReader;
 use dggs_stream_core::columnar::{
     partitioned_output_schema, ArrowArrayStream, ArrowSchema, CategoricalBatchReader,
     CategoricalFormat, ColumnSchema, ContinuousBatchReader, PartitionedBatchReader, RecordBatch,
-    PARTIAL_STATE_COLUMN,
 };
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
@@ -46,100 +42,11 @@ impl PyRasterScanner {
     }
 
     fn base_schema(&self) -> ColumnSchema {
-        let grid = self.config.grid;
-        if self.config.ground_area {
-            return if self.config.categorical {
-                categorical_ground_area_schema(grid, true)
-            } else {
-                ground_area_schema(grid, true)
-            };
-        }
-        if let Some(bands) = &self.config.bands {
-            return wide_schema(grid, bands, &self.config.quantiles);
-        }
-        let schema = if !self.config.categorical {
-            ColumnSchema::continuous_for(grid, &self.config.quantiles)
-        } else {
-            match self.config.format {
-                CategoricalFormat::Wide => ColumnSchema::categorical_wide_for(grid),
-                CategoricalFormat::Long => ColumnSchema::categorical_long_for(grid),
-            }
-        };
-        schema
-            .with_output_policy(&self.config.output)
-            .with_histogram(self.config.histogram.as_ref())
+        self.config.base_schema()
     }
 
     pub(crate) fn resolve_projection(&self) -> Result<Option<Vec<usize>>> {
-        let cfg = &self.config;
-        if cfg.ground_area
-            && ((cfg.categorical
-                && (cfg.format != CategoricalFormat::Wide || cfg.histogram.is_some()))
-                || cfg.bands.is_some()
-                || cfg.band != 1
-                || !cfg.quantiles.is_empty()
-                || cfg.spectral_formula.is_some()
-                || !matches!(
-                    cfg.transfer,
-                    TransferMode::AssignCenters | TransferMode::OVERLAY | TransferMode::Auto
-                )
-                || cfg.sampling != SamplingPattern::center()
-                || cfg.output.nodata != NodataPolicy::Omit)
-        {
-            return Err(DggsStreamError::InvalidParameter(
-                "ground_area requires a single-band center scan or weighted overlay with omitted NoData and no bands, formulas, quantiles, histograms, long categorical format or mass normalization".into(),
-            ));
-        }
-        if cfg.ground_area
-            && cfg.valid_coverage_threshold.is_some_and(|t| {
-                !matches!(cfg.transfer, TransferMode::OVERLAY | TransferMode::Auto)
-                    || !(0.0..=1.0).contains(&t)
-            })
-        {
-            return Err(DggsStreamError::InvalidParameter("ground_area valid_coverage_threshold requires weighted overlay and a fraction in [0, 1]".into()));
-        }
-        if cfg.ground_area
-            && cfg.partition.is_some()
-            && !matches!(
-                cfg.transfer,
-                TransferMode::AssignCenters | TransferMode::Auto
-            )
-        {
-            return Err(DggsStreamError::InvalidParameter(
-                "ground_area partitions require center assignment: ground-area overlay has no \
-                 partial states"
-                    .into(),
-            ));
-        }
-        if self.config.bands.is_some() && self.config.partition.is_some() {
-            return Err(DggsStreamError::InvalidParameter(
-                "bands cannot be combined with partitions".into(),
-            ));
-        }
-        let Some(cols) = &self.config.columns else {
-            return Ok(None);
-        };
-        if cols.is_empty() {
-            return Ok(None);
-        }
-        let base = self.base_schema();
-        let mut indices = Vec::with_capacity(cols.len());
-        // A partitioned scan appends `partial_state` itself, so the caller may list the
-        // output columns as they appear.
-        let partitioned = self.config.partition.is_some();
-        for name in cols
-            .iter()
-            .filter(|c| !(partitioned && *c == PARTIAL_STATE_COLUMN))
-        {
-            let idx = base.index_of(name).ok_or_else(|| {
-                DggsStreamError::InvalidParameter(format!(
-                    "Column '{}' not found in dggs_stream schema (grid '{}')",
-                    name, self.config.grid
-                ))
-            })?;
-            indices.push(idx);
-        }
-        Ok(Some(indices))
+        self.config.resolve_projection()
     }
 
     /// Return the output [`ColumnSchema`] (respecting `columns` projection).
