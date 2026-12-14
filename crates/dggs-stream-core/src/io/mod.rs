@@ -1,6 +1,6 @@
 //! Byte-level input shared by every reader: local paths and remote objects alike.
 //!
-//! Nothing here knows about a file format. [`http_range`] reads byte ranges of remote
+//! Nothing here knows about a file format. [`http_range`](crate::io::http_range) reads byte ranges of remote
 //! objects (HTTP, HTTPS and S3 URLs) with retries, consistency checks and a block cache;
 //! format readers (GeoTIFF today) and other remote inputs (NTv2 grid files, output
 //! staging) build on it.
