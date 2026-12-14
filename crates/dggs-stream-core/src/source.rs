@@ -287,17 +287,21 @@ impl EventTimeWindows {
 
     /// The starts of every window holding time `t`, earliest first; for sessions, `t`.
     pub fn starts_of(&self, t: i64) -> impl Iterator<Item = i64> {
+        self.exact_starts(t)
+            .map(|start| start.max(i128::from(i64::MIN)) as i64)
+    }
+
+    // Keep starts distinct below the first Int64 tick until lateness is decided.
+    fn exact_starts(&self, t: i64) -> impl Iterator<Item = i128> {
         let (size, slide) = self.span();
-        // Count by distance from the aligned start, avoiding t - size at MIN.
-        let last = self.start_of(t);
+        let offset = t.rem_euclid(slide);
+        let last = i128::from(t) - i128::from(offset);
         let count = if self.is_session() {
             1
         } else {
-            (size - 1 - t.rem_euclid(slide)) / slide + 1
+            (size - 1 - offset) / slide + 1
         };
-        (0..count)
-            .rev()
-            .map(move |k| last.saturating_sub(k * slide))
+        (0..count).rev().map(move |k| last - i128::from(k * slide))
     }
 
     /// The end (exclusive) of the window starting at `start`; for sessions, the end of a
@@ -499,22 +503,18 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                     break;
                 }
                 let (size, slide) = self.windows.span();
-                if t < i64::MIN + size && slide < size {
-                    let first =
-                        (i128::from(t) - i128::from(size)).div_euclid(i128::from(slide)) + 1;
-                    if first * i128::from(slide) < i128::from(i64::MIN) {
+                // The earliest open window determines whether any required start
+                // is unrepresentable. Closed windows never need an output key.
+                let open = self.windows.exact_starts(t).find(|&start| {
+                    watermark.is_none_or(|w| start + i128::from(size) > i128::from(w))
+                });
+                if let Some(start) = open {
+                    if slide < size && start < i128::from(i64::MIN) {
                         return Err(DggsStreamError::InvalidParameter(
                             "sliding window start precedes the minimum Int64 tick".into(),
                         ));
                     }
-                }
-                // A window is open unless it ended at or before the watermark of the points
-                // before this one; the first open one is enough, as later ones end later.
-                let open = self.windows.starts_of(t).find(|&start| {
-                    watermark.is_none_or(|w| self.windows.exclusive_end(start) > i128::from(w))
-                });
-                if let Some(start) = open {
-                    let (_, slide) = self.windows.span();
+                    let start = start.max(i128::from(i64::MIN)) as i64;
                     let windows = usize::try_from((self.windows.start_of(t) - start) / slide)
                         .map_or(usize::MAX, |n| n.saturating_add(1));
                     if held > 0 && held.saturating_add(windows) > self.chunk_rows {

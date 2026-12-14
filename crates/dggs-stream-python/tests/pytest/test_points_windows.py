@@ -277,3 +277,23 @@ def test_first_window_clips_start_but_keeps_epoch_alignment():
     assert out["window_end"].to_pylist() == [first + 8, first + 18]
     with pytest.raises(RuntimeError, match="minimum Int64 tick"):
         points_to_cells(table, 7, time="t", window=10, slide=2)
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_expired_sliding_starts_below_int64_are_ignored(batch_size):
+    first = -(2**63)
+
+    def scan(watermark):
+        table = pa.table({"lon": [0., 0.], "lat": [0., 0.], "t": [watermark, first]})
+        return points_to_cells(table, 7, time="t", window=10, slide=2, batch_size=batch_size)
+
+    late = scan(0)
+    assert late["window_start"].to_pylist() == [-8, -6, -4, -2, 0]
+    assert late["count"].to_pylist() == [1.] * 5
+    assert late.schema.metadata[b"late_points"] == b"1"
+
+    # The last unrepresentable start (first - 2) ends exactly at this watermark.
+    partial = scan(first + 8)
+    assert partial["window_start"].to_pylist() == list(range(first, first + 10, 2))
+    assert partial["count"].to_pylist() == [2., 1., 1., 1., 1.]
+    assert partial.schema.metadata[b"late_points"] == b"0"
