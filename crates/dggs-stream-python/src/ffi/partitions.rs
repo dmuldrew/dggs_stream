@@ -7,7 +7,7 @@ use std::ptr;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::{
-    merge_partial_batches_for, ArrowArrayStream, ArrowSchema, PartialScanKind,
+    partitioned::merge_partial_stream, ArrowArrayStream, ArrowSchema, PartialScanKind,
 };
 
 use crate::config::PyScanConfig;
@@ -205,11 +205,13 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             set_c_err(out_err, "input stream is NULL");
             return ptr::null_mut();
         }
-        let mut owned = ptr::read(input);
+        let owned = ptr::read(input);
         (*input).release = None;
         ffi_call("merge_partials", out_err, move || {
-            let (_, batches) = owned.collect_batches()?;
-            drop(owned);
+            let mut batches = owned
+                .into_batches()?
+                .filter(|batch| !matches!(batch, Ok(batch) if batch.num_rows == 0));
+            let first = batches.next().transpose()?;
             // `categorical` and `ground_area` are each true, false or not given: the C
             // argument's 1 gives `categorical = true`, and `options` can give either flag
             // either way. A flag not given is read from the states' headers (so key-only
@@ -228,7 +230,7 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 (false, given) => given,
             };
             let inferred = if given_categorical.is_none() || given_ground_area.is_none() {
-                PartialScanKind::of_batches(&batches)?
+                PartialScanKind::of_batches(first.as_slice())?
             } else {
                 None
             };
@@ -273,9 +275,22 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             } else {
                 PartialScanKind::Continuous
             };
-            let (schema, merged) = merge_partial_batches_for(
+            let batches = batches.map(|batch| {
+                let batch = batch?;
+                if let Some(expected) = inferred {
+                    if let Some(found) = PartialScanKind::of_batches(std::slice::from_ref(&batch))? {
+                        if found != expected {
+                            return Err(DggsStreamError::InvalidParameter(format!(
+                                "partial states of different scan kinds ({expected:?} and {found:?}) cannot be merged together"
+                            )));
+                        }
+                    }
+                }
+                Ok(batch)
+            });
+            let (schema, merged) = merge_partial_stream(
                 kind,
-                &batches,
+                first.into_iter().map(Ok).chain(batches),
                 &config,
                 projection.as_deref(),
                 cfg.batch_size,

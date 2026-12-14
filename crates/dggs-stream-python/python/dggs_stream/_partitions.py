@@ -181,7 +181,10 @@ def merge_partials(
         raise RuntimeError("merge_partials requires a newer dggs_stream native library")
     grid = _normalize_grid(grid)
     index_col = f"{grid}_index"
-    table = _as_pyarrow_table(partials)
+    keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}
+    # Native batches already in merge layout can cross the stream directly.
+    streaming = isinstance(partials, pa.RecordBatchReader) and partials.schema.equals(pa.schema(keys))
+    table = None if streaming else _as_pyarrow_table(partials)
     # A kind not given is recognised from the scan's columns (the input's, and those asked
     # for), and otherwise read from the partial states' headers by the native merge, which
     # cannot when there are no partial rows.
@@ -212,24 +215,26 @@ def merge_partials(
             "grid, ground_area, quantiles and filters in merge_partials require a newer "
             "dggs_stream native library"
         )
-    keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}
-    if table is None:
-        table = pa.table({name: pa.array([], type=t) for name, t in keys.items()})
-    missing = [name for name in keys if name not in table.column_names]
-    if missing:
-        raise ValueError(f"partial rows need the columns {list(keys)}; missing {missing}")
-    state = table.column(PARTIAL_STATE_COLUMN)
-    if state.null_count:
-        raise ValueError(
-            f"{state.null_count} rows have no {PARTIAL_STATE_COLUMN}: pass only partial rows "
-            "(rows without a state are already final)"
-        )
-    arrays = {}
-    for name, data_type in keys.items():
-        column = table.column(name)
-        signed_cell = name == index_col and column.type == pa.int64()
-        arrays[name] = column.cast(data_type, safe=not signed_cell)
-    narrow = pa.table(arrays).combine_chunks()
+    if streaming:
+        narrow = partials
+    else:
+        if table is None:
+            table = pa.table({name: pa.array([], type=t) for name, t in keys.items()})
+        missing = [name for name in keys if name not in table.column_names]
+        if missing:
+            raise ValueError(f"partial rows need the columns {list(keys)}; missing {missing}")
+        state = table.column(PARTIAL_STATE_COLUMN)
+        if state.null_count:
+            raise ValueError(
+                f"{state.null_count} rows have no {PARTIAL_STATE_COLUMN}: pass only partial rows "
+                "(rows without a state are already final)"
+            )
+        arrays = {}
+        for name, data_type in keys.items():
+            column = table.column(name)
+            signed_cell = name == index_col and column.type == pa.int64()
+            arrays[name] = column.cast(data_type, safe=not signed_cell)
+        narrow = pa.table(arrays).combine_chunks()
     capsule = narrow.__arrow_c_stream__()
     stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
     err = ctypes.c_void_p(0)

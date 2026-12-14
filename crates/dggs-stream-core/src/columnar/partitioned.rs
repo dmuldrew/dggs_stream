@@ -19,6 +19,7 @@
 //! [`PartialScanKind::GroundArea`]) or, categorical, over
 //! [`categorical_ground_area_schema`] (merge with [`PartialScanKind::GroundAreaCategorical`]).
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -618,6 +619,19 @@ pub fn merge_partial_batches_for(
     projection: Option<&[usize]>,
     batch_size: usize,
 ) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>)> {
+    merge_partial_stream(kind, batches.iter().map(Ok), config, projection, batch_size)
+}
+
+/// Merge a fallible batch stream, retaining accumulators only for distinct cells.
+/// Callers can bound that set by sending complete groups of cell keys together.
+pub fn merge_partial_stream<B: Borrow<RecordBatch>>(
+    kind: PartialScanKind,
+    batches: impl Iterator<Item = Result<B>>,
+    config: &MultiResolutionConfig,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>)> {
+    let mut batches = batches.filter(|b| !matches!(b, Ok(batch) if batch.borrow().num_rows == 0));
     let limit = config.aggregation_budget_bytes;
     let batch_size = batch_size.max(1);
     let null_state = || {
@@ -626,9 +640,11 @@ pub fn merge_partial_batches_for(
         ))
     };
     macro_rules! merge_all {
-        ($merger:expr) => {{
+        ($merger:expr, $input:expr) => {{
             let mut merger = $merger;
-            for batch in batches {
+            for batch in $input {
+                let batch = batch?;
+                let batch = batch.borrow();
                 let cols = partial_columns(batch)?;
                 for i in 0..batch.num_rows {
                     if cols.validity.is_some_and(|v| !v[i]) {
@@ -653,7 +669,7 @@ pub fn merge_partial_batches_for(
         };
         let schema = Arc::new(full.project(&projection)?);
         let records: Vec<GroundAreaCategoricalRecord> =
-            merge_all!(GroundAreaCategoricalKernel::partial_merger(config));
+            merge_all!(GroundAreaCategoricalKernel::partial_merger(config), batches);
         let policy = config.output_policy();
         let out = records
             .chunks(batch_size)
@@ -671,7 +687,8 @@ pub fn merge_partial_batches_for(
             None => (0..full.fields.len()).collect(),
         };
         let schema = Arc::new(full.project(&projection)?);
-        let records: Vec<GroundAreaRecord> = merge_all!(GroundAreaKernel::partial_merger(config));
+        let records: Vec<GroundAreaRecord> =
+            merge_all!(GroundAreaKernel::partial_merger(config), batches);
         let policy = config.output_policy();
         let out = records
             .chunks(batch_size)
@@ -690,7 +707,10 @@ pub fn merge_partial_batches_for(
             Some(p) => full.project(p)?,
             None => full,
         });
-        let records = merge_all!(MultiCategoricalHorizonStreamer::partial_merger(config));
+        let records = merge_all!(
+            MultiCategoricalHorizonStreamer::partial_merger(config),
+            batches
+        );
         let out = records
             .chunks(batch_size)
             .map(|chunk| {
@@ -714,15 +734,17 @@ pub fn merge_partial_batches_for(
         if !quantiles_projected(projection, config.quantiles.len()) {
             config.quantiles.clear();
         }
-        let first = batches
-            .iter()
-            .find(|b| b.num_rows > 0)
-            .map(partial_columns)
-            .transpose()?;
-        let records = if first.is_some_and(|c| OverlayPartial::is_encoded(&c.states[0])) {
+        let first_batch = batches.next().transpose()?;
+        let overlay = first_batch
+            .as_ref()
+            .map(|batch| partial_columns(batch.borrow()))
+            .transpose()?
+            .is_some_and(|cols| OverlayPartial::is_encoded(&cols.states[0]));
+        let batches = first_batch.into_iter().map(Ok).chain(batches);
+        let records = if overlay {
             merge_overlay(batches, &config)?
         } else {
-            merge_all!(MultiScanHorizonStreamer::partial_merger(&config))
+            merge_all!(MultiScanHorizonStreamer::partial_merger(&config), batches)
         };
         let out = records
             .chunks(batch_size)
@@ -740,13 +762,15 @@ pub fn merge_partial_batches_for(
     }
 }
 
-fn merge_overlay(
-    batches: &[RecordBatch],
+fn merge_overlay<B: Borrow<RecordBatch>>(
+    batches: impl Iterator<Item = Result<B>>,
     config: &MultiResolutionConfig,
 ) -> Result<Vec<MultiContinuousRecord>> {
     let mut cells = std::collections::BTreeMap::<(u8, u64), OverlayPartial>::new();
     let mut minimum = None;
     for batch in batches {
+        let batch = batch?;
+        let batch = batch.borrow();
         let cols = partial_columns(batch)?;
         for i in 0..batch.num_rows {
             if cols.validity.is_some_and(|v| !v[i]) {
