@@ -18,6 +18,8 @@ itself: tumbling event-time windows, a watermark that trails the latest time by
 the watermark passes it ([Event-time windows](polars-api-reference.md#event-time-windows)).
 The rest of this guide is for when a stream processor or a transactional consumer owns
 time and state.
+[Performance Options](#performance-options) compares the ways to run it, with measured
+throughput.
 
 Both examples below live in [`examples/streaming`](../examples/streaming) and are tested
 against a batch run over each window's points
@@ -135,8 +137,6 @@ Sizing the two stages:
   So use about one device shard per task. With cells this fine for the window, where most
   cells hold one point (resolution 11 here), skip stage 1: key the raw pings by cell
   shard and call `points_to_cells` once per (window, shard).
-  [`benchmark_pyflink_scaling.py`](../benchmarks/benchmark_pyflink_scaling.py) measures
-  this on your own resolutions and windows (`--parts shuffle`).
 
 ### High-Throughput Flink: Native JVM Operators via JNI
 
@@ -650,6 +650,61 @@ when you want multi-node scale-out without a JVM stream processor, and
 Flink cluster that owns stateful joins, tracks, or stays.
 [`benchmark_sharded_workers.py`](../benchmarks/benchmark_sharded_workers.py) measures how
 the two-tier worker pool scales across independent processes.
+
+## Performance Options
+
+The same windowed cell statistics can run in one process, in Kafka consumers, or in
+Flink. Each row below was measured on one 10-CPU, 7.7 GiB Linux container (Apple M1 Pro,
+aarch64) on 1,000,000 pings over an hour (unless the row says otherwise), with 1-minute
+tumbling windows, and checked against a single `points_to_cells` run on the same pings.
+Two jobs:
+
+- **plain**: one cell per ping at resolution 9; count and mean speed.
+- **spread**: GPS accuracy (15 m or 120 m) spread over cells at resolutions 7 and 9,
+  with p50 and p90 (the two-stage partial-state job).
+
+| Option | plain | spread + p50/p90 | Scales across | Pros | Cons |
+| --- | --- | --- | --- | --- | --- |
+| `points_to_cells(time=, window=)`, in process | 0.27 s in memory (Rust); 0.41 s from Arrow; 0.49–0.53 s with the NDJSON read | 3.38–3.66 s | cores (10 Rayon threads) | Fastest; no services; ~418 MiB peak PSS with the 1M-ping JSON read | One process; no exactly-once delivery or restart state; the caller feeds it |
+| `dggs-stream-cli points` (NDJSON file or stdin) | 0.63–0.69 s | 4.00 s | cores (10 Rayon threads) | Streams its input in 18–21 MiB peak PSS; tumbling, sliding (0.90 s) and session windows; no Python | Same limits as in process; a pipe, not a consumer |
+| [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py): one consumer, SQLite | 9.72 s | 14.73 s | cores, in one consumer | Exactly-once results (partials, offsets, watermarks and quarantine in one transaction); simple to run | One writer: throughput is bounded by one process and its SQLite store |
+| [`kafka_sharded.py`](../examples/streaming/kafka_sharded.py): two consumer groups, sharded merge | 17.51 s on 1 worker, 5.37 s on 4, 3.46 s on 8 (3.78 s on 10) | 47.60 s on 1 worker, 12.68 s on 4, 7.76 s on 8, 7.71 s on 10 | processes and machines (5.1× plain on 8 workers; 6.2× spread on 10) | Scales out without a JVM; exactly-once ingest (Kafka transactions); dead-letter topic; per-shard stores need no locks | Two topics and two consumer groups to operate; each shard's SQLite database must move with its shard; per-ping Python parsing makes one worker slower than in process |
+| PyFlink SQL + pandas UDF ([`plain_sql`](../examples/streaming/pyflink_cells.py)) | 7.77 s at `p=4` (scalar UDF: 9.68 s); 9.17 s at `p=10` (scalar: 11.06 s) | not available in SQL | Flink tasks (plateaus by `p=4`) | Flink owns time, state, checkpoints and joins; plain SQL | ~1.8 GiB peak PSS at `p=10` (1,038 MiB Python workers + 870 MiB JVM) against 418 MiB in process; 1–2 s job start-up; no quantiles |
+| PyFlink table function ([`spread_sql`](../examples/streaming/pyflink_cells.py)) | — | spread without quantiles: 50k pings in 16.68 s at `p=10` | Flink tasks | Accuracy spread in SQL | Row at a time (PyFlink has no vectorized table function): ~3,000 pings/s; ~1.8 GiB peak PSS at `p=10` |
+| PyFlink DataStream two-stage ([`partial_quantiles`](../examples/streaming/pyflink_cells.py)) | — | ~1,200–2,000 pings/s (20k pings: 10.00 s at `p=1`, 9.91 s at `p=4`, 16.77 s at `p=10`) | Flink tasks, in principle (regresses past `p=4`) | Quantiles and other sketches in Flink; merges whole shards of cells per call | Per-record Python transport dominates: no speed-up with parallelism on one machine, and adding workers past `p=4` slows it down |
+| [Flink Java + JNI](#high-throughput-flink-native-jvm-operators-via-jni) ([`examples/flink-java`](../examples/flink-java/README.md)): SQL scalar UDF; two-stage DataStream job | 3.18 s on 1 task, 2.04 s on 2, 2.08 s on 4, 2.53 s on 10 | 8.81 s on 1 task, 5.55 s on 4, 5.19 s on 8, 4.74 s on 10 | Flink tasks (1.6× for SQL at `p=2`; 1.9× for two-stage at `p=10` with a shared 10-thread Rayon pool, or 4.9× from 28.44 s to 5.78 s with `RAYON_NUM_THREADS=p`) | No Python workers: 3.8× PyFlink SQL for plain cells, and quantiles at ~211,000 pings/s against ~2,000; Flink owns state, checkpoints and joins | A JVM project plus a native library to build and ship per platform; the bridge jar must sit in `$FLINK_HOME/lib` to share one TaskManager; one Rayon pool per JVM, so tasks on one machine contend for the same cores |
+
+Choosing:
+
+- **Start in process.** If one machine keeps up with the feed and a replay after a crash
+  is acceptable, use `points_to_cells` or the CLI. For plain cells they are ~5–15× faster
+  than the distributed options on the same hardware. With accuracy spread and quantiles the
+  cell math dominates and the gap narrows (3.4–3.7 s in process, 4.74 s on 10-task Flink
+  Java + JNI, 7.71 s on 10 sharded Kafka workers).
+- **Exactly-once on one node:** `kafka_microbatch.py`.
+- **When one node cannot keep up:** `kafka_sharded.py`, which keeps scaling across worker
+  processes without a JVM.
+- **Already on Flink:** prefer the Java + JNI operators, which run the plain and
+  quantile jobs within 1.3–8× of in process. With PyFlink, use the SQL jobs for plain
+  cells and accuracy spread, and the two-stage DataStream job for quantiles only at low
+  rates, since it does not scale with parallelism there.
+
+Sources: all measured in the same 10-CPU, 7.7 GiB Linux `aarch64` container (Python
+3.12.3, PyFlink 2.3.1, OpenJDK 17.0.19). The NDJSON-read, CLI (`plain` / `sliding`), and
+PyFlink SQL figures are from [`benchmark_pyflink.py`](../benchmarks/benchmark_pyflink.py)
+at parallelism 10 with `--memory`, plus a `plain` run at parallelism 4 (job start-up
+included); CLI `spread + p50/p90` was measured on 1,000,000 pings with
+`dggs-stream-cli points -r 7,9 --value speed --accuracy acc --quantiles p50,p90 --window 60 --allowed-lateness 10`.
+The sharded rows and in-memory `points_to_cells` Python figures (10 Rayon threads) are
+from [`benchmark_sharded_workers.py`](../benchmarks/benchmark_sharded_workers.py)
+`--points 1000000 --workers 1,2,4,8,10` (one Rayon thread per worker); the micro-batch row
+from feeding `CellStore` batches of 10,000 records in process, so its time includes JSON
+parsing and SQLite commits but not the broker. The PyFlink two-stage row (`partial_quantiles`)
+was measured on 20,000 pings at `p=1,4,10` with `RAYON_NUM_THREADS=1`. The Flink Java row
+and native Rust in-memory reference times are from `examples/flink-java`'s
+`ScalingBenchmark --jobs sql,two-stage --points 1000000 --two-stage-points 1000000 --parallelism 1,2,4,8,10`
+(Flink 2.2 local mini-cluster, OpenJDK 17; job start-up included), plus `RAYON_NUM_THREADS=p`
+runs at `p=1,4,10` for `two-stage`. Single runs.
 
 ## Practical Notes
 
