@@ -580,9 +580,10 @@ aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` f
   any number of drops.
 - **Historical data in no time order.** `allowed_lateness=math.inf` keeps every window
   open until the input ends, so no point is late and each window holds all of its points,
-  whatever their order. Each window then spills past its share of `aggregation_budget_mb`;
-  on 1M shuffled pings this took 1.2–1.5× as long as a finite lateness covering the same
-  disorder, so use one if you know how far out of order the input can be.
+  whatever their order. The open windows share `aggregation_budget_mb`, past which the
+  largest spill to disk; on 1M shuffled pings this took about 1.15× as long as a finite
+  lateness covering the same disorder, so use one if you know how far out of order the
+  input can be.
 - **Output.** `window_start` and `window_end` (int64 for integer times, or the input timestamp type
   including its unit and time zone) come before the usual columns. Windows come out in time
   order, each sorted by resolution and cell id; `windows` in the metadata counts them.

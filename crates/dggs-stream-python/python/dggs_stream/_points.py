@@ -369,11 +369,11 @@ def points_to_cells(
     raises once the input ends rather than return windows missing most of it; pass 1 to
     accept any number of drops. For input in no time order, such as a historical file,
     pass `allowed_lateness=math.inf`: every window then stays open until the input ends
-    (spilling past its share of `aggregation_budget_mb`), and no point is late. If you
+    (the open windows spill past `aggregation_budget_mb`), and no point is late. If you
     know how far out of order the input can be, a finite `allowed_lateness` covering it
     is faster. A point with a null time is skipped. Windows come
     out in time order, each sorted by resolution and cell ID; `aggregation_budget_mb` is
-    shared by the windows open at once. `order` does not apply. With `partial=True`, merge
+    shared by the windows open at once, the largest spilling first. `order` does not apply. With `partial=True`, merge
     partial states per window (group by `window_start` too).
 
     `slide` (same units, at most `window`) makes the windows slide: one starts every

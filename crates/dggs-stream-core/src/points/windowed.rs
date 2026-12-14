@@ -1,20 +1,22 @@
 //! Point aggregation per event-time window, for live feeds: the consumer of
 //! [`EventTimeBatches`].
 //!
-//! With tumbling or sliding windows, each open window has its own [`PointAggregator`].
-//! After each batch the source's bound, the negated watermark, passes the keys of the
-//! windows that have ended ([`EventTimeWindows::key_of`]); those windows are finished and
-//! their cells emitted, with `window_start` and `window_end` columns, so memory holds only
-//! the windows still open. With session windows each cell keeps its own open sessions
+//! With tumbling or sliding windows, one [`PointAggregator`] holds every open window: its
+//! cell store keys cells by (window start, resolution), so all windows share one memory
+//! budget and the largest window's cells spill first. After each batch the source's bound,
+//! the negated watermark, passes the keys of the windows that have ended
+//! ([`EventTimeWindows::key_of`]); those windows are read out of the store and their cells
+//! emitted, with `window_start` and `window_end` columns, so memory holds only the windows
+//! still open. With session windows each cell keeps its own open sessions
 //! (see the `session` module), which close and are emitted the same way.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::session::{new_store, SessionStore};
 use super::{
-    placed_points, read_batch, Indexer, PointAggregator, Points, PointsConfig, Share, TIME_COLUMN,
-    WINDOW_COLUMN, WINDOW_END_COLUMN, WINDOW_SHARES,
+    placed_points, read_batch, Indexer, PointAggregator, Points, PointsConfig, Share, EMIT_ROWS,
+    TIME_COLUMN, WINDOW_COLUMN, WINDOW_END_COLUMN, WINDOW_SHARES,
 };
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
@@ -51,26 +53,23 @@ enum Pick {
 /// Points aggregated per event-time window: tumbling, sliding, or sessions per cell (see
 /// the module docs).
 pub struct WindowedPointAggregator {
-    /// Each window's configuration: the scan's, with the budget shared by the windows
-    /// that can be open at once.
+    /// The scan's configuration.
     config: PointsConfig,
     /// The configuration's resolutions sorted and deduplicated, and its spread pattern, as
     /// [`PointAggregator`] indexes them: shares are indexed here once for all windows.
     resolutions: Vec<u8>,
     pattern: Vec<(f64, f64)>,
     windows: EventTimeWindows,
-    open: BTreeMap<i64, PointAggregator>,
+    /// The cells of every open window, binned by window start.
+    cells: Box<PointAggregator>,
     /// Every window starting before this has been emitted (or is being emitted).
     closed_before: i64,
-    /// With session windows, every cell's sessions; `open` is then unused.
+    /// With session windows, every cell's sessions; `cells` is then unused.
     sessions: Option<Box<dyn SessionStore>>,
-    /// Batches of closed sessions not yet returned.
+    /// Batches of closed windows or sessions not yet returned.
     queued: VecDeque<RecordBatch>,
-    /// Counters of the windows already emitted.
     points: u64,
     skipped: u64,
-    spill_runs: u64,
-    spill_bytes: u64,
     windows_emitted: u64,
     /// Most cells open at once, across windows.
     peak_open: usize,
@@ -81,20 +80,18 @@ pub struct WindowedPointAggregator {
 
 impl WindowedPointAggregator {
     /// Aggregate per window of `windows`. `config.aggregation_budget_bytes` is shared by
-    /// the windows that can be open at once ([`EventTimeWindows::max_open`]), each getting
-    /// at least the 64 KiB per resolution a point scan needs. A sliding window aggregates
+    /// the open windows: past it, the largest window's cells of one resolution are
+    /// spilled to disk and merged back when the window closes. A sliding window aggregates
     /// each point once per window holding it. Sessions are held in memory, without
     /// spilling: one accumulator per open session of each cell.
-    pub fn new(mut config: PointsConfig, windows: EventTimeWindows) -> Result<Self> {
+    pub fn new(config: PointsConfig, windows: EventTimeWindows) -> Result<Self> {
         config.validate()?;
         let sessions = if windows.is_session() {
             Some(new_store(&config, windows)?)
         } else {
             None
         };
-        let floor = config.resolutions.len() * 64 * 1024;
-        config.aggregation_budget_bytes =
-            (config.aggregation_budget_bytes / windows.max_open().max(1)).max(floor);
+        let cells = Box::new(PointAggregator::new(config.clone())?);
         let mut resolutions = config.resolutions.clone();
         resolutions.sort_unstable();
         resolutions.dedup();
@@ -104,14 +101,12 @@ impl WindowedPointAggregator {
             pattern,
             config,
             windows,
-            open: BTreeMap::new(),
+            cells,
             closed_before: i64::MIN,
             sessions,
             queued: VecDeque::new(),
             points: 0,
             skipped: 0,
-            spill_runs: 0,
-            spill_bytes: 0,
             windows_emitted: 0,
             peak_open: 0,
             input_ended: false,
@@ -208,22 +203,12 @@ impl WindowedPointAggregator {
 
     /// Sorted runs written to disk so far.
     pub fn spill_run_count(&self) -> u64 {
-        self.spill_runs
-            + self
-                .open
-                .values()
-                .map(PointAggregator::spill_run_count)
-                .sum::<u64>()
+        self.cells.spill_run_count()
     }
 
     /// Bytes written to spill runs so far.
     pub fn spill_bytes_written(&self) -> u64 {
-        self.spill_bytes
-            + self
-                .open
-                .values()
-                .map(PointAggregator::spill_bytes_written)
-                .sum::<u64>()
+        self.cells.spill_bytes_written()
     }
 
     /// Windows emitted so far; with sessions, sessions closed (including those
@@ -238,7 +223,7 @@ impl WindowedPointAggregator {
     pub fn open_windows(&self) -> usize {
         match &self.sessions {
             Some(sessions) => sessions.open(),
-            None => self.open.range(self.closed_before..).count(),
+            None => self.cells.open_bins(),
         }
     }
 
@@ -361,7 +346,7 @@ impl WindowedPointAggregator {
         }
     }
 
-    /// Add a batch of [`EventTimeBatches`]: each point goes to its window's aggregator.
+    /// Add a batch of [`EventTimeBatches`]: each point goes to its windows' cells.
     fn push(&mut self, batch: &RecordBatch) -> Result<()> {
         let int = |name: &str| match batch.column_by_name(name) {
             Some(ColumnArray::Int64 { values, .. }) => Ok(values.as_slice()),
@@ -375,8 +360,7 @@ impl WindowedPointAggregator {
             self.add(points, rows, firsts, times)
         })?;
         self.skipped += dropped;
-        let open: usize = self.open.values().map(PointAggregator::cell_count).sum();
-        self.peak_open = self.peak_open.max(open);
+        self.peak_open = self.peak_open.max(self.cells.cell_count());
         Ok(())
     }
 
@@ -446,19 +430,13 @@ impl WindowedPointAggregator {
                 }
             }
             for (window_start, shares) in groups {
-                if window_start < self.closed_before && !self.open.contains_key(&window_start) {
+                if window_start < self.closed_before {
                     return Err(DggsStreamError::InvalidParameter(format!(
                         "a point of window {window_start} arrived after the window was \
                          emitted: the source broke its bound"
                     )));
                 }
-                let aggregator = match self.open.entry(window_start) {
-                    std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(v) => {
-                        v.insert(PointAggregator::new(self.config.clone())?)
-                    }
-                };
-                aggregator.apply_shares(&points, shares)?;
+                self.cells.apply_shares_in(window_start, &points, shares)?;
             }
             start = end;
         }
@@ -473,38 +451,40 @@ impl WindowedPointAggregator {
         }
     }
 
-    /// Emit the windows ending at or before `limit` ([`close_limit`]), in time order.
+    /// Emit the windows ending at or before `limit` ([`close_limit`]), in time order: a
+    /// batch of their cells, queueing the rest, or `None` once every such window has been
+    /// emitted.
     fn drain_closed(
         &mut self,
         limit: i64,
         picks: &[Pick],
         inner: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
-        while let Some(mut entry) = self.open.first_entry() {
-            let start = *entry.key();
-            if self.windows.end_of(start) > limit {
-                break;
+        let windows = self.windows;
+        loop {
+            if let Some(batch) = self.queued.pop_front() {
+                return Ok(Some(batch));
             }
-            let end = self.windows.end_of(start);
-            // Sliding windows overlap: only those starting up to this one are done.
-            self.closed_before = self.closed_before.max(start.saturating_add(1));
-            while let Some(cells) = entry.get_mut().next_output(&mut Ended, inner)? {
-                if cells.num_rows > 0 {
+            let Some(last) = self.cells.last_bin(|start| windows.end_of(start) <= limit) else {
+                return Ok(None);
+            };
+            // Sliding windows overlap: only those starting up to the last are done.
+            self.closed_before = self.closed_before.max(last.saturating_add(1));
+            let open = self.cells.open_bins();
+            self.cells.close_bins(last, EMIT_ROWS)?;
+            self.windows_emitted += (open - self.cells.open_bins()) as u64;
+            for (start, batches) in self.cells.take_completed_bins(inner)? {
+                let end = windows.end_of(start);
+                for cells in batches {
                     let rows = cells.num_rows;
-                    return Ok(Some(with_window(
-                        cells,
-                        picks,
-                        &vec![start; rows],
-                        &vec![end; rows],
-                    )?));
+                    if rows > 0 {
+                        let batch =
+                            with_window(cells, picks, &vec![start; rows], &vec![end; rows])?;
+                        self.queued.push_back(batch);
+                    }
                 }
             }
-            let aggregator = entry.remove();
-            self.spill_runs += aggregator.spill_run_count();
-            self.spill_bytes += aggregator.spill_bytes_written();
-            self.windows_emitted += 1;
         }
-        Ok(None)
     }
 }
 
@@ -572,6 +552,7 @@ mod tests {
     use crate::source::UNBOUNDED_LATENESS;
     use crate::source::{PointBatches, PointOrder};
     use std::cell::Cell;
+    use std::collections::BTreeMap;
     use std::rc::Rc;
 
     /// `(lon, lat, time, value)` rows as a point batch; a `None` time is null.
@@ -1133,7 +1114,7 @@ mod tests {
         let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
         let first = agg.next_output(&mut source, None).unwrap().unwrap();
         assert!(agg.spill_run_count() > 0);
-        assert!(agg.open.contains_key(&0));
+        assert_eq!(agg.open_windows(), 1);
         assert!(first.num_rows < rows.len());
         let mut total = first.num_rows;
         while let Some(batch) = agg.next_output(&mut source, None).unwrap() {
@@ -1331,5 +1312,51 @@ mod tests {
             assert_close(&out_of_order, &in_order);
             assert!(!in_order.is_empty());
         }
+    }
+
+    #[test]
+    fn open_windows_share_one_budget_and_spill_the_largest() {
+        // 200 windows, all open to the end: under a small budget they spill, and match a
+        // run whose budget holds them all.
+        let rows: Vec<_> = (0..20_000)
+            .map(|i| {
+                let t = i64::from(i % 200) * 60 + i64::from(i / 200 % 60);
+                (
+                    -120.0 + f64::from(i) * 0.0005,
+                    40.0,
+                    Some(t),
+                    f64::from(i % 7),
+                )
+            })
+            .collect();
+        let windows = EventTimeWindows::new(60, UNBOUNDED_LATENESS).unwrap();
+        let scan = |budget: usize| {
+            let mut source = EventTimeBatches::new(rows.chunks(1000).map(batch), windows);
+            let mut cfg = config();
+            cfg.aggregation_budget_bytes = budget;
+            let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+            let mut out = Vec::new();
+            agg.run(&mut source, None, |b| {
+                out.push(b);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(agg.windows_emitted(), 200);
+            assert_eq!(agg.open_windows(), 0);
+            (collect(&out), agg.spill_run_count())
+        };
+        let (small, spilled) = scan(256 * 1024);
+        let (large, none) = scan(1 << 30);
+        assert!(spilled > 0);
+        assert_eq!(none, 0);
+        assert_close(&small, &large);
+        assert_eq!(
+            small
+                .keys()
+                .map(|k| k.0)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            200
+        );
     }
 }

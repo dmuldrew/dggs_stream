@@ -191,8 +191,8 @@ pub enum WindowKind {
 }
 
 /// An `allowed_lateness` that never closes a window before the input ends: for input in no
-/// time order, such as a historical file, every window stays open (spilling past its
-/// share of the budget) and no point is late.
+/// time order, such as a historical file, every window stays open (the open windows share
+/// the budget, past which the largest spill to disk) and no point is late.
 pub const UNBOUNDED_LATENESS: i64 = i64::MAX;
 
 /// The default of [`EventTimeBatches::with_max_late_fraction`]: a run in which more than half of
