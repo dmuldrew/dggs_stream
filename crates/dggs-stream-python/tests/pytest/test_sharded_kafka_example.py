@@ -684,3 +684,62 @@ def test_kafka_merge_refuses_a_shard_without_its_history(tmp_path):
     finally:
         for future in admin.delete_topics([prefix]).values():
             future.result(20)
+
+
+def test_resuming_partition_holds_window_across_polls_and_restart(tmp_path, monkeypatch):
+    cfg = ks.ShardedConfig(source_partitions=2, merge_shards=1, idle_timeout_ms=50,
+                           window_ms=100, allowed_lateness_ms=0, resolutions=(9,),
+                           accuracy=None, max_record_bytes=2048)
+    worker = ks.IngestWorker(cfg)
+
+    def ping(partition, offset, ts):
+        row = dict(ts=ts, lon=1 + offset * 0.05, lat=1, speed=1)
+        return ks.Message(partition, offset, json.dumps(row).encode())
+
+    active = worker.process_batch([ping(0, 0, 101)]).envelopes_by_shard[0]
+    resumed = worker.process_batch([ping(1, i, 1) for i in range(20)]).envelopes_by_shard[0]
+    assert len(resumed) >= 3
+    frames = [ks.PartialMessage(0, i, f) for i, f in enumerate(active + resumed)]
+    path = str(tmp_path / "resume.db")
+    split = len(active) + 1
+    with ks.MergeShardStore(path, 0, cfg) as store:
+        store.process([], now_ms=0)
+        store.process(frames[:split], now_ms=100)
+        assert store.cells(0).num_rows == 0
+    with ks.MergeShardStore(path, 0, cfg) as store:
+        store.process(frames[split:], now_ms=200)
+        assert store.late_partials == 0
+        monkeypatch.setattr(ks, "_MERGE_BYTES", 1)
+        monkeypatch.setattr(ks, "_MERGE_KEYS", 3)
+        store.flush()
+        assert store.cells(0).num_rows == 20
+
+
+def test_oversized_single_state_fails_before_checkpoint(monkeypatch):
+    worker = ks.IngestWorker(ks.ShardedConfig(source_partitions=2, merge_shards=1))
+    messages = [ks.Message(0, 0, None), *make_messages(n=1, partitions=1)]
+    messages[1] = ks.Message(1, 0, messages[1].value)
+    monkeypatch.setattr(ks, "_ipc_stream", lambda table: b"x" * 1_000_000)
+    with pytest.raises(ValueError, match="max_record_bytes"):
+        worker.process_batch(messages)
+    assert worker.checkpoint_state(0)[0] is None
+    assert worker.checkpoint_state(1)[0] is None
+
+
+def test_disk_merge_keeps_repeated_keys_together(tmp_path, monkeypatch):
+    cfg = ks.ShardedConfig(source_partitions=1, merge_shards=1, accuracy=None)
+    worker = ks.IngestWorker(cfg)
+    monkeypatch.setattr(ks, "_MERGE_BYTES", 1)
+    monkeypatch.setattr(ks, "_MERGE_KEYS", 1)
+    messages = [
+        ks.Message(0, i, json.dumps(dict(ts=T0, lon=2, lat=48, speed=i, acc=None)).encode())
+        for i in range(10)
+    ]
+    with ks.MergeShardStore(str(tmp_path / "merge.sqlite"), 0, cfg) as store:
+        offset = 0
+        for message in messages:
+            frames = worker.process_batch([message]).envelopes_by_shard[0]
+            store.process([ks.PartialMessage(0, offset + j, f) for j, f in enumerate(frames)])
+            offset += len(frames)
+        store.flush()
+        assert_tables_match(store.cells(), batch_reference(messages, cfg))

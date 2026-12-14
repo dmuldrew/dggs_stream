@@ -626,6 +626,7 @@ pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=
    Give each concurrently running ingest worker its own stable `--transactional-id`.
    A shard slice larger than `max_record_bytes` (default 900 kB, under Kafka's 1 MB
    default record limit) is split into numbered pieces, each deduplicated on replay.
+   If one cell state alone exceeds the limit, ingest fails before committing the batch.
    Pings that cannot be parsed go to a dead-letter topic (`--quarantine-topic`, default
    `pings.quarantine`) in the same transaction, keyed `topic:partition:offset`, with the
    source and the reason in record headers.
@@ -633,9 +634,12 @@ pings (K partitions) ─▶ Tier 1: IngestWorker group (points_to_cells partial=
    `isolation.level="read_committed"`, opening one independent SQLite store per assigned
    merge shard (zero cross-shard locks). Because Kafka preserves order within each
    `(source_partition, merge_shard)` stream, a `WatermarkEnvelope` only reaches shard `s`
-   after all partials up to that source offset. Once the lowest non-flushed, non-idle
-   source partition watermark passes a window's end, shard `s` concatenates its staged
-   Arrow IPC blobs and merges them in one `merge_partials` call.
+   after all partials up to that source offset. A source with pending pieces stays active
+   until its watermark arrives, even across restarts. Once the lowest active source
+   watermark reaches a window's end, the shard streams its Arrow batches into the merger.
+   For windows above 16 MiB of staged IPC, SQLite groups partials by resolution and cell.
+   Each merge handles up to 8,192 distinct keys, keeping all contributions to a key together.
+   Allow temporary disk space for the window and its index.
    A shard's database holds its finished windows and the partials offset it has merged,
    so it must follow the shard: keep each `shard-<s>.sqlite` on storage that moves with
    the shard (a persistent volume per shard), or pin shards to hosts. Replaying the
