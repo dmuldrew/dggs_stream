@@ -272,6 +272,7 @@ impl WindowedPointAggregator {
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
         if let Some(batch) = self.queued.pop_front() {
+            self.finished = self.input_ended && self.queued.is_empty();
             return Ok(Some(batch));
         }
         if self.finished {
@@ -300,6 +301,7 @@ impl WindowedPointAggregator {
         if self.sessions.is_some() {
             return self.step_sessions(source, &picks, inner.as_deref());
         }
+        source.limit_window_chunks((self.config.aggregation_budget_bytes / 128).max(1024));
         loop {
             if let Some(batch) = self.drain_closed(close_limit(source), &picks, inner.as_deref())? {
                 self.emitted = true;
@@ -476,13 +478,13 @@ impl WindowedPointAggregator {
     /// Emit the windows ending at or before `limit` ([`close_limit`]), in time order.
     fn drain_closed(
         &mut self,
-        limit: i64,
+        limit: i128,
         picks: &[Pick],
         inner: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
         while let Some(mut entry) = self.open.first_entry() {
             let start = *entry.key();
-            if self.windows.end_of(start) > limit {
+            if self.windows.exclusive_end(start) > limit {
                 break;
             }
             let end = self.windows.end_of(start);
@@ -508,16 +510,12 @@ impl WindowedPointAggregator {
     }
 }
 
-/// Windows ending at or before this have closed: the source's watermark, `i64::MAX` once
-/// it has ended, `i64::MIN` before any point. This is the integer form of the source's
-/// bound (a window's key, its negated last tick, is above the negated watermark exactly
-/// when the window ends at or before the watermark), compared exactly: nanosecond times
-/// have more digits than an `f64`, so adjacent ticks can share one.
-fn close_limit<I: Iterator<Item = Result<RecordBatch>>>(source: &EventTimeBatches<I>) -> i64 {
+/// EOF also closes windows whose exclusive end lies beyond the last tick.
+fn close_limit<I: Iterator<Item = Result<RecordBatch>>>(source: &EventTimeBatches<I>) -> i128 {
     if source.ended() {
-        i64::MAX
+        i128::MAX
     } else {
-        source.watermark().unwrap_or(i64::MIN)
+        i128::from(source.watermark().unwrap_or(i64::MIN))
     }
 }
 

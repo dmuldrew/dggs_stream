@@ -249,3 +249,31 @@ def test_sliding_and_session_arguments_are_checked():
         points_to_cells(table, 8, time="t", window=60, slide=90)
     with pytest.raises(ValueError, match="whole number"):
         points_to_cells(table, 8, time="t", session_gap=0)
+
+
+@pytest.mark.parametrize("tick", [-(2**63), 2**63 - 1])
+@pytest.mark.parametrize("options", [{"window": 1}, {"session_gap": 1}])
+def test_extreme_ticks_preserve_repeated_points(tick, options):
+    table = pa.table({"lon": [0., 0.], "lat": [0., 0.], "t": [tick, tick]})
+    out = points_to_cells(table, 7, time="t", batch_size=1, **options)
+    assert out["count"].to_pylist() == [2.]
+    assert out.schema.metadata[b"late_points"] == b"0"
+
+
+def test_sparse_windows_drain_before_the_batch_ends():
+    n = 1000
+    table = pa.table({"lon": [0.] * n, "lat": [0.] * n, "t": range(n)})
+    with points_to_cells(table, 7, time="t", window=1, stream=True,
+                         aggregation_budget_mb=1) as reader:
+        assert reader.read_all().num_rows == n
+        assert reader.peak_cells <= 2
+
+
+def test_first_window_clips_start_but_keeps_epoch_alignment():
+    first = -(2**63)
+    table = pa.table({"lon": [0., 0.], "lat": [0., 0.], "t": [first, first + 8]})
+    out = points_to_cells(table, 7, time="t", window=10)
+    assert out["window_start"].to_pylist() == [first, first + 8]
+    assert out["window_end"].to_pylist() == [first + 8, first + 18]
+    with pytest.raises(RuntimeError, match="minimum Int64 tick"):
+        points_to_cells(table, 7, time="t", window=10, slide=2)
