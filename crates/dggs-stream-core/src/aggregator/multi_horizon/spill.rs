@@ -5,6 +5,8 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
 use std::path::Path;
 
+use tempfile::TempPath;
+
 use super::sharded_map::AccumulatorMerge;
 use crate::aggregator::{
     accumulator::ContinuousAccumulator, categorical::CategoricalAccumulator,
@@ -223,8 +225,16 @@ impl SpillAccumulator for CategoricalAccumulator {
     }
 }
 
+/// A run's bytes on disk.
+enum RunFile {
+    /// An anonymous temporary file, held open (and deleted once closed).
+    Open(File),
+    /// A named temporary file, closed until read; deleted when the path is dropped.
+    Closed(TempPath),
+}
+
 struct Run {
-    file: File,
+    file: RunFile,
     len: u64,
 }
 
@@ -232,16 +242,23 @@ struct SingleRunReader<A> {
     input: BufReader<File>,
     remaining: u64,
     limit: usize,
+    /// A closed run's path, deleted after `input` closes (declared after it).
+    _path: Option<TempPath>,
     _acc: PhantomData<A>,
 }
 
 impl<A: SpillAccumulator> SingleRunReader<A> {
-    fn new(mut run: Run, limit: usize) -> io::Result<Self> {
-        run.file.seek(SeekFrom::Start(0))?;
+    fn new(run: Run, limit: usize) -> io::Result<Self> {
+        let (mut file, path) = match run.file {
+            RunFile::Open(file) => (file, None),
+            RunFile::Closed(path) => (File::open(&path)?, Some(path)),
+        };
+        file.seek(SeekFrom::Start(0))?;
         Ok(Self {
-            input: BufReader::with_capacity(spill_buf_capacity(limit), run.file),
+            input: BufReader::with_capacity(spill_buf_capacity(limit), file),
             remaining: run.len,
             limit,
+            _path: path,
             _acc: PhantomData,
         })
     }
@@ -323,6 +340,8 @@ pub struct SpillRuns<A> {
     levels: Vec<Option<Run>>,
     limit: usize,
     directory: Option<std::path::PathBuf>,
+    /// Whether runs are closed between writing and reading ([`Self::with_closed_runs`]).
+    closed: bool,
     pub runs_written: u64,
     pub bytes_written: u64,
     _acc: PhantomData<A>,
@@ -333,22 +352,58 @@ impl<A: SpillAccumulator> SpillRuns<A> {
             levels: Vec::new(),
             limit,
             directory: directory.map(Path::to_owned),
+            closed: false,
             runs_written: 0,
             bytes_written: 0,
             _acc: PhantomData,
         }
     }
+    /// Keep each run in a named temporary file that is closed once written and reopened
+    /// only to be merged or read, instead of an anonymous file held open. A scan with
+    /// many sets of runs alive at once (a point scan's spilled windows, all open until
+    /// the input ends) then holds open files only for the runs it is reading, rather than
+    /// one or more for every set, which can exceed the process's file limit. A run's file
+    /// is deleted once read, or when its set is dropped; a process killed outright leaves
+    /// its files behind in the spill directory.
+    pub fn with_closed_runs(mut self) -> Self {
+        self.closed = true;
+        self
+    }
     pub fn has_spilled(&self) -> bool {
         self.runs_written != 0
     }
-    fn file(&self) -> io::Result<File> {
-        match &self.directory {
+    /// A new run's file, and its path if runs are closed.
+    fn file(&self) -> io::Result<(File, Option<TempPath>)> {
+        if self.closed {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".dggs-stream-spill-");
+            let named = match &self.directory {
+                Some(dir) => builder.tempfile_in(dir)?,
+                None => builder.tempfile()?,
+            };
+            let (file, path) = named.into_parts();
+            return Ok((file, Some(path)));
+        }
+        let file = match &self.directory {
             Some(dir) => tempfile::tempfile_in(dir),
             None => tempfile::tempfile(),
-        }
+        }?;
+        Ok((file, None))
+    }
+    /// A written run: closed if it has a path.
+    fn run(file: File, path: Option<TempPath>, len: u64) -> Run {
+        let file = match path {
+            Some(path) => {
+                drop(file);
+                RunFile::Closed(path)
+            }
+            None => RunFile::Open(file),
+        };
+        Run { file, len }
     }
     pub fn push_sorted(&mut self, records: impl IntoIterator<Item = (u64, A)>) -> io::Result<()> {
-        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), self.file()?);
+        let (file, path) = self.file()?;
+        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), file);
         let mut len = 0;
         let mut previous = None;
         for (key, acc) in records {
@@ -369,7 +424,7 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         }
         let file = out.into_inner().map_err(|e| e.into_error())?;
         self.bytes_written += file.metadata()?.len();
-        let mut run = Run { file, len };
+        let mut run = Self::run(file, path, len);
         self.runs_written += 1;
         let mut level = 0;
         loop {
@@ -394,7 +449,8 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         let mut right = SingleRunReader::<A>::new(right, self.limit)?;
         let mut a = left.next_record()?;
         let mut b = right.next_record()?;
-        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), self.file()?);
+        let (file, path) = self.file()?;
+        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), file);
         let mut len = 0;
         while a.is_some() || b.is_some() {
             let (key, acc) = if b.is_none()
@@ -424,7 +480,7 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         out.flush()?;
         let file = out.into_inner().map_err(|e| e.into_error())?;
         self.bytes_written += file.metadata()?.len();
-        Ok(Run { file, len })
+        Ok(Self::run(file, path, len))
     }
     pub fn finish(&mut self) -> io::Result<Option<RunReader<A>>> {
         // Occupied levels, newest (and smallest) first.
@@ -722,11 +778,59 @@ mod tests {
     }
 
     #[test]
+    fn closed_runs_hold_no_open_file_and_are_deleted_once_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let mut runs =
+            SpillRuns::<ContinuousAccumulator>::new(65536, Some(dir.path())).with_closed_runs();
+        for k in 0..5u64 {
+            runs.push_sorted([
+                (k, ContinuousAccumulator::new(1.0)),
+                (9, ContinuousAccumulator::new(2.0)),
+            ])
+            .unwrap();
+        }
+        // Five runs carried into levels 0 and 2, each a closed file.
+        assert!(runs
+            .levels
+            .iter()
+            .flatten()
+            .all(|run| matches!(run.file, RunFile::Closed(_))));
+        assert_eq!(files(), 2);
+        let mut reader = runs.finish().unwrap().unwrap();
+        let mut read = Vec::new();
+        while let Some((key, acc)) = reader.next_record().unwrap() {
+            read.push((key, acc.count));
+        }
+        assert_eq!(
+            read,
+            vec![(0, 1.0), (1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0), (9, 5.0)]
+        );
+        drop(reader);
+        assert_eq!(files(), 0);
+        // Runs never read are deleted with their set.
+        let mut runs =
+            SpillRuns::<ContinuousAccumulator>::new(65536, Some(dir.path())).with_closed_runs();
+        runs.push_sorted([(1, ContinuousAccumulator::new(1.0))])
+            .unwrap();
+        assert_eq!(files(), 1);
+        drop(runs);
+        assert_eq!(files(), 0);
+    }
+
+    #[test]
     fn truncated_runs_are_errors_not_eof() {
         let mut runs = SpillRuns::<ContinuousAccumulator>::new(65536, None);
         runs.push_sorted([(1, ContinuousAccumulator::new(2.0))])
             .unwrap();
-        runs.levels[0].as_ref().unwrap().file.set_len(9).unwrap();
+        let Some(Run {
+            file: RunFile::Open(file),
+            ..
+        }) = runs.levels[0].as_ref()
+        else {
+            panic!("an open run");
+        };
+        file.set_len(9).unwrap();
         let mut reader = runs.finish().unwrap().unwrap();
         assert!(reader.next_record().is_err());
     }

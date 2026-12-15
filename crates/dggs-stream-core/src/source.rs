@@ -449,8 +449,14 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
         self.windows
     }
 
-    /// The latest time read minus the allowed lateness; `None` before any point.
+    /// The latest time read minus the allowed lateness; `None` before any point, and
+    /// always with [`UNBOUNDED_LATENESS`]: no window then closes before the input ends,
+    /// however far apart the times are (`latest - i64::MAX` would still be a finite time,
+    /// some 292 years back at nanosecond ticks).
     pub fn watermark(&self) -> Option<i64> {
+        if self.windows.allowed_lateness == UNBOUNDED_LATENESS {
+            return None;
+        }
         self.latest
             .map(|t| t.saturating_sub(self.windows.allowed_lateness))
     }
@@ -460,9 +466,13 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
         self.ended
     }
 
+    /// Return at most `rows` points per chunk, and end a chunk where the latest window
+    /// advances, so the consumer can drain the windows that close. With
+    /// [`UNBOUNDED_LATENESS`] no window closes before the input ends, so chunks are not
+    /// cut at each new window: that would only multiply the chunks.
     pub(crate) fn limit_window_chunks(&mut self, rows: usize) {
         self.chunk_rows = self.chunk_rows.min(rows.max(1));
-        self.drain_on_advance = true;
+        self.drain_on_advance = self.windows.allowed_lateness != UNBOUNDED_LATENESS;
     }
 
     #[cfg(test)]

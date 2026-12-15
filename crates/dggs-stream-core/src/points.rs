@@ -625,7 +625,8 @@ impl<A: SpillAccumulator> CellMaps<A> {
         Self {
             maps,
             spills: (0..slots)
-                .map(|_| SpillRuns::new(accumulator_limit, directory))
+                // Closed runs: a windowed scan holds many sets of runs until windows close.
+                .map(|_| SpillRuns::new(accumulator_limit, directory).with_closed_runs())
                 .collect(),
             done: Vec::new(),
             map_budget: budget / 2,
