@@ -272,8 +272,8 @@ const UNBOUNDED: usize = 1 << 30;
 
 fn mixed_spill_config(budget: usize) -> MultiResolutionConfig {
     // Spilling is a property of the centre-assignment kernel.
-    let mut config = MultiResolutionConfig::new(MIXED_RES.to_vec())
-        .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters);
+    let mut config =
+        MultiResolutionConfig::new(MIXED_RES.to_vec()).with_transfer(TransferMode::AssignCenters);
     config.compact_children = true;
     config.aggregation_workers = Some(4);
     config.aggregation_budget_bytes = budget;
