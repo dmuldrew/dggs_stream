@@ -631,6 +631,20 @@ impl BindHelper {
         };
         let compact = compaction.is_some();
         let compaction_rule = compaction.unwrap_or_default();
+        let compaction_tolerance = self.get_named_double("compaction_tolerance");
+        if let Some(t) = compaction_tolerance {
+            if !(t.is_finite() && t >= 0.0) {
+                self.set_error(&format!(
+                    "compaction_tolerance must be a finite value >= 0, got {t}"
+                ));
+                return None;
+            }
+            if compaction != Some(CompactionRule::Identical) {
+                self.set_error("compaction_tolerance needs compact := 'identical'");
+                return None;
+            }
+        }
+        let compaction_tolerance = compaction_tolerance.unwrap_or(0.0);
         let overlap_rule = self.parse_overlap_rule();
         let emit_geom = self
             .get_named_bool("geom")
@@ -665,6 +679,7 @@ impl BindHelper {
             bbox_from_cell,
             compact,
             compaction_rule,
+            compaction_tolerance,
             overlap_rule,
             emit_geom,
             execution,
@@ -700,6 +715,8 @@ pub struct CommonRasterParams {
     pub compact: bool,
     /// Which complete groups `compact` replaces (`compact := 'identical'`).
     pub compaction_rule: CompactionRule,
+    /// How far apart a group's values may be under `compact := 'identical'`.
+    pub compaction_tolerance: f64,
     pub overlap_rule: OverlapRule,
     pub emit_geom: bool,
     pub execution: ExecutionParams,
@@ -935,6 +952,7 @@ mod tests {
             bbox_from_cell: false,
             compact: false,
             compaction_rule: CompactionRule::Merge,
+            compaction_tolerance: 0.0,
             overlap_rule: OverlapRule::First,
             emit_geom: false,
             execution: ExecutionParams {

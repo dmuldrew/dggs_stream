@@ -105,8 +105,11 @@ impl AccumulatorMerge for CategoricalAreaAccumulator {
         CategoricalAreaAccumulator::merge(self, other);
     }
 
-    fn same_constant_value(&self, other: &Self) -> bool {
-        self.class_areas.same_constant_value(&other.class_areas)
+    fn add_to_group_values(
+        &self,
+        group: &mut crate::aggregator::multi_horizon::compaction::GroupValues,
+    ) {
+        self.class_areas.add_to_group_values(group);
     }
 
     fn heap_bytes(&self) -> usize {

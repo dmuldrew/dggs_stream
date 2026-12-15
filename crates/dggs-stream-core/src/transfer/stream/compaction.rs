@@ -17,6 +17,7 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use super::TransferAccumulator;
 use crate::aggregator::cell_hash::CellIdBuildHasher;
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
+use crate::aggregator::multi_horizon::compaction::GroupValues;
 use crate::aggregator::multi_horizon::CompactionRule;
 use crate::grid::GridKind;
 
@@ -62,6 +63,7 @@ impl Ord for HeapEntry {
 pub(super) struct TransferCompactor<A> {
     grid: GridKind,
     rule: CompactionRule,
+    tolerance: f64,
     pending: HashMap<u64, Group<A>, CellIdBuildHasher>,
     completion: BinaryHeap<HeapEntry>,
     /// Records ready to drain, in emission order.
@@ -75,11 +77,17 @@ pub(super) struct TransferCompactor<A> {
 impl<A: TransferAccumulator> TransferCompactor<A> {
     /// A compactor for `grid` that decomposes the groups nearest completion once their
     /// estimated state exceeds `byte_limit`.
-    pub(super) fn new(grid: GridKind, rule: CompactionRule, byte_limit: usize) -> Self {
+    pub(super) fn new(
+        grid: GridKind,
+        rule: CompactionRule,
+        tolerance: f64,
+        byte_limit: usize,
+    ) -> Self {
         debug_assert!(A::SUPPORTS_MERGE);
         Self {
             grid,
             rule,
+            tolerance,
             pending: HashMap::with_hasher(CellIdBuildHasher),
             completion: BinaryHeap::new(),
             ready: VecDeque::new(),
@@ -152,7 +160,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         };
         group.children.push((cell, acc));
         if group.children.len() == siblings {
-            if !Self::accepts(self.rule, &group.children) {
+            if !Self::accepts(self.rule, self.tolerance, &group.children) {
                 self.decompose(parent);
                 return;
             }
@@ -226,14 +234,19 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
     }
 
     /// Whether a complete group may become its parent under the rule.
-    fn accepts(rule: CompactionRule, children: &[(u64, A)]) -> bool {
+    fn accepts(rule: CompactionRule, tolerance: f64, children: &[(u64, A)]) -> bool {
         match rule {
             CompactionRule::Merge => true,
-            CompactionRule::Identical => children.first().is_some_and(|(_, first)| {
-                children
-                    .iter()
-                    .all(|(_, child)| first.same_constant_value(child))
-            }),
+            CompactionRule::Identical => {
+                let mut values = GroupValues::Empty;
+                for (_, child) in children {
+                    child.add_to_group_values(&mut values);
+                    if matches!(values, GroupValues::Mixed) {
+                        return false;
+                    }
+                }
+                values.within(tolerance)
+            }
         }
     }
 
@@ -318,6 +331,7 @@ mod tests {
             let mut c = TransferCompactor::<ContinuousAccumulator>::new(
                 grid,
                 CompactionRule::Merge,
+                0.0,
                 usize::MAX,
             );
             for (i, &kid) in kids.iter().enumerate() {
@@ -340,6 +354,7 @@ mod tests {
         let mut c = TransferCompactor::<ContinuousAccumulator>::new(
             grid,
             CompactionRule::Merge,
+            0.0,
             usize::MAX,
         );
         for &kid in &kids[1..] {
@@ -365,8 +380,12 @@ mod tests {
     #[test]
     fn byte_limit_decomposes_early_without_losing_cells() {
         let grid = GridKind::H3;
-        let mut c =
-            TransferCompactor::<ContinuousAccumulator>::new(grid, CompactionRule::Merge, 8 * 1024);
+        let mut c = TransferCompactor::<ContinuousAccumulator>::new(
+            grid,
+            CompactionRule::Merge,
+            0.0,
+            8 * 1024,
+        );
         let mut pushed = 0usize;
         let mut lat = 40.0;
         let mut last = 0;

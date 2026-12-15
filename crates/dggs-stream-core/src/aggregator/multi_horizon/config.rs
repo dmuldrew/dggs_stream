@@ -374,6 +374,10 @@ pub struct MultiResolutionConfig {
     /// Which complete groups compaction replaces: all of them (the default), or only
     /// those whose children hold one identical value. Ignored without `compact_children`.
     pub compaction_rule: super::compaction::CompactionRule,
+    /// With `compaction_rule` `Identical`: how far apart (absolute, in the raster's
+    /// values) a group's continuous values may be and still compact. `0` asks for one
+    /// identical value. Not applied to class codes.
+    pub compaction_tolerance: f64,
     /// Mosaic overlap resolution strategy.
     pub overlap_rule: OverlapRule,
     /// List of quantile/percentile targets to compute.
@@ -466,6 +470,7 @@ impl MultiResolutionConfig {
             min_majority_fraction: None,
             compact_children: false,
             compaction_rule: super::compaction::CompactionRule::Merge,
+            compaction_tolerance: 0.0,
             overlap_rule: OverlapRule::default(),
             quantiles: Vec::new(),
             remapper: None,
@@ -721,6 +726,20 @@ impl MultiResolutionConfig {
                 "partitioned scans cannot compact {grid_label} children: sibling groups may span partitions; \
                  compact after merging the partials"
             )));
+        }
+        if !(self.compaction_tolerance.is_finite() && self.compaction_tolerance >= 0.0) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "compaction_tolerance must be a finite value >= 0, got {}",
+                self.compaction_tolerance
+            )));
+        }
+        if self.compaction_tolerance > 0.0
+            && !(self.should_compact_children()
+                && self.compaction_rule == super::compaction::CompactionRule::Identical)
+        {
+            return Err(DggsStreamError::InvalidParameter(
+                "compaction_tolerance needs compact 'identical'".into(),
+            ));
         }
         if self.should_compact_children() {
             let requested: std::collections::HashSet<u8> =

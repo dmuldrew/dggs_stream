@@ -4364,3 +4364,84 @@ fn identical_categorical_compaction_needs_a_single_shared_class() {
         }
     }
 }
+
+/// `compaction_tolerance` on uniform blocks with up to 0.04 of noise: without a tolerance
+/// the noise keeps groups apart; with 0.05 every group inside a block compacts, its values
+/// span at most the tolerance, and groups across block edges (values 1 apart) do not.
+#[test]
+fn compaction_tolerance_bounds_the_spread_of_compacted_groups() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| {
+            ((c / 24 + 7 * (r / 24)) % 5) as f32 + ((7 * c + 3 * r) % 5) as f32 * 0.01
+        });
+    let tolerance = 0.05;
+    for grid in GridKind::ALL {
+        for mode in [
+            TransferMode::AssignCenters,
+            TransferMode::OVERLAY,
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        ] {
+            let res = matched(grid, -1);
+            let label = format!("{grid} {mode:?} r{res}");
+            let mut cfg = config(grid, res, mode);
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            cfg.compaction_rule = CompactionRule::Identical;
+            let exact = scan(&path, &cfg);
+            cfg.compaction_tolerance = tolerance;
+            let tolerant = scan(&path, &cfg);
+
+            let parents = |cells: &BTreeMap<u64, ContinuousAccumulator>| {
+                cells
+                    .keys()
+                    .filter(|&&c| grid.resolution(c).unwrap() + 1 == res)
+                    .count()
+            };
+            assert!(parents(&tolerant) > parents(&exact), "{label}");
+            let mut kids = Vec::new();
+            let mut covered = 0;
+            for (&cell, acc) in &tolerant {
+                if grid.resolution(cell).unwrap() == res {
+                    covered += 1;
+                    continue;
+                }
+                assert!(acc.max - acc.min <= tolerance, "{label}: {acc:?}");
+                grid.children_into(cell, res, &mut kids);
+                for kid in &kids {
+                    let child = &plain[kid];
+                    assert!(child.min >= acc.min && child.max <= acc.max, "{label}");
+                    assert!((child.mean() - acc.mean()).abs() <= tolerance, "{label}");
+                    covered += 1;
+                }
+            }
+            assert_eq!(covered, plain.len(), "{label}: every cell once");
+        }
+    }
+}
+
+#[test]
+fn compaction_tolerance_is_validated() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let mut cfg = config(GridKind::H3, 8, TransferMode::AssignCenters);
+    cfg.compaction_tolerance = 0.1;
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("'identical'"));
+    cfg.compact_children = true;
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("'identical'"));
+    cfg.compaction_rule = CompactionRule::Identical;
+    assert!(cfg.validate().is_ok());
+    for bad in [-0.1, f64::NAN, f64::INFINITY] {
+        cfg.compaction_tolerance = bad;
+        assert!(cfg.validate().is_err(), "{bad}");
+    }
+}
