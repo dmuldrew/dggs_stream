@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import json
 import random
-from pathlib import Path
 
 import pyarrow as pa
 import pytest
 
 import dggs_stream
 import dggs_stream.spark as spark_dggs
-
 
 _PING_DDL = "ts BIGINT, lon DOUBLE, lat DOUBLE, speed DOUBLE, acc DOUBLE"
 _T0 = 1_767_225_600_000
@@ -282,3 +280,143 @@ def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(sedona, t
     for k, exp in want.items():
         for stat, val in exp.items():
             assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
+
+
+def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermark(sedona, tmp_path):
+    """Pings older than the true watermark inside an open window must survive, and
+    null-speed-only batches must advance the watermark to close earlier windows."""
+    # Batch 1 ends at +55s (true watermark +45s); Batch 2 at +40s is behind +45s
+    # yet still inside the open [0, 60s) window. Batch 3 has only null-speed pings at +120s.
+    p1 = {"ts": _T0 + 55_000, "lon": 2.35, "lat": 48.86, "speed": 10.0, "acc": 15.0}
+    p2 = {"ts": _T0 + 40_000, "lon": 2.35, "lat": 48.86, "speed": 20.0, "acc": 15.0}
+    p3 = {"ts": _T0 + 120_000, "lon": 2.35, "lat": 48.86, "speed": None, "acc": None}
+    ref = dggs_stream.points_to_cells(
+        _arrow_from_rows([p1, p2]),
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        time="ts",
+        window=60_000,
+        allowed_lateness=10_000,
+    )
+    cols = ("count", "mean", "p50", "p90")
+    want = _ref_by_key(ref, cols)
+
+    in_dir = tmp_path / "open_in"
+    out_dir = tmp_path / "open_out"
+    ckpt_dir = tmp_path / "open_ckpt"
+    in_dir.mkdir()
+    (in_dir / "b1.ndjson").write_text(json.dumps(p1) + "\n")
+
+    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    stream_out = spark_dggs.stream_points_to_cells(
+        raw,
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        time="ts",
+        window_ms=60_000,
+        allowed_lateness_ms=10_000,
+        merge_shards=4,
+    )
+
+    def _run():
+        q = (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(ckpt_dir))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+        )
+        q.awaitTermination()
+
+    _run()
+    (in_dir / "b2.ndjson").write_text(json.dumps(p2) + "\n")
+    _run()
+    (in_dir / "b3-nulls.ndjson").write_text(json.dumps(p3) + "\n")
+    _run()
+
+    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    assert got.keys() == want.keys()
+    for k, exp in want.items():
+        for stat, val in exp.items():
+            assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
+
+
+def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedona, tmp_path):
+    """Microsecond TimestampType columns must truncate safely, and projected `columns`
+    omitting `resolution` must work in both merge_windowed_partials and stream_points_to_cells."""
+    from datetime import datetime, timezone
+
+    from pyspark.sql import functions as F
+
+    rows = [
+        {"ts": datetime(2026, 1, 1, 0, 0, 5, 123456, tzinfo=timezone.utc), "lon": 2.35, "lat": 48.86, "speed": 12.0},
+        {"ts": datetime(2026, 1, 1, 0, 0, 20, 654321, tzinfo=timezone.utc), "lon": 2.35, "lat": 48.86, "speed": 18.0},
+    ]
+    batch_df = sedona.createDataFrame(rows)
+    partials = spark_dggs.points_to_partials(batch_df, [9], value="speed", time="ts", merge_shards=4)
+    merged = spark_dggs.merge_windowed_partials(
+        partials,
+        value="speed",
+        columns=["h3_index", "count", "mean"],
+        resolutions=(9,),
+    )
+    out = merged.collect()
+    assert len(out) == 1
+    assert set(merged.columns) == {"window_start", "h3_index", "count", "mean"}
+    assert out[0]["count"] == pytest.approx(2.0)
+    assert out[0]["mean"] == pytest.approx(15.0)
+
+    # Same submillisecond ISO timestamp string -> TIMESTAMP in streaming + column projection.
+    in_dir = tmp_path / "proj_in"
+    out_dir = tmp_path / "proj_out"
+    ckpt_dir = tmp_path / "proj_ckpt"
+    in_dir.mkdir()
+    (in_dir / "b1.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps({"ts": "2026-01-01T00:00:05.123456Z", "lon": 2.35, "lat": 48.86, "speed": 12.0}),
+                json.dumps({"ts": "2026-01-01T00:00:20.654321Z", "lon": 2.35, "lat": 48.86, "speed": 18.0}),
+            ]
+        )
+        + "\n"
+    )
+    raw = sedona.readStream.schema("ts STRING, lon DOUBLE, lat DOUBLE, speed DOUBLE").json(str(in_dir)).withColumn(
+        "ts", F.to_timestamp("ts")
+    )
+    stream_out = spark_dggs.stream_points_to_cells(
+        raw,
+        [9],
+        value="speed",
+        time="ts",
+        columns=["h3_index", "count", "mean"],
+        merge_shards=4,
+    )
+
+    def _run():
+        q = (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(ckpt_dir))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+        )
+        q.awaitTermination()
+
+    _run()
+    (in_dir / "b2.ndjson").write_text(
+        json.dumps({"ts": "2026-01-01T00:05:00.000001Z", "lon": 2.35, "lat": 48.86, "speed": None}) + "\n"
+    )
+    _run()
+
+    res_df = sedona.read.parquet(str(out_dir))
+    assert set(res_df.columns) == {"window_start", "h3_index", "count", "mean"}
+    got = res_df.collect()
+    assert len(got) == 1
+    assert got[0]["count"] == pytest.approx(2.0)
+    assert got[0]["mean"] == pytest.approx(15.0)

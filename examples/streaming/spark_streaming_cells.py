@@ -35,7 +35,6 @@ from typing import Callable, Sequence
 import dggs_stream
 import dggs_stream.spark as spark_dggs
 
-
 PINGS_DDL = "ts BIGINT, lon DOUBLE, lat DOUBLE, speed DOUBLE, acc DOUBLE"
 
 
