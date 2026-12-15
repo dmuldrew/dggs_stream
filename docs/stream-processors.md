@@ -666,10 +666,11 @@ the two-tier worker pool scales across independent processes.
 
 ## Performance Options
 
-The same windowed cell statistics can run in one process, in Kafka consumers, or in
-Flink. Each row below was measured on one 10-CPU, 7.7 GiB Linux container (Apple M1 Pro,
-aarch64) on 1,000,000 pings over an hour (unless the row says otherwise), with 1-minute
-tumbling windows, and checked against a single `points_to_cells` run on the same pings.
+The same windowed cell statistics can run in one process, in Kafka consumers, in
+Spark, or in Flink. Each row below was measured on one 10-CPU, 7.7 GiB Linux
+container (Apple M1 Pro, aarch64) on 1,000,000 pings over an hour (unless the row says
+otherwise), with 1-minute tumbling windows, and checked against a single
+`points_to_cells` run on the same pings.
 Two jobs:
 
 - **plain**: one cell per ping at resolution 9; count and mean speed.
@@ -686,6 +687,7 @@ Two jobs:
 | PyFlink table function ([`spread_sql`](../examples/streaming/pyflink_cells.py)) | — | spread without quantiles: 50k pings in 16.68 s at `p=10` | Flink tasks | Accuracy spread in SQL | Row at a time (PyFlink has no vectorized table function): ~3,000 pings/s; ~1.8 GiB peak PSS at `p=10` |
 | PyFlink DataStream two-stage ([`partial_quantiles`](../examples/streaming/pyflink_cells.py)) | — | ~1,200–2,000 pings/s (20k pings: 10.00 s at `p=1`, 9.91 s at `p=4`, 16.77 s at `p=10`) | Flink tasks, in principle (regresses past `p=4`) | Quantiles and other sketches in Flink; merges whole shards of cells per call | Per-record Python transport dominates: no speed-up with parallelism on one machine, and adding workers past `p=4` slows it down |
 | [Flink Java + JNI](#high-throughput-flink-native-jvm-operators-via-jni) ([`examples/flink-java`](../examples/flink-java/README.md)): SQL scalar UDF; two-stage DataStream job | 3.18 s on 1 task, 2.04 s on 2, 2.08 s on 4, 2.53 s on 10 | 8.81 s on 1 task, 5.55 s on 4, 5.19 s on 8, 4.74 s on 10 | Flink tasks (1.6× for SQL at `p=2`; 1.9× for two-stage at `p=10` with a shared 10-thread Rayon pool, or 4.9× from 28.44 s to 5.78 s with `RAYON_NUM_THREADS=p`) | No Python workers: 3.8× PyFlink SQL for plain cells, and quantiles at ~211,000 pings/s against ~2,000; Flink owns state, checkpoints and joins | A JVM project plus a native library to build and ship per platform; the bridge jar must sit in `$FLINK_HOME/lib` to share one TaskManager; one Rayon pool per JVM, so tasks on one machine contend for the same cores |
+| [Spark Structured Streaming](engines/spark.md#structured-streaming-for-points) ([`spark_streaming_cells.py`](../examples/streaming/spark_streaming_cells.py)): `pandas_udf` SQL; `mapInArrow` `foreachBatch` / stateful `applyInPandasWithState` | 9.46 s at `p=4`, 5.87 s at `p=10` | `foreachBatch`: 12.43 s at `p=4`, 5.86 s at `p=10`; stateful: 18.42 s at `p=4`, 14.39 s at `p=10` | Spark executors & tasks (1.6× plain, 2.1× `foreachBatch` from `p=4` to `p=10`) | Pure Python + existing wheel (no JNI/C build); `mapInArrow` hits ~171k pings/s on spread + quantiles; Spark owns checkpoints, watermarks, and Delta/Iceberg/Parquet sinks | Micro-batch latency (seconds to minutes); heavier JVM + Python worker memory than standalone Rust/Kafka; set `spark.executorEnv.RAYON_NUM_THREADS=1` per Python worker |
 
 Choosing:
 
@@ -693,17 +695,22 @@ Choosing:
   is acceptable, use `points_to_cells` or the CLI. For plain cells they are ~5–15× faster
   than the distributed options on the same hardware. With accuracy spread and quantiles the
   cell math dominates and the gap narrows (3.4–3.7 s in process, 4.74 s on 10-task Flink
-  Java + JNI, 7.71 s on 10 sharded Kafka workers).
+  Java + JNI, 5.86 s on 10-task Spark `mapInArrow` `foreachBatch`, 7.71 s on 10 sharded
+  Kafka workers).
 - **Exactly-once on one node:** `kafka_microbatch.py`.
 - **When one node cannot keep up:** `kafka_sharded.py`, which keeps scaling across worker
   processes without a JVM.
+- **Already on Spark / Databricks:** use `dggs_stream.spark` (`plain_windowed_points` for
+  SQL windows, `points_to_partials` + `merge_windowed_partials` for `foreachBatch` Lakehouse
+  merges, and `stream_points_to_cells` for stateful cross-trigger windows).
 - **Already on Flink:** prefer the Java + JNI operators, which run the plain and
   quantile jobs within 1.3–8× of in process. With PyFlink, use the SQL jobs for plain
   cells and accuracy spread, and the two-stage DataStream job for quantiles only at low
   rates, since it does not scale with parallelism there.
 
 Sources: all measured in the same 10-CPU, 7.7 GiB Linux `aarch64` container (Python
-3.12.3, PyFlink 2.3.1, OpenJDK 17.0.19). The NDJSON-read, CLI (`plain` / `sliding`), and
+3.12.3, PyFlink 2.3.1, Spark 4.0.1, OpenJDK 17.0.19). The NDJSON-read, CLI (`plain` /
+`sliding`), and
 PyFlink SQL figures are from [`benchmark_pyflink.py`](../benchmarks/benchmark_pyflink.py)
 at parallelism 10 with `--memory`, plus a `plain` run at parallelism 4 (job start-up
 included); CLI `spread + p50/p90` was measured on 1,000,000 pings with
@@ -717,7 +724,10 @@ was measured on 20,000 pings at `p=1,4,10` with `RAYON_NUM_THREADS=1`. The Flink
 and native Rust in-memory reference times are from `examples/flink-java`'s
 `ScalingBenchmark --jobs sql,two-stage --points 1000000 --two-stage-points 1000000 --parallelism 1,2,4,8,10`
 (Flink 2.2 local mini-cluster, OpenJDK 17; job start-up included), plus `RAYON_NUM_THREADS=p`
-runs at `p=1,4,10` for `two-stage`. Single runs.
+runs at `p=1,4,10` for `two-stage`. The Spark Structured Streaming row is from
+[`benchmark_spark_streaming.py`](../benchmarks/benchmark_spark_streaming.py)
+`--points 1000000 --parallelism 4,10` (Spark 4.0.1 `local[p]`,
+`spark.executorEnv.RAYON_NUM_THREADS=1`, Parquet sink via `availableNow=True`). Single runs.
 
 ## Practical Notes
 
