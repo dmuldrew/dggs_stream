@@ -1624,3 +1624,346 @@ fn partial_scan_kind_is_read_from_state_headers() {
         assert!(PartialScanKind::of_state(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn compact_partial_batches_round_trip_all_kinds_and_reject_filters() {
+    use dggs_stream_core::aggregator::area_categorical::CategoricalAreaAccumulator;
+    use dggs_stream_core::columnar::{
+        compact_partial_batches_for, partial_state_schema, ArrowDataType, ColumnField, ColumnSchema,
+    };
+
+    let build_batch = |grid: GridKind, rows: Vec<(u8, u64, Vec<u8>)>| {
+        let schema = Arc::new(ColumnSchema::new(vec![
+            ColumnField::new("resolution", ArrowDataType::UInt8, false),
+            ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+            ColumnField::new(PARTIAL_STATE_COLUMN, ArrowDataType::Binary, false),
+        ]));
+        let mut res = Vec::with_capacity(rows.len());
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut states = Vec::with_capacity(rows.len());
+        for (r, id, s) in rows {
+            res.push(r);
+            ids.push(id);
+            states.push(s);
+        }
+        RecordBatch::try_new(
+            schema,
+            vec![
+                ColumnArray::UInt8 {
+                    values: res,
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: ids,
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: states,
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+
+    let cell_a = 0x8828308281fffff_u64;
+    let cell_b = 0x8828308283fffff_u64;
+    let cell_c = 0x8828308285fffff_u64;
+
+    // 1. Continuous with weights and quantiles (p50, p90).
+    let mut c1 = ContinuousAccumulator::with_quantiles();
+    for (v, w) in [(10.0, 2.0), (20.0, 1.0)] {
+        c1.update_weighted(v, w);
+    }
+    let mut c2 = ContinuousAccumulator::with_quantiles();
+    for (v, w) in [(30.0, 3.0), (40.0, 1.5)] {
+        c2.update_weighted(v, w);
+    }
+    let mut c3 = ContinuousAccumulator::with_quantiles();
+    c3.update_weighted(50.0, 0.5);
+    let b1 = build_batch(
+        GridKind::H3,
+        vec![
+            (8, cell_b, encode_partial_state(&c1)),
+            (8, cell_a, encode_partial_state(&c3)),
+        ],
+    );
+    let b2 = build_batch(GridKind::H3, vec![(8, cell_b, encode_partial_state(&c2))]);
+    let b3 = build_batch(GridKind::H3, vec![(8, cell_b, encode_partial_state(&c3))]);
+    let mut cfg = MultiResolutionConfig::single(8);
+    cfg.quantiles = QuantileTarget::parse_list("p50,p90").unwrap();
+    let compact_cfg = MultiResolutionConfig::single(8);
+    let (compact_schema, compacted) = compact_partial_batches_for(
+        PartialScanKind::Continuous,
+        &[b1.clone(), b2.clone()],
+        &compact_cfg,
+        1,
+    )
+    .unwrap();
+    assert_eq!(*compact_schema, partial_state_schema(GridKind::H3));
+    assert_eq!(compacted.len(), 2);
+    let two_stage_in: Vec<_> = compacted
+        .into_iter()
+        .chain(std::iter::once(b3.clone()))
+        .collect();
+    let (_, merged_two) =
+        merge_partial_batches_for(PartialScanKind::Continuous, &two_stage_in, &cfg, None, 16)
+            .unwrap();
+    let (_, merged_one) =
+        merge_partial_batches_for(PartialScanKind::Continuous, &[b1, b2, b3], &cfg, None, 16)
+            .unwrap();
+    assert_eq!(merged_two.len(), 1);
+    assert_eq!(merged_one.len(), 1);
+    assert_eq!(merged_two[0].columns, merged_one[0].columns);
+
+    // 2. Categorical.
+    let mut cat1 = CategoricalAccumulator::default();
+    cat1.update(1);
+    cat1.update(2);
+    let mut cat2 = CategoricalAccumulator::default();
+    cat2.update(2);
+    cat2.update(2);
+    let mut cat3 = CategoricalAccumulator::default();
+    cat3.update(3);
+    let cb1 = build_batch(
+        GridKind::H3,
+        vec![
+            (8, cell_b, encode_partial_state(&cat1)),
+            (8, cell_a, encode_partial_state(&cat3)),
+        ],
+    );
+    let cb2 = build_batch(GridKind::H3, vec![(8, cell_b, encode_partial_state(&cat2))]);
+    let cb3 = build_batch(GridKind::H3, vec![(8, cell_b, encode_partial_state(&cat3))]);
+    let (_, cat_compacted) = compact_partial_batches_for(
+        PartialScanKind::Categorical,
+        &[cb1.clone(), cb2.clone()],
+        &compact_cfg,
+        8,
+    )
+    .unwrap();
+    let (_, cat_two) = merge_partial_batches_for(
+        PartialScanKind::Categorical,
+        &[cat_compacted[0].clone(), cb3.clone()],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    let (_, cat_one) = merge_partial_batches_for(
+        PartialScanKind::Categorical,
+        &[cb1, cb2, cb3],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    assert_eq!(cat_two[0].columns, cat_one[0].columns);
+
+    // 3. GroundArea.
+    let mut ga1 = AreaAccumulator::default();
+    ga1.update_pixel(4.0, 0.5, 50.0).unwrap();
+    let mut ga2 = AreaAccumulator::default();
+    ga2.update_pixel(8.0, 1.0, 25.0).unwrap();
+    let mut ga3 = AreaAccumulator::default();
+    ga3.update_pixel(12.0, 0.75, 25.0).unwrap();
+    let gb1 = build_batch(GridKind::H3, vec![(8, cell_c, encode_partial_state(&ga1))]);
+    let gb2 = build_batch(GridKind::H3, vec![(8, cell_c, encode_partial_state(&ga2))]);
+    let gb3 = build_batch(GridKind::H3, vec![(8, cell_c, encode_partial_state(&ga3))]);
+    let (_, ga_compacted) = compact_partial_batches_for(
+        PartialScanKind::GroundArea,
+        &[gb1.clone(), gb2.clone()],
+        &compact_cfg,
+        8,
+    )
+    .unwrap();
+    let (_, ga_two) = merge_partial_batches_for(
+        PartialScanKind::GroundArea,
+        &[ga_compacted[0].clone(), gb3.clone()],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    let (_, ga_one) = merge_partial_batches_for(
+        PartialScanKind::GroundArea,
+        &[gb1, gb2, gb3],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    assert_eq!(ga_two[0].columns, ga_one[0].columns);
+
+    // 4. GroundAreaCategorical.
+    let mut gac1 = CategoricalAreaAccumulator::default();
+    gac1.update_pixel(7, 1.0, 30.0).unwrap();
+    let mut gac2 = CategoricalAreaAccumulator::default();
+    gac2.update_pixel(9, 1.0, 40.0).unwrap();
+    let mut gac3 = CategoricalAreaAccumulator::default();
+    gac3.update_pixel(7, 1.0, 20.0).unwrap();
+    let gcb1 = build_batch(GridKind::H3, vec![(8, cell_a, encode_partial_state(&gac1))]);
+    let gcb2 = build_batch(GridKind::H3, vec![(8, cell_a, encode_partial_state(&gac2))]);
+    let gcb3 = build_batch(GridKind::H3, vec![(8, cell_a, encode_partial_state(&gac3))]);
+    let (_, gac_compacted) = compact_partial_batches_for(
+        PartialScanKind::GroundAreaCategorical,
+        &[gcb1.clone(), gcb2.clone()],
+        &compact_cfg,
+        8,
+    )
+    .unwrap();
+    let (_, gac_two) = merge_partial_batches_for(
+        PartialScanKind::GroundAreaCategorical,
+        &[gac_compacted[0].clone(), gcb3.clone()],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    let (_, gac_one) = merge_partial_batches_for(
+        PartialScanKind::GroundAreaCategorical,
+        &[gcb1, gcb2, gcb3],
+        &compact_cfg,
+        None,
+        16,
+    )
+    .unwrap();
+    assert_eq!(gac_two[0].columns, gac_one[0].columns);
+
+    // 5. Weighted overlay preserves valid_coverage_threshold across compaction and rejects
+    // mismatched thresholds.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sf_compact_overlay.tif");
+    write_tiled(&path, (300, 220), (32, 32), SF, "-9999", surface);
+    let paths = vec![path];
+    let ov_cfg = overlay_config(9, Some(0.97));
+    let plan = plan_partitions(&open(&paths, OverlapRule::Cutline), 7).unwrap();
+    let mut ov_partials = Vec::new();
+    for partition in &plan {
+        let mut pcfg = ov_cfg.clone();
+        pcfg.partition = Some(ScanPartition::from_json(&partition.to_json()).unwrap());
+        let reader = PartitionedBatchReader::open_continuous(&paths, &pcfg, None, 512).unwrap();
+        let [_, p] = split_partial_rows(reader.map(Result::unwrap));
+        ov_partials.extend(p);
+    }
+    assert!(ov_partials.len() >= 2);
+    let mid = ov_partials.len() / 2;
+    let (_, ov_compacted) = compact_partial_batches_for(
+        PartialScanKind::Continuous,
+        &ov_partials[..mid],
+        &ov_cfg,
+        128,
+    )
+    .unwrap();
+    let combined_ov: Vec<_> = ov_compacted
+        .into_iter()
+        .chain(ov_partials[mid..].iter().cloned())
+        .collect();
+    let (_, ov_two) = merge_partial_batches(&combined_ov, false, &ov_cfg, None, 512).unwrap();
+    let (_, ov_one) = merge_partial_batches(&ov_partials, false, &ov_cfg, None, 512).unwrap();
+    assert_eq!(overlay_rows(&ov_two), overlay_rows(&ov_one));
+
+    // 6. Empty input on non-default grid emits partial_state_schema(grid) with zero batches.
+    let mut s2_cfg = MultiResolutionConfig::single(8);
+    s2_cfg.grid = GridKind::S2;
+    let (empty_schema, empty_batches) =
+        compact_partial_batches_for(PartialScanKind::Continuous, &[], &s2_cfg, 16).unwrap();
+    assert!(empty_batches.is_empty());
+    assert_eq!(*empty_schema, partial_state_schema(GridKind::S2));
+
+    // 7. Filters cannot be combined with partial compaction.
+    for filter_cfg in [
+        {
+            let mut c = compact_cfg.clone();
+            c.min_count = Some(2.0);
+            c
+        },
+        {
+            let mut c = compact_cfg.clone();
+            c.min_mean = Some(1.0);
+            c
+        },
+        {
+            let mut c = compact_cfg.clone();
+            c.max_mean = Some(10.0);
+            c
+        },
+        {
+            let mut c = compact_cfg.clone();
+            c.min_majority_fraction = Some(0.5);
+            c
+        },
+    ] {
+        let err = compact_partial_batches_for(PartialScanKind::Continuous, &[], &filter_cfg, 8)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("partial merge cannot apply filters"), "{err}");
+    }
+}
+
+#[test]
+fn compaction_refuses_a_merged_state_the_budget_cannot_decode() {
+    use dggs_stream_core::columnar::{
+        compact_partial_batches_for, ArrowDataType, ColumnField, ColumnSchema,
+    };
+
+    let cell = 0x8828308281fffff_u64;
+    let batch = |classes: std::ops::Range<i64>| {
+        let mut acc = CategoricalAccumulator::default();
+        for class in classes {
+            acc.update(class);
+        }
+        let schema = Arc::new(ColumnSchema::new(vec![
+            ColumnField::new("resolution", ArrowDataType::UInt8, false),
+            ColumnField::new(
+                GridKind::H3.index_column_name(),
+                ArrowDataType::UInt64,
+                false,
+            ),
+            ColumnField::new(PARTIAL_STATE_COLUMN, ArrowDataType::Binary, false),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![8],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![cell],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: vec![encode_partial_state(&acc)],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    // Two states of 64 classes each fit a 2 KiB budget; their union of 128 does not.
+    let mut cfg = MultiResolutionConfig::single(8);
+    cfg.aggregation_budget_bytes = 2 * 1024;
+    let (a, b) = (batch(0..64), batch(64..128));
+    for one in [&a, &b] {
+        compact_partial_batches_for(
+            PartialScanKind::Categorical,
+            std::slice::from_ref(one),
+            &cfg,
+            8,
+        )
+        .unwrap();
+    }
+    let err = compact_partial_batches_for(
+        PartialScanKind::Categorical,
+        &[a.clone(), b.clone()],
+        &cfg,
+        8,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("aggregation budget"), "{err}");
+    // With room for the union, it compacts, and merges again under the same budget.
+    cfg.aggregation_budget_bytes = 64 * 1024;
+    let (_, compacted) =
+        compact_partial_batches_for(PartialScanKind::Categorical, &[a, b], &cfg, 8).unwrap();
+    merge_partial_batches_for(PartialScanKind::Categorical, &compacted, &cfg, None, 8).unwrap();
+}
