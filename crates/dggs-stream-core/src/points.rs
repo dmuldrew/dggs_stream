@@ -849,6 +849,10 @@ impl PointAggregator {
                     }
                 }
             });
+            // The final run is keyed and checked unconditionally below.
+            if shares.peek().is_none() {
+                break;
+            }
             let horizon = self.horizon;
             with_cells!(&mut self.cells, c => {
                 if c.over_budget() {
@@ -1062,7 +1066,14 @@ impl PointAggregator {
         let budget = self.partial_batch_bytes;
         with_cells!(&mut self.cells, c => {
             let mut done = std::mem::take(&mut c.done);
-            done.sort_unstable_by_key(|&(bin, slot, cell, _)| (bin, slot, cell));
+            // close_while drains in key order. Only latitude eviction can mix in
+            // cells completed out of order before the final drain.
+            let key = |&(bin, slot, cell, _): &(_, _, _, _)| (bin, slot, cell);
+            if self.evicting {
+                done.sort_unstable_by_key(key);
+            } else {
+                debug_assert!(done.is_sorted_by_key(key));
+            }
             let mut out = Vec::new();
             let mut rest = done.into_iter().peekable();
             while let Some(&(bin, ..)) = rest.peek() {
@@ -2078,6 +2089,16 @@ mod tests {
             spilled.len() > 1,
             "the remaining cells come out in bounded batches"
         );
+        // Check the emitted order across batch boundaries before rows() sorts by key.
+        for output in [&memory, &spilled] {
+            let keys = output.iter().flat_map(|batch| {
+                let ColumnArray::UInt8 { values, .. } = column(batch, "resolution") else {
+                    panic!("expected UInt8 resolutions");
+                };
+                values.iter().copied().zip(u64s(batch, "h3_index"))
+            });
+            assert!(keys.is_sorted());
+        }
         assert_same_rows(&rows(&spilled), &rows(&memory));
         assert_eq!(agg.cell_count(), 0);
     }
