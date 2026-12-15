@@ -689,6 +689,20 @@ GROUP BY ALL;
 tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300
 ```
 
+### Polygons by Area Share
+
+Polygons (census tracts, parcels, flood footprints, another grid's cells) aggregate onto
+cells by the share of each polygon's area in each cell, into the same schemas as points.
+Fractions sum to exactly 1 per polygon, so totals such as population are split over cells
+and conserved (areal interpolation); weighting by area instead gives area-weighted means of
+densities, or class coverage for categorical values. The CLI reads WKB from Parquet or
+GeoParquet ([CLI guide](docs/engines/cli.md#polygons)); Rust has `GeometryAggregator` and the
+stateless `geometries::polygon_shares`.
+
+```sh
+dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
+```
+
 ---
 
 ## Core Engineering Architecture
@@ -1008,7 +1022,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
-| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon `overlay` | Strong fit, not started |
+| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share | **Polygons shipped, unordered** (CLI, Rust: every cell completes at the end); sorted streaming and lines not started |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
 
 #### 1. Real-Time Feeds (AIS, GPS, IoT)

@@ -141,7 +141,7 @@ Format-independent byte access shared by every reader: raster tiles today, and t
 
 ---
 
-### Point Events — [`points.rs`](../crates/dggs-stream-core/src/points.rs), [`points/`](../crates/dggs-stream-core/src/points), [`cells.rs`](../crates/dggs-stream-core/src/cells.rs)
+### Point Events and Polygons — [`points.rs`](../crates/dggs-stream-core/src/points.rs), [`points/`](../crates/dggs-stream-core/src/points), [`cells.rs`](../crates/dggs-stream-core/src/cells.rs), [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs)
 
 Points, and the pings of live feeds, aggregated onto cells. Points are read from a `ChunkSource` (`source.rs`: `PointBatches`, or `EventTimeBatches` with a watermark), indexed into weighted shares of cells, and added to a cell store.
 
@@ -151,6 +151,8 @@ Points, and the pings of live feeds, aggregated onto cells. Points are read from
 | [`points.rs`](../crates/dggs-stream-core/src/points.rs) | `PointsConfig`, `PointAggregator`: validation, indexing (with accuracy spreads) in parallel windows of shares, then updates in input order to the cell store; output batches (`partial_state` too). |
 | [`points/windowed.rs`](../crates/dggs-stream-core/src/points/windowed.rs) | `WindowedPointAggregator`: tumbling and sliding event-time windows. One cell store holds every open window, binned by window start, so the open windows share the budget; windows whose end the watermark passes are read out in time order with `window_start` and `window_end`. |
 | [`points/session.rs`](../crates/dggs-stream-core/src/points/session.rs) | Session windows per cell, in memory. |
+| [`points/geometry.rs`](../crates/dggs-stream-core/src/points/geometry.rs) | `GeometryAggregator`: polygons (WKB or `geo_types`) as shares of the point aggregator, each polygon's row a "point" whose weight is split over its cells by area fraction or area (`GeometryWeight`); same store, budget, spilling and output. Unordered sources only. |
+| [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs) | `polygon_shares`: a polygon's cells with their area and area fraction, measured in the equal-area plane (`x` = longitude, `y` = sine of latitude). Cells along the rings come from sampling them (and beside them) and are clipped by Sutherland–Hodgman against convex pieces of the cell; the rest come from the grid's `contains_centroid` fill and take their whole area. |
 
 ---
 

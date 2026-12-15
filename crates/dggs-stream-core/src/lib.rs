@@ -20,6 +20,8 @@ pub mod encoding;
 pub mod env;
 /// Crate-wide error handling types and result alias.
 pub mod error;
+/// Polygons to cells by area share, the footprint step of polygon aggregation.
+pub mod geometries;
 /// Configurable DGGS grid backends (H3, A5, S2 and HEALPix).
 pub mod grid;
 pub mod histogram;

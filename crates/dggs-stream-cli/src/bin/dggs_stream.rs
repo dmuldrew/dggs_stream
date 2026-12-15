@@ -89,6 +89,7 @@ fn print_help() {
           dggs-stream-cli polyfill <input.geojson|-> [--grid GRID] [-r R] [--containment MODE] [-o cells.jsonl]\n  \
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
+          dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
@@ -181,6 +182,14 @@ fn print_help() {
           --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
           --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
           tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\
+        Polygons (`geometries`; a (Geo)Parquet file with a WKB column, WGS84 degrees):\n  \
+          --geometry <COL>           WKB polygon column (default: geometry)\n  \
+          --weight-by <fraction|area>  What a polygon adds to each cell: its area fraction\n                                     \
+                                     (default; sum splits totals such as population) or\n                                     \
+                                     area in m² (mean is the area-weighted average)\n  \
+          --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
+          --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
+          dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
           ipc --partition <SPEC|@FILE>   Scan one partition (adds a partial_state column)\n  \
@@ -247,12 +256,12 @@ fn main() {
         }),
         "polyfill" => dggs_stream_cli::polyfill::parse_args(rest)
             .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
-        "points" | "point-shares" => {
+        "points" | "point-shares" | "geometries" => {
             use dggs_stream_cli::points::{parse_args, run, PointCommand};
-            let command = if subcmd == "points" {
-                PointCommand::Cells
-            } else {
-                PointCommand::Shares
+            let command = match subcmd {
+                "points" => PointCommand::Cells,
+                "point-shares" => PointCommand::Shares,
+                _ => PointCommand::Geometries,
             };
             parse_args(command, rest).and_then(|(opts, out)| {
                 let summary = match out {

@@ -1,5 +1,7 @@
 //! `points` and `point-shares`: points from a Parquet file or NDJSON (a file, or stdin for
 //! a live feed) to cells, as `points_to_cells` and `point_shares` do in Python.
+//! `geometries`: polygons from a WKB column of a (Geo)Parquet file to cells, by area
+//! share ([`GeometryAggregator`]).
 //!
 //! The input's columns are read by name (`--lon`, `--lat`, `--value`, `--weight`,
 //! `--accuracy`, `--time`) and converted: coordinates, values, weights and radii to
@@ -28,9 +30,10 @@ use dggs_stream_core::columnar::{
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::points::{
-    point_shares_batch, point_shares_schema, AccuracyModel, PointAggregator, PointKind,
-    PointsConfig, WindowedPointAggregator, ACCURACY_COLUMN, LAT_COLUMN, LON_COLUMN,
-    MAX_ACCURACY_SAMPLES, TIME_COLUMN, VALUE_COLUMN, WEIGHT_COLUMN,
+    point_shares_batch, point_shares_schema, AccuracyModel, GeometryAggregator, GeometryWeight,
+    PointAggregator, PointKind, PointsConfig, WindowedPointAggregator, ACCURACY_COLUMN,
+    GEOMETRY_COLUMN, LAT_COLUMN, LON_COLUMN, MAX_ACCURACY_SAMPLES, TIME_COLUMN, VALUE_COLUMN,
+    WEIGHT_COLUMN,
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
 use dggs_stream_core::source::{
@@ -68,6 +71,8 @@ pub enum PointCommand {
     Cells,
     /// `point-shares`: the cells each point falls in, with its fraction in each.
     Shares,
+    /// `geometries`: statistics per cell of the polygons overlapping it, by area share.
+    Geometries,
 }
 
 /// The input columns, by name.
@@ -79,6 +84,8 @@ pub struct InputColumns {
     pub weight: Option<String>,
     pub accuracy: Option<String>,
     pub time: Option<String>,
+    /// The WKB polygon column of `geometries` (default `geometry`).
+    pub geometry: String,
 }
 
 impl Default for InputColumns {
@@ -90,6 +97,7 @@ impl Default for InputColumns {
             weight: None,
             accuracy: None,
             time: None,
+            geometry: GEOMETRY_COLUMN.into(),
         }
     }
 }
@@ -107,6 +115,8 @@ pub struct Options {
     pub window: Option<EventTimeWindows>,
     /// Fail when more than this fraction of the timed points are late (windowed runs).
     pub max_late_fraction: f64,
+    /// What a polygon adds to each cell (`geometries`).
+    pub geometry_weight: GeometryWeight,
     pub format: StreamOutputFormat,
 }
 
@@ -148,6 +158,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     let name = match command {
         PointCommand::Cells => "points",
         PointCommand::Shares => "point-shares",
+        PointCommand::Geometries => "geometries",
     };
     let mut input = None;
     let mut output = None;
@@ -169,6 +180,22 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     let mut lateness = None;
     let mut max_late_fraction = None;
     let mut format = StreamOutputFormat::Jsonl;
+    let mut geometry_weight = None;
+    let geometries = command == PointCommand::Geometries;
+    let points_only = |flag: &str| -> Result<()> {
+        if geometries {
+            return Err(invalid(format!(
+                "{flag} applies to points, not `geometries`"
+            )));
+        }
+        Ok(())
+    };
+    let geometries_only = |flag: &str| -> Result<()> {
+        if !geometries {
+            return Err(invalid(format!("{flag} applies to `geometries`")));
+        }
+        Ok(())
+    };
     let cells_only = |flag: &str| -> Result<()> {
         if command == PointCommand::Shares {
             return Err(invalid(format!(
@@ -192,10 +219,33 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                 grid = GridKind::parse(value()?).ok_or_else(|| invalid(GridKind::EXPECTED))?
             }
             "-r" | "--resolutions" | "--resolution" => resolutions = Some(value()?.clone()),
-            "--lon" => columns.lon = value()?.clone(),
-            "--lat" => columns.lat = value()?.clone(),
-            "--accuracy" => columns.accuracy = Some(value()?.clone()),
+            "--lon" => {
+                points_only(arg)?;
+                columns.lon = value()?.clone()
+            }
+            "--lat" => {
+                points_only(arg)?;
+                columns.lat = value()?.clone()
+            }
+            "--accuracy" => {
+                points_only(arg)?;
+                columns.accuracy = Some(value()?.clone())
+            }
+            "--geometry" => {
+                geometries_only(arg)?;
+                columns.geometry = value()?.clone()
+            }
+            "--weight-by" => {
+                geometries_only(arg)?;
+                let text = value()?;
+                geometry_weight = Some(GeometryWeight::parse(text).ok_or_else(|| {
+                    invalid(format!(
+                        "--weight-by expects fraction or area, got '{text}'"
+                    ))
+                })?)
+            }
             "--accuracy-model" => {
+                points_only(arg)?;
                 let text = value()?;
                 model = Some(AccuracyModel::parse(text).ok_or_else(|| {
                     invalid(format!(
@@ -204,6 +254,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                 })?)
             }
             "--accuracy-samples" => {
+                points_only(arg)?;
                 let text = value()?;
                 samples = Some(
                     text.parse::<u16>()
@@ -216,7 +267,10 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                         })?,
                 )
             }
-            "--max-accuracy" => max_accuracy = Some(number(arg, value()?)?),
+            "--max-accuracy" => {
+                points_only(arg)?;
+                max_accuracy = Some(number(arg, value()?)?)
+            }
             "--format" => {
                 format = match value()?.as_str() {
                     "jsonl" | "ndjson" | "json" => StreamOutputFormat::Jsonl,
@@ -242,6 +296,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             }
             "--time" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 columns.time = Some(value()?.clone())
             }
             "--kind" => {
@@ -285,6 +340,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             }
             "--order" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 let text = value()?;
                 order = PointOrder::parse(text).ok_or_else(|| {
                     invalid(format!(
@@ -294,18 +350,22 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             }
             "--window" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 window = Some(seconds_to_ticks(arg, value()?, true)?)
             }
             "--slide" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 slide = Some(seconds_to_ticks(arg, value()?, true)?)
             }
             "--session-gap" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 gap = Some(seconds_to_ticks(arg, value()?, true)?)
             }
             "--allowed-lateness" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 let text = value()?;
                 lateness = Some(if is_unbounded(text) {
                     UNBOUNDED_LATENESS
@@ -315,6 +375,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             }
             "--max-late-fraction" => {
                 cells_only(arg)?;
+                points_only(arg)?;
                 let fraction = number(arg, value()?)?;
                 if !(0.0..=1.0).contains(&fraction) {
                     return Err(invalid(format!(
@@ -330,9 +391,11 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
         }
     }
     let input = input.ok_or_else(|| {
-        invalid(format!(
-            "{name} requires a Parquet or NDJSON file, or - for NDJSON on stdin"
-        ))
+        invalid(if geometries {
+            "geometries requires a (Geo)Parquet file".to_string()
+        } else {
+            format!("{name} requires a Parquet or NDJSON file, or - for NDJSON on stdin")
+        })
     })?;
     let spec = resolutions.ok_or_else(|| invalid(format!("{name} requires -r/--resolutions")))?;
     let resolutions = try_parse_resolutions_str_for(grid, &spec).ok_or_else(|| {
@@ -414,6 +477,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             order,
             window,
             max_late_fraction: max_late_fraction.unwrap_or(DEFAULT_MAX_LATE_FRACTION),
+            geometry_weight: geometry_weight.unwrap_or_default(),
             format,
         },
         output,
@@ -433,6 +497,8 @@ enum Target {
     Class,
     /// Int64 epoch milliseconds.
     Time,
+    /// Binary WKB.
+    Wkb,
 }
 
 /// The output column `name` and how the input column `source` converts to it.
@@ -450,18 +516,26 @@ fn wanted(opts: &Options) -> Vec<Wanted> {
     } else {
         Target::Float
     };
-    let mut out = vec![
-        Wanted {
-            source: c.lon.clone(),
-            name: LON_COLUMN,
-            target: Target::Float,
-        },
-        Wanted {
-            source: c.lat.clone(),
-            name: LAT_COLUMN,
-            target: Target::Float,
-        },
-    ];
+    let mut out = if opts.command == PointCommand::Geometries {
+        vec![Wanted {
+            source: c.geometry.clone(),
+            name: GEOMETRY_COLUMN,
+            target: Target::Wkb,
+        }]
+    } else {
+        vec![
+            Wanted {
+                source: c.lon.clone(),
+                name: LON_COLUMN,
+                target: Target::Float,
+            },
+            Wanted {
+                source: c.lat.clone(),
+                name: LAT_COLUMN,
+                target: Target::Float,
+            },
+        ]
+    };
     let optional = [
         (&c.value, VALUE_COLUMN, value_target),
         (&c.weight, WEIGHT_COLUMN, Target::Float),
@@ -480,10 +554,11 @@ fn wanted(opts: &Options) -> Vec<Wanted> {
     out
 }
 
-/// A column being built: Float64 or Int64 values with validity.
+/// A column being built: Float64, Int64 or Binary values with validity.
 enum Builder {
     Float(Vec<f64>, Vec<bool>),
     Int(Vec<i64>, Vec<bool>),
+    Bytes(Vec<Vec<u8>>, Vec<bool>),
 }
 
 impl Builder {
@@ -495,6 +570,17 @@ impl Builder {
             Target::Class | Target::Time => {
                 Self::Int(Vec::with_capacity(capacity), Vec::with_capacity(capacity))
             }
+            Target::Wkb => Self::Bytes(Vec::with_capacity(capacity), Vec::with_capacity(capacity)),
+        }
+    }
+
+    fn push_bytes(&mut self, value: Option<&[u8]>) {
+        match self {
+            Self::Bytes(values, valid) => {
+                values.push(value.map(<[u8]>::to_vec).unwrap_or_default());
+                valid.push(value.is_some());
+            }
+            _ => unreachable!("only a WKB column reads bytes"),
         }
     }
 
@@ -509,6 +595,7 @@ impl Builder {
                 values.push(value.unwrap_or(0));
                 valid.push(value.is_some());
             }
+            Self::Bytes(..) => unreachable!("a WKB column reads no numbers"),
         }
     }
 
@@ -519,6 +606,7 @@ impl Builder {
                 values.push(value.unwrap_or(0));
                 valid.push(value.is_some());
             }
+            Self::Bytes(..) => unreachable!("a WKB column reads no numbers"),
         }
     }
 
@@ -530,6 +618,10 @@ impl Builder {
                 valid.extend(more_valid);
             }
             (Self::Int(values, valid), Self::Int(more, more_valid)) => {
+                values.extend(more);
+                valid.extend(more_valid);
+            }
+            (Self::Bytes(values, valid), Self::Bytes(more, more_valid)) => {
                 values.extend(more);
                 valid.extend(more_valid);
             }
@@ -548,6 +640,10 @@ impl Builder {
                 values,
                 validity: validity(valid),
             },
+            Self::Bytes(values, valid) => ColumnArray::Binary {
+                values,
+                validity: validity(valid),
+            },
         }
     }
 }
@@ -560,6 +656,7 @@ fn schema_of(wanted: &[Wanted]) -> Arc<ColumnSchema> {
                 let data_type = match w.target {
                     Target::Float => ArrowDataType::Float64,
                     Target::Class | Target::Time => ArrowDataType::Int64,
+                    Target::Wkb => ArrowDataType::Binary,
                 };
                 ColumnField::new(w.name, data_type, true)
             })
@@ -1021,6 +1118,20 @@ impl ParquetPoints {
                     w.source
                 )));
             }
+            if w.target == Target::Wkb {
+                if physical != PhysicalType::BYTE_ARRAY {
+                    return Err(invalid(format!(
+                        "Parquet column '{}' must be binary WKB, got {physical}",
+                        w.source
+                    )));
+                }
+                leaves.push(Leaf {
+                    index,
+                    scale: ParquetScale::Plain,
+                    unsigned: false,
+                });
+                continue;
+            }
             // INT96 is the legacy timestamp encoding (Spark's default): times only.
             let int96_time = physical == PhysicalType::INT96 && w.target == Target::Time;
             if !int96_time
@@ -1103,19 +1214,19 @@ impl ParquetPoints {
         let mut builder = Builder::new(target, rows);
         let mut defs: Vec<i16> = Vec::with_capacity(8192);
         // Push `vals` into the builder, spreading them over the definition levels.
-        fn spread<T: Copy>(
+        fn spread<T: Clone>(
             nullable: bool,
             defs: &[i16],
             vals: &[T],
             mut push: impl FnMut(Option<T>),
         ) {
             if !nullable {
-                vals.iter().for_each(|&v| push(Some(v)));
+                vals.iter().for_each(|v| push(Some(v.clone())));
                 return;
             }
             let mut next = vals.iter();
             for &d in defs {
-                push(if d > 0 { next.next().copied() } else { None });
+                push(if d > 0 { next.next().cloned() } else { None });
             }
         }
         let ticks = |v: i64| -> Option<i64> {
@@ -1204,6 +1315,11 @@ impl ParquetPoints {
                     builder.push_float(v)
                 }
             }),
+            ColumnReader::ByteArrayColumnReader(r) => {
+                read_all!(r, |v: Option<parquet::data_type::ByteArray>| {
+                    builder.push_bytes(v.as_ref().map(|b| b.data()))
+                })
+            }
             _ => unreachable!("checked when the file was opened"),
         }
         if too_large {
@@ -1281,7 +1397,7 @@ fn open_input(opts: &Options) -> Result<PointInput> {
             done: false,
         })
     };
-    if opts.input == "-" {
+    if opts.input == "-" && opts.command != PointCommand::Geometries {
         return Ok(ndjson(BufReader::with_capacity(
             1 << 20,
             Box::new(io::stdin()),
@@ -1294,6 +1410,12 @@ fn open_input(opts: &Options) -> Result<PointInput> {
             &opts.input,
             wanted,
         )?)));
+    }
+    if opts.command == PointCommand::Geometries {
+        return Err(invalid(format!(
+            "geometries reads a (Geo)Parquet file; {} is not one",
+            opts.input
+        )));
     }
     Ok(ndjson(BufReader::with_capacity(
         1 << 20,
@@ -1372,6 +1494,17 @@ pub fn run(opts: &Options, writer: &mut dyn Write) -> Result<PointSummary> {
             })?;
             summary.points = points;
             summary.skipped = skipped;
+        }
+        (PointCommand::Geometries, _) => {
+            let mut aggregator =
+                GeometryAggregator::new(opts.config.clone(), opts.geometry_weight)?;
+            let schema = aggregator.output_schema(None)?;
+            let mut source = PointBatches::new(input, PointOrder::Unordered);
+            summary.rows = write_batches(opts.format, &schema, writer, || {
+                aggregator.next_output(&mut source, None)
+            })?;
+            summary.points = aggregator.geometries();
+            summary.skipped = aggregator.skipped();
         }
         (PointCommand::Cells, None) => {
             let mut aggregator = PointAggregator::new(opts.config.clone())?;
@@ -1921,6 +2054,143 @@ mod tests {
             .collect();
         assert_eq!(points, vec![0, 2, 3, 4]);
         assert_eq!(summary.skipped, 1);
+    }
+
+    /// WKB of the lon/lat rectangle `[w, s, e, n]`.
+    fn rect_wkb([w, s, e, n]: [f64; 4]) -> Vec<u8> {
+        let mut out = vec![1u8, 3, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0];
+        for (x, y) in [(w, s), (e, s), (e, n), (w, n), (w, s)] {
+            out.extend(x.to_le_bytes());
+            out.extend(y.to_le_bytes());
+        }
+        out
+    }
+
+    /// A GeoParquet-style file: a WKB `geom` column (one null) and a `pop` column.
+    fn write_polygons_parquet(path: &std::path::Path, rects: &[Option<[f64; 4]>], pop: &[f64]) {
+        use parquet::data_type::{ByteArray, ByteArrayType, DoubleType};
+        use parquet::file::properties::WriterProperties;
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+        let schema =
+            parse_message_type("message tracts { optional binary geom; required double pop; }")
+                .unwrap();
+        let mut writer = SerializedFileWriter::new(
+            File::create(path).unwrap(),
+            Arc::new(schema),
+            Arc::new(WriterProperties::builder().build()),
+        )
+        .unwrap();
+        let defs: Vec<i16> = rects.iter().map(|r| i16::from(r.is_some())).collect();
+        let wkb: Vec<ByteArray> = rects
+            .iter()
+            .flatten()
+            .map(|&r| ByteArray::from(rect_wkb(r)))
+            .collect();
+        let mut group = writer.next_row_group().unwrap();
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>()
+            .write_batch(&wkb, Some(&defs), None)
+            .unwrap();
+        col.close().unwrap();
+        let mut col = group.next_column().unwrap().unwrap();
+        col.typed::<DoubleType>()
+            .write_batch(pop, None, None)
+            .unwrap();
+        col.close().unwrap();
+        group.close().unwrap();
+        writer.close().unwrap();
+    }
+
+    #[test]
+    fn aggregates_parquet_polygons_by_area_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracts.parquet");
+        let rects = [
+            Some([2.0, 48.0, 2.4, 48.3]),
+            None,
+            Some([2.4, 48.0, 2.8, 48.3]),
+        ];
+        write_polygons_parquet(&path, &rects, &[1000.0, 7.0, 250.0]);
+        let file = path.to_str().unwrap();
+        let (opts, _) = parse_args(
+            PointCommand::Geometries,
+            &args(&[file, "-r", "7", "--geometry", "geom", "--value", "pop"]),
+        )
+        .unwrap();
+        assert_eq!(opts.geometry_weight, GeometryWeight::Fraction);
+        let mut out = Vec::new();
+        let summary = run(&opts, &mut out).unwrap();
+        let rows: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!((summary.points, summary.skipped), (2, 1));
+        assert_eq!(summary.rows, rows.len());
+        let total: f64 = rows.iter().map(|r| r["sum"].as_f64().unwrap()).sum();
+        assert!((total - 1250.0).abs() < 1e-9, "{total}");
+
+        // By area: `count` is the covered area, about 1,980 km² for the two tracts.
+        let (opts, _) = parse_args(
+            PointCommand::Geometries,
+            &args(&[file, "-r", "7", "--geometry", "geom", "--weight-by", "area"]),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        run(&opts, &mut out).unwrap();
+        let area: f64 = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["count"]
+                    .as_f64()
+                    .unwrap()
+            })
+            .sum();
+        assert!((area / 1e6 - 1980.0).abs() < 1.0, "{area}");
+    }
+
+    #[test]
+    fn geometries_take_their_own_options() {
+        for (list, message) in [
+            (
+                &["t.parquet", "-r", "7", "--lon", "x"][..],
+                "applies to points",
+            ),
+            (
+                &["t.parquet", "-r", "7", "--window", "60"],
+                "applies to points",
+            ),
+            (
+                &["t.parquet", "-r", "7", "--order", "north_to_south"],
+                "applies to points",
+            ),
+            (
+                &["t.parquet", "-r", "7", "--weight-by", "length"],
+                "fraction or area",
+            ),
+        ] {
+            let err = parse_args(PointCommand::Geometries, &args(list)).unwrap_err();
+            assert!(err.to_string().contains(message), "{list:?}: {err}");
+        }
+        let err = parse_args(
+            PointCommand::Cells,
+            &args(&["p.parquet", "-r", "7", "--geometry", "g"]),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("applies to `geometries`"), "{err}");
+        // NDJSON is not read for polygons.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracts.ndjson");
+        std::fs::write(&path, "{}\n").unwrap();
+        let (opts, _) = parse_args(
+            PointCommand::Geometries,
+            &args(&[path.to_str().unwrap(), "-r", "7"]),
+        )
+        .unwrap();
+        let err = run(&opts, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("(Geo)Parquet"), "{err}");
     }
 
     #[test]
