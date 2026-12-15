@@ -742,6 +742,76 @@ class DggsFlinkTest {
         }
     }
 
+    @Test
+    void deviceStaysWithUnlimitedGapClosesTheOpenStayAtTheEndOfBoundedInput() throws Exception {
+        // Operator level: the run waits on a timer at the terminal watermark.
+        DggsFlinkJobs.StayPointsProcessFunction fn = new DggsFlinkJobs.StayPointsProcessFunction(
+                40.0, 30_000.0, Double.POSITIVE_INFINITY, 9, "h3");
+        OperatorHarness<Ping, StayResult> op = new OperatorHarness<>(fn, 0L);
+        op.ping(0L, 2.3, 48.85);
+        op.ping(30_000L, 2.3, 48.85);
+        op.ping(60_000L, 2.3, 48.85);
+        op.advance(1_000_000_000L);
+        assertEquals(0, op.out.size());
+        assertEquals(Set.of(Long.MAX_VALUE), op.timers);
+        op.advance(Long.MAX_VALUE);
+        assertEquals(1, op.out.size());
+        assertEquals(0L, op.out.get(0).arrive);
+        assertEquals(60_000L, op.out.get(0).depart);
+        assertEquals(3L, op.out.get(0).fixes);
+        assertNull(op.lastValueState("anchor"));
+        assertNull(op.lastValueState("expiry"));
+
+        // Job level: a bounded source ends with that watermark.
+        long t0 = 1_767_225_600_000L;
+        List<Ping> pings = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            pings.add(new Ping(3L, t0 + i * 30_000L, 2.3, 48.85, 1.0, Double.NaN));
+        }
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<Ping> stream = env.fromData(pings).assignTimestampsAndWatermarks(
+                WatermarkStrategy.<Ping>forMonotonousTimestamps()
+                        .withTimestampAssigner((ping, ts) -> ping.ts));
+        List<StayResult> got = new ArrayList<>();
+        try (CloseableIterator<StayResult> it = DggsFlinkJobs.deviceStays(
+                stream, 40.0, 1.0, Double.POSITIVE_INFINITY, 9).executeAndCollect()) {
+            it.forEachRemaining(got::add);
+        }
+        assertEquals(1, got.size());
+        assertEquals(t0, got.get(0).arrive);
+        assertEquals(t0 + 90_000L, got.get(0).depart);
+    }
+
+    @Test
+    void operatorsRejectResolutionsTheGridDoesNotSupport() throws Exception {
+        for (int res : new int[] {-1, 16}) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> new OperatorHarness<>(
+                            new DggsFlinkJobs.TrackVisitsProcessFunction(res, 60_000.0, "h3", 10.0), 0L),
+                    "trackVisits h3 res " + res);
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> new OperatorHarness<>(
+                            new DggsFlinkJobs.StayPointsProcessFunction(40.0, 1.0, 60_000.0, res, "h3"), 0L),
+                    "deviceStays h3 res " + res);
+        }
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new OperatorHarness<>(
+                        new DggsFlinkJobs.StayPointsProcessFunction(40.0, 1.0, 60_000.0, 31, "s2"), 0L));
+        // The finest level of each grid is accepted.
+        new OperatorHarness<>(new DggsFlinkJobs.TrackVisitsProcessFunction(15, 60_000.0, "h3", 10.0), 0L);
+        new OperatorHarness<>(new DggsFlinkJobs.StayPointsProcessFunction(40.0, 1.0, 60_000.0, 15, "h3"), 0L);
+        new OperatorHarness<>(new DggsFlinkJobs.StayPointsProcessFunction(40.0, 1.0, 60_000.0, 30, "s2"), 0L);
+        int h3 = DggsNative.gridCode("h3");
+        List<Fix> fixes = List.of(new Fix(0L, 2.3, 48.85), new Fix(1_000L, 2.31, 48.85));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> TrackInterpolator.interpolate(fixes, 1L, h3, "h3", 16, 60_000.0, 10.0));
+    }
+
     /** Minimal in-memory harness driving a {@link KeyedProcessFunction}'s state and timers. */
     private static final class OperatorHarness<IN, OUT> {
         final KeyedProcessFunction<Long, IN, OUT> fn;

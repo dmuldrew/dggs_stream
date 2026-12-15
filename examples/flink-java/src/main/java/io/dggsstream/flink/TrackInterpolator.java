@@ -438,6 +438,7 @@ public final class TrackInterpolator {
         if (!Double.isFinite(step) || step <= 0.0) {
             throw new IllegalArgumentException("stepMeters must be a positive finite number, got " + step);
         }
+        DggsNative.checkResolution(gridCode, normGrid, resolution);
         String indexCol = normGrid + "_index";
         int n = fixes.size();
         if (n < 2) {

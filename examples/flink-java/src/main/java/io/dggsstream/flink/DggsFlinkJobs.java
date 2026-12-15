@@ -372,6 +372,21 @@ public final class DggsFlinkJobs {
         return baseTs + floorGap + 1L;
     }
 
+    /**
+     * The fixes buffered at {@code timestamp}. Each buffered timestamp has its own timer, and
+     * pings at or behind the watermark are dropped, so a timer finds every earlier key already
+     * drained: a direct lookup replaces a scan of the whole buffer.
+     */
+    private static List<Fix> takeDue(MapState<Long, List<Fix>> pending, long timestamp)
+            throws Exception {
+        List<Fix> list = pending.get(timestamp);
+        if (list == null) {
+            return new ArrayList<>(0);
+        }
+        pending.remove(timestamp);
+        return new ArrayList<>(list);
+    }
+
     private static boolean isExpiredGap(long timestamp, long lastTs, double maxGapMs) {
         if (!Double.isFinite(maxGapMs) || timestamp <= lastTs) {
             return false;
@@ -417,6 +432,7 @@ public final class DggsFlinkJobs {
         @Override
         public void open(OpenContext openContext) {
             this.gridCode = DggsNative.gridCode(normGrid);
+            DggsNative.checkResolution(gridCode, normGrid, resolution);
             this.pending = getRuntimeContext().getMapState(
                     new MapStateDescriptor<>(
                             "pending", Types.LONG, Types.LIST(Types.POJO(Fix.class))));
@@ -453,24 +469,7 @@ public final class DggsFlinkJobs {
         @Override
         public void onTimer(
                 long timestamp, OnTimerContext ctx, Collector<VisitResult> out) throws Exception {
-            List<Long> dueKeys = new ArrayList<>();
-            Iterable<Long> keysIter = pending.keys();
-            if (keysIter != null) {
-                for (Long ts : keysIter) {
-                    if (ts <= timestamp) {
-                        dueKeys.add(ts);
-                    }
-                }
-            }
-            dueKeys.sort(Long::compareTo);
-            List<Fix> due = new ArrayList<>(dueKeys.size());
-            for (Long ts : dueKeys) {
-                List<Fix> list = pending.get(ts);
-                if (list != null) {
-                    due.addAll(list);
-                }
-                pending.remove(ts);
-            }
+            List<Fix> due = takeDue(pending, timestamp);
             Fix prev = previous.value();
             if (due.isEmpty()) {
                 if (prev != null && isExpiredGap(timestamp, prev.ts, maxGapMs)) {
@@ -560,6 +559,7 @@ public final class DggsFlinkJobs {
         @Override
         public void open(OpenContext openContext) {
             this.gridCode = DggsNative.gridCode(normGrid);
+            DggsNative.checkResolution(gridCode, normGrid, resolution);
             this.pending = getRuntimeContext().getMapState(
                     new MapStateDescriptor<>(
                             "pending", Types.LONG, Types.LIST(Types.POJO(Fix.class))));
@@ -728,24 +728,7 @@ public final class DggsFlinkJobs {
         @Override
         public void onTimer(
                 long timestamp, OnTimerContext ctx, Collector<StayResult> out) throws Exception {
-            List<Long> dueKeys = new ArrayList<>();
-            Iterable<Long> keysIter = pending.keys();
-            if (keysIter != null) {
-                for (Long ts : keysIter) {
-                    if (ts <= timestamp) {
-                        dueKeys.add(ts);
-                    }
-                }
-            }
-            dueKeys.sort(Long::compareTo);
-            List<Fix> due = new ArrayList<>(dueKeys.size());
-            for (Long ts : dueKeys) {
-                List<Fix> list = pending.get(ts);
-                if (list != null) {
-                    due.addAll(list);
-                }
-                pending.remove(ts);
-            }
+            List<Fix> due = takeDue(pending, timestamp);
 
             long device = ctx.getCurrentKey();
             Fix anchorFix = anchor.value();
@@ -778,7 +761,12 @@ public final class DggsFlinkJobs {
                 }
             }
 
-            if (anchorFix != null && lastFix != null && isExpiredGap(timestamp, lastFix.ts, maxGapMs)) {
+            // The end of a bounded input advances the watermark to Long.MAX_VALUE: with no
+            // finite gap expiry, that terminal timer closes the open run.
+            boolean finished = timestamp == Long.MAX_VALUE;
+            if (anchorFix != null
+                    && lastFix != null
+                    && (finished || isExpiredGap(timestamp, lastFix.ts, maxGapMs))) {
                 List<Fix> fixes = readRun();
                 if (!fixes.isEmpty()) {
                     StayBatch finalBatch = runNativeStays(fixes, false);
@@ -791,17 +779,17 @@ public final class DggsFlinkJobs {
             } else if (anchorFix != null && lastFix != null) {
                 anchor.update(anchorFix);
                 last.update(lastFix);
-                Long exp = safeExpiryTimestamp(lastFix.ts, maxGapMs);
-                if (exp != null) {
-                    Long old = expiry.value();
-                    if (!exp.equals(old)) {
-                        // Flink keeps one timer per key and time: a buffered ping may share it.
-                        if (old != null && !pending.contains(old)) {
-                            ctx.timerService().deleteEventTimeTimer(old);
-                        }
-                        ctx.timerService().registerEventTimeTimer(exp);
-                        expiry.update(exp);
+                Long gapExpiry = safeExpiryTimestamp(lastFix.ts, maxGapMs);
+                // Without a finite gap expiry, the run waits for the end of the input.
+                Long exp = gapExpiry != null ? gapExpiry : Long.MAX_VALUE;
+                Long old = expiry.value();
+                if (!exp.equals(old)) {
+                    // Flink keeps one timer per key and time: a buffered ping may share it.
+                    if (old != null && !pending.contains(old)) {
+                        ctx.timerService().deleteEventTimeTimer(old);
                     }
+                    ctx.timerService().registerEventTimeTimer(exp);
+                    expiry.update(exp);
                 }
             } else {
                 anchor.clear();

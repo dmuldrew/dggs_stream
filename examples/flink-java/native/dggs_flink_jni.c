@@ -52,6 +52,7 @@ struct ArrowArrayStream {
 
 typedef int (*fn_grid_code_t)(const char *name);
 typedef uint64_t (*fn_grid_lonlat_to_cell_t)(int grid, double lon, double lat, int64_t res);
+typedef int (*fn_grid_max_resolution_t)(int grid);
 typedef void *(*fn_points_open_t)(struct ArrowArrayStream *input, const char *options, char **out_err);
 typedef struct ArrowArrayStream *(*fn_points_next_t)(void *reader, char **out_err);
 typedef void (*fn_points_free_t)(void *reader);
@@ -90,6 +91,8 @@ static fn_points_next_t g_points_next = NULL;
 static fn_points_free_t g_points_free = NULL;
 static fn_merge_partials_v2_t g_merge_partials_v2 = NULL;
 static fn_stays_t g_stays = NULL;
+/* Optional: a slim point-and-merge library lacks these, and only the jobs using them fail. */
+static fn_grid_max_resolution_t g_grid_max_resolution = NULL;
 static fn_free_arrow_stream_t g_free_arrow_stream = NULL;
 static fn_free_string_t g_free_string = NULL;
 
@@ -130,6 +133,16 @@ static void *load_sym(JNIEnv *env, void *handle, const char *name) {
         char buf[256];
         snprintf(buf, sizeof(buf), "dlsym(%s) failed: %s", name, err ? err : "NULL");
         throw_runtime(env, buf);
+        return NULL;
+    }
+    return sym;
+}
+
+/* A symbol newer jobs use, or NULL without raising when the library lacks it. */
+static void *load_optional_sym(void *handle, const char *name) {
+    dlerror();
+    void *sym = dlsym(handle, name);
+    if (dlerror() != NULL) {
         return NULL;
     }
     return sym;
@@ -1074,11 +1087,13 @@ JNIEXPORT void JNICALL Java_io_dggsstream_flink_DggsNative_nativeInit(
     fn_points_next_t s_next = (fn_points_next_t)load_sym(env, handle, "dggs_stream_py_points_next");
     fn_points_free_t s_pfree = (fn_points_free_t)load_sym(env, handle, "dggs_stream_py_points_free");
     fn_merge_partials_v2_t s_merge = (fn_merge_partials_v2_t)load_sym(env, handle, "dggs_stream_py_merge_partials_v2");
-    fn_stays_t s_stays = (fn_stays_t)load_sym(env, handle, "dggs_stream_py_stays");
+    fn_stays_t s_stays = (fn_stays_t)load_optional_sym(handle, "dggs_stream_py_stays");
+    fn_grid_max_resolution_t s_max_res =
+        (fn_grid_max_resolution_t)load_optional_sym(handle, "dggs_stream_py_grid_max_resolution");
     fn_free_arrow_stream_t s_sfree = (fn_free_arrow_stream_t)load_sym(env, handle, "dggs_stream_py_free_arrow_stream");
     fn_free_string_t s_cfree = (fn_free_string_t)load_sym(env, handle, "dggs_stream_py_free_string");
 
-    if (!s_grid_code || !s_lonlat || !s_open || !s_next || !s_pfree || !s_merge || !s_stays || !s_sfree || !s_cfree) {
+    if (!s_grid_code || !s_lonlat || !s_open || !s_next || !s_pfree || !s_merge || !s_sfree || !s_cfree) {
         dlclose(handle);
         pthread_mutex_unlock(&g_init_lock);
         return;
@@ -1090,6 +1105,7 @@ JNIEXPORT void JNICALL Java_io_dggsstream_flink_DggsNative_nativeInit(
     g_points_free = s_pfree;
     g_merge_partials_v2 = s_merge;
     g_stays = s_stays;
+    g_grid_max_resolution = s_max_res;
     g_free_arrow_stream = s_sfree;
     g_free_string = s_cfree;
     g_lib_handle = handle;
@@ -1112,6 +1128,20 @@ JNIEXPORT jint JNICALL Java_io_dggsstream_flink_DggsNative_nativeGridCode(
     int code = g_grid_code(name);
     (*env)->ReleaseStringUTFChars(env, jgridName, name);
     return (jint)code;
+}
+
+/* The finest level of `gridCode`, -1 for an unknown grid, or -2 when the library does not
+ * export the lookup. */
+JNIEXPORT jint JNICALL Java_io_dggsstream_flink_DggsNative_nativeGridMaxResolution(
+    JNIEnv *env, jclass cls, jint gridCode) {
+    (void)cls;
+    if (!ensure_loaded(env)) {
+        return -1;
+    }
+    if (g_grid_max_resolution == NULL) {
+        return -2;
+    }
+    return (jint)g_grid_max_resolution((int)gridCode);
 }
 
 JNIEXPORT jlong JNICALL Java_io_dggsstream_flink_DggsNative_nativeLonLatToCell(
@@ -1500,6 +1530,12 @@ JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativeFindStays(
     }
     if (jlons == NULL || jlats == NULL || jtimes == NULL || jtrackStarts == NULL) {
         throw_runtime(env, "stays input arrays must not be null");
+        return NULL;
+    }
+    if (g_stays == NULL) {
+        throw_runtime(env,
+            "the native library does not export dggs_stream_py_stays: deviceStays needs a "
+            "dggs_stream build with stay detection (point DGGS_STREAM_PYTHON_LIB at the full library)");
         return NULL;
     }
     jsize len = (*env)->GetArrayLength(env, jlons);

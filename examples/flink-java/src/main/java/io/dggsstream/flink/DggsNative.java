@@ -105,6 +105,25 @@ public final class DggsNative {
         return code;
     }
 
+    /**
+     * Reject a resolution {@code gridName} does not support: the native lookup would label
+     * every point with the cell {@code 0}. Libraries without the limit lookup skip the check.
+     */
+    public static void checkResolution(int gridCode, String gridName, int resolution) {
+        ensureLoaded();
+        int max = nativeGridMaxResolution(gridCode);
+        if (max == -2) {
+            return;
+        }
+        if (max < 0) {
+            throw new IllegalArgumentException("Unknown DGGS grid: " + gridName);
+        }
+        if (resolution < 0 || resolution > max) {
+            throw new IllegalArgumentException(
+                    "resolution must be in 0.." + max + " for grid " + gridName + ", got " + resolution);
+        }
+    }
+
     public static long lonlatToCell(int gridCode, double lon, double lat, int resolution) {
         ensureLoaded();
         return nativeLonLatToCell(gridCode, lon, lat, resolution);
@@ -197,6 +216,7 @@ public final class DggsNative {
 
     private static native void nativeInit(String libPath);
     private static native int nativeGridCode(String gridName);
+    private static native int nativeGridMaxResolution(int gridCode);
     private static native long nativeLonLatToCell(int gridCode, double lon, double lat, int resolution);
     private static native long[] nativeLonLatToCells(
             int gridCode, double[] lons, double[] lats, int resolution);
