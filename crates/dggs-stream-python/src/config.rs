@@ -86,6 +86,8 @@ pub struct PyScanConfig {
     pub histogram: Option<dggs_stream_core::histogram::HistogramSpec>,
     /// Runtime telemetry of the scan, if asked for.
     pub profile: Option<Arc<dggs_stream_core::run_profile::RunProfile>>,
+    /// Merge-only flag: when set, `merge_partials` compacts states without finalizing.
+    pub partial: bool,
 }
 
 impl PyScanConfig {
@@ -249,6 +251,7 @@ impl Default for PyScanConfig {
             valid_coverage_threshold: None,
             histogram: None,
             profile: None,
+            partial: false,
         }
     }
 }

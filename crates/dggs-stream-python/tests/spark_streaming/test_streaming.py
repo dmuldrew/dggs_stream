@@ -440,3 +440,203 @@ def test_stream_points_to_cells_refuses_spark_3_5(spark, tmp_path):
     raw = spark.readStream.schema(_PING_DDL).json(str(tmp_path))
     with pytest.raises(RuntimeError, match="needs PySpark 4.0"):
         spark_dggs.stream_points_to_cells(raw, [9], value="speed", time="ts")
+
+
+@requires_spark4
+def test_stream_points_to_cells_incremental_compaction_many_triggers(spark, tmp_path):
+    """Feed many micro-batches into the same open window so Stage 2 compacts RocksDB state
+    repeatedly across triggers, while delaying `min_count` filtering until window finalization."""
+    # Cluster 30 pings across 6 micro-batches inside [T0, T0 + 60s): cluster A gets 1 ping per
+    # trigger (6 total, passes min_count=2.0 only after merging >= 2 triggers), cluster B gets
+    # 1 ping total (dropped by min_count=2.0 on finalization).
+    rows = []
+    for trigger_idx in range(6):
+        for i in range(5):
+            rows.append(
+                {
+                    "ts": _T0 + 2_000 + trigger_idx * 8_000 + i * 500,
+                    "lon": 2.35 + 0.0001 * i,
+                    "lat": 48.86 + 0.0001 * i,
+                    "speed": 10.0 + trigger_idx * 5.0 + i,
+                    "acc": 120.0,
+                }
+            )
+    rows.append({"ts": _T0 + 5_000, "lon": 2.50, "lat": 48.95, "speed": 99.0, "acc": 15.0})
+    ref = dggs_stream.points_to_cells(
+        _arrow_from_rows(rows),
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        min_count=2.0,
+        time="ts",
+        window=60_000,
+        allowed_lateness=10_000,
+    )
+    cols = ("count", "sum", "mean", "p50", "p90")
+    want = _ref_by_key(ref, cols)
+    ref_unfiltered = dggs_stream.points_to_cells(
+        _arrow_from_rows(rows),
+        [9],
+        value="speed",
+        accuracy="acc",
+        time="ts",
+        window=60_000,
+        allowed_lateness=10_000,
+    )
+    assert 0 < len(want) < ref_unfiltered.num_rows
+
+    in_dir = tmp_path / "compact_in"
+    out_dir = tmp_path / "compact_out"
+    ckpt_dir = tmp_path / "compact_ckpt"
+    in_dir.mkdir()
+
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
+    stream_out = spark_dggs.stream_points_to_cells(
+        raw,
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        min_count=2.0,
+        time="ts",
+        window_ms=60_000,
+        allowed_lateness_ms=10_000,
+        merge_shards=4,
+    )
+
+    def _run():
+        q = (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(ckpt_dir))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+        )
+        q.awaitTermination()
+
+    # Run 6 triggers all landing inside the same [T0, T0 + 60s) window so overlapping cells
+    # are compacted state-to-state 5 times before the sentinel closes the window.
+    for idx in range(6):
+        sl = rows[idx * 5 : (idx + 1) * 5]
+        if idx == 0:
+            sl = sl + [rows[-1]]
+        (in_dir / f"trigger-{idx:02d}.ndjson").write_text(
+            "\n".join(json.dumps(r) for r in sl) + "\n"
+        )
+        _run()
+
+    (in_dir / "sentinel.ndjson").write_text(
+        json.dumps({"ts": _T0 + 10 * 60_000, "lon": 2.30, "lat": 48.85, "speed": None, "acc": None}) + "\n"
+    )
+    _run()
+
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
+    assert got.keys() == want.keys()
+    for k, exp in want.items():
+        for stat, val in exp.items():
+            assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
+
+
+def _legacy_merge_stateful(index_col: str, state_col: str):
+    """The update step of `stream_points_to_cells` before state was compacted: it appended
+    one Arrow IPC blob (int16 resolution, int64 cell id) per trigger to a list."""
+
+    def merge(key, pdfs, state):
+        import pyarrow.ipc as ipc
+
+        if state.hasTimedOut:
+            raise AssertionError("the legacy query stops before its windows close")
+        chunks = []
+        for pdf in pdfs:
+            pdf = pdf[pdf[state_col].notna()]
+            if not pdf.empty:
+                chunks.append(
+                    pa.table(
+                        {
+                            "resolution": pa.array(pdf["resolution"].astype("int16"), type=pa.int16()),
+                            index_col: pa.array(pdf[index_col].astype("int64"), type=pa.int64()),
+                            state_col: pa.array(pdf[state_col], type=pa.binary()),
+                        }
+                    )
+                )
+        if chunks:
+            combined = pa.concat_tables(chunks)
+            sink = pa.BufferOutputStream()
+            with ipc.new_stream(sink, combined.schema) as writer:
+                writer.write_table(combined)
+            blobs = list(state.get[0]) if state.exists else []
+            blobs.append(sink.getvalue().to_pybytes())
+            state.update((blobs,))
+            state.setTimeoutTimestamp(int(key[0]))
+        yield from ()
+
+    return merge
+
+
+@requires_spark4
+def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(spark, tmp_path):
+    """A checkpoint written before state was compacted (a list of per-trigger blobs) must
+    resume: the state schema is unchanged, and its blobs are read both by the next update
+    of a window and by a window that closes without another point."""
+    from pyspark.sql.streaming.state import GroupStateTimeout
+    from pyspark.sql.types import ArrayType, BinaryType, StructField, StructType
+
+    legacy_state = StructType([StructField("batches", ArrayType(BinaryType(), False), False)])
+    assert spark_dggs._stateful_state_schema() == legacy_state
+
+    # Two legacy triggers over several cells (several merge shards), then one more ping in
+    # one of those cells after the upgrade, then a ping that closes the window.
+    first = [{**p, "ts": _T0 + 1_000 + i * 100} for i, p in enumerate(_generate_pings(40, minutes=0.3, seed=5))]
+    second = [{**p, "ts": _T0 + 20_000 + i * 100} for i, p in enumerate(_generate_pings(40, minutes=0.3, seed=6))]
+    after = [{**first[0], "ts": _T0 + 50_000, "speed": 77.0}]
+    closing = {"ts": _T0 + 10 * 60_000, "lon": 2.30, "lat": 48.85, "speed": None, "acc": None}
+    options = dict(value="speed", accuracy="acc", quantiles="p50,p90", time="ts")
+    ref = dggs_stream.points_to_cells(
+        _arrow_from_rows(first + second + after), [9], window=60_000, allowed_lateness=10_000, **options
+    )
+    cols = ("count", "sum", "mean", "p50", "p90")
+    want = _ref_by_key(ref, cols)
+
+    in_dir, out_dir, ckpt_dir = tmp_path / "in", tmp_path / "out", tmp_path / "ckpt"
+    in_dir.mkdir()
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
+
+    def run(frame):
+        frame.writeStream.format("parquet").option("path", str(out_dir)).option(
+            "checkpointLocation", str(ckpt_dir)
+        ).outputMode("append").trigger(availableNow=True).start().awaitTermination()
+
+    partials = spark_dggs.points_to_partials(
+        raw, [9], window_ms=60_000, merge_shards=4, emit_progress=True, **options
+    )
+    out_schema, _ = spark_dggs._point_output_schema([9], value="speed", quantiles="p50,p90")
+    legacy = (
+        partials.withWatermark("event_time", "70000 milliseconds")
+        .groupBy("window_start", "merge_shard")
+        .applyInPandasWithState(
+            _legacy_merge_stateful("h3_index", dggs_stream.PARTIAL_STATE_COLUMN),
+            outputStructType=out_schema,
+            stateStructType=legacy_state,
+            outputMode="append",
+            timeoutConf=GroupStateTimeout.EventTimeTimeout,
+        )
+    )
+    for name, rows in (("b1", first), ("b2", second)):
+        (in_dir / f"{name}.ndjson").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        run(legacy)
+
+    upgraded = spark_dggs.stream_points_to_cells(
+        raw, [9], window_ms=60_000, allowed_lateness_ms=10_000, merge_shards=4, **options
+    )
+    (in_dir / "b3.ndjson").write_text(json.dumps(after[0]) + "\n")
+    run(upgraded)
+    (in_dir / "b4.ndjson").write_text(json.dumps(closing) + "\n")
+    run(upgraded)
+
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
+    assert got.keys() == want.keys()
+    for k, exp in want.items():
+        for stat, val in exp.items():
+            assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
