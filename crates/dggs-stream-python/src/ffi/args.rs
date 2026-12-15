@@ -117,6 +117,20 @@ fn parse_bbox_strict(s: &str) -> Option<[f64; 4]> {
     }
 }
 
+/// A comma-separated column list from a C string (NULL for none); blank names are dropped.
+///
+/// # Safety
+/// `ptr` must be null or a valid NUL-terminated string.
+unsafe fn parse_c_columns(ptr: *const c_char) -> Option<Vec<String>> {
+    // SAFETY: null or NUL-terminated (caller contract), as `opt_cstr` requires.
+    unsafe { opt_cstr(ptr) }.map(|s| {
+        s.split(',')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect()
+    })
+}
+
 /// # Safety
 /// Every C string argument must be null or a valid NUL-terminated string.
 #[allow(clippy::too_many_arguments)]
@@ -158,12 +172,7 @@ pub(crate) unsafe fn build_py_scan_config(
                 })
             })
             .transpose()?;
-        let cols_opt = opt_cstr(columns).map(|s| {
-            s.split(',')
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty())
-                .collect::<Vec<_>>()
-        });
+        let cols_opt = parse_c_columns(columns);
         let limit_opt = if limit >= 0 {
             Some(limit as usize)
         } else {
@@ -547,6 +556,32 @@ pub(crate) unsafe fn build_py_scan_config_v2(
             columns,
             limit,
         )?;
+        apply_scan_options(&mut cfg, options.as_deref())?;
+        Ok(cfg)
+    }
+}
+
+/// The configuration of a partial merge: `categorical`, `columns` and the scans' `options`
+/// JSON (NULL for none), checked as a scan's are, but with no raster: a merge reads
+/// resolutions and cells from its partial rows, so it never resolves `auto` resolutions
+/// or opens a source. Options that only affect reading pixels are validated and ignored.
+///
+/// # Safety
+/// `columns` and `options` must be null or valid NUL-terminated strings.
+pub(crate) unsafe fn build_merge_config(
+    categorical: bool,
+    columns: *const c_char,
+    options: *const c_char,
+) -> Result<PyScanConfig> {
+    // SAFETY: both are null or NUL-terminated (caller contract).
+    unsafe {
+        let options = opt_cstr(options);
+        let mut cfg = PyScanConfig {
+            grid: grid_of_options(options.as_deref())?,
+            categorical,
+            columns: parse_c_columns(columns),
+            ..Default::default()
+        };
         apply_scan_options(&mut cfg, options.as_deref())?;
         Ok(cfg)
     }
