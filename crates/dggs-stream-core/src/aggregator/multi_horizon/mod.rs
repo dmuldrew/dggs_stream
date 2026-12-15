@@ -31,7 +31,7 @@ pub use categorical::{
     MultiCategoricalRecord,
 };
 pub use categorical_streamer::MultiCategoricalHorizonStreamer;
-pub use compaction::HierarchicalCompactor;
+pub use compaction::{CompactionRule, HierarchicalCompactor};
 pub use config::{
     MultiResolutionConfig, QuantilePlan, QuantileTarget, ScanExecutionOverrides, SpectralFormula,
 };

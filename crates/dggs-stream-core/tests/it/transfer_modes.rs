@@ -4263,3 +4263,104 @@ fn categorical_overlay_compaction_conserves_class_areas() {
         }
     }
 }
+
+/// `compact = 'identical'` on a raster of uniform 24-pixel blocks, in every mode: only
+/// groups whose children all hold one shared value become parents, a parent keeps that
+/// value exactly, and every other cell is output as it is without compaction.
+#[test]
+fn identical_compaction_merges_only_uniform_groups_in_every_mode() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 24 + 7 * (r / 24)) % 5) as f32);
+    let modes = [
+        TransferMode::AssignCenters,
+        TransferMode::OVERLAY,
+        TransferMode::Interpolate(Interpolation::Nearest),
+    ];
+    for grid in GridKind::ALL {
+        for mode in modes {
+            let res = matched(grid, -1);
+            let mut cfg = config(grid, res, mode);
+            cfg.decode_budget_bytes = 64 * 1024;
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            let merged = scan(&path, &cfg);
+            cfg.compaction_rule = CompactionRule::Identical;
+            let identical = scan(&path, &cfg);
+            let label = format!("{grid} {mode:?} r{res}");
+
+            let (mut kept, mut uniform_parents, mut mixed_groups) = (0, 0, 0);
+            for (&cell, acc) in &identical {
+                if grid.resolution(cell).unwrap() == res {
+                    assert_eq!(acc.count, plain[&cell].count, "{label}");
+                    assert_eq!(acc.sum, plain[&cell].sum, "{label}");
+                    kept += 1;
+                    continue;
+                }
+                uniform_parents += 1;
+                let value = acc.constant_value().expect("a parent holds one value");
+                let mut kids = Vec::new();
+                grid.children_into(cell, res, &mut kids);
+                let mut count = 0.0;
+                for kid in &kids {
+                    assert_eq!(plain[kid].constant_value(), Some(value), "{label}");
+                    assert!(!identical.contains_key(kid), "{label}");
+                    count += plain[kid].count;
+                }
+                assert!((acc.count - count).abs() <= 1e-9 * count, "{label}");
+                // The same group compacts under the default rule.
+                assert!(merged.contains_key(&cell), "{label}");
+            }
+            // Groups the default rule merged but `identical` kept apart are mixed.
+            for (&cell, acc) in &merged {
+                if grid.resolution(cell).unwrap() + 1 == res && !identical.contains_key(&cell) {
+                    assert!(acc.constant_value().is_none(), "{label}");
+                    mixed_groups += 1;
+                }
+            }
+            let children: usize = identical
+                .keys()
+                .filter(|&&c| grid.resolution(c).unwrap() + 1 == res)
+                .map(|&c| grid.expected_immediate_children(c, res - 1))
+                .sum();
+            assert_eq!(kept + children, plain.len(), "{label}: every cell once");
+            assert!(uniform_parents > 0, "{label}: no uniform group compacted");
+            assert!(mixed_groups > 0, "{label}: no mixed group kept apart");
+        }
+    }
+}
+
+#[test]
+fn identical_categorical_compaction_needs_a_single_shared_class() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 24 + r / 24) % 3) as f32);
+    for grid in GridKind::ALL {
+        for mode in [TransferMode::AssignCenters, TransferMode::OVERLAY] {
+            let res = matched(grid, -1);
+            let mut cfg = config(grid, res, mode);
+            cfg.compact_children = true;
+            cfg.compaction_rule = CompactionRule::Identical;
+            let reader = GeoTiffStreamReader::open(&path).unwrap();
+            let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+            let (mut parents, mut children_mixed) = (0, 0);
+            while streamer
+                .drain_completed_into(333, |_, rec| {
+                    if rec.resolution + 1 == res {
+                        parents += 1;
+                        assert_eq!(rec.accumulator.unique_classes(), 1, "{grid} {mode:?}");
+                    } else if rec.accumulator.unique_classes() > 1 {
+                        children_mixed += 1;
+                    }
+                })
+                .unwrap()
+                > 0
+            {}
+            assert!(parents > 0 && children_mixed > 0, "{grid} {mode:?}");
+        }
+    }
+}

@@ -105,6 +105,10 @@ impl AccumulatorMerge for CategoricalAreaAccumulator {
         CategoricalAreaAccumulator::merge(self, other);
     }
 
+    fn same_constant_value(&self, other: &Self) -> bool {
+        self.class_areas.same_constant_value(&other.class_areas)
+    }
+
     fn heap_bytes(&self) -> usize {
         AccumulatorMerge::heap_bytes(&self.class_areas)
     }

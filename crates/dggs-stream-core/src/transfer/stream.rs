@@ -599,6 +599,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             compactor: config.should_compact_children().then(|| {
                 compaction::TransferCompactor::new(
                     grid,
+                    config.compaction_rule,
                     config.compaction_budget_bytes.unwrap_or(usize::MAX),
                 )
             }),

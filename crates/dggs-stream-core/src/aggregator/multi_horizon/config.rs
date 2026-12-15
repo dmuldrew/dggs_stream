@@ -371,6 +371,9 @@ pub struct MultiResolutionConfig {
     pub min_majority_fraction: Option<f64>,
     /// Whether to compact complete sibling groups into parent cells hierarchically.
     pub compact_children: bool,
+    /// Which complete groups compaction replaces: all of them (the default), or only
+    /// those whose children hold one identical value. Ignored without `compact_children`.
+    pub compaction_rule: super::compaction::CompactionRule,
     /// Mosaic overlap resolution strategy.
     pub overlap_rule: OverlapRule,
     /// List of quantile/percentile targets to compute.
@@ -462,6 +465,7 @@ impl MultiResolutionConfig {
             max_mean: None,
             min_majority_fraction: None,
             compact_children: false,
+            compaction_rule: super::compaction::CompactionRule::Merge,
             overlap_rule: OverlapRule::default(),
             quantiles: Vec::new(),
             remapper: None,

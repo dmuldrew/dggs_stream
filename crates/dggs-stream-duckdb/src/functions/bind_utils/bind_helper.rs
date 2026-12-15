@@ -1,4 +1,6 @@
-use dggs_stream_core::aggregator::multi_horizon::{MultiResolutionConfig, ScanExecutionOverrides};
+use dggs_stream_core::aggregator::multi_horizon::{
+    CompactionRule, MultiResolutionConfig, ScanExecutionOverrides,
+};
 use dggs_stream_core::aggregator::output_policy::{NodataPolicy, OutputPolicy};
 use dggs_stream_core::transfer::TransferMode;
 use std::ffi::CString;
@@ -184,6 +186,20 @@ impl BindHelper {
         let val = self.get_owned_named_parameter(name)?;
         // SAFETY: `val` owns a live `duckdb_value` until it drops at the end of this function; the getter only reads it.
         unsafe { Some(duckdb_get_bool(val.0)) }
+    }
+
+    /// The `compact` parameter: `None` when absent, `Some(None)` for `false`, and the
+    /// compaction rule for `true` (merge) or `'identical'`. An unknown value is an error.
+    pub fn get_named_compaction(&self) -> Result<Option<Option<CompactionRule>>, String> {
+        match self.get_named_string("compact") {
+            None => Ok(None),
+            Some(value) => CompactionRule::parse(&value).map(Some).ok_or_else(|| {
+                format!(
+                    "Invalid compact '{value}': expected {}",
+                    CompactionRule::EXPECTED
+                )
+            }),
+        }
     }
 
     /// Set an error message on the bind context and halt execution
@@ -606,7 +622,15 @@ impl BindHelper {
         let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
         let sampling = self.parse_sampling()?;
         let (bbox, bbox_from_cell) = self.parse_bbox_with_source();
-        let compact = self.get_named_bool("compact").unwrap_or(false);
+        let compaction = match self.get_named_compaction() {
+            Ok(rule) => rule.flatten(),
+            Err(message) => {
+                self.set_error(&message);
+                return None;
+            }
+        };
+        let compact = compaction.is_some();
+        let compaction_rule = compaction.unwrap_or_default();
         let overlap_rule = self.parse_overlap_rule();
         let emit_geom = self
             .get_named_bool("geom")
@@ -640,6 +664,7 @@ impl BindHelper {
             bbox,
             bbox_from_cell,
             compact,
+            compaction_rule,
             overlap_rule,
             emit_geom,
             execution,
@@ -673,6 +698,8 @@ pub struct CommonRasterParams {
     pub bbox: Option<[f64; 4]>,
     pub bbox_from_cell: bool,
     pub compact: bool,
+    /// Which complete groups `compact` replaces (`compact := 'identical'`).
+    pub compaction_rule: CompactionRule,
     pub overlap_rule: OverlapRule,
     pub emit_geom: bool,
     pub execution: ExecutionParams,
@@ -766,7 +793,7 @@ impl CommonRasterParams {
     /// Extract all common raster parameters from bind context
     pub fn extract(bind: &BindHelper, func_name: &str, default_compact: bool) -> Option<Self> {
         let mut params = bind.parse_common_raster_params(func_name)?;
-        if bind.get_named_bool("compact").is_none() {
+        if bind.get_named_string("compact").is_none() {
             params.compact = default_compact;
         }
         Some(params)
@@ -907,6 +934,7 @@ mod tests {
             bbox: Some([-1.0, -2.0, 3.0, 4.0]),
             bbox_from_cell: false,
             compact: false,
+            compaction_rule: CompactionRule::Merge,
             overlap_rule: OverlapRule::First,
             emit_geom: false,
             execution: ExecutionParams {
