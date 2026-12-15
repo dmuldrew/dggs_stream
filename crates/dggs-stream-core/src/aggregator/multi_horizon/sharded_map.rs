@@ -33,6 +33,13 @@ pub trait AccumulatorMerge: Clone + Send + Sync + 'static {
     fn heap_bytes(&self) -> usize {
         0
     }
+    /// Whether `self` and `other` each hold samples of one single value, and it is the
+    /// same value: `compact = 'identical'` merges a sibling group only when this holds
+    /// between its first child and every child. The default, `false`, never compacts.
+    fn same_constant_value(&self, other: &Self) -> bool {
+        let _ = other;
+        false
+    }
 }
 
 impl AccumulatorMerge for ContinuousAccumulator {
@@ -48,6 +55,11 @@ impl AccumulatorMerge for ContinuousAccumulator {
     fn merge(&mut self, other: &Self) {
         ContinuousAccumulator::merge(self, other);
     }
+
+    fn same_constant_value(&self, other: &Self) -> bool {
+        self.constant_value()
+            .is_some_and(|v| other.constant_value() == Some(v))
+    }
 }
 
 impl AccumulatorMerge for CategoricalAccumulator {
@@ -58,6 +70,11 @@ impl AccumulatorMerge for CategoricalAccumulator {
     #[inline(always)]
     fn merge(&mut self, other: &Self) {
         CategoricalAccumulator::merge(self, other);
+    }
+
+    fn same_constant_value(&self, other: &Self) -> bool {
+        self.single_class()
+            .is_some_and(|c| other.single_class() == Some(c))
     }
 }
 

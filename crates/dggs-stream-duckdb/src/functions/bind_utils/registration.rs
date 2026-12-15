@@ -87,7 +87,9 @@ pub unsafe fn register_common_raster_named_parameters(func: duckdb_table_functio
         add_named_parameter(func, "s2_hex", DuckDBType::Varchar);
         add_named_parameter(func, "healpix_cell", DuckDBType::UBigInt);
         add_named_parameter(func, "healpix_hex", DuckDBType::Varchar);
-        add_named_parameter(func, "compact", DuckDBType::Boolean);
+        // VARCHAR, so it takes `true`, `false` or `'identical'`; DuckDB casts boolean
+        // literals to 'true' / 'false'.
+        add_named_parameter(func, "compact", DuckDBType::Varchar);
         add_named_parameter(func, "overlap_rule", DuckDBType::Varchar);
         add_named_parameter(func, "workers", DuckDBType::BigInt);
         add_named_parameter(func, "threads", DuckDBType::BigInt);

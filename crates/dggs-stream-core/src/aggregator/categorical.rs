@@ -249,6 +249,20 @@ impl CategoricalAccumulator {
         (max_cat, max_count, frac)
     }
 
+    /// The class of every sample, when the cell holds samples of exactly one class;
+    /// `None` otherwise.
+    #[inline]
+    pub fn single_class(&self) -> Option<i64> {
+        if self.total_count <= 0.0 || self.unique_classes() != 1 {
+            return None;
+        }
+        match self.overflow.as_deref() {
+            None => Some(self.inline_entries[0].0),
+            Some(Overflow::List(list)) => list.first().map(|&(class, _)| class),
+            Some(Overflow::Map(map)) => map.keys().next().copied(),
+        }
+    }
+
     /// Return number of unique categories present (richness)
     #[inline(always)]
     pub fn unique_classes(&self) -> usize {

@@ -140,6 +140,10 @@ impl AccumulatorMerge for AreaAccumulator {
         AreaAccumulator::merge(self, other);
     }
 
+    fn same_constant_value(&self, other: &Self) -> bool {
+        self.area_stats.same_constant_value(&other.area_stats)
+    }
+
     fn heap_bytes(&self) -> usize {
         AccumulatorMerge::heap_bytes(&self.area_stats)
     }

@@ -518,7 +518,16 @@ children's interpolated values (`count` is the number of children, times the sam
 
 `ground_area` overlay and partitioned scans don't compact, nor do transfer scans of a
 mosaic under `overlap_rule = 'average'`, where each overlapping file emits its own record
-of a cell (a group completes only on distinct children). A resolution so fine that one block of the raster would hold too many cells is also
+of a cell (a group completes only on distinct children).
+
+`compact = 'identical'` (`CompactionRule::Identical` in Rust, `with_compact_identical()` in
+DataFusion) compacts only the groups whose children all hold one and the same value: every
+sample of every child, and every band of a multi-band scan, has that value (a categorical child
+holds that single class). Such a parent keeps every child's `mean`, `min`, `max`, zero spread,
+quantiles and majority class exactly; only the per-child `count` and `sum` are added together.
+Other complete groups stay as their children. It works in every transfer mode, typically on
+classified or quantized rasters, where uniform regions compact and edges keep full detail.
+Values must match exactly, so continuous rasters with noise rarely compact. A resolution so fine that one block of the raster would hold too many cells is also
 rejected, with a message asking for a coarser resolution.
 
 ### `transfer` vs. `sampling`

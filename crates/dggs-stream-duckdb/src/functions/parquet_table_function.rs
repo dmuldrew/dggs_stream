@@ -149,7 +149,25 @@ unsafe fn parquet_bind_for<const GRID: u8>(info: duckdb_bind_info) {
             } else {
                 None
             };
-            let compact = bind.get_named_bool("compact").unwrap_or(bands.is_none());
+            // Here `compact` selects the column layout, so it is only true or false.
+            let compact = match bind.get_named_compaction() {
+                Ok(None) => bands.is_none(),
+                Ok(Some(None)) => false,
+                Ok(Some(Some(
+                    dggs_stream_core::aggregator::multi_horizon::CompactionRule::Merge,
+                ))) => true,
+                Ok(Some(Some(_))) => {
+                    bind.set_error(
+                        "compact on the Parquet export selects the compact column layout: \
+                         use true or false",
+                    );
+                    return;
+                }
+                Err(message) => {
+                    bind.set_error(&message);
+                    return;
+                }
+            };
 
             let mut compression = Compression::SNAPPY;
             if let Some(s) = bind.get_named_string("compression") {

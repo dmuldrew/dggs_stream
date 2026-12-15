@@ -106,6 +106,11 @@ pub trait TransferAccumulator: Send + 'static {
     fn heap_bytes(&self) -> usize {
         0
     }
+    /// Whether both cells hold samples of one single, shared value, for
+    /// `compact = 'identical'`. The default, `false`, never compacts.
+    fn same_constant_value(&self, _other: &Self) -> bool {
+        false
+    }
 
     /// Ground-area overlay: spans also carry their ellipsoidal area, and cells are
     /// weighed in m². Only the crate's area accumulators set this.
@@ -191,6 +196,9 @@ impl TransferAccumulator for ContinuousAccumulator {
     }
     fn heap_bytes(&self) -> usize {
         AccumulatorMerge::heap_bytes(self)
+    }
+    fn same_constant_value(&self, other: &Self) -> bool {
+        AccumulatorMerge::same_constant_value(self, other)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -365,6 +373,14 @@ impl TransferAccumulator for Vec<ContinuousAccumulator> {
         self.capacity() * size_of::<ContinuousAccumulator>()
             + self.iter().map(AccumulatorMerge::heap_bytes).sum::<usize>()
     }
+    fn same_constant_value(&self, other: &Self) -> bool {
+        !self.is_empty()
+            && self.len() == other.len()
+            && self
+                .iter()
+                .zip(other)
+                .all(|(a, b)| AccumulatorMerge::same_constant_value(a, b))
+    }
     fn empty(track_quantiles: bool) -> Self {
         Self::empty_bands(track_quantiles, 1)
     }
@@ -421,6 +437,9 @@ impl TransferAccumulator for CategoricalAccumulator {
     }
     fn heap_bytes(&self) -> usize {
         AccumulatorMerge::heap_bytes(self)
+    }
+    fn same_constant_value(&self, other: &Self) -> bool {
+        AccumulatorMerge::same_constant_value(self, other)
     }
 
     #[allow(clippy::too_many_arguments)]
