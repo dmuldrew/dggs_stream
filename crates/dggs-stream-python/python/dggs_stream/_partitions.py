@@ -133,6 +133,7 @@ def merge_partials(
     *,
     categorical: Optional[bool] = None,
     ground_area: Optional[bool] = None,
+    partial: bool = False,
     columns: Optional[Sequence[str]] = None,
     quantiles: Optional[Union[str, Sequence[Union[str, float]]]] = None,
     min_count: Optional[float] = None,
@@ -145,7 +146,8 @@ def merge_partials(
     decimals: Optional[int] = None,
 ) -> Any:
     """
-    Merge the partial rows of every partition of a partitioned scan into final rows.
+    Merge the partial rows of every partition of a partitioned scan into final rows, or compact
+    partial states when `partial=True`.
 
     `partials` holds the rows whose `partial_state` is set, from all partitions (every
     partial row of a cell must be included, in any order). It can be a PyArrow Table,
@@ -154,9 +156,17 @@ def merge_partials(
     are read. Signed 64-bit cell IDs from Spark are interpreted as unsigned bit patterns.
 
     `categorical`, `ground_area`, `columns`, `quantiles` and the filters (`min_count`,
-    `min_mean`, `max_mean`, `min_majority_fraction`) must match the scans'. Returns a PyArrow
-    Table with the scan's output columns (without `partial_state`), sorted by resolution and
-    cell ID. Requires pyarrow.
+    `min_mean`, `max_mean`, `min_majority_fraction`) must match the scans'. By default
+    (`partial=False`), returns a PyArrow Table with the scan's output columns (without
+    `partial_state`), sorted by resolution and cell ID. Requires pyarrow.
+
+    When `partial=True`, partial states are compacted into one row per distinct
+    `(resolution, <grid>_index)` with schema `(resolution: uint8, <grid>_index: uint64,
+    partial_state: binary)` sorted by `(resolution, <grid>_index)` instead of finalizing
+    statistics, preserving any quantile sketches and overlay coverage thresholds for a
+    subsequent `merge_partials(..., partial=False)`. Cannot be combined with `columns`,
+    filters (`min_count`, `min_mean`, `max_mean`, `min_majority_fraction`), `nodata_policy`,
+    `emit_nodata_value`, or `decimals`.
 
     Pass `ground_area=True` for partitions of `ground_area=True` center scans: the merged
     rows then hold `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
@@ -176,6 +186,8 @@ def merge_partials(
     """
     import pyarrow as pa  # type: ignore
 
+    if not isinstance(partial, bool):
+        raise TypeError(f"partial must be a bool, got {type(partial).__name__}")
     lib = _get_lib()
     if not hasattr(lib, "dggs_stream_py_merge_partials"):
         raise RuntimeError("merge_partials requires a newer dggs_stream native library")
@@ -184,11 +196,31 @@ def merge_partials(
     keys = {"resolution": pa.uint8(), index_col: pa.uint64(), PARTIAL_STATE_COLUMN: pa.binary()}
     # Native batches already in merge layout can cross the stream directly.
     streaming = isinstance(partials, pa.RecordBatchReader) and partials.schema.equals(pa.schema(keys))
-    table = None if streaming else _as_pyarrow_table(partials)
+    tables = None
+    if not streaming:
+        if (
+            isinstance(partials, (list, tuple))
+            and partials
+            and all(isinstance(item, (pa.Table, pa.RecordBatch)) for item in partials)
+        ):
+            tables = [
+                pa.Table.from_batches([item]) if isinstance(item, pa.RecordBatch) else item
+                for item in partials
+            ]
+        else:
+            single = _as_pyarrow_table(partials)
+            tables = [
+                pa.table({name: pa.array([], type=t) for name, t in keys.items()})
+                if single is None
+                else single
+            ]
     # A kind not given is recognised from the scan's columns (the input's, and those asked
     # for), and otherwise read from the partial states' headers by the native merge, which
     # cannot when there are no partial rows.
-    names = set(columns or ()) | set(table.column_names if table is not None else ())
+    names = set(columns or ())
+    if tables is not None:
+        for tbl in tables:
+            names.update(tbl.column_names)
     if categorical is None and names.intersection(_CATEGORICAL_COLUMNS):
         categorical = True
     if ground_area is None and names.intersection(_GROUND_AREA_COLUMNS):
@@ -200,6 +232,7 @@ def merge_partials(
             # `categorical=True` travels as the C argument (as with older libraries); only
             # an explicit `False` needs the options.
             categorical=False if categorical is False else None,
+            partial=True if partial else None,
             quantiles=quantiles,
             min_count=min_count,
             min_mean=min_mean,
@@ -212,29 +245,35 @@ def merge_partials(
     )
     if options is not None and not hasattr(lib, "dggs_stream_py_merge_partials_v2"):
         raise RuntimeError(
-            "grid, ground_area, quantiles and filters in merge_partials require a newer "
+            "grid, ground_area, partial, quantiles and filters in merge_partials require a newer "
             "dggs_stream native library"
         )
     if streaming:
         narrow = partials
     else:
-        if table is None:
-            table = pa.table({name: pa.array([], type=t) for name, t in keys.items()})
-        missing = [name for name in keys if name not in table.column_names]
-        if missing:
-            raise ValueError(f"partial rows need the columns {list(keys)}; missing {missing}")
-        state = table.column(PARTIAL_STATE_COLUMN)
-        if state.null_count:
-            raise ValueError(
-                f"{state.null_count} rows have no {PARTIAL_STATE_COLUMN}: pass only partial rows "
-                "(rows without a state are already final)"
-            )
-        arrays = {}
-        for name, data_type in keys.items():
-            column = table.column(name)
-            signed_cell = name == index_col and column.type == pa.int64()
-            arrays[name] = column.cast(data_type, safe=not signed_cell)
-        narrow = pa.table(arrays).combine_chunks()
+        assert tables is not None
+        narrowed_parts = []
+        for tbl in tables:
+            missing = [name for name in keys if name not in tbl.column_names]
+            if missing:
+                raise ValueError(f"partial rows need the columns {list(keys)}; missing {missing}")
+            state = tbl.column(PARTIAL_STATE_COLUMN)
+            if state.null_count:
+                raise ValueError(
+                    f"{state.null_count} rows have no {PARTIAL_STATE_COLUMN}: pass only partial rows "
+                    "(rows without a state are already final)"
+                )
+            arrays = {}
+            for name, data_type in keys.items():
+                column = tbl.column(name)
+                signed_cell = name == index_col and column.type == pa.int64()
+                arrays[name] = column.cast(data_type, safe=not signed_cell)
+            narrowed_parts.append(pa.table(arrays))
+        narrow = (
+            narrowed_parts[0]
+            if len(narrowed_parts) == 1
+            else pa.concat_tables(narrowed_parts)
+        ).combine_chunks()
     capsule = narrow.__arrow_c_stream__()
     stream = _capsule_object_pointer(capsule, b"arrow_array_stream")
     err = ctypes.c_void_p(0)

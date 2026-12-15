@@ -420,3 +420,99 @@ def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedon
     assert len(got) == 1
     assert got[0]["count"] == pytest.approx(2.0)
     assert got[0]["mean"] == pytest.approx(15.0)
+
+
+def test_stream_points_to_cells_incremental_compaction_many_triggers(sedona, tmp_path):
+    """Feed many micro-batches into the same open window so Stage 2 compacts RocksDB state
+    repeatedly across triggers, while delaying `min_count` filtering until window finalization."""
+    # Cluster 30 pings across 6 micro-batches inside [T0, T0 + 60s): cluster A gets 1 ping per
+    # trigger (6 total, passes min_count=2.0 only after merging >= 2 triggers), cluster B gets
+    # 1 ping total (dropped by min_count=2.0 on finalization).
+    rows = []
+    for trigger_idx in range(6):
+        for i in range(5):
+            rows.append(
+                {
+                    "ts": _T0 + 2_000 + trigger_idx * 8_000 + i * 500,
+                    "lon": 2.35 + 0.0001 * i,
+                    "lat": 48.86 + 0.0001 * i,
+                    "speed": 10.0 + trigger_idx * 5.0 + i,
+                    "acc": 120.0,
+                }
+            )
+    rows.append({"ts": _T0 + 5_000, "lon": 2.50, "lat": 48.95, "speed": 99.0, "acc": 15.0})
+    ref = dggs_stream.points_to_cells(
+        _arrow_from_rows(rows),
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        min_count=2.0,
+        time="ts",
+        window=60_000,
+        allowed_lateness=10_000,
+    )
+    cols = ("count", "sum", "mean", "p50", "p90")
+    want = _ref_by_key(ref, cols)
+    ref_unfiltered = dggs_stream.points_to_cells(
+        _arrow_from_rows(rows),
+        [9],
+        value="speed",
+        accuracy="acc",
+        time="ts",
+        window=60_000,
+        allowed_lateness=10_000,
+    )
+    assert 0 < len(want) < ref_unfiltered.num_rows
+
+    in_dir = tmp_path / "compact_in"
+    out_dir = tmp_path / "compact_out"
+    ckpt_dir = tmp_path / "compact_ckpt"
+    in_dir.mkdir()
+
+    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    stream_out = spark_dggs.stream_points_to_cells(
+        raw,
+        [9],
+        value="speed",
+        accuracy="acc",
+        quantiles="p50,p90",
+        min_count=2.0,
+        time="ts",
+        window_ms=60_000,
+        allowed_lateness_ms=10_000,
+        merge_shards=4,
+    )
+
+    def _run():
+        q = (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(ckpt_dir))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+        )
+        q.awaitTermination()
+
+    # Run 6 triggers all landing inside the same [T0, T0 + 60s) window so overlapping cells
+    # are compacted state-to-state 5 times before the sentinel closes the window.
+    for idx in range(6):
+        sl = rows[idx * 5 : (idx + 1) * 5]
+        if idx == 0:
+            sl = sl + [rows[-1]]
+        (in_dir / f"trigger-{idx:02d}.ndjson").write_text(
+            "\n".join(json.dumps(r) for r in sl) + "\n"
+        )
+        _run()
+
+    (in_dir / "sentinel.ndjson").write_text(
+        json.dumps({"ts": _T0 + 10 * 60_000, "lon": 2.30, "lat": 48.85, "speed": None, "acc": None}) + "\n"
+    )
+    _run()
+
+    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    assert got.keys() == want.keys()
+    for k, exp in want.items():
+        for stat, val in exp.items():
+            assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)

@@ -375,9 +375,12 @@ Auto Loader, or file sources into Parquet, Delta Lake, or Apache Iceberg:
 3. **Stateful cross-trigger streaming (`stream_points_to_cells`):** Spark 3.5+/4.0+
    end-to-end two-stage pipeline using `applyInPandasWithState`
    (`GroupStateTimeout.EventTimeTimeout`, optionally backed by RocksDB via
-   `dggs_stream.spark.configure_streaming(spark)`). Stage 2 buffers serialized partial IPC
-   batches per `(window_start, merge_shard)` until the watermark passes
-   `window_start + window_ms`, then merges once and emits in `append` mode.
+   `dggs_stream.spark.configure_streaming(spark)`). Stage 2 incrementally compacts
+   incoming partials into a single compacted Arrow IPC state blob per
+   `(window_start, merge_shard)` via `merge_partials(..., partial=True)` (keeping
+   RocksDB state O(distinct cells) across triggers), then finalizes and applies filters
+   and quantiles once the watermark passes `window_start + window_ms`, emitting in
+   `append` mode.
 
 Because each PySpark Python worker is a separate OS process, set
 `spark.executorEnv.RAYON_NUM_THREADS=1` (or `cores / tasks_per_executor`) so executors do

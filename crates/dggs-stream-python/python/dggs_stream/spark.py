@@ -1071,15 +1071,17 @@ def stream_points_to_cells(
     """End-to-end Spark Structured Streaming two-stage point aggregator (`append` mode).
 
     Stage 1 calls `points_to_partials` via `mapInArrow` and watermarks on `event_time`;
-    Stage 2 keys by `("window_start", "merge_shard")` and buffers serialized partial IPC
-    blobs via `applyInPandasWithState` (`GroupStateTimeout.EventTimeTimeout`) until the
-    watermark passes `window_start + window_ms`, merging each shard once with
-    `dggs_stream.merge_partials`. Works on Spark 3.5+ and 4.0+; call
-    `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
+    Stage 2 keys by `("window_start", "merge_shard")` and incrementally compacts
+    partial states per trigger via `dggs_stream.merge_partials(..., partial=True)` inside
+    `applyInPandasWithState` (`GroupStateTimeout.EventTimeTimeout`), so state stays
+    O(distinct cells) across triggers regardless of micro-batch count. Once the
+    watermark passes `window_start + window_ms`, the single compacted state per shard is
+    finalized and emitted via `dggs_stream.merge_partials`. Works on Spark 3.5+ and 4.0+;
+    call `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
     """
     _require_pyspark_sql()
     from pyspark.sql.streaming.state import GroupStateTimeout
-    from pyspark.sql.types import ArrayType, BinaryType, StructField, StructType
+    from pyspark.sql.types import BinaryType, StructField, StructType
 
     if not df.isStreaming:
         raise ValueError("stream_points_to_cells requires a streaming DataFrame (use merge_windowed_partials for batch)")
@@ -1131,11 +1133,17 @@ def stream_points_to_cells(
         "min_majority_fraction": min_majority_fraction,
     }
     merge_options = {k: v for k, v in merge_options.items() if v is not None}
-    state_schema = StructType([StructField("batches", ArrayType(BinaryType(), False), False)])
+    compact_options: Dict[str, Any] = {
+        "grid": norm_grid,
+        "categorical": categorical,
+        "partial": True,
+    }
+    state_schema = StructType([StructField("state", BinaryType(), False)])
     win_ms = int(window_ms)
     state_col = dggs_stream.PARTIAL_STATE_COLUMN
 
     def _merge_stateful(key, pdfs, state):
+        import numpy as np
         import pandas as pd
         import pyarrow.ipc as ipc
 
@@ -1143,16 +1151,13 @@ def stream_points_to_cells(
         if state.hasTimedOut:
             if not state.exists:
                 return
-            (blobs,) = state.get
+            (blob,) = state.get
             state.remove()
-            if not blobs:
+            if not blob:
                 return
-            tables = []
-            for blob in blobs:
-                with ipc.open_stream(pa.py_buffer(bytes(blob))) as reader:
-                    tables.append(reader.read_all())
-            combined = pa.concat_tables(tables) if len(tables) > 1 else tables[0]
-            merged = dggs_stream.merge_partials(combined, **merge_options)
+            with ipc.open_stream(pa.py_buffer(bytes(blob))) as reader:
+                compacted = reader.read_all()
+            merged = dggs_stream.merge_partials(compacted, **merge_options)
             if merged.num_rows == 0:
                 return
 
@@ -1184,29 +1189,46 @@ def stream_points_to_cells(
                 pass
             return
 
+        compact_schema = pa.schema(
+            [
+                pa.field("resolution", pa.uint8(), False),
+                pa.field(index_col, pa.uint64(), False),
+                pa.field(state_col, pa.binary(), False),
+            ]
+        )
         chunks = []
+        if state.exists:
+            (prev_blob,) = state.get
+            if prev_blob:
+                with ipc.open_stream(pa.py_buffer(bytes(prev_blob))) as reader:
+                    chunks.append(reader.read_all())
+        has_incoming = False
         for pdf in pdfs:
             pdf = pdf[pdf[state_col].notna()]
             if pdf.empty:
                 continue
+            has_incoming = True
             chunks.append(
                 pa.table(
                     {
-                        "resolution": pa.array(pdf["resolution"].astype("int16"), type=pa.int16()),
-                        index_col: pa.array(pdf[index_col].astype("int64"), type=pa.int64()),
+                        "resolution": pa.array(pdf["resolution"].to_numpy(dtype=np.uint8), type=pa.uint8()),
+                        index_col: pa.array(
+                            pdf[index_col].to_numpy(dtype=np.int64).view(np.uint64),
+                            type=pa.uint64(),
+                        ),
                         state_col: pa.array(pdf[state_col], type=pa.binary()),
-                    }
+                    },
+                    schema=compact_schema,
                 )
             )
-        if not chunks:
+        if not has_incoming:
             return
         combined = pa.concat_tables(chunks) if len(chunks) > 1 else chunks[0]
+        compacted = dggs_stream.merge_partials(combined, **compact_options)
         sink = pa.BufferOutputStream()
-        with ipc.new_stream(sink, combined.schema) as writer:
-            writer.write_table(combined)
-        blobs = list(state.get[0]) if state.exists else []
-        blobs.append(sink.getvalue().to_pybytes())
-        state.update((blobs,))
+        with ipc.new_stream(sink, compacted.schema) as writer:
+            writer.write_table(compacted)
+        state.update((sink.getvalue().to_pybytes(),))
         state.setTimeoutTimestamp(w_start)
 
     spark_watermark_delay_ms = int(win_ms) + int(allowed_lateness_ms)

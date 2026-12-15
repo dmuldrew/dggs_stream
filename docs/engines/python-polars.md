@@ -396,8 +396,11 @@ merged = dggs_stream.merge_partials(partial_rows_from_all_partitions)  # pyarrow
 ```
 
 `merge_partials` accepts PyArrow tables or batches, lists of them, or anything exposing
-`__arrow_c_stream__`, and casts Spark's signed `h3_index` / `resolution` types. Pass the
-scans' `categorical`, `columns`, `quantiles` and filters (`min_count`, `min_mean`,
+`__arrow_c_stream__`, and casts Spark's signed `h3_index` / `resolution` types. Pass
+`partial=True` to compact partial states into `(resolution, <grid>_index, partial_state)`
+without finalizing statistics or applying filters (for multi-level tree merges or
+incremental streaming state compaction, preserving quantile sketches and overlay coverage
+thresholds). Pass the scans' `categorical`, `columns`, `quantiles` and filters (`min_count`, `min_mean`,
 `max_mean`, `min_majority_fraction`) so the merged rows have the same columns and pass the
 same filters; options that act on pixels (`remap`, `band`, `sampling`, ...) are already
 applied to the partial states. For `ground_area=True` center scans, pass

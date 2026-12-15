@@ -168,6 +168,20 @@ where
         Ok(records)
     }
 
+    /// Compacted partial states for every merged cell, sorted by `(resolution, cell_id)`.
+    ///
+    /// Unlike [`Self::finish`], filters are not applied and records are not finalized; each
+    /// accumulator is re-encoded with [`encode_partial_state`] so it can be merged again
+    /// downstream (e.g. incremental streaming state compaction or multi-stage tree merges).
+    pub fn finish_partial(self) -> Vec<(u8, u64, Vec<u8>)> {
+        let mut cells: Vec<_> = self.cells.into_iter().collect();
+        cells.sort_unstable_by_key(|&(key, _)| key);
+        cells
+            .into_iter()
+            .map(|((res, cell_id), acc)| (res, cell_id, encode_partial_state(&acc)))
+            .collect()
+    }
+
     fn finish_records(&mut self) -> Vec<K::Record> {
         let mut cells: Vec<_> = std::mem::take(&mut self.cells).into_iter().collect();
         cells.sort_unstable_by_key(|&(key, _)| key);
