@@ -342,7 +342,11 @@ mod tests {
         let grid = GridKind::H3;
         let parent = grid.cell_at(40.0, -100.0, 7).unwrap();
         let kids = children(grid, parent, 8);
-        let mut c = TransferCompactor::<ContinuousAccumulator>::new(grid, usize::MAX);
+        let mut c = TransferCompactor::<ContinuousAccumulator>::new(
+            grid,
+            CompactionRule::Merge,
+            usize::MAX,
+        );
         // As many records as siblings, but one child arrives twice and another never.
         for &kid in kids[1..].iter().chain(std::iter::once(&kids[1])) {
             c.push(8, kid, ContinuousAccumulator::new(1.0));
