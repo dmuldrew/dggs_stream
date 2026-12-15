@@ -607,6 +607,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 compaction::TransferCompactor::new(
                     grid,
                     config.compaction_rule,
+                    config.compaction_tolerance,
                     config.compaction_budget_bytes.unwrap_or(usize::MAX),
                 )
             }),

@@ -1862,3 +1862,56 @@ fn real_sql_compact_accepts_true_false_and_identical() {
         assert!(error.contains(expected), "{sql}: {error}");
     }
 }
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_compaction_tolerance_widens_identical_compaction() {
+    let duckdb = DuckDbHarness::new();
+    // Uniform 32-pixel blocks with up to 0.04 of noise.
+    let (_file, tif) = helpers::TestGeoTiffBuilder::new(96, 96)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .create_f32_tempfile(|c, r| {
+            ((c / 32 + 3 * (r / 32)) % 4) as f32 + ((7 * c + 3 * r) % 5) as f32 * 0.01
+        });
+    let source = quoted(&tif);
+    let scan = |extra: &str| {
+        format!(
+            "h3_raster_continuous_aggregate({source}, resolution := 9, \
+             transfer := 'overlay', compact := 'identical'{extra})"
+        )
+    };
+    let sql = format!(
+        r#"
+        WITH exact AS (SELECT * FROM {exact}), tolerant AS (SELECT * FROM {tolerant})
+        SELECT
+            (SELECT count(*) FROM tolerant WHERE resolution = 8)
+                > (SELECT count(*) FROM exact WHERE resolution = 8),
+            (SELECT bool_and(max - min <= 0.05) FROM tolerant WHERE resolution = 8),
+            abs((SELECT sum(count) FROM exact) - (SELECT sum(count) FROM tolerant)) < 1e-6;
+        "#,
+        exact = scan(""),
+        tolerant = scan(", compaction_tolerance := 0.05"),
+    );
+    assert_eq!(duckdb.query(&sql).trim(), "true,true,true");
+    for (sql, expected) in [
+        (
+            format!(
+                "SELECT * FROM h3_raster_continuous_aggregate({source}, compact := true, \
+                 compaction_tolerance := 0.1)"
+            ),
+            "needs compact := 'identical'",
+        ),
+        (
+            format!("SELECT * FROM {}", scan(", compaction_tolerance := -1")),
+            "finite value >= 0",
+        ),
+    ] {
+        let error = try_query_cli(
+            &duckdb.cli,
+            &format!("LOAD {}; {sql}", quoted(&duckdb.extension)),
+        )
+        .expect_err(&format!("{sql} unexpectedly succeeded"));
+        assert!(error.contains(expected), "{sql}: {error}");
+    }
+}

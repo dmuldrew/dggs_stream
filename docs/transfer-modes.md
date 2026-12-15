@@ -527,7 +527,14 @@ holds that single class). Such a parent keeps every child's `mean`, `min`, `max`
 quantiles and majority class exactly; only the per-child `count` and `sum` are added together.
 Other complete groups stay as their children. It works in every transfer mode, typically on
 classified or quantized rasters, where uniform regions compact and edges keep full detail.
-Values must match exactly, so continuous rasters with noise rarely compact. A resolution so fine that one block of the raster would hold too many cells is also
+Values must match exactly, so continuous rasters with noise rarely compact; for those,
+`compaction_tolerance` (DuckDB `compaction_tolerance := 0.05`, `with_compact_tolerance(0.05)` in
+DataFusion, `MultiResolutionConfig::compaction_tolerance` in Rust) lets a group compact when all
+its values, every sample of every child in each band, lie within that distance of each other.
+The bound is on the whole group's spread, not each child's distance from the first, so every
+child's `mean`, `min` and `max` are within the tolerance of the parent's. The parent's own
+`min` and `max` show how far apart its children were. Class codes are never compared by
+distance: categorical groups still need one shared class. A resolution so fine that one block of the raster would hold too many cells is also
 rejected, with a message asking for a coarser resolution.
 
 ### `transfer` vs. `sampling`

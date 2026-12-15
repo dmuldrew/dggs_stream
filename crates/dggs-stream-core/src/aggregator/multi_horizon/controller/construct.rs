@@ -164,7 +164,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
             should_compact,
             config.compaction_budget_bytes.unwrap_or(usize::MAX),
         )
-        .with_rule(config.compaction_rule);
+        .with_rule(config.compaction_rule, config.compaction_tolerance);
 
         let n_chunks = mosaic.chunk_refs.len();
         let accumulator_limit = config.aggregation_budget_bytes / num_res / 8;

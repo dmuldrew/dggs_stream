@@ -69,6 +69,7 @@ Schema: `ColumnSchema::continuous(&quantiles)` (see the [overview](README.md#out
 | `with_min_count`, `with_min_mean`, `with_max_mean` | value filters |
 | `with_compact(bool)` | parent compaction |
 | `with_compact_identical()` | parent compaction of groups whose children hold one identical value only (`compact = 'identical'`) |
+| `with_compact_tolerance(f64)` | as `with_compact_identical()`, also compacting continuous groups whose values all lie within the tolerance of each other |
 | `with_overlap_rule(OverlapRule)` | mosaic overlap rule (`Cutline`, `First`, `Average`) |
 | `with_batch_size(n)` | rows per `RecordBatch` (default 2048) |
 | `with_strict_transforms(b)` | `strict_transforms`: fail the scan instead of skipping samples whose coordinate transform fails |

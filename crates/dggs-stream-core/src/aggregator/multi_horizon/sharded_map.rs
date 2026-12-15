@@ -33,12 +33,11 @@ pub trait AccumulatorMerge: Clone + Send + Sync + 'static {
     fn heap_bytes(&self) -> usize {
         0
     }
-    /// Whether `self` and `other` each hold samples of one single value, and it is the
-    /// same value: `compact = 'identical'` merges a sibling group only when this holds
-    /// between its first child and every child. The default, `false`, never compacts.
-    fn same_constant_value(&self, other: &Self) -> bool {
-        let _ = other;
-        false
+    /// Add this cell to the values of its sibling group, for `compact = 'identical'`
+    /// (see [`GroupValues`](super::compaction::GroupValues)). The default makes the group
+    /// mixed, so accumulators that do not describe their values never compact.
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        *group = super::compaction::GroupValues::Mixed;
     }
 }
 
@@ -56,9 +55,8 @@ impl AccumulatorMerge for ContinuousAccumulator {
         ContinuousAccumulator::merge(self, other);
     }
 
-    fn same_constant_value(&self, other: &Self) -> bool {
-        self.constant_value()
-            .is_some_and(|v| other.constant_value() == Some(v))
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        group.add_range(0, 1, self.value_range());
     }
 }
 
@@ -72,9 +70,8 @@ impl AccumulatorMerge for CategoricalAccumulator {
         CategoricalAccumulator::merge(self, other);
     }
 
-    fn same_constant_value(&self, other: &Self) -> bool {
-        self.single_class()
-            .is_some_and(|c| other.single_class() == Some(c))
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        group.add_class(self.single_class());
     }
 }
 

@@ -289,7 +289,16 @@ impl ContinuousAccumulator {
     /// finite value (`min == max`); `None` otherwise.
     #[inline]
     pub fn constant_value(&self) -> Option<f64> {
-        (self.count > 0.0 && self.min == self.max && self.min.is_finite()).then_some(self.min)
+        self.value_range()
+            .filter(|(min, max)| min == max)
+            .map(|(min, _)| min)
+    }
+
+    /// `(min, max)` of the samples, when the cell holds finite samples.
+    #[inline]
+    pub fn value_range(&self) -> Option<(f64, f64)> {
+        (self.count > 0.0 && self.min.is_finite() && self.max.is_finite())
+            .then_some((self.min, self.max))
     }
 
     /// Calculate arithmetic mean
