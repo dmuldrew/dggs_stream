@@ -42,8 +42,10 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::source::{ChunkSource, EvictionKey};
 
+mod geometry;
 mod session;
 mod windowed;
+pub use geometry::{GeometryAggregator, GeometryValues, GeometryWeight, GEOMETRY_COLUMN};
 pub use windowed::WindowedPointAggregator;
 
 /// Batches of at least this many points are indexed in parallel.
@@ -634,6 +636,9 @@ pub struct PointAggregator {
     /// Most encoded state bytes in one batch of partial output, under Arrow's 2 GiB
     /// offset limit (smaller in tests).
     partial_batch_bytes: usize,
+    /// How polygon shares are weighted, for a [`GeometryAggregator`]: its batches hold
+    /// polygons rather than points.
+    geometry: Option<GeometryWeight>,
 }
 
 /// A point's share of a cell, from indexing.
@@ -687,6 +692,7 @@ impl PointAggregator {
             ending: false,
             queued: VecDeque::new(),
             partial_batch_bytes: PARTIAL_BATCH_BYTES,
+            geometry: None,
         })
     }
 
@@ -875,6 +881,9 @@ impl PointAggregator {
     /// coordinate, value or weight skips its point; a null accuracy places the point at
     /// its coordinate.
     pub fn push_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+        if self.geometry.is_some() {
+            return self.push_geometry_batch(batch);
+        }
         let kind = self.config.kind;
         let ((), dropped) = read_batch(batch, kind, |points, _| self.push(points))?;
         self.skipped += dropped;
@@ -984,6 +993,11 @@ impl PointAggregator {
                     ));
                 }
             };
+            if self.evicting && self.geometry.is_some() {
+                return Err(DggsStreamError::InvalidParameter(
+                    "polygon scans complete every cell at the end: give an unordered source".into(),
+                ));
+            }
             if self.evicting {
                 with_cells!(&mut self.cells, c => c.track_completion());
             }

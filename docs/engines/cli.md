@@ -220,6 +220,48 @@ GROUP BY ALL;
 `point-shares` writes `point` (the row number in the input), `resolution`, the grid's index
 column and `fraction`, in point order. Points it would skip have no rows.
 
+## Polygons
+
+`geometries` aggregates polygons onto cells by the share of each polygon's area in each
+cell, with the output columns of `points`. It reads a Parquet or GeoParquet file whose
+`--geometry` column (default `geometry`) holds WKB `POLYGON` or `MULTIPOLYGON` values in
+WGS84 longitude/latitude degrees.
+
+```sh
+# Census tract population onto resolution-8 hexagons: sum per cell adds back up to the
+# tracts' total (areal interpolation)
+dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
+
+# Area-weighted mean of a density (price per m², a modelled rate) over the covered part of
+# each cell; count is the covered area in m²
+dggs-stream-cli geometries zones.parquet -r 9 --value price_m2 --weight-by area
+
+# Land-use class coverage per cell: class areas, majority class and purity
+dggs-stream-cli geometries parcels.parquet --geometry geom -r 10 --value land_use \
+    --kind categorical --weight-by area
+```
+
+**Weights.** `--weight-by fraction` (the default) adds each polygon's value to a cell with the
+fraction of the polygon's area there as its weight: `sum` splits values that are totals and
+conserves them, and `count` is the expected number of polygons. `--weight-by area` uses the
+area in m² instead: `mean` is the area-weighted average of the values over the part of the
+cell the polygons cover, and `count` (or a categorical scan's class counts) is covered area.
+`--weight` multiplies either.
+
+**Areas** are measured on the sphere (radius 6,371,008.8 m) with polygon and cell edges taken
+as straight lines in Lambert's cylindrical equal-area projection, which matches published
+cell geometry to within slivers for anything smaller than a continent. A polygon's fractions
+sum to exactly 1. Cells wholly inside a polygon take their whole area; only the cells along
+its rings are clipped, so the work grows with the polygon's boundary. Split a polygon that
+crosses the antimeridian at ±180°, or give it continuous longitudes beyond ±180°.
+
+A row with a null geometry, value or weight, WKB that is not a polygon, or a polygon without
+area is skipped and counted on stderr; a polygon that would cover more than the polygon-fill
+limit at a resolution fails the run. Every cell completes at the end of the input, spilling
+to disk past `--aggregation-budget-mb`. `--value`, `--weight`, `--kind`, `--quantiles`,
+`--min-count`, `--partial`, `--grid` and `--format` work as for `points`; the point-only
+options (`--lon`, `--lat`, `--accuracy*`, `--time`, windows and `--order`) are refused.
+
 ## Output Formats
 
 ### `jsonl`
