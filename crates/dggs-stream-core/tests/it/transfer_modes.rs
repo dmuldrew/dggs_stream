@@ -839,10 +839,7 @@ fn transfer_modes_refuse_options_of_the_centre_kernel() {
     assert!(open(&base).is_ok());
     let mut compact = base.clone();
     compact.compact_children = true;
-    assert!(open(&compact)
-        .unwrap_err()
-        .to_string()
-        .contains("compaction"));
+    assert!(open(&compact).is_ok());
     let mut sampling = base.clone();
     sampling.sampling = dggs_stream_core::aggregator::SamplingPattern::parse("5point").unwrap();
     assert!(open(&sampling)
@@ -1534,7 +1531,7 @@ fn auto_transfer_resolves_across_scales_and_constraints() {
                 .unwrap();
         assert_eq!(s_cov.transfer_mode(), TransferMode::OVERLAY);
 
-        // Compaction forces AssignCenters at any ratio.
+        // Compaction no longer forces AssignCenters: the transfer modes compact too.
         if grid == GridKind::H3 {
             let mut cmp_cfg = config(grid, overlay_res, TransferMode::Auto);
             cmp_cfg.compact_children = true;
@@ -1543,7 +1540,7 @@ fn auto_transfer_resolves_across_scales_and_constraints() {
                 &cmp_cfg,
             )
             .unwrap();
-            assert_eq!(s_cmp.transfer_mode(), TransferMode::AssignCenters);
+            assert_eq!(s_cmp.transfer_mode(), TransferMode::OVERLAY);
         }
     }
 }
@@ -4149,4 +4146,120 @@ fn transfer_profile_reports_subphases_and_peak_bytes() {
     cfg.profile = Some(strict_profile.clone());
     assert!(scan(&path, &cfg).is_empty());
     assert!(strict_profile.report().cells_skipped > 0);
+}
+
+/// Compacted `overlay` and `interpolate` output against the same scan uncompacted: every
+/// parent row is the merge of all its children, every other child is kept as is, and no
+/// cell is reported both as itself and through its parent.
+#[test]
+fn transfer_modes_compact_complete_sibling_groups_on_all_grids() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((3 * c + r) % 23) as f32);
+    let modes = [
+        TransferMode::OVERLAY,
+        TransferMode::Overlay {
+            weighted: true,
+            mass_preserve: true,
+        },
+        TransferMode::Interpolate(Interpolation::Bilinear),
+    ];
+    for grid in GridKind::ALL {
+        for mode in modes {
+            let offset = if matches!(mode, TransferMode::Interpolate(_)) {
+                1
+            } else {
+                -1
+            };
+            let res = matched(grid, offset);
+            let mut cfg = config(grid, res, mode);
+            // Small blocks, so groups span blocks and wait for the horizon.
+            cfg.decode_budget_bytes = 64 * 1024;
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            let compact = scan(&path, &cfg);
+            let label = format!("{grid} {mode:?} r{res}");
+
+            let mut parents = 0;
+            let mut covered = std::collections::BTreeSet::new();
+            for (&cell, acc) in &compact {
+                let cell_res = grid.resolution(cell).unwrap();
+                if cell_res == res {
+                    let child = &plain[&cell];
+                    assert_eq!(acc.count, child.count, "{label}");
+                    assert_eq!(acc.sum, child.sum, "{label}");
+                    assert!(covered.insert(cell), "{label}");
+                    continue;
+                }
+                assert_eq!(cell_res + 1, res, "{label}");
+                parents += 1;
+                let mut kids = Vec::new();
+                grid.children_into(cell, res, &mut kids);
+                assert_eq!(
+                    kids.len(),
+                    grid.expected_immediate_children(cell, cell_res),
+                    "{label}"
+                );
+                let mut merged = ContinuousAccumulator::default();
+                for kid in &kids {
+                    merged.merge(plain.get(kid).expect("every child scanned"));
+                    assert!(!compact.contains_key(kid), "{label}: child and parent");
+                    assert!(covered.insert(*kid), "{label}");
+                }
+                assert!(
+                    (acc.count - merged.count).abs() <= 1e-9 * merged.count,
+                    "{label}"
+                );
+                assert!(
+                    (acc.sum - merged.sum).abs() <= 1e-9 * merged.sum.abs().max(1.0),
+                    "{label}"
+                );
+                assert_eq!((acc.min, acc.max), (merged.min, merged.max), "{label}");
+            }
+            assert_eq!(
+                covered.len(),
+                plain.len(),
+                "{label}: every cell kept or compacted"
+            );
+            assert!(parents > 0, "{label}: no group compacted");
+        }
+    }
+}
+
+#[test]
+fn categorical_overlay_compaction_conserves_class_areas() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 5 + r / 7) % 3) as f32);
+    let totals = |cfg: &MultiResolutionConfig| {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, cfg).unwrap();
+        assert_eq!(streamer.transfer_mode(), TransferMode::OVERLAY);
+        let (mut rows, mut parents, mut classes) = (0, 0, [0.0; 3]);
+        while streamer
+            .drain_completed_into(333, |_, rec| {
+                rows += 1;
+                parents += usize::from(rec.resolution + 1 == cfg.resolutions[0]);
+                for (class, total) in classes.iter_mut().enumerate() {
+                    *total += rec.accumulator.get_class_count(class as i64);
+                }
+            })
+            .unwrap()
+            > 0
+        {}
+        assert!(streamer.is_finished());
+        (rows, parents, classes)
+    };
+    for grid in GridKind::ALL {
+        let mut cfg = config(grid, matched(grid, -1), TransferMode::OVERLAY);
+        let (plain_rows, _, plain) = totals(&cfg);
+        cfg.compact_children = true;
+        let (rows, parents, compact) = totals(&cfg);
+        assert!(parents > 0 && rows < plain_rows, "{grid}");
+        for (a, b) in plain.iter().zip(&compact) {
+            assert!((a - b).abs() <= 1e-9 * a.max(1.0), "{grid}: {a} vs {b}");
+        }
+    }
 }

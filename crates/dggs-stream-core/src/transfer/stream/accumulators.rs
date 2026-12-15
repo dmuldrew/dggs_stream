@@ -5,6 +5,7 @@ use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::category_via_f64;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
+use crate::aggregator::multi_horizon::sharded_map::AccumulatorMerge;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::remap::CategoryRemapper;
 use crate::aggregator::simd::SimdSpanAccumulate;
@@ -101,6 +102,10 @@ pub trait TransferAccumulator: Send + 'static {
     fn merge_from(&mut self, _other: &Self) {
         debug_assert!(Self::SUPPORTS_MERGE);
     }
+    /// Heap bytes owned by the accumulator, for the compaction budget.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
 
     /// Ground-area overlay: spans also carry their ellipsoidal area, and cells are
     /// weighed in m². Only the crate's area accumulators set this.
@@ -183,6 +188,9 @@ impl TransferAccumulator for ContinuousAccumulator {
     const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+    fn heap_bytes(&self) -> usize {
+        AccumulatorMerge::heap_bytes(self)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,6 +361,10 @@ impl TransferAccumulator for Vec<ContinuousAccumulator> {
             a.merge(b);
         }
     }
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<ContinuousAccumulator>()
+            + self.iter().map(AccumulatorMerge::heap_bytes).sum::<usize>()
+    }
     fn empty(track_quantiles: bool) -> Self {
         Self::empty_bands(track_quantiles, 1)
     }
@@ -406,6 +418,9 @@ impl TransferAccumulator for CategoricalAccumulator {
     const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+    fn heap_bytes(&self) -> usize {
+        AccumulatorMerge::heap_bytes(self)
     }
 
     #[allow(clippy::too_many_arguments)]

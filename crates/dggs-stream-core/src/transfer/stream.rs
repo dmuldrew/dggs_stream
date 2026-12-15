@@ -2,6 +2,7 @@
 
 mod accumulators;
 mod cell_clip;
+mod compaction;
 mod edges;
 mod geometry;
 mod ground_area;
@@ -329,6 +330,9 @@ pub struct TransferStream<A: TransferAccumulator> {
     on_demand: OnDemandWindows,
     pending: Vec<HashMap<u64, Pending<A>, CellIdBuildHasher>>,
     output: VecDeque<(u8, u64, A)>,
+    /// Child-to-parent compaction of finished cells (`compact_children`). Finished
+    /// cells pass from `output` through it, and are drained from its ready queue.
+    compactor: Option<compaction::TransferCompactor<A>>,
     transform_failures: u64,
     /// Set when a block fails, so later reads cannot mistake the failed scan for EOF.
     failure: Option<String>,
@@ -412,7 +416,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         if config.partition.is_some() && !partial_overlay {
             return invalid("cannot be combined with a partitioned scan");
         }
-        if config.should_compact_children() {
+        if config.should_compact_children() && (!A::SUPPORTS_MERGE || partial_overlay) {
             return invalid("cannot be combined with compaction");
         }
         if config.spectral_formula.is_some() {
@@ -592,6 +596,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 .map(|_| HashMap::with_hasher(CellIdBuildHasher))
                 .collect(),
             output: VecDeque::new(),
+            compactor: config.should_compact_children().then(|| {
+                compaction::TransferCompactor::new(
+                    grid,
+                    config.compaction_budget_bytes.unwrap_or(usize::MAX),
+                )
+            }),
             transform_failures: 0,
             failure: None,
             failure_counter: config.transform_failure_counter.clone(),
@@ -626,12 +636,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
 
     /// Whether every cell has been drained.
     pub fn is_finished(&self) -> bool {
-        self.source.is_exhausted() && self.output.is_empty()
+        self.source.is_exhausted()
+            && self.output.is_empty()
+            && self.compactor.as_ref().is_none_or(|c| c.is_empty())
     }
 
     /// Every cell not yet drained lies south of this latitude (`-inf` once finished).
     pub fn current_lat_horizon(&self) -> f64 {
-        if !self.output.is_empty() || self.pending.iter().any(|m| !m.is_empty()) {
+        if !self.output.is_empty()
+            || self.pending.iter().any(|m| !m.is_empty())
+            || self.compactor.as_ref().is_some_and(|c| !c.is_empty())
+        {
             // Cells already built may lie north of the remaining blocks.
             return f64::INFINITY;
         }
@@ -647,10 +662,50 @@ impl<A: TransferAccumulator> TransferStream<A> {
     /// every block is processed.
     pub fn advance_until_completed(&mut self, min_rows: usize) -> Result<()> {
         self.check_failed()?;
-        while self.output.len() < min_rows && !self.source.is_exhausted() {
+        self.compact_finished();
+        while self.ready_len() < min_rows && !self.source.is_exhausted() {
             self.process_next()?;
+            self.compact_finished();
         }
         Ok(())
+    }
+
+    /// Finished cells ready to drain.
+    fn ready_len(&self) -> usize {
+        match &self.compactor {
+            Some(compactor) => compactor.ready_len(),
+            None => self.output.len(),
+        }
+    }
+
+    fn pop_ready(&mut self) -> Option<(u8, u64, A)> {
+        match &mut self.compactor {
+            Some(compactor) => compactor.pop_ready(),
+            None => self.output.pop_front(),
+        }
+    }
+
+    /// Pass the finished cells through the compactor, and decompose the groups no
+    /// sibling can still join: those the unread blocks cannot reach and whose missing
+    /// children are not pending, or every group once the source is exhausted.
+    fn compact_finished(&mut self) {
+        let Some(compactor) = self.compactor.as_mut() else {
+            return;
+        };
+        for (res, cell, acc) in self.output.drain(..) {
+            compactor.push(res, cell, acc);
+        }
+        if self.source.is_exhausted() {
+            compactor.flush_all();
+            return;
+        }
+        let (pending, resolutions) = (&self.pending, &self.resolutions);
+        compactor.flush_passed(self.source.unread_bound(), |res, cell| {
+            resolutions
+                .iter()
+                .position(|&r| r == res)
+                .is_some_and(|idx| pending[idx].contains_key(&cell))
+        });
     }
 
     /// Hand up to `max_rows` finished cells to `consumer`; `0` means the end.
@@ -661,8 +716,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
     ) -> Result<usize> {
         self.check_failed()?;
         let mut drained = 0;
+        self.compact_finished();
         while drained < max_rows {
-            if let Some((resolution, cell, acc)) = self.output.pop_front() {
+            if let Some((resolution, cell, acc)) = self.pop_ready() {
                 consumer(drained, resolution, cell, acc);
                 drained += 1;
                 continue;
@@ -671,6 +727,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 break;
             }
             self.process_next()?;
+            self.compact_finished();
         }
         Ok(drained)
     }

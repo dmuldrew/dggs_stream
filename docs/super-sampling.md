@@ -36,7 +36,7 @@ The presets themselves, as laid out in `[0, 1]^2`:
 ### 1. Sub-Pixel Sampling (`transfer = 'assign_centers'`)
 When a raster pixel straddles two or more cells, single-point `'center'` sampling sends 100% of the pixel to whichever cell contains `(0.5, 0.5)`. With sub-pixel sampling, multiple offsets `(dx_i, dy_i)` inside each pixel box are projected and indexed so edge pixels split their weight across cells.
 
-> **When to prefer `overlay` instead:** For ordinary continuous or categorical area-weighted averages when cells are comparable to or larger than pixels (`>= 1:1`), [`transfer = 'overlay'`](transfer-modes.md#the-overlay-modes) computes exact analytical pixel–cell intersections and is usually preferred over sub-pixel supersampling. Sub-pixel sampling remains essential in `assign_centers` when using features that `overlay` does not support (`spectral_formula`, H3 `compact`, partitioned scans, or ultra-coarse `> 500 km` cells) or when running `assign_centers` for maximum speed with light edge anti-aliasing.
+> **When to prefer `overlay` instead:** For ordinary continuous or categorical area-weighted averages when cells are comparable to or larger than pixels (`>= 1:1`), [`transfer = 'overlay'`](transfer-modes.md#the-overlay-modes) computes exact analytical pixel–cell intersections and is usually preferred over sub-pixel supersampling. Sub-pixel sampling remains essential in `assign_centers` when using features that `overlay` does not support (`spectral_formula`, partitioned scans, or ultra-coarse `> 500 km` cells) or when running `assign_centers` for maximum speed with light edge anti-aliasing.
 
 ### 2. Sub-Cell Quadrature (`transfer = 'interpolate'`)
 With `transfer = 'interpolate'` and `sampling != 'center'`, each cell whose center falls on the raster projects its boundary corners (`4..10` vertices across H3, A5, S2, and HEALPix) into pixel space once and maps the `[0, 1]^2` pattern algebraically via `CellPolygonSampler` (constant-Jacobian star-triangle fan mapping):
@@ -114,12 +114,12 @@ skips sample indexing, and performance depends on the CRS and sampling pattern.
 ```
 Do you need exact pixel-cell area overlap or conserved totals (>= 1:1 px/cell, or categorical)?
  ├── YES ──> Use transfer='overlay' (leave sampling='center')
- └── NO (smooth continuous field <= 4× px/cell, OR assign_centers-only features like spectral_formula/compact)
+ └── NO (smooth continuous field <= 4× px/cell, OR assign_centers-only features like spectral_formula)
       ├── Using transfer='interpolate'?
       │    ├── Need only cell mean well below 1:1 (<= 0.5×)? ──> sampling='center' + interpolation='bicubic'
       │    ├── Need intra-cell spread (stddev/quantiles) or smooth 1×–2× crossover? ──> sampling='rgss' + interpolation='bicubic'
       │    └── Need highest crossover accuracy / tightest cell range or quantiles? ──> sampling='16point' (or '8rooks') + interpolation='bicubic'
-      └── Using transfer='assign_centers' (e.g. spectral_formula, compact, partitions, or coarse > 500 km)?
+      └── Using transfer='assign_centers' (e.g. spectral_formula, partitions, or coarse > 500 km)?
            ├── Pixels much smaller than cells (many pixels/cell)? ──> sampling='center'
            ├── Mixed / edge-sensitive? ──> sampling='rgss' (4-pt)
            └── Cells <= pixels? ──> prefer transfer='interpolate' (with sub-cell sampling) or 'overlay';

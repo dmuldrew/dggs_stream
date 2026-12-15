@@ -3,8 +3,9 @@
 //! - [`TransferMode::Auto`](crate::transfer::TransferMode::Auto) (the default): resolves on
 //!   the open raster from `cell_area / pixel_area` (bilinear `Interpolate` for continuous
 //!   scans below 1:1, weighted `Overlay` otherwise) while respecting scan options such as
-//!   compaction, sampling, count-weighted histograms and partitions, which need
-//!   `AssignCenters`.
+//!   spectral formulas, sampling, count-weighted histograms and partitions, which need
+//!   `AssignCenters`. Compaction runs in every mode: `Interpolate` and `Overlay` group
+//!   their finished cells by parent like the default kernel does.
 //! - [`TransferMode::AssignCenters`](crate::transfer::TransferMode::AssignCenters): each pixel
 //!   (or sub-pixel sample) is indexed to the cell holding its centre and aggregated there.
 //!   This is the single-pass horizon kernel in [`crate::aggregator::multi_horizon`];
@@ -227,6 +228,10 @@ impl TransferMode {
         if !self.is_auto() {
             return *self;
         }
+        // Ground-area overlay does not compact.
+        if config.should_compact_children() {
+            return Self::AssignCenters;
+        }
         let resolved = self.resolve_for_mosaic_with(mosaic, config, categorical, false);
         if matches!(resolved, Self::Overlay { .. })
             && config.valid_coverage_threshold.is_none()
@@ -258,10 +263,7 @@ impl TransferMode {
         if !self.is_auto() {
             return *self;
         }
-        if config.should_compact_children()
-            || config.spectral_formula.is_some()
-            || config.strict_transforms
-        {
+        if config.spectral_formula.is_some() || config.strict_transforms {
             return Self::AssignCenters;
         }
         // Overlay reads categorical windows as f64. A coverage filter must never

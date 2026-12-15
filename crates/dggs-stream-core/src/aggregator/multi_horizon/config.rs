@@ -576,14 +576,13 @@ impl MultiResolutionConfig {
             // `auto` falls back to centre assignment for these options, which cannot
             // enforce a coverage threshold: refuse instead of dropping the filter.
             if self.transfer.is_auto()
-                && (self.should_compact_children()
-                    || self.spectral_formula.is_some()
+                && (self.spectral_formula.is_some()
                     || !self.sampling.is_single_point()
                     || self.strict_transforms
                     || self.auto_overview)
             {
                 return Err(DggsStreamError::InvalidParameter(
-                    "valid_coverage_threshold needs overlay, but compaction, a spectral formula, \
+                    "valid_coverage_threshold needs overlay, but a spectral formula, \
                      sub-pixel sampling, strict transforms and auto overview force center \
                      assignment; use transfer 'overlay' without them or drop the threshold"
                         .into(),

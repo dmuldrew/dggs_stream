@@ -69,9 +69,11 @@ that ~1:1–16:1 band matters more than edge accuracy.
 
 Scan options take precedence over the ratio:
 
-- `compact`, `spectral_formula`, `strict_transforms`, and count-weighted histograms
+- `spectral_formula`, `strict_transforms`, and count-weighted histograms
   (`histogram_weight = "count"`) work only with centre assignment (or require projecting
-  out-of-domain pixels), so `auto` runs `assign_centers`.
+  out-of-domain pixels), so `auto` runs `assign_centers`. `compact` does not steer `auto`:
+  every mode [compacts](#compaction) (except `ground_area` overlay, where `auto` runs
+  `assign_centers`).
 - Automatic COG overview selection (`overview = "auto"`) is skipped by `overlay`, which reads
   native resolution; under `auto`, it runs `interpolate` (`bilinear`) for continuous scans whose
   cells are finer than the pixels and `assign_centers` otherwise.
@@ -150,7 +152,7 @@ of the documentation describes, with the lowest memory use. It indexes every pix
 scales with the raster's size (`O(pixels)`) rather than cell count: it is faster than `overlay`
 in the ~1:1 to ~16:1 pixels-per-cell band (below ~20 px/cell, weighted `overlay` overtakes it across
 all four grids because cell-list enumeration and DDA interior slicing amortise over dozens of pixels
-per cell). It also remains the required engine for `compact`, `spectral_formula`, count-weighted
+per cell). It also remains the required engine for `spectral_formula`, count-weighted
 histograms, partitioned `ipc` scans, sub-pixel `sampling`, and cells > 500 km across.
 
 A pixel straddling a cell edge goes wholly to one side. With many pixels per cell this evens out;
@@ -486,14 +488,34 @@ kernel from the default, and can't be combined with:
 | Option | Why |
 | :--- | :--- |
 | `sampling` other than `center` with `overlay` | Overlay already integrates each pixel's exact overlap; `assign_centers` and `interpolate` accept `sampling` |
-| `compact` | Not supported by the transfer kernel |
 | `spectral_formula` | Not supported by the transfer kernel |
 | Partitioned scans, except single-band continuous weighted overlay | Only that case [merges across partitions](#partitioned-overlay) |
 | `interpolation` without `transfer = 'interpolate'` | The option belongs to the other mode |
 | `overlay_weighted` / `mass_preserve` without `transfer = 'overlay'` | The options belong to the other mode |
 
 Each of these is rejected with an error, not ignored (`transfer = 'auto'` steers around them
-instead). A resolution so fine that one block of the raster would hold too many cells is also
+instead).
+
+### Compaction
+
+`compact` works with `interpolate` and `overlay` (any options, continuous, categorical and
+multi-band) as it does with `assign_centers`: finished cells are grouped by their immediate
+parent, and a group whose children (seven, or six under an H3 pentagon; four on A5, S2 and
+HEALPix, five under an A5 base cell) all come out is replaced by one parent row whose
+statistics are the merge of its children's. Groups missing a child are output as children
+once the unread part of the raster can no longer reach them, so memory stays bounded by the
+groups still open across the band being read (`compaction_budget_bytes` caps it further,
+decomposing the groups nearest completion early). Grouping is logical: on H3 a compacted parent
+covers its seven children, not the parent's own polygon.
+
+A compacted parent is the union of its children, not a fresh pass over the parent cell. With
+`overlay`, `count`, `sum`, `mean`, `min`, `max` and class areas are exactly those of the
+children together, and `mass_preserve` totals are still conserved; `stddev` treats the parts of
+a pixel split between children as separate weighted samples, so it can differ in the last
+digits from clipping the parent directly. With `interpolate`, the parent aggregates its
+children's interpolated values (`count` is the number of children, times the samples per cell).
+
+`ground_area` overlay and partitioned scans don't compact. A resolution so fine that one block of the raster would hold too many cells is also
 rejected, with a message asking for a coarser resolution.
 
 ### `transfer` vs. `sampling`
@@ -502,7 +524,7 @@ rejected, with a message asking for a coarser resolution.
 
 ![Left: sub-pixel sampling. One enlarged pixel with a cell edge through it; center sends it 100% to cell A, rgss sends 75% to A and 25% to B, against an exact 76/24 split. Right: sub-cell sampling. A cell smaller than the pixels gets four sample points, each interpolated from the surrounding pixel centres, giving the cell a spread (min 54, max 71) while its count stays 1.](../assets/subpixel_vs_subcell.svg)
 
-- **With `assign_centers` (sub-pixel sampling):** evaluates multiple points inside each **pixel** and assigns each sample's weight to the cell containing it. Useful when `assign_centers` features are required (`spectral_formula`, compaction, partitions, `> 500 km` cells); otherwise `overlay` computes pixel splitting analytically.
+- **With `assign_centers` (sub-pixel sampling):** evaluates multiple points inside each **pixel** and assigns each sample's weight to the cell containing it. Useful when `assign_centers` features are required (`spectral_formula`, partitions, `> 500 km` cells); otherwise `overlay` computes pixel splitting analytically.
 - **With `interpolate` (sub-cell sampling):** maps the pattern inside each **cell** polygon and interpolates the raster at each sample point. Useful with `bicubic` from about one pixel per cell up when pixels sample a smooth field, for classes with `nearest` below one pixel per cell, and whenever intra-cell `stddev`/`min`/`max`/`quantiles` are needed ([sub-cell sampling](#sub-cell-sampling-and-the-two-references)).
 - **With `overlay`:** refused (non-`'center'` `sampling` is rejected with an error).
 
