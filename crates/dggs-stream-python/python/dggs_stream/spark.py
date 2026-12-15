@@ -66,7 +66,7 @@ path: a shared file system or an `http(s)://` / `s3://` URL.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 import pyarrow as pa
 
@@ -387,6 +387,15 @@ def _require_pyspark() -> None:
         ) from _IMPORT_ERROR
 
 
+def _require_pyspark_sql() -> None:
+    try:
+        import pyspark.sql  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "dggs_stream.spark point aggregation needs PySpark 3.5 or later"
+        ) from exc
+
+
 _PUSHDOWN_CONF = "spark.sql.python.filterPushdown.enabled"
 
 
@@ -607,6 +616,613 @@ def read(spark, path: str, **options: Any):
     return merge_partials(df, **{k: parsed[k] for k in _MERGE_OPTIONS if k in parsed})
 
 
+# -- Structured Streaming: windowed point aggregation ------------------------------------
+
+_ROCKSDB_PROVIDER = "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider"
+_ROCKSDB_CONF = "spark.sql.streaming.stateStore.providerClass"
+
+
+def _normalize_resolutions(resolutions: Any) -> List[int]:
+    if isinstance(resolutions, int) and not isinstance(resolutions, bool):
+        return [int(resolutions)]
+    if isinstance(resolutions, str):
+        return [int(r.strip()) for r in resolutions.split(",") if r.strip()]
+    return [int(r) for r in resolutions]
+
+
+def _splitmix64_shards(cells: Any, merge_shards: int) -> Any:
+    """Vectorized SplitMix64 finalizer routing cell IDs evenly across merge shards."""
+    import numpy as np
+
+    if merge_shards < 1:
+        raise ValueError(f"merge_shards must be at least 1, got {merge_shards}")
+    x = np.asarray(cells, dtype=np.uint64)
+    x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return ((x ^ (x >> np.uint64(31))) % np.uint64(merge_shards)).astype(np.int32)
+
+
+def _to_epoch_ms(col: pa.Array) -> pa.Array:
+    """Convert an integer-ms or Arrow timestamp array to int64 epoch milliseconds."""
+    import pyarrow.compute as pc
+
+    if pa.types.is_timestamp(col.type):
+        rounded = pc.floor_temporal(col, unit="millisecond")
+        return pc.cast(rounded, pa.timestamp("ms", tz=col.type.tz)).cast(pa.int64())
+    return pc.cast(col, pa.int64())
+
+
+def _point_output_schema(
+    resolutions: Sequence[int],
+    *,
+    grid: str = "h3",
+    value: Optional[str] = None,
+    weight: Optional[str] = None,
+    kind: str = "continuous",
+    quantiles: Optional[Any] = None,
+    columns: Optional[Sequence[str]] = None,
+):
+    """Exact Spark StructType and Arrow Schema for finalized `(window_start, ...)` rows."""
+    from pyspark.sql.pandas.types import from_arrow_schema
+
+    probe: Dict[str, pa.Array] = {
+        "lon": pa.array([], pa.float64()),
+        "lat": pa.array([], pa.float64()),
+    }
+    if value is not None:
+        probe[value] = pa.array([], pa.float64())
+    if weight is not None:
+        probe[weight] = pa.array([], pa.float64())
+    stream = dggs_stream.points_to_cells(
+        pa.table(probe),
+        list(resolutions),
+        value=value,
+        weight=weight,
+        grid=grid,
+        kind=kind,
+        quantiles=quantiles,
+        columns=list(columns) if columns is not None else None,
+        stream=True,
+    )
+    try:
+        native_schema = stream.schema
+    finally:
+        stream.close()
+    signed = _signed_schema(native_schema)
+    arrow_out = pa.schema([pa.field("window_start", pa.int64(), nullable=False), *signed])
+    return from_arrow_schema(arrow_out), arrow_out
+
+
+def configure_streaming(spark) -> None:
+    """Configure Spark for `stream_points_to_cells` (RocksDB state store and UTC timezone)."""
+    spark.conf.set(_ROCKSDB_CONF, _ROCKSDB_PROVIDER)
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
+
+
+def cell_udf(resolution: int, *, grid: str = "h3"):
+    """Vectorized Spark pandas UDF mapping `(lon, lat)` to signed 64-bit DGGS cell IDs."""
+    _require_pyspark_sql()
+    from pyspark.sql.functions import pandas_udf
+    from pyspark.sql.types import LongType
+
+    norm_grid = _normalize_grid(grid) or "h3"
+    res = int(resolution)
+    index_col = f"{norm_grid}_index"
+
+    @pandas_udf(LongType())
+    def _cell(lon, lat):
+        import pandas as pd
+
+        points = pa.table(
+            {
+                "lon": pa.Array.from_pandas(lon, type=pa.float64()),
+                "lat": pa.Array.from_pandas(lat, type=pa.float64()),
+            }
+        )
+        shares = dggs_stream.point_shares(points, res, grid=norm_grid)
+        cells = shares.column(index_col).cast(pa.int64(), safe=False).to_numpy()
+        if len(cells) == len(lon):
+            return pd.Series(cells)
+        out = pd.Series(pd.array([pd.NA] * len(lon), dtype="Int64"))
+        pt_idx = shares.column("point").to_numpy()
+        if len(pt_idx):
+            out.iloc[pt_idx] = cells
+        return out
+
+    return _cell
+
+
+def plain_windowed_points(
+    df,
+    resolution: int = 9,
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    value: Optional[str] = "speed",
+    time: str = "ts",
+    window_ms: int = 60_000,
+    allowed_lateness_ms: int = 10_000,
+    grid: str = "h3",
+):
+    """Level 1 streaming/batch job: one cell per point + Spark SQL window aggregation.
+
+    Expects `time` as epoch milliseconds (`BIGINT`) or Spark `TimestampType`. Returns
+    `(window_start [ms], resolution, <grid>_index, count, [sum, mean, min, max])`.
+    """
+    _require_pyspark_sql()
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import TimestampType
+
+    if window_ms <= 0:
+        raise ValueError(f"window_ms must be positive, got {window_ms}")
+    if allowed_lateness_ms < 0:
+        raise ValueError(f"allowed_lateness_ms must be non-negative, got {allowed_lateness_ms}")
+    norm_grid = _normalize_grid(grid) or "h3"
+    index_col = f"{norm_grid}_index"
+    res = int(resolution)
+
+    ts_type = df.schema[time].dataType
+    event_col = F.col(time) if isinstance(ts_type, TimestampType) else F.timestamp_millis(F.col(time).cast("long"))
+    base = df.withColumn("_dggs_event_time", event_col)
+    if df.isStreaming:
+        base = base.withWatermark("_dggs_event_time", f"{int(allowed_lateness_ms)} milliseconds")
+
+    cell_fn = cell_udf(res, grid=norm_grid)
+    celled = base.withColumn(index_col, cell_fn(F.col(lon), F.col(lat))).filter(
+        F.col(index_col).isNotNull() & F.col("_dggs_event_time").isNotNull()
+    )
+    if value is not None:
+        val_col = F.col(value).cast("double")
+        # Keep null-value rows past the watermark/window operator so they still advance
+        # event time, then count only non-null finite values and drop empty cells.
+        celled = celled.withColumn("_dggs_val", F.when(val_col.isNotNull() & ~F.isnan(val_col), val_col))
+        aggs = [
+            F.count(F.col("_dggs_val")).cast("double").alias("count"),
+            F.sum("_dggs_val").cast("double").alias("sum"),
+            F.avg("_dggs_val").cast("double").alias("mean"),
+            F.min("_dggs_val").cast("double").alias("min"),
+            F.max("_dggs_val").cast("double").alias("max"),
+        ]
+    else:
+        aggs = [F.count(F.lit(1)).cast("double").alias("count")]
+
+    win = F.window(F.col("_dggs_event_time"), f"{int(window_ms)} milliseconds")
+    grouped = celled.groupBy(win.alias("_dggs_win"), F.col(index_col)).agg(*aggs).filter(F.col("count") > 0)
+    return grouped.select(
+        (F.unix_millis(F.col("_dggs_win.start"))).alias("window_start"),
+        F.lit(res).cast("smallint").alias("resolution"),
+        F.col(index_col),
+        *[F.col(c) for c in (["count", "sum", "mean", "min", "max"] if value is not None else ["count"])],
+    )
+
+
+def points_to_partials(
+    df,
+    resolutions: Union[int, str, Sequence[int]],
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    value: Optional[str] = None,
+    weight: Optional[str] = None,
+    accuracy: Optional[str] = None,
+    accuracy_model: str = "disk",
+    accuracy_samples: int = 32,
+    max_accuracy: Optional[float] = None,
+    grid: str = "h3",
+    kind: str = "continuous",
+    quantiles: Optional[Any] = None,
+    time: str = "ts",
+    window_ms: int = 60_000,
+    merge_shards: int = 32,
+    emit_progress: bool = False,
+):
+    """Stage 1 via `mapInArrow`: aggregate each micro-batch slice into sharded `partial_state` rows.
+
+    Returns a DataFrame with `(window_start, event_time, merge_shard, resolution,
+    <grid>_index, partial_state)` ready for `merge_windowed_partials` or
+    `stream_points_to_cells`. When `emit_progress=True`, an empty-state progress row is
+    emitted for the partition's maximum timestamp if later pings produced no cell
+    partials, so downstream watermarks keep advancing.
+    """
+    _require_pyspark_sql()
+    from pyspark.sql.pandas.types import to_arrow_schema
+    from pyspark.sql.types import (
+        BinaryType,
+        IntegerType,
+        LongType,
+        ShortType,
+        StructField,
+        StructType,
+        TimestampType,
+    )
+
+    if window_ms <= 0:
+        raise ValueError(f"window_ms must be positive, got {window_ms}")
+    if merge_shards < 1:
+        raise ValueError(f"merge_shards must be at least 1, got {merge_shards}")
+
+    res_list = _normalize_resolutions(resolutions)
+    norm_grid = _normalize_grid(grid) or "h3"
+    index_col = f"{norm_grid}_index"
+    state_col = dggs_stream.PARTIAL_STATE_COLUMN
+
+    out_schema = StructType(
+        [
+            StructField("window_start", LongType(), False),
+            StructField("event_time", TimestampType(), False),
+            StructField("merge_shard", IntegerType(), False),
+            StructField("resolution", ShortType(), True),
+            StructField(index_col, LongType(), True),
+            StructField(state_col, BinaryType(), True),
+        ]
+    )
+    arrow_out = to_arrow_schema(out_schema)
+
+    keep_cols = [time, lon, lat]
+    for opt_col in (value, weight, accuracy):
+        if opt_col is not None and opt_col not in keep_cols:
+            keep_cols.append(opt_col)
+    projected = df.select(*keep_cols)
+
+    pt_options: Dict[str, Any] = {
+        "lon": lon,
+        "lat": lat,
+        "value": value,
+        "weight": weight,
+        "accuracy": accuracy,
+        "accuracy_model": accuracy_model,
+        "accuracy_samples": int(accuracy_samples),
+        "max_accuracy": max_accuracy,
+        "grid": norm_grid,
+        "kind": kind,
+        "quantiles": quantiles,
+        "columns": ["resolution", index_col],
+        "partial": True,
+    }
+    pt_options = {k: v for k, v in pt_options.items() if v is not None}
+    win_ms = int(window_ms)
+    shards = int(merge_shards)
+
+    def _partition_to_partials(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
+        import numpy as np
+        import pyarrow.compute as pc
+
+        collected = [b for b in batches if b.num_rows > 0]
+        if not collected:
+            return
+        table = pa.Table.from_batches(collected)
+        ts_ms = _to_epoch_ms(table.column(time)).to_numpy(zero_copy_only=False)
+        valid_ts = pc.is_valid(table.column(time)).to_numpy(zero_copy_only=False)
+        if not valid_ts.all():
+            table = table.filter(pa.array(valid_ts))
+            if table.num_rows == 0:
+                return
+            ts_ms = ts_ms[valid_ts]
+
+        starts = (ts_ms // win_ms) * win_ms
+        # Sort by window_start once so each window becomes a contiguous zero-copy slice.
+        if len(starts) > 1 and np.any(starts[1:] < starts[:-1]):
+            order = np.argsort(starts, kind="mergesort")
+            table = table.take(order)
+            starts = starts[order]
+            ts_ms = ts_ms[order]
+
+        pts_table = table.select([c for c in table.column_names if c != time])
+        splits = np.flatnonzero(starts[1:] != starts[:-1]) + 1
+        bounds = np.concatenate(([0], splits, [len(starts)]))
+
+        max_seen_us = int(ts_ms.max()) * 1000
+        max_emitted_us = -1
+        for idx in range(len(bounds) - 1):
+            lo, hi = int(bounds[idx]), int(bounds[idx + 1])
+            w_start = int(starts[lo])
+            max_ts_us = int(ts_ms[lo:hi].max()) * 1000
+            partial = dggs_stream.points_to_cells(pts_table.slice(lo, hi - lo), res_list, **pt_options)
+            for part_batch in partial.to_batches():
+                if part_batch.num_rows == 0:
+                    continue
+                n = part_batch.num_rows
+                max_emitted_us = max(max_emitted_us, max_ts_us)
+                raw_cells = part_batch.column(index_col)
+                shard_arr = pa.array(_splitmix64_shards(raw_cells.to_numpy(zero_copy_only=False), shards), type=pa.int32())
+                signed_cells = raw_cells.cast(pa.int64(), safe=False)
+                res_arr = part_batch.column("resolution").cast(pa.int16())
+                state_arr = part_batch.column(state_col).cast(pa.binary())
+                yield pa.RecordBatch.from_arrays(
+                    [
+                        pa.array(np.full(n, w_start, dtype=np.int64), type=pa.int64()),
+                        pa.array(np.full(n, max_ts_us, dtype=np.int64), type=arrow_out.field("event_time").type),
+                        shard_arr,
+                        res_arr,
+                        signed_cells,
+                        state_arr,
+                    ],
+                    schema=arrow_out,
+                )
+
+        if emit_progress and max_seen_us > max_emitted_us:
+            max_win = int((ts_ms.max() // win_ms) * win_ms)
+            yield pa.RecordBatch.from_arrays(
+                [
+                    pa.array([max_win], type=pa.int64()),
+                    pa.array([max_seen_us], type=arrow_out.field("event_time").type),
+                    pa.array([0], type=pa.int32()),
+                    pa.nulls(1, type=pa.int16()),
+                    pa.nulls(1, type=pa.int64()),
+                    pa.nulls(1, type=pa.binary()),
+                ],
+                schema=arrow_out,
+            )
+
+    return projected.mapInArrow(_partition_to_partials, out_schema)
+
+
+def merge_windowed_partials(
+    df,
+    *,
+    grid: Optional[str] = None,
+    value: Optional[str] = "speed",
+    categorical: Optional[bool] = None,
+    columns: Optional[Sequence[str]] = None,
+    quantiles: Optional[Any] = None,
+    min_count: Optional[float] = None,
+    min_mean: Optional[float] = None,
+    max_mean: Optional[float] = None,
+    min_majority_fraction: Optional[float] = None,
+    resolutions: Sequence[int] = (9,),
+):
+    """Stage 2 for batch DataFrames or `writeStream.foreachBatch`: merge sharded window partials.
+
+    Repartitions `df` by `("window_start", "merge_shard")` (or `("window_start", index_col)`
+    if `merge_shard` is absent), merges each window via `dggs_stream.merge_partials`, and
+    emits finalized `(window_start, resolution, <grid>_index, ...)` rows.
+    """
+    _require_pyspark_sql()
+    from pyspark.sql.pandas.types import to_arrow_schema
+
+    index_col, inferred_grid = _merge_key(df.columns)
+    norm_grid = _normalize_grid(grid) if grid is not None else inferred_grid
+    norm_grid = norm_grid or inferred_grid
+    state_col = dggs_stream.PARTIAL_STATE_COLUMN
+    kind = "categorical" if categorical else "continuous"
+    out_schema, _ = _point_output_schema(
+        _normalize_resolutions(resolutions),
+        grid=norm_grid,
+        value=value,
+        kind=kind,
+        quantiles=quantiles,
+        columns=columns,
+    )
+    arrow_out = to_arrow_schema(out_schema)
+    inner_cols = [f.name for f in arrow_out if f.name != "window_start"]
+
+    options: Dict[str, Any] = {
+        "grid": norm_grid,
+        "categorical": categorical,
+        "columns": inner_cols,
+        "quantiles": quantiles,
+        "min_count": min_count,
+        "min_mean": min_mean,
+        "max_mean": max_mean,
+        "min_majority_fraction": min_majority_fraction,
+    }
+    options = {k: v for k, v in options.items() if v is not None}
+
+    def _merge(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
+        import numpy as np
+        import pyarrow.compute as pc
+
+        collected = [b for b in batches if b.num_rows > 0]
+        if not collected:
+            return
+        table = pa.Table.from_batches(collected)
+        table = table.filter(pc.is_valid(table.column(state_col)))
+        if table.num_rows == 0:
+            return
+        starts = table.column("window_start").to_numpy(zero_copy_only=False)
+        if len(starts) > 1 and np.any(starts[1:] < starts[:-1]):
+            order = np.argsort(starts, kind="mergesort")
+            table = table.take(order)
+            starts = starts[order]
+
+        narrow = table.select(["resolution", index_col, state_col])
+        splits = np.flatnonzero(starts[1:] != starts[:-1]) + 1
+        bounds = np.concatenate(([0], splits, [len(starts)]))
+
+        for idx in range(len(bounds) - 1):
+            lo, hi = int(bounds[idx]), int(bounds[idx + 1])
+            w_start = int(starts[lo])
+            merged = dggs_stream.merge_partials(narrow.slice(lo, hi - lo), **options)
+            inner_schema = pa.schema([f for f in arrow_out if f.name != "window_start"])
+            for batch in merged.to_batches():
+                inner_batch = _to_schema(batch, inner_schema)
+                w_arr = pa.array(np.full(inner_batch.num_rows, w_start, dtype=np.int64), type=pa.int64())
+                yield pa.RecordBatch.from_arrays([w_arr, *inner_batch.columns], schema=arrow_out)
+
+    key_cols = ("window_start", "merge_shard") if "merge_shard" in df.columns else ("window_start", index_col)
+    return df.repartition(*key_cols).mapInArrow(_merge, out_schema)
+
+
+def stream_points_to_cells(
+    df,
+    resolutions: Union[int, str, Sequence[int]],
+    *,
+    lon: str = "lon",
+    lat: str = "lat",
+    value: Optional[str] = "speed",
+    weight: Optional[str] = None,
+    accuracy: Optional[str] = None,
+    accuracy_model: str = "disk",
+    accuracy_samples: int = 32,
+    max_accuracy: Optional[float] = None,
+    grid: str = "h3",
+    kind: str = "continuous",
+    quantiles: Optional[Any] = None,
+    time: str = "ts",
+    window_ms: int = 60_000,
+    allowed_lateness_ms: int = 10_000,
+    merge_shards: int = 32,
+    columns: Optional[Sequence[str]] = None,
+    min_count: Optional[float] = None,
+    min_mean: Optional[float] = None,
+    max_mean: Optional[float] = None,
+    min_majority_fraction: Optional[float] = None,
+):
+    """End-to-end Spark Structured Streaming two-stage point aggregator (`append` mode).
+
+    Stage 1 calls `points_to_partials` via `mapInArrow` and watermarks on `event_time`;
+    Stage 2 keys by `("window_start", "merge_shard")` and buffers serialized partial IPC
+    blobs via `applyInPandasWithState` (`GroupStateTimeout.EventTimeTimeout`) until the
+    watermark passes `window_start + window_ms`, merging each shard once with
+    `dggs_stream.merge_partials`. Works on Spark 3.5+ and 4.0+; call
+    `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
+    """
+    _require_pyspark_sql()
+    from pyspark.sql.streaming.state import GroupStateTimeout
+    from pyspark.sql.types import ArrayType, BinaryType, StructField, StructType
+
+    if not df.isStreaming:
+        raise ValueError("stream_points_to_cells requires a streaming DataFrame (use merge_windowed_partials for batch)")
+    if allowed_lateness_ms < 0:
+        raise ValueError(f"allowed_lateness_ms must be non-negative, got {allowed_lateness_ms}")
+
+    res_list = _normalize_resolutions(resolutions)
+    norm_grid = _normalize_grid(grid) or "h3"
+    index_col = f"{norm_grid}_index"
+    partials = points_to_partials(
+        df,
+        res_list,
+        lon=lon,
+        lat=lat,
+        value=value,
+        weight=weight,
+        accuracy=accuracy,
+        accuracy_model=accuracy_model,
+        accuracy_samples=accuracy_samples,
+        max_accuracy=max_accuracy,
+        grid=norm_grid,
+        kind=kind,
+        quantiles=quantiles,
+        time=time,
+        window_ms=window_ms,
+        merge_shards=merge_shards,
+        emit_progress=True,
+    )
+
+    categorical = kind == "categorical"
+    out_schema, _ = _point_output_schema(
+        res_list,
+        grid=norm_grid,
+        value=value,
+        weight=weight,
+        kind=kind,
+        quantiles=quantiles,
+        columns=columns,
+    )
+    out_col_names = [f.name for f in out_schema.fields]
+    merge_options: Dict[str, Any] = {
+        "grid": norm_grid,
+        "categorical": categorical,
+        "columns": out_col_names[1:],
+        "quantiles": quantiles,
+        "min_count": min_count,
+        "min_mean": min_mean,
+        "max_mean": max_mean,
+        "min_majority_fraction": min_majority_fraction,
+    }
+    merge_options = {k: v for k, v in merge_options.items() if v is not None}
+    state_schema = StructType([StructField("batches", ArrayType(BinaryType(), False), False)])
+    win_ms = int(window_ms)
+    state_col = dggs_stream.PARTIAL_STATE_COLUMN
+
+    def _merge_stateful(key, pdfs, state):
+        import pandas as pd
+        import pyarrow.ipc as ipc
+
+        w_start = int(key[0])
+        if state.hasTimedOut:
+            if not state.exists:
+                return
+            (blobs,) = state.get
+            state.remove()
+            if not blobs:
+                return
+            tables = []
+            for blob in blobs:
+                with ipc.open_stream(pa.py_buffer(bytes(blob))) as reader:
+                    tables.append(reader.read_all())
+            combined = pa.concat_tables(tables) if len(tables) > 1 else tables[0]
+            merged = dggs_stream.merge_partials(combined, **merge_options)
+            if merged.num_rows == 0:
+                return
+
+            idx_pos = merged.schema.get_field_index(index_col)
+            if idx_pos >= 0 and merged.column(idx_pos).type == pa.uint64():
+                merged = merged.set_column(idx_pos, index_col, merged.column(idx_pos).cast(pa.int64(), safe=False))
+            res_pos = merged.schema.get_field_index("resolution")
+            if res_pos >= 0 and merged.column(res_pos).type != pa.int16():
+                merged = merged.set_column(res_pos, "resolution", merged.column(res_pos).cast(pa.int16()))
+
+            data: Dict[str, Any] = {"window_start": pd.Series([w_start] * merged.num_rows, dtype="int64")}
+            for name in out_col_names[1:]:
+                col = merged.column(name)
+                if name == "resolution":
+                    data[name] = pd.Series(col.to_numpy(zero_copy_only=False), dtype="int16")
+                elif name == index_col:
+                    data[name] = pd.Series(col.to_numpy(zero_copy_only=False), dtype="int64")
+                else:
+                    data[name] = col.to_pandas()
+            yield pd.DataFrame(data, columns=out_col_names)
+            return
+
+        # Spark watermark uses `window_ms + allowed_lateness_ms` so W_spark = W_true - window_ms.
+        # That keeps Spark from dropping pings in open windows [w, w + window_ms); the window
+        # closes and its timeout fires as soon as W_spark >= w_start (i.e. W_true >= w_start + window_ms).
+        wm = int(state.getCurrentWatermarkMs())
+        if wm != state.NO_TIMESTAMP and wm >= w_start:
+            for _ in pdfs:
+                pass
+            return
+
+        chunks = []
+        for pdf in pdfs:
+            pdf = pdf[pdf[state_col].notna()]
+            if pdf.empty:
+                continue
+            chunks.append(
+                pa.table(
+                    {
+                        "resolution": pa.array(pdf["resolution"].astype("int16"), type=pa.int16()),
+                        index_col: pa.array(pdf[index_col].astype("int64"), type=pa.int64()),
+                        state_col: pa.array(pdf[state_col], type=pa.binary()),
+                    }
+                )
+            )
+        if not chunks:
+            return
+        combined = pa.concat_tables(chunks) if len(chunks) > 1 else chunks[0]
+        sink = pa.BufferOutputStream()
+        with ipc.new_stream(sink, combined.schema) as writer:
+            writer.write_table(combined)
+        blobs = list(state.get[0]) if state.exists else []
+        blobs.append(sink.getvalue().to_pybytes())
+        state.update((blobs,))
+        state.setTimeoutTimestamp(w_start)
+
+    spark_watermark_delay_ms = int(win_ms) + int(allowed_lateness_ms)
+    return (
+        partials.withWatermark("event_time", f"{spark_watermark_delay_ms} milliseconds")
+        .groupBy("window_start", "merge_shard")
+        .applyInPandasWithState(
+            _merge_stateful,
+            outputStructType=out_schema,
+            stateStructType=state_schema,
+            outputMode="append",
+            timeoutConf=GroupStateTimeout.EventTimeTimeout,
+        )
+    )
+
+
 __all__ = [
     "SHORT_NAME",
     "RasterDataSource",
@@ -615,7 +1231,13 @@ __all__ = [
     "RasterPushdownDataSource",
     "RasterPushdownReader",
     "RasterReader",
+    "cell_udf",
+    "configure_streaming",
     "merge_partials",
+    "merge_windowed_partials",
+    "plain_windowed_points",
+    "points_to_partials",
     "read",
     "register",
+    "stream_points_to_cells",
 ]

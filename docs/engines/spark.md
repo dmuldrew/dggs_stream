@@ -355,9 +355,35 @@ can start.
 ## Testing
 
 [`examples/sedona_spark/tests/`](../../examples/sedona_spark/tests) runs the data source,
-the `dggs_stream_merge` table function and the demo's `mapInArrow` pipeline on local Spark 4.0
-with Sedona, and [`crates/dggs-stream-python/tests/spark/`](../../crates/dggs-stream-python/tests/spark)
-checks filter pushdown and grid-aware merges on Spark 4.1. Every result is compared with an unpartitioned scan.
+the `dggs_stream_merge` table function, the demo's `mapInArrow` pipeline, and Structured
+Streaming point aggregation (`test_streaming.py`) on local Spark 4.0 with Sedona, and
+[`crates/dggs-stream-python/tests/spark/`](../../crates/dggs-stream-python/tests/spark)
+checks filter pushdown and grid-aware merges on Spark 4.1. Every result is compared with an
+unpartitioned scan (`points_to_cells` for point streams).
+
+## Structured Streaming for points
+
+`dggs_stream.spark` also supports micro-batch Structured Streaming pipelines from Kafka,
+Auto Loader, or file sources into Parquet, Delta Lake, or Apache Iceberg:
+
+1. **Plain cells (`plain_windowed_points`):** Vectorized `cell_udf(resolution, grid="h3")`
+   (`pandas_udf`) inside Spark SQL's watermarked tumbling windows.
+2. **Batch / Lakehouse `foreachBatch` (`points_to_partials` + `merge_windowed_partials`):**
+   Stage 1 calls `points_to_cells(partial=True)` per window slice inside `mapInArrow`,
+   bit-casts cell IDs to signed `int64`, and assigns a SplitMix64 `merge_shard`; Stage 2
+   repartitions by `(window_start, merge_shard)` and merges via `dggs_stream.merge_partials`.
+3. **Stateful cross-trigger streaming (`stream_points_to_cells`):** Spark 3.5+/4.0+
+   end-to-end two-stage pipeline using `applyInPandasWithState`
+   (`GroupStateTimeout.EventTimeTimeout`, optionally backed by RocksDB via
+   `dggs_stream.spark.configure_streaming(spark)`). Stage 2 buffers serialized partial IPC
+   batches per `(window_start, merge_shard)` until the watermark passes
+   `window_start + window_ms`, then merges once and emits in `append` mode.
+
+Because each PySpark Python worker is a separate OS process, set
+`spark.executorEnv.RAYON_NUM_THREADS=1` (or `cores / tasks_per_executor`) so executors do
+not oversubscribe CPU cores. See
+[`examples/streaming/spark_streaming_cells.py`](../../examples/streaming/spark_streaming_cells.py)
+and [`benchmarks/benchmark_spark_streaming.py`](../../benchmarks/benchmark_spark_streaming.py).
 The `sedona-spark` CI job builds the `sedona` image and runs both suites in it (the second
 with PySpark 4.1 installed beside the image's Spark 4.0). To run it
 locally:
