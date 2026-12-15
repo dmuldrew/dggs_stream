@@ -91,7 +91,8 @@ impl WindowedPointAggregator {
         } else {
             None
         };
-        let cells = Box::new(PointAggregator::new(config.clone())?);
+        let mut cells = Box::new(PointAggregator::new(config.clone())?);
+        cells.enable_windows();
         let mut resolutions = config.resolutions.clone();
         resolutions.sort_unstable();
         resolutions.dedup();
@@ -470,16 +471,12 @@ impl WindowedPointAggregator {
             if let Some(batch) = self.queued.pop_front() {
                 return Ok(Some(batch));
             }
-            let Some(last) = self
-                .cells
-                .last_bin(|start| windows.exclusive_end(start) <= limit)
-            else {
-                return Ok(None);
-            };
-            // Sliding windows overlap: only those starting up to the last are done.
-            self.closed_before = self.closed_before.max(last.saturating_add(1));
             let open = self.cells.open_bins();
-            self.cells.close_bins(last, EMIT_ROWS)?;
+            let (_, last) = self
+                .cells
+                .close_while(|start| windows.exclusive_end(start) <= limit, EMIT_ROWS)?;
+            let Some(last) = last else { return Ok(None) };
+            self.closed_before = self.closed_before.max(last.saturating_add(1));
             self.windows_emitted += (open - self.cells.open_bins()) as u64;
             for (start, batches) in self.cells.take_completed_bins(inner)? {
                 let end = windows.end_of(start);
@@ -1362,5 +1359,53 @@ mod tests {
                 .len(),
             200
         );
+    }
+
+    #[test]
+    fn spilled_sliding_windows_preserve_order_across_output_batches() {
+        let windows = EventTimeWindows::sliding(60, 30, UNBOUNDED_LATENESS).unwrap();
+        let rows: Vec<_> = (0..10_000)
+            .map(|i| (-120.0 + f64::from(i) * 0.005, 40.0, Some(35), 1.0))
+            .collect();
+        let scan = |budget| {
+            let mut source = EventTimeBatches::new(rows.chunks(1000).map(batch), windows);
+            let mut cfg = config();
+            cfg.aggregation_budget_bytes = budget;
+            let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+            let mut keys = Vec::new();
+            agg.run(&mut source, None, |b| {
+                let Some(ColumnArray::Int64 { values: starts, .. }) =
+                    b.column_by_name(WINDOW_COLUMN)
+                else {
+                    panic!()
+                };
+                let Some(ColumnArray::UInt8 {
+                    values: resolutions,
+                    ..
+                }) = b.column_by_name("resolution")
+                else {
+                    panic!()
+                };
+                let Some(ColumnArray::UInt64 { values: cells, .. }) = b.column_by_name("h3_index")
+                else {
+                    panic!()
+                };
+                for i in 0..b.num_rows {
+                    keys.push((starts[i], resolutions[i], cells[i]));
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(agg.windows_emitted(), 2);
+            assert_eq!(agg.open_windows(), 0);
+            assert!(keys.len() > 2 * EMIT_ROWS);
+            assert!(keys.windows(2).all(|w| w[0] < w[1]));
+            (keys, agg.spill_run_count())
+        };
+        let (small, spilled) = scan(256 * 1024);
+        let (large, none) = scan(1 << 30);
+        assert!(spilled > 0);
+        assert_eq!(none, 0);
+        assert_eq!(small, large);
     }
 }

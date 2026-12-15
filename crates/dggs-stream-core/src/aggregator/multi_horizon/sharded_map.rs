@@ -199,6 +199,13 @@ impl<A: AccumulatorMerge> ShardedResolutionMap<A> {
         }
     }
 
+    /// Box allocation and fixed shard arrays excluded from estimated_bytes.
+    pub(crate) fn shard_storage_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(self.shards.as_slice())
+            + size_of_val(self.eviction.as_slice())
+    }
+
     #[inline]
     fn shard_bytes(&self, s: usize) -> usize {
         table_bytes::<u64, A>(self.shards[s].capacity())

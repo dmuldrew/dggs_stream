@@ -725,19 +725,21 @@ impl PointAggregator {
         with_cells!(&self.cells, c => c.peak_map_bytes)
     }
 
+    fn enable_windows(&mut self) {
+        with_cells!(&mut self.cells, c => c.enable_windows());
+    }
+
     /// Bins with open cells (windows, for [`WindowedPointAggregator`]).
     fn open_bins(&self) -> usize {
         with_cells!(&self.cells, c => c.open_bins())
     }
 
-    /// The last bin of the leading bins that `closed` accepts ([`CellStore::last_bin`]).
-    fn last_bin(&self, closed: impl Fn(Bin) -> bool) -> Option<Bin> {
-        with_cells!(&self.cells, c => c.last_bin(closed))
-    }
-
-    /// Complete about `rows` more cells of the bins up to `last` ([`CellStore::close_bins`]).
-    fn close_bins(&mut self, last: Bin, rows: usize) -> Result<bool> {
-        with_cells!(&mut self.cells, c => c.close_bins(last, rows))
+    fn close_while(
+        &mut self,
+        closed: impl Fn(Bin) -> bool,
+        rows: usize,
+    ) -> Result<(bool, Option<Bin>)> {
+        with_cells!(&mut self.cells, c => c.close_while(closed, rows))
     }
 
     /// The most cells open at once so far.

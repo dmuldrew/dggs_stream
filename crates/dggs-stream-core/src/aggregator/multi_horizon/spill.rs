@@ -223,8 +223,24 @@ impl SpillAccumulator for CategoricalAccumulator {
     }
 }
 
+// Ordinary scans keep anonymous files. Windowed scans may have thousands of
+// idle runs, so retain only their paths inside the store's private directory.
+enum RunFile {
+    Open(File),
+    Closed(tempfile::TempPath),
+}
+
+impl RunFile {
+    fn finish(file: File, path: Option<tempfile::TempPath>) -> Self {
+        match path {
+            Some(path) => Self::Closed(path),
+            None => Self::Open(file),
+        }
+    }
+}
+
 struct Run {
-    file: File,
+    file: RunFile,
     len: u64,
 }
 
@@ -236,10 +252,16 @@ struct SingleRunReader<A> {
 }
 
 impl<A: SpillAccumulator> SingleRunReader<A> {
-    fn new(mut run: Run, limit: usize) -> io::Result<Self> {
-        run.file.seek(SeekFrom::Start(0))?;
+    fn new(run: Run, limit: usize) -> io::Result<Self> {
+        let file = match run.file {
+            RunFile::Open(mut file) => {
+                file.seek(SeekFrom::Start(0))?;
+                file
+            }
+            RunFile::Closed(path) => File::open(&path)?,
+        };
         Ok(Self {
-            input: BufReader::with_capacity(spill_buf_capacity(limit), run.file),
+            input: BufReader::with_capacity(spill_buf_capacity(limit), file),
             remaining: run.len,
             limit,
             _acc: PhantomData,
@@ -323,6 +345,7 @@ pub struct SpillRuns<A> {
     levels: Vec<Option<Run>>,
     limit: usize,
     directory: Option<std::path::PathBuf>,
+    reopen: bool,
     pub runs_written: u64,
     pub bytes_written: u64,
     _acc: PhantomData<A>,
@@ -333,6 +356,7 @@ impl<A: SpillAccumulator> SpillRuns<A> {
             levels: Vec::new(),
             limit,
             directory: directory.map(Path::to_owned),
+            reopen: false,
             runs_written: 0,
             bytes_written: 0,
             _acc: PhantomData,
@@ -341,14 +365,27 @@ impl<A: SpillAccumulator> SpillRuns<A> {
     pub fn has_spilled(&self) -> bool {
         self.runs_written != 0
     }
-    fn file(&self) -> io::Result<File> {
-        match &self.directory {
-            Some(dir) => tempfile::tempfile_in(dir),
-            None => tempfile::tempfile(),
+    /// The caller owns this private directory until the runs are consumed.
+    pub(crate) fn reopen_in(&mut self, dir: &tempfile::TempDir) {
+        if !self.reopen {
+            self.directory = Some(dir.path().to_owned());
+            self.reopen = true;
         }
     }
+
+    fn file(&self) -> io::Result<(File, Option<tempfile::TempPath>)> {
+        if let Some(dir) = &self.directory {
+            if self.reopen {
+                let (file, path) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
+                return Ok((file, Some(path)));
+            }
+            return Ok((tempfile::tempfile_in(dir)?, None));
+        }
+        Ok((tempfile::tempfile()?, None))
+    }
     pub fn push_sorted(&mut self, records: impl IntoIterator<Item = (u64, A)>) -> io::Result<()> {
-        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), self.file()?);
+        let (file, path) = self.file()?;
+        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), file);
         let mut len = 0;
         let mut previous = None;
         for (key, acc) in records {
@@ -369,7 +406,10 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         }
         let file = out.into_inner().map_err(|e| e.into_error())?;
         self.bytes_written += file.metadata()?.len();
-        let mut run = Run { file, len };
+        let mut run = Run {
+            file: RunFile::finish(file, path),
+            len,
+        };
         self.runs_written += 1;
         let mut level = 0;
         loop {
@@ -394,7 +434,8 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         let mut right = SingleRunReader::<A>::new(right, self.limit)?;
         let mut a = left.next_record()?;
         let mut b = right.next_record()?;
-        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), self.file()?);
+        let (file, path) = self.file()?;
+        let mut out = BufWriter::with_capacity(spill_buf_capacity(self.limit), file);
         let mut len = 0;
         while a.is_some() || b.is_some() {
             let (key, acc) = if b.is_none()
@@ -424,7 +465,10 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         out.flush()?;
         let file = out.into_inner().map_err(|e| e.into_error())?;
         self.bytes_written += file.metadata()?.len();
-        Ok(Run { file, len })
+        Ok(Run {
+            file: RunFile::finish(file, path),
+            len,
+        })
     }
     pub fn finish(&mut self) -> io::Result<Option<RunReader<A>>> {
         // Occupied levels, newest (and smallest) first.
@@ -726,7 +770,10 @@ mod tests {
         let mut runs = SpillRuns::<ContinuousAccumulator>::new(65536, None);
         runs.push_sorted([(1, ContinuousAccumulator::new(2.0))])
             .unwrap();
-        runs.levels[0].as_ref().unwrap().file.set_len(9).unwrap();
+        let RunFile::Open(file) = &runs.levels[0].as_ref().unwrap().file else {
+            unreachable!()
+        };
+        file.set_len(9).unwrap();
         let mut reader = runs.finish().unwrap().unwrap();
         assert!(reader.next_record().is_err());
     }
