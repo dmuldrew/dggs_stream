@@ -118,6 +118,10 @@ pub const DUCKDB_ONLY_SCAN_OPTIONS: &[(&str, &str)] = &[
     ),
     ("compact", "not yet supported by the Python scan"),
     ("compaction_budget_mb", "only meaningful with compact"),
+    (
+        "compaction_tolerance",
+        "only meaningful with compact = 'identical'",
+    ),
     ("chunk_size", "accepted for compatibility and ignored"),
 ];
 
