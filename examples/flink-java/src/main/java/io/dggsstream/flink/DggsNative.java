@@ -110,6 +110,30 @@ public final class DggsNative {
         return nativeLonLatToCell(gridCode, lon, lat, resolution);
     }
 
+    public static long[] lonlatToCells(int gridCode, double[] lons, double[] lats, int resolution) {
+        ensureLoaded();
+        Objects.requireNonNull(lons, "lons");
+        Objects.requireNonNull(lats, "lats");
+        return nativeLonLatToCells(gridCode, lons, lats, resolution);
+    }
+
+    public static StayBatch findStays(
+            double[] lons,
+            double[] lats,
+            long[] times,
+            byte[] trackStarts,
+            double radiusM,
+            double minDurationMs,
+            double maxGapMs,
+            boolean keepPending) {
+        ensureLoaded();
+        Objects.requireNonNull(lons, "lons");
+        Objects.requireNonNull(lats, "lats");
+        Objects.requireNonNull(times, "times");
+        Objects.requireNonNull(trackStarts, "trackStarts");
+        return nativeFindStays(lons, lats, times, trackStarts, radiusM, minDurationMs, maxGapMs, keepPending);
+    }
+
     private static void checkPointColumns(double[] lons, double[] lats, double[] values,
                                           String gridIndexCol) {
         Objects.requireNonNull(lons, "lons");
@@ -174,6 +198,17 @@ public final class DggsNative {
     private static native void nativeInit(String libPath);
     private static native int nativeGridCode(String gridName);
     private static native long nativeLonLatToCell(int gridCode, double lon, double lat, int resolution);
+    private static native long[] nativeLonLatToCells(
+            int gridCode, double[] lons, double[] lats, int resolution);
+    private static native StayBatch nativeFindStays(
+            double[] lons,
+            double[] lats,
+            long[] times,
+            byte[] trackStarts,
+            double radiusM,
+            double minDurationMs,
+            double maxGapMs,
+            boolean keepPending);
     private static native PartialBatch nativePointsToPartials(
             double[] lons,
             double[] lats,

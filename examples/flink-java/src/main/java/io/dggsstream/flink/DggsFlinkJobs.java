@@ -5,15 +5,24 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.OpenContext;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.connector.file.src.FileSource;
 import org.apache.flink.connector.file.src.reader.TextLineInputFormat;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
 import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
 import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
@@ -142,6 +151,60 @@ public final class DggsFlinkJobs {
                         Types.TUPLE(Types.LONG, Types.INT))
                 .window(TumblingEventTimeWindows.of(window))
                 .process(new MergeWindowFunction(quantiles, grid));
+    }
+
+    /**
+     * Stateful per-device track interpolation ({@code track_cells} parity) without Python workers.
+     */
+    public static DataStream<VisitResult> trackVisits(
+            DataStream<Ping> pings, int resolution, double maxGapMinutes) {
+        return trackVisits(pings, resolution, maxGapMinutes, "h3", Double.NaN);
+    }
+
+    public static DataStream<VisitResult> trackVisits(
+            DataStream<Ping> pings, int resolution, double maxGapMinutes, String grid) {
+        return trackVisits(pings, resolution, maxGapMinutes, grid, Double.NaN);
+    }
+
+    public static DataStream<VisitResult> trackVisits(
+            DataStream<Ping> pings,
+            int resolution,
+            double maxGapMinutes,
+            String grid,
+            double stepMeters) {
+        return pings.keyBy(p -> p.device, Types.LONG)
+                .process(
+                        new TrackVisitsProcessFunction(
+                                resolution, maxGapMinutes * 60_000.0, grid, stepMeters));
+    }
+
+    /**
+     * Stateful per-device stay-point detection ({@code stay_points} parity) without Python workers.
+     */
+    public static DataStream<StayResult> deviceStays(
+            DataStream<Ping> pings,
+            double radiusM,
+            double minMinutes,
+            double maxGapMinutes,
+            int resolution) {
+        return deviceStays(pings, radiusM, minMinutes, maxGapMinutes, resolution, "h3");
+    }
+
+    public static DataStream<StayResult> deviceStays(
+            DataStream<Ping> pings,
+            double radiusM,
+            double minMinutes,
+            double maxGapMinutes,
+            int resolution,
+            String grid) {
+        return pings.keyBy(p -> p.device, Types.LONG)
+                .process(
+                        new StayPointsProcessFunction(
+                                radiusM,
+                                minMinutes * 60_000.0,
+                                maxGapMinutes * 60_000.0,
+                                resolution,
+                                grid));
     }
 
     /** The native output's index column: the grid name in lower case, then {@code _index}. */
@@ -290,6 +353,460 @@ public final class DggsFlinkJobs {
                         p90 == null ? Double.NaN : p90[i]);
                 result.indexColumn = indexCol;
                 out.collect(result);
+            }
+        }
+    }
+
+    private static Long safeExpiryTimestamp(long baseTs, double maxGapMs) {
+        if (!Double.isFinite(maxGapMs)) {
+            return null;
+        }
+        double floorVal = Math.floor(maxGapMs);
+        if (floorVal >= (double) Long.MAX_VALUE) {
+            return null;
+        }
+        long floorGap = (long) floorVal;
+        if (baseTs > Long.MAX_VALUE - floorGap - 1L) {
+            return null;
+        }
+        return baseTs + floorGap + 1L;
+    }
+
+    private static boolean isExpiredGap(long timestamp, long lastTs, double maxGapMs) {
+        if (!Double.isFinite(maxGapMs) || timestamp <= lastTs) {
+            return false;
+        }
+        return (double) (timestamp - lastTs) > maxGapMs;
+    }
+
+    /**
+     * Stateful {@code KeyedProcessFunction} joining each device's consecutive valid fixes in
+     * event-time order across out-of-order arrivals, matching {@code pyflink_cells.TrackVisits}.
+     */
+    public static class TrackVisitsProcessFunction
+            extends KeyedProcessFunction<Long, Ping, VisitResult> {
+        private static final long serialVersionUID = 1L;
+
+        private final int resolution;
+        private final double maxGapMs;
+        private final String normGrid;
+        private final double stepMeters;
+
+        private transient int gridCode;
+        private transient MapState<Long, List<Fix>> pending;
+        private transient ValueState<Fix> previous;
+        private transient ValueState<Long> expiry;
+
+        public TrackVisitsProcessFunction(
+                int resolution, double maxGapMs, String grid, double stepMeters) {
+            if (Double.isNaN(maxGapMs) || maxGapMs < 0.0) {
+                throw new IllegalArgumentException("maxGapMs must be non-negative, got " + maxGapMs);
+            }
+            if (!Double.isNaN(stepMeters) && (!Double.isFinite(stepMeters) || stepMeters <= 0.0)) {
+                throw new IllegalArgumentException(
+                        "stepMeters must be a positive finite number, got " + stepMeters);
+            }
+            this.resolution = resolution;
+            this.maxGapMs = maxGapMs;
+            this.normGrid = TrackInterpolator.normalizeGrid(grid);
+            this.stepMeters = Double.isNaN(stepMeters)
+                    ? TrackInterpolator.defaultStepMeters(this.normGrid, resolution)
+                    : stepMeters;
+        }
+
+        @Override
+        public void open(OpenContext openContext) {
+            this.gridCode = DggsNative.gridCode(normGrid);
+            this.pending = getRuntimeContext().getMapState(
+                    new MapStateDescriptor<>(
+                            "pending", Types.LONG, Types.LIST(Types.POJO(Fix.class))));
+            this.previous = getRuntimeContext().getState(
+                    new ValueStateDescriptor<>("previous", Types.POJO(Fix.class)));
+            this.expiry = getRuntimeContext().getState(
+                    new ValueStateDescriptor<>("expiry", Types.LONG));
+        }
+
+        @Override
+        public void processElement(
+                Ping value, Context ctx, Collector<VisitResult> out) throws Exception {
+            if (!Fix.isValidPosition(value.lon, value.lat)) {
+                return;
+            }
+            if (value.ts <= ctx.timerService().currentWatermark()) {
+                return;
+            }
+            Fix prev = previous.value();
+            if (prev != null && value.ts < prev.ts) {
+                return;
+            }
+            List<Fix> waiting = pending.get(value.ts);
+            if (waiting == null) {
+                waiting = new ArrayList<>(1);
+            } else {
+                waiting = new ArrayList<>(waiting);
+            }
+            waiting.add(new Fix(value.ts, value.lon, value.lat));
+            pending.put(value.ts, waiting);
+            ctx.timerService().registerEventTimeTimer(value.ts);
+        }
+
+        @Override
+        public void onTimer(
+                long timestamp, OnTimerContext ctx, Collector<VisitResult> out) throws Exception {
+            List<Long> dueKeys = new ArrayList<>();
+            Iterable<Long> keysIter = pending.keys();
+            if (keysIter != null) {
+                for (Long ts : keysIter) {
+                    if (ts <= timestamp) {
+                        dueKeys.add(ts);
+                    }
+                }
+            }
+            dueKeys.sort(Long::compareTo);
+            List<Fix> due = new ArrayList<>(dueKeys.size());
+            for (Long ts : dueKeys) {
+                List<Fix> list = pending.get(ts);
+                if (list != null) {
+                    due.addAll(list);
+                }
+                pending.remove(ts);
+            }
+            Fix prev = previous.value();
+            if (due.isEmpty()) {
+                if (prev != null && isExpiredGap(timestamp, prev.ts, maxGapMs)) {
+                    previous.clear();
+                    expiry.clear();
+                }
+                return;
+            }
+            List<Fix> fixes = new ArrayList<>(due.size() + (prev != null ? 1 : 0));
+            if (prev != null) {
+                fixes.add(prev);
+            }
+            fixes.addAll(due);
+            Fix lastFix = fixes.get(fixes.size() - 1);
+            previous.update(lastFix);
+
+            Long exp = safeExpiryTimestamp(lastFix.ts, maxGapMs);
+            if (exp != null) {
+                Long old = expiry.value();
+                if (!exp.equals(old)) {
+                    // Flink keeps one timer per key and time: a buffered ping may share it.
+                    if (old != null && !pending.contains(old)) {
+                        ctx.timerService().deleteEventTimeTimer(old);
+                    }
+                    ctx.timerService().registerEventTimeTimer(exp);
+                    expiry.update(exp);
+                }
+            }
+            if (fixes.size() < 2) {
+                return;
+            }
+            long device = ctx.getCurrentKey();
+            for (VisitResult visit : TrackInterpolator.interpolate(
+                    fixes, device, gridCode, normGrid, resolution, maxGapMs, stepMeters)) {
+                out.collect(visit);
+            }
+        }
+    }
+
+    /**
+     * Stateful {@code KeyedProcessFunction} for incremental stay-point detection, matching
+     * {@code pyflink_cells.StayPoints}.
+     */
+    public static class StayPointsProcessFunction
+            extends KeyedProcessFunction<Long, Ping, StayResult> {
+        private static final long serialVersionUID = 1L;
+
+        private final double radiusM;
+        private final double minDurationMs;
+        private final double maxGapMs;
+        private final int resolution;
+        private final String normGrid;
+        private final String indexCol;
+
+        private transient int gridCode;
+        private transient MapState<Long, List<Fix>> pending;
+        private transient ListState<Fix> run;
+        private transient ValueState<Fix> anchor;
+        private transient ValueState<Fix> last;
+        private transient ValueState<Long> expiry;
+
+        public StayPointsProcessFunction(
+                double radiusM,
+                double minDurationMs,
+                double maxGapMs,
+                int resolution,
+                String grid) {
+            if (!Double.isFinite(radiusM) || radiusM < 0.0) {
+                throw new IllegalArgumentException(
+                        "radiusM must be a non-negative finite number of metres, got " + radiusM);
+            }
+            if (!Double.isFinite(minDurationMs) || minDurationMs < 0.0) {
+                throw new IllegalArgumentException(
+                        "minDurationMs must be non-negative, got " + minDurationMs);
+            }
+            if (Double.isNaN(maxGapMs) || maxGapMs < 0.0) {
+                throw new IllegalArgumentException("maxGapMs must be non-negative, got " + maxGapMs);
+            }
+            this.radiusM = radiusM;
+            this.minDurationMs = minDurationMs;
+            this.maxGapMs = maxGapMs;
+            this.resolution = resolution;
+            this.normGrid = TrackInterpolator.normalizeGrid(grid);
+            this.indexCol = indexColumn(this.normGrid);
+        }
+
+        @Override
+        public void open(OpenContext openContext) {
+            this.gridCode = DggsNative.gridCode(normGrid);
+            this.pending = getRuntimeContext().getMapState(
+                    new MapStateDescriptor<>(
+                            "pending", Types.LONG, Types.LIST(Types.POJO(Fix.class))));
+            this.run = getRuntimeContext().getListState(
+                    new ListStateDescriptor<>("run", Types.POJO(Fix.class)));
+            this.anchor = getRuntimeContext().getState(
+                    new ValueStateDescriptor<>("anchor", Types.POJO(Fix.class)));
+            this.last = getRuntimeContext().getState(
+                    new ValueStateDescriptor<>("last", Types.POJO(Fix.class)));
+            this.expiry = getRuntimeContext().getState(
+                    new ValueStateDescriptor<>("expiry", Types.LONG));
+        }
+
+        protected StayBatch invokeFindStays(
+                double[] lons,
+                double[] lats,
+                long[] times,
+                byte[] trackStarts,
+                double radius,
+                double minDuration,
+                double maxGap,
+                boolean keepPending) {
+            return DggsNative.findStays(
+                    lons, lats, times, trackStarts, radius, minDuration, maxGap, keepPending);
+        }
+
+        @Override
+        public void processElement(
+                Ping value, Context ctx, Collector<StayResult> out) throws Exception {
+            if (!Fix.isValidPosition(value.lon, value.lat)) {
+                return;
+            }
+            if (value.ts <= ctx.timerService().currentWatermark()) {
+                return;
+            }
+            List<Fix> waiting = pending.get(value.ts);
+            if (waiting == null) {
+                waiting = new ArrayList<>(1);
+            } else {
+                waiting = new ArrayList<>(waiting);
+            }
+            waiting.add(new Fix(value.ts, value.lon, value.lat));
+            pending.put(value.ts, waiting);
+            ctx.timerService().registerEventTimeTimer(value.ts);
+        }
+
+        private int extendingPrefix(Fix anchorFix, Fix lastFix, List<Fix> due) {
+            boolean infiniteGap = Double.isInfinite(maxGapMs);
+            double floorVal = infiniteGap ? Double.POSITIVE_INFINITY : Math.floor(maxGapMs);
+            long prevTs = lastFix.ts;
+            int joined = 0;
+            for (Fix f : due) {
+                long dt = f.ts - prevTs;
+                if (dt < 0L || (!infiniteGap && floorVal < (double) Long.MAX_VALUE && dt > (long) floorVal)) {
+                    break;
+                }
+                prevTs = f.ts;
+                joined++;
+            }
+            if (joined == 0) {
+                return 0;
+            }
+            int pairRows = 2 * joined;
+            double[] lons = new double[pairRows];
+            double[] lats = new double[pairRows];
+            long[] times = new long[pairRows];
+            byte[] starts = new byte[pairRows];
+            for (int i = 0; i < joined; i++) {
+                Fix f = due.get(i);
+                int base = 2 * i;
+                lons[base] = anchorFix.lon;
+                lats[base] = anchorFix.lat;
+                times[base] = anchorFix.ts;
+                starts[base] = 1;
+                lons[base + 1] = f.lon;
+                lats[base + 1] = f.lat;
+                times[base + 1] = f.ts;
+                starts[base + 1] = 0;
+            }
+            StayBatch check = invokeFindStays(lons, lats, times, starts, radiusM, 0.0, -1.0, true);
+            int[] openPair = new int[joined];
+            for (int p = 0; p < check.numPending(); p++) {
+                int pf = check.pendingFirst[p];
+                int pe = check.pendingEnd[p];
+                if ((pf & 1) == 0 && pe - pf == 2) {
+                    openPair[pf / 2] = 2;
+                }
+            }
+            int extending = 0;
+            while (extending < joined && openPair[extending] == 2) {
+                extending++;
+            }
+            return extending;
+        }
+
+        private StayBatch runNativeStays(List<Fix> fixes, boolean keepPending) {
+            int n = fixes.size();
+            boolean sorted = true;
+            for (int i = 1; i < n; i++) {
+                if (fixes.get(i).ts < fixes.get(i - 1).ts) {
+                    sorted = false;
+                    break;
+                }
+            }
+            if (!sorted) {
+                fixes.sort(Comparator.comparingLong(f -> f.ts));
+            }
+            double[] lons = new double[n];
+            double[] lats = new double[n];
+            long[] times = new long[n];
+            byte[] starts = new byte[n];
+            for (int i = 0; i < n; i++) {
+                Fix f = fixes.get(i);
+                lons[i] = f.lon;
+                lats[i] = f.lat;
+                times[i] = f.ts;
+                starts[i] = i == 0 ? (byte) 1 : (byte) 0;
+            }
+            double gapArg = Double.isInfinite(maxGapMs) ? -1.0 : maxGapMs;
+            return invokeFindStays(
+                    lons, lats, times, starts, radiusM, minDurationMs, gapArg, keepPending);
+        }
+
+        private void emitStays(
+                long device, List<Fix> fixes, StayBatch batch, Collector<StayResult> out) {
+            int n = batch.numStays();
+            if (n == 0) {
+                return;
+            }
+            double[] cLons = new double[n];
+            double[] cLats = new double[n];
+            for (int k = 0; k < n; k++) {
+                double[] ll = TrackInterpolator.sphericalCentroid(fixes, batch.first[k], batch.last[k]);
+                cLons[k] = ll[0];
+                cLats[k] = ll[1];
+            }
+            long[] cells = DggsNative.lonlatToCells(gridCode, cLons, cLats, resolution);
+            for (int k = 0; k < n; k++) {
+                Fix fFirst = fixes.get(batch.first[k]);
+                Fix fLast = fixes.get(batch.last[k]);
+                out.collect(
+                        new StayResult(
+                                device,
+                                fFirst.ts,
+                                fLast.ts,
+                                (double) (fLast.ts - fFirst.ts),
+                                (long) (batch.last[k] - batch.first[k] + 1),
+                                cLons[k],
+                                cLats[k],
+                                cells[k],
+                                indexCol));
+            }
+        }
+
+        private List<Fix> readRun() throws Exception {
+            List<Fix> items = new ArrayList<>();
+            Iterable<Fix> iter = run.get();
+            if (iter != null) {
+                for (Fix f : iter) {
+                    items.add(f);
+                }
+            }
+            return items;
+        }
+
+        @Override
+        public void onTimer(
+                long timestamp, OnTimerContext ctx, Collector<StayResult> out) throws Exception {
+            List<Long> dueKeys = new ArrayList<>();
+            Iterable<Long> keysIter = pending.keys();
+            if (keysIter != null) {
+                for (Long ts : keysIter) {
+                    if (ts <= timestamp) {
+                        dueKeys.add(ts);
+                    }
+                }
+            }
+            dueKeys.sort(Long::compareTo);
+            List<Fix> due = new ArrayList<>(dueKeys.size());
+            for (Long ts : dueKeys) {
+                List<Fix> list = pending.get(ts);
+                if (list != null) {
+                    due.addAll(list);
+                }
+                pending.remove(ts);
+            }
+
+            long device = ctx.getCurrentKey();
+            Fix anchorFix = anchor.value();
+            Fix lastFix = last.value();
+
+            if (!due.isEmpty() && anchorFix != null && lastFix != null) {
+                int k = extendingPrefix(anchorFix, lastFix, due);
+                if (k > 0) {
+                    run.addAll(due.subList(0, k));
+                    lastFix = due.get(k - 1);
+                    due = due.subList(k, due.size());
+                }
+            }
+            if (!due.isEmpty()) {
+                List<Fix> fixes = anchorFix != null ? readRun() : new ArrayList<>(due.size());
+                fixes.addAll(due);
+                StayBatch batch = runNativeStays(fixes, true);
+                emitStays(device, fixes, batch, out);
+                if (batch.numPending() > 0) {
+                    int pStart = batch.pendingFirst[0];
+                    int pEnd = batch.pendingEnd[0];
+                    List<Fix> nextRun = new ArrayList<>(fixes.subList(pStart, pEnd));
+                    run.update(nextRun);
+                    anchorFix = nextRun.get(0);
+                    lastFix = nextRun.get(nextRun.size() - 1);
+                } else {
+                    run.clear();
+                    anchorFix = null;
+                    lastFix = null;
+                }
+            }
+
+            if (anchorFix != null && lastFix != null && isExpiredGap(timestamp, lastFix.ts, maxGapMs)) {
+                List<Fix> fixes = readRun();
+                if (!fixes.isEmpty()) {
+                    StayBatch finalBatch = runNativeStays(fixes, false);
+                    emitStays(device, fixes, finalBatch, out);
+                }
+                run.clear();
+                anchor.clear();
+                last.clear();
+                expiry.clear();
+            } else if (anchorFix != null && lastFix != null) {
+                anchor.update(anchorFix);
+                last.update(lastFix);
+                Long exp = safeExpiryTimestamp(lastFix.ts, maxGapMs);
+                if (exp != null) {
+                    Long old = expiry.value();
+                    if (!exp.equals(old)) {
+                        // Flink keeps one timer per key and time: a buffered ping may share it.
+                        if (old != null && !pending.contains(old)) {
+                            ctx.timerService().deleteEventTimeTimer(old);
+                        }
+                        ctx.timerService().registerEventTimeTimer(exp);
+                        expiry.update(exp);
+                    }
+                }
+            } else {
+                anchor.clear();
+                last.clear();
+                expiry.clear();
             }
         }
     }

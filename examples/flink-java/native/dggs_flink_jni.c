@@ -61,6 +61,23 @@ typedef struct ArrowArrayStream *(*fn_merge_partials_v2_t)(
     const char *columns,
     const char *options,
     char **out_err);
+typedef int64_t (*fn_stays_t)(
+    size_t n,
+    const double *lon,
+    const double *lat,
+    const int64_t *time_int,
+    const double *time_float,
+    const uint8_t *track_start,
+    double radius_m,
+    double min_duration,
+    double max_gap,
+    int32_t keep_pending,
+    uint64_t *out_first,
+    uint64_t *out_last,
+    uint64_t *out_pending_first,
+    uint64_t *out_pending_end,
+    uint64_t *out_pending_count,
+    char **out_err);
 typedef void (*fn_free_arrow_stream_t)(struct ArrowArrayStream *ptr);
 typedef void (*fn_free_string_t)(char *ptr);
 
@@ -72,6 +89,7 @@ static fn_points_open_t g_points_open = NULL;
 static fn_points_next_t g_points_next = NULL;
 static fn_points_free_t g_points_free = NULL;
 static fn_merge_partials_v2_t g_merge_partials_v2 = NULL;
+static fn_stays_t g_stays = NULL;
 static fn_free_arrow_stream_t g_free_arrow_stream = NULL;
 static fn_free_string_t g_free_string = NULL;
 
@@ -1056,10 +1074,11 @@ JNIEXPORT void JNICALL Java_io_dggsstream_flink_DggsNative_nativeInit(
     fn_points_next_t s_next = (fn_points_next_t)load_sym(env, handle, "dggs_stream_py_points_next");
     fn_points_free_t s_pfree = (fn_points_free_t)load_sym(env, handle, "dggs_stream_py_points_free");
     fn_merge_partials_v2_t s_merge = (fn_merge_partials_v2_t)load_sym(env, handle, "dggs_stream_py_merge_partials_v2");
+    fn_stays_t s_stays = (fn_stays_t)load_sym(env, handle, "dggs_stream_py_stays");
     fn_free_arrow_stream_t s_sfree = (fn_free_arrow_stream_t)load_sym(env, handle, "dggs_stream_py_free_arrow_stream");
     fn_free_string_t s_cfree = (fn_free_string_t)load_sym(env, handle, "dggs_stream_py_free_string");
 
-    if (!s_grid_code || !s_lonlat || !s_open || !s_next || !s_pfree || !s_merge || !s_sfree || !s_cfree) {
+    if (!s_grid_code || !s_lonlat || !s_open || !s_next || !s_pfree || !s_merge || !s_stays || !s_sfree || !s_cfree) {
         dlclose(handle);
         pthread_mutex_unlock(&g_init_lock);
         return;
@@ -1070,6 +1089,7 @@ JNIEXPORT void JNICALL Java_io_dggsstream_flink_DggsNative_nativeInit(
     g_points_next = s_next;
     g_points_free = s_pfree;
     g_merge_partials_v2 = s_merge;
+    g_stays = s_stays;
     g_free_arrow_stream = s_sfree;
     g_free_string = s_cfree;
     g_lib_handle = handle;
@@ -1402,4 +1422,188 @@ JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativeMergePartial
     (*env)->ReleaseStringUTFChars(env, jgridIndexCol, grid_col);
     g_free_arrow_stream(out_stream);
     return out;
+}
+
+static jintArray new_int_array_from_u64(JNIEnv *env, const uint64_t *src, jsize len) {
+    jintArray arr = (*env)->NewIntArray(env, len);
+    if (arr == NULL || len == 0) {
+        return arr;
+    }
+    jint *tmp = malloc((size_t)len * sizeof(jint));
+    if (tmp == NULL) {
+        throw_runtime(env, "out of memory");
+        return NULL;
+    }
+    for (jsize i = 0; i < len; i++) {
+        tmp[i] = (jint)src[i];
+    }
+    (*env)->SetIntArrayRegion(env, arr, 0, len, tmp);
+    free(tmp);
+    return arr;
+}
+
+JNIEXPORT jlongArray JNICALL Java_io_dggsstream_flink_DggsNative_nativeLonLatToCells(
+    JNIEnv *env, jclass cls, jint gridCode, jdoubleArray jlons, jdoubleArray jlats, jint res) {
+    (void)cls;
+    if (!ensure_loaded(env)) {
+        return NULL;
+    }
+    if (jlons == NULL || jlats == NULL) {
+        throw_runtime(env, "lons and lats must not be null");
+        return NULL;
+    }
+    jsize len = (*env)->GetArrayLength(env, jlons);
+    if ((*env)->GetArrayLength(env, jlats) != len) {
+        throw_runtime(env, "lons and lats must have the same length");
+        return NULL;
+    }
+    jlongArray out = (*env)->NewLongArray(env, len);
+    if (out == NULL || len == 0) {
+        return out;
+    }
+    jdouble *lons = (*env)->GetDoubleArrayElements(env, jlons, NULL);
+    jdouble *lats = lons ? (*env)->GetDoubleArrayElements(env, jlats, NULL) : NULL;
+    jlong *cells = malloc((size_t)len * sizeof(jlong));
+    if (lons == NULL || lats == NULL || cells == NULL) {
+        if (lons) (*env)->ReleaseDoubleArrayElements(env, jlons, lons, JNI_ABORT);
+        if (lats) (*env)->ReleaseDoubleArrayElements(env, jlats, lats, JNI_ABORT);
+        free(cells);
+        if (!(*env)->ExceptionCheck(env)) {
+            throw_runtime(env, "out of memory");
+        }
+        return NULL;
+    }
+    for (jsize i = 0; i < len; i++) {
+        cells[i] = (jlong)g_grid_lonlat_to_cell((int)gridCode, (double)lons[i], (double)lats[i], (int64_t)res);
+    }
+    (*env)->ReleaseDoubleArrayElements(env, jlons, lons, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jlats, lats, JNI_ABORT);
+    (*env)->SetLongArrayRegion(env, out, 0, len, cells);
+    free(cells);
+    return out;
+}
+
+JNIEXPORT jobject JNICALL Java_io_dggsstream_flink_DggsNative_nativeFindStays(
+    JNIEnv *env,
+    jclass cls,
+    jdoubleArray jlons,
+    jdoubleArray jlats,
+    jlongArray jtimes,
+    jbyteArray jtrackStarts,
+    jdouble radiusM,
+    jdouble minDurationMs,
+    jdouble maxGapMs,
+    jboolean keepPending) {
+    (void)cls;
+    if (!ensure_loaded(env)) {
+        return NULL;
+    }
+    if (jlons == NULL || jlats == NULL || jtimes == NULL || jtrackStarts == NULL) {
+        throw_runtime(env, "stays input arrays must not be null");
+        return NULL;
+    }
+    jsize len = (*env)->GetArrayLength(env, jlons);
+    if ((*env)->GetArrayLength(env, jlats) != len ||
+        (*env)->GetArrayLength(env, jtimes) != len ||
+        (*env)->GetArrayLength(env, jtrackStarts) != len) {
+        throw_runtime(env, "stays input array lengths mismatch");
+        return NULL;
+    }
+
+    jdouble *lons = NULL;
+    jdouble *lats = NULL;
+    jlong *times = NULL;
+    jbyte *starts = NULL;
+    uint64_t *out_first = NULL;
+    uint64_t *out_last = NULL;
+    uint64_t *pend_first = NULL;
+    uint64_t *pend_end = NULL;
+    uint64_t pend_count = 0;
+    int keep = keepPending ? 1 : 0;
+
+    if (len > 0) {
+        lons = (*env)->GetDoubleArrayElements(env, jlons, NULL);
+        lats = lons ? (*env)->GetDoubleArrayElements(env, jlats, NULL) : NULL;
+        times = lats ? (*env)->GetLongArrayElements(env, jtimes, NULL) : NULL;
+        starts = times ? (*env)->GetByteArrayElements(env, jtrackStarts, NULL) : NULL;
+        out_first = malloc((size_t)len * sizeof(uint64_t));
+        out_last = malloc((size_t)len * sizeof(uint64_t));
+        if (keep) {
+            pend_first = malloc((size_t)len * sizeof(uint64_t));
+            pend_end = malloc((size_t)len * sizeof(uint64_t));
+        }
+        if (!lons || !lats || !times || !starts || !out_first || !out_last ||
+            (keep && (!pend_first || !pend_end))) {
+            if (lons) (*env)->ReleaseDoubleArrayElements(env, jlons, lons, JNI_ABORT);
+            if (lats) (*env)->ReleaseDoubleArrayElements(env, jlats, lats, JNI_ABORT);
+            if (times) (*env)->ReleaseLongArrayElements(env, jtimes, times, JNI_ABORT);
+            if (starts) (*env)->ReleaseByteArrayElements(env, jtrackStarts, starts, JNI_ABORT);
+            free(out_first);
+            free(out_last);
+            free(pend_first);
+            free(pend_end);
+            if (!(*env)->ExceptionCheck(env)) {
+                throw_runtime(env, "out of memory");
+            }
+            return NULL;
+        }
+    }
+
+    char *err = NULL;
+    int64_t count = g_stays(
+        (size_t)len,
+        (const double *)lons,
+        (const double *)lats,
+        (const int64_t *)times,
+        NULL,
+        (const uint8_t *)starts,
+        (double)radiusM,
+        (double)minDurationMs,
+        (double)maxGapMs,
+        keep,
+        out_first,
+        out_last,
+        pend_first,
+        pend_end,
+        &pend_count,
+        &err);
+
+    if (lons) (*env)->ReleaseDoubleArrayElements(env, jlons, lons, JNI_ABORT);
+    if (lats) (*env)->ReleaseDoubleArrayElements(env, jlats, lats, JNI_ABORT);
+    if (times) (*env)->ReleaseLongArrayElements(env, jtimes, times, JNI_ABORT);
+    if (starts) (*env)->ReleaseByteArrayElements(env, jtrackStarts, starts, JNI_ABORT);
+
+    if (count < 0) {
+        free(out_first);
+        free(out_last);
+        free(pend_first);
+        free(pend_end);
+        throw_c_err_and_free(env, err, "dggs_stream_py_stays failed");
+        return NULL;
+    }
+
+    jsize n_stays = (jsize)count;
+    jsize n_pend = keep ? (jsize)pend_count : 0;
+    jintArray jfirst = new_int_array_from_u64(env, out_first, n_stays);
+    jintArray jlast = jfirst ? new_int_array_from_u64(env, out_last, n_stays) : NULL;
+    jintArray jpfirst = jlast ? new_int_array_from_u64(env, pend_first, n_pend) : NULL;
+    jintArray jpend = jpfirst ? new_int_array_from_u64(env, pend_end, n_pend) : NULL;
+
+    free(out_first);
+    free(out_last);
+    free(pend_first);
+    free(pend_end);
+
+    if (!jfirst || !jlast || !jpfirst || !jpend) {
+        return NULL;
+    }
+
+    jclass batch_cls = (*env)->FindClass(env, "io/dggsstream/flink/StayBatch");
+    jmethodID ctor = batch_cls
+        ? (*env)->GetMethodID(env, batch_cls, "<init>", "([I[I[I[I)V")
+        : NULL;
+    if (!batch_cls || !ctor) {
+        return NULL;
+    }
+    return (*env)->NewObject(env, batch_cls, ctor, jfirst, jlast, jpfirst, jpend);
 }

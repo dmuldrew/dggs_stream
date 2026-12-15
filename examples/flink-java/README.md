@@ -4,6 +4,8 @@
 
 - **`H3CellScalarFunction`**: Flink SQL `ScalarFunction` calling `dggs_stream_py_grid_lonlat_to_cell` in-process.
 - **`DggsFlinkJobs.twoStageBatched`**: Stage 1 (`PartialWindowFunction`) calls `dggs_stream_py_points_open` / `points_next` with `partial=True` per `(device_shard, window)` and splits partials by SplitMix64 `mergeShard(cell, mergeShards)` into compact `PackedPartial` POJOs; Stage 2 (`MergeWindowFunction`) merges each `(window, merge_shard)` key in one `dggs_stream_py_merge_partials_v2` call.
+- **`DggsFlinkJobs.trackVisits`**: Stateful `KeyedProcessFunction` (`TrackVisitsProcessFunction`) sorting out-of-order fixes per device by event-time watermark and interpolating great-circle paths into cell visits via batched `dggs_stream_py_grid_lonlat_to_cell` calls.
+- **`DggsFlinkJobs.deviceStays`**: Stateful `KeyedProcessFunction` (`StayPointsProcessFunction`) detecting stay points per device incrementally via `dggs_stream_py_stays` (extending open runs in O(1) per fix and assigning spherical-centroid cell IDs).
 
 ## Several Jobs in One TaskManager
 

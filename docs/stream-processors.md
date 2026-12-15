@@ -153,7 +153,8 @@ PyFlink DataStream jobs cross JVM ↔ Python Beam gRPC per record, which keeps C
 and prevents DataStream scaling across cores. When you need full Flink throughput without
 Python workers, [`examples/flink-java`](../examples/flink-java/README.md) calls
 `libdggs_stream_python`'s C ABI and Arrow C Data Interface (`dggs_stream_py_points_open`,
-`dggs_stream_py_merge_partials_v2`, `dggs_stream_py_grid_lonlat_to_cell`) directly from
+`dggs_stream_py_merge_partials_v2`, `dggs_stream_py_grid_lonlat_to_cell`,
+`dggs_stream_py_stays`) directly from
 Java 17/21 Flink operators via a small C11 JNI bridge
 ([`dggs_flink_jni.c`](../examples/flink-java/native/dggs_flink_jni.c)):
 
@@ -162,6 +163,9 @@ Java 17/21 Flink operators via a small C11 JNI bridge
 - `DggsFlinkJobs.twoStageBatched` runs `points_to_cells(partial=True)` and
   `merge_partials` over primitive arrays, routing Stage-1 partials by SplitMix64
   `mergeShard` as packed `PackedPartial` POJOs.
+- `DggsFlinkJobs.trackVisits` and `DggsFlinkJobs.deviceStays` run stateful per-device track
+  interpolation and incremental stay detection in JVM `KeyedProcessFunction`s via batched
+  `dggs_stream_py_grid_lonlat_to_cell` and `dggs_stream_py_stays` JNI calls.
 - Leave `RAYON_NUM_THREADS` unset (or set to the TaskManager's CPU core quota); do
   not set `RAYON_NUM_THREADS=1` in a multi-slot JVM because all slots share one Rayon
   global thread pool.

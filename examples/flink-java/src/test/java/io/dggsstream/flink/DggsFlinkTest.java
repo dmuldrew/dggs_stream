@@ -1,6 +1,8 @@
 package io.dggsstream.flink;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,8 +11,11 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -18,12 +23,27 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicLong;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.RuntimeContext;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.streaming.api.TimeDomain;
+import org.apache.flink.streaming.api.TimerService;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.table.api.Table;
 import org.apache.flink.table.api.bridge.java.StreamTableEnvironment;
 import org.apache.flink.types.Row;
 import org.apache.flink.util.CloseableIterator;
+import org.apache.flink.util.Collector;
+import org.apache.flink.util.OutputTag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -355,5 +375,630 @@ class DggsFlinkTest {
             }
         }
         return out;
+    }
+
+    @Test
+    void nativeLonLatToCellsAndFindStaysRoundtrip() {
+        double[] lons = {2.35, -122.41, 139.69, 0.0};
+        double[] lats = {48.86, 37.77, 35.69, 0.0};
+        for (String grid : new String[] {"h3", "a5", "s2", "healpix"}) {
+            int code = DggsNative.gridCode(grid);
+            int res = grid.equals("healpix") ? 8 : 9;
+            long[] batch = DggsNative.lonlatToCells(code, lons, lats, res);
+            assertEquals(lons.length, batch.length);
+            for (int i = 0; i < lons.length; i++) {
+                assertEquals(DggsNative.lonlatToCell(code, lons[i], lats[i], res), batch[i]);
+            }
+            assertEquals(0, DggsNative.lonlatToCells(code, new double[0], new double[0], res).length);
+        }
+
+        // Chunked keepPending=true + final keepPending=false matches whole-track findStays.
+        List<Fix> fixes = new ArrayList<>();
+        long t0 = 1_767_225_600_000L;
+        for (int i = 0; i < 6; i++) {
+            fixes.add(new Fix(t0 + i * 20_000L, 2.35, 48.86));
+        }
+        for (int i = 0; i < 5; i++) {
+            fixes.add(new Fix(t0 + 120_000L + i * 20_000L, 2.38, 48.88));
+        }
+        int mid = 4;
+        StayBatch whole = callStays(fixes, 40.0, 60_000.0, 40_000.0, false);
+        StayBatch part1 = callStays(fixes.subList(0, mid), 40.0, 60_000.0, 40_000.0, true);
+        assertEquals(0, part1.numStays());
+        assertEquals(1, part1.numPending());
+        List<Fix> rest = new ArrayList<>(fixes.subList(part1.pendingFirst[0], part1.pendingEnd[0]));
+        rest.addAll(fixes.subList(mid, fixes.size()));
+        StayBatch part2 = callStays(rest, 40.0, 60_000.0, 40_000.0, false);
+        assertEquals(whole.numStays(), part2.numStays());
+        assertEquals(fixes.get(whole.first[0]).ts, rest.get(part2.first[0]).ts);
+        assertEquals(fixes.get(whole.last[0]).ts, rest.get(part2.last[0]).ts);
+        assertEquals(fixes.get(whole.first[1]).ts, rest.get(part2.first[1]).ts);
+        assertEquals(fixes.get(whole.last[1]).ts, rest.get(part2.last[1]).ts);
+
+        // Parameter validation still runs for empty input.
+        assertThrows(
+                RuntimeException.class,
+                () -> DggsNative.findStays(
+                        new double[0], new double[0], new long[0], new byte[0],
+                        -1.0, 1000.0, -1.0, false));
+    }
+
+    private static StayBatch callStays(
+            List<Fix> fixes, double radiusM, double minDurMs, double maxGapMs, boolean keepPending) {
+        int n = fixes.size();
+        double[] lons = new double[n];
+        double[] lats = new double[n];
+        long[] times = new long[n];
+        byte[] starts = new byte[n];
+        for (int i = 0; i < n; i++) {
+            lons[i] = fixes.get(i).lon;
+            lats[i] = fixes.get(i).lat;
+            times[i] = fixes.get(i).ts;
+            starts[i] = i == 0 ? (byte) 1 : (byte) 0;
+        }
+        return DggsNative.findStays(lons, lats, times, starts, radiusM, minDurMs, maxGapMs, keepPending);
+    }
+
+    @Test
+    void trackInterpolatorMatchesSegmentPairsAndHandlesEdgeCases() {
+        long t0 = 1_767_225_600_000L;
+        List<Fix> fixes = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            fixes.add(new Fix(t0 + i * 10_000L, 2.30 + i * 0.002, 48.85 + i * 0.001));
+        }
+        int h3 = DggsNative.gridCode("h3");
+        List<VisitResult> whole = TrackInterpolator.interpolate(
+                fixes, 7L, h3, "h3", 8, Double.POSITIVE_INFINITY, Double.NaN);
+        assertTrue(whole.size() >= 2);
+        double totalDuration = whole.stream().mapToDouble(v -> v.duration).sum();
+        double totalDistance = whole.stream().mapToDouble(v -> v.distance).sum();
+        assertEquals(110_000.0, totalDuration, 1e-6);
+        assertEquals(2021.578246, totalDistance, 1e-6);
+
+        Map<Long, double[]> wantByCell = new HashMap<>();
+        for (VisitResult v : whole) {
+            double[] acc = wantByCell.computeIfAbsent(v.cell, k -> new double[3]);
+            acc[0] += v.duration;
+            acc[1] += v.distance;
+            acc[2] += v.entered ? 1.0 : 0.0;
+        }
+
+        // Overlapping consecutive pairs must sum to the same duration, distance, and entries.
+        Map<Long, double[]> gotByCell = new HashMap<>();
+        for (int i = 0; i + 1 < fixes.size(); i++) {
+            for (VisitResult v : TrackInterpolator.interpolate(
+                    fixes.subList(i, i + 2), 7L, h3, "h3", 8, Double.POSITIVE_INFINITY, Double.NaN)) {
+                double[] acc = gotByCell.computeIfAbsent(v.cell, k -> new double[3]);
+                acc[0] += v.duration;
+                acc[1] += v.distance;
+                acc[2] += v.entered ? 1.0 : 0.0;
+            }
+        }
+        assertEquals(wantByCell.keySet(), gotByCell.keySet());
+        for (Map.Entry<Long, double[]> e : wantByCell.entrySet()) {
+            double[] g = gotByCell.get(e.getKey());
+            assertEquals(e.getValue()[0], g[0], 1e-6);
+            assertEquals(e.getValue()[1], g[1], 1e-6);
+            assertEquals(e.getValue()[2], g[2], 1e-12);
+        }
+
+        // Antipodal + identical points + non-H3 unsigned JSON check.
+        List<Fix> antipodal = List.of(
+                new Fix(0L, 0.0, 0.0),
+                new Fix(100_000L, 180.0, 0.0),
+                new Fix(200_000L, 180.0, 0.0));
+        int s2 = DggsNative.gridCode("s2");
+        List<VisitResult> s2Visits = TrackInterpolator.interpolate(
+                antipodal, 1L, s2, "s2", 2, 150_000.0, 500_000.0);
+        assertTrue(!s2Visits.isEmpty());
+        for (VisitResult v : s2Visits) {
+            assertTrue(Double.isFinite(v.duration) && Double.isFinite(v.distance));
+        }
+        VisitResult highBit = new VisitResult(1L, Long.MIN_VALUE, "s2_index", 0.0, 1.0, 1.0, 1.0, false, false);
+        assertTrue(highBit.toJsonLine().contains("\"s2_index\":9223372036854775808"));
+    }
+
+    @Test
+    void trackVisitsMatchesBatchInterpolationAtParallelism1And2() throws Exception {
+        long t0 = 1_767_225_600_000L;
+        List<Ping> raw = ScalingBenchmark.generatePings(600, 3.0, false, 11L);
+        Map<String, Ping> dedup = new TreeMap<>();
+        for (Ping p : raw) {
+            dedup.put(p.device + ":" + p.ts, p);
+        }
+        List<Ping> pings = new ArrayList<>(dedup.values());
+        // Add invalid positions that must be skipped, not joined to.
+        for (int i = 0; i < 6; i++) {
+            pings.add(new Ping(
+                    i % 3L,
+                    t0 + 40_000L + i * 7_001L,
+                    i % 2 == 0 ? Double.NaN : 2.31,
+                    i % 2 == 0 ? 48.83 : 91.0,
+                    1.0,
+                    Double.NaN));
+        }
+        pings.sort(Comparator.comparingLong(p -> p.ts));
+
+        // Reference per device using whole-track interpolation.
+        Map<Long, List<Fix>> validByDev = new TreeMap<>();
+        for (Ping p : pings) {
+            if (Fix.isValidPosition(p.lon, p.lat)) {
+                validByDev.computeIfAbsent(p.device, k -> new ArrayList<>())
+                        .add(new Fix(p.ts, p.lon, p.lat));
+            }
+        }
+        int h3 = DggsNative.gridCode("h3");
+        double maxGapMs = 60_000.0;
+        Map<String, double[]> want = new HashMap<>(); // device:cell -> {duration, entries}
+        for (Map.Entry<Long, List<Fix>> e : validByDev.entrySet()) {
+            e.getValue().sort(Comparator.comparingLong(f -> f.ts));
+            for (VisitResult v : TrackInterpolator.interpolate(
+                    e.getValue(), e.getKey(), h3, "h3", 9, maxGapMs, Double.NaN)) {
+                double[] acc = want.computeIfAbsent(v.device + ":" + v.cell, k -> new double[2]);
+                acc[0] += v.duration;
+                acc[1] += v.entered ? 1.0 : 0.0;
+            }
+        }
+
+        for (int p : new int[] {1, 2}) {
+            StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+            env.setParallelism(p);
+            DataStream<Ping> stream = env.fromData(pings).assignTimestampsAndWatermarks(
+                    WatermarkStrategy.<Ping>forBoundedOutOfOrderness(Duration.ofSeconds(10))
+                            .withTimestampAssigner((ping, ts) -> ping.ts));
+            Map<String, double[]> got = new HashMap<>();
+            try (CloseableIterator<VisitResult> it = DggsFlinkJobs.trackVisits(stream, 9, 1.0)
+                    .executeAndCollect()) {
+                while (it.hasNext()) {
+                    VisitResult v = it.next();
+                    double[] acc = got.computeIfAbsent(v.device + ":" + v.cell, k -> new double[2]);
+                    acc[0] += v.duration;
+                    acc[1] += v.entered ? 1.0 : 0.0;
+                }
+            }
+            assertEquals(want.keySet(), got.keySet(), "p=" + p);
+            for (Map.Entry<String, double[]> e : want.entrySet()) {
+                double[] g = got.get(e.getKey());
+                assertEquals(e.getValue()[0], g[0], 1e-6, e.getKey());
+                assertEquals(e.getValue()[1], g[1], 1e-12, e.getKey());
+            }
+        }
+    }
+
+    @Test
+    void deviceStaysMatchesBatchFindStaysAtParallelism1And2() throws Exception {
+        long t0 = 1_767_225_600_000L;
+        Random rng = new Random(21);
+        Map<String, Ping> unique = new HashMap<>();
+        for (long device = 0; device < 4; device++) {
+            double lon = 2.30 + device * 0.01;
+            double lat = 48.85;
+            long ts = t0;
+            while (ts < t0 + 30 * 60_000L) {
+                double spotLon = lon;
+                double spotLat = lat;
+                int dwellCount = 2 + rng.nextInt(24);
+                for (int i = 0; i < dwellCount; i++) {
+                    ts += 1_000L + rng.nextInt(19_001);
+                    unique.put(
+                            device + ":" + ts,
+                            new Ping(
+                                    device,
+                                    ts,
+                                    spotLon + (rng.nextDouble() * 2e-4 - 1e-4),
+                                    spotLat + (rng.nextDouble() * 1.4e-4 - 7e-5),
+                                    0.0,
+                                    Double.NaN));
+                }
+                if (rng.nextDouble() < 0.2) {
+                    ts += 60_000L + rng.nextInt(140_001);
+                }
+                int travelCount = 1 + rng.nextInt(6);
+                for (int i = 0; i < travelCount; i++) {
+                    ts += 1_000L + rng.nextInt(19_001);
+                    lon += rng.nextDouble() * 2e-3 - 1e-3;
+                    lat += rng.nextDouble() * 2e-3 - 1e-3;
+                    unique.put(device + ":" + ts, new Ping(device, ts, lon, lat, 5.0, Double.NaN));
+                }
+            }
+        }
+        for (int i = 0; i < 6; i++) {
+            long device = i % 4;
+            long ts = t0 + 7 + i * 60_001L;
+            unique.put(
+                    device + ":" + ts,
+                    new Ping(
+                            device,
+                            ts,
+                            i % 2 == 0 ? Double.NaN : 2.3,
+                            i % 2 == 0 ? 48.85 : 91.0,
+                            1.0,
+                            Double.NaN));
+        }
+        List<Ping> pings = new ArrayList<>(unique.values());
+        pings.sort(Comparator.comparingLong(p -> p.ts + rng.nextInt(10_001) - 5_000));
+
+        // Reference stays computed whole-track per device.
+        Map<Long, List<Fix>> validByDev = new TreeMap<>();
+        for (Ping p : pings) {
+            if (Fix.isValidPosition(p.lon, p.lat)) {
+                validByDev.computeIfAbsent(p.device, k -> new ArrayList<>())
+                        .add(new Fix(p.ts, p.lon, p.lat));
+            }
+        }
+        int h3 = DggsNative.gridCode("h3");
+        List<String> want = new ArrayList<>();
+        for (Map.Entry<Long, List<Fix>> e : validByDev.entrySet()) {
+            List<Fix> devFixes = e.getValue();
+            devFixes.sort(Comparator.comparingLong(f -> f.ts));
+            StayBatch batch = callStays(devFixes, 40.0, 60_000.0, 60_000.0, false);
+            for (int k = 0; k < batch.numStays(); k++) {
+                Fix a = devFixes.get(batch.first[k]);
+                Fix b = devFixes.get(batch.last[k]);
+                double[] ll = TrackInterpolator.sphericalCentroid(devFixes, batch.first[k], batch.last[k]);
+                long cell = DggsNative.lonlatToCell(h3, ll[0], ll[1], 9);
+                want.add(new StayResult(
+                        e.getKey(),
+                        a.ts,
+                        b.ts,
+                        (double) (b.ts - a.ts),
+                        (long) (batch.last[k] - batch.first[k] + 1),
+                        ll[0],
+                        ll[1],
+                        cell,
+                        "h3_index").toJsonLine());
+            }
+        }
+        Collections.sort(want);
+        assertTrue(want.size() > 10);
+
+        for (int p : new int[] {1, 2}) {
+            StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+            env.setParallelism(p);
+            DataStream<Ping> stream = env.fromData(pings).assignTimestampsAndWatermarks(
+                    WatermarkStrategy.<Ping>forBoundedOutOfOrderness(Duration.ofSeconds(10))
+                            .withTimestampAssigner((ping, ts) -> ping.ts));
+            List<String> got = new ArrayList<>();
+            try (CloseableIterator<StayResult> it = DggsFlinkJobs.deviceStays(
+                    stream, 40.0, 1.0, 1.0, 9).executeAndCollect()) {
+                while (it.hasNext()) {
+                    got.add(it.next().toJsonLine());
+                }
+            }
+            Collections.sort(got);
+            assertEquals(want, got, "p=" + p);
+        }
+    }
+
+    @Test
+    void trackVisitsAndDeviceStaysOperatorEdgeCases() throws Exception {
+        // 1. StayPoints drops pings behind watermark and clears state on expiry.
+        DggsFlinkJobs.StayPointsProcessFunction staysFn = new DggsFlinkJobs.StayPointsProcessFunction(
+                40.0, 30_000.0, 60_000.0, 9, "h3");
+        OperatorHarness<Ping, StayResult> staysOp = new OperatorHarness<>(staysFn, 0L);
+        staysOp.ping(0L, 2.3, 48.85);
+        staysOp.ping(30_000L, 2.3, 48.85);
+        staysOp.advance(95_000L);
+        assertEquals(1, staysOp.out.size());
+        assertEquals(0L, staysOp.out.get(0).arrive);
+        assertEquals(30_000L, staysOp.out.get(0).depart);
+        staysOp.ping(60_000L, 2.3, 48.85); // behind watermark: dropped
+        staysOp.ping(110_000L, 2.3, 48.85);
+        staysOp.advance(1_000_000_000_000L);
+        assertEquals(1, staysOp.out.size());
+        assertNull(staysOp.lastValueState("anchor"));
+        assertNull(staysOp.lastValueState("last"));
+        assertNull(staysOp.lastValueState("expiry"));
+
+        // 2. Parked 3,000-ping stay extends O(N) without rescanning the full open run.
+        AtomicLong scannedRows = new AtomicLong(0L);
+        DggsFlinkJobs.StayPointsProcessFunction countingFn = new DggsFlinkJobs.StayPointsProcessFunction(
+                40.0, 60_000.0, 60_000.0, 9, "h3") {
+            @Override
+            protected StayBatch invokeFindStays(
+                    double[] lons, double[] lats, long[] times, byte[] trackStarts,
+                    double radius, double minDuration, double maxGap, boolean keepPending) {
+                scannedRows.addAndGet(lons.length);
+                return super.invokeFindStays(
+                        lons, lats, times, trackStarts, radius, minDuration, maxGap, keepPending);
+            }
+        };
+        OperatorHarness<Ping, StayResult> parkedOp = new OperatorHarness<>(countingFn, 0L);
+        int n = 3_000;
+        for (int i = 0; i < n; i++) {
+            parkedOp.ping(i * 1_000L, 2.3 + 1e-6 * (i % 7), 48.85);
+            parkedOp.advance(i * 1_000L);
+            assertTrue(parkedOp.timers.size() <= 1, "expected at most one active expiry timer");
+        }
+        parkedOp.advance(1_000_000_000_000L);
+        assertEquals(1, parkedOp.out.size());
+        assertEquals(n, parkedOp.out.get(0).fixes);
+        assertTrue(scannedRows.get() < 4L * n, "scannedRows=" + scannedRows.get());
+
+        // 3. TrackVisits drops pings behind watermark and clears state after maxGap.
+        DggsFlinkJobs.TrackVisitsProcessFunction trackFn = new DggsFlinkJobs.TrackVisitsProcessFunction(
+                9, 60_000.0, "h3", Double.NaN);
+        OperatorHarness<Ping, VisitResult> trackOp = new OperatorHarness<>(trackFn, 0L);
+        trackOp.ping(0L, 2.3, 48.85);
+        trackOp.advance(10_000L);
+        trackOp.ping(5_000L, 2.31, 48.86); // behind watermark: dropped
+        assertEquals(0L, ((Fix) trackOp.lastValueState("previous")).ts);
+        trackOp.advance(100_000L);
+        assertNull(trackOp.lastValueState("previous"));
+        assertNull(trackOp.lastValueState("expiry"));
+
+        // 4. Updating expiry timer preserves a buffered ping scheduled at the exact old expiry.
+        for (KeyedProcessFunction<Long, Ping, ?> fn : List.of(
+                new DggsFlinkJobs.TrackVisitsProcessFunction(9, 100.0, "h3", Double.NaN),
+                new DggsFlinkJobs.StayPointsProcessFunction(40.0, 60_000.0, 100.0, 9, "h3"))) {
+            OperatorHarness<Ping, ?> op = new OperatorHarness<>(fn, 0L);
+            op.ping(0L, 2.3, 48.85);
+            op.advance(0L);
+            assertTrue(op.timers.contains(101L));
+            op.ping(50L, 2.3, 48.85);
+            op.ping(101L, 2.3, 48.85); // shares expiry timer at 101
+            op.advance(50L);
+            assertArrayEquals(new Long[] {101L, 151L}, op.timers.toArray(new Long[0]));
+        }
+    }
+
+    /** Minimal in-memory harness driving a {@link KeyedProcessFunction}'s state and timers. */
+    private static final class OperatorHarness<IN, OUT> {
+        final KeyedProcessFunction<Long, IN, OUT> fn;
+        final Long key;
+        final List<OUT> out = new ArrayList<>();
+        final TreeSet<Long> timers = new TreeSet<>();
+        final Map<String, Object> valueStates = new HashMap<>();
+        long watermark = Long.MIN_VALUE;
+
+        OperatorHarness(KeyedProcessFunction<Long, IN, OUT> fn, Long key) throws Exception {
+            this.fn = fn;
+            this.key = key;
+            RuntimeContext rt = (RuntimeContext) java.lang.reflect.Proxy.newProxyInstance(
+                    RuntimeContext.class.getClassLoader(),
+                    new Class<?>[] {RuntimeContext.class},
+                    (proxy, method, args) -> {
+                        switch (method.getName()) {
+                            case "getMapState":
+                                return new InMemoryMapState<>();
+                            case "getListState":
+                                return new InMemoryListState<>();
+                            case "getState": {
+                                String name = ((ValueStateDescriptor<?>) args[0]).getName();
+                                InMemoryValueState<Object> vs = new InMemoryValueState<>();
+                                valueStates.put(name, vs);
+                                return vs;
+                            }
+                            default:
+                                throw new UnsupportedOperationException(method.getName());
+                        }
+                    });
+            fn.setRuntimeContext(rt);
+            fn.open((org.apache.flink.api.common.functions.OpenContext) null);
+        }
+
+        Object lastValueState(String name) {
+            @SuppressWarnings("unchecked")
+            InMemoryValueState<Object> vs = (InMemoryValueState<Object>) valueStates.get(name);
+            return vs == null ? null : vs.value;
+        }
+
+        @SuppressWarnings("unchecked")
+        void ping(long ts, double lon, double lat) throws Exception {
+            fn.processElement((IN) new Ping(key, ts, lon, lat, 1.0, Double.NaN), elemCtx(), collector());
+        }
+
+        void advance(long newWatermark) throws Exception {
+            this.watermark = newWatermark;
+            while (!timers.isEmpty() && timers.first() <= newWatermark) {
+                long t = timers.pollFirst();
+                fn.onTimer(t, timerCtx(t), collector());
+            }
+        }
+
+        private Collector<OUT> collector() {
+            return new Collector<>() {
+                @Override
+                public void collect(OUT record) {
+                    out.add(record);
+                }
+
+                @Override
+                public void close() {}
+            };
+        }
+
+        private TimerService timerService() {
+            return new TimerService() {
+                @Override
+                public long currentProcessingTime() {
+                    return 0L;
+                }
+
+                @Override
+                public long currentWatermark() {
+                    return watermark;
+                }
+
+                @Override
+                public void registerProcessingTimeTimer(long time) {}
+
+                @Override
+                public void registerEventTimeTimer(long time) {
+                    timers.add(time);
+                }
+
+                @Override
+                public void deleteProcessingTimeTimer(long time) {}
+
+                @Override
+                public void deleteEventTimeTimer(long time) {
+                    timers.remove(time);
+                }
+            };
+        }
+
+        private KeyedProcessFunction<Long, IN, OUT>.Context elemCtx() {
+            return fn.new Context() {
+                @Override
+                public Long timestamp() {
+                    return null;
+                }
+
+                @Override
+                public TimerService timerService() {
+                    return OperatorHarness.this.timerService();
+                }
+
+                @Override
+                public <X> void output(OutputTag<X> outputTag, X value) {}
+
+                @Override
+                public Long getCurrentKey() {
+                    return key;
+                }
+            };
+        }
+
+        private KeyedProcessFunction<Long, IN, OUT>.OnTimerContext timerCtx(long ts) {
+            return fn.new OnTimerContext() {
+                @Override
+                public TimeDomain timeDomain() {
+                    return TimeDomain.EVENT_TIME;
+                }
+
+                @Override
+                public Long timestamp() {
+                    return ts;
+                }
+
+                @Override
+                public TimerService timerService() {
+                    return OperatorHarness.this.timerService();
+                }
+
+                @Override
+                public <X> void output(OutputTag<X> outputTag, X value) {}
+
+                @Override
+                public Long getCurrentKey() {
+                    return key;
+                }
+            };
+        }
+    }
+
+    private static final class InMemoryValueState<T> implements ValueState<T> {
+        T value;
+
+        @Override
+        public T value() {
+            return value;
+        }
+
+        @Override
+        public void update(T v) {
+            this.value = v;
+        }
+
+        @Override
+        public void clear() {
+            this.value = null;
+        }
+    }
+
+    private static final class InMemoryListState<T> implements ListState<T> {
+        final List<T> items = new ArrayList<>();
+
+        @Override
+        public Iterable<T> get() {
+            return new ArrayList<>(items);
+        }
+
+        @Override
+        public void add(T value) {
+            items.add(value);
+        }
+
+        @Override
+        public void update(List<T> values) {
+            items.clear();
+            if (values != null) {
+                items.addAll(values);
+            }
+        }
+
+        @Override
+        public void addAll(List<T> values) {
+            if (values != null) {
+                items.addAll(values);
+            }
+        }
+
+        @Override
+        public void clear() {
+            items.clear();
+        }
+    }
+
+    private static final class InMemoryMapState<K, V> implements MapState<K, V> {
+        final Map<K, V> map = new HashMap<>();
+
+        @Override
+        public V get(K key) {
+            return map.get(key);
+        }
+
+        @Override
+        public void put(K key, V value) {
+            map.put(key, value);
+        }
+
+        @Override
+        public void putAll(Map<K, V> values) {
+            if (values != null) {
+                map.putAll(values);
+            }
+        }
+
+        @Override
+        public void remove(K key) {
+            map.remove(key);
+        }
+
+        @Override
+        public boolean contains(K key) {
+            return map.containsKey(key);
+        }
+
+        @Override
+        public Iterable<Map.Entry<K, V>> entries() {
+            return map.entrySet();
+        }
+
+        @Override
+        public Iterable<K> keys() {
+            return new ArrayList<>(map.keySet());
+        }
+
+        @Override
+        public Iterable<V> values() {
+            return new ArrayList<>(map.values());
+        }
+
+        @Override
+        public java.util.Iterator<Map.Entry<K, V>> iterator() {
+            return map.entrySet().iterator();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return map.isEmpty();
+        }
+
+        @Override
+        public void clear() {
+            map.clear();
+        }
     }
 }
