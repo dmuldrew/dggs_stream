@@ -6,8 +6,9 @@ use std::ffi::{c_char, c_int};
 use std::ptr;
 
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
+use dggs_stream_core::aggregator::OutputPolicy;
 use dggs_stream_core::columnar::{
-    partitioned::merge_partial_stream, ArrowArrayStream, ArrowSchema, PartialScanKind,
+    compact_partial_stream, merge_partial_stream, ArrowArrayStream, ArrowSchema, PartialScanKind,
 };
 
 use crate::config::PyScanConfig;
@@ -183,8 +184,9 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials(
 /// `min_majority_fraction`) and quantile columns as the scans' final rows. With
 /// `"ground_area": true`, the partials come from ground-area center scans and merge into
 /// their columns. Without `categorical` or `"ground_area"`, the kind is read from the
-/// states' headers. Options that only affect reading pixels are validated and otherwise
-/// ignored.
+/// states' headers. With `"partial": true`, partial states are compacted back into
+/// `(resolution, <grid>_index, partial_state)` without finalizing or applying filters.
+/// Options that only affect reading pixels are validated and otherwise ignored.
 ///
 /// # Safety
 /// As for [`dggs_stream_py_merge_partials`]; `options` must be NULL or NUL-terminated.
@@ -244,13 +246,6 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
             let merge_ground_area = given_ground_area.unwrap_or(inferred_ground_area);
             let mut cfg = build_merge_config(merge_categorical, columns, options)?;
             cfg.ground_area = merge_ground_area;
-            // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
-            // (always appended by those scans) is accepted rather than unknown.
-            let projection = PyScanConfig {
-                partition: Some(placeholder_partition()),
-                ..cfg.clone()
-            }
-            .resolve_projection()?;
             let mut config = MultiResolutionConfig::new(cfg.resolutions.clone());
             cfg.apply_cell_options(&mut config);
             let kind = if cfg.ground_area && cfg.categorical {
@@ -275,13 +270,54 @@ pub unsafe extern "C" fn dggs_stream_py_merge_partials_v2(
                 }
                 Ok(batch)
             });
-            let (schema, merged) = merge_partial_stream(
-                kind,
-                first.into_iter().map(Ok).chain(batches),
-                &config,
-                projection.as_deref(),
-                cfg.batch_size,
-            )?;
+            let (schema, merged) = if cfg.partial {
+                if cfg.columns.as_ref().is_some_and(|c| !c.is_empty()) {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "columns cannot be combined with partial=True; partial merges always \
+                         output (resolution, <grid>_index, partial_state)"
+                            .into(),
+                    ));
+                }
+                if cfg.min_count.is_some()
+                    || cfg.min_mean.is_some()
+                    || cfg.max_mean.is_some()
+                    || cfg.min_majority_fraction.is_some()
+                {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "partial merge cannot apply filters (min_count, min_mean, max_mean, \
+                         min_majority_fraction); apply them on the final merge"
+                            .into(),
+                    ));
+                }
+                if cfg.output != OutputPolicy::default() {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "nodata_policy, emit_nodata_value and decimals apply to final merges \
+                         only, not partial=True"
+                            .into(),
+                    ));
+                }
+                compact_partial_stream(
+                    kind,
+                    first.into_iter().map(Ok).chain(batches),
+                    &config,
+                    cfg.batch_size,
+                )?
+            } else {
+                // Resolve `columns` as the partitioned scans did, so a listed `partial_state`
+                // (always appended by those scans) is accepted rather than unknown.
+                let projection = PyScanConfig {
+                    partition: Some(placeholder_partition()),
+                    ..cfg.clone()
+                }
+                .resolve_projection()?;
+                merge_partial_stream(
+                    kind,
+                    first.into_iter().map(Ok).chain(batches),
+                    &config,
+                    projection.as_deref(),
+                    cfg.batch_size,
+                )?
+            };
             let stream = ArrowArrayStream::from_iterator(schema, merged.into_iter().map(Ok));
             Ok(Box::into_raw(Box::new(stream)))
         })

@@ -491,3 +491,113 @@ def test_projected_overlay_keeps_partial_states(dggs_stream, striped_gradient):
     assert table.num_rows > 0 and table["partial_state"].null_count == 0
     serial = pa.table(dggs_stream.RasterArrowStream(striped_gradient, 8, **options))
     assert_tables_match(sort(serial), sort(dggs_stream.merge_partials(table)))
+
+
+def test_merge_partials_partial_true_compacts_tree_and_preserves_metadata(
+    dggs_stream, striped_gradient, striped_classes
+):
+    # Continuous & categorical raster tree compaction, plus ground_area and weighted overlay.
+    for raster, scan_opts in (
+        (striped_gradient, {}),
+        (striped_classes, {"categorical": True}),
+        (striped_gradient, {"ground_area": True}),
+        (striped_classes, {"ground_area": True, "categorical": True}),
+        (striped_gradient, {"transfer": "overlay", "valid_coverage_threshold": 0.5}),
+    ):
+        specs = dggs_stream.plan_partitions(raster, target_chunks=4)
+        parts = [
+            pa.table(dggs_stream.RasterArrowStream(raster, RESOLUTIONS, partition=s, **scan_opts))
+            for s in specs
+        ]
+        state_col = dggs_stream.PARTIAL_STATE_COLUMN
+        partials = [p.filter(pc.is_valid(p.column(state_col))) for p in parts if p.num_rows > 0]
+        assert len(partials) >= 2
+        merge_kwargs = {
+            k: scan_opts[k] for k in ("categorical", "ground_area") if k in scan_opts
+        }
+        compact_left = dggs_stream.merge_partials(partials[: len(partials) // 2], partial=True, **merge_kwargs)
+        compact_right = dggs_stream.merge_partials(partials[len(partials) // 2 :], partial=True, **merge_kwargs)
+        assert compact_left.schema.equals(
+            pa.schema(
+                [
+                    pa.field("resolution", pa.uint8(), False),
+                    pa.field("h3_index", pa.uint64(), False),
+                    pa.field(state_col, pa.binary(), False),
+                ]
+            )
+        )
+        assert compact_left.num_rows == len(
+            {(r, idx) for r, idx in zip(compact_left["resolution"].to_pylist(), compact_left["h3_index"].to_pylist())}
+        )
+        two_stage = dggs_stream.merge_partials([compact_left, compact_right], **merge_kwargs)
+        one_stage = dggs_stream.merge_partials(partials, **merge_kwargs)
+        assert_tables_match(sort(one_stage), sort(two_stage))
+
+    # Point stream compaction with quantiles + Spark signed int64 cell IDs + non-H3 grid.
+    pts = pa.table(
+        {
+            "lon": pa.array([2.35, 2.3502, 2.3504, 2.35, 2.3502], type=pa.float64()),
+            "lat": pa.array([48.86, 48.8601, 48.8602, 48.86, 48.8601], type=pa.float64()),
+            "speed": pa.array([10.0, 20.0, 30.0, 40.0, 50.0], type=pa.float64()),
+            "acc": pa.array([50.0, 50.0, 50.0, 50.0, 50.0], type=pa.float64()),
+        }
+    )
+    p1 = dggs_stream.points_to_cells(
+        pts.slice(0, 2), [9], grid="s2", value="speed", accuracy="acc", quantiles="p50,p90", partial=True
+    )
+    p2 = dggs_stream.points_to_cells(
+        pts.slice(2, 2), [9], grid="s2", value="speed", accuracy="acc", quantiles="p50,p90", partial=True
+    )
+    p3 = dggs_stream.points_to_cells(
+        pts.slice(4, 1), [9], grid="s2", value="speed", accuracy="acc", quantiles="p50,p90", partial=True
+    )
+    # Signed int64 round-trip on S2 cell IDs (which set the high bit cleanly) mixed with uint64.
+    p1_signed = p1.set_column(p1.schema.get_field_index("s2_index"), "s2_index", p1["s2_index"].cast(pa.int64(), safe=False))
+    compacted_pt = dggs_stream.merge_partials([p1_signed, p2], grid="s2", partial=True)
+    assert compacted_pt.schema.equals(
+        pa.schema(
+            [
+                pa.field("resolution", pa.uint8(), False),
+                pa.field("s2_index", pa.uint64(), False),
+                pa.field("partial_state", pa.binary(), False),
+            ]
+        )
+    )
+
+    def sort_s2(t):
+        return t.sort_by([("resolution", "ascending"), ("s2_index", "ascending")])
+
+    two_stage_pts = sort_s2(
+        dggs_stream.merge_partials([compacted_pt, p3], grid="s2", quantiles="p50,p90")
+    )
+    one_stage_pts = sort_s2(dggs_stream.merge_partials([p1, p2, p3], grid="s2", quantiles="p50,p90"))
+    assert two_stage_pts.column_names == one_stage_pts.column_names
+    assert two_stage_pts.num_rows == one_stage_pts.num_rows
+    for name in one_stage_pts.column_names:
+        a, b = one_stage_pts[name].to_pylist(), two_stage_pts[name].to_pylist()
+        if pa.types.is_floating(one_stage_pts.schema.field(name).type):
+            assert b == pytest.approx(a, rel=1e-9, abs=1e-12, nan_ok=True), name
+        else:
+            assert b == a, name
+
+    # Empty input with partial=True yields empty compacted schema.
+    empty_s2 = dggs_stream.merge_partials([], grid="s2", partial=True)
+    assert empty_s2.num_rows == 0
+    assert empty_s2.schema.equals(compacted_pt.schema)
+
+    # Rejects incompatible arguments and wrong types.
+    with pytest.raises(TypeError):
+        dggs_stream.merge_partials(p1, grid="s2", partial=1)
+    for bad_kwargs in (
+        {"columns": ["h3_index", "mean"]},
+        {"min_count": 2},
+        {"min_mean": 1.0},
+        {"max_mean": 10.0},
+        {"min_majority_fraction": 0.5},
+        {"decimals": 2},
+        {"nodata_policy": "emit"},
+    ):
+        with pytest.raises((RuntimeError, ValueError)):
+            dggs_stream.merge_partials(p1, grid="s2", partial=True, **bad_kwargs)
+    with pytest.raises((RuntimeError, TypeError)):
+        dggs_stream.RasterArrowStream(striped_gradient, 8, partial=True)
