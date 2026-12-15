@@ -827,35 +827,36 @@ impl PointAggregator {
         let keyed = self.evicting;
         // Cells created since they were last keyed.
         let mut new_cells: Vec<(usize, u64)> = Vec::new();
-        let mut unchecked = 0;
-        for share in shares {
-            if !share_adds(points, share) {
-                continue;
-            }
-            let i = share.point;
-            let weight = points.weight(i) * share.fraction;
-            let is_new = with_cells!(&mut self.cells, c => c.update(
-                bin,
-                share.slot,
-                share.cell,
-                || PointAcc::fresh(config),
-                |acc| acc.add(points, i, weight),
-            ));
-            if is_new && keyed {
-                new_cells.push((share.slot, share.cell));
-            }
-            unchecked += 1;
-            if unchecked == BUDGET_CHECK_SHARES {
-                unchecked = 0;
-                let horizon = self.horizon;
-                with_cells!(&mut self.cells, c => {
-                    if c.over_budget() {
-                        // Key the new cells first: a spill takes a map's keys too.
-                        key_new_cells(grid, horizon, bin, c, &mut new_cells, parallel)?;
-                        c.spill_over_budget()?;
+        let mut shares = shares
+            .into_iter()
+            .filter(|s| share_adds(points, s))
+            .peekable();
+        while shares.peek().is_some() {
+            let run = shares.by_ref().take(BUDGET_CHECK_SHARES);
+            with_cells!(&mut self.cells, c => {
+                let mut w = c.writer(bin);
+                for share in run {
+                    let i = share.point;
+                    let weight = points.weight(i) * share.fraction;
+                    let is_new = w.update(
+                        share.slot,
+                        share.cell,
+                        || PointAcc::fresh(config),
+                        |acc| acc.add(points, i, weight),
+                    );
+                    if is_new && keyed {
+                        new_cells.push((share.slot, share.cell));
                     }
-                });
-            }
+                }
+            });
+            let horizon = self.horizon;
+            with_cells!(&mut self.cells, c => {
+                if c.over_budget() {
+                    // Key the new cells first: a spill takes a map's keys too.
+                    key_new_cells(grid, horizon, bin, c, &mut new_cells, parallel)?;
+                    c.spill_over_budget()?;
+                }
+            });
         }
         let horizon = self.horizon;
         with_cells!(&mut self.cells, c => {
