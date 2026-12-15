@@ -21,7 +21,7 @@ use tiff::encoder::TiffEncoder;
 
 #[test]
 fn parquet_export_honors_remote_factory_and_overlap_rule() {
-    use dggs_stream_core::raster::http_range::{
+    use dggs_stream_core::io::http_range::{
         ProbeResult, RemoteHttpSource, RemoteSourceFactory, RemoteTransport,
     };
     use parquet::file::reader::{FileReader, SerializedFileReader};

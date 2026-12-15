@@ -1,6 +1,6 @@
 #![no_main]
 
-use dggs_stream_core::raster::http_range::{parse_content_range, validate_range_response};
+use dggs_stream_core::io::http_range::{parse_content_range, validate_range_response};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

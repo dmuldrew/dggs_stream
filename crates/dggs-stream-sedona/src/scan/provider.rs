@@ -414,7 +414,7 @@ mod bbox_tests {
 
     #[test]
     fn auto_planning_skips_raster_open_without_spatial_or_resolution_filters() {
-        use dggs_stream_core::raster::http_range::RemoteSourceFactory;
+        use dggs_stream_core::io::http_range::RemoteSourceFactory;
         let mut config = MultiResolutionConfig::single(8);
         config.remote_source_factory = Some(RemoteSourceFactory::new(|_| {
             panic!("planning opened the raster without a bbox or resolution predicate")

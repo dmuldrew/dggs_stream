@@ -10,8 +10,8 @@ use crate::aggregator::multi_horizon::{
 use crate::aggregator::output_policy::OutputPolicy;
 use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
+use crate::io::http_range::RemoteSourceFactory;
 use crate::raster::geotiff::GeoTiffStreamReader;
-use crate::raster::http_range::RemoteSourceFactory;
 
 /// Resolve a SQL/CLI band selector against the input whose header defines the schema.
 pub fn resolve_bands(

@@ -20,10 +20,10 @@ use tiff::decoder::{ChunkType, Decoder, DecodingResult};
 use tiff::tags::{CompressionMethod, PhotometricInterpretation, Predictor, SampleFormat, Tag};
 
 use crate::error::{DggsStreamError, Result};
-use crate::raster::geotransform::GeoTransform;
-use crate::raster::http_range::{
+use crate::io::http_range::{
     is_remote_url, HttpRangeReader, ReadOverlay, RemoteHttpSource, RemoteSourceFactory,
 };
+use crate::raster::geotransform::GeoTransform;
 use crate::raster::metadata::{
     extract_alpha_sample, extract_band_scaling, extract_crs, extract_geotransform, extract_nodata,
     BandScaling,

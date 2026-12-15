@@ -678,7 +678,7 @@ pub struct CommonRasterParams {
     pub execution: ExecutionParams,
     /// Routes raster byte-range reads through the DuckDB file system when
     /// `dggs_stream_use_duckdb_fs` is set (v1.5.6 build only).
-    pub remote_source_factory: Option<dggs_stream_core::raster::http_range::RemoteSourceFactory>,
+    pub remote_source_factory: Option<dggs_stream_core::io::http_range::RemoteSourceFactory>,
 }
 
 /// SQL execution limits and options. Each `None` keeps the streamer default.

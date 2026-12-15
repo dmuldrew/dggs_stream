@@ -845,7 +845,7 @@ impl PmtilesTiler {
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1
-            && !crate::raster::http_range::is_remote_url(resolved_paths[0].to_str().unwrap_or(""))
+            && !crate::io::http_range::is_remote_url(resolved_paths[0].to_str().unwrap_or(""))
         {
             let reader = GeoTiffStreamReader::open(&resolved_paths[0])?;
             let streamer = MultiCategoricalHorizonStreamer::new(reader, &config)?;
@@ -894,7 +894,7 @@ impl PmtilesTiler {
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1
-            && !crate::raster::http_range::is_remote_url(resolved_paths[0].to_str().unwrap_or(""))
+            && !crate::io::http_range::is_remote_url(resolved_paths[0].to_str().unwrap_or(""))
         {
             let reader = GeoTiffStreamReader::open(&resolved_paths[0])?;
             let streamer = MultiScanHorizonStreamer::new(reader, &config)?;

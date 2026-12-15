@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use tiff::tags::{PhotometricInterpretation, SampleFormat};
 
 use crate::error::{DggsStreamError, Result};
+use crate::io::http_range::RemoteSourceFactory;
 use crate::raster::geotiff::GeoTiffStreamReader;
-use crate::raster::http_range::RemoteSourceFactory;
 
 /// The kind of scan a raster gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
