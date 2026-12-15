@@ -419,6 +419,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
         if config.should_compact_children() && (!A::SUPPORTS_MERGE || partial_overlay) {
             return invalid("cannot be combined with compaction");
         }
+        if config.should_compact_children() && super::compaction_needs_centers(&mosaic) {
+            return invalid(
+                "cannot be combined with compaction under overlap_rule 'average': each file \
+                 emits its own copy of a cell. Use transfer='assign_centers' or another \
+                 overlap rule",
+            );
+        }
         if config.spectral_formula.is_some() {
             return invalid("cannot be combined with a spectral formula");
         }

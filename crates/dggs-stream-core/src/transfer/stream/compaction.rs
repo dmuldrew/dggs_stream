@@ -147,7 +147,12 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
                 })
             }
         };
-        group.children.push((cell, acc));
+        // A group completes on distinct children: a repeated cell merges into its record
+        // rather than standing in for a missing sibling.
+        match group.children.iter_mut().find(|(c, _)| *c == cell) {
+            Some((_, existing)) => existing.merge_from(&acc),
+            None => group.children.push((cell, acc)),
+        }
         if group.children.len() == siblings {
             let group = self.remove(parent).expect("pending group");
             let mut children = group.children.into_iter();
@@ -307,6 +312,28 @@ mod tests {
             assert_eq!(parent_rows, vec![(7, parent, kids.len() as f64)], "{grid}");
             assert!(c.is_empty());
         }
+    }
+
+    #[test]
+    fn a_repeated_child_never_completes_its_group() {
+        let grid = GridKind::H3;
+        let parent = grid.cell_at(40.0, -100.0, 7).unwrap();
+        let kids = children(grid, parent, 8);
+        let mut c = TransferCompactor::<ContinuousAccumulator>::new(grid, usize::MAX);
+        // As many records as siblings, but one child arrives twice and another never.
+        for &kid in kids[1..].iter().chain(std::iter::once(&kids[1])) {
+            c.push(8, kid, ContinuousAccumulator::new(1.0));
+        }
+        assert_eq!(c.ready_len(), 0, "no parent from a repeated child");
+        c.flush_all();
+        let mut rows = drain(&mut c);
+        rows.sort_by_key(|&(_, cell, _)| cell);
+        let mut expected: Vec<_> = kids[1..]
+            .iter()
+            .map(|&kid| (8, kid, if kid == kids[1] { 2.0 } else { 1.0 }))
+            .collect();
+        expected.sort_by_key(|&(_, cell, _)| cell);
+        assert_eq!(rows, expected);
     }
 
     #[test]

@@ -263,7 +263,11 @@ impl TransferMode {
         if !self.is_auto() {
             return *self;
         }
-        if config.spectral_formula.is_some() || config.strict_transforms {
+        if config.spectral_formula.is_some()
+            || config.strict_transforms
+            || (config.should_compact_children()
+                && (config.require_aggregation_budget || compaction_needs_centers(mosaic)))
+        {
             return Self::AssignCenters;
         }
         // Overlay reads categorical windows as f64. A coverage filter must never
@@ -493,6 +497,13 @@ fn categorical_needs_exact_i64(mosaic: &MosaicReader, config: &MultiResolutionCo
     })
 }
 
+/// Whether compaction of `mosaic` needs `AssignCenters`: under `OverlapRule::Average`
+/// every overlapping file emits its own record of a cell, so a transfer stream could
+/// complete a parent from another file's copies of the same children.
+pub(crate) fn compaction_needs_centers(mosaic: &MosaicReader) -> bool {
+    mosaic.tiles.len() > 1 && mosaic.overlap_rule == crate::raster::mosaic::OverlapRule::Average
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +666,39 @@ mod tests {
             strict_cfg
                 .transfer
                 .resolve_for_mosaic(&mosaic, &strict_cfg, false),
+            TransferMode::AssignCenters
+        );
+
+        // Compaction runs in transfer modes, unless the scan also sets the aggregation
+        // budget of the centre kernel or overlapping files are averaged.
+        let mut compact_cfg = MultiResolutionConfig::single(8);
+        compact_cfg.compact_children = true;
+        let compact_mode = compact_cfg
+            .transfer
+            .resolve_for_mosaic(&mosaic, &compact_cfg, false);
+        assert_ne!(compact_mode, TransferMode::AssignCenters);
+        let mut budget_cfg = compact_cfg.clone();
+        budget_cfg.require_aggregation_budget = true;
+        assert_eq!(
+            budget_cfg
+                .transfer
+                .resolve_for_mosaic(&mosaic, &budget_cfg, false),
+            TransferMode::AssignCenters
+        );
+        let copy = tempfile::NamedTempFile::new().unwrap();
+        std::fs::copy(tmp.path(), copy.path()).unwrap();
+        let averaged = MosaicReader::open(
+            &[tmp.path().to_path_buf(), copy.path().to_path_buf()],
+            None,
+            None,
+            crate::raster::mosaic::OverlapRule::Average,
+        )
+        .unwrap();
+        assert_eq!(averaged.tiles.len(), 2);
+        assert_eq!(
+            compact_cfg
+                .transfer
+                .resolve_for_mosaic(&averaged, &compact_cfg, false),
             TransferMode::AssignCenters
         );
 

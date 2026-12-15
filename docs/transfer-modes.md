@@ -72,7 +72,8 @@ Scan options take precedence over the ratio:
 - `spectral_formula`, `strict_transforms`, and count-weighted histograms
   (`histogram_weight = "count"`) work only with centre assignment (or require projecting
   out-of-domain pixels), so `auto` runs `assign_centers`. `compact` does not steer `auto`:
-  every mode [compacts](#compaction) (except `ground_area` overlay, where `auto` runs
+  every mode [compacts](#compaction) (except `ground_area` overlay, a mosaic under
+  `overlap_rule = 'average'`, or a scan with `aggregation_budget_mb`, where `auto` runs
   `assign_centers`).
 - Automatic COG overview selection (`overview = "auto"`) is skipped by `overlay`, which reads
   native resolution; under `auto`, it runs `interpolate` (`bilinear`) for continuous scans whose
@@ -515,7 +516,9 @@ a pixel split between children as separate weighted samples, so it can differ in
 digits from clipping the parent directly. With `interpolate`, the parent aggregates its
 children's interpolated values (`count` is the number of children, times the samples per cell).
 
-`ground_area` overlay and partitioned scans don't compact. A resolution so fine that one block of the raster would hold too many cells is also
+`ground_area` overlay and partitioned scans don't compact, nor do transfer scans of a
+mosaic under `overlap_rule = 'average'`, where each overlapping file emits its own record
+of a cell (a group completes only on distinct children). A resolution so fine that one block of the raster would hold too many cells is also
 rejected, with a message asking for a coarser resolution.
 
 ### `transfer` vs. `sampling`
