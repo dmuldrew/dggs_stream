@@ -359,6 +359,7 @@ mod tests {
         let mut c = TransferCompactor::<ContinuousAccumulator>::new(
             grid,
             CompactionRule::Merge,
+            0.0,
             usize::MAX,
         );
         // As many records as siblings, but one child arrives twice and another never.
