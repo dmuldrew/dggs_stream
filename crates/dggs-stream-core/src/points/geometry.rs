@@ -23,8 +23,25 @@ pub const GEOMETRY_COLUMN: &str = "geometry";
 /// A Float64 column read from a batch (Int64 values converted), with its validity.
 type FloatColumn<'a> = (Cow<'a, [f64]>, Option<&'a [bool]>);
 
-/// Polygons indexed in parallel before their shares are applied, bounding memory.
+/// Most polygons indexed in parallel before their shares are applied. Fewer are taken
+/// when they have many cells, so that a window holds about the aggregator's
+/// `window_shares` shares (see [`PointAggregator::push_geometries`]).
 const WINDOW_GEOMETRIES: usize = 1024;
+
+/// The polygons to index in the next window: enough for about `window_shares` shares at
+/// `per_polygon` shares each (the last window's mean; `None` before any), at least one
+/// per thread, and at most [`WINDOW_GEOMETRIES`].
+fn window_geometries(window_shares: usize, per_polygon: Option<f64>, threads: usize) -> usize {
+    let threads = threads.clamp(1, WINDOW_GEOMETRIES);
+    match per_polygon {
+        // The first window is one polygon a thread: the polygons' size is not yet known.
+        None => threads,
+        Some(per) => {
+            let fit = (window_shares as f64 / per.max(1.0)).floor();
+            (fit.min(WINDOW_GEOMETRIES as f64) as usize).max(threads)
+        }
+    }
+}
 
 /// What a polygon adds to each cell it overlaps, as the weight of its value there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,10 +224,21 @@ impl PointAggregator {
         let (grid, resolutions) = (self.config.grid, self.resolutions.clone());
         let resolutions = &resolutions;
         let parallel = rayon::current_thread_index().is_none() && n > 1;
+        let threads = if parallel {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
         let mut placed = 0u64;
         let mut start = 0;
+        // Shares per polygon in the last window, sizing the next to about `window_shares`
+        // shares: a polygon's shares are only known once indexed, and a window's are all
+        // held until they are applied. They are applied in input order, so results do not
+        // depend on the window's size.
+        let mut per_polygon = None;
         while start < n {
-            let end = (start + WINDOW_GEOMETRIES).min(n);
+            let window = window_geometries(self.window_shares, per_polygon, threads);
+            let end = (start + window).min(n);
             let index = |scratch: &mut (Scratch, Vec<CellShare>), i: usize| -> Result<Vec<Share>> {
                 let mut shares = Vec::new();
                 if !valid(i) {
@@ -251,6 +279,8 @@ impl PointAggregator {
                     .collect::<Result<_>>()?
             };
             placed += super::placed_points(&points, &chunks);
+            let shares: usize = chunks.iter().map(Vec::len).sum();
+            per_polygon = Some(shares as f64 / (end - start) as f64);
             self.apply_shares(&points, chunks.iter().flatten())?;
             start = end;
         }
@@ -418,6 +448,57 @@ mod tests {
                 .sum();
             assert!((polygons - 3.0).abs() < 1e-12, "res {r}: {polygons}");
         }
+    }
+
+    #[test]
+    fn windows_are_sized_by_shares_not_polygons() {
+        // Before any polygon is indexed, one a thread.
+        assert_eq!(window_geometries(1 << 20, None, 4), 4);
+        // Small polygons fill a window up to the polygon cap.
+        assert_eq!(window_geometries(1 << 20, Some(20.0), 4), WINDOW_GEOMETRIES);
+        // 100,000-cell flood footprints: ten to a window of a million shares, not 1,024.
+        assert_eq!(window_geometries(1 << 20, Some(100_000.0), 4), 10);
+        // Never fewer than one a thread, and never none.
+        assert_eq!(window_geometries(1 << 20, Some(1e9), 4), 4);
+        assert_eq!(window_geometries(1024, Some(0.0), 0), 1024);
+        assert_eq!(window_geometries(1, Some(1e9), 0), 1);
+    }
+
+    #[test]
+    fn results_do_not_depend_on_the_window_size() {
+        let polygons: Vec<MultiPolygon<f64>> = (0..40)
+            .map(|i| {
+                let (w, s) = (
+                    2.0 + f64::from(i % 7) * 0.07,
+                    48.0 + f64::from(i % 5) * 0.06,
+                );
+                MultiPolygon(vec![rect(
+                    w,
+                    s,
+                    w + 0.05 + f64::from(i % 3) * 0.04,
+                    s + 0.08,
+                )])
+            })
+            .collect();
+        let values: Vec<f64> = (0..40).map(|i| f64::from(i) * 1.5 + 0.25).collect();
+        let run = |window_shares: usize| {
+            let config = PointsConfig::new(GridKind::H3, vec![7, 8]);
+            let mut agg = GeometryAggregator::new(config, GeometryWeight::Fraction).unwrap();
+            agg.inner.window_shares = window_shares;
+            agg.push_polygons(
+                &polygons,
+                GeometryValues {
+                    values: Some(&values),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            agg.finish(None).unwrap()
+        };
+        let all = run(super::super::WINDOW_SHARES);
+        assert!(all.num_rows > 100);
+        assert_eq!(all, run(100));
+        assert_eq!(all, run(1));
     }
 
     #[test]

@@ -743,6 +743,23 @@ fn ground_area_file_output_is_committed_only_after_success() {
     }
 }
 
+#[test]
+fn geometries_from_stdin_is_refused_before_the_output_is_touched() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("cells.jsonl");
+    std::fs::write(&output, b"previous result").unwrap();
+    // Run where no file is named `-`, as a pipe into the command would.
+    let out = Command::new(BIN)
+        .args(["geometries", "-", "-r", "8", "-o", s(&output)])
+        .current_dir(dir.path())
+        .output()
+        .expect("run dggs-stream-cli");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not stdin"), "{stderr}");
+    assert_eq!(std::fs::read(&output).unwrap(), b"previous result");
+}
+
 fn parent_parts(dataset: &Path) -> Vec<PathBuf> {
     let mut parts = Vec::new();
     for folder in dataset.read_dir().unwrap() {

@@ -397,6 +397,11 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             format!("{name} requires a Parquet or NDJSON file, or - for NDJSON on stdin")
         })
     })?;
+    if geometries && input == "-" {
+        return Err(invalid(
+            "geometries reads a (Geo)Parquet file, not stdin".to_string(),
+        ));
+    }
     let spec = resolutions.ok_or_else(|| invalid(format!("{name} requires -r/--resolutions")))?;
     let resolutions = try_parse_resolutions_str_for(grid, &spec).ok_or_else(|| {
         invalid(format!(
@@ -2170,6 +2175,7 @@ mod tests {
                 &["t.parquet", "-r", "7", "--weight-by", "length"],
                 "fraction or area",
             ),
+            (&["-", "-r", "7"], "not stdin"),
         ] {
             let err = parse_args(PointCommand::Geometries, &args(list)).unwrap_err();
             assert!(err.to_string().contains(message), "{list:?}: {err}");

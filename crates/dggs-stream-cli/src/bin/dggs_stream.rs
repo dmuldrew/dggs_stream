@@ -267,7 +267,7 @@ fn main() {
                 let summary = match out {
                     // A live feed never ends, so write the file in place as windows close
                     // rather than publishing a temporary file at the end.
-                    Some(path) if opts.input == "-" => {
+                    Some(path) if opts.input == "-" && command != PointCommand::Geometries => {
                         let mut writer = BufWriter::new(File::create(path)?);
                         let summary = run(&opts, &mut writer)?;
                         writer.flush()?;

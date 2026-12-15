@@ -21,7 +21,8 @@
 //! # How cells are found
 //!
 //! The cells along the rings are found by sampling points on them, an eighth of a cell
-//! apart, and one or two such steps to either side, and are clipped against the polygon's rings (Sutherland–Hodgman against
+//! apart, and one or two such steps to either side (on the rings as they are clipped:
+//! long edges are first split at points on their equal-area lines), and are clipped against the polygon's rings (Sutherland–Hodgman against
 //! the cell, split into convex pieces when it is not convex). Every other cell the polygon
 //! reaches is wholly inside it, and takes its whole area: those are the cells whose centre
 //! is inside, from the grid's polygon fill
@@ -124,13 +125,18 @@ pub(crate) fn polygon_shares_into(
         return Ok(());
     }
     let step = boundary_step_deg(grid, res);
+    // The rings as they are clipped, straight in the equal-area plane, with points added
+    // until the edges between them drawn straight in longitude and latitude (as the fill
+    // and the boundary samples draw them) stray from those lines by a quarter of a step:
+    // well within the band of samples beside each ring.
+    let rings = on_clip_edges(polygon, step / 4.0);
     // The cells whose centre is inside: wholly inside, unless the rings pass through
     // them. Long edges are split first, so the fill's model of an edge (a great-circle arc
     // on A5) agrees with the straight one to well within a cell. The fill also refuses a
     // polygon of too many cells before its rings are sampled.
     grid_polygon_to_cells_into(
         grid,
-        densified(polygon, fill_step_deg(step)),
+        densified(&rings, fill_step_deg(step)),
         res,
         ContainmentMode::ContainsCentroid,
         &mut scratch.interior,
@@ -138,7 +144,7 @@ pub(crate) fn polygon_shares_into(
     // The cells the rings pass through, and those beside them: always clipped. Sampling
     // beside the rings catches the cells a ring only clips a corner of, and on A5, whose
     // cell edges are curved, those its straight-edged cells overlap a ring in.
-    boundary_cells(grid, res, polygon, step, &mut scratch.crossed);
+    boundary_cells(grid, res, &rings, step, &mut scratch.crossed);
     let crossed = &scratch.crossed;
     let along = |cell: &u64| crossed.binary_search_by_key(cell, |c| c.0).is_ok();
     scratch.interior.retain(|cell| !along(cell));
@@ -206,6 +212,62 @@ fn edge_steps(a: geo_types::Coord<f64>, b: geo_types::Coord<f64>, step: f64) -> 
     let east = (b.x - a.x).abs() * equatorward.to_radians().cos();
     let span = east.max((b.y - a.y).abs());
     ((span / step).ceil() as usize).clamp(1, 1 << 20)
+}
+
+/// `polygon` with points added on its edges as they are clipped (straight in the
+/// equal-area plane), until the edge drawn straight in longitude and latitude between
+/// neighbouring points strays from the clipped one by at most `tol` degrees of latitude.
+/// The bend grows with the square of an edge's length and with latitude, so short edges
+/// (most) are kept as they are.
+fn on_clip_edges(polygon: &MultiPolygon<f64>, tol: f64) -> MultiPolygon<f64> {
+    let ring = |line: &LineString<f64>| {
+        let mut out = Vec::with_capacity(line.0.len());
+        for edge in line.0.windows(2) {
+            let (a, b) = (edge[0], edge[1]);
+            out.push(a);
+            split_onto_clip_edge(a, b, tol, 0, &mut out);
+        }
+        out.extend(line.0.last().copied());
+        LineString(out)
+    };
+    MultiPolygon(
+        polygon
+            .0
+            .iter()
+            .map(|p| {
+                geo_types::Polygon::new(
+                    ring(p.exterior()),
+                    p.interiors().iter().map(ring).collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Pushes the points strictly between `a` and `b` that [`on_clip_edges`] adds, in order.
+/// Halving the edge in its equal-area parameter halves its longitude as well, so the
+/// clipped edge's midpoint and the longitude–latitude chord's are at the same longitude.
+fn split_onto_clip_edge(
+    a: geo_types::Coord<f64>,
+    b: geo_types::Coord<f64>,
+    tol: f64,
+    depth: u32,
+    out: &mut Vec<geo_types::Coord<f64>>,
+) {
+    let sine = (a.y.to_radians().sin() + b.y.to_radians().sin()) / 2.0;
+    let mid = geo_types::Coord {
+        x: (a.x + b.x) / 2.0,
+        y: sine.clamp(-1.0, 1.0).asin().to_degrees(),
+    };
+    // The depth bound only stops runaway splitting of non-finite input, which the fill
+    // refuses anyway: the bend shrinks with the square of a piece's length.
+    let bend = (mid.y - (a.y + b.y) / 2.0).abs();
+    if depth >= 40 || bend.is_nan() || bend <= tol {
+        return;
+    }
+    split_onto_clip_edge(a, mid, tol, depth + 1, out);
+    out.push(mid);
+    split_onto_clip_edge(mid, b, tol, depth + 1, out);
 }
 
 /// `polygon` with points added along its edges, so no edge spans more than `arc` degrees
@@ -650,6 +712,48 @@ mod tests {
             assert_close(fractions, 1.0, 1e-12, "fractions");
             assert_close(area, rect_area(w, s, e, n), 1e-9, "area");
             assert!(shares.iter().all(|s| s.fraction > 0.0 && s.fraction <= 1.0));
+        }
+    }
+
+    #[test]
+    fn long_diagonal_edges_are_found_where_they_are_clipped() {
+        // An edge from (0°, 49°) to (2°, 51°) is straight in the equal-area plane, so at
+        // its midpoint it runs about 0.0104° south of 50°, twice a cell of ~600 m.
+        // Thin bands on either side of it: if the cells were found along the edge drawn
+        // in longitude and latitude, the band would be missed or credited whole.
+        let d = 0.012;
+        let above = polygon![
+            (x: 0.0, y: 49.0), (x: 2.0, y: 51.0), (x: 2.0, y: 51.0 + d), (x: 0.0, y: 49.0 + d),
+            (x: 0.0, y: 49.0)
+        ];
+        let below = polygon![
+            (x: 0.0, y: 49.0 - d), (x: 2.0, y: 51.0 - d), (x: 2.0, y: 51.0), (x: 0.0, y: 49.0),
+            (x: 0.0, y: 49.0 - d)
+        ];
+        for band in [above, below] {
+            let p = MultiPolygon(vec![band]);
+            let parts = prepare(&p).unwrap();
+            let ring = &parts[0].rings[0].points;
+            let want = signed_area(ring, ring[0]).abs() * EARTH_RADIUS_M * EARTH_RADIUS_M;
+            for grid in GRIDS {
+                let res = res_near(grid, 0.6);
+                let shares = polygon_shares(grid, res, &p).unwrap();
+                assert_close(total(&shares).1, want, 1e-9, &format!("{grid:?} area"));
+                // Every share is its cell's clipped area: none is credited whole.
+                let mut scratch = ClipScratch::default();
+                let mut boundary = [(0.0, 0.0); 10];
+                for s in &shares {
+                    let n = grid.boundary_lng_lat(s.cell, &mut boundary);
+                    let ring = cell_ring(&boundary[..n]).unwrap();
+                    let clipped = clipped_area(&parts, &ring, &mut scratch);
+                    assert_close(
+                        clipped * EARTH_RADIUS_M * EARTH_RADIUS_M,
+                        s.area_m2,
+                        1e-6,
+                        &format!("{grid:?} cell"),
+                    );
+                }
+            }
         }
     }
 
