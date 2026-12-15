@@ -568,6 +568,76 @@ Interpolation](#track-interpolation) and [Stay Points](#stay-points) above).
 - **Keep the raw traces inside.** For fleets of people rather than ships (delivery
   riders, phones), only stays and per-cell aggregates should leave this stage.
 
+## Worked Example: Privacy-Preserving Mobility and Signal Maps
+
+**The question**: *how do you publish cell-level cellular signal strength (RSRP) or footfall
+from handset telemetry at city-block resolution in dense cores without exposing sparse
+rural users or falling back to a single blurry coarse resolution everywhere?*
+
+**Data**: device telemetry (`device_id`, `time`, `lon`, `lat`, `rsrp_dbm`) generated
+across five density regimes by
+[`anonymous_telemetry.py`](../examples/streaming/anonymous_telemetry.py) and tested in
+[`test_anonymous_telemetry_example.py`](../crates/dggs-stream-python/tests/pytest/test_anonymous_telemetry_example.py).
+
+**Why `min_count` fails**: `points_to_cells(..., min_count=10)` filters on *raw ping count*,
+not *distinct devices*. A single stationary beacon emitting 200 pings into one empty S2
+level-14 cell passes `min_count=10` untouched (`count = 200`, `distinct_devices = 1`).
+At the same time, discarding sparse cells erases suburban and rural coverage altogether.
+
+**Why `rollup_k_anonymous` on S2**:
+
+- A capped distinct-entity set (`CappedEntitySet`) tracks up to `k` hashed device IDs per
+  cell (constant $O(1)$ memory once a cell reaches `k`), then deduplicates overlapping
+  devices when sibling cells roll up to their parent.
+- Each parent merge combines exact `PartialState` accumulators (`mean`, `stddev`, `min`,
+  `max`, `sum`, quantiles, categorical histograms) rather than averaging already-averaged
+  cell means.
+- On S2 (or HEALPix), four children tile their parent with zero overlap, so a `collapse`
+  rollup produces a gapless, strictly disjoint mixed-resolution partition.
+
+```python
+safe = dggs_stream.rollup_k_anonymous(
+    pings,
+    k=10,
+    min_resolution=11,
+    resolution=14,
+    grid="s2",
+    entity="device_id",
+    value="rsrp_dbm",
+    quantiles=("p50", "p90"),
+    mode="collapse",  # or "preserve_dense"
+)
+```
+
+Running `python examples/streaming/anonymous_telemetry.py` on 1,081 synthetic pings from
+140 devices contrasts all three behaviors:
+
+```text
+Input: 1081 pings from 140 devices (S2 target res 14, min_resolution 11, k=10)
+
+Naive min_count=10: 15 cells emitted, PRIVACY LEAKS = 7 cell(s) with < 10 distinct devices (min distinct = 1)
+
+rollup_k_anonymous(mode='collapse'): 8 cells, 843 pings kept, 4 suppressed (238 pings), min distinct devices = 15
+  S2 level 11:  1 cell(s),  110 pings
+  S2 level 12:  1 cell(s),  142 pings
+  S2 level 14:  6 cell(s),  591 pings
+
+rollup_k_anonymous(mode='preserve_dense'): 9 cells, 833 pings kept, 6 suppressed (248 pings), min distinct devices = 15
+  S2 level 11:  1 cell(s),  110 pings
+  S2 level 14:  8 cell(s),  723 pings
+```
+
+- **`mode="collapse"` (default):** whenever *any* non-empty child has fewer than `k`
+  distinct devices, all siblings under that parent merge up one resolution, eliminating
+  single-child differencing leaks and keeping rural/suburban mass (at level 11/12).
+- **`mode="preserve_dense"`:** keeps every dense (`>= k`) level-14 downtown cell at fine
+  resolution and suppresses sparse outliers sitting next to dense siblings, while still
+  rolling up purely sparse rural parents down to `min_resolution`.
+- **Two-stage streaming (`WindowedAnonymousRollup`):** edge workers or micro-batches run
+  `rollup_k_anonymous(..., partial=True)` to emit compact `(partial_state, entity_state)`
+  bytes per active cell, merge partitions incrementally (`partial=True`), and finalize
+  at window close (`min_resolution=11`).
+
 ## A Micro-Batch Kafka Consumer without Flink
 
 For a small deployment, [`kafka_microbatch.py`](../examples/streaming/kafka_microbatch.py)

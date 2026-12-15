@@ -1,0 +1,255 @@
+"""Tests for adaptive-resolution k-anonymity rollups (`rollup_k_anonymous`)."""
+
+from __future__ import annotations
+
+import pytest
+
+pa = pytest.importorskip("pyarrow")
+pl = pytest.importorskip("polars")
+
+import dggs_stream  # noqa: E402
+
+
+def _assert_disjoint(grid: str, rows: list[tuple[int, int]]) -> None:
+    seen = {cell for _, cell in rows}
+    assert len(seen) == len(rows), "duplicate cells emitted"
+    for res, cell in rows:
+        for pr in range(res):
+            parent = dggs_stream.cell_to_parent(cell, pr, grid=grid)
+            assert parent not in seen, (
+                f"overlap on {grid}: res={res} cell={cell} shares ancestor {parent} at res={pr}"
+            )
+
+
+@pytest.mark.parametrize("grid", ["s2", "h3", "a5", "healpix"])
+def test_raw_points_preindexed_and_partial_match_across_grids(grid: str) -> None:
+    fine = 9 if grid == "h3" else 12
+    min_res = fine - 2
+
+    lons: list[float] = []
+    lats: list[float] = []
+    entities: list[str] = []
+    vals: list[float] = []
+    for i in range(80):
+        lons.append(-122.42 + (i % 8) * 0.0025)
+        lats.append(37.76 + (i // 8) * 0.0025)
+        entities.append(f"user_{i % 20}")
+        vals.append(float(10 + (i % 9)))
+
+    raw = pa.table(
+        {
+            "lon": pa.array(lons, pa.float64()),
+            "lat": pa.array(lats, pa.float64()),
+            "entity": pa.array(entities, pa.utf8()),
+            "val": pa.array(vals, pa.float64()),
+        }
+    )
+    direct = dggs_stream.rollup_k_anonymous(
+        raw,
+        k=5,
+        min_resolution=min_res,
+        resolution=fine,
+        grid=grid,
+        value="val",
+        quantiles="p50,p90",
+    )
+    assert direct.num_rows > 0
+    _assert_disjoint(
+        grid,
+        list(
+            zip(
+                direct["resolution"].to_pylist(),
+                direct[f"{grid}_index"].to_pylist(),
+            )
+        ),
+    )
+
+    # Pre-indexed rows give the exact same result.
+    cells = [
+        dggs_stream.lonlat_to_cell(lon, lat, fine, grid=grid)
+        for lon, lat in zip(lons, lats)
+    ]
+    preindexed = pa.table(
+        {
+            f"{grid}_index": pa.array(cells, pa.uint64()),
+            "entity": pa.array(entities, pa.utf8()),
+            "val": pa.array(vals, pa.float64()),
+        }
+    )
+    from_cells = dggs_stream.rollup_k_anonymous(
+        preindexed,
+        k=5,
+        min_resolution=min_res,
+        grid=grid,
+        value="val",
+        quantiles=["p50", "p90"],
+    )
+    assert from_cells.to_pylist() == direct.to_pylist()
+
+    # Split raw points across 3 batches with partial=True, compact, then finalize.
+    p1 = dggs_stream.rollup_k_anonymous(
+        raw.slice(0, 27),
+        k=5,
+        resolution=fine,
+        grid=grid,
+        value="val",
+        quantiles="p50,p90",
+        partial=True,
+    )
+    p2 = dggs_stream.rollup_k_anonymous(
+        raw.slice(27, 27),
+        k=5,
+        resolution=fine,
+        grid=grid,
+        value="val",
+        quantiles="p50,p90",
+        partial=True,
+    )
+    p3 = dggs_stream.rollup_k_anonymous(
+        raw.slice(54),
+        k=5,
+        resolution=fine,
+        grid=grid,
+        value="val",
+        quantiles="p50,p90",
+        partial=True,
+    )
+    assert dggs_stream.ENTITY_STATE_COLUMN in p1.column_names
+    assert dggs_stream.PARTIAL_STATE_COLUMN in p1.column_names
+
+    compacted = dggs_stream.rollup_k_anonymous(
+        [p1, p2], k=5, grid=grid, quantiles="p50,p90", partial=True
+    )
+    merged = dggs_stream.rollup_k_anonymous(
+        [compacted, p3],
+        k=5,
+        min_resolution=min_res,
+        grid=grid,
+        quantiles="p50,p90",
+    )
+    assert merged.num_rows == direct.num_rows
+    for a, b in zip(merged.to_pylist(), direct.to_pylist()):
+        assert a["resolution"] == b["resolution"]
+        assert a[f"{grid}_index"] == b[f"{grid}_index"]
+        assert a["count"] == pytest.approx(b["count"], rel=1e-12)
+        assert a["mean"] == pytest.approx(b["mean"], rel=1e-12)
+        assert a["sum"] == pytest.approx(b["sum"], rel=1e-12)
+        assert a["min"] == pytest.approx(b["min"], rel=1e-12)
+        assert a["max"] == pytest.approx(b["max"], rel=1e-12)
+        assert a["p50"] == pytest.approx(b["p50"], abs=1e-6)
+        assert a["p90"] == pytest.approx(b["p90"], abs=1e-6)
+
+
+def test_categorical_and_integer_or_nullable_entity_ids() -> None:
+    pts = pa.table(
+        {
+            "lon": pa.array([-122.41 + (i % 4) * 0.0005 for i in range(24)], pa.float64()),
+            "lat": pa.array([37.77 + (i // 4) * 0.0005 for i in range(24)], pa.float64()),
+            "device": pa.array([None if i == 0 else (i % 6) + 1 for i in range(24)], pa.int32()),
+            "mode_cls": pa.array([1 if i % 3 else 2 for i in range(24)], pa.int64()),
+        }
+    )
+    # 23 valid rows after dropping 1 null entity, 6 distinct entities -> k=4 succeeds at parent/fine.
+    res = dggs_stream.rollup_k_anonymous(
+        pts,
+        k=4,
+        min_resolution=10,
+        resolution=13,
+        grid="s2",
+        entity="device",
+        value="mode_cls",
+        kind="categorical",
+    )
+    assert res.num_rows >= 1
+    assert "majority_class" in res.column_names
+    assert int(res.schema.metadata[b"skipped_points"]) == 1
+    assert sum(res["total_count"].to_pylist()) == pytest.approx(23.0)
+
+    # Round-trip categorical through partial=True.
+    p = dggs_stream.rollup_k_anonymous(
+        pts,
+        k=4,
+        resolution=13,
+        grid="s2",
+        entity="device",
+        value="mode_cls",
+        kind="categorical",
+        partial=True,
+    )
+    final = dggs_stream.rollup_k_anonymous(p, k=4, min_resolution=10, grid="s2")
+    assert final.to_pylist() == res.to_pylist()
+
+
+def test_single_entity_200_pings_is_suppressed() -> None:
+    tbl = pa.table(
+        {
+            "lon": pa.array([-122.41] * 200, pa.float64()),
+            "lat": pa.array([37.77] * 200, pa.float64()),
+            "entity": pa.array(["prolific_device"] * 200, pa.utf8()),
+            "value": pa.array([42.0] * 200, pa.float64()),
+        }
+    )
+    out = dggs_stream.rollup_k_anonymous(
+        tbl, k=2, min_resolution=5, resolution=9, grid="h3", value="value"
+    )
+    assert out.num_rows == 0
+    assert int(out.schema.metadata[b"suppressed_cells"]) == 1
+    assert float(out.schema.metadata[b"suppressed_points"]) == pytest.approx(200.0)
+
+
+def test_collapse_vs_preserve_dense_and_polars_input() -> None:
+    base = dggs_stream.lonlat_to_cell(-122.41, 37.77, 10, grid="s2")
+    # Build two S2 level-12 children under different level-11 branches of level-10 `base`.
+    # Move enough degrees so they land cleanly in separate level-11 branches.
+    pts_a = [(-122.410, 37.770, f"a{i}", 10.0) for i in range(6)]
+    pts_b = [(-122.380, 37.770, f"b{i}", 20.0) for i in range(6)]
+    # Check both actually share an ancestor around level 9/10; even simpler: use Polars DataFrame!
+    rows = pts_a + pts_b + [(-122.410, 37.785, "lone", 99.0)]
+    df = pl.DataFrame(
+        {
+            "lon": [r[0] for r in rows],
+            "lat": [r[1] for r in rows],
+            "entity": [r[2] for r in rows],
+            "value": [r[3] for r in rows],
+        }
+    )
+    # Fine res 12 -> min_resolution 8 so everything can reach common ancestor.
+    _ = base
+    c_out = dggs_stream.rollup_k_anonymous(
+        df, k=5, min_resolution=8, resolution=12, grid="s2", value="value", mode="collapse"
+    )
+    p_out = dggs_stream.rollup_k_anonymous(
+        df, k=5, min_resolution=8, resolution=12, grid="s2", value="value", mode="preserve_dense"
+    )
+    assert c_out.num_rows >= 1
+    assert p_out.num_rows >= 2
+    assert any(r == 12 for r in p_out["resolution"].to_pylist())
+    _assert_disjoint(
+        "s2", list(zip(c_out["resolution"].to_pylist(), c_out["s2_index"].to_pylist()))
+    )
+    _assert_disjoint(
+        "s2", list(zip(p_out["resolution"].to_pylist(), p_out["s2_index"].to_pylist()))
+    )
+
+
+def test_partial_limit_below_target_k_raises_and_empty_input() -> None:
+    pts = pa.table(
+        {
+            "lon": pa.array([-122.41, -122.41], pa.float64()),
+            "lat": pa.array([37.77, 37.77], pa.float64()),
+            "entity": pa.array(["d1", "d2"], pa.utf8()),
+        }
+    )
+    p = dggs_stream.rollup_k_anonymous(
+        pts, k=3, resolution=12, grid="s2", partial=True
+    )
+    with pytest.raises(RuntimeError, match="cap limit 3 < requested k 5"):
+        dggs_stream.rollup_k_anonymous(p, k=5, min_resolution=9, grid="s2")
+
+    empty = pts.slice(0, 0)
+    res_empty = dggs_stream.rollup_k_anonymous(
+        empty, k=5, min_resolution=9, resolution=12, grid="s2"
+    )
+    assert res_empty.num_rows == 0
+    assert "s2_index" in res_empty.column_names
+    assert int(res_empty.schema.metadata[b"output_cells"]) == 0
