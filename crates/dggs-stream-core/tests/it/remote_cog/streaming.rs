@@ -5,8 +5,8 @@ use std::io::Read;
 use std::sync::atomic::Ordering;
 
 use dggs_stream_core::error::DggsStreamError;
+use dggs_stream_core::io::http_range::{is_remote_url, normalize_url};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
-use dggs_stream_core::raster::http_range::{is_remote_url, normalize_url};
 use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader};
 use tiff::decoder::DecodingResult;
 

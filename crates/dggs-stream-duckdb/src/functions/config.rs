@@ -6,7 +6,7 @@
 //! environment variables as fallbacks. On the default v1.2.0 build the
 //! bind-time entry points are no-ops.
 
-use dggs_stream_core::raster::http_range::RemoteSourceFactory;
+use dggs_stream_core::io::http_range::RemoteSourceFactory;
 
 #[cfg(feature = "duckdb-api-v1_5_6")]
 use crate::duckdb_connection;
@@ -286,7 +286,7 @@ unsafe fn factory_for_bind_impl(info: duckdb_bind_info) -> Option<RemoteSourceFa
         let transport = DuckDbFileTransport::open(Arc::clone(&fs), path)?;
         // SAFETY of correctness: DuckDbFileTransport is a RemoteTransport that
         // issues seek+read range requests through DuckDB's file layer.
-        dggs_stream_core::raster::http_range::RemoteHttpSource::from_transport(
+        dggs_stream_core::io::http_range::RemoteHttpSource::from_transport(
             path.to_string(),
             Box::new(transport),
         )

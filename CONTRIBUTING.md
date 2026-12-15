@@ -119,10 +119,12 @@ crates/dggs-stream-core/src/
 │   ├── tiler.rs             # Multi-resolution pyramid tiling & Hilbert indexer
 │   ├── writer.rs            # PMTiles v3 container writer & header serializer
 │   └── mod.rs               # Re-exports parquet_tiler from crate::transcode
+├── io/                      # Format-independent byte input shared by every reader
+│   ├── http_range/          # HTTP/S3 byte-range client, retries, ETag pinning & block cache
+│   └── mod.rs
 ├── raster/                  # GeoTIFF, COG, and Mosaic streaming
 │   ├── geotiff.rs           # Streaming chunk reader with SIMD Deflate & fast LZW
 │   ├── geotransform.rs      # Affine geotransform & coordinate mapping
-│   ├── http_range/          # HTTP/S3 byte-range client & chunk coalescing
 │   ├── metadata.rs          # GeoTIFF tag & IFD parser (GeoKeys, EPSG, WKT)
 │   ├── mosaic.rs            # Multi-file mosaic reader & overlap rules
 │   ├── predictor.rs         # Horizontal & floating-point TIFF predictor decoders

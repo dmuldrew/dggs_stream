@@ -13,9 +13,9 @@ use crate::aggregator::horizon_streamer::bounds_intersect_bbox;
 use crate::aggregator::multi_horizon::coordinates::{is_point_in_bbox, rect_intersects_bbox};
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
+use crate::io::http_range::is_remote_url;
 use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::geotransform::GeoTransform;
-use crate::raster::http_range::is_remote_url;
 
 /// Overlap resolution strategy for overlapping tiles
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -791,7 +791,7 @@ pub struct MosaicReader {
 pub(crate) struct ContextTiles {
     tiles: Vec<ContextTile>,
     custom_crs: Option<String>,
-    remote_source_factory: Option<crate::raster::http_range::RemoteSourceFactory>,
+    remote_source_factory: Option<crate::io::http_range::RemoteSourceFactory>,
     /// Open files by position in `tiles`, least recently used first.
     open: Mutex<Vec<(usize, Arc<TileDescriptor>)>>,
 }
@@ -895,7 +895,7 @@ impl MosaicReader {
         bbox: Option<[f64; 4]>,
         custom_crs: Option<&str>,
         overlap_rule: OverlapRule,
-        remote_source_factory: Option<&crate::raster::http_range::RemoteSourceFactory>,
+        remote_source_factory: Option<&crate::io::http_range::RemoteSourceFactory>,
     ) -> Result<Self> {
         if paths.is_empty() {
             return Err(DggsStreamError::InvalidParameter(

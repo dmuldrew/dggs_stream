@@ -1,21 +1,22 @@
 pub mod geotiff;
 pub mod geotransform;
 pub mod ground_area;
-pub mod http_range;
+/// Moved to [`crate::io::http_range`]; re-exported here so existing paths keep working.
+pub use crate::io::http_range;
 pub mod metadata;
 pub mod mosaic;
 pub mod predictor;
 pub mod prefetch;
 pub mod remote_prefetch;
 
+pub use crate::io::{
+    is_remote_url, normalize_url, ByteCache, HttpRangeReader, HttpTransport, ProbeResult,
+    RemoteHttpSource,
+};
 pub use geotiff::{
     ChunkDecoder, ChunkLayout, ChunkPayload, GeoTiffMetadata, GeoTiffStreamReader, RasterSource,
 };
 pub use geotransform::GeoTransform;
-pub use http_range::{
-    is_remote_url, normalize_url, ByteCache, HttpRangeReader, HttpTransport, ProbeResult,
-    RemoteHttpSource,
-};
 pub use metadata::{
     extract_alpha_sample, extract_band_scaling, extract_crs, extract_geotransform, extract_nodata,
     parse_gdal_band_scaling, parse_wkt_or_ascii_to_proj, BandScaling,
