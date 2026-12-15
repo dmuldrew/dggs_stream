@@ -1408,4 +1408,119 @@ mod tests {
         assert_eq!(none, 0);
         assert_eq!(small, large);
     }
+
+    #[test]
+    fn unbounded_lateness_keeps_windows_open_across_any_span_of_time() {
+        // Nanosecond times more than i64::MAX apart: 2026, then 1700, then 2026 again.
+        // `latest - i64::MAX` would close 1700's window before its point arrived.
+        const DAY: i64 = 86_400 * 1_000_000_000;
+        let (y2026, y1700) = (
+            1_767_225_600 * 1_000_000_000,
+            -8_520_336_000 * 1_000_000_000,
+        );
+        let rows = [
+            (2.35, 48.85, Some(y2026), 1.0),
+            (2.35, 48.85, Some(y1700), 2.0),
+            (2.35, 48.85, Some(y2026 + 1), 3.0),
+        ];
+        let windows = EventTimeWindows::new(DAY, UNBOUNDED_LATENESS).unwrap();
+        let (cells, late, _) = run(&rows, 1, windows);
+        assert_eq!(late, 0);
+        let starts: std::collections::BTreeSet<i64> = cells.keys().map(|k| k.0).collect();
+        assert_eq!(starts.into_iter().collect::<Vec<_>>(), vec![y1700, y2026]);
+    }
+
+    #[test]
+    fn unbounded_lateness_does_not_cut_a_chunk_per_window() {
+        // One point per window, in time order: a finite lateness ends a chunk at each new
+        // window so closed windows drain; an unbounded one has nothing to drain.
+        let rows: Vec<_> = (0..200).map(|k| (2.35, 48.85, Some(k * 10), 1.0)).collect();
+        let chunks = |lateness| {
+            let windows = EventTimeWindows::new(10, lateness).unwrap();
+            let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
+            source.limit_window_chunks(1024);
+            let mut chunks = 0;
+            while source.next_chunk().unwrap().is_some() {
+                chunks += 1;
+            }
+            chunks
+        };
+        assert_eq!(chunks(0), 200);
+        assert_eq!(chunks(UNBOUNDED_LATENESS), 1);
+    }
+
+    /// Spilled windows, all open until the input ends, hold no file open each.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spilled_windows_do_not_each_hold_a_file_open() {
+        let open_files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        // 300 one-tick windows of 400 distinct resolution-14 cells: each window's cells
+        // outgrow its share of a small budget and spill.
+        let rows: Vec<_> = (0..120_000)
+            .map(|i| {
+                let (window, k) = (i64::from(i) / 400, f64::from(i % 400));
+                (
+                    2.0 + k * 0.001,
+                    48.0 + window as f64 * 0.001,
+                    Some(window),
+                    1.0,
+                )
+            })
+            .collect();
+        let windows = EventTimeWindows::new(1, UNBOUNDED_LATENESS).unwrap();
+        let mut source = EventTimeBatches::new(rows.chunks(4000).map(batch), windows);
+        let mut cfg = PointsConfig::new(GridKind::H3, vec![14]);
+        cfg.aggregation_budget_bytes = 64 * 1024;
+        let before = open_files();
+        let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+        // The first batch comes once the whole input has been read.
+        let mut total = agg
+            .next_output(&mut source, None)
+            .unwrap()
+            .unwrap()
+            .num_rows;
+        assert!(agg.spill_run_count() >= 300, "{}", agg.spill_run_count());
+        let during = open_files();
+        assert!(
+            during < before + 100,
+            "{before} files open before, {during} during"
+        );
+        while let Some(b) = agg.next_output(&mut source, None).unwrap() {
+            total += b.num_rows;
+        }
+        assert_eq!(total, rows.len());
+        assert_eq!(agg.windows_emitted(), 300);
+    }
+
+    #[test]
+    fn a_large_categorical_state_can_spill_under_a_shared_budget() {
+        // Three windows of 500 classes at one place, at eight resolutions: together they
+        // pass a 1 MiB budget, and the spilled states (about 30 KiB each) must fit in a
+        // spill run.
+        let rows: Vec<_> = (0..3)
+            .flat_map(|w| (0..500).map(move |k| (2.35, 48.85, Some(w * 10), f64::from(k))))
+            .collect();
+        let windows = EventTimeWindows::new(10, UNBOUNDED_LATENESS).unwrap();
+        let mut source = EventTimeBatches::new(rows.chunks(100).map(batch), windows);
+        let mut cfg = PointsConfig::new(GridKind::H3, (3..11).collect());
+        cfg.kind = super::super::PointKind::Categorical;
+        cfg.quantiles = Vec::new();
+        cfg.aggregation_budget_bytes = 1 << 20;
+        let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+        let mut out = Vec::new();
+        agg.run(&mut source, None, |b| {
+            out.push(b);
+            Ok(())
+        })
+        .unwrap();
+        assert!(agg.spill_run_count() > 0);
+        let totals: Vec<f64> = out
+            .iter()
+            .flat_map(|b| match b.column_by_name("total_count") {
+                Some(ColumnArray::Float64 { values, .. }) => values.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(totals, vec![500.0; 24]);
+    }
 }

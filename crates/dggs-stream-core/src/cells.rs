@@ -85,8 +85,10 @@ impl<A: SpillAccumulator> CellStore<A> {
     /// A store for `resolutions` resolutions per bin, within `budget` bytes, spilling to
     /// `directory` (the system's temporary directory when `None`).
     pub(crate) fn new(resolutions: usize, budget: usize, directory: Option<&Path>) -> Self {
-        // As for raster scans: half of the budget for the maps, and an accumulator at most
-        // an eighth of one resolution's share (the spill runs' merge heads).
+        // Half of the budget for the maps. A slot's runs are merged or read one slot at a
+        // time, holding at most three accumulators (two merge heads and their merge), so an
+        // accumulator may take an eighth of the budget, whatever the number of resolutions
+        // or bins: the maps' half and three eighths still fit.
         Self {
             slots: BTreeMap::new(),
             resolutions,
@@ -95,7 +97,7 @@ impl<A: SpillAccumulator> CellStore<A> {
             active: 0,
             done: Vec::new(),
             map_budget: budget / 2,
-            accumulator_limit: budget / resolutions.max(1) / 8,
+            accumulator_limit: budget / 8,
             directory: directory.map(Path::to_owned),
             keyed: false,
             map_bytes: 0,
