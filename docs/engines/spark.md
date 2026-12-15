@@ -378,7 +378,9 @@ Auto Loader, or file sources into Parquet, Delta Lake, or Apache Iceberg:
    `dggs_stream.spark.configure_streaming(spark)`). Stage 2 incrementally compacts
    incoming partials into a single compacted Arrow IPC state blob per
    `(window_start, merge_shard)` via `merge_partials(..., partial=True)` (keeping
-   RocksDB state O(distinct cells) across triggers), then finalizes and applies filters
+   RocksDB state O(distinct cells) across triggers; the state keeps its earlier
+   `batches: array<binary>` schema, now with one element, so queries resume from checkpoints
+   written before compaction), then finalizes and applies filters
    and quantiles once the watermark passes `window_start + window_ms`, emitting in
    `append` mode.
 

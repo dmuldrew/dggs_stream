@@ -1899,3 +1899,71 @@ fn compact_partial_batches_round_trip_all_kinds_and_reject_filters() {
         assert!(err.contains("partial merge cannot apply filters"), "{err}");
     }
 }
+
+#[test]
+fn compaction_refuses_a_merged_state_the_budget_cannot_decode() {
+    use dggs_stream_core::columnar::{
+        compact_partial_batches_for, ArrowDataType, ColumnField, ColumnSchema,
+    };
+
+    let cell = 0x8828308281fffff_u64;
+    let batch = |classes: std::ops::Range<i64>| {
+        let mut acc = CategoricalAccumulator::default();
+        for class in classes {
+            acc.update(class);
+        }
+        let schema = Arc::new(ColumnSchema::new(vec![
+            ColumnField::new("resolution", ArrowDataType::UInt8, false),
+            ColumnField::new(
+                GridKind::H3.index_column_name(),
+                ArrowDataType::UInt64,
+                false,
+            ),
+            ColumnField::new(PARTIAL_STATE_COLUMN, ArrowDataType::Binary, false),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![8],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![cell],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: vec![encode_partial_state(&acc)],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    // Two states of 64 classes each fit a 2 KiB budget; their union of 128 does not.
+    let mut cfg = MultiResolutionConfig::single(8);
+    cfg.aggregation_budget_bytes = 2 * 1024;
+    let (a, b) = (batch(0..64), batch(64..128));
+    for one in [&a, &b] {
+        compact_partial_batches_for(
+            PartialScanKind::Categorical,
+            std::slice::from_ref(one),
+            &cfg,
+            8,
+        )
+        .unwrap();
+    }
+    let err = compact_partial_batches_for(
+        PartialScanKind::Categorical,
+        &[a.clone(), b.clone()],
+        &cfg,
+        8,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("aggregation budget"), "{err}");
+    // With room for the union, it compacts, and merges again under the same budget.
+    cfg.aggregation_budget_bytes = 64 * 1024;
+    let (_, compacted) =
+        compact_partial_batches_for(PartialScanKind::Categorical, &[a, b], &cfg, 8).unwrap();
+    merge_partial_batches_for(PartialScanKind::Categorical, &compacted, &cfg, None, 8).unwrap();
+}

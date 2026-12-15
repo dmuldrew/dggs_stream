@@ -838,7 +838,7 @@ pub fn compact_partial_stream<B: Borrow<RecordBatch>>(
                     )?;
                 }
             }
-            merger.finish_partial()
+            merger.finish_partial(limit)?
         }};
     }
     let rows: Vec<(u8, u64, Vec<u8>)> = match kind {

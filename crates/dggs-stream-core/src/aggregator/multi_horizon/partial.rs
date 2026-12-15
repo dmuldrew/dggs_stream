@@ -173,12 +173,26 @@ where
     /// Unlike [`Self::finish`], filters are not applied and records are not finalized; each
     /// accumulator is re-encoded with [`encode_partial_state`] so it can be merged again
     /// downstream (e.g. incremental streaming state compaction or multi-stage tree merges).
-    pub fn finish_partial(self) -> Vec<(u8, u64, Vec<u8>)> {
+    ///
+    /// Each state must decode again under `limit`, the budget its inputs were read with:
+    /// states that each fit can merge into one that does not (a categorical cell's classes,
+    /// for one), and returning it would only defer the error to the next merge.
+    pub fn finish_partial(self, limit: usize) -> Result<Vec<(u8, u64, Vec<u8>)>> {
         let mut cells: Vec<_> = self.cells.into_iter().collect();
         cells.sort_unstable_by_key(|&(key, _)| key);
         cells
             .into_iter()
-            .map(|((res, cell_id), acc)| (res, cell_id, encode_partial_state(&acc)))
+            .map(|((res, cell_id), acc)| {
+                let state = encode_partial_state(&acc);
+                decode_partial_state::<K::Accumulator>(&state, limit).map_err(|err| {
+                    DggsStreamError::InvalidParameter(format!(
+                        "the merged partial state of cell {cell_id:#x} at resolution {res} \
+                         would not decode under the {limit}-byte aggregation budget ({err}); \
+                         raise aggregation_budget_bytes or merge to final records"
+                    ))
+                })?;
+                Ok((res, cell_id, state))
+            })
             .collect()
     }
 
