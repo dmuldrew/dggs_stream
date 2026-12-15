@@ -8,6 +8,8 @@
 pub mod aggregator;
 /// Rejoin polygon parts cut at the antimeridian before full-containment fills.
 mod antimeridian;
+/// Open cells per (time bin, resolution) under one memory budget, with spilling.
+mod cells;
 /// Columnar `RecordBatch` representation, streaming readers, Arrow C Data/Stream interface, and IPC.
 pub mod columnar;
 /// Coordinate reference system (CRS) detection, parsing, and reprojection.

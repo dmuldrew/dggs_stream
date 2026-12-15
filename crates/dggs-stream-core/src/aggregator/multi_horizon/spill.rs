@@ -369,6 +369,15 @@ impl<A: SpillAccumulator> SpillRuns<A> {
         self.closed = true;
         self
     }
+    /// [`Self::with_closed_runs`] in `dir`, a private directory the caller owns until the
+    /// runs are consumed (so a scan's leftover runs go with it). Runs already written stay
+    /// where they are.
+    pub(crate) fn reopen_in(&mut self, dir: &tempfile::TempDir) {
+        if !self.closed {
+            self.directory = Some(dir.path().to_owned());
+            self.closed = true;
+        }
+    }
     pub fn has_spilled(&self) -> bool {
         self.runs_written != 0
     }
