@@ -1,8 +1,8 @@
 """Structured Streaming tests for `dggs_stream.spark`.
 
-Runs against real Apache Spark 4.0 inside the `sedona` container (using the shared
-`sedona` session fixture from `conftest.py`) and checks every windowed output against
-`dggs_stream.points_to_cells`.
+Runs on plain PySpark (3.5 or 4.x, no Apache Sedona) with the `spark` session fixture
+from `conftest.py`, and checks every windowed output against `dggs_stream.points_to_cells`.
+CI runs it on Spark 4.0 and 3.5 in the `sedona-spark` job.
 """
 
 from __future__ import annotations
@@ -11,10 +11,15 @@ import json
 import random
 
 import pyarrow as pa
+import pyspark
 import pytest
 
 import dggs_stream
 import dggs_stream.spark as spark_dggs
+
+# `stream_points_to_cells` needs Spark 4.0 (see its docstring); the rest also runs on 3.5.
+_SPARK4 = int(pyspark.__version__.split(".")[0]) >= 4
+requires_spark4 = pytest.mark.skipif(not _SPARK4, reason="stream_points_to_cells needs PySpark 4.0+")
 
 _PING_DDL = "ts BIGINT, lon DOUBLE, lat DOUBLE, speed DOUBLE, acc DOUBLE"
 _T0 = 1_767_225_600_000
@@ -74,18 +79,18 @@ def _ref_by_key(table: pa.Table, cols: tuple[str, ...]) -> dict[tuple[int, int, 
 
 
 @pytest.fixture(autouse=True)
-def _rocksdb_conf(sedona):
-    prev_provider = sedona.conf.get("spark.sql.streaming.stateStore.providerClass", "")
-    prev_tz = sedona.conf.get("spark.sql.session.timeZone", "UTC")
-    spark_dggs.configure_streaming(sedona)
+def _rocksdb_conf(spark):
+    prev_provider = spark.conf.get("spark.sql.streaming.stateStore.providerClass", "")
+    prev_tz = spark.conf.get("spark.sql.session.timeZone", "UTC")
+    spark_dggs.configure_streaming(spark)
     try:
         yield
     finally:
         if prev_provider:
-            sedona.conf.set("spark.sql.streaming.stateStore.providerClass", prev_provider)
+            spark.conf.set("spark.sql.streaming.stateStore.providerClass", prev_provider)
         else:
-            sedona.conf.unset("spark.sql.streaming.stateStore.providerClass")
-        sedona.conf.set("spark.sql.session.timeZone", prev_tz)
+            spark.conf.unset("spark.sql.streaming.stateStore.providerClass")
+        spark.conf.set("spark.sql.session.timeZone", prev_tz)
 
 
 def test_splitmix64_shards_spreads_h3_cells():
@@ -103,7 +108,7 @@ def test_splitmix64_shards_spreads_h3_cells():
     assert len(set(shards.tolist())) > 8
 
 
-def test_plain_windowed_points_batch_and_stream_match_reference(sedona, tmp_path):
+def test_plain_windowed_points_batch_and_stream_match_reference(spark, tmp_path):
     rows = _generate_pings(300, minutes=3.0, seed=17)
     ref = dggs_stream.points_to_cells(
         _arrow_from_rows(rows),
@@ -122,7 +127,7 @@ def test_plain_windowed_points_batch_and_stream_match_reference(sedona, tmp_path
             "\n".join(json.dumps(r) for r in sl) + "\n"
         )
 
-    batch_df = sedona.read.schema(_PING_DDL).json(str(in_dir))
+    batch_df = spark.read.schema(_PING_DDL).json(str(in_dir))
     batch_out = spark_dggs.plain_windowed_points(batch_df, resolution=9).collect()
     got_batch = _rows_by_key(batch_out, ("count", "sum", "mean", "min", "max"))
     assert got_batch.keys() == want.keys()
@@ -132,7 +137,7 @@ def test_plain_windowed_points_batch_and_stream_match_reference(sedona, tmp_path
 
     out_dir = tmp_path / "plain_out"
     ckpt_dir = tmp_path / "plain_ckpt"
-    stream_df = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    stream_df = spark.readStream.schema(_PING_DDL).json(str(in_dir))
     plain_s = spark_dggs.plain_windowed_points(stream_df, resolution=9)
     q = (
         plain_s.writeStream.format("parquet")
@@ -158,14 +163,14 @@ def test_plain_windowed_points_batch_and_stream_match_reference(sedona, tmp_path
     )
     q2.awaitTermination()
 
-    got_stream = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), ("count", "sum", "mean", "min", "max"))
+    got_stream = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), ("count", "sum", "mean", "min", "max"))
     assert got_stream.keys() == want.keys()
     for k, exp in want.items():
         for stat, val in exp.items():
             assert got_stream[k][stat] == pytest.approx(val, rel=1e-9, abs=1e-9)
 
 
-def test_points_to_partials_and_merge_windowed_partials_match_reference(sedona, tmp_path):
+def test_points_to_partials_and_merge_windowed_partials_match_reference(spark, tmp_path):
     rows = _generate_pings(350, minutes=3.0, seed=23)
     ref = dggs_stream.points_to_cells(
         _arrow_from_rows(rows),
@@ -184,7 +189,7 @@ def test_points_to_partials_and_merge_windowed_partials_match_reference(sedona, 
     in_dir.mkdir()
     (in_dir / "pings.ndjson").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
-    raw_batch = sedona.read.schema(_PING_DDL).json(str(in_dir))
+    raw_batch = spark.read.schema(_PING_DDL).json(str(in_dir))
     partials = spark_dggs.points_to_partials(
         raw_batch,
         (7, 9),
@@ -208,7 +213,8 @@ def test_points_to_partials_and_merge_windowed_partials_match_reference(sedona, 
             assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
 
 
-def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(sedona, tmp_path):
+@requires_spark4
+def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(spark, tmp_path):
     rows = _generate_pings(400, minutes=3.0, seed=31)
     # Sort into two micro-batches with an hour gap only at the end to flush timers cleanly.
     rows.sort(key=lambda r: r["ts"])
@@ -233,7 +239,7 @@ def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(sedona, t
     # Trigger 1: first half of pings
     (in_dir / "batch-001.ndjson").write_text("\n".join(json.dumps(r) for r in rows[:200]) + "\n")
 
-    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
     stream_out = spark_dggs.stream_points_to_cells(
         raw,
         (7, 9),
@@ -275,14 +281,15 @@ def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(sedona, t
     )
     _run_once()
 
-    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
     assert got.keys() == want.keys()
     for k, exp in want.items():
         for stat, val in exp.items():
             assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
 
 
-def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermark(sedona, tmp_path):
+@requires_spark4
+def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermark(spark, tmp_path):
     """Pings older than the true watermark inside an open window must survive, and
     null-speed-only batches must advance the watermark to close earlier windows."""
     # Batch 1 ends at +55s (true watermark +45s); Batch 2 at +40s is behind +45s
@@ -309,7 +316,7 @@ def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermar
     in_dir.mkdir()
     (in_dir / "b1.ndjson").write_text(json.dumps(p1) + "\n")
 
-    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
     stream_out = spark_dggs.stream_points_to_cells(
         raw,
         [9],
@@ -339,25 +346,23 @@ def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermar
     (in_dir / "b3-nulls.ndjson").write_text(json.dumps(p3) + "\n")
     _run()
 
-    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
     assert got.keys() == want.keys()
     for k, exp in want.items():
         for stat, val in exp.items():
             assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
 
 
-def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedona, tmp_path):
+def test_points_to_partials_submillisecond_timestamp_and_column_projection(spark):
     """Microsecond TimestampType columns must truncate safely, and projected `columns`
-    omitting `resolution` must work in both merge_windowed_partials and stream_points_to_cells."""
+    omitting `resolution` must work in merge_windowed_partials."""
     from datetime import datetime, timezone
-
-    from pyspark.sql import functions as F
 
     rows = [
         {"ts": datetime(2026, 1, 1, 0, 0, 5, 123456, tzinfo=timezone.utc), "lon": 2.35, "lat": 48.86, "speed": 12.0},
         {"ts": datetime(2026, 1, 1, 0, 0, 20, 654321, tzinfo=timezone.utc), "lon": 2.35, "lat": 48.86, "speed": 18.0},
     ]
-    batch_df = sedona.createDataFrame(rows)
+    batch_df = spark.createDataFrame(rows)
     partials = spark_dggs.points_to_partials(batch_df, [9], value="speed", time="ts", merge_shards=4)
     merged = spark_dggs.merge_windowed_partials(
         partials,
@@ -371,7 +376,14 @@ def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedon
     assert out[0]["count"] == pytest.approx(2.0)
     assert out[0]["mean"] == pytest.approx(15.0)
 
-    # Same submillisecond ISO timestamp string -> TIMESTAMP in streaming + column projection.
+
+
+@requires_spark4
+def test_stream_points_to_cells_submillisecond_timestamp_and_column_projection(spark, tmp_path):
+    """The same in stream_points_to_cells: a submillisecond ISO timestamp string read as a
+    TIMESTAMP, and projected `columns` omitting `resolution`."""
+    from pyspark.sql import functions as F
+
     in_dir = tmp_path / "proj_in"
     out_dir = tmp_path / "proj_out"
     ckpt_dir = tmp_path / "proj_ckpt"
@@ -385,7 +397,7 @@ def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedon
         )
         + "\n"
     )
-    raw = sedona.readStream.schema("ts STRING, lon DOUBLE, lat DOUBLE, speed DOUBLE").json(str(in_dir)).withColumn(
+    raw = spark.readStream.schema("ts STRING, lon DOUBLE, lat DOUBLE, speed DOUBLE").json(str(in_dir)).withColumn(
         "ts", F.to_timestamp("ts")
     )
     stream_out = spark_dggs.stream_points_to_cells(
@@ -414,7 +426,7 @@ def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedon
     )
     _run()
 
-    res_df = sedona.read.parquet(str(out_dir))
+    res_df = spark.read.parquet(str(out_dir))
     assert set(res_df.columns) == {"window_start", "h3_index", "count", "mean"}
     got = res_df.collect()
     assert len(got) == 1
@@ -422,7 +434,16 @@ def test_points_to_partials_submillisecond_timestamp_and_column_projection(sedon
     assert got[0]["mean"] == pytest.approx(15.0)
 
 
-def test_stream_points_to_cells_incremental_compaction_many_triggers(sedona, tmp_path):
+@pytest.mark.skipif(_SPARK4, reason="checks the refusal on PySpark 3.5")
+def test_stream_points_to_cells_refuses_spark_3_5(spark, tmp_path):
+    (tmp_path / "b1.ndjson").write_text(json.dumps({"ts": _T0, "lon": 2.35, "lat": 48.86, "speed": 1.0}) + "\n")
+    raw = spark.readStream.schema(_PING_DDL).json(str(tmp_path))
+    with pytest.raises(RuntimeError, match="needs PySpark 4.0"):
+        spark_dggs.stream_points_to_cells(raw, [9], value="speed", time="ts")
+
+
+@requires_spark4
+def test_stream_points_to_cells_incremental_compaction_many_triggers(spark, tmp_path):
     """Feed many micro-batches into the same open window so Stage 2 compacts RocksDB state
     repeatedly across triggers, while delaying `min_count` filtering until window finalization."""
     # Cluster 30 pings across 6 micro-batches inside [T0, T0 + 60s): cluster A gets 1 ping per
@@ -470,7 +491,7 @@ def test_stream_points_to_cells_incremental_compaction_many_triggers(sedona, tmp
     ckpt_dir = tmp_path / "compact_ckpt"
     in_dir.mkdir()
 
-    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
     stream_out = spark_dggs.stream_points_to_cells(
         raw,
         [9],
@@ -511,7 +532,7 @@ def test_stream_points_to_cells_incremental_compaction_many_triggers(sedona, tmp
     )
     _run()
 
-    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
     assert got.keys() == want.keys()
     for k, exp in want.items():
         for stat, val in exp.items():
@@ -554,7 +575,8 @@ def _legacy_merge_stateful(index_col: str, state_col: str):
     return merge
 
 
-def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(sedona, tmp_path):
+@requires_spark4
+def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(spark, tmp_path):
     """A checkpoint written before state was compacted (a list of per-trigger blobs) must
     resume: the state schema is unchanged, and its blobs are read both by the next update
     of a window and by a window that closes without another point."""
@@ -579,7 +601,7 @@ def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(sedona,
 
     in_dir, out_dir, ckpt_dir = tmp_path / "in", tmp_path / "out", tmp_path / "ckpt"
     in_dir.mkdir()
-    raw = sedona.readStream.schema(_PING_DDL).json(str(in_dir))
+    raw = spark.readStream.schema(_PING_DDL).json(str(in_dir))
 
     def run(frame):
         frame.writeStream.format("parquet").option("path", str(out_dir)).option(
@@ -613,7 +635,7 @@ def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(sedona,
     (in_dir / "b4.ndjson").write_text(json.dumps(closing) + "\n")
     run(upgraded)
 
-    got = _rows_by_key(sedona.read.parquet(str(out_dir)).collect(), cols)
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
     assert got.keys() == want.keys()
     for k, exp in want.items():
         for stat, val in exp.items():

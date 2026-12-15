@@ -396,6 +396,19 @@ def _require_pyspark_sql() -> None:
         ) from exc
 
 
+def _require_stateful_streaming() -> None:
+    import pyspark
+
+    major = int(pyspark.__version__.split(".")[0])
+    if major < 4:
+        raise RuntimeError(
+            "dggs_stream.spark.stream_points_to_cells needs PySpark 4.0 or later, not "
+            f"{pyspark.__version__}: PySpark 3.5's applyInPandasWithState fails on a "
+            "micro-batch with more than one row for a key. On Spark 3.5, use "
+            "points_to_partials with writeStream.foreachBatch and merge_windowed_partials."
+        )
+
+
 _PUSHDOWN_CONF = "spark.sql.python.filterPushdown.enabled"
 
 
@@ -1119,10 +1132,13 @@ def stream_points_to_cells(
     `applyInPandasWithState` (`GroupStateTimeout.EventTimeTimeout`), so state stays
     O(distinct cells) across triggers regardless of micro-batch count. Once the
     watermark passes `window_start + window_ms`, the single compacted state per shard is
-    finalized and emitted via `dggs_stream.merge_partials`. Works on Spark 3.5+ and 4.0+;
-    call `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
+    finalized and emitted via `dggs_stream.merge_partials`. Needs Spark 4.0+: PySpark
+    3.5's `applyInPandasWithState` reads a micro-batch's row offsets as floats once a key
+    has more than one row in it, and fails. The other point functions work on Spark 3.5.
+    Call `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
     """
     _require_pyspark_sql()
+    _require_stateful_streaming()
     from pyspark.sql.streaming.state import GroupStateTimeout
 
     if not df.isStreaming:
