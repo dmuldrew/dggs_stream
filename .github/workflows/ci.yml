@@ -678,10 +678,13 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
 
-      - name: Rust Cache
+      # Also caches Maven's local repository: downloading every plugin and dependency from
+      # Maven Central on each run got the job rate-limited (HTTP 429).
+      - name: Rust and Maven cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: flink-java
+          cache-directories: ~/.m2/repository
 
       - name: Build the Python cdylib
         run: cargo build --locked --profile ci-test -p dggs-stream-python --lib
@@ -698,7 +701,11 @@ jobs:
           java -version
           mvn -version
           ./examples/flink-java/native/build.sh "$DGGS_FLINK_JNI_LIB"
-          mvn -B -f examples/flink-java/pom.xml test
+          # Maven retries a 429 3 times over 30 s by default; give Central longer.
+          mvn -B -f examples/flink-java/pom.xml \
+            -Daether.connector.http.retryHandler.count=6 \
+            -Daether.connector.http.retryHandler.interval=10000 \
+            test
 
   # dggs-stream-sedona is a standalone workspace (DataFusion pinned to SedonaDB's version, plus
   # its Python bindings), so the --workspace jobs above never see it. The `sedona-e2e` suite is left to manual runs:

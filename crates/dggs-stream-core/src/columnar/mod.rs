@@ -28,8 +28,10 @@ use crate::raster::mosaic::MosaicReader;
 
 pub use arrow_c::{ArrowArray, ArrowArrayStream, ArrowSchema, ArrowStreamBatches};
 pub use partitioned::{
-    merge_partial_batches, merge_partial_batches_for, partitioned_output_schema,
-    with_partial_state_field, PartialScanKind, PartitionedBatchReader, PARTIAL_STATE_COLUMN,
+    compact_partial_batches_for, compact_partial_stream, merge_partial_batches,
+    merge_partial_batches_for, merge_partial_stream, partial_state_schema,
+    partitioned_output_schema, with_partial_state_field, PartialScanKind, PartitionedBatchReader,
+    PARTIAL_STATE_COLUMN,
 };
 
 /// Columnar data types corresponding to Apache Arrow physical types.

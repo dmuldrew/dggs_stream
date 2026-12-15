@@ -101,6 +101,7 @@ _STR_OPTIONS = (
 _BOOL_OPTIONS = (
     "ground_area",
     "categorical",
+    "partial",
     "overlay_weighted",
     "mass_preserve",
     "scale_offset",

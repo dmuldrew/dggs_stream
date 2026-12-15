@@ -220,6 +220,9 @@ pub(crate) struct PyScanOptions {
     /// `categorical`: the merge's explicit kind (true or false); absent is inferred. Scans
     /// take `categorical` as a C argument, and a value here must agree with it.
     pub(crate) categorical: Option<bool>,
+    /// Merge-only: compact partial states back into `(resolution, <grid>_index, partial_state)`
+    /// without finalizing or applying filters.
+    pub(crate) partial: Option<bool>,
     band: Option<i64>,
     pub(crate) bands: Option<Vec<usize>>,
     sampling: Option<String>,
@@ -373,6 +376,7 @@ fn apply_scan_options(cfg: &mut PyScanConfig, options: Option<&str>) -> Result<(
             .transpose()?;
     }
     cfg.scale_offset = opts.scale_offset.unwrap_or(true);
+    cfg.partial = opts.partial.unwrap_or(false);
     cfg.band = band_option("band", opts.band, 1)?;
     if let Some(name) = &opts.sampling {
         cfg.sampling = SamplingPattern::parse(name)?;
@@ -557,6 +561,12 @@ pub(crate) unsafe fn build_py_scan_config_v2(
             limit,
         )?;
         apply_scan_options(&mut cfg, options.as_deref())?;
+        if cfg.partial {
+            return Err(DggsStreamError::InvalidParameter(
+                "partial applies to merge_partials only; use partition for partitioned raster scans"
+                    .into(),
+            ));
+        }
         Ok(cfg)
     }
 }
