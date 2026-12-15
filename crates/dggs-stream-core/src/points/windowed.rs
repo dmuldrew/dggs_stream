@@ -567,6 +567,7 @@ mod tests {
     use super::*;
     use crate::grid::GridKind;
     use crate::points::{LAT_COLUMN, LON_COLUMN, TIME_COLUMN, VALUE_COLUMN};
+    use crate::source::UNBOUNDED_LATENESS;
     use crate::source::{PointBatches, PointOrder};
     use std::cell::Cell;
     use std::rc::Rc;
@@ -661,7 +662,10 @@ mod tests {
         windows: EventTimeWindows,
     ) -> (Cells, u64, u64) {
         let batches: Vec<_> = rows.chunks(chunk).map(batch).collect();
-        let mut source = EventTimeBatches::new(batches.into_iter(), windows);
+        // These compare the drops with a reference, so they accept any number of them.
+        let mut source = EventTimeBatches::new(batches.into_iter(), windows)
+            .with_max_late_fraction(1.0)
+            .unwrap();
         let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
         let mut out = Vec::new();
         aggregator
@@ -684,7 +688,7 @@ mod tests {
         let mut dropped = 0;
         for &row in rows {
             let t = row.2.unwrap();
-            let watermark = latest.map(|l| l - windows.allowed_lateness);
+            let watermark = latest.map(|l| l.saturating_sub(windows.allowed_lateness));
             let open: Vec<i64> = windows
                 .starts_of(t)
                 .filter(|&s| watermark.is_none_or(|w| windows.end_of(s) > w))
@@ -1256,5 +1260,157 @@ mod tests {
         assert!(err.contains("'time'"), "{err}");
         assert!(EventTimeWindows::new(0, 0).is_err());
         assert!(EventTimeWindows::new(10, -1).is_err());
+    }
+
+    #[test]
+    fn mostly_late_input_fails_at_its_end() {
+        // Shuffled times: with no lateness, most points arrive after their window closed.
+        let mut rows = pings(400, 0);
+        rows.reverse();
+        let windows = EventTimeWindows::new(60, 0).unwrap();
+        let batches: Vec<_> = rows.chunks(32).map(batch).collect();
+        let mut source = EventTimeBatches::new(batches.into_iter(), windows);
+        let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+        let err = aggregator.run(&mut source, None, |_| Ok(())).unwrap_err();
+        let message = err.to_string();
+        assert!(source.late() * 2 > 400, "{} late", source.late());
+        assert!(message.contains("max_late_fraction"), "{message}");
+        assert!(message.contains("unbounded"), "{message}");
+
+        // Accepting the drops, the same run ends normally.
+        let batches: Vec<_> = rows.chunks(32).map(batch).collect();
+        let mut source = EventTimeBatches::new(batches.into_iter(), windows)
+            .with_max_late_fraction(1.0)
+            .unwrap();
+        let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+        aggregator.run(&mut source, None, |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn late_points_up_to_the_fraction_are_accepted() {
+        let at = |t: i64| (-122.4, 37.7, Some(t), 1.0);
+        let windows = EventTimeWindows::new(10, 0).unwrap();
+        // 100 closes window 0, so the two points at 5 after it are late: 2 of 4.
+        let rows = [at(1), at(100), at(5), at(5)];
+        let run_with = |fraction: f64| {
+            let batches: Vec<_> = rows.chunks(1).map(batch).collect();
+            let mut source = EventTimeBatches::new(batches.into_iter(), windows)
+                .with_max_late_fraction(fraction)
+                .unwrap();
+            let mut aggregator = WindowedPointAggregator::new(config(), windows).unwrap();
+            let result = aggregator.run(&mut source, None, |_| Ok(()));
+            (result.is_ok(), source.late())
+        };
+        assert_eq!(run_with(0.5), (true, 2), "exactly half is allowed");
+        assert_eq!(run_with(0.4), (false, 2));
+        assert_eq!(run_with(0.0), (false, 2));
+        assert!(EventTimeBatches::new(std::iter::empty(), windows)
+            .with_max_late_fraction(1.5)
+            .is_err());
+        assert!(EventTimeBatches::new(std::iter::empty(), windows)
+            .with_max_late_fraction(f64::NAN)
+            .is_err());
+    }
+
+    #[test]
+    fn unbounded_lateness_keeps_every_window_open_until_the_end() {
+        let rows = pings(400, 0);
+        let mut shuffled = rows.clone();
+        shuffled.reverse();
+        shuffled.rotate_left(137);
+        for windows in [
+            EventTimeWindows::new(60, UNBOUNDED_LATENESS).unwrap(),
+            EventTimeWindows::sliding(60, 20, UNBOUNDED_LATENESS).unwrap(),
+            EventTimeWindows::session(15, UNBOUNDED_LATENESS).unwrap(),
+        ] {
+            let (in_order, late, _) = run(&rows, 32, windows);
+            let (out_of_order, late_shuffled, _) = run(&shuffled, 32, windows);
+            assert_eq!((late, late_shuffled), (0, 0), "{windows:?}");
+            assert_close(&out_of_order, &in_order);
+            assert!(!in_order.is_empty());
+        }
+    }
+
+    #[test]
+    fn unbounded_lateness_keeps_windows_open_across_any_span_of_time() {
+        // Nanosecond times more than i64::MAX apart: 2026, then 1700, then 2026 again.
+        // `latest - i64::MAX` would close 1700's window before its point arrived.
+        const DAY: i64 = 86_400 * 1_000_000_000;
+        let (y2026, y1700) = (
+            1_767_225_600 * 1_000_000_000,
+            -8_520_336_000 * 1_000_000_000,
+        );
+        let rows = [
+            (2.35, 48.85, Some(y2026), 1.0),
+            (2.35, 48.85, Some(y1700), 2.0),
+            (2.35, 48.85, Some(y2026 + 1), 3.0),
+        ];
+        let windows = EventTimeWindows::new(DAY, UNBOUNDED_LATENESS).unwrap();
+        let (cells, late, _) = run(&rows, 1, windows);
+        assert_eq!(late, 0);
+        let starts: std::collections::BTreeSet<i64> = cells.keys().map(|k| k.0).collect();
+        assert_eq!(starts.into_iter().collect::<Vec<_>>(), vec![y1700, y2026]);
+    }
+
+    #[test]
+    fn unbounded_lateness_does_not_cut_a_chunk_per_window() {
+        // One point per window, in time order: a finite lateness ends a chunk at each new
+        // window so closed windows drain; an unbounded one has nothing to drain.
+        let rows: Vec<_> = (0..200).map(|k| (2.35, 48.85, Some(k * 10), 1.0)).collect();
+        let chunks = |lateness| {
+            let windows = EventTimeWindows::new(10, lateness).unwrap();
+            let mut source = EventTimeBatches::new(std::iter::once(batch(&rows)), windows);
+            source.limit_window_chunks(1024);
+            let mut chunks = 0;
+            while source.next_chunk().unwrap().is_some() {
+                chunks += 1;
+            }
+            chunks
+        };
+        assert_eq!(chunks(0), 200);
+        assert_eq!(chunks(UNBOUNDED_LATENESS), 1);
+    }
+
+    /// Spilled windows, all open until the input ends, hold no file open each.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spilled_windows_do_not_each_hold_a_file_open() {
+        let open_files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        // 300 one-tick windows of 400 distinct resolution-14 cells: each window's cells
+        // outgrow its share of a small budget and spill.
+        let rows: Vec<_> = (0..120_000)
+            .map(|i| {
+                let (window, k) = (i64::from(i) / 400, f64::from(i % 400));
+                (
+                    2.0 + k * 0.001,
+                    48.0 + window as f64 * 0.001,
+                    Some(window),
+                    1.0,
+                )
+            })
+            .collect();
+        let windows = EventTimeWindows::new(1, UNBOUNDED_LATENESS).unwrap();
+        let mut source = EventTimeBatches::new(rows.chunks(4000).map(batch), windows);
+        let mut cfg = PointsConfig::new(GridKind::H3, vec![14]);
+        cfg.aggregation_budget_bytes = 64 * 1024;
+        let before = open_files();
+        let mut agg = WindowedPointAggregator::new(cfg, windows).unwrap();
+        // The first batch comes once the whole input has been read.
+        let mut total = agg
+            .next_output(&mut source, None)
+            .unwrap()
+            .unwrap()
+            .num_rows;
+        assert!(agg.spill_run_count() >= 300, "{}", agg.spill_run_count());
+        let during = open_files();
+        assert!(
+            during < before + 100,
+            "{before} files open before, {during} during"
+        );
+        while let Some(b) = agg.next_output(&mut source, None).unwrap() {
+            total += b.num_rows;
+        }
+        assert_eq!(total, rows.len());
+        assert_eq!(agg.windows_emitted(), 300);
     }
 }

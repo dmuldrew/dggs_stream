@@ -492,6 +492,7 @@ points_to_cells(
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000, stream=False, partial=False, aggregation_budget_mb=None,
     time=None, window=None, allowed_lateness=None, slide=None, session_gap=None,
+    max_late_fraction=None,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -519,7 +520,8 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `stream` | `True` returns a [`PointCellsReader`](#pointcellsreader) that reads `points` only as its batches are asked for |
 | `partial` | `True` adds a `partial_state` column of mergeable cell states, for [`merge_partials`](#merging-partial-runs). `min_count` then belongs to the merge, and `columns` must keep the index and `resolution` |
 | `aggregation_budget_mb` | Memory for open cells, in MiB (default 64, as for raster scans). Past half of it, the largest resolution's cells are written to a sorted run on disk and merged back at the end |
-| `time`, `window`, `allowed_lateness` | Aggregate per tumbling event-time window ([below](#event-time-windows)): `time` names a timestamp or integer column, `window` is the window length and `allowed_lateness` how far the watermark trails the latest time read (seconds for timestamps, else the time column's units; lateness defaults to 0) |
+| `time`, `window`, `allowed_lateness` | Aggregate per tumbling event-time window ([below](#event-time-windows)): `time` names a timestamp or integer column, `window` is the window length and `allowed_lateness` how far the watermark trails the latest time read (seconds for timestamps, else the time column's units; lateness defaults to 0, and `math.inf` keeps every window open until the input ends) |
+| `max_late_fraction` | With windows: raise once the input ends if more than this fraction of the timed points were late (default 0.5; 1 accepts any number). See [late points](#event-time-windows) |
 | `slide`, `session_gap` | `slide` (at most `window`) makes the windows [slide](#sliding-windows); `session_gap`, in place of `window`, aggregates per [session of each cell](#session-windows). Same units as `window` |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
@@ -572,6 +574,15 @@ aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` f
   counted under `late_points` (schema metadata, and on the reader). Lateness is judged
   point by point in input order, so the result does not depend on `batch_size` or on how
   a stream is batched. A null time skips the point (`skipped_points`).
+- **Input far from time order.** If more than `max_late_fraction` of the timed points
+  (default 0.5) turn out late, the scan raises once the input ends instead of returning
+  windows that miss most of it; windows already streamed out stay out. Pass 1 to accept
+  any number of drops.
+- **Historical data in no time order.** `allowed_lateness=math.inf` keeps every window
+  open until the input ends, so no point is late and each window holds all of its points,
+  whatever their order. Each window then spills past its share of `aggregation_budget_mb`;
+  on 1M shuffled pings this took 1.2–1.5× as long as a finite lateness covering the same
+  disorder, so use one if you know how far out of order the input can be.
 - **Output.** `window_start` and `window_end` (int64 for integer times, or the input timestamp type
   including its unit and time zone) come before the usual columns. Windows come out in time
   order, each sorted by resolution and cell id; `windows` in the metadata counts them.
