@@ -734,3 +734,93 @@ fn merge_flags_given_as_false_are_authoritative() {
     let msg = unsafe { take_err(err) }.unwrap();
     assert!(msg.contains("given twice"), "{msg}");
 }
+
+#[test]
+fn merge_with_partial_true_compacts_states_and_rejects_final_options() {
+    use dggs_stream_core::aggregator::accumulator::ContinuousAccumulator;
+    use dggs_stream_core::aggregator::multi_horizon::encode_partial_state;
+    use dggs_stream_core::columnar::PARTIAL_STATE_COLUMN;
+
+    let mut a1 = ContinuousAccumulator::with_quantiles();
+    a1.update_weighted(10.0, 1.0);
+    a1.update_weighted(20.0, 2.0);
+    let mut a2 = ContinuousAccumulator::with_quantiles();
+    a2.update_weighted(30.0, 3.0);
+    let mut a3 = ContinuousAccumulator::with_quantiles();
+    a3.update_weighted(40.0, 1.5);
+
+    let cell = 0x8928308280fffff_u64;
+    let batch = |state: Vec<u8>| {
+        RecordBatch::try_new(
+            key_schema(),
+            vec![
+                ColumnArray::UInt8 {
+                    values: vec![9],
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: vec![cell],
+                    validity: None,
+                },
+                ColumnArray::Binary {
+                    values: vec![state],
+                    validity: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+
+    let b1 = batch(encode_partial_state(&a1));
+    let b2 = batch(encode_partial_state(&a2));
+    let b3 = batch(encode_partial_state(&a3));
+
+    let compacted =
+        merge_with_options(vec![b1.clone(), b2.clone()], r#"{"partial":true}"#).unwrap();
+    assert_eq!(compacted.len(), 1);
+    assert_eq!(compacted[0].num_rows, 1);
+    let col_names: Vec<_> = compacted[0]
+        .schema
+        .fields
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(col_names, ["resolution", "h3_index", PARTIAL_STATE_COLUMN]);
+
+    let two_stage = merge_with_options(
+        vec![compacted[0].clone(), b3.clone()],
+        r#"{"quantiles":"p50,p90"}"#,
+    )
+    .unwrap();
+    let one_stage =
+        merge_with_options(vec![b1.clone(), b2, b3], r#"{"quantiles":"p50,p90"}"#).unwrap();
+    assert_eq!(two_stage[0].columns, one_stage[0].columns);
+
+    // Reject finalization-only options when partial=true.
+    for bad_opts in [
+        r#"{"partial":true,"min_count":2}"#,
+        r#"{"partial":true,"min_mean":1.0}"#,
+        r#"{"partial":true,"max_mean":5.0}"#,
+        r#"{"partial":true,"min_majority_fraction":0.5}"#,
+        r#"{"partial":true,"decimals":2}"#,
+        r#"{"partial":true,"nodata_policy":"emit"}"#,
+    ] {
+        assert!(
+            merge_with_options(vec![b1.clone()], bad_opts).is_err(),
+            "{bad_opts}"
+        );
+    }
+
+    let mut input = ArrowArrayStream::from_iterator(key_schema(), vec![b1].into_iter().map(Ok));
+    let cols = CString::new("h3_index,mean").unwrap();
+    let options = CString::new(r#"{"partial":true}"#).unwrap();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: valid stream moved out; C strings are NUL-terminated.
+    let out = unsafe {
+        dggs_stream_py_merge_partials_v2(&mut input, 0, cols.as_ptr(), options.as_ptr(), &mut err)
+    };
+    assert!(out.is_null());
+    // SAFETY: `err` was set by the library.
+    let msg = unsafe { take_err(err) }.unwrap();
+    assert!(msg.contains("columns"), "{msg}");
+}

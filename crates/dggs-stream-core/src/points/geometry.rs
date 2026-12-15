@@ -28,6 +28,75 @@ type FloatColumn<'a> = (Cow<'a, [f64]>, Option<&'a [bool]>);
 /// `window_shares` shares (see [`PointAggregator::push_geometries`]).
 const WINDOW_GEOMETRIES: usize = 1024;
 
+/// Indexes items `0..n` with `index`, in parallel when `parallel`, and passes their
+/// results to `apply` in input order, a run of consecutive items at a time. Returns the
+/// most results (summed lengths) held at once.
+///
+/// Results are held until every earlier item's are ready, so their total is bounded: no
+/// item is started once `window_shares` are held, except the first not yet applied, which
+/// keeps every window moving. At most `window_shares` plus one item a thread are held,
+/// however the items' sizes vary. Items finished out of order wait for the next window
+/// rather than being indexed again. Windows are also sized from the last one's mean
+/// ([`window_geometries`]), so that the bound rarely stops a window early.
+fn index_in_windows<T: Send, S: Default + Send>(
+    n: usize,
+    window_shares: usize,
+    parallel: bool,
+    index: impl Fn(&mut S, usize) -> Result<Vec<T>> + Sync,
+    mut apply: impl FnMut(&[Vec<T>]) -> Result<()>,
+) -> Result<usize> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let threads = if parallel {
+        rayon::current_num_threads()
+    } else {
+        1
+    };
+    // Results of items `start..`, in order: `None` until indexed.
+    let mut pending: Vec<Option<Vec<T>>> = Vec::new();
+    let (mut start, mut held, mut peak) = (0, 0, 0);
+    let mut per_item = None;
+    while start < n {
+        let window = window_geometries(window_shares, per_item, threads);
+        let end = (start + window).min(n).max(start + pending.len());
+        pending.resize_with(end - start, || None);
+        let queued = AtomicUsize::new(held);
+        let fill = |scratch: &mut S, (k, slot): (usize, &mut Option<Vec<T>>)| -> Result<()> {
+            if slot.is_some() || (k > 0 && queued.load(Relaxed) >= window_shares) {
+                return Ok(());
+            }
+            let result = index(scratch, start + k)?;
+            queued.fetch_add(result.len(), Relaxed);
+            *slot = Some(result);
+            Ok(())
+        };
+        if parallel {
+            pending
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each_init(S::default, fill)?;
+        } else {
+            let mut scratch = S::default();
+            for item in pending.iter_mut().enumerate() {
+                fill(&mut scratch, item)?;
+            }
+        }
+        peak = peak.max(queued.into_inner());
+        // The first item is always indexed, so at least one is ready.
+        let ready = pending.iter().take_while(|r| r.is_some()).count();
+        let chunks: Vec<Vec<T>> = pending
+            .drain(..ready)
+            .map(Option::unwrap_or_default)
+            .collect();
+        let applied: usize = chunks.iter().map(Vec::len).sum();
+        held = pending.iter().flatten().map(Vec::len).sum();
+        per_item = Some(applied as f64 / ready as f64);
+        apply(&chunks)?;
+        start += ready;
+    }
+    Ok(peak)
+}
+
 /// The polygons to index in the next window: enough for about `window_shares` shares at
 /// `per_polygon` shares each (the last window's mean; `None` before any), at least one
 /// per thread, and at most [`WINDOW_GEOMETRIES`].
@@ -224,66 +293,39 @@ impl PointAggregator {
         let (grid, resolutions) = (self.config.grid, self.resolutions.clone());
         let resolutions = &resolutions;
         let parallel = rayon::current_thread_index().is_none() && n > 1;
-        let threads = if parallel {
-            rayon::current_num_threads()
-        } else {
-            1
+        let index = |scratch: &mut (Scratch, Vec<CellShare>), i: usize| -> Result<Vec<Share>> {
+            let mut shares = Vec::new();
+            if !valid(i) {
+                return Ok(shares);
+            }
+            let Some(polygon) = polygon(i)? else {
+                return Ok(shares);
+            };
+            let (scratch, cells) = scratch;
+            for (slot, &res) in resolutions.iter().enumerate() {
+                match polygon_shares_into(grid, res, &polygon, scratch, cells) {
+                    Ok(()) => {}
+                    Err(PolygonToCellsError::InvalidGeometry(_)) => return Ok(Vec::new()),
+                    Err(err) => {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "polygon {i} at resolution {res}: {err}"
+                        )))
+                    }
+                }
+                shares.extend(cells.iter().map(|c| Share {
+                    point: i,
+                    slot,
+                    cell: c.cell,
+                    fraction: weight_by.of(c),
+                }));
+            }
+            Ok(shares)
         };
         let mut placed = 0u64;
-        let mut start = 0;
-        // Shares per polygon in the last window, sizing the next to about `window_shares`
-        // shares: a polygon's shares are only known once indexed, and a window's are all
-        // held until they are applied. They are applied in input order, so results do not
-        // depend on the window's size.
-        let mut per_polygon = None;
-        while start < n {
-            let window = window_geometries(self.window_shares, per_polygon, threads);
-            let end = (start + window).min(n);
-            let index = |scratch: &mut (Scratch, Vec<CellShare>), i: usize| -> Result<Vec<Share>> {
-                let mut shares = Vec::new();
-                if !valid(i) {
-                    return Ok(shares);
-                }
-                let Some(polygon) = polygon(i)? else {
-                    return Ok(shares);
-                };
-                let (scratch, cells) = scratch;
-                for (slot, &res) in resolutions.iter().enumerate() {
-                    match polygon_shares_into(grid, res, &polygon, scratch, cells) {
-                        Ok(()) => {}
-                        Err(PolygonToCellsError::InvalidGeometry(_)) => return Ok(Vec::new()),
-                        Err(err) => {
-                            return Err(DggsStreamError::InvalidParameter(format!(
-                                "polygon {i} at resolution {res}: {err}"
-                            )))
-                        }
-                    }
-                    shares.extend(cells.iter().map(|c| Share {
-                        point: i,
-                        slot,
-                        cell: c.cell,
-                        fraction: weight_by.of(c),
-                    }));
-                }
-                Ok(shares)
-            };
-            let chunks: Vec<Vec<Share>> = if parallel {
-                (start..end)
-                    .into_par_iter()
-                    .map_init(Default::default, index)
-                    .collect::<Result<_>>()?
-            } else {
-                let mut scratch = Default::default();
-                (start..end)
-                    .map(|i| index(&mut scratch, i))
-                    .collect::<Result<_>>()?
-            };
-            placed += super::placed_points(&points, &chunks);
-            let shares: usize = chunks.iter().map(Vec::len).sum();
-            per_polygon = Some(shares as f64 / (end - start) as f64);
-            self.apply_shares(&points, chunks.iter().flatten())?;
-            start = end;
-        }
+        index_in_windows(n, self.window_shares, parallel, index, |chunks| {
+            placed += super::placed_points(&points, chunks);
+            self.apply_shares(&points, chunks.iter().flatten())
+        })?;
         self.points += placed;
         self.skipped += n as u64 - placed;
         self.peak_open = self.peak_open.max(self.cell_count());
@@ -462,6 +504,67 @@ mod tests {
         assert_eq!(window_geometries(1 << 20, Some(1e9), 4), 4);
         assert_eq!(window_geometries(1024, Some(0.0), 0), 1024);
         assert_eq!(window_geometries(1, Some(1e9), 0), 1);
+    }
+
+    #[test]
+    fn held_shares_are_bounded_however_polygon_sizes_vary() {
+        // Small polygons size the windows large; then a run of footprints each holding a
+        // fifth of the budget arrives (issue #417). Before the bound, the window sized by
+        // the small polygons queued all of them at once.
+        let budget = 10_000;
+        let mut sizes = vec![2usize; 3000];
+        sizes.extend(std::iter::repeat_n(budget / 5, 600));
+        sizes.extend(std::iter::repeat_n(3, 500));
+        let largest = budget / 5;
+        for parallel in [false, true] {
+            let threads = if parallel {
+                rayon::current_num_threads()
+            } else {
+                1
+            };
+            let mut order = Vec::new();
+            let peak = index_in_windows(
+                sizes.len(),
+                budget,
+                parallel,
+                |_: &mut (), i| Ok(vec![i; sizes[i]]),
+                |chunks| {
+                    order.extend(chunks.iter().flatten().copied());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(
+                peak <= budget + threads * largest,
+                "parallel {parallel}: held {peak} shares, bound {}",
+                budget + threads * largest
+            );
+            // Every item's results, once each, in input order.
+            let want: Vec<usize> = sizes
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &k)| std::iter::repeat_n(i, k))
+                .collect();
+            assert_eq!(order, want, "parallel {parallel}");
+        }
+    }
+
+    #[test]
+    fn an_item_larger_than_the_budget_still_progresses() {
+        let sizes = [50usize, 5, 50, 50, 1];
+        let mut applied = 0;
+        index_in_windows(
+            sizes.len(),
+            10,
+            false,
+            |_: &mut (), i| Ok(vec![0u8; sizes[i]]),
+            |chunks| {
+                applied += chunks.len();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(applied, sizes.len());
     }
 
     #[test]

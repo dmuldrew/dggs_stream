@@ -647,6 +647,22 @@ jobs:
           run_suite min "polars==1.0.*" "pyarrow==14.*" "numpy<2"
           run_suite io-source-min "polars==1.4.*" "pyarrow==14.*" "numpy<2"
 
+      # The Structured Streaming point functions of dggs_stream.spark on PySpark 3.5 (Java 17,
+      # preinstalled on the runner); the sedona-spark job runs the same suite on Spark 4.0.
+      # stream_points_to_cells needs Spark 4.0, so on 3.5 its tests check that it refuses.
+      - name: Run Spark 3.5 streaming tests
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+          PYTHONPATH: ${{ github.workspace }}/crates/dggs-stream-python/python
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          python -m venv .venv-spark35
+          .venv-spark35/bin/python -m pip install --upgrade pip
+          .venv-spark35/bin/python -m pip install pytest "pyspark==3.5.*" pandas pyarrow numpy
+          .venv-spark35/bin/python -m pip list | grep -iE '^(pyspark|pandas|pyarrow|numpy) '
+          PYSPARK_PYTHON="$PWD/.venv-spark35/bin/python" \
+            .venv-spark35/bin/python -m pytest crates/dggs-stream-python/tests/spark_streaming -ra -p no:cacheprovider
+
       - name: Set up Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -678,10 +694,13 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
 
-      - name: Rust Cache
+      # Also caches Maven's local repository: downloading every plugin and dependency from
+      # Maven Central on each run got the job rate-limited (HTTP 429).
+      - name: Rust and Maven cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: flink-java
+          cache-directories: ~/.m2/repository
 
       - name: Build the Python cdylib
         run: cargo build --locked --profile ci-test -p dggs-stream-python --lib
@@ -698,7 +717,11 @@ jobs:
           java -version
           mvn -version
           ./examples/flink-java/native/build.sh "$DGGS_FLINK_JNI_LIB"
-          mvn -B -f examples/flink-java/pom.xml test
+          # Maven retries a 429 3 times over 30 s by default; give Central longer.
+          mvn -B -f examples/flink-java/pom.xml \
+            -Daether.connector.http.retryHandler.count=6 \
+            -Daether.connector.http.retryHandler.interval=10000 \
+            test
 
   # dggs-stream-sedona is a standalone workspace (DataFusion pinned to SedonaDB's version, plus
   # its Python bindings), so the --workspace jobs above never see it. The `sedona-e2e` suite is left to manual runs:
@@ -778,14 +801,16 @@ jobs:
           cache-from: type=gha,scope=sedona-spark
           cache-to: type=gha,mode=max,scope=sedona-spark
 
-      # Run both the image's Spark 4.0 demo suite and the Spark 4.1 filter-pushdown
-      # suite in a single container so pytest is installed once.
+      # Run the image's Spark 4.0 demo suite, the Structured Streaming suite (also run on
+      # Spark 3.5 in python-pytest) and the Spark 4.1 filter-pushdown suite in a single
+      # container so pytest is installed once.
       - name: Run the Spark 4.0 and 4.1 tests
         run: |
           docker run --rm -e SPARK_MASTER=local[2] -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$PWD:/repo:ro" dggs_stream-sedona:ci sh -c \
             "pip3 install --no-cache-dir --break-system-packages pytest \
              && python3 -m pytest -v -p no:cacheprovider /opt/dggs_stream/examples/tests \
+             && python3 -m pytest -v -p no:cacheprovider /repo/crates/dggs-stream-python/tests/spark_streaming \
              && pip3 install --no-cache-dir --break-system-packages --target /tmp/ps41 'pyspark==4.1.*' \
              && env -u SPARK_HOME PYTHONPATH=/tmp/ps41 \
                 python3 -m pytest -v -p no:cacheprovider /repo/crates/dggs-stream-python/tests/spark"
