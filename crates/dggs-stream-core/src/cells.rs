@@ -52,6 +52,50 @@ enum FinalCells<A> {
     Disk(RunReader<A>),
 }
 
+/// Updates to the slots of one bin (see [`CellStore::writer`]).
+pub(crate) struct BinWriter<'a, A: SpillAccumulator> {
+    slots: &'a mut VecDeque<Slot<A>>,
+    active: &'a mut usize,
+    map_bytes: &'a mut usize,
+    keyed: bool,
+    windowed: bool,
+}
+
+impl<A: SpillAccumulator> BinWriter<'_, A> {
+    /// Update the accumulator of `cell` in resolution slot `res` with `update`, creating
+    /// it with `new` if absent. Returns whether the cell is new and needs a key
+    /// ([`CellStore::push_key`]).
+    pub(crate) fn update(
+        &mut self,
+        res: usize,
+        cell: u64,
+        new: impl FnOnce() -> A,
+        update: impl FnOnce(&mut A),
+    ) -> bool {
+        let slot = &mut self.slots[res];
+        let map = slot.map.get_or_insert_with(|| {
+            let mut map = Box::<ShardedResolutionMap<A>>::default();
+            map.set_eviction_enabled(self.keyed && !slot.spills.has_spilled());
+            if self.windowed {
+                *self.map_bytes += map.shard_storage_bytes();
+            }
+            map
+        });
+        let before = map.estimated_bytes();
+        let active = &mut *self.active;
+        let needs_key = map.update_deferred(
+            cell,
+            || {
+                *active += 1;
+                new()
+            },
+            update,
+        );
+        *self.map_bytes = *self.map_bytes - before + map.estimated_bytes();
+        needs_key
+    }
+}
+
 /// Open cells per (bin, resolution) slot under one budget, and completed cells not yet
 /// taken (see the module docs).
 pub(crate) struct CellStore<A: SpillAccumulator> {
@@ -156,6 +200,7 @@ impl<A: SpillAccumulator> CellStore<A> {
     /// Update the accumulator of `cell` in the slot of `bin` and resolution slot `res`
     /// with `update`, creating it with `new` if absent. Returns whether the cell is new and
     /// needs a key ([`Self::push_key`]).
+    #[cfg(test)]
     pub(crate) fn update(
         &mut self,
         bin: Bin,
@@ -164,42 +209,32 @@ impl<A: SpillAccumulator> CellStore<A> {
         new: impl FnOnce() -> A,
         update: impl FnOnce(&mut A),
     ) -> bool {
-        let (keyed, limit, directory) = (self.keyed, self.accumulator_limit, &self.directory);
+        self.writer(bin).update(res, cell, new, update)
+    }
+
+    /// A writer for the slots of `bin`, created if absent: updates many cells of one bin
+    /// with one lookup.
+    pub(crate) fn writer(&mut self, bin: Bin) -> BinWriter<'_, A> {
+        let (limit, directory, windowed) = (self.accumulator_limit, &self.directory, self.windowed);
+        let resolutions = self.resolutions;
         let slots = self.slots.entry(bin).or_insert_with(|| {
-            (0..self.resolutions)
+            (0..resolutions)
                 .map(|_| Slot {
                     map: None,
                     spills: SpillRuns::new(
                         limit,
-                        if self.windowed {
-                            None
-                        } else {
-                            directory.as_deref()
-                        },
+                        if windowed { None } else { directory.as_deref() },
                     ),
                 })
                 .collect()
         });
-        let slot = &mut slots[res];
-        let map = slot.map.get_or_insert_with(|| {
-            let mut map = Box::<ShardedResolutionMap<A>>::default();
-            map.set_eviction_enabled(keyed && !slot.spills.has_spilled());
-            if self.windowed {
-                self.map_bytes += map.shard_storage_bytes();
-            }
-            map
-        });
-        let before = map.estimated_bytes();
-        let needs_key = map.update_deferred(
-            cell,
-            || {
-                self.active += 1;
-                new()
-            },
-            update,
-        );
-        self.map_bytes = self.map_bytes - before + map.estimated_bytes();
-        needs_key
+        BinWriter {
+            slots,
+            active: &mut self.active,
+            map_bytes: &mut self.map_bytes,
+            keyed: self.keyed,
+            windowed,
+        }
     }
 
     /// Give a new cell of the slot (`bin`, `res`) its completion `keys`. Ignored when the
