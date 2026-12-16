@@ -25,6 +25,124 @@ use super::sharded_map::AccumulatorMerge;
 use super::spill::table_bytes;
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
 
+/// Which complete sibling groups compaction (`compact_children`) replaces by their parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompactionRule {
+    /// Every complete group, as one parent row whose statistics merge the children's
+    /// (`compact = true`). The children's own values are not kept.
+    #[default]
+    Merge,
+    /// Only complete groups whose children all hold one and the same value (continuous
+    /// cells whose every sample has that value; categorical cells of that single class;
+    /// every band, for multi-band scans) (`compact = 'identical'`). Each child's
+    /// value-based statistics (mean, min, max, zero spread, quantiles, majority class)
+    /// equal the parent's, so only the per-child `count` and `sum` are folded together.
+    ///
+    /// With a `compaction_tolerance`, continuous groups whose values all lie within it of
+    /// each other compact too: each child's mean, min and max are then within the
+    /// tolerance of the parent's.
+    Identical,
+}
+
+impl CompactionRule {
+    /// The accepted names, for error messages.
+    pub const EXPECTED: &'static str = "true, false or 'identical'";
+
+    /// Parse a user-facing `compact` value: `true`/`merge` or `identical`. `false`
+    /// (`None`) turns compaction off.
+    pub fn parse(value: &str) -> Option<Option<Self>> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "merge" | "on" | "yes" | "1" => Some(Some(Self::Merge)),
+            "identical" | "lossless" => Some(Some(Self::Identical)),
+            "false" | "off" | "no" | "0" | "none" => Some(None),
+            _ => None,
+        }
+    }
+
+    /// Whether `children`, a complete sibling group, may be replaced by its parent.
+    /// Under [`Self::Identical`], every band's values across the whole group must lie
+    /// within `tolerance` of each other (`0` asks for one identical value), and
+    /// categorical cells must all hold one shared class whatever the tolerance.
+    pub fn accepts<'a, A: AccumulatorMerge + 'a>(
+        self,
+        tolerance: f64,
+        children: impl Iterator<Item = &'a A>,
+    ) -> bool {
+        match self {
+            Self::Merge => true,
+            Self::Identical => {
+                let mut values = GroupValues::Empty;
+                for child in children {
+                    child.add_to_group_values(&mut values);
+                    if matches!(values, GroupValues::Mixed) {
+                        return false;
+                    }
+                }
+                values.within(tolerance)
+            }
+        }
+    }
+}
+
+/// The values a sibling group holds so far, for `compact = 'identical'`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GroupValues {
+    /// No child added yet.
+    Empty,
+    /// Continuous values: the `(min, max)` of each band across the children so far.
+    Ranges(Vec<(f64, f64)>),
+    /// Categorical cells all holding this single class.
+    Class(i64),
+    /// The group cannot compact: a child without values in some band, holding several
+    /// classes, or unlike its siblings.
+    Mixed,
+}
+
+impl GroupValues {
+    /// Add a continuous child whose band `band` of `bands` holds values in `[min, max]`.
+    /// Call it for every band of the child. A band without values (`None`) makes the
+    /// group mixed.
+    pub fn add_range(&mut self, band: usize, bands: usize, range: Option<(f64, f64)>) {
+        let Some((min, max)) = range.filter(|(lo, hi)| lo.is_finite() && hi.is_finite()) else {
+            *self = Self::Mixed;
+            return;
+        };
+        match self {
+            Self::Empty => {
+                let mut ranges = vec![(f64::INFINITY, f64::NEG_INFINITY); bands];
+                ranges[band] = (min, max);
+                *self = Self::Ranges(ranges);
+            }
+            Self::Ranges(ranges) if ranges.len() == bands => {
+                let r = &mut ranges[band];
+                *r = (r.0.min(min), r.1.max(max));
+            }
+            _ => *self = Self::Mixed,
+        }
+    }
+
+    /// Add a categorical child holding the single class `class` (`None` for several or
+    /// none).
+    pub fn add_class(&mut self, class: Option<i64>) {
+        *self = match (&*self, class) {
+            (Self::Empty, Some(c)) => Self::Class(c),
+            (Self::Class(prev), Some(c)) if *prev == c => Self::Class(c),
+            _ => Self::Mixed,
+        };
+    }
+
+    /// Whether the group may compact under `tolerance`.
+    pub fn within(&self, tolerance: f64) -> bool {
+        match self {
+            Self::Ranges(ranges) => ranges
+                .iter()
+                .all(|&(min, max)| min <= max && max - min <= tolerance),
+            Self::Class(_) => true,
+            Self::Empty | Self::Mixed => false,
+        }
+    }
+}
+
 /// Maximum resolutions across supported grids (`0..=30`).
 const RESOLUTIONS: usize = MAX_GRID_RESOLUTIONS;
 
@@ -85,6 +203,8 @@ impl Ord for HeapEntry {
 pub struct HierarchicalCompactor<K: HorizonStreamKernel> {
     grid: GridKind,
     enabled: bool,
+    rule: CompactionRule,
+    tolerance: f64,
     pending: HashMap<u64, Group<K::Accumulator>, CellIdBuildHasher>,
     /// Per child resolution, groups by `siblings_south`, northernmost first.
     completion: Vec<BinaryHeap<HeapEntry>>,
@@ -115,6 +235,8 @@ impl<K: HorizonStreamKernel> HierarchicalCompactor<K> {
         Self {
             grid,
             enabled,
+            rule: CompactionRule::Merge,
+            tolerance: 0.0,
             pending: HashMap::with_hasher(CellIdBuildHasher),
             completion: (0..RESOLUTIONS).map(|_| BinaryHeap::new()).collect(),
             emit: BinaryHeap::new(),
@@ -123,6 +245,14 @@ impl<K: HorizonStreamKernel> HierarchicalCompactor<K> {
             forced_flushes: 0,
             peak_bytes: 0,
         }
+    }
+
+    /// Replace complete groups by their parent only as `rule` allows, within
+    /// `tolerance` for [`CompactionRule::Identical`].
+    pub fn with_rule(mut self, rule: CompactionRule, tolerance: f64) -> Self {
+        self.rule = rule;
+        self.tolerance = tolerance;
+        self
     }
 
     /// Whether hierarchical child-to-parent compaction is active.
@@ -236,7 +366,14 @@ impl<K: HorizonStreamKernel> HierarchicalCompactor<K> {
 
         if group.children.len() == siblings {
             let group = self.remove(parent_u64).unwrap();
-            kernel.buffer_record(parent_res, parent_u64, group.parent_acc, output);
+            if self
+                .rule
+                .accepts(self.tolerance, group.children.iter().map(|(_, acc)| acc))
+            {
+                kernel.buffer_record(parent_res, parent_u64, group.parent_acc, output);
+            } else {
+                decompose(group, kernel, output);
+            }
         } else {
             let bytes = group.owned_bytes();
             self.group_bytes = self.group_bytes - group.bytes + bytes;
@@ -595,6 +732,113 @@ mod tests {
                 assert!(!seen.contains(&parent), "child and parent both emitted");
             }
         }
+    }
+
+    #[test]
+    fn compaction_rule_parses_and_accepts_only_identical_children() {
+        assert_eq!(
+            CompactionRule::parse("TRUE"),
+            Some(Some(CompactionRule::Merge))
+        );
+        assert_eq!(
+            CompactionRule::parse(" identical "),
+            Some(Some(CompactionRule::Identical))
+        );
+        assert_eq!(CompactionRule::parse("false"), Some(None));
+        assert_eq!(CompactionRule::parse("maybe"), None);
+
+        let constant = |v: f64| ContinuousAccumulator::new(v);
+        let mut spread = ContinuousAccumulator::new(1.0);
+        spread.update(2.0);
+        let same = [constant(3.0), constant(3.0), constant(3.0)];
+        let mixed = [constant(3.0), constant(4.0), constant(3.0)];
+        let uneven = [constant(1.0), spread.clone(), constant(1.0)];
+        for rule in [CompactionRule::Merge, CompactionRule::Identical] {
+            assert!(rule.accepts(0.0, same.iter()));
+        }
+        assert!(CompactionRule::Merge.accepts(0.0, mixed.iter()));
+        assert!(!CompactionRule::Identical.accepts(0.0, mixed.iter()));
+        assert!(!CompactionRule::Identical.accepts(0.0, uneven.iter()));
+        assert!(
+            !CompactionRule::Identical.accepts(0.0, std::iter::empty::<&ContinuousAccumulator>())
+        );
+
+        // A tolerance bounds the spread of the whole group, not each child's distance
+        // from the first: 3, 4 and 5 span 2.
+        let spaced = [constant(3.0), constant(4.0), constant(5.0)];
+        assert!(CompactionRule::Identical.accepts(1.0, mixed.iter()));
+        assert!(!CompactionRule::Identical.accepts(1.0, spaced.iter()));
+        assert!(CompactionRule::Identical.accepts(2.0, spaced.iter()));
+        // A child's own spread counts too: [1, 2] spans 1.
+        assert!(!CompactionRule::Identical.accepts(0.5, uneven.iter()));
+        assert!(CompactionRule::Identical.accepts(1.0, uneven.iter()));
+        // A child without values never compacts, whatever the tolerance.
+        let empty = [constant(3.0), ContinuousAccumulator::default()];
+        assert!(!CompactionRule::Identical.accepts(f64::MAX, empty.iter()));
+
+        // Different counts, one value: lossless for every value-based statistic.
+        let mut heavy = ContinuousAccumulator::new(3.0);
+        heavy.update(3.0);
+        assert!(CompactionRule::Identical.accepts(0.0, [constant(3.0), heavy].iter()));
+    }
+
+    #[test]
+    fn classes_ignore_the_tolerance() {
+        let class = |c: i64| {
+            let mut acc = crate::aggregator::categorical::CategoricalAccumulator::new();
+            acc.update(c);
+            acc
+        };
+        let same = [class(4), class(4)];
+        let neighbours = [class(4), class(5)];
+        assert!(CompactionRule::Identical.accepts(0.0, same.iter()));
+        // Codes 4 and 5 are different classes, not values 1 apart.
+        assert!(!CompactionRule::Identical.accepts(10.0, neighbours.iter()));
+        let mut two = class(4);
+        two.update(5);
+        assert!(!CompactionRule::Identical.accepts(10.0, [class(4), two].iter()));
+    }
+
+    #[test]
+    fn group_values_track_every_band() {
+        let mut values = GroupValues::Empty;
+        values.add_range(0, 2, Some((1.0, 1.0)));
+        values.add_range(1, 2, Some((10.0, 10.5)));
+        values.add_range(0, 2, Some((1.2, 1.2)));
+        values.add_range(1, 2, Some((10.0, 10.0)));
+        assert_eq!(values, GroupValues::Ranges(vec![(1.0, 1.2), (10.0, 10.5)]));
+        assert!(!values.within(0.3));
+        assert!(values.within(0.5));
+        values.add_range(1, 2, None);
+        assert_eq!(values, GroupValues::Mixed);
+        assert!(!values.within(f64::MAX));
+    }
+
+    #[test]
+    fn identical_rule_decomposes_mixed_complete_groups() {
+        let k = kernel();
+        let mut compactor = HierarchicalCompactor::<ContinuousKernel>::new_h3(true)
+            .with_rule(CompactionRule::Identical, 0.0);
+        let mut output = OutputBuffer::with_capacity(16);
+        let groups = parents(2);
+        for (i, parent) in groups.iter().enumerate() {
+            for (j, child) in parent.children(Resolution::Eight).enumerate() {
+                // The first group is uniform, the second has one differing child.
+                let value = if i == 1 && j == 3 { 9.0 } else { 5.0 };
+                compactor.push_cell(
+                    &k,
+                    8,
+                    child.into(),
+                    ContinuousAccumulator::new(value),
+                    &mut output,
+                );
+            }
+        }
+        let records = drain(&mut output);
+        assert_eq!(records.len(), 1 + 7);
+        assert_eq!(records[0], (7, u64::from(groups[0]), 7.0));
+        assert!(records[1..].iter().all(|r| r.0 == 8));
+        assert!(compactor.is_empty());
     }
 
     #[test]

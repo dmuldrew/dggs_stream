@@ -13,7 +13,7 @@ mode in depth; in short:
 | Mode | What a cell gets | When to use it |
 | :--- | :--- | :--- |
 | `auto` (default) | One of the three below, chosen from the cell-to-pixel area ratio and the other options | General use (`interpolate` below 1:1, `overlay` from 1:1 up, `assign_centers` where needed) |
-| `assign_centers` | Every pixel whose centre it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells ~1–16× pixel size where speed beats edges, or when using `compact` / `formula` / count histograms |
+| `assign_centers` | Every pixel whose centre it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells ~1–16× pixel size where speed beats edges, or when using `formula` / count histograms |
 | `interpolate` | The value interpolated at its centre (`interpolation`: `nearest`, `bilinear`, `bicubic`, `lanczos`), or across sub-cell [`sampling`](super-sampling.md) points inside the cell | Cells finer than or comparable to the pixels; sub-cell sampling adds intra-cell spread |
 | `overlay` | Every pixel it overlaps, weighted by the fraction it covers | Many pixels per cell, exact edges, conserved totals |
 
@@ -23,7 +23,7 @@ The [overlay modes](transfer-modes.md#the-overlay-modes) refine `overlay`:
 `valid_coverage_threshold` drops cells with too little valid data. Categorical scans accept
 `overlay` (class areas) and `interpolate` with `nearest` only.
 
-Transfer modes exclude compaction and spectral formulas, and `overlay` refuses non-`center`
+Transfer modes exclude spectral formulas (they [compact](transfer-modes.md#compaction) like the default), and `overlay` refuses non-`center`
 `sampling` (`interpolate` uses it for sub-cell points); partitioned scans support only single-band continuous weighted overlay
 ([Spark](engines/spark.md#partitioned-weighted-overlay)). PostgreSQL does not expose them yet.
 The code is in [`transfer/`](../crates/dggs-stream-core/src/transfer): `window.rs` reads bands of

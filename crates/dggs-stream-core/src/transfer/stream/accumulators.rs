@@ -5,6 +5,8 @@ use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::category_via_f64;
 use crate::aggregator::categorical::{CategoricalAccumulator, CategoricalUniformity};
 use crate::aggregator::multi_horizon::borrowed::BorrowedSamples;
+use crate::aggregator::multi_horizon::compaction::GroupValues;
+use crate::aggregator::multi_horizon::sharded_map::AccumulatorMerge;
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::aggregator::remap::CategoryRemapper;
 use crate::aggregator::simd::SimdSpanAccumulate;
@@ -101,6 +103,15 @@ pub trait TransferAccumulator: Send + 'static {
     fn merge_from(&mut self, _other: &Self) {
         debug_assert!(Self::SUPPORTS_MERGE);
     }
+    /// Heap bytes owned by the accumulator, for the compaction budget.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+    /// Add this cell to the values of its sibling group, for `compact = 'identical'`.
+    /// The default makes the group mixed, so it never compacts.
+    fn add_to_group_values(&self, group: &mut GroupValues) {
+        *group = GroupValues::Mixed;
+    }
 
     /// Ground-area overlay: spans also carry their ellipsoidal area, and cells are
     /// weighed in m². Only the crate's area accumulators set this.
@@ -183,6 +194,12 @@ impl TransferAccumulator for ContinuousAccumulator {
     const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+    fn heap_bytes(&self) -> usize {
+        AccumulatorMerge::heap_bytes(self)
+    }
+    fn add_to_group_values(&self, group: &mut GroupValues) {
+        AccumulatorMerge::add_to_group_values(self, group);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,6 +370,18 @@ impl TransferAccumulator for Vec<ContinuousAccumulator> {
             a.merge(b);
         }
     }
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<ContinuousAccumulator>()
+            + self.iter().map(AccumulatorMerge::heap_bytes).sum::<usize>()
+    }
+    fn add_to_group_values(&self, group: &mut GroupValues) {
+        if self.is_empty() {
+            *group = GroupValues::Mixed;
+        }
+        for (band, stats) in self.iter().enumerate() {
+            group.add_range(band, self.len(), stats.value_range());
+        }
+    }
     fn empty(track_quantiles: bool) -> Self {
         Self::empty_bands(track_quantiles, 1)
     }
@@ -406,6 +435,12 @@ impl TransferAccumulator for CategoricalAccumulator {
     const SUPPORTS_TYPED_FAST_PATH: bool = true;
     fn merge_from(&mut self, other: &Self) {
         self.merge(other);
+    }
+    fn heap_bytes(&self) -> usize {
+        AccumulatorMerge::heap_bytes(self)
+    }
+    fn add_to_group_values(&self, group: &mut GroupValues) {
+        AccumulatorMerge::add_to_group_values(self, group);
     }
 
     #[allow(clippy::too_many_arguments)]

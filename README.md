@@ -23,7 +23,7 @@ Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) a
 | `transfer` | Each cell gets | Best when |
 | :--- | :--- | :--- |
 | `auto` (default) | `interpolate` for continuous rasters with cells finer than pixels, `overlay` from 1:1 up (or `assign_centers` where required) | General use; pair with `resolutions="auto"` for pixel-sized cells |
-| `assign_centers` | The pixels whose centres it holds | Speed in the ~1:1–16:1 px/cell band or horizon-only options (`compact`, `formula`, count histograms) |
+| `assign_centers` | The pixels whose centres it holds | Speed in the ~1:1–16:1 px/cell band or horizon-only options (`formula`, count histograms) |
 | `interpolate` | The value interpolated at its centre | Cells finer than the pixels |
 | `overlay` | Every pixel it overlaps, weighted by the part inside it, with modes that [conserve totals](docs/transfer-modes.md#mass-preserving-mass_preserve), [weight by true ground area](docs/transfer-modes.md#ground-area-overlay-ground_area) on lon/lat rasters, or [measure class areas](docs/transfer-modes.md#categorical-overlay-class-areas) | Cells ≥ pixel size (`≥ 20` px/cell is also the fastest mode across all grids), or when edges, totals, or km² must be exact |
 
@@ -31,7 +31,7 @@ The modes differ in which side does the looking:
 
 - **From the pixels.** `assign_centers` drops each pixel's centre into one cell. Sub-pixel [`sampling`](docs/super-sampling.md) (`rgss`, `5point`, ...) refines it by dropping several weighted points per pixel, so a pixel on an edge is split roughly by area and cell edges are anti-aliased.
 - **From the cells.** `interpolate` asks the raster for its value at each cell's centre, or at sub-cell `sampling` points spread across the cell, so every cell gets one, however small.
-- **Exactly, both ways.** `overlay` intersects each cell with each pixel, which is what sampling approximates. Prefer it whenever edges or totals matter. Sub-pixel sampling stays useful where only the default kernel runs: compaction, spectral formulas, and partitioned scans other than single-band continuous overlay. Sub-cell sampling gives interpolated cells a spread and class shares, and with `bicubic` comes closest when pixels are point samples of a smooth field ([comparison](docs/transfer-modes.md#sub-cell-sampling-and-the-two-references)).
+- **Exactly, both ways.** `overlay` intersects each cell with each pixel, which is what sampling approximates. Prefer it whenever edges or totals matter. Sub-pixel sampling stays useful where only the default kernel runs: spectral formulas and partitioned scans other than single-band continuous overlay. Sub-cell sampling gives interpolated cells a spread and class shares, and with `bicubic` comes closest when pixels are point samples of a smooth field ([comparison](docs/transfer-modes.md#sub-cell-sampling-and-the-two-references)).
 
 `sampling` works with `assign_centers` (points inside each pixel) and `interpolate` (points inside each cell); `overlay` refuses it, since it already integrates each pixel's exact share. `transfer = "sample"` is rejected with a pointer to both.
 

@@ -63,7 +63,7 @@ table functions registered through its C API cannot take an optional positional 
 | `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'` (alternative to individual coordinate parameters). |
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell index for predicate pushdown (only process chunks intersecting this cell). |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string for predicate pushdown (alternative to `h3_cell`). |
-| `compact` | `BOOLEAN` | `false` | Compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. Cannot be combined with adjacent requested resolutions, which would duplicate parent cells. |
+| `compact` | `VARCHAR` | `false` | `true`: compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. `'identical'`: the same, but only for groups whose children all hold one identical value (every sample of every child; a single shared class for categorical scans), so no child's value is lost; other groups stay as children. Works with every `transfer` mode. Cannot be combined with adjacent requested resolutions, which would duplicate parent cells. |
 | `overlap_rule` | `VARCHAR` | `'cutline'` | Mosaic tile overlap resolution: `'cutline'` (among tiles whose footprint contains the point, the one with the nearest centre pixel by great-circle distance), `'first'` (first tile in input order whose footprint contains the point; its nodata is not filled from later tiles), `'average'` (accumulate every observation, so denser or finer overlapping grids carry more weight). |
 | `workers` / `threads` | `BIGINT` | ambient | Aggregation (kernel) threads. When set, the query runs kernel windows on a dedicated pool of this size, shared by concurrent queries that request the same size. When unset, windows use the caller's Rayon pool, capped at 8 per wave. Ground-area overlay clips each window's cells on the same pool. |
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
@@ -71,6 +71,7 @@ table functions registered through its C API cannot take an optional positional 
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
 | `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires centre assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
+| `compaction_tolerance` | `DOUBLE` | `0` | With `compact := 'identical'`: how far apart, in the raster's units, a group's values may be and still compact. A group compacts when all its values (every sample of every child, per band) lie within this distance of each other, so each child's `mean`, `min` and `max` are within it of the parent's. `0` asks for one identical value. Refused without `compact := 'identical'`. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `ground_area` | `BOOLEAN` | false | Continuous scans on one north-up, single-band EPSG:4326 raster. Returns pixel count, retained square metres, weighted sum and weighted mean. Supports center assignment and weighted `transfer := 'overlay'` with omitted NoData. For overlay, count is the sum of valid pixel fractions and coverage uses square metres. |
 | `bands` | `VARCHAR` | omitted | Ordered band numbers (e.g. '3,1') or 'all' for wide continuous statistics on one interleaved or band-separated raster with center assignment or overlay. |
@@ -207,7 +208,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'`. |
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell index for predicate pushdown. |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string for predicate pushdown. |
-| `compact` | `BOOLEAN` | `false` | Compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. Cannot be combined with adjacent requested resolutions. |
+| `compact` | `VARCHAR` | `false` | `true`: compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. `'identical'`: only groups whose children all hold the same single class. Cannot be combined with adjacent requested resolutions. |
 | `overlap_rule` | `VARCHAR` | `'cutline'` | Mosaic tile overlap resolution: `'cutline'`, `'first'`, `'average'` (see above). |
 | `workers` / `threads` | `BIGINT` | ambient | Aggregation (kernel) threads. When set, the query runs kernel windows on a dedicated pool of this size, shared by concurrent queries that request the same size. When unset, windows use the caller's Rayon pool, capped at 8 per wave. |
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
@@ -310,7 +311,7 @@ SELECT * FROM h3_raster_to_parquet(
 | `scale_offset` | `BOOLEAN` | `true` | Calibrate continuous values with GDAL band `SCALE`/`OFFSET`; ignored for categorical exports. |
 | `kind` | `VARCHAR` | `'continuous'` | `'continuous'`, `'categorical'` or `'auto'`, as in [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-). |
 | `categorical` | `BOOLEAN` | `false` | Older spelling of `kind := 'categorical'`; contradicting `kind` is an error. |
-| `compact` | `BOOLEAN` | `false` with `bands`, otherwise `true` | With `bands`, setting this to true omits the grid hex string. |
+| `compact` | `VARCHAR` | `false` with `bands`, otherwise `true` | `true` or `false` (`'identical'` is refused here). With `bands`, setting this to true omits the grid hex string. |
 | `compression` | `VARCHAR` | `'snappy'` | Parquet compression codec: `'snappy'`, `'zstd'`, `'gzip'`, `'lz4'` (raw LZ4 framing), `'brotli'`, `'none'`. |
 | `row_group_size` | `BIGINT` | `131072` | Target rows per Parquet row group. With `bands`, wide selections write smaller groups so buffered values stay near 64 MiB. |
 | `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Spatial bounding box for chunk pruning. |
