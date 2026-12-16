@@ -42,6 +42,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
+| [`swath_to_cells(swath, resolutions, *, footprint="auto", ...)`](#satellite-swaths-sentinel-5p-modis-viirs) | `pa.Table`, or `SwathCellsReader` with `stream=True` | Aggregate 2D satellite swaths onto cells with scanline-block eviction, pixel footprint polygons, QA filtering, overlap rules, and UTC composites |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -1148,6 +1149,43 @@ regions = pl.DataFrame({
     "h3_index": [dggs_stream.h3_polygon_to_cells(shapely.to_wkb(g), 7, "covers") for g in gdf.geometry],
 }).explode("h3_index").with_columns(pl.col("h3_index").cast(pl.UInt64))
 ```
+
+---
+
+## Satellite swaths (Sentinel-5P, MODIS, VIIRS)
+
+See [Worked example 5](worked-examples.md#5-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) for a polar-orbit Sentinel-5P NO2 composite and MODIS/VIIRS bow-tie overlap walkthrough.
+
+```python
+daily = dggs_stream.swath_to_cells(
+    [orbit_day1, orbit_day2],
+    resolutions=5,
+    footprint="polygon",
+    qa_min=0.75,
+    composite="daily",
+    overlap_rule="average",
+)
+```
+
+Each Parquet file defaults to its own granule in input order. Directory scans use filename order.
+Set an integer `granule_id` to join partitions of the same orbit. Each
+`(granule_id, scanline, pixel)` must be unique. Use zero-based scanline and pixel indices.
+Arrow Float32 and Float64 coordinates and measurements are supported. Supply `time` as
+UTC epoch milliseconds or an Arrow timestamp. A missing time excludes the pixel from a
+composite, and a granule without any times is rejected for compositing. Missing QA values
+or flags fail the corresponding active filter. Auto mode selects footprints per granule.
+
+Python and the CLI stage input in temporary files before returning results. Each block
+includes one neighboring scanline on each side where available. The reader retains block
+bounds and time-bin metadata in memory and loads a block at a time. Allow temporary disk
+space proportional to the uncompressed input. Closing the reader removes the files.
+`aggregation_budget_mb` applies to cell accumulators. `peak_cells` measures open cells
+and excludes input buffers, block metadata and queued output.
+
+| Function / Class | Description |
+| :--- | :--- |
+| `swath_to_cells(swath, resolutions, *, grid=None, kind="continuous", quantiles=None, footprint="auto", footprint_weight="area", overlap_rule="average", qa_min=None, qa_max=None, qa_mask_zero=None, qa_mask_one=None, nodata=None, composite=None, bbox=None, min_count=None, block_scanlines=64, detector_rows=None, aggregation_budget_mb=None, columns=None, stream=False)` | Stream one or more 2D swath granules (`{"lon", "lat", "value", ...}` mappings or Parquet/Arrow tables with `scanline`, `pixel`, `lon`, `lat`, `value`) using `EvictionKey::Scanline`. Clips 4-corner `lon_bounds`/`lat_bounds` footprints (across ±180°), enforces quality thresholds/bitmasks and `overlap_rule` (`"average"`, `"first"`, `"cutline"`), and groups into UTC `composite` periods (`"hourly"`, `"daily"`, `"monthly"`, `"6h"`, ...). |
+| `SwathCellsReader` | Returned by `swath_to_cells(..., stream=True)`. Exposes `schema`, `read_next_batch()`, `__iter__()`, `read_all()`, `__arrow_c_stream__()`, `stats`, `peak_cells`, `pixels_qa_filtered`, and `evicting`. |
 
 ---
 

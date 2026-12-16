@@ -58,6 +58,7 @@ from ._points import PointCellsReader, point_shares, points_to_cells
 from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
 from ._sorting import parquet_point_order, sort_points
 from ._stays import stay_points
+from ._swath import SwathCellsReader, swath_to_cells
 from ._tracks import track_cells
 
 __all__ = [
@@ -74,6 +75,8 @@ __all__ = [
     "CellLookup",
     "track_cells",
     "stay_points",
+    "swath_to_cells",
+    "SwathCellsReader",
     "PointCellsReader",
     "scan_raster",
     "read_raster",

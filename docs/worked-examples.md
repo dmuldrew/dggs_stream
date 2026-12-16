@@ -7,14 +7,15 @@ cover raster to census tracts in DuckDB on H3. Every engine can also index pixel
 and HEALPix, and each grid is good at something different. The four examples below each pair a
 real question with the engine and grid that suit it, and each joins a raster to vector or tabular
 data, either on a shared cell id or on cell shapes. Each one also uses a different
-[transfer mode](transfer-modes.md), the setting that decides how pixels become cells.
+[transfer mode](transfer-modes.md), the setting that decides how pixels become cells, or `EvictionKey::Scanline` for polar satellite swaths.
 
-| Question | Engine | Grid | What the grid brings | Transfer mode |
+| Question | Engine | Grid | What the grid brings | Transfer / Scan mode |
 | :--- | :--- | :--- | :--- | :--- |
 | [Wetland loss inside vs. outside protected areas](#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
 | [Flooded area at parcels and roads](#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
 | [Snowpack per sub-basin, rolled up to the basin](#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
 | [Land temperature by latitude band and by city](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
+| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](#5-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | Equal-stride hexagons joining Level-2 swaths straight to downwind emission inventories | `EvictionKey::Scanline` with 4-corner footprint polygons, `qa_min`, `OverlapRule`, and UTC daily composites |
 
 Without a shared spatial index, each of these needs a GIS overlay: reprojecting rasters, clipping
 polygons, rasterizing geometries and managing gigabytes of scratch files. With dggs_stream, the
@@ -452,3 +453,67 @@ gets no `nearest` row, so step 5 uses outer joins, keeps such cities with an emp
 and lists them first. Interpolation smooths between pixels but adds no detail finer than them. A valley
 city still gets the average of its 18 km neighbourhood, mountains included; for that you need a
 finer raster or a lapse-rate correction from a DEM.
+
+---
+
+## 5. Sentinel-5P NO2 composites and MODIS bow-tie overlap — Python and CLI on H3
+
+**The question**: *Across two polar-crossing TROPOMI / Sentinel-5P orbits (ascending over Europe to
+88°N, turning over the Arctic, and descending across the ±180° antimeridian), what is the daily
+area-weighted NO2 column per H3 cell after filtering low-quality (`qa_value < 0.75`) pixels — and
+how do MODIS/VIIRS bow-tie sweeps resolve overlap at high view zenith angles?*
+
+**Why `EvictionKey::Scanline` instead of `Latitude`**: a satellite orbit turns across the poles, so
+latitude climbs and falls within a single granule. Keying by latitude would hold every cell until
+the granule ended (or fail on the descending leg). `SwathScanlineSource` partitions granules into
+scanline blocks, bounds each block on the 3D unit sphere (safe at the poles and ±180°), and keys
+each cell by the negated index of the last block whose 3D box can touch the cell's bounding sphere
+inside that UTC composite bin. Cells complete and evict mid-orbit once later scanlines move away.
+
+**Why 4-corner footprints and `OverlapRule`**: Sentinel-5P pixels span several kilometres with
+explicit corner quads (`lon_bounds`, `lat_bounds`, shape `(along, across, 4)`). `footprint="polygon"`
+unwraps each quad continuously across ±180° and clips it against DGGS cells via `polygon_shares`,
+weighting either by spherical area (`footprint_weight="area"`) or normalized fraction
+(`"fraction"`). When detector sweeps overlap in MODIS/VIIRS granules (`detector_rows=10` or `16`)
+or between orbits, `overlap_rule` selects `"average"` (combine all), `"first"` (lowest
+`(granule_id, scan_index)` wins), or `"cutline"` (smallest `view_zenith` / closest-to-nadir wins).
+
+```python
+# Runnable standalone version:
+#   PYTHONPATH=crates/dggs-stream-python/python python3 examples/streaming/swath_sentinel5p_no2.py
+import dggs_stream
+
+# 1. Stream two polar-crossing Sentinel-5P orbits into daily H3 composites with qa_min=0.75.
+with dggs_stream.swath_to_cells(
+    [orbit_day1, orbit_day2],
+    5,
+    grid="h3",
+    footprint="polygon",
+    footprint_weight="area",
+    qa_min=0.75,
+    composite="daily",
+    block_scanlines=16,
+    stream=True,
+) as reader:
+    daily = reader.read_all()
+    stats = reader.stats  # stats["eviction_key"] == "scanline", stats["evicting"] is True
+
+# 2. MODIS/VIIRS bow-tie overlap resolution across 16-detector sweeps:
+cutline = dggs_stream.swath_to_cells(
+    modis_granule,
+    6,
+    footprint="polygon",
+    overlap_rule="cutline",  # lowest view_zenith wins on overlapping bow-tie pixels
+    detector_rows=16,
+    qa_mask_zero=0b11,       # require quality bitmask bits 0 and 1 to be clear
+)
+```
+
+Equivalent `dggs-stream-cli swath` command on Parquet swath dumps (`scanline`, `pixel`, `lon`, `lat`, `value`, `lon0..lon3`, `lat0..lat3`, `qa`, `time`):
+
+```bash
+dggs-stream-cli swath orbit_day1.parquet orbit_day2.parquet -r 5 \
+    --footprint polygon --footprint-weight area \
+    --qa-min 0.75 --composite daily \
+    --format ipc -o s5p_daily_h3.dggs
+```

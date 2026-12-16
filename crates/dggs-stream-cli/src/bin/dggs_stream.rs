@@ -90,6 +90,7 @@ fn print_help() {
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
+          dggs-stream-cli swath <in.parquet>... -r <LIST> [options]  Satellite swaths (Sentinel-5P/MODIS/VIIRS) to cells\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
@@ -190,6 +191,16 @@ fn print_help() {
           --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
           --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
           dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\
+        Satellite swaths (`swath`; Parquet columns scanline, pixel, lon, lat, value, ...):\n  \
+          --footprint <M>            auto (default), polygon (4-corner shares), or center\n  \
+          --footprint-weight <W>     area (m², default) or fraction (mass-preserving sum)\n  \
+          --overlap-rule <R>         average (default), first (sweep order), or cutline (nadir)\n  \
+          --qa-min, --qa-max <F>     Continuous quality bounds (e.g. Sentinel-5P qa_value)\n  \
+          --qa-mask-zero, --qa-mask-one <MASK>  Integer quality flag bitmasks (dec or 0x..)\n  \
+          --composite <P>            none (default), hourly, daily, monthly, or e.g. 6h/3d\n  \
+          --detector-rows <N>        Scan-mirror detector lines per sweep (bow-tie handling)\n  \
+          --block-scanlines <N>      Scanlines per eviction block (default: 64)\n  \
+          --bbox, --nodata, --grid, -r, --kind, --quantiles, --min-count, --columns, --format, -o\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
           ipc --partition <SPEC|@FILE>   Scan one partition (adds a partial_state column)\n  \
@@ -297,6 +308,10 @@ fn main() {
                 Ok(summary.rows)
             })
         }
+        "swath" => dggs_stream_cli::swath::parse_args(rest).and_then(|(opts, out)| {
+            let summary = with_output(out, |w| dggs_stream_cli::swath::run(&opts, w))?;
+            Ok(summary.rows)
+        }),
         "plan" => parse_plan_args(rest).and_then(|args| {
             let plan = plan_raster_partitions(
                 &args.input_path,

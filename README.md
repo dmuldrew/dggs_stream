@@ -283,6 +283,7 @@ direct measure than forest classes: aggregate it with `h3_raster_continuous_aggr
 | [Flooded area at parcels and roads](docs/worked-examples.md#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
 | [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
 | [Land temperature by latitude band and by city](docs/worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
+| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](docs/worked-examples.md#5-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | `EvictionKey::Scanline` with 4-corner pixel footprint polygons, `qa_value` screening, `OverlapRule`, and daily composites |
 
 > No GDAL. No intermediate files. The raster *becomes* a queryable table source — a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, a file in one command from the CLI — on whichever grid fits the question.
 
@@ -980,7 +981,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
-| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
+| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, Sentinel-5P/MODIS satellite swaths |
 | [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
 | [Transfer Modes](docs/transfer-modes.md) | Centre assignment, interpolation (cell-centre or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
@@ -1014,7 +1015,7 @@ Most of what a new input needs is already independent of the input. After the sa
 
 * `EventTimeBatches` reads a live feed in arrival order with an `EvictionKey::EventTime` bound: the negated watermark (latest time read minus the allowed lateness). It assigns each point to its tumbling or sliding windows and drops points whose windows had all closed. `WindowedPointAggregator` keeps one point aggregator per open window and emits a window's cells once the watermark passes its end; with session windows it keeps each cell's open sessions instead, joining two when a point falls within the gap of both, and emits a session once the watermark passes its last point plus the gap (Python `points_to_cells(time=..., window=..., slide=..., session_gap=...)`, CLI `--window`, `--slide`, `--session-gap`).
 
-Still to do: compaction and partitioned output for points, and the **scanline** key, which will arrive with the first swath reader.
+Still to do: compaction and partitioned output for points. Swath scans use `EvictionKey::Scanline` through `SwathBatchReader`.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -1023,7 +1024,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share | **Polygons shipped, unordered** (CLI, Rust: every cell completes at the end); sorted streaming and lines not started |
-| Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
+| Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | 3D unit-sphere block bounds | Scanline index | Pixel-footprint `polygon` or `center` | **Implemented** (core, CLI, Python): scanline eviction, 4-corner antimeridian footprints, `qa_min`/bitmasks, `OverlapRule`, UTC composites |
 
 #### 1. Real-Time Feeds (AIS, GPS, IoT)
 
@@ -1074,14 +1075,12 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 #### 5. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
 
-**Why it fits:** the data still arrives in scanlines, and per-pixel latitude/longitude arrays give exact geolocation, so chunk bounds come from the coordinates themselves.
+**Why it fits:** the data arrives in scanlines with per-pixel latitude/longitude arrays and optional pixel corner bounds, so each scanline block's 3D footprint can be bounded before pixels are gridded.
 
-**New work:**
-* **Eviction by scanline, not latitude.** An orbit runs north, crosses near a pole and comes back south, so latitude is not monotone across a granule. Either split each granule into monotone segments at the turning latitude, or key cells by scanline block, the way Lesson 29 keys Albers cells by row.
-* **Footprints.** Sentinel-5P pixels are several kilometres across and come with corner coordinates; each pixel should be assigned by its footprint polygon, as `overlay` already does for regular pixels.
-* **Overlap.** MODIS/VIIRS bow-tie overlap and the overlap between orbits go through the existing `OverlapRule`.
-* **Quality masks.** A quality filter, such as Sentinel-5P's `qa_value` threshold, must be a first-class parameter.
-* **Composites.** Daily or monthly means per cell across orbits depend on the time-binned accumulators from the climate cubes.
+**Status (unreleased).** Implemented in `dggs-stream-core::swath`, `dggs-stream-cli swath`, and Python (`swath_to_cells`, `SwathCellsReader`):
+* **`EvictionKey::Scanline` & `SwathScanlineSource`:** Keys each `(bin, res, cell)` by the negated index of the last scanline block whose 3D unit-sphere AABB intersects the cell's bounding sphere. Polar-turning orbits (`60°N -> 88°N -> 60°N`) evict finished cells mid-orbit without assuming monotonic latitude.
+* **Footprints:** `footprint="polygon"` clips explicit 4-corner pixel bounds (or neighbor-synthesized quads respecting `detector_rows` scan breaks) against DGGS cells via `polygon_shares`, unwrapping longitudes continuously across ±180°, with `footprint_weight="area"` (area-weighted mean) or `"fraction"` (mass conservation).
+* **Overlap, quality & composites:** Enforces `OverlapRule::{Average, First, Cutline}` (with `view_zenith` / across-track nadir cutlines for MODIS/VIIRS bow-tie overlap), `QualityFilter` (`qa_min`, `qa_max`, `qa_mask_zero`, `qa_mask_one`, `nodata`), and UTC `CompositePeriod` (`hourly`, `daily`, `monthly`, fixed durations). See [worked example 5](docs/worked-examples.md#5-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) and [`examples/streaming/swath_sentinel5p_no2.py`](examples/streaming/swath_sentinel5p_no2.py).
 
 ### Beyond New Inputs
 
@@ -1102,7 +1101,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
 3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
 4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
-5. **Swaths.** They bring the scanline key, and depend on the footprint and time-binning work from steps 2 and 3.
+5. **Swaths.** Implemented in core, CLI and Python (unreleased) with `EvictionKey::Scanline`, 4-corner footprint clipping, quality masks, overlap rules, and UTC composites (`swath_to_cells`).
 
 ---
 

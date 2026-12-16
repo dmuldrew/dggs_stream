@@ -992,6 +992,11 @@ impl PointAggregator {
                         "an event-time source needs a WindowedPointAggregator".into(),
                     ));
                 }
+                EvictionKey::Scanline => {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "a scanline-keyed swath source needs a SwathBatchReader".into(),
+                    ));
+                }
             };
             if self.evicting && self.geometry.is_some() {
                 return Err(DggsStreamError::InvalidParameter(

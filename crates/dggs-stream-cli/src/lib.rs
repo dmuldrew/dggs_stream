@@ -17,6 +17,7 @@ mod partition;
 pub mod points;
 pub mod polyfill;
 mod stream;
+pub mod swath;
 
 use std::sync::Arc;
 
