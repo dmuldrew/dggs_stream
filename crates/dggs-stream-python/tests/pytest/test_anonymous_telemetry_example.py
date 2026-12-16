@@ -29,7 +29,7 @@ def test_naive_min_count_leaks_while_rollup_is_k_anonymous(pings) -> None:
     assert any(cnt < at.DEFAULT_K for cnt in raw_counts.values())
     assert 1 in raw_counts.values(), "lone 200-ping beacon should leak past min_count"
 
-    collapsed = at.anonymous_map(pings, mode="collapse")
+    collapsed, c_stats = at.anonymous_map(pings, mode="collapse", return_stats=True)
     devs_c = at.verify_k_anonymity(pings, collapsed, k=at.DEFAULT_K, grid=at.DEFAULT_GRID)
     assert collapsed.num_rows > 0
     assert min(devs_c.values()) >= at.DEFAULT_K
@@ -37,9 +37,11 @@ def test_naive_min_count_leaks_while_rollup_is_k_anonymous(pings) -> None:
     res_set = set(collapsed["resolution"].to_pylist())
     assert 14 in res_set
     assert any(r < 14 for r in res_set)
-    # Isolated hikers + lone 200-ping device are suppressed.
-    assert int(collapsed.schema.metadata[b"suppressed_cells"]) >= 2
-    assert float(collapsed.schema.metadata[b"suppressed_points"]) >= 215.0
+    # Isolated hikers + lone 200-ping device are suppressed in operator stats, not metadata.
+    assert c_stats["suppressed_cells"] >= 2
+    assert c_stats["suppressed_points"] >= 215.0
+    assert b"suppressed_cells" not in collapsed.schema.metadata
+    assert b"suppressed_points" not in collapsed.schema.metadata
 
     preserved = at.anonymous_map(pings, mode="preserve_dense")
     devs_p = at.verify_k_anonymity(pings, preserved, k=at.DEFAULT_K, grid=at.DEFAULT_GRID)
@@ -60,17 +62,18 @@ def test_worked_example_also_passes_on_h3(pings) -> None:
 
 @pytest.mark.parametrize("n_batches", [3, 7, 20])
 def test_streamed_partial_batches_match_one_shot_rollup(pings, n_batches: int) -> None:
-    expected = at.anonymous_map(pings, mode="collapse")
+    expected, exp_stats = at.anonymous_map(pings, mode="collapse", return_stats=True)
 
     acc = at.WindowedAnonymousRollup(mode="collapse")
     total = pings.num_rows
     step = (total + n_batches - 1) // n_batches
     for start in range(0, total, step):
         acc.update(pings.slice(start, step))
-    actual = acc.finalize()
+    actual, act_stats = acc.finalize(return_stats=True)
 
     assert actual.num_rows == expected.num_rows
     assert dict(actual.schema.metadata) == dict(expected.schema.metadata)
+    assert act_stats == exp_stats
     for a, b in zip(actual.to_pylist(), expected.to_pylist()):
         assert a["resolution"] == b["resolution"]
         assert a["s2_index"] == b["s2_index"]

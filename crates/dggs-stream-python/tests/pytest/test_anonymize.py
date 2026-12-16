@@ -150,7 +150,7 @@ def test_categorical_and_integer_or_nullable_entity_ids() -> None:
         }
     )
     # 23 valid rows after dropping 1 null entity, 6 distinct entities -> k=4 succeeds at parent/fine.
-    res = dggs_stream.rollup_k_anonymous(
+    res, stats = dggs_stream.rollup_k_anonymous(
         pts,
         k=4,
         min_resolution=10,
@@ -159,10 +159,12 @@ def test_categorical_and_integer_or_nullable_entity_ids() -> None:
         entity="device",
         value="mode_cls",
         kind="categorical",
+        return_stats=True,
     )
     assert res.num_rows >= 1
     assert "majority_class" in res.column_names
-    assert int(res.schema.metadata[b"skipped_points"]) == 1
+    assert stats["skipped_points"] == 1
+    assert b"skipped_points" not in res.schema.metadata
     assert sum(res["total_count"].to_pylist()) == pytest.approx(23.0)
 
     # Round-trip categorical through partial=True.
@@ -176,6 +178,7 @@ def test_categorical_and_integer_or_nullable_entity_ids() -> None:
         kind="categorical",
         partial=True,
     )
+    assert set(p.schema.metadata) == {b"k_anonymity", b"rollup_mode"}
     final = dggs_stream.rollup_k_anonymous(p, k=4, min_resolution=10, grid="s2")
     assert final.to_pylist() == res.to_pylist()
 
@@ -193,8 +196,65 @@ def test_single_entity_200_pings_is_suppressed() -> None:
         tbl, k=2, min_resolution=5, resolution=9, grid="h3", value="value"
     )
     assert out.num_rows == 0
-    assert int(out.schema.metadata[b"suppressed_cells"]) == 1
-    assert float(out.schema.metadata[b"suppressed_points"]) == pytest.approx(200.0)
+    assert set(out.schema.metadata) == {b"k_anonymity", b"min_resolution", b"rollup_mode"}
+
+    out2, stats = dggs_stream.rollup_k_anonymous(
+        tbl,
+        k=2,
+        min_resolution=5,
+        resolution=9,
+        grid="h3",
+        value="value",
+        return_stats=True,
+    )
+    assert out2.equals(out)
+    assert out2.schema.metadata == out.schema.metadata
+    assert stats["input_cells"] == 1
+    assert stats["output_cells"] == 0
+    assert stats["suppressed_cells"] == 1
+    assert stats["suppressed_points"] == pytest.approx(200.0)
+
+
+def test_one_suppressed_cell_alongside_published_cells_does_not_leak_in_metadata() -> None:
+    dense = [(-122.410, 37.770, f"d{i % 5}", 10.0) for i in range(15)]
+    withheld = [(-121.500, 38.500, "isolated", 99.0) for _ in range(37)]
+    rows = dense + withheld
+    tbl = pa.table(
+        {
+            "lon": pa.array([r[0] for r in rows], pa.float64()),
+            "lat": pa.array([r[1] for r in rows], pa.float64()),
+            "entity": pa.array([r[2] for r in rows], pa.utf8()),
+            "value": pa.array([r[3] for r in rows], pa.float64()),
+        }
+    )
+    published = dggs_stream.rollup_k_anonymous(
+        tbl, k=5, min_resolution=9, resolution=12, grid="s2", value="value"
+    )
+    assert published.num_rows == 1
+    assert set(published.schema.metadata) == {b"k_anonymity", b"min_resolution", b"rollup_mode"}
+    for key in (
+        b"input_cells",
+        b"output_cells",
+        b"rolled_up_cells",
+        b"suppressed_cells",
+        b"suppressed_points",
+        b"skipped_points",
+    ):
+        assert key not in published.schema.metadata
+    assert all(b"37" not in v for v in published.schema.metadata.values())
+
+    also_published, stats = dggs_stream.rollup_k_anonymous(
+        tbl,
+        k=5,
+        min_resolution=9,
+        resolution=12,
+        grid="s2",
+        value="value",
+        return_stats=True,
+    )
+    assert also_published.equals(published)
+    assert stats["suppressed_cells"] == 1
+    assert stats["suppressed_points"] == pytest.approx(37.0)
 
 
 def test_collapse_vs_preserve_dense_and_polars_input() -> None:
@@ -247,26 +307,28 @@ def test_partial_limit_below_target_k_raises_and_empty_input() -> None:
         dggs_stream.rollup_k_anonymous(p, k=5, min_resolution=9, grid="s2")
 
     empty = pts.slice(0, 0)
-    res_empty = dggs_stream.rollup_k_anonymous(
-        empty, k=5, min_resolution=9, resolution=12, grid="s2"
+    res_empty, empty_stats = dggs_stream.rollup_k_anonymous(
+        empty, k=5, min_resolution=9, resolution=12, grid="s2", return_stats=True
     )
     assert res_empty.num_rows == 0
     assert "s2_index" in res_empty.column_names
-    assert int(res_empty.schema.metadata[b"output_cells"]) == 0
+    assert set(res_empty.schema.metadata) == {b"k_anonymity", b"min_resolution", b"rollup_mode"}
+    assert empty_stats["output_cells"] == 0
 
 
 @pytest.mark.parametrize("raw", [True, False])
 def test_empty_list_honours_configured_column_names(raw: bool) -> None:
     kwargs = dict(
         k=2, min_resolution=9, grid="s2", entity="device_id", value="rsrp_dbm",
-        weight="w",
+        weight="w", return_stats=True,
     )
     if raw:
         kwargs.update(resolution=12, lon="x", lat="y")
-    out = dggs_stream.rollup_k_anonymous([], **kwargs)
+    out, stats = dggs_stream.rollup_k_anonymous([], **kwargs)
     assert out.num_rows == 0
     assert "s2_index" in out.column_names
-    assert int(out.schema.metadata[b"output_cells"]) == 0
+    assert set(out.schema.metadata) == {b"k_anonymity", b"min_resolution", b"rollup_mode"}
+    assert stats["output_cells"] == 0
     # Configuration mistakes still raise on empty input.
     with pytest.raises(ValueError, match="categorical"):
         dggs_stream.rollup_k_anonymous(

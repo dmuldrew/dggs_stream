@@ -18,7 +18,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import pyarrow as pa
@@ -184,7 +184,8 @@ def anonymous_map(
     grid: str = DEFAULT_GRID,
     mode: str = "collapse",
     quantiles: Optional[Sequence[str]] = ("p50", "p90"),
-) -> pa.Table:
+    return_stats: bool = False,
+) -> Any:
     """One-shot adaptive k-anonymity rollup over a batch of telemetry pings."""
     return dggs_stream.rollup_k_anonymous(
         pings,
@@ -196,6 +197,7 @@ def anonymous_map(
         value="rsrp_dbm",
         quantiles=quantiles,
         mode=mode,
+        return_stats=return_stats,
     )
 
 
@@ -252,7 +254,7 @@ class WindowedAnonymousRollup:
                 partial=True,
             )
 
-    def finalize(self) -> pa.Table:
+    def finalize(self, *, return_stats: bool = False) -> Any:
         if self._state is None:
             empty = pa.table(
                 {
@@ -270,6 +272,7 @@ class WindowedAnonymousRollup:
                 grid=self.grid,
                 mode=self.mode,
                 quantiles=self.quantiles,
+                return_stats=return_stats,
             )
         return dggs_stream.rollup_k_anonymous(
             self._state,
@@ -278,6 +281,7 @@ class WindowedAnonymousRollup:
             grid=self.grid,
             quantiles=self.quantiles,
             mode=self.mode,
+            return_stats=return_stats,
         )
 
 
@@ -351,8 +355,8 @@ def main() -> None:
         if cnt < DEFAULT_K
     }
 
-    collapsed = anonymous_map(pings, mode="collapse")
-    preserved = anonymous_map(pings, mode="preserve_dense")
+    collapsed, c_stats = anonymous_map(pings, mode="collapse", return_stats=True)
+    preserved, p_stats = anonymous_map(pings, mode="preserve_dense", return_stats=True)
 
     c_devs = verify_k_anonymity(pings, collapsed)
     p_devs = verify_k_anonymity(pings, preserved)
@@ -368,13 +372,12 @@ def main() -> None:
         f"(min distinct = {min(naive_leaks.values()) if naive_leaks else 'n/a'})"
     )
 
-    for label, tbl, devs in [
-        ("rollup_k_anonymous(mode='collapse')", collapsed, c_devs),
-        ("rollup_k_anonymous(mode='preserve_dense')", preserved, p_devs),
+    for label, tbl, stats, devs in [
+        ("rollup_k_anonymous(mode='collapse')", collapsed, c_stats, c_devs),
+        ("rollup_k_anonymous(mode='preserve_dense')", preserved, p_stats, p_devs),
     ]:
-        meta = tbl.schema.metadata
-        suppressed_pts = float(meta[b"suppressed_points"].decode())
-        suppressed_cells = int(meta[b"suppressed_cells"].decode())
+        suppressed_pts = float(stats["suppressed_points"])
+        suppressed_cells = int(stats["suppressed_cells"])
         kept_pings = sum(tbl["count"].to_pylist())
         print(
             f"\n{label}: {tbl.num_rows} cells, {int(kept_pings)} pings kept, "

@@ -19,6 +19,7 @@ from ._partitions import PARTIAL_STATE_COLUMN
 from ._points import _as_batch_reader
 
 ENTITY_STATE_COLUMN = "entity_state"
+_PUBLIC_METADATA_KEYS = ("k_anonymity", "min_resolution", "rollup_mode")
 
 
 def _int_opt(name: str, value: Any, *, minimum: int = 1) -> int:
@@ -51,6 +52,7 @@ def rollup_k_anonymous(
     partial: bool = False,
     aggregation_budget_mb: Optional[int] = None,
     batch_size: int = 8192,
+    return_stats: bool = False,
 ) -> Any:
     """
     Roll sparse DGGS cells up to coarser parents until every emitted cell has at least `k`
@@ -83,11 +85,15 @@ def rollup_k_anonymous(
       overlap geometrically.
     - `kind`: `"continuous"` (default for raw/pre-indexed) or `"categorical"` (inferred from
       `partial_state` headers when merging partial inputs).
+    - `return_stats`: when `True`, return `(table, stats)` where `stats` is a dict of
+      operator-facing counters (`input_cells`, `output_cells`, `rolled_up_cells`,
+      `suppressed_cells`, `suppressed_points`, `skipped_points`, plus the policy keys).
 
-    Returns a PyArrow Table sorted by `(resolution, <grid>_index)` with summary counters in
-    `table.schema.metadata` (`k_anonymity`, `min_resolution`, `rollup_mode`, `input_cells`,
-    `output_cells`, `rolled_up_cells`, `suppressed_cells`, `suppressed_points`,
-    `skipped_points`). Requires pyarrow.
+    Returns a PyArrow Table sorted by `(resolution, <grid>_index)` (or `(table, stats)` when
+    `return_stats=True`). `table.schema.metadata` records only the non-sensitive release
+    policy (`k_anonymity`, `min_resolution`, `rollup_mode`) — suppressed and skipped counts
+    are withheld from schema metadata by default so a published table cannot reveal a single
+    withheld cell's exact contribution count. Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
 
@@ -97,6 +103,10 @@ def rollup_k_anonymous(
             "rollup_k_anonymous requires a newer dggs_stream native library"
         )
 
+    if not isinstance(return_stats, bool):
+        raise TypeError(
+            f"return_stats must be a bool, got {type(return_stats).__name__}"
+        )
     grid = _normalize_grid(grid)
     k = _int_opt("k", k, minimum=1)
     batch_size = _validate_batch_size(batch_size)
@@ -305,15 +315,19 @@ def rollup_k_anonymous(
         if not out:
             raise RuntimeError("rollup_k_anonymous failed")
         table = pa.table(_OwnedArrowStream(out))
-        if stats_ptr.value:
-            stats = json.loads(ctypes.string_at(stats_ptr.value).decode("utf-8"))
+        stats = (
+            json.loads(ctypes.string_at(stats_ptr.value).decode("utf-8"))
+            if stats_ptr.value
+            else {}
+        )
+        if stats:
             meta = dict(table.schema.metadata or {})
-            for key, val in stats.items():
-                meta[key.encode("utf-8")] = (
-                    b"" if val is None else str(val).encode("utf-8")
-                )
+            for key in _PUBLIC_METADATA_KEYS:
+                val = stats.get(key)
+                if val is not None:
+                    meta[key.encode("utf-8")] = str(val).encode("utf-8")
             table = table.replace_schema_metadata(meta)
-        return table
+        return (table, stats) if return_stats else table
     finally:
         if stats_ptr.value:
             lib.dggs_stream_py_free_string(stats_ptr)

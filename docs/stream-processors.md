@@ -637,6 +637,10 @@ rollup_k_anonymous(mode='preserve_dense'): 9 cells, 833 pings kept, 6 suppressed
   `rollup_k_anonymous(..., partial=True)` to emit compact `(partial_state, entity_state)`
   bytes per active cell, merge partitions incrementally (`partial=True`), and finalize
   at window close (`min_resolution=11`).
+- **Safe release metadata:** the returned table's `schema.metadata` records only policy
+  parameters (`k_anonymity`, `min_resolution`, `rollup_mode`), keeping `suppressed_cells`
+  and `suppressed_points` out of published Parquet/Arrow files; pass `return_stats=True`
+  when the pipeline operator wants those counters returned separately.
 
 ## A Micro-Batch Kafka Consumer without Flink
 

@@ -42,7 +42,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
-| [`rollup_k_anonymous(data, *, k, min_resolution=None, ...)`](#rollup_k_anonymous) | `pa.Table` | Adaptive-resolution k-anonymity rollup over points, cells, or `entity_state` partials |
+| [`rollup_k_anonymous(data, *, k, min_resolution=None, ...)`](#rollup_k_anonymous) | `pa.Table`, or `(pa.Table, dict)` with `return_stats=True` | Adaptive-resolution k-anonymity rollup over points, cells, or `entity_state` partials |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -1053,7 +1053,7 @@ rollup_k_anonymous(
     data, *, k, min_resolution=None, resolution=None, grid=None,
     lon="lon", lat="lat", entity="entity", value=None, weight=None,
     kind=None, quantiles=None, mode="collapse", partial=False,
-    aggregation_budget_mb=None, batch_size=8192,
+    aggregation_budget_mb=None, batch_size=8192, return_stats=False,
 )
 ```
 
@@ -1070,10 +1070,15 @@ Accepts three input shapes automatically:
 `mode="collapse"` (default; also `"disjoint"`) collapses all children under a parent
 whenever any non-empty child is below `k`, avoiding differencing leaks across siblings.
 `mode="preserve_dense"` keeps dense (`>= k`) children at fine resolution and suppresses
-sparse siblings next to dense ones, while rolling up sparse-only parents. Requires pyarrow.
-Summary metrics (`k_anonymity`, `min_resolution`, `rollup_mode`, `input_cells`,
-`output_cells`, `rolled_up_cells`, `suppressed_cells`, `suppressed_points`,
-`skipped_points`) are stored in `table.schema.metadata`. See the
+sparse siblings next to dense ones, while rolling up sparse-only parents. In both modes
+cells are index-disjoint; polygons are disjoint on `s2` and `healpix`, while on `h3` and
+`a5` cross-resolution polygons can overlap geometrically.
+
+`table.schema.metadata` records only the non-sensitive release policy (`k_anonymity`,
+`min_resolution`, `rollup_mode`) so suppressed counts cannot leak in published tables. Pass
+`return_stats=True` to receive `(table, stats)` with the operator-facing counters
+(`input_cells`, `output_cells`, `rolled_up_cells`, `suppressed_cells`, `suppressed_points`,
+`skipped_points`). Requires pyarrow. See the
 [worked example](stream-processors.md#worked-example-privacy-preserving-mobility-and-signal-maps).
 
 ---
