@@ -348,11 +348,41 @@ mod tests {
         );
     }
 
-    /// Every line exactly as `serde_json` writes `row_json_object`.
+    /// Serializes a `serde_json::Value` with object keys in sorted order, whether or not
+    /// another crate in the build (e.g. zarrs) turns on serde_json's `preserve_order`.
+    struct SortedKeys<'a>(&'a serde_json::Value);
+
+    impl serde::Serialize for SortedKeys<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            use serde::ser::{SerializeMap, SerializeSeq};
+            match self.0 {
+                serde_json::Value::Object(map) => {
+                    let mut entries: Vec<_> = map.iter().collect();
+                    entries.sort_by(|a, b| a.0.cmp(b.0));
+                    let mut m = s.serialize_map(Some(entries.len()))?;
+                    for (k, v) in entries {
+                        m.serialize_entry(k, &SortedKeys(v))?;
+                    }
+                    m.end()
+                }
+                serde_json::Value::Array(items) => {
+                    let mut seq = s.serialize_seq(Some(items.len()))?;
+                    for v in items {
+                        seq.serialize_element(&SortedKeys(v))?;
+                    }
+                    seq.end()
+                }
+                other => other.serialize(s),
+            }
+        }
+    }
+
+    /// Every line as `serde_json` writes `row_json_object` with sorted keys.
     fn reference_lines(batch: &RecordBatch) -> Vec<u8> {
         let mut out = Vec::new();
         for row in 0..batch.num_rows {
-            serde_json::to_writer(&mut out, &row_json_object(batch, row)).unwrap();
+            let obj = row_json_object(batch, row);
+            serde_json::to_writer(&mut out, &SortedKeys(&obj)).unwrap();
             out.push(b'\n');
         }
         out

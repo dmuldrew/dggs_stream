@@ -174,7 +174,12 @@ def test_zarr_temporal_traversals_folding_and_sel(tmp_path: Path) -> None:
     with dggs_stream.scan_zarr(
         store, 4, traversal="space_major", transfer="overlay", stream=True
     ) as stream_r:
-        cap_tbl = pa.RecordBatchReader.from_stream(stream_r).read_all()
+        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+            cap_tbl = pa.RecordBatchReader.from_stream(stream_r).read_all()
+        else:  # pyarrow 14
+            cap_tbl = pa.RecordBatchReader._import_from_c_capsule(
+                stream_r.__arrow_c_stream__()
+            ).read_all()
         assert cap_tbl.num_rows == sm_tbl.num_rows
 
     # Test time_agg variants & time_slice
