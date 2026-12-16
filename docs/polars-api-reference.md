@@ -46,6 +46,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`geometry_shares(geometries, resolutions, *, geometry="geometry", ...)`](#geometry_shares) | `pa.Table` | Each polygon or line's cells, `fraction` and `measure` (`area_m2` or `length_m`) |
 | [`sort_geometries(source, destination, *, geometry="geometry", ...)`](#sort_geometries) | `dict` | Sort WKB geometries north to south with GeoParquet 1.1 `bbox` covering metadata |
 | [`parquet_geometry_order(geometries, *, geometry="geometry", ...)`](#parquet_geometry_order) | `str` | Inspect GeoParquet footer `bbox` statistics (`"north_to_south"`, `"unsorted"`, `"unknown"`) |
+| [`rollup_k_anonymous(data, *, k, min_resolution=None, ...)`](#rollup_k_anonymous) | `pa.Table`, or `(pa.Table, dict)` with `return_stats=True` | Adaptive-resolution k-anonymity rollup over points, cells, or `entity_state` partials |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -1119,6 +1120,49 @@ parquet_geometry_order(geometries, *, geometry="geometry", bbox_column=None)
 
 Inspect GeoParquet 1.1 row-group `bbox` statistics without reading geometry rows; returns
 `"north_to_south"`, `"unsorted"`, or `"unknown"`.
+## `rollup_k_anonymous`
+
+```python
+rollup_k_anonymous(
+    data, *, k, min_resolution=None, resolution=None, grid=None,
+    lon="lon", lat="lat", entity="entity", value=None, weight=None,
+    kind=None, quantiles=None, mode="collapse", partial=False,
+    aggregation_budget_mb=None, batch_size=8192, return_stats=False,
+)
+```
+
+Roll sparse DGGS cells up to coarser parent cells until every emitted cell holds at least `k`
+distinct entities, down to `min_resolution`, or emit mergeable partial states when
+`partial=True`.
+
+Accepts three input shapes automatically:
+
+1. **Raw points** (`lon`, `lat`, `entity`, plus optional `value` and `weight`): requires `resolution`.
+2. **Pre-indexed cells** (`<grid>_index`, `entity`, plus optional `resolution`, `value`, `weight`).
+3. **Entity-tracked partials** (`resolution`, `<grid>_index`, `partial_state`, `entity_state`): merges batches produced by prior `rollup_k_anonymous(..., partial=True)` calls.
+
+Use the same entity representation across workers. DGGE v2 records whether IDs are
+integers or strings and rejects mixed representations. Regenerate v1 partials from
+source data. Partial tables contain sensitive fine-resolution data and entity hashes.
+Keep them private until finalization.
+
+`aggregation_budget_mb` (default 64 MiB) limits estimated live input cell state
+and the combined serialized size of each partial row. Exceeding either limit raises
+an error. Allow additional memory for Arrow buffers, hierarchy traversal and output.
+
+`mode="collapse"` (default; also `"disjoint"`) collapses all children under a parent
+whenever any non-empty child is below `k`, avoiding differencing leaks across siblings.
+`mode="preserve_dense"` keeps dense (`>= k`) children at fine resolution and suppresses
+sparse siblings next to dense ones, while rolling up sparse-only parents. In both modes
+cells are index-disjoint; polygons are disjoint on `s2` and `healpix`, while on `h3` and
+`a5` cross-resolution polygons can overlap geometrically.
+
+`table.schema.metadata` records only the non-sensitive release policy (`k_anonymity`,
+`min_resolution`, `rollup_mode`) so suppressed counts cannot leak in published tables. Pass
+`return_stats=True` to receive `(table, stats)` with the operator-facing counters
+(`input_cells`, `output_cells`, `rolled_up_cells`, `suppressed_cells`, `suppressed_points`,
+`skipped_points`). Requires pyarrow. See the
+[worked example](stream-processors.md#worked-example-privacy-preserving-mobility-and-signal-maps).
 
 ---
 

@@ -316,6 +316,13 @@ def _load_lib_locked() -> ctypes.CDLL:
     if hasattr(lib, "dggs_stream_py_wkb_bboxes"):
         lib.dggs_stream_py_wkb_bboxes.argtypes = [ctypes.c_void_p] + err_ptr
         lib.dggs_stream_py_wkb_bboxes.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_rollup_k_anonymous"):
+        lib.dggs_stream_py_rollup_k_anonymous.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ] + err_ptr
+        lib.dggs_stream_py_rollup_k_anonymous.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_profile_scan_v2"):
         lib.dggs_stream_py_profile_scan_v2.argtypes = [
             ctypes.c_char_p,

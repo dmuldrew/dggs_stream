@@ -6,6 +6,8 @@
 
 /// Scanline accumulation and statistical aggregation of raster pixels into DGGS cells.
 pub mod aggregator;
+/// Adaptive-resolution k-anonymity rollups with capped distinct-entity tracking.
+pub mod anonymize;
 /// Rejoin polygon parts cut at the antimeridian before full-containment fills.
 mod antimeridian;
 /// Open cells per (time bin, resolution) under one memory budget, with spilling.
