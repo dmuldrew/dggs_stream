@@ -85,6 +85,11 @@ def rollup_k_anonymous(
       overlap geometrically.
     - `kind`: `"continuous"` (default for raw/pre-indexed) or `"categorical"` (inferred from
       `partial_state` headers when merging partial inputs).
+    - Use consistent integer or string entity IDs across workers. DGGE v2 partials
+      record this distinction. Regenerate older partials from their source rows.
+    - `aggregation_budget_mb` (default 64 MiB) limits estimated live input cell state
+      and serialized partial row size. Input buffers, temporary rollup storage and
+      output tables require additional memory. Exceeding the estimate raises an error.
     - `return_stats`: when `True`, return `(table, stats)` where `stats` is a dict of
       operator-facing counters (`input_cells`, `output_cells`, `rolled_up_cells`,
       `suppressed_cells`, `suppressed_points`, `skipped_points`, plus the policy keys).
@@ -103,6 +108,8 @@ def rollup_k_anonymous(
             "rollup_k_anonymous requires a newer dggs_stream native library"
         )
 
+    if not isinstance(partial, bool):
+        raise TypeError(f"partial must be a bool, got {type(partial).__name__}")
     if not isinstance(return_stats, bool):
         raise TypeError(
             f"return_stats must be a bool, got {type(return_stats).__name__}"
@@ -283,7 +290,7 @@ def rollup_k_anonymous(
         "grid": grid,
         "k": int(k),
         "mode": mode,
-        "partial": bool(partial),
+        "partial": partial,
         "batch_size": int(batch_size),
     }
     if min_resolution is not None:

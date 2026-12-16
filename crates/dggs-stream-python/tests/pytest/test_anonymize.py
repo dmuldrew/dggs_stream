@@ -355,3 +355,52 @@ def test_dictionary_encoded_entity_ids_match_plain_strings() -> None:
     encoded = dggs_stream.rollup_k_anonymous(dict_tbl, **kwargs)
     assert plain.num_rows > 0
     assert encoded.equals(plain)
+
+
+def test_mixed_worker_entity_types_rejected_even_after_compaction() -> None:
+    def worker(entity):
+        data = pa.table({"lon": [1.0], "lat": [2.0], "entity": [entity]})
+        return dggs_stream.rollup_k_anonymous(
+            data, grid="s2", resolution=12, k=2, partial=True
+        )
+
+    numeric = worker(42)
+    text = dggs_stream.rollup_k_anonymous(worker("42"), grid="s2", k=2, partial=True)
+    with pytest.raises((ValueError, RuntimeError), match="incompatible entity types"):
+        dggs_stream.rollup_k_anonymous([numeric, text], grid="s2", k=2, min_resolution=10)
+
+
+@pytest.mark.parametrize("partial", ["false", 1, None])
+def test_partial_requires_boolean(partial) -> None:
+    with pytest.raises(TypeError, match="partial must be a bool"):
+        dggs_stream.rollup_k_anonymous([], k=2, partial=partial)
+
+
+def test_aggregation_budget_raw_and_partial() -> None:
+    n = 10000
+    data = pa.table({
+        "lon": [i / 100 for i in range(n)],
+        "lat": [0.0] * n,
+        "entity": list(range(n)),
+    })
+    partials = dggs_stream.rollup_k_anonymous(
+        data, grid="s2", resolution=20, k=2, partial=True
+    )
+    for source in (data, partials):
+        with pytest.raises((ValueError, RuntimeError), match="aggregation budget"):
+            dggs_stream.rollup_k_anonymous(
+                source, grid="s2", resolution=20, min_resolution=10,
+                k=2, aggregation_budget_mb=1,
+            )
+
+
+def test_dense_level_still_merges_direct_ancestor() -> None:
+    leaf = dggs_stream.lonlat_to_cell(0.0, 0.0, 14, grid="s2")
+    parent = dggs_stream.cell_to_parent(leaf, 10, grid="s2")
+    data = pa.table({
+        "s2_index": pa.array([leaf, leaf, parent], type=pa.uint64()),
+        "entity": [1, 2, 3],
+    })
+    result = dggs_stream.rollup_k_anonymous(data, grid="s2", min_resolution=8, k=2)
+    assert result["s2_index"].to_pylist() == [parent]
+    assert result["count"].to_pylist() == [3.0]

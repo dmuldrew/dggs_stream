@@ -635,7 +635,7 @@ rollup_k_anonymous(mode='preserve_dense'): 9 cells, 833 pings kept, 6 suppressed
   rolling up purely sparse rural parents down to `min_resolution`.
 - **Two-stage streaming (`WindowedAnonymousRollup`):** edge workers or micro-batches run
   `rollup_k_anonymous(..., partial=True)` to emit compact `(partial_state, entity_state)`
-  bytes per active cell, merge partitions incrementally (`partial=True`), and finalize
+  bytes per active cell, merge runs with equal batch counts (`partial=True`), and finalize
   at window close (`min_resolution=11`).
 - **Safe release metadata:** the returned table's `schema.metadata` records only policy
   parameters (`k_anonymity`, `min_resolution`, `rollup_mode`), keeping `suppressed_cells`

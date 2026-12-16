@@ -13,6 +13,7 @@ Run standalone with synthetic telemetry (no external data or Kafka broker needed
 
 from __future__ import annotations
 
+import math
 import random
 import sys
 from collections import defaultdict
@@ -227,7 +228,7 @@ class WindowedAnonymousRollup:
         self.grid = grid
         self.mode = mode
         self.quantiles = quantiles
-        self._state: Optional[pa.Table] = None
+        self._levels: List[Optional[pa.Table]] = []
 
     def update(self, batch: pa.Table) -> None:
         if batch.num_rows == 0:
@@ -242,20 +243,22 @@ class WindowedAnonymousRollup:
             quantiles=self.quantiles,
             partial=True,
         )
-        if self._state is None:
-            self._state = part
-        else:
-            # Compact incremental state so memory tracks active cells, not raw pings.
-            self._state = dggs_stream.rollup_k_anonymous(
-                [self._state, part],
+        # Level i holds 2**i batches. Merge equal-sized runs and commit only
+        # after every merge succeeds so failed updates preserve the window.
+        level = 0
+        while level < len(self._levels) and self._levels[level] is not None:
+            part = dggs_stream.rollup_k_anonymous(
+                [self._levels[level], part],
                 k=self.k,
                 grid=self.grid,
                 quantiles=self.quantiles,
                 partial=True,
             )
+            level += 1
+        self._levels[: level + 1] = [None] * level + [part]
 
     def finalize(self, *, return_stats: bool = False) -> Any:
-        if self._state is None:
+        if not self._levels:
             empty = pa.table(
                 {
                     "lon": pa.array([], pa.float64()),
@@ -275,7 +278,7 @@ class WindowedAnonymousRollup:
                 return_stats=return_stats,
             )
         return dggs_stream.rollup_k_anonymous(
-            self._state,
+            [run for run in reversed(self._levels) if run is not None],
             k=self.k,
             min_resolution=self.min_resolution,
             grid=self.grid,
@@ -319,12 +322,22 @@ def verify_k_anonymity(
         fine_res = max([FINE_RESOLUTION, *resolutions]) if grid == DEFAULT_GRID else (max(resolutions) if resolutions else 0)
     else:
         fine_res = max([fine_resolution, *resolutions]) if resolutions else fine_resolution
-    for dev, lon, lat in zip(
+    for dev, lon, lat, signal in zip(
         pings["device_id"].to_pylist(),
         pings["lon"].to_pylist(),
         pings["lat"].to_pylist(),
+        pings["rsrp_dbm"].to_pylist(),
     ):
-        if not resolutions:
+        if (
+            not resolutions
+            or dev is None
+            or lon is None
+            or not math.isfinite(lon)
+            or lat is None
+            or not -90 <= lat <= 90
+            or signal is None
+            or not math.isfinite(signal)
+        ):
             continue
         leaf = dggs_stream.lonlat_to_cell(lon, lat, fine_res, grid=grid)
         for res in resolutions:

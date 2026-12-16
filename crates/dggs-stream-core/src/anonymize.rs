@@ -13,11 +13,11 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::aggregator::multi_horizon::{
-    decode_partial_state, encode_partial_state, MultiCategoricalRecord, MultiContinuousRecord,
-    PartialState, QuantileTarget,
+    decode_partial_state, encode_partial_state, spill::table_bytes, AccumulatorMerge,
+    MultiCategoricalRecord, MultiContinuousRecord, PartialState, QuantileTarget,
 };
 use crate::aggregator::{CategoricalAccumulator, ContinuousAccumulator, OutputPolicy};
 use crate::columnar::{
@@ -38,8 +38,8 @@ pub const ENTITY_STATE_COLUMN: &str = "entity_state";
 pub const ENTITY_COLUMN: &str = "entity";
 
 const ENTITY_MAGIC: &[u8; 4] = b"DGGE";
-const ENTITY_VERSION: u8 = 1;
-const ENTITY_HEADER_LEN: usize = 14;
+const ENTITY_VERSION: u8 = 2;
+const ENTITY_HEADER_LEN: usize = 15;
 const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -64,15 +64,56 @@ fn hash_entity_str(s: &str) -> u64 {
     splitmix64(h)
 }
 
-/// Deterministic, mergeable, exact distinct-entity counter capped at `limit`.
-///
-/// Stores sorted unique 64-bit entity hashes until `hashes.len() >= limit`, at which point
-/// it sets `saturated = true` and drops the hashes so dense cells take $O(1)$ memory while
-/// sparse cells stay exact around the privacy threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum EntityKind {
+    Hashed = 0,
+    Integer = 1,
+    Text = 2,
+}
+
+fn check_kind(seen: &mut Option<EntityKind>, kind: EntityKind) -> Result<()> {
+    if seen.replace(kind).is_some_and(|previous| previous != kind) {
+        return Err(DggsStreamError::InvalidParameter(
+            "incompatible entity types across workers or batches".into(),
+        ));
+    }
+    Ok(())
+}
+
+// Keep small counters compact. Promote once to avoid quadratic shifts at large k.
+const SMALL_LIMIT: usize = 128;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Hashes {
+    Small(Vec<u64>),
+    Large(Box<FxHashSet<u64>>),
+}
+
+impl Hashes {
+    fn len(&self) -> usize {
+        match self {
+            Self::Small(v) => v.len(),
+            Self::Large(h) => h.len(),
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = &u64> {
+        let (small, large) = match self {
+            Self::Small(v) => (Some(v), None),
+            Self::Large(h) => (None, Some(h.as_ref())),
+        };
+        small
+            .into_iter()
+            .flatten()
+            .chain(large.into_iter().flatten())
+    }
+}
+
+/// Deterministic, mergeable distinct-entity counter. Saturated cells release their hashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CappedEntitySet {
     limit: u32,
-    hashes: Vec<u64>,
+    kind: EntityKind,
+    hashes: Hashes,
     saturated: bool,
 }
 
@@ -86,23 +127,27 @@ impl CappedEntitySet {
         }
         Ok(Self {
             limit,
-            hashes: Vec::new(),
+            kind: EntityKind::Hashed,
+            hashes: Hashes::Small(Vec::new()),
             saturated: false,
         })
     }
 
-    /// Configured saturation cap.
     /// Mark the set dense and release its hash buffer: a saturated set never reads it.
     fn saturate(&mut self) {
         self.saturated = true;
-        self.hashes = Vec::new();
+        self.hashes = Hashes::Small(Vec::new());
     }
 
-    /// Bytes the set owns on the heap.
+    /// Estimated heap storage owned by the set.
     pub fn heap_bytes(&self) -> usize {
-        self.hashes.capacity() * size_of::<u64>()
+        match &self.hashes {
+            Hashes::Small(v) => v.capacity() * size_of::<u64>(),
+            Hashes::Large(h) => size_of::<FxHashSet<u64>>() + table_bytes::<u64, ()>(h.capacity()),
+        }
     }
 
+    /// Configured saturation cap.
     pub fn limit(&self) -> u32 {
         self.limit
     }
@@ -112,12 +157,22 @@ impl CappedEntitySet {
         if self.saturated {
             return;
         }
-        if let Err(pos) = self.hashes.binary_search(&hash) {
-            if self.hashes.len() + 1 >= self.limit as usize {
-                self.saturate();
-            } else {
-                self.hashes.insert(pos, hash);
+        match &mut self.hashes {
+            Hashes::Small(v) => {
+                let Err(pos) = v.binary_search(&hash) else {
+                    return;
+                };
+                v.insert(pos, hash);
+                if v.len() > SMALL_LIMIT {
+                    self.hashes = Hashes::Large(Box::new(v.iter().copied().collect()));
+                }
             }
+            Hashes::Large(h) => {
+                h.insert(hash);
+            }
+        }
+        if self.hashes.len() >= self.limit as usize {
+            self.saturate();
         }
     }
 
@@ -162,55 +217,24 @@ impl CappedEntitySet {
                 self.limit, other.limit, target_limit
             )));
         }
+        if self.distinct_at_least() == 0 {
+            self.kind = other.kind;
+        } else if other.distinct_at_least() > 0 && self.kind != other.kind {
+            return Err(DggsStreamError::InvalidParameter(
+                "incompatible entity types".into(),
+            ));
+        }
         self.limit = target_limit;
-        if self.saturated || other.saturated {
+        if self.distinct_at_least() >= target_limit || other.distinct_at_least() >= target_limit {
             self.saturate();
-            return Ok(());
-        }
-        let a = &self.hashes;
-        let b = &other.hashes;
-        let mut merged = Vec::with_capacity((a.len() + b.len()).min(target_limit as usize));
-        let (mut i, mut j) = (0usize, 0usize);
-        while i < a.len() && j < b.len() {
-            let val = match a[i].cmp(&b[j]) {
-                std::cmp::Ordering::Less => {
-                    let v = a[i];
-                    i += 1;
-                    v
+        } else {
+            for &hash in other.hashes.iter() {
+                self.insert(hash);
+                if self.saturated {
+                    break;
                 }
-                std::cmp::Ordering::Greater => {
-                    let v = b[j];
-                    j += 1;
-                    v
-                }
-                std::cmp::Ordering::Equal => {
-                    let v = a[i];
-                    i += 1;
-                    j += 1;
-                    v
-                }
-            };
-            merged.push(val);
-            if merged.len() >= target_limit as usize {
-                self.saturate();
-                return Ok(());
             }
         }
-        for &v in &a[i..] {
-            merged.push(v);
-            if merged.len() >= target_limit as usize {
-                self.saturate();
-                return Ok(());
-            }
-        }
-        for &v in &b[j..] {
-            merged.push(v);
-            if merged.len() >= target_limit as usize {
-                self.saturate();
-                return Ok(());
-            }
-        }
-        self.hashes = merged;
         Ok(())
     }
 
@@ -224,11 +248,21 @@ impl CappedEntitySet {
         let mut out = Vec::with_capacity(ENTITY_HEADER_LEN + 8 * count as usize);
         out.extend_from_slice(ENTITY_MAGIC);
         out.push(ENTITY_VERSION);
+        out.push(self.kind as u8);
         out.extend_from_slice(&self.limit.to_le_bytes());
         out.push(u8::from(self.saturated));
         out.extend_from_slice(&count.to_le_bytes());
         if !self.saturated {
-            for &h in &self.hashes {
+            let mut sorted;
+            let values = match &self.hashes {
+                Hashes::Small(v) => v,
+                Hashes::Large(h) => {
+                    sorted = h.iter().copied().collect::<Vec<_>>();
+                    sorted.sort_unstable();
+                    &sorted
+                }
+            };
+            for &h in values {
                 out.extend_from_slice(&h.to_le_bytes());
             }
         }
@@ -249,6 +283,13 @@ impl CappedEntitySet {
         if version != ENTITY_VERSION {
             return Err(invalid(&format!("unsupported version {version}")));
         }
+        let kind = match rest[1] {
+            0 => EntityKind::Hashed,
+            1 => EntityKind::Integer,
+            2 => EntityKind::Text,
+            _ => return Err(invalid("unknown entity type")),
+        };
+        let rest = &rest[1..];
         let limit = u32::from_le_bytes(rest[1..5].try_into().expect("4-byte slice"));
         if limit == 0 {
             return Err(invalid("limit must be at least 1"));
@@ -291,7 +332,12 @@ impl CappedEntitySet {
         }
         Ok(Self {
             limit,
-            hashes,
+            kind,
+            hashes: if hashes.len() > SMALL_LIMIT {
+                Hashes::Large(Box::new(hashes.into_iter().collect()))
+            } else {
+                Hashes::Small(hashes)
+            },
             saturated,
         })
     }
@@ -352,7 +398,7 @@ pub struct RollupConfig {
     pub mode: RollupMode,
     /// Emit `(resolution, <grid>_index, partial_state, entity_state)` without rolling up.
     pub partial: bool,
-    /// Maximum serialized bytes permitted per decoded `partial_state`.
+    /// Estimated live input aggregation budget and maximum serialized partial row size.
     pub aggregation_budget_bytes: usize,
     /// Maximum rows per output [`RecordBatch`].
     pub batch_size: usize,
@@ -485,7 +531,7 @@ fn classify_batch(batch: &RecordBatch, grid: GridKind) -> Result<InputShape> {
     )))
 }
 
-trait RollupAcc: PartialState + Clone {
+trait RollupAcc: PartialState + AccumulatorMerge {
     type Record;
 
     fn fresh(quantiles: &[QuantileTarget]) -> Self;
@@ -820,11 +866,28 @@ fn detect_partial_kind(batch: &RecordBatch) -> Result<Option<PointKind>> {
     Ok(found)
 }
 
+// Account for map storage and owned buffers incrementally, including buffer release
+// on saturation. Arrow buffers and hierarchy/output construction are separate.
+fn check_budget<A>(cells: &CellMap<A>, heap: usize, limit: usize) -> Result<()> {
+    let used =
+        table_bytes::<(u8, u64), (A, CappedEntitySet)>(cells.capacity()).saturating_add(heap);
+    if used > limit {
+        return Err(DggsStreamError::InvalidParameter(format!("rollup aggregation budget exceeded ({used} > {limit} bytes); increase aggregation_budget_mb or reduce the window")));
+    }
+    Ok(())
+}
+
+fn state_bytes<A: RollupAcc>((acc, entities): &(A, CappedEntitySet)) -> usize {
+    acc.heap_bytes() + entities.heap_bytes()
+}
+
 fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
     batches: impl Iterator<Item = Result<B>>,
     config: &RollupConfig,
 ) -> Result<(CellMap<A>, RollupStats)> {
     let mut cells: CellMap<A> = FxHashMap::default();
+    let mut seen_kind = None;
+    let mut heap = 0usize;
     let idx_col = config.grid.index_column_name();
     let limit = config.aggregation_budget_bytes;
     // A sketched state that absorbs an unsketched one counts both sides' samples but only
@@ -896,6 +959,11 @@ fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
                     config.grid.label()
                 )));
             }
+            if states[i].len().saturating_add(ent_states[i].len()) > limit {
+                return Err(DggsStreamError::InvalidParameter(
+                    "partial row exceeds aggregation budget".into(),
+                ));
+            }
             let acc: A = decode_partial_state(&states[i], limit)?;
             if let (true, Some(sketched)) = (sketches_matter && acc.count() > 0.0, acc.has_sketch())
             {
@@ -918,6 +986,7 @@ fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
                 }
             }
             let ent = CappedEntitySet::decode(&ent_states[i])?;
+            check_kind(&mut seen_kind, ent.kind)?;
             if ent.limit() < config.k {
                 return Err(DggsStreamError::InvalidParameter(format!(
                     "entity_state was built with cap limit {} < requested k {}",
@@ -927,16 +996,19 @@ fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
             }
             match cells.entry((res, cell_id)) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
+                    heap -= state_bytes(e.get());
                     let (existing_acc, existing_ent) = e.get_mut();
                     existing_acc.merge_acc(&acc);
                     existing_ent.merge(&ent, config.k)?;
+                    heap += state_bytes(e.get());
                 }
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let mut normalized_ent = CappedEntitySet::new(config.k)?;
                     normalized_ent.merge(&ent, config.k)?;
-                    e.insert((acc, normalized_ent));
+                    heap += state_bytes(e.insert((acc, normalized_ent)));
                 }
             }
+            check_budget(&cells, heap, limit)?;
         }
     }
     Ok((cells, RollupStats::default()))
@@ -949,6 +1021,8 @@ fn accumulate_rows<A: SampleTarget, B: Borrow<RecordBatch>>(
     kind: PointKind,
 ) -> Result<(CellMap<A>, RollupStats)> {
     let mut cells: CellMap<A> = FxHashMap::default();
+    let mut seen_kind = None;
+    let mut heap = 0usize;
     let mut stats = RollupStats::default();
     let idx_col = config.grid.index_column_name();
 
@@ -963,6 +1037,11 @@ fn accumulate_rows<A: SampleTarget, B: Borrow<RecordBatch>>(
         let batch = batch.borrow();
         let n = batch.num_rows;
         let entities = EntityCol::from_batch(batch)?;
+        let entity_kind = match entities {
+            EntityCol::Utf8(..) => EntityKind::Text,
+            _ => EntityKind::Integer,
+        };
+        check_kind(&mut seen_kind, entity_kind)?;
         let values = ValueCol::from_batch(batch)?;
         if kind == PointKind::Categorical && values.is_none() {
             return Err(DggsStreamError::InvalidParameter(
@@ -971,6 +1050,35 @@ fn accumulate_rows<A: SampleTarget, B: Borrow<RecordBatch>>(
         }
         let weights = f64_col(batch, WEIGHT_COLUMN)?;
 
+        let add_row = |cells: &mut CellMap<A>,
+                       heap: &mut usize,
+                       key: (u8, u64),
+                       entity_hash: u64,
+                       i: usize,
+                       weight: f64|
+         -> Result<bool> {
+            let entry = match cells.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    *heap -= state_bytes(e.get());
+                    e.into_mut()
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let mut set = CappedEntitySet::new(config.k)?;
+                    set.kind = entity_kind;
+                    e.insert((A::fresh(&config.quantiles), set))
+                }
+            };
+            let accepted = entry.0.apply_row(values.as_ref(), i, weight);
+            if accepted {
+                entry.1.insert(entity_hash);
+            } else if entry.1.distinct_at_least() == 0 {
+                cells.remove(&key);
+                return Ok(false);
+            }
+            *heap += state_bytes(entry);
+            check_budget(cells, *heap, config.aggregation_budget_bytes)?;
+            Ok(accepted)
+        };
         match shape {
             InputShape::RawPoints => {
                 let target_res = config.resolution.expect("checked above");
@@ -1013,23 +1121,14 @@ fn accumulate_rows<A: SampleTarget, B: Borrow<RecordBatch>>(
                         stats.skipped_points += 1;
                         continue;
                     };
-                    let entry = cells.entry((target_res, cell_id)).or_insert_with(|| {
-                        (
-                            A::fresh(&config.quantiles),
-                            CappedEntitySet {
-                                limit: config.k,
-                                hashes: Vec::new(),
-                                saturated: false,
-                            },
-                        )
-                    });
-                    if entry.0.apply_row(values.as_ref(), i, weight) {
-                        entry.1.insert(entity_hash);
-                    } else {
-                        // Do not keep an empty newly created cell if value was invalid.
-                        if entry.0.count() == 0.0 && entry.1.distinct_at_least() == 0 {
-                            cells.remove(&(target_res, cell_id));
-                        }
+                    if !add_row(
+                        &mut cells,
+                        &mut heap,
+                        (target_res, cell_id),
+                        entity_hash,
+                        i,
+                        weight,
+                    )? {
                         stats.skipped_points += 1;
                     }
                 }
@@ -1086,22 +1185,14 @@ fn accumulate_rows<A: SampleTarget, B: Borrow<RecordBatch>>(
                         stats.skipped_points += 1;
                         continue;
                     }
-                    let entry = cells.entry((cell_res, cell_id)).or_insert_with(|| {
-                        (
-                            A::fresh(&config.quantiles),
-                            CappedEntitySet {
-                                limit: config.k,
-                                hashes: Vec::new(),
-                                saturated: false,
-                            },
-                        )
-                    });
-                    if entry.0.apply_row(values.as_ref(), i, weight) {
-                        entry.1.insert(entity_hash);
-                    } else {
-                        if entry.0.count() == 0.0 && entry.1.distinct_at_least() == 0 {
-                            cells.remove(&(cell_res, cell_id));
-                        }
+                    if !add_row(
+                        &mut cells,
+                        &mut heap,
+                        (cell_res, cell_id),
+                        entity_hash,
+                        i,
+                        weight,
+                    )? {
                         stats.skipped_points += 1;
                     }
                 }
@@ -1207,6 +1298,25 @@ fn rollup_cells<A: RollupAcc>(
         return Ok((schema, Vec::new(), stats));
     }
 
+    // A single dense level is already disjoint. Skip parent maps and subtree moves.
+    let first_res = cells.keys().next().expect("nonempty").0;
+    if first_res >= min_res
+        && cells
+            .iter()
+            .all(|(&(res, _), (_, ent))| res == first_res && ent.saturated)
+    {
+        let emitted = cells
+            .into_iter()
+            .map(|((res, cell_id), (acc, entities))| CellEntry {
+                res,
+                cell_id,
+                acc,
+                entities,
+                rolled_up: false,
+            })
+            .collect();
+        return finish(emitted, stats, config);
+    }
     let mut direct_inputs: BTreeMap<u8, FxHashMap<u64, (A, CappedEntitySet)>> = BTreeMap::new();
     let mut max_res = 0u8;
     for ((res, cell_id), state) in cells {
@@ -1240,6 +1350,11 @@ fn rollup_cells<A: RollupAcc>(
         .collect::<Result<_>>()?;
 
     for r in (min_res + 1..=max_res).rev() {
+        // Once all subtrees resolve, only direct input at a coarser level
+        // could force further merges.
+        if direct_inputs.is_empty() && current.values().all(|s| matches!(s, Subtree::Resolved(_))) {
+            break;
+        }
         let mut by_parent: HashMap<u64, Vec<(u64, Subtree<A>)>> = HashMap::new();
         for (cell_id, sub) in current {
             let (_, parent_id) = config.grid.immediate_parent(cell_id).ok_or_else(|| {
@@ -1251,19 +1366,20 @@ fn rollup_cells<A: RollupAcc>(
             by_parent.entry(parent_id).or_default().push((cell_id, sub));
         }
         let mut direct_at_parent = direct_inputs.remove(&(r - 1)).unwrap_or_default();
-        let mut parent_ids: Vec<u64> = by_parent
-            .keys()
-            .copied()
-            .chain(direct_at_parent.keys().copied())
-            .collect();
-        parent_ids.sort_unstable();
-        parent_ids.dedup();
+        for &parent_id in direct_at_parent.keys() {
+            by_parent.entry(parent_id).or_default();
+        }
 
-        let mut next: HashMap<u64, Subtree<A>> = HashMap::with_capacity(parent_ids.len());
-        for parent_id in parent_ids {
-            let mut children = by_parent.remove(&parent_id).unwrap_or_default();
-            children.sort_unstable_by_key(|(cid, _)| *cid);
+        // Only sibling order affects floating-point merges. Sort output once in finish.
+        let mut next = HashMap::with_capacity(by_parent.len());
+        for (parent_id, mut children) in by_parent {
             let direct = direct_at_parent.remove(&parent_id);
+            if direct.is_none() && children.len() == 1 {
+                let (_, child) = children.pop().expect("one child");
+                next.insert(parent_id, child);
+                continue;
+            }
+            children.sort_unstable_by_key(|(cid, _)| *cid);
 
             let has_resolved_child = children
                 .iter()
@@ -1356,6 +1472,14 @@ fn rollup_cells<A: RollupAcc>(
             }
         }
     }
+    finish(emitted, stats, config)
+}
+
+fn finish<A: RollupAcc>(
+    mut emitted: Vec<CellEntry<A>>,
+    mut stats: RollupStats,
+    config: &RollupConfig,
+) -> Result<(Arc<ColumnSchema>, Vec<RecordBatch>, RollupStats)> {
     emitted.sort_unstable_by_key(|e| (e.res, e.cell_id));
     stats.output_cells = emitted.len() as u64;
     stats.rolled_up_cells = emitted.iter().filter(|e| e.rolled_up).count() as u64;
@@ -1773,6 +1897,25 @@ mod tests {
             let emitted: Vec<(u8, u64)> = act_pairs.iter().map(|&(r, id, _, _)| (r, id)).collect();
             assert_disjoint(grid, &emitted);
         }
+    }
+
+    #[test]
+    fn large_sets_roundtrip_and_saturate_after_merge() {
+        let mut a = CappedEntitySet::new(1024).unwrap();
+        let mut b = CappedEntitySet::new(1024).unwrap();
+        for hash in (0..600).rev() {
+            a.insert(hash);
+            a.insert(hash);
+            b.insert(hash + 424);
+        }
+        assert_eq!(a.distinct_at_least(), 600);
+        assert_eq!(CappedEntitySet::decode(&a.encode()).unwrap(), a);
+        let mut legacy = a.encode();
+        legacy[4] = 1;
+        assert!(CappedEntitySet::decode(&legacy).is_err());
+        a.merge(&b, 1024).unwrap();
+        assert!(a.meets(1024).unwrap());
+        assert_eq!(a.heap_bytes(), 0);
     }
 
     #[test]

@@ -1067,6 +1067,15 @@ Accepts three input shapes automatically:
 2. **Pre-indexed cells** (`<grid>_index`, `entity`, plus optional `resolution`, `value`, `weight`).
 3. **Entity-tracked partials** (`resolution`, `<grid>_index`, `partial_state`, `entity_state`): merges batches produced by prior `rollup_k_anonymous(..., partial=True)` calls.
 
+Use the same entity representation across workers. DGGE v2 records whether IDs are
+integers or strings and rejects mixed representations. Regenerate v1 partials from
+source data. Partial tables contain sensitive fine-resolution data and entity hashes.
+Keep them private until finalization.
+
+`aggregation_budget_mb` (default 64 MiB) limits estimated live input cell state
+and the combined serialized size of each partial row. Exceeding either limit raises
+an error. Allow additional memory for Arrow buffers, hierarchy traversal and output.
+
 `mode="collapse"` (default; also `"disjoint"`) collapses all children under a parent
 whenever any non-empty child is below `k`, avoiding differencing leaks across siblings.
 `mode="preserve_dense"` keeps dense (`>= k`) children at fine resolution and suppresses

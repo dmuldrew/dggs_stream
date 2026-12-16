@@ -82,3 +82,16 @@ def test_streamed_partial_batches_match_one_shot_rollup(pings, n_batches: int) -
         assert a["sum"] == pytest.approx(b["sum"], rel=1e-12)
         assert a["min"] == pytest.approx(b["min"], rel=1e-12)
         assert a["max"] == pytest.approx(b["max"], rel=1e-12)
+
+
+def test_audit_excludes_invalid_contributors() -> None:
+    data = pa.table({
+        "lon": [0.0] * 5,
+        "lat": [0.0] * 5,
+        "device_id": ["a", None, "b", "c", "d"],
+        "rsrp_dbm": [-80.0, -81.0, None, float("nan"), float("inf")],
+    })
+    result = at.anonymous_map(data, k=1)
+    assert result.num_rows == 1
+    with pytest.raises(AssertionError, match="privacy violation"):
+        at.verify_k_anonymity(data, result, k=2)
