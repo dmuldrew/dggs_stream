@@ -33,9 +33,9 @@
 //! members overlap is counted for each. Longitudes must be continuous along each ring: split a
 //! polygon that crosses the antimeridian at ±180°, or give it longitudes beyond ±180°.
 
-use geo_types::{LineString, MultiPolygon};
+use geo_types::{LineString, MultiLineString, MultiPolygon};
 
-use crate::encoding::wkb_reader::wkb_to_multipolygon;
+use crate::encoding::wkb_reader::{wkb_to_multilinestring, wkb_to_multipolygon};
 use crate::grid::GridKind;
 use crate::scalar_ops::{grid_polygon_to_cells_into, ContainmentMode, PolygonToCellsError};
 
@@ -54,6 +54,38 @@ pub struct CellShare {
     pub fraction: f64,
     /// The polygon's area in the cell, in square metres.
     pub area_m2: f64,
+}
+
+/// A cell's share of a linestring or multilinestring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineShare {
+    pub cell: u64,
+    /// The fraction of the line's length in the cell; the fractions across cells sum to 1.
+    pub fraction: f64,
+    /// The line length inside the cell, in spherical metres.
+    pub length_m: f64,
+}
+
+/// The cells `lines` (WGS84 longitude/latitude degrees) crosses at resolution `res` of
+/// `grid`, in cell-id order, with the share and length of each. Empty when zero length.
+pub fn line_shares(
+    grid: GridKind,
+    res: u8,
+    lines: &MultiLineString<f64>,
+) -> Result<Vec<LineShare>, PolygonToCellsError> {
+    let mut out = Vec::new();
+    line_shares_into(grid, res, lines, &mut Scratch::default(), &mut out)?;
+    Ok(out)
+}
+
+/// [`line_shares`] of a WKB `LINESTRING` or `MULTILINESTRING`.
+pub fn line_shares_wkb(
+    grid: GridKind,
+    res: u8,
+    wkb: &[u8],
+) -> Result<Vec<LineShare>, PolygonToCellsError> {
+    let lines = wkb_to_multilinestring(wkb).map_err(PolygonToCellsError::InvalidGeometry)?;
+    line_shares(grid, res, &lines)
 }
 
 /// A point of the equal-area plane: (longitude in radians, sine of latitude).
@@ -109,6 +141,200 @@ struct ClipScratch {
     a: Vec<Pt>,
     b: Vec<Pt>,
     pieces: Vec<Vec<Pt>>,
+}
+
+/// [`line_shares`] into `out` (cleared first), with reusable buffers.
+pub(crate) fn line_shares_into(
+    grid: GridKind,
+    res: u8,
+    lines: &MultiLineString<f64>,
+    scratch: &mut Scratch,
+    out: &mut Vec<LineShare>,
+) -> Result<(), PolygonToCellsError> {
+    out.clear();
+    if res > grid.max_resolution() {
+        return Err(PolygonToCellsError::InvalidResolution(i64::from(res)));
+    }
+    let mut prepared: Vec<Vec<geo_types::Coord<f64>>> = Vec::new();
+    for line in &lines.0 {
+        let mut pts = Vec::with_capacity(line.0.len());
+        for &c in &line.0 {
+            if !c.x.is_finite() || !(-90.0..=90.0).contains(&c.y) {
+                return Err(PolygonToCellsError::InvalidGeometry(
+                    "coordinates must be finite longitudes and latitudes within ±90°",
+                ));
+            }
+            if pts.last() != Some(&c) {
+                pts.push(c);
+            }
+        }
+        if pts.len() >= 2 {
+            prepared.push(pts);
+        }
+    }
+    if prepared.is_empty() {
+        return Ok(());
+    }
+    let step = boundary_step_deg(grid, res);
+    let tol = step / 4.0;
+    let clip_chains: Vec<Vec<geo_types::Coord<f64>>> = prepared
+        .into_iter()
+        .map(|pts| {
+            let mut out_pts = Vec::with_capacity(pts.len());
+            for edge in pts.windows(2) {
+                out_pts.push(edge[0]);
+                split_onto_clip_edge(edge[0], edge[1], tol, 0, &mut out_pts);
+            }
+            if let Some(&last) = pts.last() {
+                out_pts.push(last);
+            }
+            out_pts
+        })
+        .collect();
+
+    sample_chain_cells(
+        grid,
+        res,
+        clip_chains.iter().map(Vec::as_slice),
+        step,
+        &mut scratch.crossed,
+    );
+    if scratch.crossed.is_empty() {
+        return Ok(());
+    }
+
+    struct PreparedCell {
+        cell: u64,
+        origin: Pt,
+        cell_box: [f64; 4],
+        pieces: Vec<Vec<Pt>>,
+    }
+    let mut prepped_cells = Vec::with_capacity(scratch.crossed.len());
+    for (cell, ring) in &scratch.crossed {
+        let origin = ring[0];
+        let local: Vec<Pt> = ring
+            .iter()
+            .map(|&(x, y)| (x - origin.0, y - origin.1))
+            .collect();
+        let mut pieces = Vec::new();
+        convex_pieces(&local, &mut pieces);
+        prepped_cells.push(PreparedCell {
+            cell: *cell,
+            origin,
+            cell_box: bbox(ring),
+            pieces,
+        });
+    }
+
+    let mut cell_lengths: rustc_hash::FxHashMap<u64, f64> = rustc_hash::FxHashMap::default();
+    let mut intervals: Vec<(f64, f64, u64)> = Vec::new();
+
+    for chain in &clip_chains {
+        for edge in chain.windows(2) {
+            let (a, b) = (edge[0], edge[1]);
+            if a == b {
+                continue;
+            }
+            let p0 = (a.x.to_radians(), a.y.to_radians().sin());
+            let p1 = (b.x.to_radians(), b.y.to_radians().sin());
+            let dp = (p1.0 - p0.0, p1.1 - p0.1);
+            let seg_box = [
+                p0.0.min(p1.0),
+                p0.1.min(p1.1),
+                p0.0.max(p1.0),
+                p0.1.max(p1.1),
+            ];
+            intervals.clear();
+            for pc in &prepped_cells {
+                for turns in -2..=2 {
+                    let shift = f64::from(turns) * TAU;
+                    let shifted = [
+                        pc.cell_box[0] + shift,
+                        pc.cell_box[1],
+                        pc.cell_box[2] + shift,
+                        pc.cell_box[3],
+                    ];
+                    if !overlaps(&seg_box, &shifted) {
+                        continue;
+                    }
+                    let at = (pc.origin.0 + shift, pc.origin.1);
+                    for piece in &pc.pieces {
+                        if let Some((lo, hi)) = segment_convex_interval(p0, dp, at, piece) {
+                            intervals.push((lo, hi, pc.cell));
+                        }
+                    }
+                }
+            }
+            intervals.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.2.cmp(&y.2)));
+            let mut covered = 0.0f64;
+            for &(lo, hi, cell) in &intervals {
+                let start = lo.max(covered);
+                if hi <= start + 1e-12 {
+                    continue;
+                }
+                covered = hi;
+                let lon1 = p0.0 + start * dp.0;
+                let lat1 = (p0.1 + start * dp.1).clamp(-1.0, 1.0).asin();
+                let lon2 = p0.0 + hi * dp.0;
+                let lat2 = (p0.1 + hi * dp.1).clamp(-1.0, 1.0).asin();
+                let dist = spherical_distance_m(lon1, lat1, lon2, lat2);
+                if dist > 0.0 && dist.is_finite() {
+                    *cell_lengths.entry(cell).or_default() += dist;
+                }
+            }
+        }
+    }
+
+    let total: f64 = cell_lengths.values().sum();
+    if total <= 0.0 {
+        return Ok(());
+    }
+    out.extend(cell_lengths.into_iter().map(|(cell, length_m)| LineShare {
+        cell,
+        fraction: length_m / total,
+        length_m,
+    }));
+    out.sort_unstable_by_key(|s| s.cell);
+    Ok(())
+}
+
+/// Spherical haversine distance in metres between two `(lon_rad, lat_rad)` coordinates.
+fn spherical_distance_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
+    let dlat = (lat2 - lat1) * 0.5;
+    let dlon = (lon2 - lon1) * 0.5;
+    let a = dlat.sin().powi(2) + lat1.cos() * lat2.cos() * dlon.sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.min(1.0).sqrt().asin()
+}
+
+/// Parameter interval `[lo, hi] ⊆ [0, 1]` where segment `s(t) = (p0 - at) + t * dp` lies inside
+/// convex CCW `clip`.
+fn segment_convex_interval(p0: Pt, dp: Pt, at: Pt, clip: &[Pt]) -> Option<(f64, f64)> {
+    let m = clip.len();
+    if m < 3 {
+        return None;
+    }
+    let s0 = (p0.0 - at.0, p0.1 - at.1);
+    let mut t_enter = 0.0f64;
+    let mut t_exit = 1.0f64;
+    for e in 0..m {
+        let (p, q) = (clip[e], clip[(e + 1) % m]);
+        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+        let num = ex * (s0.1 - p.1) - ey * (s0.0 - p.0);
+        let den = ex * dp.1 - ey * dp.0;
+        if den.abs() <= 1e-18 {
+            if num < -1e-12 {
+                return None;
+            }
+        } else if den > 0.0 {
+            t_enter = t_enter.max(-num / den);
+        } else {
+            t_exit = t_exit.min(-num / den);
+        }
+        if t_enter >= t_exit - 1e-12 {
+            return None;
+        }
+    }
+    (t_exit > t_enter + 1e-12).then_some((t_enter, t_exit))
 }
 
 /// [`polygon_shares`] into `out` (cleared first), with reusable buffers.
@@ -308,17 +534,28 @@ fn boundary_cells(
     step: f64,
     out: &mut Vec<(u64, Vec<Pt>)>,
 ) {
+    let rings = polygon
+        .0
+        .iter()
+        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
+        .map(|ring| ring.0.as_slice());
+    sample_chain_cells(grid, res, rings, step, out);
+}
+
+fn sample_chain_cells<'a>(
+    grid: GridKind,
+    res: u8,
+    chains: impl Iterator<Item = &'a [geo_types::Coord<f64>]>,
+    step: f64,
+    out: &mut Vec<(u64, Vec<Pt>)>,
+) {
     out.clear();
     // Neighbouring samples mostly fall in the same few cells: test the cells found last
     // before looking a point up.
     let mut recent = RecentCells::default();
     let mut boundary = [(0.0, 0.0); 10];
-    let rings = polygon
-        .0
-        .iter()
-        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()));
-    for ring in rings {
-        for edge in ring.0.windows(2) {
+    for ring in chains {
+        for edge in ring.windows(2) {
             let (a, b) = (edge[0], edge[1]);
             let steps = edge_steps(a, b, step);
             // The unit normal of the edge, in local degrees of arc.
@@ -982,5 +1219,47 @@ mod tests {
             polygon_shares_wkb(GridKind::H3, 8, &wkb).unwrap(),
             polygon_shares(GridKind::H3, 8, &p).unwrap()
         );
+    }
+
+    #[test]
+    fn lines_split_geodesic_length_and_conserve_fractions_across_grids() {
+        let line: LineString<f64> = LineString::new(vec![
+            Coord { x: -0.2, y: 51.4 },
+            Coord { x: 0.1, y: 51.55 },
+            Coord { x: 0.25, y: 51.5 },
+        ]);
+        let expected_m: f64 = line
+            .0
+            .windows(2)
+            .map(|e| {
+                spherical_distance_m(
+                    e[0].x.to_radians(),
+                    e[0].y.to_radians(),
+                    e[1].x.to_radians(),
+                    e[1].y.to_radians(),
+                )
+            })
+            .sum();
+        let mls = MultiLineString(vec![line]);
+        for grid in GRIDS {
+            let res = res_near(grid, 2.0);
+            let shares = line_shares(grid, res, &mls).unwrap();
+            assert!(shares.len() >= 5, "{grid:?}: {} cells", shares.len());
+            assert!(shares.windows(2).all(|w| w[0].cell < w[1].cell));
+            let frac_sum: f64 = shares.iter().map(|s| s.fraction).sum();
+            let len_sum: f64 = shares.iter().map(|s| s.length_m).sum();
+            assert_close(frac_sum, 1.0, 1e-12, "line fractions");
+            assert_close(len_sum, expected_m, 1e-3, "line length_m");
+            assert!(shares.iter().all(|s| s.fraction > 0.0 && s.length_m > 0.0));
+        }
+
+        // Empty / point-only lines yield no shares.
+        assert!(line_shares(
+            GridKind::S2,
+            10,
+            &MultiLineString(vec![LineString::new(vec![Coord { x: 0.0, y: 0.0 }])])
+        )
+        .unwrap()
+        .is_empty());
     }
 }

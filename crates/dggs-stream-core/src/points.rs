@@ -45,7 +45,10 @@ use crate::source::{ChunkSource, EvictionKey};
 mod geometry;
 mod session;
 mod windowed;
-pub use geometry::{GeometryAggregator, GeometryValues, GeometryWeight, GEOMETRY_COLUMN};
+pub use geometry::{
+    CellWeights, DasymetricFallback, GeometryAggregator, GeometryValues, GeometryWeight,
+    GEOMETRY_COLUMN,
+};
 pub use windowed::WindowedPointAggregator;
 
 /// Batches of at least this many points are indexed in parallel.
@@ -637,8 +640,10 @@ pub struct PointAggregator {
     /// offset limit (smaller in tests).
     partial_batch_bytes: usize,
     /// How polygon shares are weighted, for a [`GeometryAggregator`]: its batches hold
-    /// polygons rather than points.
+    /// polygons or lines rather than points.
     geometry: Option<GeometryWeight>,
+    /// Optional per-cell ancillary weights for dasymetric areal interpolation.
+    dasymetric: Option<Arc<CellWeights>>,
 }
 
 /// A point's share of a cell, from indexing.
@@ -693,6 +698,7 @@ impl PointAggregator {
             queued: VecDeque::new(),
             partial_batch_bytes: PARTIAL_BATCH_BYTES,
             geometry: None,
+            dasymetric: None,
         })
     }
 
@@ -993,11 +999,6 @@ impl PointAggregator {
                     ));
                 }
             };
-            if self.evicting && self.geometry.is_some() {
-                return Err(DggsStreamError::InvalidParameter(
-                    "polygon scans complete every cell at the end: give an unordered source".into(),
-                ));
-            }
             if self.evicting {
                 with_cells!(&mut self.cells, c => c.track_completion());
             }

@@ -1,13 +1,25 @@
-//! Well-Known Binary (WKB) reader for polygonal geometries (`POLYGON` / `MULTIPOLYGON`).
+//! Well-Known Binary (WKB) reader for 2D/Z/M/ZM geometries (`POINT`, `LINESTRING`,
+//! `POLYGON`, `MULTIPOINT`, `MULTILINESTRING`, `MULTIPOLYGON`).
 //!
 //! Accepts OGC/ISO WKB (2D, Z, M and ZM type codes) and PostGIS EWKB (Z/M/SRID flag bits)
 //! in either byte order. Z and M ordinates are skipped; only X (longitude) and Y (latitude)
 //! are kept.
 
-use geo_types::{Coord, LineString, MultiPolygon, Polygon};
+use geo_types::{Coord, LineString, MultiLineString, MultiPolygon, Polygon};
 
+const WKB_POINT: u32 = 1;
+const WKB_LINESTRING: u32 = 2;
 const WKB_POLYGON: u32 = 3;
+const WKB_MULTIPOINT: u32 = 4;
+const WKB_MULTILINESTRING: u32 = 5;
 const WKB_MULTIPOLYGON: u32 = 6;
+
+/// Parsed polygonal or linear WKB geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WkbGeometry {
+    MultiPolygon(MultiPolygon<f64>),
+    MultiLineString(MultiLineString<f64>),
+}
 
 const EWKB_Z_FLAG: u32 = 0x8000_0000;
 const EWKB_M_FLAG: u32 = 0x4000_0000;
@@ -149,9 +161,66 @@ fn read_polygon_body(
 /// Errors on malformed input, trailing bytes, or any other geometry type.
 pub fn wkb_to_multipolygon(bytes: &[u8]) -> Result<MultiPolygon<f64>, &'static str> {
     let mut cur = Cursor { bytes, pos: 0 };
+    let mp = read_multipolygon(&mut cur)?;
+    if cur.remaining() != 0 {
+        return Err("trailing bytes after WKB geometry");
+    }
+    Ok(mp)
+}
+
+/// Parse a WKB/EWKB `LINESTRING` or `MULTILINESTRING` into a [`MultiLineString`] (a single
+/// linestring becomes a one-element collection, empty geometries an empty one).
+pub fn wkb_to_multilinestring(bytes: &[u8]) -> Result<MultiLineString<f64>, &'static str> {
+    let mut cur = Cursor { bytes, pos: 0 };
+    let mls = read_multilinestring(&mut cur)?;
+    if cur.remaining() != 0 {
+        return Err("trailing bytes after WKB geometry");
+    }
+    Ok(mls)
+}
+
+/// Parse a WKB/EWKB `POLYGON`, `MULTIPOLYGON`, `LINESTRING`, or `MULTILINESTRING`.
+pub fn wkb_to_geometry(bytes: &[u8]) -> Result<WkbGeometry, &'static str> {
+    let mut cur = Cursor { bytes, pos: 0 };
     let h = read_header(&mut cur)?;
+    let geom = match h.base_type {
+        WKB_POLYGON | WKB_MULTIPOLYGON => {
+            WkbGeometry::MultiPolygon(read_multipolygon_body(&mut cur, &h)?)
+        }
+        WKB_LINESTRING | WKB_MULTILINESTRING => {
+            WkbGeometry::MultiLineString(read_multilinestring_body(&mut cur, &h)?)
+        }
+        _ => return Err("expected a WKB POLYGON, MULTIPOLYGON, LINESTRING or MULTILINESTRING"),
+    };
+    if cur.remaining() != 0 {
+        return Err("trailing bytes after WKB geometry");
+    }
+    Ok(geom)
+}
+
+/// Bounding box `[xmin, ymin, xmax, ymax]` of any standard 2D/Z/M/ZM WKB/EWKB geometry, or
+/// `None` for empty geometries (`POLYGON EMPTY`, `POINT EMPTY`, etc.).
+pub fn wkb_bbox(bytes: &[u8]) -> Result<Option<[f64; 4]>, &'static str> {
+    let mut cur = Cursor { bytes, pos: 0 };
+    let mut out: Option<[f64; 4]> = None;
+    bbox_any(&mut cur, &mut out)?;
+    if cur.remaining() != 0 {
+        return Err("trailing bytes after WKB geometry");
+    }
+    Ok(out)
+}
+
+fn read_multipolygon(cur: &mut Cursor<'_>) -> Result<MultiPolygon<f64>, &'static str> {
+    let h = read_header(cur)?;
+    read_multipolygon_body(cur, &h)
+}
+
+fn read_multipolygon_body(
+    cur: &mut Cursor<'_>,
+    h: &Header,
+) -> Result<MultiPolygon<f64>, &'static str> {
     let polygons = match h.base_type {
-        WKB_POLYGON => read_polygon_body(&mut cur, &h)?.into_iter().collect(),
+        WKB_POLYGON => read_polygon_body(cur, h)?.into_iter().collect(),
         WKB_MULTIPOLYGON => {
             let n = cur.u32(h.little)? as usize;
             if n.saturating_mul(9) > cur.remaining() {
@@ -159,20 +228,138 @@ pub fn wkb_to_multipolygon(bytes: &[u8]) -> Result<MultiPolygon<f64>, &'static s
             }
             let mut polygons = Vec::with_capacity(n.min(MAX_PREALLOC));
             for _ in 0..n {
-                let inner = read_header(&mut cur)?;
+                let inner = read_header(cur)?;
                 if inner.base_type != WKB_POLYGON {
                     return Err("MULTIPOLYGON member is not a POLYGON");
                 }
-                polygons.extend(read_polygon_body(&mut cur, &inner)?);
+                polygons.extend(read_polygon_body(cur, &inner)?);
             }
             polygons
         }
         _ => return Err("expected a WKB POLYGON or MULTIPOLYGON"),
     };
-    if cur.remaining() != 0 {
-        return Err("trailing bytes after WKB geometry");
-    }
     Ok(MultiPolygon::new(polygons))
+}
+
+fn read_multilinestring(cur: &mut Cursor<'_>) -> Result<MultiLineString<f64>, &'static str> {
+    let h = read_header(cur)?;
+    read_multilinestring_body(cur, &h)
+}
+
+fn read_multilinestring_body(
+    cur: &mut Cursor<'_>,
+    h: &Header,
+) -> Result<MultiLineString<f64>, &'static str> {
+    let lines = match h.base_type {
+        WKB_LINESTRING => {
+            let line = read_ring(cur, h)?;
+            if line.0.is_empty() {
+                Vec::new()
+            } else {
+                vec![line]
+            }
+        }
+        WKB_MULTILINESTRING => {
+            let n = cur.u32(h.little)? as usize;
+            if n.saturating_mul(9) > cur.remaining() {
+                return Err("truncated WKB");
+            }
+            let mut lines = Vec::with_capacity(n.min(MAX_PREALLOC));
+            for _ in 0..n {
+                let inner = read_header(cur)?;
+                if inner.base_type != WKB_LINESTRING {
+                    return Err("MULTILINESTRING member is not a LINESTRING");
+                }
+                let line = read_ring(cur, &inner)?;
+                if !line.0.is_empty() {
+                    lines.push(line);
+                }
+            }
+            lines
+        }
+        _ => return Err("expected a WKB LINESTRING or MULTILINESTRING"),
+    };
+    Ok(MultiLineString::new(lines))
+}
+
+fn push_coord_bbox(out: &mut Option<[f64; 4]>, x: f64, y: f64) {
+    match out {
+        Some(b) => {
+            b[0] = b[0].min(x);
+            b[1] = b[1].min(y);
+            b[2] = b[2].max(x);
+            b[3] = b[3].max(y);
+        }
+        None => *out = Some([x, y, x, y]),
+    }
+}
+
+fn bbox_coords(
+    cur: &mut Cursor<'_>,
+    h: &Header,
+    n: usize,
+    out: &mut Option<[f64; 4]>,
+) -> Result<(), &'static str> {
+    if n.saturating_mul(8 * h.dims) > cur.remaining() {
+        return Err("truncated WKB");
+    }
+    for _ in 0..n {
+        let x = cur.f64(h.little)?;
+        let y = cur.f64(h.little)?;
+        for _ in 2..h.dims {
+            cur.f64(h.little)?;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err("non-finite coordinate in WKB geometry");
+        }
+        push_coord_bbox(out, x, y);
+    }
+    Ok(())
+}
+
+fn bbox_any(cur: &mut Cursor<'_>, out: &mut Option<[f64; 4]>) -> Result<(), &'static str> {
+    let h = read_header(cur)?;
+    match h.base_type {
+        WKB_POINT => {
+            let x = cur.f64(h.little)?;
+            let y = cur.f64(h.little)?;
+            for _ in 2..h.dims {
+                cur.f64(h.little)?;
+            }
+            if x.is_nan() && y.is_nan() {
+                return Ok(()); // POINT EMPTY
+            }
+            if !x.is_finite() || !y.is_finite() {
+                return Err("non-finite coordinate in WKB POINT");
+            }
+            push_coord_bbox(out, x, y);
+        }
+        WKB_LINESTRING => {
+            let n = cur.u32(h.little)? as usize;
+            bbox_coords(cur, &h, n, out)?;
+        }
+        WKB_POLYGON => {
+            let n_rings = cur.u32(h.little)? as usize;
+            if n_rings.saturating_mul(4) > cur.remaining() {
+                return Err("truncated WKB");
+            }
+            for _ in 0..n_rings {
+                let n = cur.u32(h.little)? as usize;
+                bbox_coords(cur, &h, n, out)?;
+            }
+        }
+        WKB_MULTIPOINT | WKB_MULTILINESTRING | WKB_MULTIPOLYGON => {
+            let n = cur.u32(h.little)? as usize;
+            if n.saturating_mul(9) > cur.remaining() {
+                return Err("truncated WKB");
+            }
+            for _ in 0..n {
+                bbox_any(cur, out)?;
+            }
+        }
+        _ => return Err("unsupported WKB geometry type for bbox"),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -287,5 +474,39 @@ mod tests {
         assert!(wkb_to_multipolygon(&trailing).is_err());
         assert!(wkb_to_multipolygon(&[]).is_err());
         assert!(wkb_to_multipolygon(&[7]).is_err());
+    }
+
+    #[test]
+    fn parses_lines_and_bboxes() {
+        for little in [true, false] {
+            let mut wkb = vec![u8::from(little)];
+            wkb.extend(if little {
+                2u32.to_le_bytes()
+            } else {
+                2u32.to_be_bytes()
+            });
+            ring_bytes(&mut wkb, &[(1.0, 2.0), (4.0, -3.0)], little);
+            let mls = wkb_to_multilinestring(&wkb).unwrap();
+            assert_eq!(mls.0.len(), 1);
+            assert_eq!(mls.0[0].0.len(), 2);
+            assert!(matches!(
+                wkb_to_geometry(&wkb).unwrap(),
+                WkbGeometry::MultiLineString(_)
+            ));
+            assert_eq!(wkb_bbox(&wkb).unwrap(), Some([1.0, -3.0, 4.0, 2.0]));
+        }
+
+        // Empty linestring & POINT EMPTY return None bbox.
+        let mut empty_line = vec![1u8];
+        empty_line.extend(2u32.to_le_bytes());
+        empty_line.extend(0u32.to_le_bytes());
+        assert!(wkb_to_multilinestring(&empty_line).unwrap().0.is_empty());
+        assert_eq!(wkb_bbox(&empty_line).unwrap(), None);
+
+        let mut empty_pt = vec![1u8];
+        empty_pt.extend(1u32.to_le_bytes());
+        empty_pt.extend(f64::NAN.to_le_bytes());
+        empty_pt.extend(f64::NAN.to_le_bytes());
+        assert_eq!(wkb_bbox(&empty_pt).unwrap(), None);
     }
 }
