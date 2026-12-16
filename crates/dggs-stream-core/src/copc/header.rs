@@ -195,11 +195,31 @@ impl ParsedLasMetadata {
                     .into(),
             ));
         }
-        CrsTransformer::from_crs_or_epsg_with(
-            self.crs.epsg,
-            self.crs.proj_str.as_deref(),
+        self.crs.transformer(remote_factory)
+    }
+}
+
+impl LasCrsMetadata {
+    /// Build a transformer from the detected EPSG / PROJ definition. An EPSG authority
+    /// outside the built-in list (e.g. State Plane EPSG:2227) can still carry a complete
+    /// WKT1 projection, so fall back to its parsed parameters on `UnsupportedEpsg`.
+    pub(crate) fn transformer(
+        &self,
+        remote_factory: Option<&RemoteSourceFactory>,
+    ) -> Result<CrsTransformer> {
+        match CrsTransformer::from_crs_or_epsg_with(
+            self.epsg,
+            self.proj_str.as_deref(),
             remote_factory,
-        )
+        ) {
+            Err(err @ DggsStreamError::UnsupportedEpsg { .. }) => {
+                match self.wkt.as_deref().and_then(parse_wkt_or_ascii_to_proj) {
+                    Some(proj) => CrsTransformer::from_proj_string_with(&proj, remote_factory),
+                    None => Err(err),
+                }
+            }
+            other => other,
+        }
     }
 }
 
@@ -613,10 +633,40 @@ fn build_crs_metadata(
     }
 }
 
-/// Extract a bracket-balanced block starting with one of `prefixes` (case-insensitive).
-fn extract_wkt_block<'a>(wkt: &'a str, prefixes: &[&str]) -> Option<&'a str> {
-    let upper = wkt.to_ascii_uppercase();
-    let start = prefixes.iter().filter_map(|p| upper.find(p)).min()?;
+/// Byte offset of the first WKT node named `kw` (case-insensitive): outside quoted
+/// strings, not the tail of a longer keyword (`BASEGEOGCRS`), and followed by optional
+/// whitespace and an opening `[`.
+fn find_wkt_keyword(wkt: &str, kw: &str) -> Option<usize> {
+    let bytes = wkt.as_bytes();
+    let kw = kw.as_bytes();
+    let mut quoted = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'"' {
+            quoted = !quoted;
+        } else if !quoted
+            && bytes.len() - i >= kw.len()
+            && bytes[i..i + kw.len()].eq_ignore_ascii_case(kw)
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let rest = &bytes[i + kw.len()..];
+            if rest.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extract a bracket-balanced block starting with one of the WKT node `keywords`
+/// (case-insensitive, whitespace allowed before the `[`).
+fn extract_wkt_block<'a>(wkt: &'a str, keywords: &[&str]) -> Option<&'a str> {
+    let start = keywords
+        .iter()
+        .filter_map(|kw| find_wkt_keyword(wkt, kw))
+        .min()?;
     let mut depth = 0usize;
     let mut quoted = false;
     for (i, ch) in wkt[start..].char_indices() {
@@ -639,8 +689,7 @@ fn extract_wkt_block<'a>(wkt: &'a str, prefixes: &[&str]) -> Option<&'a str> {
 /// `ID["EPSG",32610]` in WKT2) from the **horizontal** CRS component, ignoring nested
 /// `VERT_CS` / `VERTCRS` blocks in compound 3D CRSs.
 pub(crate) fn extract_horizontal_epsg_from_wkt(wkt: &str) -> Option<u32> {
-    let horiz =
-        extract_wkt_block(wkt, &["PROJCS[", "PROJCRS[", "GEOGCS[", "GEOGCRS["]).unwrap_or(wkt);
+    let horiz = extract_wkt_block(wkt, &["PROJCS", "PROJCRS", "GEOGCS", "GEOGCRS"]).unwrap_or(wkt);
     extract_top_level_epsg(horiz)
 }
 
@@ -715,7 +764,7 @@ fn parse_epsg_args(inner: &str) -> Option<u32> {
 }
 
 fn extract_vertical_crs_name(wkt: &str) -> Option<String> {
-    let block = extract_wkt_block(wkt, &["VERT_CS[", "VERTCRS["])?;
+    let block = extract_wkt_block(wkt, &["VERT_CS", "VERTCRS"])?;
     let first_quote = block.find('"')? + 1;
     let end_quote = first_quote + block[first_quote..].find('"')?;
     let name = block[first_quote..end_quote].trim();
@@ -746,4 +795,43 @@ pub(crate) fn validate_laz_vlr(vlr: &LazVlr, header: &LasHeader) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wkt_tests {
+    use super::*;
+
+    const UTM10N_GEOG: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]"#;
+
+    #[test]
+    fn projected_epsg_wins_with_whitespace_before_bracket() {
+        let compact = format!(
+            r#"PROJCS["WGS 84 / UTM zone 10N",{UTM10N_GEOG},PROJECTION["Transverse_Mercator"],AUTHORITY["EPSG","32610"]]"#
+        );
+        let spaced = format!(
+            "PROJCS [\"WGS 84 / UTM zone 10N\",\n  {UTM10N_GEOG},\n  PROJECTION [\"Transverse_Mercator\"],\n  AUTHORITY [\"EPSG\",\"32610\"]]"
+        );
+        assert_eq!(extract_horizontal_epsg_from_wkt(&compact), Some(32610));
+        assert_eq!(extract_horizontal_epsg_from_wkt(&spaced), Some(32610));
+        // WKT2 BASEGEOGCRS must not be mistaken for a top-level GEOGCRS node.
+        let wkt2 = r#"PROJCRS["UTM 10N",BASEGEOGCRS["WGS 84",ID["EPSG",4326]],ID["EPSG",32610]]"#;
+        assert_eq!(extract_horizontal_epsg_from_wkt(wkt2), Some(32610));
+    }
+
+    #[test]
+    fn unsupported_epsg_falls_back_to_wkt1_projection() {
+        let wkt = r#"PROJCS["NAD83 / California zone 3 (ftUS)",GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4269"]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",38.43333333333333],PARAMETER["standard_parallel_2",37.06666666666667],PARAMETER["latitude_of_origin",36.5],PARAMETER["central_meridian",-120.5],PARAMETER["false_easting",6561666.667],PARAMETER["false_northing",1640416.667],UNIT["US survey foot",0.3048006096012192],AUTHORITY["EPSG","2227"]]"#;
+        let meta = build_crs_metadata(Some(wkt.as_bytes()), None, None, None);
+        assert_eq!(meta.epsg, Some(2227));
+        let direct = CrsTransformer::from_crs_or_epsg_with(Some(2227), None, None);
+        if direct.is_ok() {
+            return; // EPSG:2227 became a built-in code; nothing to fall back from.
+        }
+        let t = meta.transformer(None).expect("WKT1 fallback");
+        let (lon, lat) = t
+            .transform_point(6_061_000.0, 2_120_000.0)
+            .expect("transform");
+        assert!((-123.0..-121.0).contains(&lon), "lon {lon}");
+        assert!((37.0..38.5).contains(&lat), "lat {lat}");
+    }
 }

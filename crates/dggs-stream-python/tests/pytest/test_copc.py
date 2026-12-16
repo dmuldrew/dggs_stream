@@ -125,7 +125,12 @@ def test_copc_lod_bbox_filters_and_arrow_stream() -> None:
 
     # Stream capsule interoperability with pyarrow.RecordBatchReader.from_stream.
     with dggs_stream.scan_copc(str(SAMPLE_COPC), 7, mode="intensity", stream=True) as r:
-        pa_reader = pa.RecordBatchReader.from_stream(r)
+        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+            pa_reader = pa.RecordBatchReader.from_stream(r)
+        else:  # pyarrow 14
+            pa_reader = pa.RecordBatchReader._import_from_c_capsule(
+                r.__arrow_c_stream__()
+            )
         streamed = pa_reader.read_all()
         assert streamed.num_rows == full.num_rows
 

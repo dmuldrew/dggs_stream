@@ -267,7 +267,11 @@ pub fn decode_copc_node_chunk(
 
     let rec_len = decompressor.record_size();
     let mut rec = vec![0u8; rec_len];
-    let mut out = Vec::with_capacity(point_count);
+    // `point_count` comes from the (unverified) hierarchy page: grow on demand past a
+    // bounded pre-allocation so a corrupt count cannot reserve unbounded memory before
+    // decompression rejects the node.
+    const MAX_PREALLOC_POINTS: usize = 1 << 16;
+    let mut out = Vec::with_capacity(point_count.min(MAX_PREALLOC_POINTS));
     for idx in 0..point_count {
         decompressor.decompress_next(&mut rec).map_err(|e| {
             DggsStreamError::InvalidMetadata(format!(

@@ -6,6 +6,7 @@ import ctypes
 import json
 import math
 import numbers
+import threading
 from typing import Any, Iterator, Optional, Sequence, Union
 
 from . import _native
@@ -58,6 +59,9 @@ class CopcCellsReader:
         self = cls.__new__(cls)
         self._lib = lib
         self._handle = None
+        # ctypes releases the GIL during native calls: serialize every native operation
+        # on this reader so `close` cannot free it under an in-flight `next`/`stats`.
+        self._lock = threading.RLock()
         self._final_stats: dict[str, Any] = {}
         err = ctypes.c_void_p(0)
         handle = lib.dggs_stream_py_copc_open(
@@ -98,9 +102,10 @@ class CopcCellsReader:
         """Telemetry snapshot (`nodes_planned`, `nodes_read`, `points_decoded`,
         `points_used`, `peak_cells`, `spill_runs`, `bytes_read`, `range_requests`, `evicting`).
         """
-        if self._handle:
-            return self._read_stats_from(self._handle)
-        return dict(self._final_stats)
+        with self._lock:
+            if self._handle:
+                return self._read_stats_from(self._handle)
+            return dict(self._final_stats)
 
     @property
     def nodes_planned(self) -> int:
@@ -142,14 +147,15 @@ class CopcCellsReader:
         """Return the next `pyarrow.RecordBatch`; raises `StopIteration` at EOF."""
         import pyarrow as pa  # type: ignore
 
-        if not self._handle:
-            raise StopIteration
-        err = ctypes.c_void_p(0)
-        ptr = self._lib.dggs_stream_py_copc_next(self._handle, ctypes.byref(err))
-        if err.value or not ptr:
-            self.close()
-            _raise_if_err(err)
-            raise StopIteration
+        with self._lock:
+            if not self._handle:
+                raise StopIteration
+            err = ctypes.c_void_p(0)
+            ptr = self._lib.dggs_stream_py_copc_next(self._handle, ctypes.byref(err))
+            if err.value or not ptr:
+                self.close()
+                _raise_if_err(err)
+                raise StopIteration
         batches = pa.table(_OwnedArrowStream(ptr)).to_batches()
         return batches[0] if batches else pa.RecordBatch.from_pylist([], schema=self._schema)
 
@@ -179,10 +185,11 @@ class CopcCellsReader:
 
     def close(self) -> None:
         """Close the reader and release native resources while preserving final telemetry."""
-        handle, self._handle = self._handle, None
-        if handle:
-            self._final_stats = self._read_stats_from(handle)
-            self._lib.dggs_stream_py_copc_free(handle)
+        with self._lock:
+            handle, self._handle = self._handle, None
+            if handle:
+                self._final_stats = self._read_stats_from(handle)
+                self._lib.dggs_stream_py_copc_free(handle)
 
     def __enter__(self) -> "CopcCellsReader":
         return self
