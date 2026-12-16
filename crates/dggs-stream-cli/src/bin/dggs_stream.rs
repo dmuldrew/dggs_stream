@@ -90,6 +90,7 @@ fn print_help() {
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
+          dggs-stream-cli copc <in.copc.laz|in.laz|in.las|URL> [--info | -r <LIST>] [options]  Point clouds to DGGS cells / canopy height\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
@@ -190,6 +191,15 @@ fn print_help() {
           --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
           --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
           dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\
+        Point clouds (`copc`; local `.copc.laz`/`.laz`/`.las` or `http(s)://`/`s3://` URL):\n  \
+          --info                     Print header, octree, and CRS metadata as JSON\n  \
+          --mode <M>                 z (default), intensity, classification, return-number,\n                                     \
+                                     number-of-returns, density, or canopy (ground + CHM)\n  \
+          --canopy-quantile <Q>      Canopy top quantile in 0..=1 (e.g. 0.95) for --mode canopy\n  \
+          --classes, --ground-classes, --canopy-classes <LIST>  ASPRS classification filters\n  \
+          --returns <all|first|last|only|multi>  LiDAR return filter\n  \
+          --max-depth <N>, --target-spacing <M>  COPC octree LOD cutoff\n  \
+          --bbox, --crs, --grid, -r, --kind, --quantiles, --min-count, --partial, --format, -o\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
           ipc --partition <SPEC|@FILE>   Scan one partition (adds a partial_state column)\n  \
@@ -297,6 +307,11 @@ fn main() {
                 Ok(summary.rows)
             })
         }
+        "copc" => dggs_stream_cli::copc::parse_args(rest).and_then(|(opts, out)| {
+            let summary = with_output(out, |w| dggs_stream_cli::copc::run(&opts, w))?;
+            dggs_stream_cli::warn_transform_failures(summary.stats.transform_failures);
+            Ok(summary.rows)
+        }),
         "plan" => parse_plan_args(rest).and_then(|args| {
             let plan = plan_raster_partitions(
                 &args.input_path,

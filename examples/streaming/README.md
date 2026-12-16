@@ -12,6 +12,7 @@ Windowed DGGS cell statistics from a stream of points. The guide is
 | `wildfire_lookup.py`, `pyflink_wildfire.py` | The guide's worked example: wildfire hazard classes and population from two rasters into one H3 lookup table, then a PyFlink job that tags each ping with its high-hazard share, hazard class and people (a ROW-typed vectorized UDF), raises alerts and counts exposure per minute. |
 
 | `vessel_traffic.py` | The guide's second worked example: port calls and anchorage waits from AIS stays (`stay_points`, harbour polygons filled with `polygon_to_cells`), lane traffic from AIS tracks (`track_cells`: vessel-hours, transits and vessels per cell, including cells no fix lands in), and `VesselStreams`, which does both one batch at a time without a stream processor. Runs on its own synthetic AIS: `python vessel_traffic.py`. |
+| `copc_canopy_height.py` | Point clouds onto DGGS cells (`copc_info`, `scan_copc`, `CopcCellsReader`): header/octree inspection, LOD preview via `target_spacing`, single-pass canopy height model (`mode="canopy"` with `canopy_quantile`) and ASPRS class breakdown (`mode="classification"`) with north-to-south early cell eviction. Runs on a bundled `.copc.laz` sample or any path/URL: `python copc_canopy_height.py`. |
 
 Both are tested against a batch run over each window's points:
 `crates/dggs-stream-python/tests/pytest/test_streaming_examples.py` (in CI),

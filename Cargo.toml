@@ -61,6 +61,7 @@ weezl = "0.2"
 zstd = { version = "0.14", default-features = false }
 libc = "0.2"
 crossbeam-deque = "0.8"
+laz = "0.14"
 
 [package]
 name = "dggs_stream"

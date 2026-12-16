@@ -42,6 +42,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
+| [`copc_info(path, *, crs=None)`](#point-clouds-copc--laz) | `dict` | Read COPC / LAZ / LAS header, octree hierarchy, and CRS metadata without point payloads |
+| [`scan_copc(path, resolutions, *, mode="z", ...)`](#point-clouds-copc--laz) | `pa.Table`, or `CopcCellsReader` with `stream=True` | Stream COPC / LAZ / LAS point clouds onto DGGS cells (attributes, class fractions, or single-pass canopy height) |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
 | [H3 helpers](#h3-helper-functions) | scalars | `h3_to_string`, `string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid`, `h3_to_wkb`, `h3_cell_to_parent`, `h3_polygon_to_cells` |
@@ -1148,6 +1150,27 @@ regions = pl.DataFrame({
     "h3_index": [dggs_stream.h3_polygon_to_cells(shapely.to_wkb(g), 7, "covers") for g in gdf.geometry],
 }).explode("h3_index").with_columns(pl.col("h3_index").cast(pl.UInt64))
 ```
+
+---
+
+## Point clouds (COPC / LAZ)
+
+```python
+info = dggs_stream.copc_info("forest.copc.laz")
+chm = dggs_stream.scan_copc(
+    "forest.copc.laz",
+    resolutions=9,
+    mode="canopy",
+    canopy_quantile=0.95,
+    target_spacing=2.0,
+)
+```
+
+| Function / Class | Description |
+| :--- | :--- |
+| `copc_info(path, *, crs=None)` | Inspect LAS version, point count, octree node count / `max_depth` / `root_spacing`, horizontal `epsg` / `proj_str`, `vertical_crs`, `bounds_certified`, and WGS84 bounds over local files or `http(s)://`/`s3://` URLs without downloading point payloads. |
+| `scan_copc(path, resolutions, *, grid=None, mode="z", kind=None, quantiles=None, canopy_quantile=None, classes=None, exclude_classes=None, ground_classes=None, canopy_classes=None, returns="all", exclude_withheld=True, exclude_synthetic=False, exclude_overlap=False, min_z=None, max_z=None, crs=None, bbox=None, max_depth=None, target_spacing=None, min_count=None, partial=False, aggregation_budget_mb=None, columns=None, stream=False)` | Stream `.copc.laz` octree voxels north-to-south (pruned by `bbox` and `max_depth`/`target_spacing`) or read plain `.las`/`.laz` sequentially. `mode` accepts `"z"`, `"intensity"`, `"classification"` (defaults to `kind="categorical"`), `"return_number"`, `"number_of_returns"`, `"density"`, or single-pass `"canopy"` (emitting `point_count`, `first_return_count`, `ground_count`, `ground_min`, `ground_mean`, `canopy_count`, `canopy_max`, `canopy_mean`, `canopy_top`, `canopy_height`). |
+| `CopcCellsReader` | Returned by `scan_copc(..., stream=True)`. Exposes `schema`, `read_next_batch()`, `__iter__()`, `read_all()`, `__arrow_c_stream__()`, `stats`, `nodes_planned`, `nodes_read`, `peak_cells`, `bytes_read`, `range_requests`, and `evicting`. |
 
 ---
 

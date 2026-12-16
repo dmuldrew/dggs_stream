@@ -340,24 +340,19 @@ fn projected_proj_string(
     out
 }
 
-/// Extract CRS from GeoKeyDirectoryTag: returns (`Option<epsg>`, `Option<proj_string>`).
-///
-/// User-defined projections are reconstructed only for a narrow, fully
-/// specified subset: Transverse Mercator, Lambert Conformal Conic (2SP) and
-/// Albers Equal Area on a WGS84 or NAD83 geodetic CRS, Greenwich meridian,
-/// degree angular units and a known linear unit. Anything incomplete or
-/// outside that subset yields `(None, None)` so the caller must supply the
-/// CRS explicitly rather than receive a silently wrong definition.
-pub fn extract_crs<R: Read + Seek>(decoder: &mut Decoder<R>) -> (Option<u32>, Option<String>) {
-    let keys_res = decoder
-        .get_tag_u16_vec(Tag::GeoKeyDirectoryTag)
-        .or_else(|_| decoder.get_tag_u16_vec(Tag::Unknown(34735)));
-
+/// Extract CRS from raw GeoKey arrays (`GeoKeyDirectoryTag` 34735, optional
+/// `GeoDoubleParamsTag` 34736, optional `GeoAsciiParamsTag` 34737). Returns
+/// (`Option<epsg>`, `Option<proj_string>`).
+pub(crate) fn extract_crs_from_geokeys(
+    keys: Option<&[u16]>,
+    doubles: Option<&[f64]>,
+    ascii: Option<&str>,
+) -> (Option<u32>, Option<String>) {
     let mut short_keys: HashMap<u16, u16> = HashMap::new();
     let mut double_param_keys = HashMap::new();
     let mut towgs84_count = 0usize;
 
-    if let Ok(keys) = keys_res {
+    if let Some(keys) = keys {
         if keys.len() >= 4 {
             let num_keys = keys[3] as usize;
             for i in 0..num_keys {
@@ -402,10 +397,7 @@ pub fn extract_crs<R: Read + Seek>(decoder: &mut Decoder<R>) -> (Option<u32>, Op
         || short_keys.contains_key(&KEY_PROJ_METHOD);
 
     if is_projected {
-        let doubles = decoder
-            .get_tag_f64_vec(Tag::GeoDoubleParamsTag)
-            .or_else(|_| decoder.get_tag_f64_vec(Tag::Unknown(34736)))
-            .unwrap_or_default();
+        let doubles = doubles.unwrap_or(&[]);
         let get_double = |key: u16| -> Option<f64> {
             double_param_keys
                 .get(&key)
@@ -427,11 +419,8 @@ pub fn extract_crs<R: Read + Seek>(decoder: &mut Decoder<R>) -> (Option<u32>, Op
     }
 
     // Fall back to a WKT / ESRI PE definition in GeoAsciiParamsTag (34737).
-    let ascii_res = decoder
-        .get_tag_ascii_string(Tag::GeoAsciiParamsTag)
-        .or_else(|_| decoder.get_tag_ascii_string(Tag::Unknown(34737)));
-    if let Ok(ascii_str) = ascii_res {
-        if let Some(proj_str) = parse_wkt_or_ascii_to_proj(&ascii_str) {
+    if let Some(ascii_str) = ascii {
+        if let Some(proj_str) = parse_wkt_or_ascii_to_proj(ascii_str) {
             return (None, Some(proj_str));
         }
     }
@@ -442,6 +431,30 @@ pub fn extract_crs<R: Read + Seek>(decoder: &mut Decoder<R>) -> (Option<u32>, Op
     } else {
         (geo_epsg, None)
     }
+}
+
+/// Extract CRS from GeoKeyDirectoryTag: returns (`Option<epsg>`, `Option<proj_string>`).
+///
+/// User-defined projections are reconstructed only for a narrow, fully
+/// specified subset: Transverse Mercator, Lambert Conformal Conic (2SP) and
+/// Albers Equal Area on a WGS84 or NAD83 geodetic CRS, Greenwich meridian,
+/// degree angular units and a known linear unit. Anything incomplete or
+/// outside that subset yields `(None, None)` so the caller must supply the
+/// CRS explicitly rather than receive a silently wrong definition.
+pub fn extract_crs<R: Read + Seek>(decoder: &mut Decoder<R>) -> (Option<u32>, Option<String>) {
+    let keys = decoder
+        .get_tag_u16_vec(Tag::GeoKeyDirectoryTag)
+        .or_else(|_| decoder.get_tag_u16_vec(Tag::Unknown(34735)))
+        .ok();
+    let doubles = decoder
+        .get_tag_f64_vec(Tag::GeoDoubleParamsTag)
+        .or_else(|_| decoder.get_tag_f64_vec(Tag::Unknown(34736)))
+        .ok();
+    let ascii = decoder
+        .get_tag_ascii_string(Tag::GeoAsciiParamsTag)
+        .or_else(|_| decoder.get_tag_ascii_string(Tag::Unknown(34737)))
+        .ok();
+    extract_crs_from_geokeys(keys.as_deref(), doubles.as_deref(), ascii.as_deref())
 }
 
 /// Reconstruct a user-defined projected CRS from GeoKeys, or None when the

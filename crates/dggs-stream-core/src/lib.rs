@@ -12,6 +12,8 @@ mod antimeridian;
 mod cells;
 /// Columnar `RecordBatch` representation, streaming readers, Arrow C Data/Stream interface, and IPC.
 pub mod columnar;
+/// Cloud-Optimized Point Cloud (COPC 1.0) and LAS/LAZ streaming onto DGGS cells.
+pub mod copc;
 /// Coordinate reference system (CRS) detection, parsing, and reprojection.
 pub mod crs;
 /// Shared zero-allocation hexadecimal formatting and WKB geometry encoding utilities.

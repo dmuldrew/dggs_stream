@@ -1021,7 +1021,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
 | Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
-| Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
+| Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | **Shipped** (core, Python, CLI): octree `CopcChunkSource`, LOD/bbox pruning, single-pass `canopy` height mode, `.las`/`.laz` fallback |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share | **Polygons shipped, unordered** (CLI, Rust: every cell completes at the end); sorted streaming and lines not started |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
 
@@ -1066,11 +1066,10 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 **Why it fits:** every node of a COPC file has a known cube, and the hierarchy is in the header, so the whole read order can be planned from metadata, as partition plans are today.
 
-**Ordering is the subtle part.** COPC stores a subsample at every depth, so a cell is complete only when every node covering it, at every depth, has been read. Sorting all nodes by north bound, descending, with coarse nodes first among ties keeps the suffix-bound rule unchanged; the cost is that coarse nodes scatter points into cells that stay open longer.
-
-**Statistics people want:** point density and return-number statistics; ground elevation (min or mean z of class 2 points); top of canopy (max z, or a high quantile from the existing sketch); class fractions through the categorical kernel; and canopy height (top of canopy minus ground), as two accumulators in one pass or a join against a DEM aggregated to the same cells.
-
-**Open issues:** point clouds usually come in UTM or state plane with a vertical datum, so the [datum caveats](docs/crs-and-projection.md) extend to three dimensions. Run accumulation saves less, because points within a node are not in span order; sorting each node's points by cell first recovers most of it.
+**Status (unreleased).** Implemented in `dggs-stream-core::copc`, `dggs-stream-cli copc`, and Python (`copc_info`, `scan_copc`, `CopcCellsReader`):
+* **`CopcChunkSource`** reads COPC 1.0 (`.copc.laz`) octree hierarchy pages locally or over HTTP/HTTPS/S3 range requests (with a pure-Rust `laz` decoder and sequential `.las`/`.laz` fallback), prunes by `bbox` and `max_depth`/`target_spacing`, and sorts nodes by certified WGS84 north bound descending (coarse nodes first among ties) so `PointAggregator` completes and evicts cells north-to-south while streaming.
+* **Statistics & filtering:** `mode` selects `z`, `intensity`, `classification` (`PointKind::Categorical` class fractions), `return_number`, `number_of_returns`, `density`, or single-pass `canopy` (`CanopyAggregator`: ground `min`/`mean` vs canopy top max/`canopy_quantile`, `canopy_height`, `point_count`, and `first_return_count`). Supports ASPRS class allow/block lists, return filters (`all`, `first`, `last`, `only`, `multi`), withheld/synthetic/overlap flag filtering, and all 4 grids (`h3`, `a5`, `s2`, `healpix`).
+* **3D CRS & vertical datums:** extracts horizontal EPSG / PROJ strings from LAS WKT VLR (2112, ignoring `VERT_CS`/`VERTCRS` in compound WKT) and GeoKey VLRs (34735–34737). Elevations (`z`) remain in the file's vertical datum without geoid shift ([datum caveats](docs/crs-and-projection.md)); `canopy_height = canopy_top - ground_mean` cancels any constant vertical offset. See [`examples/streaming/copc_canopy_height.py`](examples/streaming/copc_canopy_height.py).
 
 #### 5. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
 
@@ -1101,7 +1100,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 1. **The rest of the point functions in DuckDB and the CLI** (tracks, stay points, enrichment). Aggregation and shares are bound in both already, and tumbling, sliding and session windows are in core, Python and the CLI.
 2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
 3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
-4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
+4. **COPC.** **Shipped** in core, CLI and Python (unreleased), including `canopy` height mode, LOD/bbox pruning, and multi-depth `.copc.laz` tests; 3D vertical datum transformation remains out of scope (`z` stays in source datum).
 5. **Swaths.** They bring the scanline key, and depend on the footprint and time-binning work from steps 2 and 3.
 
 ---
