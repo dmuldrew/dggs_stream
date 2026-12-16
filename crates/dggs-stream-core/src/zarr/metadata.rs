@@ -336,6 +336,7 @@ impl MetadataCache {
                         "Failed to open Zarr v2 array '{norm}': {e}"
                     ))
                 })?;
+                register_chunk_limit(&self.adapter, &arr);
                 Ok(Some(array_meta_from_zarrs(norm, Arc::new(arr))?))
             }
             ZarrFormat::V3 => {
@@ -367,6 +368,7 @@ impl MetadataCache {
                         "Failed to open Zarr v3 array '{norm}': {e}"
                     ))
                 })?;
+                register_chunk_limit(&self.adapter, &arr);
                 let mut meta = array_meta_from_zarrs(norm, Arc::new(arr))?;
                 if omitted_fill {
                     meta.fill_value = parse_fill_value_json(meta.attrs.get("_FillValue"))
@@ -487,6 +489,25 @@ fn parse_dims_list(attrs: &Map<String, Value>, ndim: usize) -> Vec<String> {
         }
     }
     (0..ndim).map(|i| format!("dim_{i}")).collect()
+}
+
+/// Let the store adapter bound chunk decompression by this array's decoded chunk size
+/// (the outer chunk, which covers a whole shard for sharded arrays).
+fn register_chunk_limit(adapter: &ZarrsStoreAdapter, arr: &ZarrsArray<ZarrsStoreAdapter>) {
+    let origin = vec![0u64; arr.dimensionality()];
+    let (Ok(shape), Ok(scalar)) = (
+        arr.chunk_shape_usize(&origin),
+        ScalarType::from_zarrs(arr.data_type()),
+    ) else {
+        return;
+    };
+    let bytes = shape
+        .iter()
+        .try_fold(scalar.byte_width() as u64, |acc, &d| {
+            acc.checked_mul(d as u64)
+        })
+        .unwrap_or(u64::MAX);
+    adapter.register_chunk_bytes(bytes);
 }
 
 fn array_meta_from_zarrs(

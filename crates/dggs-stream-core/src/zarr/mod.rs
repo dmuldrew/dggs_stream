@@ -16,6 +16,7 @@
 //! `mean`, `min`, `max`, `sum`, or `pool`.
 
 pub mod codecs;
+mod decode_guard;
 pub mod metadata;
 pub mod scan;
 pub mod store;

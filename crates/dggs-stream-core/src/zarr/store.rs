@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
@@ -12,6 +13,9 @@ use zarrs::storage::{
     StoreKey,
 };
 
+use super::decode_guard::{
+    check_decoded_size, DECODED_CHUNK_SLACK_BYTES, DEFAULT_MAX_DECODED_CHUNK_BYTES,
+};
 use crate::error::{DggsStreamError, Result};
 use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
 
@@ -755,6 +759,9 @@ impl ZarrStore for KerchunkStore {
 pub(crate) struct ZarrsStoreAdapter {
     inner: Arc<dyn ZarrStore>,
     consolidated: HashMap<String, ZarrsBytes>,
+    /// Largest decoded chunk any opened array declares, plus slack; 0 until one
+    /// registers. Bounds how far a chunk's compression stream may expand.
+    max_decoded_chunk: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for ZarrsStoreAdapter {
@@ -775,8 +782,43 @@ impl ZarrsStoreAdapter {
         Self {
             inner,
             consolidated,
+            max_decoded_chunk: Arc::new(AtomicU64::new(0)),
         }
     }
+
+    /// Raise the decoded-size limit to cover an array whose chunks decode to
+    /// `chunk_bytes` bytes.
+    pub(crate) fn register_chunk_bytes(&self, chunk_bytes: u64) {
+        self.max_decoded_chunk.fetch_max(
+            chunk_bytes.saturating_add(DECODED_CHUNK_SLACK_BYTES),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// Metadata documents are JSON, never codec streams.
+fn is_metadata_key(key: &str) -> bool {
+    let leaf = key.rsplit('/').next().unwrap_or(key);
+    matches!(
+        leaf,
+        ".zarray" | ".zattrs" | ".zgroup" | ".zmetadata" | "zarr.json"
+    )
+}
+
+fn guard_chunk(
+    limit: &AtomicU64,
+    key: &str,
+    bytes: &[u8],
+) -> std::result::Result<(), StorageError> {
+    if is_metadata_key(key) {
+        return Ok(());
+    }
+    let limit = match limit.load(Ordering::Relaxed) {
+        0 => DEFAULT_MAX_DECODED_CHUNK_BYTES,
+        n => n,
+    };
+    check_decoded_size(bytes, limit)
+        .map_err(|msg| StorageError::Other(format!("key '{key}': {msg}")))
 }
 
 #[inline]
@@ -793,10 +835,11 @@ impl ReadableStorageTraits for ZarrsStoreAdapter {
         if k.is_empty() {
             return Ok(None);
         }
-        self.inner
-            .get(k)
-            .map(|opt| opt.map(ZarrsBytes::from))
-            .map_err(to_storage_err)
+        let bytes = self.inner.get(k).map_err(to_storage_err)?;
+        if let Some(b) = &bytes {
+            guard_chunk(&self.max_decoded_chunk, k, b)?;
+        }
+        Ok(bytes.map(ZarrsBytes::from))
     }
 
     fn get_partial_many<'a>(
@@ -828,6 +871,7 @@ impl ReadableStorageTraits for ZarrsStoreAdapter {
         };
         let key_owned = k.to_string();
         let inner = Arc::clone(&self.inner);
+        let limit = Arc::clone(&self.max_decoded_chunk);
         let out = Box::new(byte_ranges.map(move |byte_range| {
             let valid = match byte_range {
                 ByteRange::FromStart(offset, len) => offset
@@ -849,6 +893,8 @@ impl ReadableStorageTraits for ZarrsStoreAdapter {
                 .get_partial(&key_owned, start, Some(len))
                 .map_err(to_storage_err)?
                 .ok_or_else(|| StorageError::Other(format!("key '{key_owned}' disappeared")))?;
+            // Shard subchunks arrive as byte ranges: each is its own codec stream.
+            guard_chunk(&limit, &key_owned, &bytes)?;
             Ok(ZarrsBytes::from(bytes))
         }));
         Ok(Some(out))
@@ -921,6 +967,18 @@ fn expand_template(raw: &str, templates: &HashMap<String, String>) -> Result<Str
 fn resolve_uri(raw: &str, base_dir: Option<&Path>, base_url: Option<&str>) -> Result<String> {
     let s = raw.trim();
     if is_remote_url(s) {
+        // A manifest on a public host must not steer the scan at loopback, private or
+        // link-local (cloud metadata) endpoints reachable from the operator's network.
+        // A manifest served from such a host was chosen by the operator and may.
+        if base_dir.is_none() {
+            if let Some(base) = base_url {
+                if url_targets_non_public_host(s) && !url_targets_non_public_host(base) {
+                    return Err(DggsStreamError::InvalidMetadata(format!(
+                        "remote Kerchunk manifest references non-public endpoint '{s}'"
+                    )));
+                }
+            }
+        }
         return Ok(s.to_string());
     }
     // A manifest fetched over the network must not direct the scan at the operator's
@@ -951,6 +1009,48 @@ fn resolve_uri(raw: &str, base_dir: Option<&Path>, base_url: Option<&str>) -> Re
         ));
     }
     Ok(s.to_string())
+}
+
+/// Whether `raw` names a loopback, private, link-local, CGNAT, unspecified or
+/// `localhost` destination. Hostnames are not resolved: DNS that points a public name at
+/// an internal address is outside what a manifest check can see.
+fn url_targets_non_public_host(raw: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use url::Host;
+
+    fn v4(ip: Ipv4Addr) -> bool {
+        let o = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || o[0] == 0
+            || (o[0] == 100 && (o[1] & 0xC0) == 64) // 100.64.0.0/10 shared address space
+    }
+    fn v6(ip: Ipv6Addr) -> bool {
+        if let Some(mapped) = ip.to_ipv4_mapped() {
+            return v4(mapped);
+        }
+        let seg0 = ip.segments()[0];
+        ip.is_loopback()
+            || ip.is_unspecified()
+            || (seg0 & 0xFE00) == 0xFC00 // fc00::/7 unique local
+            || (seg0 & 0xFFC0) == 0xFE80 // fe80::/10 link local
+    }
+
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Ipv4(ip)) => v4(ip),
+        Some(Host::Ipv6(ip)) => v6(ip),
+        Some(Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        None => false,
+    }
 }
 
 /// Strict RFC 4648 base64 decoder for Kerchunk `"base64:..."` payloads.
@@ -1000,6 +1100,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adapter_bounds_chunk_decompression_by_registered_chunk_size() {
+        use std::io::Write as _;
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&vec![0u8; 8 * 1024 * 1024]).unwrap();
+        let bomb = enc.finish().unwrap();
+
+        let limit = AtomicU64::new(0);
+        // Default cap (256 MiB) admits an 8 MiB stream...
+        assert!(guard_chunk(&limit, "temp/0.0.0", &bomb).is_ok());
+        // ...but once the array declares 64 KiB chunks, it is a bomb.
+        limit.store(64 * 1024 + DECODED_CHUNK_SLACK_BYTES, Ordering::Relaxed);
+        assert!(guard_chunk(&limit, "temp/0.0.0", &bomb).is_err());
+        assert!(guard_chunk(&limit, "temp/c/0/0/0", &bomb).is_err());
+        // Metadata documents are never treated as codec streams.
+        assert!(guard_chunk(&limit, "temp/.zarray", &bomb).is_ok());
+        assert!(guard_chunk(&limit, "zarr.json", &bomb).is_ok());
+    }
+
+    #[test]
     fn remote_manifest_rejects_local_references() {
         let base = Some("https://example.com/data");
         assert!(resolve_uri("/etc/passwd", None, base).is_err());
@@ -1012,6 +1131,23 @@ mod tests {
             resolve_uri("s3://bucket/key", None, base).unwrap(),
             "s3://bucket/key"
         );
+        for internal in [
+            "http://127.0.0.1:8080/x",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/x",
+            "http://192.168.1.1/x",
+            "http://100.64.0.1/x",
+            "http://[::1]/x",
+            "http://[fd00::1]/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://localhost/x",
+            "http://api.localhost./x",
+        ] {
+            assert!(resolve_uri(internal, None, base).is_err(), "{internal}");
+        }
+        assert!(resolve_uri("https://data.example.org/x.nc", None, base).is_ok());
+        // An operator-chosen internal manifest may reference internal endpoints.
+        assert!(resolve_uri("http://10.0.0.5/x", None, Some("http://10.0.0.4/m")).is_ok());
         // Local manifests keep resolving local paths.
         assert_eq!(
             resolve_uri("/data/x.nc", Some(Path::new("/m")), None).unwrap(),

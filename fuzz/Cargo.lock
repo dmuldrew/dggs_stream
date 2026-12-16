@@ -415,6 +415,7 @@ name = "dggs-stream-core"
 version = "0.8.0"
 dependencies = [
  "a5",
+ "bzip2",
  "crossbeam-deque",
  "flate2",
  "geo 0.34.0",
