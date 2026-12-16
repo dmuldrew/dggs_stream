@@ -140,6 +140,13 @@ impl AccumulatorMerge for AreaAccumulator {
         AreaAccumulator::merge(self, other);
     }
 
+    fn add_to_group_values(
+        &self,
+        group: &mut crate::aggregator::multi_horizon::compaction::GroupValues,
+    ) {
+        self.area_stats.add_to_group_values(group);
+    }
+
     fn heap_bytes(&self) -> usize {
         AccumulatorMerge::heap_bytes(&self.area_stats)
     }

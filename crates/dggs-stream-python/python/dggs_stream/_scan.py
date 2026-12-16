@@ -212,8 +212,8 @@ def scan_raster(
     - `transfer`: how pixels map onto cells. `"auto"` (default) chooses `"interpolate"`
       for continuous scans when cells are finer than pixels, weighted `"overlay"` when
       cells are at least pixel-sized (or for categorical scans), and `"assign_centers"` for
-      features that require it (`spectral_formula`, compaction, partitions, sub-pixel
-      `sampling`, count-weighted histograms, or `> 500 km` cells). `"assign_centers"`
+      features that require it (`spectral_formula`, partitions, sub-pixel `sampling`,
+      count-weighted histograms, or `> 500 km` cells). `"assign_centers"`
       aggregates each pixel into the cell holding its centre. `"interpolate"` gives each
       cell whose centre lies on the raster the value interpolated there with
       `interpolation` (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use

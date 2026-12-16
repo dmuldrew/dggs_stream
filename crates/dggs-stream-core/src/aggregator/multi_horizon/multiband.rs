@@ -263,6 +263,15 @@ impl AccumulatorMerge for BandStats {
         }
     }
 
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        if self.0.is_empty() {
+            *group = super::compaction::GroupValues::Mixed;
+        }
+        for (band, stats) in self.0.iter().enumerate() {
+            group.add_range(band, self.0.len(), stats.value_range());
+        }
+    }
+
     fn heap_bytes(&self) -> usize {
         self.0.capacity() * size_of::<ContinuousAccumulator>()
             + self

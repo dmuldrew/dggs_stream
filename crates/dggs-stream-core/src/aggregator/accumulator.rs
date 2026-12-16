@@ -285,6 +285,22 @@ impl ContinuousAccumulator {
         // span kernels feed `self.quantiles` separately from the stats merge.
     }
 
+    /// The value of every sample, when the cell holds samples and they all share one
+    /// finite value (`min == max`); `None` otherwise.
+    #[inline]
+    pub fn constant_value(&self) -> Option<f64> {
+        self.value_range()
+            .filter(|(min, max)| min == max)
+            .map(|(min, _)| min)
+    }
+
+    /// `(min, max)` of the samples, when the cell holds finite samples.
+    #[inline]
+    pub fn value_range(&self) -> Option<(f64, f64)> {
+        (self.count > 0.0 && self.min.is_finite() && self.max.is_finite())
+            .then_some((self.min, self.max))
+    }
+
     /// Calculate arithmetic mean
     #[inline(always)]
     pub fn mean(&self) -> f64 {

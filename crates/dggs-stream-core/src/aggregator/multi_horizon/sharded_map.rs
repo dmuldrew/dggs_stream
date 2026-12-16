@@ -33,6 +33,12 @@ pub trait AccumulatorMerge: Clone + Send + Sync + 'static {
     fn heap_bytes(&self) -> usize {
         0
     }
+    /// Add this cell to the values of its sibling group, for `compact = 'identical'`
+    /// (see [`GroupValues`](super::compaction::GroupValues)). The default makes the group
+    /// mixed, so accumulators that do not describe their values never compact.
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        *group = super::compaction::GroupValues::Mixed;
+    }
 }
 
 impl AccumulatorMerge for ContinuousAccumulator {
@@ -48,6 +54,10 @@ impl AccumulatorMerge for ContinuousAccumulator {
     fn merge(&mut self, other: &Self) {
         ContinuousAccumulator::merge(self, other);
     }
+
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        group.add_range(0, 1, self.value_range());
+    }
 }
 
 impl AccumulatorMerge for CategoricalAccumulator {
@@ -58,6 +68,10 @@ impl AccumulatorMerge for CategoricalAccumulator {
     #[inline(always)]
     fn merge(&mut self, other: &Self) {
         CategoricalAccumulator::merge(self, other);
+    }
+
+    fn add_to_group_values(&self, group: &mut super::compaction::GroupValues) {
+        group.add_class(self.single_class());
     }
 }
 

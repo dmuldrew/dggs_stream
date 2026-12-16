@@ -1315,6 +1315,23 @@ impl ContinuousRasterTableProvider {
         self
     }
 
+    /// Compact only complete groups whose children all hold one identical value
+    /// (`compact = 'identical'`), so no child's value is lost. Turns compaction on.
+    pub fn with_compact_identical(mut self) -> Self {
+        self.config.compact_children = true;
+        self.config.compaction_rule =
+            dggs_stream_core::aggregator::multi_horizon::CompactionRule::Identical;
+        self
+    }
+
+    /// Like [`Self::with_compact_identical`], but continuous groups whose values all lie
+    /// within `tolerance` of each other compact too (`compaction_tolerance`).
+    pub fn with_compact_tolerance(mut self, tolerance: f64) -> Self {
+        self = self.with_compact_identical();
+        self.config.compaction_tolerance = tolerance;
+        self
+    }
+
     pub fn with_overlap_rule(mut self, rule: OverlapRule) -> Self {
         self.config.overlap_rule = rule;
         self

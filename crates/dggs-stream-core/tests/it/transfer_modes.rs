@@ -839,10 +839,7 @@ fn transfer_modes_refuse_options_of_the_centre_kernel() {
     assert!(open(&base).is_ok());
     let mut compact = base.clone();
     compact.compact_children = true;
-    assert!(open(&compact)
-        .unwrap_err()
-        .to_string()
-        .contains("compaction"));
+    assert!(open(&compact).is_ok());
     let mut sampling = base.clone();
     sampling.sampling = dggs_stream_core::aggregator::SamplingPattern::parse("5point").unwrap();
     assert!(open(&sampling)
@@ -1534,7 +1531,7 @@ fn auto_transfer_resolves_across_scales_and_constraints() {
                 .unwrap();
         assert_eq!(s_cov.transfer_mode(), TransferMode::OVERLAY);
 
-        // Compaction forces AssignCenters at any ratio.
+        // Compaction no longer forces AssignCenters: the transfer modes compact too.
         if grid == GridKind::H3 {
             let mut cmp_cfg = config(grid, overlay_res, TransferMode::Auto);
             cmp_cfg.compact_children = true;
@@ -1543,7 +1540,7 @@ fn auto_transfer_resolves_across_scales_and_constraints() {
                 &cmp_cfg,
             )
             .unwrap();
-            assert_eq!(s_cmp.transfer_mode(), TransferMode::AssignCenters);
+            assert_eq!(s_cmp.transfer_mode(), TransferMode::OVERLAY);
         }
     }
 }
@@ -4149,4 +4146,302 @@ fn transfer_profile_reports_subphases_and_peak_bytes() {
     cfg.profile = Some(strict_profile.clone());
     assert!(scan(&path, &cfg).is_empty());
     assert!(strict_profile.report().cells_skipped > 0);
+}
+
+/// Compacted `overlay` and `interpolate` output against the same scan uncompacted: every
+/// parent row is the merge of all its children, every other child is kept as is, and no
+/// cell is reported both as itself and through its parent.
+#[test]
+fn transfer_modes_compact_complete_sibling_groups_on_all_grids() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((3 * c + r) % 23) as f32);
+    let modes = [
+        TransferMode::OVERLAY,
+        TransferMode::Overlay {
+            weighted: true,
+            mass_preserve: true,
+        },
+        TransferMode::Interpolate(Interpolation::Bilinear),
+    ];
+    for grid in GridKind::ALL {
+        for mode in modes {
+            let offset = if matches!(mode, TransferMode::Interpolate(_)) {
+                1
+            } else {
+                -1
+            };
+            let res = matched(grid, offset);
+            let mut cfg = config(grid, res, mode);
+            // Small blocks, so groups span blocks and wait for the horizon.
+            cfg.decode_budget_bytes = 64 * 1024;
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            let compact = scan(&path, &cfg);
+            let label = format!("{grid} {mode:?} r{res}");
+
+            let mut parents = 0;
+            let mut covered = std::collections::BTreeSet::new();
+            for (&cell, acc) in &compact {
+                let cell_res = grid.resolution(cell).unwrap();
+                if cell_res == res {
+                    let child = &plain[&cell];
+                    assert_eq!(acc.count, child.count, "{label}");
+                    assert_eq!(acc.sum, child.sum, "{label}");
+                    assert!(covered.insert(cell), "{label}");
+                    continue;
+                }
+                assert_eq!(cell_res + 1, res, "{label}");
+                parents += 1;
+                let mut kids = Vec::new();
+                grid.children_into(cell, res, &mut kids);
+                assert_eq!(
+                    kids.len(),
+                    grid.expected_immediate_children(cell, cell_res),
+                    "{label}"
+                );
+                let mut merged = ContinuousAccumulator::default();
+                for kid in &kids {
+                    merged.merge(plain.get(kid).expect("every child scanned"));
+                    assert!(!compact.contains_key(kid), "{label}: child and parent");
+                    assert!(covered.insert(*kid), "{label}");
+                }
+                assert!(
+                    (acc.count - merged.count).abs() <= 1e-9 * merged.count,
+                    "{label}"
+                );
+                assert!(
+                    (acc.sum - merged.sum).abs() <= 1e-9 * merged.sum.abs().max(1.0),
+                    "{label}"
+                );
+                assert_eq!((acc.min, acc.max), (merged.min, merged.max), "{label}");
+            }
+            assert_eq!(
+                covered.len(),
+                plain.len(),
+                "{label}: every cell kept or compacted"
+            );
+            assert!(parents > 0, "{label}: no group compacted");
+        }
+    }
+}
+
+#[test]
+fn categorical_overlay_compaction_conserves_class_areas() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 5 + r / 7) % 3) as f32);
+    let totals = |cfg: &MultiResolutionConfig| {
+        let reader = GeoTiffStreamReader::open(&path).unwrap();
+        let mut streamer = MultiCategoricalHorizonStreamer::new(reader, cfg).unwrap();
+        assert_eq!(streamer.transfer_mode(), TransferMode::OVERLAY);
+        let (mut rows, mut parents, mut classes) = (0, 0, [0.0; 3]);
+        while streamer
+            .drain_completed_into(333, |_, rec| {
+                rows += 1;
+                parents += usize::from(rec.resolution + 1 == cfg.resolutions[0]);
+                for (class, total) in classes.iter_mut().enumerate() {
+                    *total += rec.accumulator.get_class_count(class as i64);
+                }
+            })
+            .unwrap()
+            > 0
+        {}
+        assert!(streamer.is_finished());
+        (rows, parents, classes)
+    };
+    for grid in GridKind::ALL {
+        let mut cfg = config(grid, matched(grid, -1), TransferMode::OVERLAY);
+        let (plain_rows, _, plain) = totals(&cfg);
+        cfg.compact_children = true;
+        let (rows, parents, compact) = totals(&cfg);
+        assert!(parents > 0 && rows < plain_rows, "{grid}");
+        for (a, b) in plain.iter().zip(&compact) {
+            assert!((a - b).abs() <= 1e-9 * a.max(1.0), "{grid}: {a} vs {b}");
+        }
+    }
+}
+
+/// `compact = 'identical'` on a raster of uniform 24-pixel blocks, in every mode: only
+/// groups whose children all hold one shared value become parents, a parent keeps that
+/// value exactly, and every other cell is output as it is without compaction.
+#[test]
+fn identical_compaction_merges_only_uniform_groups_in_every_mode() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 24 + 7 * (r / 24)) % 5) as f32);
+    let modes = [
+        TransferMode::AssignCenters,
+        TransferMode::OVERLAY,
+        TransferMode::Interpolate(Interpolation::Nearest),
+    ];
+    for grid in GridKind::ALL {
+        for mode in modes {
+            let res = matched(grid, -1);
+            let mut cfg = config(grid, res, mode);
+            cfg.decode_budget_bytes = 64 * 1024;
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            let merged = scan(&path, &cfg);
+            cfg.compaction_rule = CompactionRule::Identical;
+            let identical = scan(&path, &cfg);
+            let label = format!("{grid} {mode:?} r{res}");
+
+            let (mut kept, mut uniform_parents, mut mixed_groups) = (0, 0, 0);
+            for (&cell, acc) in &identical {
+                if grid.resolution(cell).unwrap() == res {
+                    assert_eq!(acc.count, plain[&cell].count, "{label}");
+                    assert_eq!(acc.sum, plain[&cell].sum, "{label}");
+                    kept += 1;
+                    continue;
+                }
+                uniform_parents += 1;
+                let value = acc.constant_value().expect("a parent holds one value");
+                let mut kids = Vec::new();
+                grid.children_into(cell, res, &mut kids);
+                let mut count = 0.0;
+                for kid in &kids {
+                    assert_eq!(plain[kid].constant_value(), Some(value), "{label}");
+                    assert!(!identical.contains_key(kid), "{label}");
+                    count += plain[kid].count;
+                }
+                assert!((acc.count - count).abs() <= 1e-9 * count, "{label}");
+                // The same group compacts under the default rule.
+                assert!(merged.contains_key(&cell), "{label}");
+            }
+            // Groups the default rule merged but `identical` kept apart are mixed.
+            for (&cell, acc) in &merged {
+                if grid.resolution(cell).unwrap() + 1 == res && !identical.contains_key(&cell) {
+                    assert!(acc.constant_value().is_none(), "{label}");
+                    mixed_groups += 1;
+                }
+            }
+            let children: usize = identical
+                .keys()
+                .filter(|&&c| grid.resolution(c).unwrap() + 1 == res)
+                .map(|&c| grid.expected_immediate_children(c, res - 1))
+                .sum();
+            assert_eq!(kept + children, plain.len(), "{label}: every cell once");
+            assert!(uniform_parents > 0, "{label}: no uniform group compacted");
+            assert!(mixed_groups > 0, "{label}: no mixed group kept apart");
+        }
+    }
+}
+
+#[test]
+fn identical_categorical_compaction_needs_a_single_shared_class() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((c / 24 + r / 24) % 3) as f32);
+    for grid in GridKind::ALL {
+        for mode in [TransferMode::AssignCenters, TransferMode::OVERLAY] {
+            let res = matched(grid, -1);
+            let mut cfg = config(grid, res, mode);
+            cfg.compact_children = true;
+            cfg.compaction_rule = CompactionRule::Identical;
+            let reader = GeoTiffStreamReader::open(&path).unwrap();
+            let mut streamer = MultiCategoricalHorizonStreamer::new(reader, &cfg).unwrap();
+            let (mut parents, mut children_mixed) = (0, 0);
+            while streamer
+                .drain_completed_into(333, |_, rec| {
+                    if rec.resolution + 1 == res {
+                        parents += 1;
+                        assert_eq!(rec.accumulator.unique_classes(), 1, "{grid} {mode:?}");
+                    } else if rec.accumulator.unique_classes() > 1 {
+                        children_mixed += 1;
+                    }
+                })
+                .unwrap()
+                > 0
+            {}
+            assert!(parents > 0 && children_mixed > 0, "{grid} {mode:?}");
+        }
+    }
+}
+
+/// `compaction_tolerance` on uniform blocks with up to 0.04 of noise: without a tolerance
+/// the noise keeps groups apart; with 0.05 every group inside a block compacts, its values
+/// span at most the tolerance, and groups across block edges (values 1 apart) do not.
+#[test]
+fn compaction_tolerance_bounds_the_spread_of_compacted_groups() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| {
+            ((c / 24 + 7 * (r / 24)) % 5) as f32 + ((7 * c + 3 * r) % 5) as f32 * 0.01
+        });
+    let tolerance = 0.05;
+    for grid in GridKind::ALL {
+        for mode in [
+            TransferMode::AssignCenters,
+            TransferMode::OVERLAY,
+            TransferMode::Interpolate(Interpolation::Bilinear),
+        ] {
+            let res = matched(grid, -1);
+            let label = format!("{grid} {mode:?} r{res}");
+            let mut cfg = config(grid, res, mode);
+            let plain = scan(&path, &cfg);
+            cfg.compact_children = true;
+            cfg.compaction_rule = CompactionRule::Identical;
+            let exact = scan(&path, &cfg);
+            cfg.compaction_tolerance = tolerance;
+            let tolerant = scan(&path, &cfg);
+
+            let parents = |cells: &BTreeMap<u64, ContinuousAccumulator>| {
+                cells
+                    .keys()
+                    .filter(|&&c| grid.resolution(c).unwrap() + 1 == res)
+                    .count()
+            };
+            assert!(parents(&tolerant) > parents(&exact), "{label}");
+            let mut kids = Vec::new();
+            let mut covered = 0;
+            for (&cell, acc) in &tolerant {
+                if grid.resolution(cell).unwrap() == res {
+                    covered += 1;
+                    continue;
+                }
+                assert!(acc.max - acc.min <= tolerance, "{label}: {acc:?}");
+                grid.children_into(cell, res, &mut kids);
+                for kid in &kids {
+                    let child = &plain[kid];
+                    assert!(child.min >= acc.min && child.max <= acc.max, "{label}");
+                    assert!((child.mean() - acc.mean()).abs() <= tolerance, "{label}");
+                    covered += 1;
+                }
+            }
+            assert_eq!(covered, plain.len(), "{label}: every cell once");
+        }
+    }
+}
+
+#[test]
+fn compaction_tolerance_is_validated() {
+    use dggs_stream_core::aggregator::multi_horizon::CompactionRule;
+    let mut cfg = config(GridKind::H3, 8, TransferMode::AssignCenters);
+    cfg.compaction_tolerance = 0.1;
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("'identical'"));
+    cfg.compact_children = true;
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("'identical'"));
+    cfg.compaction_rule = CompactionRule::Identical;
+    assert!(cfg.validate().is_ok());
+    for bad in [-0.1, f64::NAN, f64::INFINITY] {
+        cfg.compaction_tolerance = bad;
+        assert!(cfg.validate().is_err(), "{bad}");
+    }
 }
