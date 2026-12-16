@@ -45,31 +45,54 @@ def _flatten_2d(arr: Any) -> tuple[int, int, list[Any]]:
 
 def _flatten_bounds(
     arr: Any, ny: int, nx: int
-) -> tuple[list[float], list[float], list[float], list[float]]:
+) -> tuple[list[Optional[float]], ...]:
     """Flatten `(ny, nx, 4)` corner array into four flat lists `(c0, c1, c2, c3)`."""
     if hasattr(arr, "shape") and hasattr(arr, "reshape"):
         if tuple(int(d) for d in arr.shape) != (ny, nx, 4):
             raise ValueError(f"bounds shape {arr.shape} does not match ({ny}, {nx}, 4)")
         flat4 = arr.reshape(ny * nx, 4).tolist()
-        return (
-            [float(x[0]) for x in flat4],
-            [float(x[1]) for x in flat4],
-            [float(x[2]) for x in flat4],
-            [float(x[3]) for x in flat4],
+        return tuple(
+            [None if x is None else _opt_float(x[i]) for x in flat4] for i in range(4)
         )
-    c0: list[float] = []
-    c1: list[float] = []
-    c2: list[float] = []
-    c3: list[float] = []
+    c0: list[Optional[float]] = []
+    c1: list[Optional[float]] = []
+    c2: list[Optional[float]] = []
+    c3: list[Optional[float]] = []
     for row in arr:
         for corners in row:
-            c0.append(float(corners[0]))
-            c1.append(float(corners[1]))
-            c2.append(float(corners[2]))
-            c3.append(float(corners[3]))
+            c0.append(_opt_float(corners[0]))
+            c1.append(_opt_float(corners[1]))
+            c2.append(_opt_float(corners[2]))
+            c3.append(_opt_float(corners[3]))
     if len(c0) != ny * nx:
         raise ValueError(f"bounds length {len(c0)} does not match {ny * nx}")
     return c0, c1, c2, c3
+
+
+def _opt_float(x: Any) -> Optional[float]:
+    """`float(x)`, keeping masked/missing entries (`None`) as nulls."""
+    return None if x is None else float(x)
+
+
+def _datetime_array_to_ms(arr: Any) -> Any:
+    """Convert a NumPy `datetime64` array (any unit) to epoch-millisecond ints.
+
+    `tolist()` on `datetime64[ns]` yields bare integer nanoseconds, which would
+    otherwise be read as milliseconds. `NaT` becomes `None`. Other inputs pass through.
+    """
+    dtype = getattr(arr, "dtype", None)
+    if getattr(dtype, "kind", None) != "M":
+        return arr
+    import numpy as np
+
+    ms = np.asarray(arr).astype("datetime64[ms]")
+    nat = np.isnat(ms)
+    mask = np.ma.getmaskarray(arr) if np.ma.isMaskedArray(arr) else None
+    out = ms.astype("int64").astype(object)
+    out[nat] = None
+    if mask is not None:
+        out[mask] = None
+    return out
 
 
 def _to_epoch_ms(t: Any) -> Optional[int]:
@@ -104,6 +127,8 @@ def _mapping_batches(granules: Sequence[Mapping[str, Any]], size: int) -> Iterat
         for start in range(0, rows, size):
             end = min(rows, start + size)
             g = dict(granule)
+            if g.get("time") is not None:
+                g["time"] = _datetime_array_to_ms(g["time"])
             for key in (
                 "lon",
                 "lat",
@@ -152,9 +177,9 @@ def _mapping_block(
         "granule_id": pa.array([gid] * n, type=pa.int64()),
         "scanline": pa.array(scanline, type=pa.int64()),
         "pixel": pa.array(pixel, type=pa.int64()),
-        "lon": pa.array([float(x) for x in lons], type=pa.float64()),
-        "lat": pa.array([float(x) for x in lats], type=pa.float64()),
-        "value": pa.array([float(x) for x in vals], type=pa.float64()),
+        "lon": pa.array([_opt_float(x) for x in lons], type=pa.float64()),
+        "lat": pa.array([_opt_float(x) for x in lats], type=pa.float64()),
+        "value": pa.array([_opt_float(x) for x in vals], type=pa.float64()),
     }
     if "lon_bounds" in g and g["lon_bounds"] is not None:
         c0, c1, c2, c3 = _flatten_bounds(g["lon_bounds"], ny, nx)
@@ -170,7 +195,7 @@ def _mapping_block(
         cols["lat3"] = pa.array(c3, type=pa.float64())
     if "qa" in g and g["qa"] is not None:
         _, _, qa_flat = _flatten_2d(g["qa"])
-        cols["qa"] = pa.array([float(x) for x in qa_flat], type=pa.float64())
+        cols["qa"] = pa.array([_opt_float(x) for x in qa_flat], type=pa.float64())
     if "qa_flags" in g and g["qa_flags"] is not None:
         _, _, qf_flat = _flatten_2d(g["qa_flags"])
         cols["qa_flags"] = pa.array(
@@ -178,9 +203,11 @@ def _mapping_block(
         )
     if "view_zenith" in g and g["view_zenith"] is not None:
         _, _, vz_flat = _flatten_2d(g["view_zenith"])
-        cols["view_zenith"] = pa.array([float(x) for x in vz_flat], type=pa.float64())
+        cols["view_zenith"] = pa.array(
+            [_opt_float(x) for x in vz_flat], type=pa.float64()
+        )
     if "time" in g and g["time"] is not None:
-        t_raw = g["time"]
+        t_raw = _datetime_array_to_ms(g["time"])
         if isinstance(t_raw, numbers.Integral) or hasattr(t_raw, "timestamp"):
             t_flat = [_to_epoch_ms(t_raw)] * n
         elif hasattr(t_raw, "shape") and len(t_raw.shape) == 2:
@@ -498,7 +525,7 @@ def swath_to_cells(
         options["composite"] = str(composite)
     if bbox is not None:
         encoded = _encode_bbox(bbox)
-        options["bbox"] = [float(x) for x in encoded.split(",")]
+        options["bbox"] = [float(x) for x in encoded.split(b",")]
     if min_count is not None:
         options["min_count"] = _finite(min_count, "min_count")
     if detector_rows is not None:

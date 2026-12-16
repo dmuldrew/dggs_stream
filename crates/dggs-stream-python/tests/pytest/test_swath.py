@@ -123,7 +123,10 @@ def test_swath_overlap_rules_composites_and_arrow_stream() -> None:
     assert len(set(comp.column("time_bin_start").to_pylist())) == 2
 
     with dggs_stream.swath_to_cells(g0, 3, footprint="center", stream=True) as r:
-        pa_r = pa.RecordBatchReader.from_stream(r)
+        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+            pa_r = pa.RecordBatchReader.from_stream(r)
+        else:  # pyarrow 14
+            pa_r = pa.RecordBatchReader._import_from_c_capsule(r.__arrow_c_stream__())
         streamed = pa_r.read_all()
         assert streamed.num_rows > 0
 
@@ -228,3 +231,30 @@ def test_auto_honors_later_granule_corners():
     t = dggs_stream.swath_to_cells([a, b], 6)
     assert t["mean"].to_pylist().count(2.0) > 1
     assert t.num_rows == 1 + dggs_stream.swath_to_cells(b, 6).num_rows
+
+
+def test_mapping_bbox_datetime64_and_masked_pixels() -> None:
+    np = pytest.importorskip("numpy")
+    g = {
+        "lon": [[10.0, 10.01], [10.0, 10.01]],
+        "lat": [[50.0, 50.0], [50.01, 50.01]],
+        "value": [[1.0, 3.0], [1.0, 3.0]],
+    }
+    full = dggs_stream.swath_to_cells(g, 5, footprint="center")
+    for bbox in ((9.0, 49.0, 11.0, 51.0), "9,49,11,51"):
+        boxed = dggs_stream.swath_to_cells(g, 5, footprint="center", bbox=bbox)
+        assert boxed.num_rows == full.num_rows
+
+    # datetime64[ns] scanline times land in the right UTC day.
+    day = np.datetime64("2025-06-14T12:00:00", "ns")
+    g_ns = dict(g, time=np.array([day, day + np.timedelta64(1, "s")]))
+    daily = dggs_stream.swath_to_cells(g_ns, 5, footprint="center", composite="daily")
+    starts = {v.date().isoformat() for v in daily["time_bin_start"].to_pylist()}
+    assert starts == {"2025-06-14"}
+
+    # Masked measurements are dropped instead of aborting the scan.
+    masked = np.ma.masked_array(
+        np.array([[1.0, 3.0], [1.0, 3.0]]), mask=[[False, True], [False, True]]
+    )
+    out = dggs_stream.swath_to_cells(dict(g, value=masked), 5, footprint="center")
+    assert sum(out["count"].to_pylist()) == 2

@@ -280,6 +280,8 @@ fn field_u64(f: &Field) -> Option<u64> {
         Field::UByte(v) => Some(u64::from(*v)),
         Field::Long(v) if *v >= 0 => Some(*v as u64),
         Field::Int(v) if *v >= 0 => Some(*v as u64),
+        Field::Short(v) if *v >= 0 => Some(*v as u64),
+        Field::Byte(v) if *v >= 0 => Some(*v as u64),
         _ => None,
     }
 }
@@ -442,6 +444,14 @@ mod tests {
     use parquet::file::writer::SerializedFileWriter;
     use parquet::schema::parser::parse_message_type;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn field_u64_accepts_nonnegative_signed_flags() {
+        assert_eq!(field_u64(&Field::Short(5)), Some(5));
+        assert_eq!(field_u64(&Field::Byte(3)), Some(3));
+        assert_eq!(field_u64(&Field::Short(-1)), None);
+        assert_eq!(field_u64(&Field::Byte(-2)), None);
+    }
 
     fn write_test_swath_parquet() -> NamedTempFile {
         let schema = Arc::new(
