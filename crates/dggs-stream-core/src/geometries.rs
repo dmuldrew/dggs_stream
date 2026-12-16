@@ -155,131 +155,70 @@ pub(crate) fn line_shares_into(
     if res > grid.max_resolution() {
         return Err(PolygonToCellsError::InvalidResolution(i64::from(res)));
     }
-    let mut prepared: Vec<Vec<geo_types::Coord<f64>>> = Vec::new();
-    for line in &lines.0 {
-        let mut pts = Vec::with_capacity(line.0.len());
-        for &c in &line.0 {
-            if !c.x.is_finite() || !(-90.0..=90.0).contains(&c.y) {
-                return Err(PolygonToCellsError::InvalidGeometry(
-                    "coordinates must be finite longitudes and latitudes within ±90°",
-                ));
-            }
-            if pts.last() != Some(&c) {
-                pts.push(c);
-            }
-        }
-        if pts.len() >= 2 {
-            prepared.push(pts);
-        }
-    }
-    if prepared.is_empty() {
-        return Ok(());
-    }
+    use crate::grid::wrap_lon_180;
+    use crate::scalar_ops::POLYGON_TO_CELLS_MAX_CELLS as LIMIT;
     let step = boundary_step_deg(grid, res);
-    let tol = step / 4.0;
-    let clip_chains: Vec<Vec<geo_types::Coord<f64>>> = prepared
-        .into_iter()
-        .map(|pts| {
-            let mut out_pts = Vec::with_capacity(pts.len());
-            for edge in pts.windows(2) {
-                out_pts.push(edge[0]);
-                split_onto_clip_edge(edge[0], edge[1], tol, 0, &mut out_pts);
-            }
-            if let Some(&last) = pts.last() {
-                out_pts.push(last);
-            }
-            out_pts
-        })
-        .collect();
-
-    sample_chain_cells(
-        grid,
-        res,
-        clip_chains.iter().map(Vec::as_slice),
-        step,
-        &mut scratch.crossed,
-    );
-    if scratch.crossed.is_empty() {
-        return Ok(());
-    }
-
-    struct PreparedCell {
-        cell: u64,
-        origin: Pt,
-        cell_box: [f64; 4],
-        pieces: Vec<Vec<Pt>>,
-    }
-    let mut prepped_cells = Vec::with_capacity(scratch.crossed.len());
-    for (cell, ring) in &scratch.crossed {
-        let origin = ring[0];
-        let local: Vec<Pt> = ring
-            .iter()
-            .map(|&(x, y)| (x - origin.0, y - origin.1))
-            .collect();
-        let mut pieces = Vec::new();
-        convex_pieces(&local, &mut pieces);
-        prepped_cells.push(PreparedCell {
-            cell: *cell,
-            origin,
-            cell_box: bbox(ring),
-            pieces,
-        });
-    }
-
-    let mut cell_lengths: rustc_hash::FxHashMap<u64, f64> = rustc_hash::FxHashMap::default();
+    let mut cell_lengths: rustc_hash::FxHashMap<u64, f64> = Default::default();
     let mut intervals: Vec<(f64, f64, u64)> = Vec::new();
-
-    for chain in &clip_chains {
-        for edge in chain.windows(2) {
-            let (a, b) = (edge[0], edge[1]);
-            if a == b {
-                continue;
-            }
-            let p0 = (a.x.to_radians(), a.y.to_radians().sin());
-            let p1 = (b.x.to_radians(), b.y.to_radians().sin());
-            let dp = (p1.0 - p0.0, p1.1 - p0.1);
-            let seg_box = [
-                p0.0.min(p1.0),
-                p0.1.min(p1.1),
-                p0.0.max(p1.0),
-                p0.1.max(p1.1),
-            ];
-            intervals.clear();
-            for pc in &prepped_cells {
-                for turns in -2..=2 {
-                    let shift = f64::from(turns) * TAU;
-                    let shifted = [
-                        pc.cell_box[0] + shift,
-                        pc.cell_box[1],
-                        pc.cell_box[2] + shift,
-                        pc.cell_box[3],
-                    ];
-                    if !overlaps(&seg_box, &shifted) {
-                        continue;
-                    }
-                    let at = (pc.origin.0 + shift, pc.origin.1);
-                    for piece in &pc.pieces {
-                        if let Some((lo, hi)) = segment_convex_interval(p0, dp, at, piece) {
-                            intervals.push((lo, hi, pc.cell));
-                        }
-                    }
-                }
-            }
-            intervals.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.2.cmp(&y.2)));
-            let mut covered = 0.0f64;
-            for &(lo, hi, cell) in &intervals {
-                let start = lo.max(covered);
-                if hi <= start + 1e-12 {
+    let mut pending = Vec::new();
+    for line in &lines.0 {
+        if line
+            .0
+            .iter()
+            .any(|c| !c.x.is_finite() || !(-90.0..=90.0).contains(&c.y))
+        {
+            return Err(PolygonToCellsError::InvalidGeometry(
+                "invalid line coordinate",
+            ));
+        }
+        for edge in line.0.windows(2) {
+            let (mut a, mut b) = (edge[0], edge[1]);
+            a.x = wrap_lon_180(a.x);
+            b.x = a.x + wrap_lon_180(wrap_lon_180(b.x) - a.x);
+            pending.push((a, b, 0));
+            while let Some((a, b, depth)) = pending.pop() {
+                if a == b {
                     continue;
                 }
-                covered = hi;
-                let lon1 = p0.0 + start * dp.0;
-                let lat1 = (p0.1 + start * dp.1).clamp(-1.0, 1.0).asin();
-                let lon2 = p0.0 + hi * dp.0;
-                let lat2 = (p0.1 + hi * dp.1).clamp(-1.0, 1.0).asin();
-                let dist = spherical_distance_m(lon1, lat1, lon2, lat2);
-                if dist > 0.0 && dist.is_finite() {
-                    *cell_lengths.entry(cell).or_default() += dist;
+                // The normalized sum of the endpoint unit vectors bisects the
+                // minor arc. Rotate longitude so a lies on the prime meridian.
+                let (sa, ca) = a.y.to_radians().sin_cos();
+                let (sb, cb) = b.y.to_radians().sin_cos();
+                let (sd, cd) = (b.x - a.x).to_radians().sin_cos();
+                let (x, y, z) = (ca + cb * cd, cb * sd, sa + sb);
+                let r = x.hypot(y);
+                if r.hypot(z) < 1e-14 {
+                    return Err(PolygonToCellsError::InvalidGeometry(
+                        "antipodal line endpoints require an intermediate vertex",
+                    ));
+                }
+                let mid = geo_types::Coord {
+                    x: a.x + y.atan2(x).to_degrees(),
+                    y: z.atan2(r).to_degrees(),
+                };
+                let bend = ((mid.x - (a.x + b.x) * 0.5) * mid.y.to_radians().cos())
+                    .hypot(mid.y - ((sa + sb) * 0.5).asin().to_degrees());
+                // Bound both projection error and the number of candidate cells
+                // per chord. The stack holds only one branch of the subdivision.
+                if depth < 40 && (bend > (step / 32.0).min(0.0001) || edge_steps(a, b, step) > 64) {
+                    pending.push((mid, b, depth + 1));
+                    pending.push((a, mid, depth + 1));
+                    continue;
+                }
+                clip_line_chord(
+                    grid,
+                    res,
+                    [a, b],
+                    step,
+                    scratch,
+                    &mut intervals,
+                    &mut cell_lengths,
+                );
+                if cell_lengths.len() > LIMIT {
+                    return Err(PolygonToCellsError::TooManyCells {
+                        estimate: cell_lengths.len(),
+                        limit: LIMIT,
+                    });
                 }
             }
         }
@@ -296,6 +235,100 @@ pub(crate) fn line_shares_into(
     }));
     out.sort_unstable_by_key(|s| s.cell);
     Ok(())
+}
+
+fn clip_line_chord(
+    grid: GridKind,
+    res: u8,
+    [a, b]: [geo_types::Coord<f64>; 2],
+    step: f64,
+    scratch: &mut Scratch,
+    intervals: &mut Vec<(f64, f64, u64)>,
+    cell_lengths: &mut rustc_hash::FxHashMap<u64, f64>,
+) {
+    let edge = [a, b];
+    sample_chain_cells(
+        grid,
+        res,
+        std::iter::once(edge.as_slice()),
+        step,
+        &mut scratch.crossed,
+    );
+    let p0 = (a.x.to_radians(), a.y.to_radians().sin());
+    let p1 = (b.x.to_radians(), b.y.to_radians().sin());
+    let dp = (p1.0 - p0.0, p1.1 - p0.1);
+    let seg_box = [
+        p0.0.min(p1.0),
+        p0.1.min(p1.1),
+        p0.0.max(p1.0),
+        p0.1.max(p1.1),
+    ];
+    intervals.clear();
+    for (cell, ring) in &scratch.crossed {
+        let origin = ring[0];
+        let bounds = bbox(ring);
+        if bounds[1] > seg_box[3] || bounds[3] < seg_box[1] {
+            continue;
+        }
+        // Polar rings can span a whole turn. Clip every copy
+        // intersecting the chord, including both sides of the seam.
+        let first = ((seg_box[0] - bounds[2]) / TAU).ceil() as i32;
+        let last = ((seg_box[2] - bounds[0]) / TAU).floor() as i32;
+        if first > last {
+            continue;
+        }
+        let local = &mut scratch.clip.a;
+        local.clear();
+        local.extend(ring.iter().map(|&(x, y)| (x - origin.0, y - origin.1)));
+        convex_pieces(local, &mut scratch.clip.pieces);
+        for turn in first..=last {
+            let shift = f64::from(turn) * TAU;
+            for piece in &scratch.clip.pieces {
+                if let Some((lo, hi)) =
+                    segment_convex_interval(p0, dp, (origin.0 + shift, origin.1), piece)
+                {
+                    intervals.push((lo, hi, *cell));
+                }
+            }
+        }
+    }
+    intervals.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.2.cmp(&y.2)));
+
+    // Measure cumulative distances from the same origin so subdivision
+    // conserves the arc length, even when a chord spans several cells.
+    let point = |t: f64| (p0.0 + t * dp.0, (p0.1 + t * dp.1).clamp(-1.0, 1.0).asin());
+    let length = spherical_distance_m(p0.0, a.y.to_radians(), p1.0, b.y.to_radians());
+    let mut measured = 0.0;
+    let mut add = |end: f64, cell: u64| {
+        let (lon, lat) = point(end);
+        let distance = if end >= 1.0 {
+            length
+        } else {
+            spherical_distance_m(p0.0, a.y.to_radians(), lon, lat).min(length)
+        };
+        if distance > measured {
+            *cell_lengths.entry(cell).or_default() += distance - measured;
+            measured = distance;
+        }
+    };
+    let mut covered = 0.0;
+    // A sentinel closes any trailing gap between projected cell boundaries.
+    for &(lo, hi, cell) in intervals.iter().chain(std::iter::once(&(1.0, 1.0, 0))) {
+        if lo > covered + 1e-12 {
+            let (lon, lat) = point((lo + covered) * 0.5);
+            if let Some(id) = grid.cell_at(
+                lat.to_degrees(),
+                crate::grid::wrap_lon_180(lon.to_degrees()),
+                res,
+            ) {
+                add(lo, id);
+            }
+        }
+        if hi > lo && hi > covered {
+            add(hi, cell);
+            covered = hi;
+        }
+    }
 }
 
 /// Spherical haversine distance in metres between two `(lon_rad, lat_rad)` coordinates.
@@ -1219,6 +1252,20 @@ mod tests {
             polygon_shares_wkb(GridKind::H3, 8, &wkb).unwrap(),
             polygon_shares(GridKind::H3, 8, &p).unwrap()
         );
+    }
+
+    #[test]
+    fn polar_and_dateline_multilines_conserve_length() {
+        let lines = MultiLineString(vec![
+            LineString::from(vec![(0.0, 80.0), (180.0, 80.0)]),
+            LineString::from(vec![(179.0, 0.0), (-179.0, 0.0)]),
+        ]);
+        let expected = 22.0_f64.to_radians() * EARTH_RADIUS_M;
+        for grid in GRIDS {
+            let shares = line_shares(grid, 4, &lines).unwrap();
+            let length = shares.iter().map(|s| s.length_m).sum::<f64>();
+            assert_close(length, expected, 1e-8, "polar and dateline arcs");
+        }
     }
 
     #[test]

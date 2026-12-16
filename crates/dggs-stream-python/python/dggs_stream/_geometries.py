@@ -6,7 +6,9 @@ import ctypes
 import json
 import math
 import statistics
+import tempfile
 import warnings
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterator, List, Optional, Sequence, Tuple, Union
 
@@ -18,7 +20,7 @@ from ._options import (
     _validate_batch_size,
 )
 from ._points import _as_batch_reader
-from ._sorting import _parquet_paths
+from ._sorting import _Output, _parquet_paths, _Sorter
 
 _UNREAD_BOUND_COLUMN = "__unread_bound"
 
@@ -50,6 +52,14 @@ def _find_bbox_covering(
         )
     geo = _geoparquet_meta(schema_arrow, geometry)
     col_meta = (geo.get("columns") or {}).get(geometry) or {}
+    # Vertex bounds alone cannot bound a great-circle line. Only use
+    # external coverings when the column is known to contain polygons alone.
+    kinds = col_meta.get("geometry_types") or []
+    arc_bounds = (schema_arrow.metadata or {}).get(b"dggs_stream_arc_bounds")
+    if arc_bounds != geometry.encode() and (
+        not kinds or any(k.partition(" ")[0] not in ("Polygon", "MultiPolygon") for k in kinds)
+    ):
+        return None
     covering = (col_meta.get("covering") or {}).get("bbox") or {}
     ymax_path = covering.get("ymax")
     ymin_path = covering.get("ymin")
@@ -59,12 +69,11 @@ def _find_bbox_covering(
         and len(ymax_path) == 2
         and len(ymin_path) == 2
         and ymax_path[0] == ymin_path[0]
+        and ymax_path[1] == "ymax" and ymin_path[1] == "ymin"
     ):
         prefix = ymax_path[0]
         if f"{prefix}.{ymax_path[1]}" in col_names and f"{prefix}.{ymin_path[1]}" in col_names:
             return prefix
-    if "bbox.ymax" in col_names and "bbox.ymin" in col_names:
-        return "bbox"
     return None
 
 
@@ -83,11 +92,12 @@ def _scan_rg_bounds(
     missing_stats = False
     non_empty_rgs = 0
     for path in paths:
-        pf = pq.ParquetFile(path)
-        meta = pf.metadata
-        if geometry not in pf.schema_arrow.names:
+        with pq.ParquetFile(path) as pf:
+            meta = pf.metadata
+            schema = pf.schema_arrow
+        if geometry not in schema.names:
             raise ValueError(f"{path} has no geometry column {geometry!r}")
-        prefix = _find_bbox_covering(meta, pf.schema_arrow, geometry, bbox_column)
+        prefix = _find_bbox_covering(meta, schema, geometry, bbox_column)
         if prefix is None:
             missing_stats = True
             continue
@@ -104,6 +114,8 @@ def _scan_rg_bounds(
             if (
                 s_min is None
                 or s_max is None
+                or s_min.null_count != 0
+                or s_max.null_count != 0
                 or not s_min.has_min_max
                 or not s_max.has_min_max
             ):
@@ -111,7 +123,7 @@ def _scan_rg_bounds(
                 continue
             lo_y = float(s_min.min)
             hi_y = float(s_max.max)
-            if not (-90.0 <= lo_y <= 90.0 and -90.0 <= hi_y <= 90.0):
+            if not (-90.0 <= lo_y <= hi_y <= 90.0):
                 missing_stats = True
                 continue
             entries.append((path, rg_i, lo_y, hi_y))
@@ -169,13 +181,16 @@ def sort_geometries(
     geometry: str = "geometry",
     row_group_size: int = 16_384,
     bbox_column: str = "bbox",
+    memory_mb: int = 512,
+    temp_dir: Optional[Union[str, Path]] = None,
 ) -> dict[str, Any]:
     """
     Sort GeoParquet or tabular WKB geometries north-to-south by `ymax`, attach a
     GeoParquet 1.1 `bbox` covering struct column and `geo` metadata, and write `destination`.
 
-    Row groups written by `sort_geometries` have tight descending `ymax` bounds so
-    `geometries_to_cells(destination)` streams and evicts completed cells in bounded memory.
+    Requires NumPy. Stage batches under `temp_dir` and spill latitude bands when
+    the sort exceeds its approximate `memory_mb` budget. Input batches and
+    individual geometries may require additional memory.
     Returns `{"rows": ..., "row_groups": ..., "bbox": [...], "order": "north_to_south"}`.
     """
     import pyarrow as pa  # type: ignore
@@ -191,15 +206,67 @@ def sort_geometries(
     if not hasattr(lib, "dggs_stream_py_wkb_bboxes"):
         raise RuntimeError("sort_geometries requires a newer dggs_stream native library")
 
-    reader = _as_batch_reader(source, 65_536)
+    if isinstance(memory_mb, bool) or not isinstance(memory_mb, int) or memory_mb <= 0:
+        raise ValueError("memory_mb must be a positive integer")
+    if bbox_column == geometry:
+        raise ValueError("bbox_column must differ from geometry")
+    reader = _as_batch_reader(source, min(row_group_size, 65_536))
     if reader is None:
-        table = pa.table({geometry: pa.array([], pa.binary())})
-    else:
-        table = reader.read_all()
-    if geometry not in table.column_names:
-        raise ValueError(
-            f"geometry column {geometry!r} not found; columns: {table.column_names}"
-        )
+        reader = pa.table({geometry: pa.array([], pa.binary())}).to_reader()
+    if geometry not in reader.schema.names:
+        raise ValueError(f"geometry column {geometry!r} not found")
+
+    class GeometrySorter(_Sorter):
+        def latitudes(self, batch: Any) -> Any:
+            return batch.column(self.lat).field("ymax").to_numpy(zero_copy_only=False)
+
+    import pyarrow.compute as pc  # type: ignore
+
+    budget = memory_mb << 20
+    with tempfile.TemporaryDirectory(dir=temp_dir) as work:
+        # Stage once so even one-shot readers can be rescanned by the sorter.
+        staged = Path(work) / "input.parquet"
+        schema = _with_bboxes(lib, reader.schema.empty_table(), geometry, bbox_column).schema
+        file_bbox: List[float] = []
+        with pq.ParquetWriter(staged, schema) as writer:
+            for batch in reader:
+                table = _with_bboxes(lib, pa.Table.from_batches([batch]), geometry, bbox_column)
+                writer.write_table(table)
+                box = table.column(bbox_column)
+                limits = [fn(pc.struct_field(box, key)).as_py() for fn, key in (
+                    (pc.min, "xmin"), (pc.min, "ymin"), (pc.max, "xmax"), (pc.max, "ymax")
+                )]
+                if limits[0] is not None:
+                    if file_bbox:
+                        limits = [fn(a, b) for fn, a, b in zip(
+                            (min, min, max, max), limits, file_bbox
+                        )]
+                    file_bbox = limits
+
+        def read() -> Iterator[Any]:
+            with pq.ParquetFile(staged) as pf:
+                yield from pf.iter_batches(batch_size=min(row_group_size, 65_536))
+
+        output_schema = _geo_schema(schema, geometry, bbox_column, file_bbox)
+        sorter = GeometrySorter(schema, bbox_column, budget, work)
+        with tempfile.TemporaryDirectory(dir=Path(destination).parent) as output_dir:
+            partial = Path(output_dir) / "sorted.parquet"
+            with pq.ParquetWriter(partial, output_schema) as writer:
+                out = _Output(writer, row_group_size, budget // 4)
+                sorter.sort(read, -90.0, 90.0, True, out)
+                out.close()
+            partial.replace(destination)
+    return {
+        "rows": out.written,
+        "row_groups": pq.read_metadata(destination).num_row_groups,
+        "bbox": file_bbox,
+        "order": parquet_geometry_order(destination, geometry=geometry),
+        "spilled_bytes": sorter.spilled_bytes,
+    }
+
+
+def _with_bboxes(lib: Any, table: Any, geometry: str, bbox_column: str) -> Any:
+    import pyarrow as pa  # type: ignore
 
     wkb_tbl = pa.table({"geometry": table.column(geometry).cast(pa.binary())})
     wkb_reader = wkb_tbl.to_reader()
@@ -225,37 +292,15 @@ def sort_geometries(
     else:
         base_tbl = base_tbl.append_column(bbox_column, bbox_struct)
 
-    if base_tbl.num_rows > 0:
-        sort_tbl = pa.table(
-            {
-                "__ymax": bboxes.column("ymax"),
-                "__xmin": bboxes.column("xmin"),
-                "__row": pa.array(range(base_tbl.num_rows), pa.int64()),
-            }
-        ).sort_by([("__ymax", "descending"), ("__xmin", "ascending")])
-        sorted_tbl = base_tbl.take(sort_tbl.column("__row"))
-        sorted_bboxes = bboxes.take(sort_tbl.column("__row"))
-    else:
-        sorted_tbl = base_tbl
-        sorted_bboxes = bboxes
+    return base_tbl
 
-    import pyarrow.compute as pc  # type: ignore
 
-    valid_xmin = pc.drop_null(sorted_bboxes.column("xmin"))
-    if len(valid_xmin) > 0:
-        file_bbox = [
-            float(pc.min(valid_xmin).as_py()),
-            float(pc.min(sorted_bboxes.column("ymin")).as_py()),
-            float(pc.max(sorted_bboxes.column("xmax")).as_py()),
-            float(pc.max(sorted_bboxes.column("ymax")).as_py()),
-        ]
-    else:
-        file_bbox = []
-
-    geo = _geoparquet_meta(table.schema, geometry)
+def _geo_schema(schema: Any, geometry: str, bbox_column: str, file_bbox: List[float]) -> Any:
+    geo = _geoparquet_meta(schema, geometry)
     columns_meta = dict(geo.get("columns") or {})
     col_entry = dict(columns_meta.get(geometry) or {})
     col_entry.setdefault("encoding", "WKB")
+    col_entry.setdefault("geometry_types", [])
     col_entry["covering"] = {
         "bbox": {
             "xmin": [bbox_column, "xmin"],
@@ -273,24 +318,10 @@ def sort_geometries(
         "primary_column": geometry,
         "columns": columns_meta,
     }
-    meta = dict(sorted_tbl.schema.metadata or {})
+    meta = dict(schema.metadata or {})
+    meta[b"dggs_stream_arc_bounds"] = geometry.encode()
     meta[b"geo"] = json.dumps(geo_meta).encode("utf-8")
-    sorted_tbl = sorted_tbl.replace_schema_metadata(meta)
-
-    dest_path = str(destination)
-    pq.write_table(
-        sorted_tbl,
-        dest_path,
-        row_group_size=row_group_size,
-        write_statistics=True,
-    )
-    rg_count = pq.ParquetFile(dest_path).metadata.num_row_groups
-    return {
-        "rows": sorted_tbl.num_rows,
-        "row_groups": rg_count,
-        "bbox": file_bbox,
-        "order": parquet_geometry_order(dest_path, geometry=geometry, bbox_column=bbox_column),
-    }
+    return schema.with_metadata(meta)
 
 
 def _resolve_dasymetric_stream(
@@ -622,22 +653,29 @@ def geometries_to_cells(
         req_cols = list(dict.fromkeys(sources.values()))
 
         def bounded_batches() -> Iterator[Any]:
-            open_files: dict[str, Any] = {}
+            open_files: OrderedDict[str, Any] = OrderedDict()
+            current_bound = math.inf
             try:
                 for p, rg_i, next_bound in rg_plan:
-                    pf = open_files.get(p)
-                    if pf is None:
-                        pf = pq.ParquetFile(p)
-                        open_files[p] = pf
-                    tbl = pf.read_row_group(rg_i, columns=req_cols)
-                    if tbl.num_rows == 0:
-                        continue
-                    bound_arr = pa.repeat(float(next_bound), tbl.num_rows)
-                    arrays = [
-                        tbl.column(src).combine_chunks().cast(types[dst])
-                        for dst, src in sources.items()
-                    ] + [bound_arr]
-                    yield pa.RecordBatch.from_arrays(arrays, schema=out_schema)
+                    if p not in open_files:
+                        if len(open_files) >= 16:
+                            open_files.popitem(last=False)[1].close()
+                        open_files[p] = pq.ParquetFile(p)
+                    open_files.move_to_end(p)
+                    pf = open_files[p]
+                    remaining = pf.metadata.row_group(rg_i).num_rows
+                    # The current group's maximum still bounds unread rows until
+                    # its last batch. Use the plan's previous bound for that case.
+                    for batch in pf.iter_batches(
+                        batch_size=batch_size, row_groups=[rg_i], columns=req_cols
+                    ):
+                        remaining -= batch.num_rows
+                        bound = current_bound if remaining else next_bound
+                        arrays = [
+                            batch.column(src).cast(types[dst]) for dst, src in sources.items()
+                        ] + [pa.repeat(float(bound), batch.num_rows)]
+                        yield pa.RecordBatch.from_arrays(arrays, schema=out_schema)
+                    current_bound = next_bound
             finally:
                 for pf in open_files.values():
                     pf.close()

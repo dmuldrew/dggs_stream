@@ -1067,7 +1067,7 @@ WGS84 degrees onto `grid` cells, in the same output schema as `points_to_cells`.
 
 - **`weight_by`:** `"fraction"` (default; splits totals conservatively over cells by area
   or geodesic length fraction), `"area"` (polygons only; area in m²), or `"length"`
-  (lines only; exact geodesic length in metres without double-counting shared boundaries).
+  (lines only; great-circle length in metres without double-counting shared boundaries).
 - **`dasymetric_weights`:** cell table (`<grid>_index` + `dasymetric_column`, defaulting
   to `"weight"`, `"mean"`, `"fraction"`, or `"count"`) used to reweight `"fraction"` splits
   proportionally to ancillary weights (e.g. built-up land cover) so zero population or
@@ -1094,12 +1094,22 @@ polygons, `length_m` for lines).
 ## `sort_geometries`
 
 ```python
-sort_geometries(source, destination, *, geometry="geometry", row_group_size=16_384, bbox_column="bbox")
+sort_geometries(source, destination, *, geometry="geometry", row_group_size=16_384,
+                bbox_column="bbox", memory_mb=512, temp_dir=None)
 ```
 
 Compute WGS84 `(xmin, ymin, xmax, ymax)` bounding boxes for WKB features, sort rows north
 to south (`ymax` descending), attach GeoParquet 1.1 `bbox` covering metadata, and write
-`destination`.
+`destination`. The sorter requires NumPy and stages the input in a temporary Parquet
+file under `temp_dir`. It spills latitude bands to disk when needed. Allow space for
+the staged input and spilled bands. The memory budget is approximate and individual
+input batches can exceed it.
+
+Lines follow the shorter great-circle arc between vertices, including across the
+antimeridian. Add an intermediate vertex for antipodal endpoints. The clipper
+approximates arcs with short chords. Sorting includes interior latitude extrema
+in line bounds. Automatic eviction requires complete bounds for the selected
+geometry column and either polygon-only metadata or bounds produced by this sorter.
 
 ## `parquet_geometry_order`
 

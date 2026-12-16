@@ -200,6 +200,7 @@ pub fn wkb_to_geometry(bytes: &[u8]) -> Result<WkbGeometry, &'static str> {
 
 /// Bounding box `[xmin, ymin, xmax, ymax]` of any standard 2D/Z/M/ZM WKB/EWKB geometry, or
 /// `None` for empty geometries (`POLYGON EMPTY`, `POINT EMPTY`, etc.).
+/// Line bounds include interior latitude extrema of great-circle arcs.
 pub fn wkb_bbox(bytes: &[u8]) -> Result<Option<[f64; 4]>, &'static str> {
     let mut cur = Cursor { bytes, pos: 0 };
     let mut out: Option<[f64; 4]> = None;
@@ -294,6 +295,31 @@ fn push_coord_bbox(out: &mut Option<[f64; 4]>, x: f64, y: f64) {
     }
 }
 
+// Along a minor arc the latitude has at most one interior extremum.
+// Check the vertical components of the tangents pointing inward at both ends.
+fn extend_arc_bounds(bounds: &mut [f64; 4], (lon, lat): (f64, f64), x: f64, y: f64) {
+    let (sa, ca) = lat.to_radians().sin_cos();
+    let (sb, cb) = y.to_radians().sin_cos();
+    let (sd, cd) = (x - lon).to_radians().sin_cos();
+    let north_a = ca * sb - sa * cb * cd;
+    let north_b = cb * sa - sb * ca * cd;
+    // With a at longitude zero the normal is (-sa*cb*sd, -north_a, ca*cb*sd).
+    let apex = (sa * cb * sd)
+        .hypot(north_a)
+        .atan2((ca * cb * sd).abs())
+        .to_degrees();
+    if north_a > 0.0 && north_b > 0.0 {
+        bounds[3] = bounds[3].max((apex + 1e-10).min(90.0));
+    }
+    if north_a < 0.0 && north_b < 0.0 {
+        bounds[1] = bounds[1].min((-apex - 1e-10).max(-90.0));
+    }
+    if (x - lon).abs() >= 180.0 {
+        bounds[0] = bounds[0].min(-180.0);
+        bounds[2] = bounds[2].max(180.0);
+    }
+}
+
 fn bbox_coords(
     cur: &mut Cursor<'_>,
     h: &Header,
@@ -303,6 +329,7 @@ fn bbox_coords(
     if n.saturating_mul(8 * h.dims) > cur.remaining() {
         return Err("truncated WKB");
     }
+    let mut previous = None;
     for _ in 0..n {
         let x = cur.f64(h.little)?;
         let y = cur.f64(h.little)?;
@@ -311,6 +338,12 @@ fn bbox_coords(
         }
         if !x.is_finite() || !y.is_finite() {
             return Err("non-finite coordinate in WKB geometry");
+        }
+        if h.base_type == WKB_LINESTRING {
+            if let (Some(prev), Some(bounds)) = (previous, out.as_mut()) {
+                extend_arc_bounds(bounds, prev, x, y);
+            }
+            previous = Some((x, y));
         }
         push_coord_bbox(out, x, y);
     }

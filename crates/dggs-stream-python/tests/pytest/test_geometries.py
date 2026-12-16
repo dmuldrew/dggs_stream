@@ -212,3 +212,87 @@ def test_dasymetric_weights_and_fallbacks_with_polars_and_partials() -> None:
     )
     merged = dggs_stream.merge_partials([p1, p2], grid="s2")
     assert merged.to_pylist() == out_area.to_pylist()
+
+
+@pytest.mark.parametrize("coords", [
+    [(0, 60), (90, 60)],
+    [(179, 0), (-179, 0)],
+    [(-179, 0), (179, 0)],
+])
+def test_minor_arc_length_across_resolutions(coords):
+    table = pa.table({"geometry": [_line_wkb(coords)]})
+    for res in (5, 9):
+        shares = dggs_stream.geometry_shares(table, res, grid="s2")
+        assert sum(shares["measure"].to_pylist()) == pytest.approx(
+            _haversine_m(coords), rel=1e-5
+        )
+
+
+def test_geometry_sort_spills_and_bounds_arcs(tmp_path):
+    import json
+
+    path = tmp_path / "lines.parquet"
+    table = pa.table({
+        "geometry": [_line_wkb([(0, lat), (90, lat)]) for lat in range(61)],
+        "padding": [b"x" * 12000] * 61,
+    })
+    info = dggs_stream.sort_geometries(
+        table.to_reader(), path, memory_mb=1, temp_dir=tmp_path, row_group_size=8
+    )
+    assert info["spilled_bytes"] > 0
+    assert info["bbox"][3] == pytest.approx(67.7923457)
+    result = pq.read_table(path)
+    assert json.loads(result.schema.metadata[b"geo"])["columns"]["geometry"]["geometry_types"] == []
+    assert result["geometry"].to_pylist() == table["geometry"].to_pylist()[::-1]
+
+
+def test_incomplete_covering_and_split_batches(tmp_path):
+    path = tmp_path / "polygons.parquet"
+    table = pa.table({"geometry": [_rect_wkb(0, y, 0.1, y + 0.1) for y in (60, 60, 0, 0)]})
+    dggs_stream.sort_geometries(table, path, row_group_size=2)
+    expected = dggs_stream.geometries_to_cells(path, 8, grid="s2", order="none")
+
+    def counts():
+        actual = dggs_stream.geometries_to_cells(path, 8, grid="s2", batch_size=1)
+        return sorted(zip(actual["s2_index"].to_pylist(), actual["count"].to_pylist()))
+
+    rows = sorted(zip(expected["s2_index"].to_pylist(), expected["count"].to_pylist()))
+    assert counts() == rows
+    sorted_table = pq.read_table(path)
+    boxes = sorted_table["bbox"].to_pylist()
+    boxes[0]["ymax"] = None
+    pq.write_table(sorted_table.set_column(1, "bbox", pa.array(boxes)), path, row_group_size=2)
+    assert dggs_stream.parquet_geometry_order(path) == "unknown"
+    with pytest.warns(UserWarning, match="sort_geometries"):
+        assert counts() == rows
+
+
+def test_ordered_file_handles_are_bounded(tmp_path, monkeypatch):
+    paths = []
+    for lat in range(20):
+        path = tmp_path / f"{lat}.parquet"
+        table = pa.table({"geometry": [_rect_wkb(0, lat, 0.01, lat + 0.01)]})
+        dggs_stream.sort_geometries(table, path)
+        paths.append(path)
+
+    active = peak = 0
+    original = pq.ParquetFile
+
+    class TrackedFile(original):
+        def __init__(self, *args, **kwargs):
+            nonlocal active, peak
+            super().__init__(*args, **kwargs)
+            active += 1
+            peak = max(peak, active)
+
+        def close(self, *args, **kwargs):
+            nonlocal active
+            if not self.closed:
+                active -= 1
+            super().close(*args, **kwargs)
+
+    monkeypatch.setattr(pq, "ParquetFile", TrackedFile)
+    result = dggs_stream.geometries_to_cells(paths[::-1], 8, grid="s2")
+    assert sum(result["count"].to_pylist()) == pytest.approx(20)
+    assert 0 < peak <= 16
+    assert active == 0
