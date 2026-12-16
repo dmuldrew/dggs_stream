@@ -203,13 +203,14 @@ pub fn unpack_point_record(buf: &[u8], header: &LasHeader) -> DecodedPoint {
     } else {
         let ret = buf[14];
         let cls_byte = buf[15];
+        let class = cls_byte & 0x1F;
+        let mut flags = cls_byte >> 5;
+        // Legacy formats encode overlap as class 12, not a separate flag.
+        if class == 12 {
+            flags |= FLAG_OVERLAP;
+        }
         // PDRF 0..=5: bits 5..7 = synthetic, keypoint, withheld.
-        (
-            ret & 0x07,
-            (ret >> 3) & 0x07,
-            cls_byte & 0x1F,
-            (cls_byte >> 5) & 0x07,
-        )
+        (ret & 0x07, (ret >> 3) & 0x07, class, flags)
     };
 
     DecodedPoint {
@@ -281,109 +282,115 @@ pub fn decode_copc_node_chunk(
 /// Sequential batch reader for non-COPC `.las` and standard `.laz` files.
 pub struct SequentialLasReader {
     header: LasHeader,
-    source: CopcByteSource,
     remaining: u64,
-    next_file_offset: u64,
-    laz_state: Option<SequentialLazState>,
-    scratch: Vec<u8>,
+    input: SequentialInput,
 }
 
-struct SequentialLazState {
-    decompressor: LasZipDecompressor<'static, BoxedRangeStream>,
+enum SequentialInput {
+    Las {
+        source: CopcByteSource,
+        offset: u64,
+    },
+    Laz {
+        decoder: Box<LasZipDecompressor<'static, RangeStream>>,
+        scratch: Vec<u8>,
+    },
 }
 
-/// Adapter exposing a [`CopcByteSource`] (via eager buffered/range chunks) as `Read + Seek`
-/// for non-COPC `.laz` sequential decoding.
-struct BoxedRangeStream {
-    data: Vec<u8>,
+// LASzip seeks to absolute file offsets, including the chunk table. Keep
+// positions in file coordinates and coalesce the decoder's small reads.
+struct RangeStream {
+    source: CopcByteSource,
     pos: u64,
+    start: u64,
+    buffer: Vec<u8>,
 }
 
-impl Read for BoxedRangeStream {
+impl Read for RangeStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let start = self.pos as usize;
-        if start >= self.data.len() {
+        const WINDOW: u64 = 256 * 1024;
+        if buf.is_empty() || self.pos >= self.source.len() {
             return Ok(0);
         }
-        let n = buf.len().min(self.data.len() - start);
-        buf[..n].copy_from_slice(&self.data[start..start + n]);
+        if self.pos < self.start || self.pos - self.start >= self.buffer.len() as u64 {
+            let len = WINDOW.min(self.source.len() - self.pos);
+            self.buffer = self
+                .source
+                .read_range(self.pos, len as usize)
+                .map_err(std::io::Error::other)?;
+            self.start = self.pos;
+        }
+        let offset = (self.pos - self.start) as usize;
+        let n = buf.len().min(self.buffer.len() - offset);
+        buf[..n].copy_from_slice(&self.buffer[offset..offset + n]);
         self.pos += n as u64;
         Ok(n)
     }
 }
 
-impl Seek for BoxedRangeStream {
+impl Seek for RangeStream {
     fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
-        let next = match style {
-            SeekFrom::Start(p) => p as i128,
-            SeekFrom::Current(d) => self.pos as i128 + d as i128,
-            SeekFrom::End(d) => self.data.len() as i128 + d as i128,
-        };
-        if next < 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "seek before start of LAS point stream",
-            ));
+        self.pos = match style {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.source.len().checked_add_signed(d),
         }
-        self.pos = next as u64;
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid LAS seek"))?;
         Ok(self.pos)
     }
 }
 
 impl SequentialLasReader {
     /// Open a plain `.las` or standard `.laz` point stream starting at `offset_to_point_data`.
-    pub fn new(
-        header: LasHeader,
-        laz_vlr: Option<LazVlr>,
-        mut source: CopcByteSource,
-    ) -> Result<Self> {
+    pub fn new(header: LasHeader, laz_vlr: Option<LazVlr>, source: CopcByteSource) -> Result<Self> {
         let rec_len = header.point_record_length as usize;
         let remaining = header.point_count;
         let start = header.offset_to_point_data;
 
-        let laz_state = if header.is_compressed {
+        let input = if header.is_compressed {
             let vlr = laz_vlr.ok_or_else(|| {
                 DggsStreamError::InvalidMetadata(
                     "missing LASzip VLR for compressed .laz file".into(),
                 )
             })?;
             validate_laz_vlr(&vlr, &header)?;
-            let tail_len = source.len().checked_sub(start).ok_or_else(|| {
-                DggsStreamError::InvalidMetadata(
+            if start > source.len() {
+                return Err(DggsStreamError::InvalidMetadata(
                     "LAS offset_to_point_data exceeds file length".into(),
-                )
-            })?;
-            let tail_usize = usize::try_from(tail_len).map_err(|_| {
-                DggsStreamError::InvalidMetadata(
-                    "non-COPC .laz point stream exceeds addressable memory".into(),
-                )
-            })?;
-            let payload = source.read_range(start, tail_usize)?;
-            let stream = BoxedRangeStream {
-                data: payload,
-                pos: 0,
+                ));
+            }
+            let stream = RangeStream {
+                source,
+                pos: start,
+                start,
+                buffer: Vec::new(),
             };
             let decompressor = LasZipDecompressor::new(stream, vlr).map_err(|e| {
                 DggsStreamError::InvalidMetadata(format!("cannot open LAZ decompressor: {e}"))
             })?;
-            Some(SequentialLazState { decompressor })
+            SequentialInput::Laz {
+                decoder: Box::new(decompressor),
+                scratch: vec![0u8; rec_len],
+            }
         } else {
-            None
+            SequentialInput::Las {
+                source,
+                offset: start,
+            }
         };
-
         Ok(Self {
             header,
-            source,
             remaining,
-            next_file_offset: start,
-            laz_state,
-            scratch: vec![0u8; rec_len],
+            input,
         })
     }
 
     /// Borrow underlying byte source telemetry.
     pub fn source(&self) -> &CopcByteSource {
-        &self.source
+        match &self.input {
+            SequentialInput::Las { source, .. } => source,
+            SequentialInput::Laz { decoder, .. } => &decoder.get().source,
+        }
     }
 
     /// Decode up to `max_points` points (`Ok(None)` when exhausted).
@@ -393,27 +400,28 @@ impl SequentialLasReader {
         }
         let take = self.remaining.min(max_points as u64) as usize;
         let mut out = Vec::with_capacity(take);
-        if let Some(ref mut laz) = self.laz_state {
-            for idx in 0..take {
-                laz.decompressor
-                    .decompress_one(&mut self.scratch)
-                    .map_err(|e| {
+        match &mut self.input {
+            SequentialInput::Laz { decoder, scratch } => {
+                for idx in 0..take {
+                    decoder.decompress_one(scratch).map_err(|e| {
                         DggsStreamError::InvalidMetadata(format!(
                             "LAZ decompression failed at remaining point {}: {e}",
                             self.remaining - idx as u64
                         ))
                     })?;
-                out.push(unpack_point_record(&self.scratch, &self.header));
+                    out.push(unpack_point_record(scratch, &self.header));
+                }
             }
-        } else {
-            let rec_len = self.header.point_record_length as usize;
-            let byte_len = take.checked_mul(rec_len).ok_or_else(|| {
-                DggsStreamError::InvalidMetadata("LAS batch size overflow".into())
-            })?;
-            let bytes = self.source.read_range(self.next_file_offset, byte_len)?;
-            self.next_file_offset += byte_len as u64;
-            for rec in bytes.chunks_exact(rec_len) {
-                out.push(unpack_point_record(rec, &self.header));
+            SequentialInput::Las { source, offset } => {
+                let rec_len = self.header.point_record_length as usize;
+                let byte_len = take.checked_mul(rec_len).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("LAS batch size overflow".into())
+                })?;
+                let bytes = source.read_range(*offset, byte_len)?;
+                *offset += byte_len as u64;
+                for rec in bytes.chunks_exact(rec_len) {
+                    out.push(unpack_point_record(rec, &self.header));
+                }
             }
         }
         self.remaining -= take as u64;

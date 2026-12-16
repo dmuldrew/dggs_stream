@@ -134,6 +134,21 @@ pub fn effective_max_depth(
     })
 }
 
+pub(super) fn voxel_bounds(transformer: &CrsTransformer, bounds_xy: [f64; 4]) -> [f64; 4] {
+    let [min_x, min_y, max_x, max_y] = bounds_xy;
+    let dx = (max_x - min_x).max(1e-9);
+    let dy = (max_y - min_y).max(1e-9);
+    let gt = GeoTransform::from_gdal_array([min_x, dx, 0.0, max_y, 0.0, -dy]);
+
+    if transformer.bounds_certified() {
+        let b = transformer.transform_rect_bounds(&gt, 0.0, 0.0, 1.0, 1.0);
+        debug_assert_eq!(transformer.rejection_bounds(b), b);
+        b
+    } else {
+        [-180.0, -90.0, 180.0, 90.0]
+    }
+}
+
 /// Prune COPC octree nodes by LOD depth and `bbox`, then sort by WGS84 northernmost latitude
 /// descending (coarse levels first among ties) so suffix-max bounds enable early eviction.
 pub fn plan_copc_nodes(
@@ -142,26 +157,13 @@ pub fn plan_copc_nodes(
     bbox: Option<[f64; 4]>,
     max_depth: Option<i32>,
 ) -> (Vec<PlannedCopcNode>, Vec<f64>) {
-    let certified = transformer.bounds_certified();
-    let mut planned = Vec::with_capacity(hierarchy.len());
+    let mut planned = Vec::new();
 
     for &node in hierarchy {
         if max_depth.is_some_and(|cap| node.level > cap) {
             continue;
         }
-        let [min_x, min_y, max_x, max_y] = node.bounds_xy;
-        let dx = (max_x - min_x).max(1e-9);
-        let dy = (max_y - min_y).max(1e-9);
-        let gt = GeoTransform::from_gdal_array([min_x, dx, 0.0, max_y, 0.0, -dy]);
-
-        let bounds = if certified {
-            let b = transformer.transform_rect_bounds(&gt, 0.0, 0.0, 1.0, 1.0);
-            debug_assert_eq!(transformer.rejection_bounds(b), b);
-            b
-        } else {
-            [-180.0, -90.0, 180.0, 90.0]
-        };
-
+        let bounds = voxel_bounds(transformer, node.bounds_xy);
         if let Some(ref b) = bbox {
             if !rect_intersects_bbox(&bounds, b) {
                 continue;
@@ -249,6 +251,14 @@ impl CopcChunkSource {
         max_depth: Option<i32>,
         target_spacing: Option<f64>,
     ) -> Result<Self> {
+        if kind == PointKind::Categorical
+            && matches!(attribute, CopcAttribute::Z | CopcAttribute::Density)
+        {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "{} requires kind=continuous",
+                attribute.as_str()
+            )));
+        }
         let ParsedLasMetadata {
             header,
             copc_info,
@@ -507,9 +517,10 @@ impl ChunkSource for CopcChunkSource {
                         CopcAttribute::ReturnNumber => i64::from(p.return_number),
                         CopcAttribute::NumberOfReturns => i64::from(p.number_of_returns),
                         CopcAttribute::Intensity => i64::from(p.intensity),
-                        CopcAttribute::Z
-                        | CopcAttribute::Classification
-                        | CopcAttribute::Density => i64::from(p.classification),
+                        CopcAttribute::Classification => i64::from(p.classification),
+                        CopcAttribute::Z | CopcAttribute::Density => {
+                            unreachable!("validated in from_parsed")
+                        }
                     })
                     .collect(),
                 validity: None,

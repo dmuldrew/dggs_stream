@@ -288,14 +288,14 @@ pub fn scan_copc_source(
     config: CopcScanConfig,
     remote_factory: Option<&RemoteSourceFactory>,
 ) -> Result<CopcBatchReader> {
-    let meta = ParsedLasMetadata::read(&mut byte_source)?;
+    let meta = ParsedLasMetadata::read_header(&mut byte_source)?;
     let transformer = meta.build_transformer(config.crs.as_deref(), remote_factory)?;
     scan_copc_with_transformer(meta, byte_source, transformer, config)
 }
 
 fn scan_copc_with_transformer(
-    meta: ParsedLasMetadata,
-    byte_source: CopcByteSource,
+    mut meta: ParsedLasMetadata,
+    mut byte_source: CopcByteSource,
     transformer: CrsTransformer,
     config: CopcScanConfig,
 ) -> Result<CopcBatchReader> {
@@ -306,6 +306,20 @@ fn scan_copc_with_transformer(
             )));
         }
     }
+
+    let cap = effective_max_depth(
+        meta.copc_info.as_ref(),
+        config.max_depth,
+        config.target_spacing,
+    )?;
+    meta.load_hierarchy(&mut byte_source, cap, |xy| {
+        config.bbox.is_none_or(|bbox| {
+            crate::aggregator::multi_horizon::coordinates::rect_intersects_bbox(
+                &source::voxel_bounds(&transformer, xy),
+                &bbox,
+            )
+        })
+    })?;
 
     match config.mode {
         CopcScanMode::Attribute(attribute) => {
@@ -418,9 +432,7 @@ mod tests {
     use std::io::Cursor;
 
     use laz::las::Point6;
-    use laz::record::{
-        LayeredPointRecordCompressor, RecordCompressor, SequentialPointRecordCompressor,
-    };
+    use laz::record::{LayeredPointRecordCompressor, RecordCompressor};
     use laz::{LazItemRecordBuilder, LazVlr, LazVlrBuilder};
 
     use crate::aggregator::multi_horizon::MultiResolutionConfig;
@@ -430,6 +442,7 @@ mod tests {
     const SCALE: [f64; 3] = [0.001, 0.001, 0.001];
     const OFFSET: [f64; 3] = [500_000.0, 4_200_000.0, 0.0];
 
+    #[derive(Clone)]
     struct TestPoint {
         x: f64,
         y: f64,
@@ -603,25 +616,16 @@ mod tests {
         };
 
         let (root_hier_offset, root_hier_size) = if use_subpage && node_meta.len() > 1 {
-            let split = 1;
+            let child = node_meta.pop().unwrap();
             let sub_off = file.len() as u64;
-            let mut sub_bytes = Vec::new();
-            for &m in &node_meta[split..] {
-                sub_bytes.extend_from_slice(&encode_entry(m));
-            }
-            file.extend_from_slice(&sub_bytes);
-
+            file.extend_from_slice(&encode_entry(child));
             let root_off = file.len() as u64;
             let mut root_bytes = Vec::new();
-            root_bytes.extend_from_slice(&encode_entry(node_meta[0]));
+            for entry in node_meta {
+                root_bytes.extend_from_slice(&encode_entry(entry));
+            }
             root_bytes.extend_from_slice(&encode_entry((
-                1,
-                0,
-                0,
-                0,
-                sub_off,
-                sub_bytes.len() as i32,
-                -1,
+                child.0, child.1, child.2, child.3, sub_off, 32, -1,
             )));
             file.extend_from_slice(&root_bytes);
             (root_off, root_bytes.len() as u64)
@@ -661,17 +665,16 @@ mod tests {
             vlrs.push(build_vlr("LASF_Projection", 34735, &payload));
         }
 
-        let (laz_vlr, laz_payload) = if compressed {
+        let laz_vlr = if compressed {
             let items = LazItemRecordBuilder::default_version_of::<laz::las::Point0>(0);
-            let vlr = LazVlrBuilder::new(items).build();
+            let vlr = LazVlrBuilder::new(items).with_variable_chunk_size().build();
             let mut buf = Vec::new();
             vlr.write_to(&mut buf).unwrap();
             vlrs.push(build_vlr(LazVlr::USER_ID, LazVlr::RECORD_ID, &buf));
-            (Some(vlr), buf)
+            Some(vlr)
         } else {
-            (None, Vec::new())
+            None
         };
-        let _ = laz_payload;
 
         let (mut min_x, mut min_y, mut min_z) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let (mut max_x, mut max_y, mut max_z) =
@@ -713,17 +716,18 @@ mod tests {
         file[header_size..offset_to_points].copy_from_slice(&vlr_bytes);
 
         if let Some(vlr) = laz_vlr {
-            let mut cursor = Cursor::new(Vec::new());
-            let mut comp = SequentialPointRecordCompressor::new(&mut cursor);
-            comp.set_fields_from(vlr.items()).unwrap();
-            comp.done().unwrap();
-            drop(comp);
-            let mut laz_comp = laz::LasZipCompressor::new(Cursor::new(Vec::new()), vlr).unwrap();
-            for pt in points {
+            // Compress in place so the table pointer includes the header and VLRs.
+            let mut cursor = Cursor::new(file);
+            cursor.set_position(offset_to_points as u64);
+            let mut laz_comp = laz::LasZipCompressor::new(cursor, vlr).unwrap();
+            for (i, pt) in points.iter().enumerate() {
+                if i == 1 {
+                    laz_comp.finish_current_chunk().unwrap();
+                }
                 laz_comp.compress_one(&encode_pdrf0(pt)).unwrap();
             }
             laz_comp.done().unwrap();
-            file.extend_from_slice(&laz_comp.into_inner().into_inner());
+            file = laz_comp.into_inner().into_inner();
         } else {
             for pt in points {
                 file.extend_from_slice(&encode_pdrf0(pt));
@@ -1094,6 +1098,72 @@ mod tests {
         let bstats = breader.stats();
         assert!(bstats.nodes_read < 4);
         assert!(batches.iter().map(|b| b.num_rows).sum::<usize>() >= 1);
+    }
+
+    #[test]
+    fn skips_unneeded_hierarchy_pages() {
+        let nodes = sample_forest_nodes();
+        let bytes = build_test_copc(&nodes[..2], true, UTM10_COMPD_WKT);
+        let open = |cfg| {
+            scan_copc_source(CopcByteSource::from_bytes(bytes.clone()), cfg, None)
+                .unwrap()
+                .stats()
+        };
+        let mut cfg = CopcScanConfig::new(GridKind::H3, vec![6]);
+        let full = open(cfg.clone());
+        assert_eq!(full.nodes_planned, 2);
+        cfg.max_depth = Some(0);
+        let shallow = open(cfg.clone());
+        assert_eq!(shallow.nodes_planned, 1);
+        assert_eq!(shallow.range_requests + 1, full.range_requests);
+        cfg.max_depth = None;
+        cfg.target_spacing = Some(1000.);
+        assert_eq!(open(cfg.clone()).range_requests, shallow.range_requests);
+        cfg.target_spacing = None;
+        let (lon, lat) = CrsTransformer::from_epsg_code(32610)
+            .unwrap()
+            .transform_point(505_000., 4_285_000.)
+            .unwrap();
+        cfg.bbox = Some([lon - 0.02, lat - 0.02, lon + 0.02, lat + 0.02]);
+        assert_eq!(open(cfg).range_requests, shallow.range_requests);
+    }
+
+    #[test]
+    fn rejects_invalid_categorical_attributes() {
+        for attr in [CopcAttribute::Z, CopcAttribute::Density] {
+            let mut cfg = CopcScanConfig::new(GridKind::H3, vec![6]);
+            cfg.kind = PointKind::Categorical;
+            cfg.mode = CopcScanMode::Attribute(attr);
+            let bytes = build_test_copc(&sample_forest_nodes(), false, UTM10_COMPD_WKT);
+            assert!(
+                matches!(scan_copc_source(CopcByteSource::from_bytes(bytes), cfg, None),
+                Err(DggsStreamError::InvalidParameter(msg)) if msg.contains("kind=continuous"))
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_overlap_and_buffered_laz() {
+        let mut points = sample_forest_nodes()[0].points.to_vec();
+        points[0].class = 12;
+        points[0].flags = 1;
+        let mut bytes = build_plain_las_or_laz(&points, true, true);
+        // Trailing data must not be eagerly downloaded with the point stream.
+        bytes.resize(bytes.len() + 1024 * 1024, 0);
+        let mut src = CopcByteSource::from_bytes(bytes);
+        let meta = ParsedLasMetadata::read(&mut src).unwrap();
+        let mut reader = decode::SequentialLasReader::new(meta.header, meta.laz_vlr, src).unwrap();
+        let decoded = reader.next_batch(points.len()).unwrap().unwrap();
+        assert!(reader.source().bytes_read() < 512 * 1024);
+        assert_eq!(decoded[0].classification, 12);
+        assert!(decoded[0].is_synthetic());
+        assert!(CopcPointFilter::default().matches(decoded[0]));
+        let filter = CopcPointFilter {
+            exclude_overlap: true,
+            ..Default::default()
+        };
+        assert!(!filter.matches(decoded[0]));
+        assert!(filter.matches(decoded[1]));
     }
 
     #[test]

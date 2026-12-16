@@ -90,6 +90,12 @@ pub struct ParsedLasMetadata {
 impl ParsedLasMetadata {
     /// Load LAS header, VLR/EVLR CRS + LAZ/COPC metadata, and COPC octree hierarchy (if present).
     pub fn read(source: &mut CopcByteSource) -> Result<Self> {
+        let mut meta = Self::read_header(source)?;
+        meta.load_hierarchy(source, None, |_| true)?;
+        Ok(meta)
+    }
+
+    pub(super) fn read_header(source: &mut CopcByteSource) -> Result<Self> {
         let header = parse_las_header(source)?;
         let records = collect_vlr_headers(source, &header)?;
 
@@ -151,18 +157,26 @@ impl ParsedLasMetadata {
             geoascii.as_deref(),
         );
 
-        let hierarchy = match copc_info {
-            Some(info) => load_copc_hierarchy(source, &header, &info)?,
-            None => Vec::new(),
-        };
-
         Ok(Self {
             header,
             copc_info,
             laz_vlr,
             crs,
-            hierarchy,
+            hierarchy: Vec::new(),
         })
+    }
+
+    pub(super) fn load_hierarchy(
+        &mut self,
+        source: &mut CopcByteSource,
+        max_depth: Option<i32>,
+        intersects_page: impl Fn([f64; 4]) -> bool,
+    ) -> Result<()> {
+        if let Some(info) = &self.copc_info {
+            self.hierarchy =
+                load_copc_hierarchy(source, &self.header, info, max_depth, intersects_page)?;
+        }
+        Ok(())
     }
 
     /// Build a [`CrsTransformer`] using an explicit `crs_override` or the file's VLRs.
@@ -457,6 +471,8 @@ fn load_copc_hierarchy(
     source: &mut CopcByteSource,
     header: &LasHeader,
     info: &CopcInfo,
+    max_depth: Option<i32>,
+    intersects_page: impl Fn([f64; 4]) -> bool,
 ) -> Result<Vec<CopcHierarchyNode>> {
     if info.root_hier_size == 0 {
         return Ok(Vec::new());
@@ -495,13 +511,12 @@ fn load_copc_hierarchy(
             let byte_size = le_i32(entry, 24);
             let point_count = le_i32(entry, 28);
 
-            if point_count == -1 {
-                if level >= 0 && byte_size > 0 {
-                    stack.push((offset, byte_size as u64));
-                }
-                continue;
-            }
-            if point_count <= 0 || byte_size <= 0 || level < 0 {
+            if point_count == 0
+                || point_count < -1
+                || byte_size <= 0
+                || level < 0
+                || max_depth.is_some_and(|d| level > d)
+            {
                 continue;
             }
             if level > MAX_HIERARCHY_DEPTH {
@@ -527,6 +542,14 @@ fn load_copc_hierarchy(
             let min_y = clamp_finite(raw_min_y, header.min[1], header.max[1]);
             let max_y = clamp_finite_hi(raw_max_y, header.min[1], header.max[1], min_y);
 
+            let bounds_xy = [min_x, min_y, max_x, max_y];
+            if point_count == -1 {
+                // The referenced page contains this voxel and its descendants.
+                if intersects_page(bounds_xy) {
+                    stack.push((offset, byte_size as u64));
+                }
+                continue;
+            }
             nodes.push(CopcHierarchyNode {
                 level,
                 x,
@@ -535,7 +558,7 @@ fn load_copc_hierarchy(
                 offset,
                 byte_size,
                 point_count,
-                bounds_xy: [min_x, min_y, max_x, max_y],
+                bounds_xy,
             });
         }
     }
