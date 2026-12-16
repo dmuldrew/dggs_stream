@@ -1,10 +1,13 @@
-//! Pure-Rust Zarr (v2, v3, Kerchunk v1) climate & weather cube reader and streaming aggregator.
+//! Zarr (v2, v3, Kerchunk v1) climate & weather cube reader and streaming aggregator via [`zarrs`].
 //!
-//! Zarr stores are adapted directly into [`GeoTiffStreamReader`](crate::raster::GeoTiffStreamReader)
-//! via [`ExternalChunkSource`](crate::raster::ExternalChunkSource), reusing every DGGS grid,
-//! CRS transform (including analytical [`RotatedPoleFast`](crate::crs::transformer::RotatedPoleFast)
+//! Stores and decoded chunks/subchunks from [`zarrs`] (including Zarr v3 `sharding_indexed`,
+//! Blosc1/2, Zstd, gzip/zlib, `bz2`, `crc32c`, `bitround`, `fixedscaleoffset`, transpose) are
+//! adapted directly into [`GeoTiffStreamReader`](crate::raster::GeoTiffStreamReader) via
+//! [`ExternalChunkSource`](crate::raster::ExternalChunkSource), reusing every DGGS grid, CRS
+//! transform (including analytical [`RotatedPoleFast`](crate::crs::transformer::RotatedPoleFast)
 //! for CORDEX regional climate grids), transfer mode (`assign_centers`, `interpolate`, `overlay`,
-//! `mass_preserve`), and WGS84 `ground_area` kernel without C library dependencies.
+//! `mass_preserve`), and WGS84 `ground_area` kernel without Python `zarr`/`xarray` or
+//! NetCDF/HDF5 dependencies.
 //!
 //! Multi-step cubes with a time axis support both **time-major** (one spatial pass per step,
 //! cells close per step) and **space-major** (each Zarr time-chunk decompressed once via

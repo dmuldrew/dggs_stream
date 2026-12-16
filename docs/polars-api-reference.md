@@ -1172,7 +1172,7 @@ scan_zarr(
 )
 ```
 
-Streams a pure-Rust Zarr v2 directory, Zarr v3 directory, remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells without `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
+Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
 
 * **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
 * **Time axis (`time_agg`, `traversal`):**

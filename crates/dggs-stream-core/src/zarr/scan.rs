@@ -8,12 +8,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tiff::decoder::DecodingResult;
 use tiff::tags::SampleFormat;
+use zarrs::array::{
+    ArrayBytes, ArrayShardedExt, ArrayShardedReadableExt, ArrayShardedReadableExtCache,
+    CodecOptions,
+};
 
 use super::codecs::{
-    chunk_strides, decode_chunk_bytes, fill_decoding_result, pack_elements_into_decoding_result,
-    Endianness, ZarrDType,
+    c_order_strides, fill_decoding_result, pack_native_elements_into_decoding_result,
+    raw_native_fill_bytes, ScalarType,
 };
-use super::metadata::{TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
+use super::metadata::{AxisLayout, TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
 use super::store::ZarrStore;
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::multi_horizon::multiband::{Bands, MultiBandRecord, MultiBandStreamer};
@@ -176,7 +180,8 @@ pub struct ZarrScanStats {
     pub resolutions: Vec<u8>,
 }
 
-type DecodedSlot = Arc<OnceLock<std::result::Result<Option<Arc<Vec<u8>>>, String>>>;
+type DecodedChunk = (Arc<Vec<u8>>, Vec<usize>);
+type DecodedSlot = Arc<OnceLock<std::result::Result<Option<DecodedChunk>, String>>>;
 
 struct CacheState {
     capacity: usize,
@@ -184,24 +189,27 @@ struct CacheState {
     order: VecDeque<Vec<usize>>,
 }
 
-/// Thread-safe bounded LRU chunk cache with single-flight deduplication per Zarr chunk key.
+/// Thread-safe bounded LRU chunk cache with single-flight deduplication per Zarr chunk/subchunk.
 struct DecodedZarrChunkCache {
-    store: Arc<dyn ZarrStore>,
     array: ZarrArrayMeta,
+    shard_cache: Option<ArrayShardedReadableExtCache>,
     counter: Arc<ZarrChunkCounter>,
     state: Mutex<CacheState>,
 }
 
 impl DecodedZarrChunkCache {
     fn new(
-        store: Arc<dyn ZarrStore>,
+        _store: Arc<dyn ZarrStore>,
         array: ZarrArrayMeta,
         counter: Arc<ZarrChunkCounter>,
         capacity: usize,
     ) -> Self {
+        let shard_cache = array
+            .is_sharded
+            .then(|| ArrayShardedReadableExtCache::new(array.handle.as_ref()));
         Self {
-            store,
             array,
+            shard_cache,
             counter,
             state: Mutex::new(CacheState {
                 capacity: capacity.max(8),
@@ -211,7 +219,7 @@ impl DecodedZarrChunkCache {
         }
     }
 
-    fn get_chunk(&self, coords: &[usize]) -> Result<Option<Arc<Vec<u8>>>> {
+    fn get_chunk(&self, coords: &[usize]) -> Result<Option<DecodedChunk>> {
         let key_vec = coords.to_vec();
         let slot = {
             let mut st = self.state.lock().map_err(|_| {
@@ -235,15 +243,71 @@ impl DecodedZarrChunkCache {
         };
 
         let res = slot.get_or_init(|| {
-            let chunk_key = self.array.chunk_key(coords);
-            match self.store.get(&chunk_key) {
-                Ok(Some(raw)) => {
-                    self.counter.inc();
-                    let expected = self.array.chunk_raw_byte_len();
-                    match decode_chunk_bytes(&raw, &self.array.codecs, expected) {
-                        Ok(dec) => Ok(Some(Arc::new(dec))),
-                        Err(e) => Err(e.to_string()),
+            let coords_u64: Vec<u64> = coords.iter().map(|&c| c as u64).collect();
+            let codec_opts = CodecOptions::default().with_concurrent_target(1);
+            let bw = self.array.scalar.byte_width();
+
+            if let Some(shard_cache) = &self.shard_cache {
+                if self.array.handle.is_exclusively_sharded() {
+                    match self
+                        .array
+                        .handle
+                        .subchunk_byte_range(shard_cache, &coords_u64)
+                    {
+                        Ok(None) => return Ok(None),
+                        Ok(Some(_)) => {}
+                        Err(e) => return Err(e.to_string()),
                     }
+                }
+                let chunk_shape = self.array.chunks.clone();
+                let expected = chunk_shape.iter().product::<usize>() * bw;
+                let ab = match self.array.handle.retrieve_subchunk_opt::<ArrayBytes<'_>>(
+                    shard_cache,
+                    &coords_u64,
+                    &codec_opts,
+                ) {
+                    Ok(ab) => ab,
+                    Err(e) => return Err(e.to_string()),
+                };
+                self.counter.inc();
+                let fixed = match ab.into_fixed() {
+                    Ok(f) => f,
+                    Err(e) => return Err(format!("Expected fixed-length subchunk bytes: {e}")),
+                };
+                let vec_bytes = fixed.into_owned();
+                if vec_bytes.len() != expected {
+                    return Err(format!(
+                        "Decoded Zarr subchunk has {} bytes, expected {expected}",
+                        vec_bytes.len()
+                    ));
+                }
+                return Ok(Some((Arc::new(vec_bytes), chunk_shape)));
+            }
+
+            let chunk_shape = match self.array.handle.chunk_shape_usize(&coords_u64) {
+                Ok(cs) => cs,
+                Err(e) => return Err(e.to_string()),
+            };
+            let expected = chunk_shape.iter().product::<usize>() * bw;
+            match self
+                .array
+                .handle
+                .retrieve_chunk_if_exists_opt::<ArrayBytes<'_>>(&coords_u64, &codec_opts)
+            {
+                Ok(Some(ab)) => {
+                    self.counter.inc();
+                    let fixed = match ab.into_fixed() {
+                        Ok(f) => f,
+                        Err(e) => return Err(format!("Expected fixed-length chunk bytes: {e}")),
+                    };
+                    let vec_bytes = fixed.into_owned();
+                    if vec_bytes.len() != expected {
+                        return Err(format!(
+                            "Decoded Zarr chunk has {} bytes, expected {expected}",
+                            vec_bytes.len()
+                        ));
+                    }
+                    Ok(Some((Arc::new(vec_bytes), chunk_shape)))
                 }
                 Ok(None) => Ok(None),
                 Err(e) => Err(e.to_string()),
@@ -251,11 +315,28 @@ impl DecodedZarrChunkCache {
         });
 
         match res {
-            Ok(Some(bytes)) => Ok(Some(Arc::clone(bytes))),
+            Ok(Some((bytes, shape))) => Ok(Some((Arc::clone(bytes), shape.clone()))),
             Ok(None) => Ok(None),
             Err(msg) => Err(DggsStreamError::InvalidMetadata(msg.clone())),
         }
     }
+}
+
+#[inline]
+fn fixed_axis_element_base(
+    ax: &AxisLayout,
+    chunks: &[usize],
+    strides: &[usize],
+    time_idx: Option<usize>,
+) -> usize {
+    let mut base = match (ax.time_axis, time_idx) {
+        (Some(t_ax), Some(t_abs)) => (t_abs % chunks[t_ax].max(1)) * strides[t_ax],
+        _ => 0,
+    };
+    for &(f_ax, f_idx) in &ax.fixed_axes {
+        base += (f_idx % chunks[f_ax].max(1)) * strides[f_ax];
+    }
+    base
 }
 
 fn build_spatial_layout(cube: &ZarrCubeMetadata) -> ChunkLayout {
@@ -321,15 +402,11 @@ impl ZarrSliceBackend {
     }
 
     fn fill_missing_bytes(&self) -> Vec<u8> {
-        let fv = self
-            .cube
-            .nodata
-            .unwrap_or(match self.cube.array.dtype.scalar {
-                super::codecs::ScalarType::F32 | super::codecs::ScalarType::F64 => f64::NAN,
-                _ => 0.0,
-            });
-        let dr = fill_decoding_result(1, self.cube.array.dtype, Some(fv), None);
-        raw_element_bytes(&dr, self.cube.array.dtype)
+        let fv = self.cube.nodata.unwrap_or(match self.cube.array.scalar {
+            ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => f64::NAN,
+            _ => 0.0,
+        });
+        raw_native_fill_bytes(self.cube.array.scalar, Some(fv))
     }
 }
 
@@ -344,20 +421,11 @@ impl ExternalChunkSource for ZarrSliceBackend {
         let ax = &self.cube.axes;
         let cy = arr.chunks[ax.y_axis].max(1);
         let cx = arr.chunks[ax.x_axis].max(1);
-        let strides = chunk_strides(&arr.chunks, &arr.storage_order);
 
-        let (t_chunk, t_base) = match (ax.time_axis, self.time_idx) {
-            (Some(t_ax), Some(t_abs)) => {
-                let ct = arr.chunks[t_ax].max(1);
-                (t_abs / ct, (t_abs % ct) * strides[t_ax])
-            }
-            _ => (0, 0),
+        let t_chunk = match (ax.time_axis, self.time_idx) {
+            (Some(t_ax), Some(t_abs)) => t_abs / arr.chunks[t_ax].max(1),
+            _ => 0,
         };
-        let mut fixed_base = t_base;
-        for &(f_ax, f_idx) in &ax.fixed_axes {
-            let cf = arr.chunks[f_ax].max(1);
-            fixed_base += (f_idx % cf) * strides[f_ax];
-        }
 
         let xc = bounds.col_offset as usize / cx;
         let x_local_start = bounds.col_offset as usize % cx;
@@ -368,7 +436,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
         if h == 0 || w == 0 {
             return Ok(fill_decoding_result(
                 0,
-                arr.dtype,
+                arr.scalar,
                 self.cube.nodata,
                 target_buffer,
             ));
@@ -390,14 +458,16 @@ impl ExternalChunkSource for ZarrSliceBackend {
         let total = w * h;
         if yc_min == yc_max {
             let coords = self.coords_for(t_chunk, yc_min, xc);
-            let Some(chunk_bytes) = self.cache.get_chunk(&coords)? else {
+            let Some((chunk_bytes, chunk_shape)) = self.cache.get_chunk(&coords)? else {
                 return Ok(fill_decoding_result(
                     total,
-                    arr.dtype,
+                    arr.scalar,
                     self.cube.nodata,
                     target_buffer,
                 ));
             };
+            let strides = c_order_strides(&chunk_shape);
+            let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
             let mut offsets = Vec::with_capacity(total);
             for r in 0..h {
                 let r_north = bounds.row_offset as usize + r;
@@ -412,22 +482,28 @@ impl ExternalChunkSource for ZarrSliceBackend {
                     offsets.push(row_base + (x_local_start + c) * strides[ax.x_axis]);
                 }
             }
-            return Ok(pack_elements_into_decoding_result(
+            return Ok(pack_native_elements_into_decoding_result(
                 &chunk_bytes,
-                arr.dtype,
+                arr.scalar,
                 &offsets,
                 target_buffer,
             ));
         }
 
         // South-up boundary rows spanning two adjacent Zarr y-chunks: stitch rows in order.
-        let bw = arr.dtype.scalar.byte_width();
+        type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
+        let bw = arr.scalar.byte_width();
         let fill_bytes = self.fill_missing_bytes();
         let mut raw_window = vec![0u8; total * bw];
-        let mut cached_two: [(usize, Option<Arc<Vec<u8>>>); 2] = [(yc_min, None), (yc_max, None)];
+        let mut cached_two: [(usize, Option<PreparedStitchChunk>); 2] =
+            [(yc_min, None), (yc_max, None)];
         for (yc, slot) in &mut cached_two {
             let coords = self.coords_for(t_chunk, *yc, xc);
-            *slot = self.cache.get_chunk(&coords)?;
+            if let Some((bytes, shape)) = self.cache.get_chunk(&coords)? {
+                let strides = c_order_strides(&shape);
+                let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
+                *slot = Some((bytes, strides, fixed_base));
+            }
         }
         for r in 0..h {
             let r_north = bounds.row_offset as usize + r;
@@ -435,13 +511,13 @@ impl ExternalChunkSource for ZarrSliceBackend {
             let yc = zy / cy;
             let y_local = zy % cy;
             let chunk_opt = if yc == yc_min {
-                cached_two[0].1.as_deref()
+                cached_two[0].1.as_ref()
             } else {
-                cached_two[1].1.as_deref()
+                cached_two[1].1.as_ref()
             };
             for c in 0..w {
                 let dst = (r * w + c) * bw;
-                if let Some(bytes) = chunk_opt {
+                if let Some((bytes, strides, fixed_base)) = chunk_opt {
                     let elem = fixed_base
                         + y_local * strides[ax.y_axis]
                         + (x_local_start + c) * strides[ax.x_axis];
@@ -453,20 +529,20 @@ impl ExternalChunkSource for ZarrSliceBackend {
             }
         }
         let sequential: Vec<usize> = (0..total).collect();
-        Ok(pack_elements_into_decoding_result(
+        Ok(pack_native_elements_into_decoding_result(
             &raw_window,
-            arr.dtype,
+            arr.scalar,
             &sequential,
             target_buffer,
         ))
     }
 
     fn sample_format(&self) -> SampleFormat {
-        self.cube.array.dtype.scalar.sample_format()
+        self.cube.array.scalar.sample_format()
     }
 
     fn bits_per_sample(&self) -> u8 {
-        self.cube.array.dtype.scalar.bits_per_sample()
+        self.cube.array.scalar.bits_per_sample()
     }
 
     fn is_remote(&self) -> bool {
@@ -496,13 +572,6 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         let t_ax = ax.time_axis.expect("space-major requires time axis");
         let cy = arr.chunks[ax.y_axis].max(1);
         let cx = arr.chunks[ax.x_axis].max(1);
-        let strides = chunk_strides(&arr.chunks, &arr.storage_order);
-
-        let mut fixed_base = 0usize;
-        for &(f_ax, f_idx) in &ax.fixed_axes {
-            let cf = arr.chunks[f_ax].max(1);
-            fixed_base += (f_idx % cf) * strides[f_ax];
-        }
 
         let xc = bounds.col_offset as usize / cx;
         let x_local_start = bounds.col_offset as usize % cx;
@@ -513,7 +582,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         if total == 0 {
             return Ok(fill_decoding_result(
                 0,
-                arr.dtype,
+                arr.scalar,
                 self.cube.nodata,
                 target_buffer,
             ));
@@ -544,14 +613,17 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         };
 
         if yc_min == yc_max {
-            let Some(chunk_bytes) = self.cache.get_chunk(&make_coords(yc_min))? else {
+            let Some((chunk_bytes, chunk_shape)) = self.cache.get_chunk(&make_coords(yc_min))?
+            else {
                 return Ok(fill_decoding_result(
                     total,
-                    arr.dtype,
+                    arr.scalar,
                     self.cube.nodata,
                     target_buffer,
                 ));
             };
+            let strides = c_order_strides(&chunk_shape);
+            let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, None);
             let mut offsets = Vec::with_capacity(total);
             for r in 0..h {
                 let r_north = bounds.row_offset as usize + r;
@@ -569,20 +641,30 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
                     }
                 }
             }
-            return Ok(pack_elements_into_decoding_result(
+            return Ok(pack_native_elements_into_decoding_result(
                 &chunk_bytes,
-                arr.dtype,
+                arr.scalar,
                 &offsets,
                 target_buffer,
             ));
         }
 
         // South-up boundary spanning two Zarr y-chunks: stitch row-by-row.
-        let bw = arr.dtype.scalar.byte_width();
-        let fill_dr = fill_decoding_result(1, arr.dtype, self.cube.nodata, None);
-        let fill_bytes = raw_element_bytes(&fill_dr, arr.dtype);
-        let c0 = self.cache.get_chunk(&make_coords(yc_min))?;
-        let c1 = self.cache.get_chunk(&make_coords(yc_max))?;
+        type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
+        let bw = arr.scalar.byte_width();
+        let fill_bytes = raw_native_fill_bytes(arr.scalar, self.cube.nodata);
+        let prep = |yc: usize| -> Result<Option<PreparedStitchChunk>> {
+            Ok(self
+                .cache
+                .get_chunk(&make_coords(yc))?
+                .map(|(bytes, shape)| {
+                    let strides = c_order_strides(&shape);
+                    let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, None);
+                    (bytes, strides, fixed_base)
+                }))
+        };
+        let c0 = prep(yc_min)?;
+        let c1 = prep(yc_max)?;
         let mut raw_window = vec![0u8; total * bw];
         for r in 0..h {
             let r_north = bounds.row_offset as usize + r;
@@ -590,14 +672,14 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             let yc = zy / cy;
             let y_local = zy % cy;
             let chunk_opt = if yc == yc_min {
-                c0.as_deref()
+                c0.as_ref()
             } else {
-                c1.as_deref()
+                c1.as_ref()
             };
             for c in 0..w {
                 for dt in 0..self.t_len {
                     let dst = ((r * w + c) * self.t_len + dt) * bw;
-                    if let Some(bytes) = chunk_opt {
+                    if let Some((bytes, strides, fixed_base)) = chunk_opt {
                         let elem = fixed_base
                             + y_local * strides[ax.y_axis]
                             + (x_local_start + c) * strides[ax.x_axis]
@@ -611,52 +693,25 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             }
         }
         let sequential: Vec<usize> = (0..total).collect();
-        Ok(pack_elements_into_decoding_result(
+        Ok(pack_native_elements_into_decoding_result(
             &raw_window,
-            arr.dtype,
+            arr.scalar,
             &sequential,
             target_buffer,
         ))
     }
 
     fn sample_format(&self) -> SampleFormat {
-        self.cube.array.dtype.scalar.sample_format()
+        self.cube.array.scalar.sample_format()
     }
 
     fn bits_per_sample(&self) -> u8 {
-        self.cube.array.dtype.scalar.bits_per_sample()
+        self.cube.array.scalar.bits_per_sample()
     }
 
     fn is_remote(&self) -> bool {
         self.cube.store.is_remote()
     }
-}
-
-fn raw_element_bytes(dr: &DecodingResult, dtype: ZarrDType) -> Vec<u8> {
-    let bw = dtype.scalar.byte_width();
-    let mut out = vec![0u8; bw];
-    match (dr, dtype.endian) {
-        (DecodingResult::U8(v), _) => out[0] = v[0],
-        (DecodingResult::I8(v), _) => out[0] = v[0] as u8,
-        (DecodingResult::U16(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::U16(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::I16(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::I16(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::U32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::U32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::I32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::I32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::F32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::F32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::F64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::F64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::U64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::U64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::I64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
-        (DecodingResult::I64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
-        (DecodingResult::F16(_), _) => {}
-    }
-    out
 }
 
 #[derive(Clone, Copy)]
@@ -2306,5 +2361,235 @@ mod tests {
         .unwrap();
         assert!(!ga_batches.is_empty());
         assert!(ga_batches[0].column_by_name("area_weighted_mean").is_some());
+    }
+
+    #[test]
+    fn sharded_v3_cube_reads_subchunks_and_matches_unsharded() {
+        use zarrs::array::codec::{BloscCodec, GzipCodec};
+        use zarrs::array::{data_type, ArrayBuilder, ArraySubset};
+        use zarrs::group::GroupBuilder;
+        use zarrs::metadata_ext::codec::blosc::{
+            BloscCompressionLevel, BloscCompressor, BloscShuffleMode,
+        };
+        use zarrs::storage::byte_range::{ByteRangeIterator, InvalidByteRangeError};
+        use zarrs::storage::{
+            Bytes as ZBytes, MaybeBytes, MaybeBytesIterator, OffsetBytesIterator,
+            ReadableStorageTraits, StorageError, StoreKey, StorePrefix, WritableStorageTraits,
+        };
+
+        struct TestDirStore(PathBuf);
+        impl TestDirStore {
+            fn path(&self, key: &StoreKey) -> PathBuf {
+                self.0.join(key.as_str())
+            }
+        }
+        impl ReadableStorageTraits for TestDirStore {
+            fn get(&self, key: &StoreKey) -> std::result::Result<MaybeBytes, StorageError> {
+                match fs::read(self.path(key)) {
+                    Ok(b) => Ok(Some(ZBytes::from(b))),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            fn get_partial_many<'a>(
+                &'a self,
+                key: &StoreKey,
+                byte_ranges: ByteRangeIterator<'a>,
+            ) -> std::result::Result<MaybeBytesIterator<'a>, StorageError> {
+                let Some(b) = self.get(key)? else {
+                    return Ok(None);
+                };
+                let total = b.len() as u64;
+                Ok(Some(Box::new(byte_ranges.map(move |r| {
+                    let s = r.start(total);
+                    let e = r.end(total);
+                    if e > total {
+                        return Err(InvalidByteRangeError::new(r, total).into());
+                    }
+                    Ok(b.slice(s as usize..e as usize))
+                }))))
+            }
+            fn size_key(&self, key: &StoreKey) -> std::result::Result<Option<u64>, StorageError> {
+                match fs::metadata(self.path(key)) {
+                    Ok(m) => Ok(Some(m.len())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            fn supports_get_partial(&self) -> bool {
+                false
+            }
+        }
+        impl WritableStorageTraits for TestDirStore {
+            fn set(&self, key: &StoreKey, value: ZBytes) -> std::result::Result<(), StorageError> {
+                let p = self.path(key);
+                if let Some(parent) = p.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(p, value)?;
+                Ok(())
+            }
+            fn set_partial_many(
+                &self,
+                key: &StoreKey,
+                offset_values: OffsetBytesIterator<'_>,
+            ) -> std::result::Result<(), StorageError> {
+                zarrs::storage::store_set_partial_many(self, key, offset_values)
+            }
+            fn erase(&self, key: &StoreKey) -> std::result::Result<(), StorageError> {
+                let _ = fs::remove_file(self.path(key));
+                Ok(())
+            }
+            fn erase_prefix(&self, _prefix: &StorePrefix) -> std::result::Result<(), StorageError> {
+                Ok(())
+            }
+            fn supports_set_partial(&self) -> bool {
+                false
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(TestDirStore(dir.path().to_path_buf()));
+        GroupBuilder::new()
+            .build(store.clone(), "/")
+            .unwrap()
+            .store_metadata()
+            .unwrap();
+
+        let times = [0.0f64, 1.0, 2.0, 3.0];
+        let lats = [48.0f64, 49.0, 50.0, 51.0];
+        let lons = [0.0f64, 1.0, 2.0, 3.0, 4.0, 5.0];
+
+        let make_1d = |path: &str, name: &str, units: Option<&str>, vals: &[f64]| {
+            let mut attrs = serde_json::Map::new();
+            if let Some(u) = units {
+                attrs.insert("units".into(), serde_json::json!(u));
+            }
+            let arr = ArrayBuilder::new(
+                vec![vals.len() as u64],
+                vec![vals.len() as u64],
+                data_type::float64(),
+                f64::NAN,
+            )
+            .dimension_names(Some([name]))
+            .attributes(attrs)
+            .build(store.clone(), path)
+            .unwrap();
+            arr.store_metadata().unwrap();
+            arr.store_array_subset(&ArraySubset::new_with_shape(vec![vals.len() as u64]), vals)
+                .unwrap();
+        };
+        make_1d("/time", "time", Some("days since 2025-01-01"), &times);
+        make_1d("/lat", "lat", Some("degrees_north"), &lats);
+        make_1d("/lon", "lon", Some("degrees_east"), &lons);
+
+        let mut data = Vec::with_capacity(times.len() * lats.len() * lons.len());
+        for t in 0..times.len() {
+            for y in 0..lats.len() {
+                for x in 0..lons.len() {
+                    data.push(285.0 + (t * 3 + y + x) as f32 * 0.5);
+                }
+            }
+        }
+
+        // Single (4, 4, 6) shard split into (2, 2, 3) Blosc-compressed subchunks.
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("units".into(), serde_json::json!("K"));
+        let blosc = Arc::new(
+            BloscCodec::new(
+                BloscCompressor::Zstd,
+                BloscCompressionLevel::try_from(1).unwrap(),
+                None,
+                BloscShuffleMode::Shuffle,
+                Some(4),
+            )
+            .unwrap(),
+        );
+        let sharded =
+            ArrayBuilder::new(vec![4, 4, 6], vec![4, 4, 6], data_type::float32(), f32::NAN)
+                .subchunk_shape(vec![2, 2, 3])
+                .bytes_to_bytes_codecs(vec![blosc])
+                .dimension_names(Some(["time", "lat", "lon"]))
+                .attributes(attrs.clone())
+                .build(store.clone(), "/t2m")
+                .unwrap();
+        sharded.store_metadata().unwrap();
+        sharded
+            .store_array_subset(&ArraySubset::new_with_shape(vec![4, 4, 6]), data.as_slice())
+            .unwrap();
+
+        let dir_unsharded = TempDir::new().unwrap();
+        let store_u = Arc::new(TestDirStore(dir_unsharded.path().to_path_buf()));
+        GroupBuilder::new()
+            .build(store_u.clone(), "/")
+            .unwrap()
+            .store_metadata()
+            .unwrap();
+        for (p, n, u, v) in [
+            ("/time", "time", Some("days since 2025-01-01"), &times[..]),
+            ("/lat", "lat", Some("degrees_north"), &lats[..]),
+            ("/lon", "lon", Some("degrees_east"), &lons[..]),
+        ] {
+            let mut a = serde_json::Map::new();
+            if let Some(u) = u {
+                a.insert("units".into(), serde_json::json!(u));
+            }
+            let arr = ArrayBuilder::new(
+                vec![v.len() as u64],
+                vec![v.len() as u64],
+                data_type::float64(),
+                f64::NAN,
+            )
+            .dimension_names(Some([n]))
+            .attributes(a)
+            .build(store_u.clone(), p)
+            .unwrap();
+            arr.store_metadata().unwrap();
+            arr.store_array_subset(&ArraySubset::new_with_shape(vec![v.len() as u64]), v)
+                .unwrap();
+        }
+        let unsharded =
+            ArrayBuilder::new(vec![4, 4, 6], vec![2, 2, 3], data_type::float32(), f32::NAN)
+                .bytes_to_bytes_codecs(vec![Arc::new(GzipCodec::new(1).unwrap())])
+                .dimension_names(Some(["time", "lat", "lon"]))
+                .attributes(attrs)
+                .build(store_u, "/t2m")
+                .unwrap();
+        unsharded.store_metadata().unwrap();
+        unsharded
+            .store_array_subset(&ArraySubset::new_with_shape(vec![4, 4, 6]), data.as_slice())
+            .unwrap();
+
+        let opts = ZarrOpenOptions::new();
+        let (meta_s, info_s) =
+            super::super::metadata::inspect_zarr_cube(dir.path().to_str().unwrap(), &opts).unwrap();
+        assert_eq!(info_s.format, super::super::metadata::ZarrFormat::V3);
+        assert!(meta_s.array.is_sharded);
+        assert_eq!(meta_s.array.chunks, vec![2, 2, 3]);
+
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(4),
+            res_spec: None,
+            traversal: ZarrTraversal::SpaceMajor,
+            ..Default::default()
+        };
+        cfg.raster.transfer = TransferMode::OVERLAY;
+
+        let b_s: Vec<_> = scan_zarr(dir.path().to_str().unwrap(), &opts, &cfg)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let b_u: Vec<_> = scan_zarr(dir_unsharded.path().to_str().unwrap(), &opts, &cfg)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+
+        let m_s = collect_long_map(b_s, GridKind::H3);
+        let m_u = collect_long_map(b_u, GridKind::H3);
+        assert!(!m_s.is_empty());
+        assert_eq!(m_s.len(), m_u.len());
+        for (k, v) in &m_s {
+            assert!((v - m_u[k]).abs() < 1e-10, "key {k:?}: {v} vs {}", m_u[k]);
+        }
     }
 }

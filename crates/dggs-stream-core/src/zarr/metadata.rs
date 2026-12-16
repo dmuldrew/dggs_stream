@@ -4,9 +4,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use zarrs::array::{
+    Array as ZarrsArray, ArrayMetadata, ArrayShardedExt, ArraySubset, CodecOptions,
+};
+use zarrs::metadata::v2::ArrayMetadataV2;
+use zarrs::metadata::FillValueMetadata;
 
-use super::codecs::{decode_chunk_bytes, unpack_1d_f64, Endianness, ZarrCodec, ZarrDType};
-use super::store::{open_zarr_store, ZarrStore};
+use super::codecs::{unpack_native_to_f64, ScalarType};
+use super::store::{open_zarr_store, ZarrStore, ZarrsStoreAdapter};
 use crate::crs::transformer::{wrap_lon, CrsTransformer};
 use crate::error::{DggsStreamError, Result};
 use crate::raster::metadata::{parse_wkt_or_ascii_to_proj, BandScaling};
@@ -58,53 +63,30 @@ impl ZarrOpenOptions {
     }
 }
 
-/// Decoded metadata for one Zarr array node.
-#[derive(Debug, Clone)]
+/// Decoded metadata and open `zarrs` handle for one Zarr array node.
+#[derive(Clone, Debug)]
 pub struct ZarrArrayMeta {
     pub path: String,
     pub format: ZarrFormat,
     pub shape: Vec<usize>,
+    /// Effective read chunk shape (for sharded v3 arrays, the effective subchunk shape).
     pub chunks: Vec<usize>,
-    pub dtype: ZarrDType,
-    pub codecs: Vec<ZarrCodec>,
-    pub storage_order: Vec<usize>,
-    pub chunk_separator: char,
-    pub chunk_key_prefix_c: bool,
+    pub is_sharded: bool,
+    pub scalar: ScalarType,
     pub fill_value: Option<f64>,
     pub dims: Vec<String>,
     pub attrs: Map<String, Value>,
+    pub(crate) handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
 }
 
 impl ZarrArrayMeta {
-    /// Relative key for chunk at `indices` inside the Zarr store.
-    pub fn chunk_key(&self, indices: &[usize]) -> String {
-        let mut suffix = String::new();
-        if self.chunk_key_prefix_c {
-            suffix.push('c');
-            if !indices.is_empty() {
-                suffix.push(self.chunk_separator);
-            }
-        }
-        for (i, idx) in indices.iter().enumerate() {
-            if i > 0 {
-                suffix.push(self.chunk_separator);
-            }
-            suffix.push_str(&idx.to_string());
-        }
-        if self.path.is_empty() {
-            suffix
-        } else {
-            format!("{}/{}", self.path, suffix)
-        }
-    }
-
-    /// Number of bytes in a full nominal chunk buffer before compression.
+    /// Number of bytes in a full nominal decoded chunk buffer.
     pub fn chunk_raw_byte_len(&self) -> usize {
         self.chunks
             .iter()
             .copied()
             .fold(1usize, |a, b| a.saturating_mul(b))
-            .saturating_mul(self.dtype.scalar.byte_width())
+            .saturating_mul(self.scalar.byte_width())
     }
 }
 
@@ -180,11 +162,12 @@ pub struct ZarrCubeMetadata {
 struct MetadataCache {
     format: ZarrFormat,
     consolidated: HashMap<String, Value>,
+    adapter: Arc<ZarrsStoreAdapter>,
     root_children: Vec<String>,
 }
 
 impl MetadataCache {
-    fn open(store: &dyn ZarrStore) -> Result<Self> {
+    fn open(store: Arc<dyn ZarrStore>) -> Result<Self> {
         if let Some(bytes) = store.get(".zmetadata")? {
             let doc: Value = serde_json::from_slice(&bytes).map_err(|e| {
                 DggsStreamError::InvalidMetadata(format!("Invalid .zmetadata JSON: {e}"))
@@ -196,6 +179,7 @@ impl MetadataCache {
                     DggsStreamError::InvalidMetadata(".zmetadata missing 'metadata' map".into())
                 })?;
             let mut consolidated = HashMap::with_capacity(meta_obj.len());
+            let mut consolidated_raw = HashMap::with_capacity(meta_obj.len());
             let mut children = HashSet::new();
             for (k, v) in meta_obj {
                 let norm = k.trim_matches('/').to_string();
@@ -204,13 +188,18 @@ impl MetadataCache {
                         children.insert(first.to_string());
                     }
                 }
+                if let Ok(raw) = serde_json::to_vec(v) {
+                    consolidated_raw.insert(norm.clone(), raw);
+                }
                 consolidated.insert(norm, v.clone());
             }
             let mut root_children: Vec<String> = children.into_iter().collect();
             root_children.sort();
+            let adapter = Arc::new(ZarrsStoreAdapter::new(store, consolidated_raw));
             return Ok(Self {
                 format: ZarrFormat::V2,
                 consolidated,
+                adapter,
                 root_children,
             });
         }
@@ -220,8 +209,10 @@ impl MetadataCache {
                 DggsStreamError::InvalidMetadata(format!("Invalid root zarr.json: {e}"))
             })?;
             let mut consolidated = HashMap::new();
+            let mut consolidated_raw = HashMap::new();
             let mut children = HashSet::new();
             consolidated.insert("zarr.json".to_string(), doc.clone());
+            consolidated_raw.insert("zarr.json".to_string(), bytes);
             if let Some(cons) = doc
                 .get("consolidated_metadata")
                 .and_then(|c| c.get("metadata"))
@@ -235,7 +226,11 @@ impl MetadataCache {
                         } else {
                             children.insert(clean.to_string());
                         }
-                        consolidated.insert(format!("{clean}/zarr.json"), val.clone());
+                        let meta_key = format!("{clean}/zarr.json");
+                        if let Ok(raw) = serde_json::to_vec(val) {
+                            consolidated_raw.insert(meta_key.clone(), raw);
+                        }
+                        consolidated.insert(meta_key, val.clone());
                     }
                 }
             }
@@ -244,18 +239,37 @@ impl MetadataCache {
             }
             let mut root_children: Vec<String> = children.into_iter().collect();
             root_children.sort();
+            let adapter = Arc::new(ZarrsStoreAdapter::new(store, consolidated_raw));
             return Ok(Self {
                 format: ZarrFormat::V3,
                 consolidated,
+                adapter,
                 root_children,
             });
         }
 
-        if store.get(".zgroup")?.is_some() || store.get(".zarray")?.is_some() {
+        if let Some(zgroup_bytes) = store.get(".zgroup")? {
+            let mut consolidated_raw = HashMap::new();
+            consolidated_raw.insert(".zgroup".to_string(), zgroup_bytes);
             let root_children = store.list_children("")?;
+            let adapter = Arc::new(ZarrsStoreAdapter::new(store, consolidated_raw));
             return Ok(Self {
                 format: ZarrFormat::V2,
                 consolidated: HashMap::new(),
+                adapter,
+                root_children,
+            });
+        }
+
+        if let Some(zarray_bytes) = store.get(".zarray")? {
+            let mut consolidated_raw = HashMap::new();
+            consolidated_raw.insert(".zarray".to_string(), zarray_bytes);
+            let root_children = store.list_children("")?;
+            let adapter = Arc::new(ZarrsStoreAdapter::new(store, consolidated_raw));
+            return Ok(Self {
+                format: ZarrFormat::V2,
+                consolidated: HashMap::new(),
+                adapter,
                 root_children,
             });
         }
@@ -282,6 +296,11 @@ impl MetadataCache {
 
     fn read_array(&self, store: &dyn ZarrStore, path: &str) -> Result<Option<ZarrArrayMeta>> {
         let norm = path.trim_matches('/');
+        let node_path = if norm.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{norm}")
+        };
         match self.format {
             ZarrFormat::V2 => {
                 let zarr_key = if norm.is_empty() {
@@ -289,19 +308,35 @@ impl MetadataCache {
                 } else {
                     format!("{norm}/.zarray")
                 };
-                let Some(zarray) = self.get_json(store, &zarr_key)? else {
+                let Some(mut doc) = self.get_json(store, &zarr_key)? else {
                     return Ok(None);
                 };
+                normalize_v2_codec_defaults(&mut doc);
+                let mut meta_v2: ArrayMetadataV2 = serde_json::from_value(doc).map_err(|e| {
+                    DggsStreamError::InvalidMetadata(format!("Invalid Zarr v2 array '{norm}': {e}"))
+                })?;
                 let attrs_key = if norm.is_empty() {
                     ".zattrs".to_string()
                 } else {
                     format!("{norm}/.zattrs")
                 };
-                let attrs = self
+                if let Some(attrs) = self
                     .get_json(store, &attrs_key)?
                     .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                Ok(Some(parse_v2_array(norm, &zarray, attrs)?))
+                {
+                    meta_v2.attributes = attrs;
+                }
+                let arr = ZarrsArray::new_with_metadata(
+                    Arc::clone(&self.adapter),
+                    &node_path,
+                    ArrayMetadata::V2(meta_v2),
+                )
+                .map_err(|e| {
+                    DggsStreamError::InvalidMetadata(format!(
+                        "Failed to open Zarr v2 array '{norm}': {e}"
+                    ))
+                })?;
+                Ok(Some(array_meta_from_zarrs(norm, Arc::new(arr))?))
             }
             ZarrFormat::V3 => {
                 let key = if norm.is_empty() {
@@ -309,13 +344,35 @@ impl MetadataCache {
                 } else {
                     format!("{norm}/zarr.json")
                 };
-                let Some(doc) = self.get_json(store, &key)? else {
+                let Some(mut doc) = self.get_json(store, &key)? else {
                     return Ok(None);
                 };
                 if doc.get("node_type").and_then(|v| v.as_str()) != Some("array") {
                     return Ok(None);
                 }
-                Ok(Some(parse_v3_array(norm, &doc)?))
+                let omitted_fill = normalize_v3_defaults(&mut doc);
+                let meta_v3: zarrs::metadata::v3::ArrayMetadataV3 = serde_json::from_value(doc)
+                    .map_err(|e| {
+                        DggsStreamError::InvalidMetadata(format!(
+                            "Invalid Zarr v3 array '{norm}': {e}"
+                        ))
+                    })?;
+                let arr = ZarrsArray::new_with_metadata(
+                    Arc::clone(&self.adapter),
+                    &node_path,
+                    ArrayMetadata::V3(meta_v3),
+                )
+                .map_err(|e| {
+                    DggsStreamError::InvalidMetadata(format!(
+                        "Failed to open Zarr v3 array '{norm}': {e}"
+                    ))
+                })?;
+                let mut meta = array_meta_from_zarrs(norm, Arc::new(arr))?;
+                if omitted_fill {
+                    meta.fill_value = parse_fill_value_json(meta.attrs.get("_FillValue"))
+                        .or_else(|| parse_fill_value_json(meta.attrs.get("missing_value")));
+                }
+                Ok(Some(meta))
             }
         }
     }
@@ -334,20 +391,56 @@ impl MetadataCache {
     }
 }
 
-fn parse_usize_vec(val: Option<&Value>, label: &str) -> Result<Vec<usize>> {
-    let arr = val
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| DggsStreamError::InvalidMetadata(format!("Missing array '{label}'")))?;
-    arr.iter()
-        .map(|item| {
-            item.as_u64().map(|n| n as usize).ok_or_else(|| {
-                DggsStreamError::InvalidMetadata(format!("Bad integer in '{label}'"))
-            })
-        })
-        .collect()
+fn normalize_v3_defaults(doc: &mut Value) -> bool {
+    let Some(obj) = doc.as_object_mut() else {
+        return false;
+    };
+    if !obj.contains_key("codecs") {
+        obj.insert("codecs".into(), Value::Array(Vec::new()));
+    }
+    let missing_fill = match obj.get("fill_value") {
+        None => true,
+        Some(v) => v.is_null(),
+    };
+    if missing_fill {
+        let dt = obj.get("data_type").and_then(|v| v.as_str()).unwrap_or("");
+        let default_fv = if dt.starts_with("float") || dt == "bfloat16" {
+            Value::String("NaN".into())
+        } else if dt == "bool" {
+            Value::Bool(false)
+        } else {
+            Value::from(0)
+        };
+        obj.insert("fill_value".into(), default_fv);
+    }
+    missing_fill
 }
 
-fn parse_fill_value(val: Option<&Value>) -> Option<f64> {
+fn fill_default_codec_level(codec: &mut Value) {
+    let Some(obj) = codec.as_object_mut() else {
+        return;
+    };
+    let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if matches!(id, "zlib" | "gzip" | "bz2" | "zstd") && !obj.contains_key("level") {
+        obj.insert("level".into(), Value::from(1));
+    }
+}
+
+fn normalize_v2_codec_defaults(doc: &mut Value) {
+    let Some(obj) = doc.as_object_mut() else {
+        return;
+    };
+    if let Some(comp) = obj.get_mut("compressor") {
+        fill_default_codec_level(comp);
+    }
+    if let Some(filters) = obj.get_mut("filters").and_then(|v| v.as_array_mut()) {
+        for f in filters {
+            fill_default_codec_level(f);
+        }
+    }
+}
+
+fn parse_fill_value_json(val: Option<&Value>) -> Option<f64> {
     let v = val?;
     if v.is_null() {
         return None;
@@ -369,6 +462,21 @@ fn parse_fill_value(val: Option<&Value>) -> Option<f64> {
     None
 }
 
+fn parse_fill_value_meta(fv: &FillValueMetadata) -> Option<f64> {
+    match fv {
+        FillValueMetadata::Null => None,
+        FillValueMetadata::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        FillValueMetadata::Number(n) => n.as_f64(),
+        FillValueMetadata::String(s) => match s.as_str() {
+            "NaN" | "nan" => Some(f64::NAN),
+            "Infinity" | "inf" | "+inf" => Some(f64::INFINITY),
+            "-Infinity" | "-inf" => Some(f64::NEG_INFINITY),
+            other => other.parse::<f64>().ok(),
+        },
+        FillValueMetadata::Array(_) | FillValueMetadata::Object(_) => None,
+    }
+}
+
 fn parse_dims_list(attrs: &Map<String, Value>, ndim: usize) -> Vec<String> {
     if let Some(arr) = attrs.get("_ARRAY_DIMENSIONS").and_then(|v| v.as_array()) {
         if arr.len() == ndim && arr.iter().all(|v| v.is_string()) {
@@ -381,196 +489,97 @@ fn parse_dims_list(attrs: &Map<String, Value>, ndim: usize) -> Vec<String> {
     (0..ndim).map(|i| format!("dim_{i}")).collect()
 }
 
-fn parse_v2_array(path: &str, zarray: &Value, attrs: Map<String, Value>) -> Result<ZarrArrayMeta> {
-    let shape = parse_usize_vec(zarray.get("shape"), "shape")?;
-    let chunks = parse_usize_vec(zarray.get("chunks"), "chunks")?;
-    if shape.len() != chunks.len() {
-        return Err(DggsStreamError::InvalidMetadata(format!(
-            "Array '{path}' shape ndim ({}) != chunks ndim ({})",
-            shape.len(),
-            chunks.len()
-        )));
-    }
-    let dtype_str = zarray
-        .get("dtype")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| DggsStreamError::InvalidMetadata(format!("Array '{path}' missing dtype")))?;
-    let dtype = ZarrDType::parse_v2(dtype_str)?;
-
-    // Encode order in v2: filters run first, then compressor runs last.
-    let mut codecs = Vec::new();
-    if let Some(filters) = zarray.get("filters").and_then(|v| v.as_array()) {
-        for f in filters {
-            if !f.is_null() {
-                codecs.push(ZarrCodec::parse_v2(f)?);
-            }
-        }
-    }
-    if let Some(comp) = zarray.get("compressor") {
-        if !comp.is_null() {
-            codecs.push(ZarrCodec::parse_v2(comp)?);
-        }
-    }
-
-    let order_str = zarray.get("order").and_then(|v| v.as_str()).unwrap_or("C");
+fn array_meta_from_zarrs(
+    path: &str,
+    handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
+) -> Result<ZarrArrayMeta> {
+    let shape: Vec<usize> = handle
+        .shape()
+        .iter()
+        .map(|&d| {
+            usize::try_from(d).map_err(|_| {
+                DggsStreamError::InvalidMetadata(format!(
+                    "Zarr array '{path}' dimension {d} overflows usize"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let ndim = shape.len();
-    let storage_order: Vec<usize> = match order_str {
-        "C" => (0..ndim).collect(),
-        "F" => (0..ndim).rev().collect(),
-        other => {
-            return Err(DggsStreamError::InvalidMetadata(format!(
-                "Unsupported Zarr v2 order '{other}' in '{path}'"
-            )))
-        }
-    };
+    let scalar = ScalarType::from_zarrs(handle.data_type())?;
 
-    let chunk_separator = match zarray.get("dimension_separator").and_then(|v| v.as_str()) {
-        Some("/") => '/',
-        Some(".") | None => '.',
-        Some(other) => {
-            return Err(DggsStreamError::InvalidMetadata(format!(
-                "Unsupported dimension_separator '{other}' in '{path}'"
-            )))
-        }
-    };
-
-    let fill_value = parse_fill_value(zarray.get("fill_value"))
-        .or_else(|| parse_fill_value(attrs.get("_FillValue")))
-        .or_else(|| parse_fill_value(attrs.get("missing_value")));
-    let dims = parse_dims_list(&attrs, ndim);
-
-    Ok(ZarrArrayMeta {
-        path: path.to_string(),
-        format: ZarrFormat::V2,
-        shape,
-        chunks,
-        dtype,
-        codecs,
-        storage_order,
-        chunk_separator,
-        chunk_key_prefix_c: false,
-        fill_value,
-        dims,
-        attrs,
-    })
-}
-
-fn parse_v3_array(path: &str, doc: &Value) -> Result<ZarrArrayMeta> {
-    let shape = parse_usize_vec(doc.get("shape"), "shape")?;
-    let ndim = shape.len();
-    let chunk_grid = doc
-        .get("chunk_grid")
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| {
-            DggsStreamError::InvalidMetadata(format!("Zarr v3 array '{path}' missing chunk_grid"))
-        })?;
-    if chunk_grid.get("name").and_then(|v| v.as_str()) != Some("regular") {
-        return Err(DggsStreamError::InvalidMetadata(format!(
-            "Zarr v3 array '{path}' uses unsupported non-regular chunk_grid"
-        )));
-    }
-    let chunks = parse_usize_vec(
-        chunk_grid
-            .get("configuration")
-            .and_then(|c| c.get("chunk_shape")),
-        "chunk_shape",
-    )?;
-    if chunks.len() != ndim {
-        return Err(DggsStreamError::InvalidMetadata(format!(
-            "Zarr v3 array '{path}' shape/chunk_shape ndim mismatch"
-        )));
-    }
-
-    let mut codecs = Vec::new();
-    let mut endian = Endianness::host();
-    let mut storage_order: Vec<usize> = (0..ndim).collect();
-    if let Some(arr) = doc.get("codecs").and_then(|v| v.as_array()) {
-        for c in arr {
-            let parsed = ZarrCodec::parse_v3(c, ndim)?;
-            match &parsed {
-                ZarrCodec::Bytes { endian: e } => endian = *e,
-                ZarrCodec::Transpose { order } => storage_order = order.clone(),
-                _ => {}
-            }
-            codecs.push(parsed);
-        }
-    }
-
-    let dtype_name = doc
-        .get("data_type")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DggsStreamError::InvalidMetadata(format!("Zarr v3 array '{path}' missing data_type"))
-        })?;
-    let dtype = ZarrDType::parse_v3(dtype_name, endian)?;
-
-    let (chunk_separator, chunk_key_prefix_c) = match doc.get("chunk_key_encoding") {
-        None => ('/', true),
-        Some(enc) => match enc.get("name").and_then(|v| v.as_str()) {
-            Some("default") | None => {
-                let sep = enc
-                    .get("configuration")
-                    .and_then(|c| c.get("separator"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("/");
-                let ch = sep.chars().next().unwrap_or('/');
-                (ch, true)
-            }
-            Some("v2") => {
-                let sep = enc
-                    .get("configuration")
-                    .and_then(|c| c.get("separator"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(".");
-                let ch = sep.chars().next().unwrap_or('.');
-                (ch, false)
-            }
-            Some(other) => {
-                return Err(DggsStreamError::InvalidMetadata(format!(
-                    "Unsupported Zarr v3 chunk_key_encoding '{other}'"
-                )))
-            }
-        },
-    };
-
-    let attrs = doc
-        .get("attributes")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let fill_value = parse_fill_value(doc.get("fill_value"))
-        .or_else(|| parse_fill_value(attrs.get("_FillValue")))
-        .or_else(|| parse_fill_value(attrs.get("missing_value")));
-
-    let dims = if let Some(arr) = doc.get("dimension_names").and_then(|v| v.as_array()) {
-        if arr.len() == ndim && arr.iter().all(|v| v.is_string()) {
-            arr.iter()
-                .map(|v| v.as_str().unwrap_or("").to_string())
-                .collect()
+    let (format, is_sharded, chunks) = {
+        let fmt = match handle.metadata() {
+            ArrayMetadata::V2(_) => ZarrFormat::V2,
+            ArrayMetadata::V3(_) => ZarrFormat::V3,
+        };
+        let sharded = handle.is_sharded();
+        let effective_sub = if sharded {
+            handle
+                .effective_subchunk_shape()
+                .or_else(|| handle.subchunk_shape())
         } else {
-            parse_dims_list(&attrs, ndim)
+            None
+        };
+        if let Some(sub) = effective_sub {
+            let cs = sub
+                .iter()
+                .map(|d| {
+                    usize::try_from(d.get()).map_err(|_| {
+                        DggsStreamError::InvalidMetadata("subchunk overflows usize".into())
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            (fmt, true, cs)
+        } else {
+            let zero_idx = vec![0u64; ndim];
+            let cs = handle.chunk_shape_usize(&zero_idx).map_err(|e| {
+                DggsStreamError::InvalidMetadata(format!(
+                    "Zarr array '{path}' invalid chunk grid: {e}"
+                ))
+            })?;
+            (fmt, false, cs)
         }
-    } else {
-        parse_dims_list(&attrs, ndim)
+    };
+
+    let attrs = handle.attributes().clone();
+    // Preserve Zarr v2 `fill_value: null` as None (zarrs converts null -> 0.0 internally).
+    let raw_fill = match handle.metadata() {
+        ArrayMetadata::V2(v2) => parse_fill_value_meta(&v2.fill_value),
+        ArrayMetadata::V3(v3) => parse_fill_value_meta(&v3.fill_value).or_else(|| {
+            unpack_native_to_f64(handle.fill_value().as_ne_bytes(), scalar, 1)
+                .ok()
+                .and_then(|v| v.first().copied())
+        }),
+    };
+    let fill_value = raw_fill
+        .or_else(|| parse_fill_value_json(attrs.get("_FillValue")))
+        .or_else(|| parse_fill_value_json(attrs.get("missing_value")));
+
+    let attr_dims = parse_dims_list(&attrs, ndim);
+    let dims = match handle.dimension_names() {
+        Some(names) if names.len() == ndim => names
+            .iter()
+            .enumerate()
+            .map(|(i, opt)| opt.clone().unwrap_or_else(|| attr_dims[i].clone()))
+            .collect(),
+        _ => attr_dims,
     };
 
     Ok(ZarrArrayMeta {
         path: path.to_string(),
-        format: ZarrFormat::V3,
+        format,
         shape,
         chunks,
-        dtype,
-        codecs,
-        storage_order,
-        chunk_separator,
-        chunk_key_prefix_c,
+        is_sharded,
+        scalar,
         fill_value,
         dims,
         attrs,
+        handle,
     })
 }
 
-fn read_1d_f64_array(store: &dyn ZarrStore, meta: &ZarrArrayMeta) -> Result<Vec<f64>> {
+fn read_1d_f64_array(meta: &ZarrArrayMeta) -> Result<Vec<f64>> {
     if meta.shape.len() != 1 || meta.chunks.len() != 1 {
         return Err(DggsStreamError::InvalidMetadata(format!(
             "Expected 1D coordinate array at '{}', got shape {:?}",
@@ -578,22 +587,27 @@ fn read_1d_f64_array(store: &dyn ZarrStore, meta: &ZarrArrayMeta) -> Result<Vec<
         )));
     }
     let len = meta.shape[0];
-    let csize = meta.chunks[0].max(1);
-    let nchunks = len.div_ceil(csize);
-    let mut out = Vec::with_capacity(len);
-    for cidx in 0..nchunks {
-        let key = meta.chunk_key(&[cidx]);
-        let count = (len - cidx * csize).min(csize);
-        let Some(raw) = store.get(&key)? else {
-            let fill = meta.fill_value.unwrap_or(f64::NAN);
-            out.extend(std::iter::repeat_n(fill, count));
-            continue;
-        };
-        let dec = decode_chunk_bytes(&raw, &meta.codecs, meta.chunk_raw_byte_len())?;
-        let vals = unpack_1d_f64(&dec, meta.dtype, count)?;
-        out.extend(vals);
+    if len == 0 {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let subset = ArraySubset::new_with_shape(vec![len as u64]);
+    let opts = CodecOptions::default().with_concurrent_target(1);
+    let ab = meta
+        .handle
+        .retrieve_array_subset_opt::<zarrs::array::ArrayBytes<'_>>(&subset, &opts)
+        .map_err(|e| {
+            DggsStreamError::InvalidMetadata(format!(
+                "Failed to read 1D coordinate array '{}': {e}",
+                meta.path
+            ))
+        })?;
+    let raw = ab.into_fixed().map_err(|_| {
+        DggsStreamError::InvalidMetadata(format!(
+            "Coordinate array '{}' is not fixed-length numeric data",
+            meta.path
+        ))
+    })?;
+    unpack_native_to_f64(&raw, meta.scalar, len)
 }
 
 fn is_coordinate_name(name: &str, array: &ZarrArrayMeta) -> bool {
@@ -977,7 +991,7 @@ fn build_time_axis(
             raw_values: (0..expected_len).map(|i| i as f64).collect(),
         });
     };
-    let raw_values = read_1d_f64_array(store, &t_meta)?;
+    let raw_values = read_1d_f64_array(&t_meta)?;
     if raw_values.len() != expected_len {
         return Err(DggsStreamError::InvalidMetadata(format!(
             "Time coordinate '{time_name}' length {} != axis length {expected_len}",
@@ -1053,17 +1067,18 @@ pub fn inspect_zarr_cube(
     path_or_url: &str,
     opts: &ZarrOpenOptions,
 ) -> Result<(ZarrCubeMetadata, ZarrCubeInfo)> {
-    let cube = ZarrCubeMetadata::open(path_or_url, opts)?;
-    let store = cube.store.as_ref();
-    let cache = MetadataCache::open(store)?;
+    let store = open_zarr_store(path_or_url)?;
+    let cache = MetadataCache::open(Arc::clone(&store))?;
+    let cube = ZarrCubeMetadata::open_with_cache(store, &cache, opts)?;
+    let store_ref = cube.store.as_ref();
     let mut variables = Vec::new();
     for name in &cache.root_children {
-        if let Some(arr) = cache.read_array(store, name)? {
+        if let Some(arr) = cache.read_array(store_ref, name)? {
             variables.push(ZarrVariableInfo {
                 name: name.clone(),
                 shape: arr.shape.clone(),
                 chunks: arr.chunks.clone(),
-                dtype: format!("{:?}", arr.dtype.scalar),
+                dtype: format!("{:?}", arr.scalar),
                 dims: arr.dims.clone(),
                 units: arr
                     .attrs
@@ -1111,10 +1126,18 @@ impl ZarrCubeMetadata {
 
     /// Open and validate a Zarr cube from an already opened [`ZarrStore`].
     pub fn open_store(store: Arc<dyn ZarrStore>, opts: &ZarrOpenOptions) -> Result<Self> {
-        let cache = MetadataCache::open(store.as_ref())?;
+        let cache = MetadataCache::open(Arc::clone(&store))?;
+        Self::open_with_cache(store, &cache, opts)
+    }
+
+    fn open_with_cache(
+        store: Arc<dyn ZarrStore>,
+        cache: &MetadataCache,
+        opts: &ZarrOpenOptions,
+    ) -> Result<Self> {
         let root_attrs = cache.read_group_attrs(store.as_ref())?;
         let (variable_name, array) =
-            resolve_target_variable(store.as_ref(), &cache, opts.variable.as_deref())?;
+            resolve_target_variable(store.as_ref(), cache, opts.variable.as_deref())?;
         let axes = resolve_axes(&array.dims, &array.shape, opts)?;
 
         let height_usize = array.shape[axes.y_axis];
@@ -1139,8 +1162,8 @@ impl ZarrCubeMetadata {
             ))
         })?;
 
-        let y_coords = read_1d_f64_array(store.as_ref(), &y_meta)?;
-        let x_coords = read_1d_f64_array(store.as_ref(), &x_meta)?;
+        let y_coords = read_1d_f64_array(&y_meta)?;
+        let x_coords = read_1d_f64_array(&x_meta)?;
         if y_coords.len() != height_usize {
             return Err(DggsStreamError::InvalidMetadata(format!(
                 "Coordinate '{y_name}' length {} != variable axis length {height_usize}",
@@ -1257,7 +1280,7 @@ impl ZarrCubeMetadata {
                 let t_name = &array.dims[t_idx];
                 Some(build_time_axis(
                     store.as_ref(),
-                    &cache,
+                    cache,
                     t_name,
                     array.shape[t_idx],
                 )?)

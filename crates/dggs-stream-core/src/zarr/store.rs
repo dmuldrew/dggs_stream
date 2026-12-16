@@ -6,6 +6,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
+use zarrs::storage::{
+    Bytes as ZarrsBytes, MaybeBytes, MaybeBytesIterator, ReadableStorageTraits, StorageError,
+    StoreKey,
+};
+
 use crate::error::{DggsStreamError, Result};
 use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
 
@@ -13,6 +19,46 @@ use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
 pub trait ZarrStore: Send + Sync {
     /// Fetch the raw bytes at `key` (slash-separated relative path), or `None` if absent.
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;
+
+    /// Return the byte size of `key` if it exists, or `None` if absent.
+    fn size_key(&self, key: &str) -> Result<Option<u64>> {
+        Ok(self.get(key)?.map(|v| v.len() as u64))
+    }
+
+    /// Fetch `[start, start + len)` (or to EOF if `len` is `None`) from `key`, or `None` if absent.
+    fn get_partial(&self, key: &str, start: u64, len: Option<usize>) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.get(key)? else {
+            return Ok(None);
+        };
+        let total = bytes.len() as u64;
+        if start > total {
+            return Err(DggsStreamError::InvalidMetadata(format!(
+                "byte offset {start} exceeds length {total} for key '{key}'"
+            )));
+        }
+        let s = start as usize;
+        let end = match len {
+            Some(n) => {
+                let end_u64 = start.checked_add(n as u64).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("byte range overflow".into())
+                })?;
+                if end_u64 > total {
+                    return Err(DggsStreamError::InvalidMetadata(format!(
+                        "byte range {start}..{end_u64} exceeds length {total} for key '{key}'"
+                    )));
+                }
+                end_u64 as usize
+            }
+            None => bytes.len(),
+        };
+        Ok(Some(bytes[s..end].to_vec()))
+    }
+
+    /// Whether [`get_partial`](Self::get_partial) performs true byte-range reads without fetching
+    /// the whole object.
+    fn supports_get_partial(&self) -> bool {
+        false
+    }
 
     /// Whether reads hit a remote HTTP / S3 endpoint rather than local files.
     fn is_remote(&self) -> bool;
@@ -102,6 +148,58 @@ impl ZarrStore for FilesystemStore {
         }
     }
 
+    fn size_key(&self, key: &str) -> Result<Option<u64>> {
+        let path = self.key_path(key)?;
+        match std::fs::metadata(&path) {
+            Ok(meta) => Ok(Some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn get_partial(&self, key: &str, start: u64, len: Option<usize>) -> Result<Option<Vec<u8>>> {
+        let path = self.key_path(key)?;
+        let mut f = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let total = f.metadata()?.len();
+        if start > total {
+            return Err(DggsStreamError::InvalidMetadata(format!(
+                "byte offset {start} exceeds length {total} for '{}'",
+                path.display()
+            )));
+        }
+        f.seek(SeekFrom::Start(start))?;
+        match len {
+            Some(n) => {
+                let end = start.checked_add(n as u64).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("byte range overflow".into())
+                })?;
+                if end > total {
+                    return Err(DggsStreamError::InvalidMetadata(format!(
+                        "byte range {start}..{end} exceeds length {total} for '{}'",
+                        path.display()
+                    )));
+                }
+                let mut buf = vec![0u8; n];
+                f.read_exact(&mut buf)?;
+                Ok(Some(buf))
+            }
+            None => {
+                let cap = usize::try_from(total - start).unwrap_or(0);
+                let mut buf = Vec::with_capacity(cap);
+                f.read_to_end(&mut buf)?;
+                Ok(Some(buf))
+            }
+        }
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
+    }
+
     fn is_remote(&self) -> bool {
         false
     }
@@ -136,6 +234,7 @@ impl ZarrStore for FilesystemStore {
 #[derive(Clone)]
 pub struct HttpStore {
     base_url: String,
+    sources: Arc<RwLock<HashMap<String, Option<Arc<RemoteHttpSource>>>>>,
 }
 
 impl HttpStore {
@@ -144,7 +243,36 @@ impl HttpStore {
         let normalized = normalize_url(base_url)?;
         Ok(Self {
             base_url: normalized.trim_end_matches('/').to_string(),
+            sources: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    fn source_for(&self, key: &str) -> Result<Option<Arc<RemoteHttpSource>>> {
+        let norm = normalize_key(key)?;
+        {
+            let guard = self.sources.read().map_err(|_| {
+                DggsStreamError::StreamFailed("HttpStore source cache lock poisoned".into())
+            })?;
+            if let Some(cached) = guard.get(&norm) {
+                return Ok(cached.clone());
+            }
+        }
+        let url = format!("{}/{}", self.base_url, norm);
+        let opened = match RemoteHttpSource::open(&url) {
+            Ok(src) => Some(Arc::new(src)),
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("404") || msg.contains("Not Found") {
+                    None
+                } else {
+                    return Err(err);
+                }
+            }
+        };
+        let mut guard = self.sources.write().map_err(|_| {
+            DggsStreamError::StreamFailed("HttpStore source cache lock poisoned".into())
+        })?;
+        Ok(guard.entry(norm).or_insert(opened).clone())
     }
 }
 
@@ -169,9 +297,51 @@ fn read_remote_whole_optional(url: &str) -> Result<Option<Vec<u8>>> {
 
 impl ZarrStore for HttpStore {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let norm = normalize_key(key)?;
-        let url = format!("{}/{}", self.base_url, norm);
-        read_remote_whole_optional(&url)
+        let Some(src) = self.source_for(key)? else {
+            return Ok(None);
+        };
+        let len = usize::try_from(src.total_size).map_err(|_| {
+            DggsStreamError::InvalidMetadata(format!("remote object '{}' too large", src.url))
+        })?;
+        Ok(Some(src.read_exact_range(0, len)?))
+    }
+
+    fn size_key(&self, key: &str) -> Result<Option<u64>> {
+        Ok(self.source_for(key)?.map(|s| s.total_size))
+    }
+
+    fn get_partial(&self, key: &str, start: u64, len: Option<usize>) -> Result<Option<Vec<u8>>> {
+        let Some(src) = self.source_for(key)? else {
+            return Ok(None);
+        };
+        if start > src.total_size {
+            return Err(DggsStreamError::InvalidMetadata(format!(
+                "byte offset {start} exceeds length {} for '{}'",
+                src.total_size, src.url
+            )));
+        }
+        let actual_len = match len {
+            Some(n) => {
+                let end = start.checked_add(n as u64).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("byte range overflow".into())
+                })?;
+                if end > src.total_size {
+                    return Err(DggsStreamError::InvalidMetadata(format!(
+                        "byte range {start}..{end} exceeds length {} for '{}'",
+                        src.total_size, src.url
+                    )));
+                }
+                n
+            }
+            None => usize::try_from(src.total_size - start).map_err(|_| {
+                DggsStreamError::InvalidMetadata(format!("remote object '{}' too large", src.url))
+            })?,
+        };
+        Ok(Some(src.read_exact_range(start, actual_len)?))
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
     }
 
     fn is_remote(&self) -> bool {
@@ -365,29 +535,46 @@ impl KerchunkStore {
         })
     }
 
-    fn read_local_range(&self, path: &Path, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let file_arc = {
+    fn open_local_file(&self, path: &Path) -> Result<Arc<Mutex<File>>> {
+        {
             let guard = self.local_files.read().map_err(|_| {
                 DggsStreamError::StreamFailed("Kerchunk file cache lock poisoned".into())
             })?;
-            guard.get(path).cloned()
-        };
-        let file_arc = match file_arc {
-            Some(f) => f,
-            None => {
-                let opened = File::open(path).map_err(|e| {
-                    DggsStreamError::InvalidParameter(format!(
-                        "Failed to open Kerchunk target '{}': {e}",
-                        path.display()
-                    ))
-                })?;
-                let arc = Arc::new(Mutex::new(opened));
-                let mut guard = self.local_files.write().map_err(|_| {
-                    DggsStreamError::StreamFailed("Kerchunk file cache lock poisoned".into())
-                })?;
-                Arc::clone(guard.entry(path.to_path_buf()).or_insert(arc))
+            if let Some(f) = guard.get(path) {
+                return Ok(Arc::clone(f));
             }
-        };
+        }
+        let opened = File::open(path).map_err(|e| {
+            DggsStreamError::InvalidParameter(format!(
+                "Failed to open Kerchunk target '{}': {e}",
+                path.display()
+            ))
+        })?;
+        let arc = Arc::new(Mutex::new(opened));
+        let mut guard = self.local_files.write().map_err(|_| {
+            DggsStreamError::StreamFailed("Kerchunk file cache lock poisoned".into())
+        })?;
+        Ok(Arc::clone(guard.entry(path.to_path_buf()).or_insert(arc)))
+    }
+
+    fn open_remote_source(&self, uri: &str) -> Result<Arc<RemoteHttpSource>> {
+        {
+            let guard = self.remote_sources.read().map_err(|_| {
+                DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
+            })?;
+            if let Some(s) = guard.get(uri) {
+                return Ok(Arc::clone(s));
+            }
+        }
+        let opened = Arc::new(RemoteHttpSource::open(uri)?);
+        let mut guard = self.remote_sources.write().map_err(|_| {
+            DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
+        })?;
+        Ok(Arc::clone(guard.entry(uri.to_string()).or_insert(opened)))
+    }
+
+    fn read_local_range(&self, path: &Path, offset: u64, length: usize) -> Result<Vec<u8>> {
+        let file_arc = self.open_local_file(path)?;
         let mut f = file_arc.lock().map_err(|_| {
             DggsStreamError::StreamFailed("Kerchunk file handle lock poisoned".into())
         })?;
@@ -414,22 +601,7 @@ impl KerchunkStore {
     }
 
     fn read_remote_range(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let src_arc = {
-            let guard = self.remote_sources.read().map_err(|_| {
-                DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
-            })?;
-            guard.get(uri).cloned()
-        };
-        let src_arc = match src_arc {
-            Some(s) => s,
-            None => {
-                let opened = Arc::new(RemoteHttpSource::open(uri)?);
-                let mut guard = self.remote_sources.write().map_err(|_| {
-                    DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
-                })?;
-                Arc::clone(guard.entry(uri.to_string()).or_insert(opened))
-            }
-        };
+        let src_arc = self.open_remote_source(uri)?;
         let actual_len = if length == usize::MAX {
             usize::try_from(src_arc.total_size.saturating_sub(offset)).map_err(|_| {
                 DggsStreamError::InvalidMetadata("Kerchunk remote target too large".into())
@@ -438,6 +610,31 @@ impl KerchunkStore {
             length
         };
         src_arc.read_exact_range(offset, actual_len)
+    }
+
+    fn entry_byte_len(&self, entry: &KerchunkEntry) -> Result<u64> {
+        match entry {
+            KerchunkEntry::Inline(bytes) => Ok(bytes.len() as u64),
+            KerchunkEntry::Range {
+                uri,
+                offset,
+                length,
+            } => {
+                if *length != usize::MAX {
+                    return Ok(*length as u64);
+                }
+                if is_remote_url(uri) {
+                    let src = self.open_remote_source(uri)?;
+                    Ok(src.total_size.saturating_sub(*offset))
+                } else {
+                    let file_arc = self.open_local_file(Path::new(uri))?;
+                    let f = file_arc.lock().map_err(|_| {
+                        DggsStreamError::StreamFailed("Kerchunk file handle lock poisoned".into())
+                    })?;
+                    Ok(f.metadata()?.len().saturating_sub(*offset))
+                }
+            }
+        }
     }
 }
 
@@ -462,6 +659,65 @@ impl ZarrStore for KerchunkStore {
                 }
             }
         }
+    }
+
+    fn size_key(&self, key: &str) -> Result<Option<u64>> {
+        let norm = normalize_key(key)?;
+        let Some(entry) = self.refs.get(&norm) else {
+            return Ok(None);
+        };
+        self.entry_byte_len(entry).map(Some)
+    }
+
+    fn get_partial(&self, key: &str, start: u64, len: Option<usize>) -> Result<Option<Vec<u8>>> {
+        let norm = normalize_key(key)?;
+        let Some(entry) = self.refs.get(&norm) else {
+            return Ok(None);
+        };
+        let entry_len = self.entry_byte_len(entry)?;
+        if start > entry_len {
+            return Err(DggsStreamError::InvalidMetadata(format!(
+                "byte offset {start} exceeds length {entry_len} for Kerchunk key '{norm}'"
+            )));
+        }
+        let actual_len = match len {
+            Some(n) => {
+                let end = start.checked_add(n as u64).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("byte range overflow".into())
+                })?;
+                if end > entry_len {
+                    return Err(DggsStreamError::InvalidMetadata(format!(
+                        "byte range {start}..{end} exceeds length {entry_len} for Kerchunk key '{norm}'"
+                    )));
+                }
+                n
+            }
+            None => usize::try_from(entry_len - start).map_err(|_| {
+                DggsStreamError::InvalidMetadata("Kerchunk byte range too large".into())
+            })?,
+        };
+        match entry {
+            KerchunkEntry::Inline(bytes) => {
+                let s = start as usize;
+                Ok(Some(bytes[s..s + actual_len].to_vec()))
+            }
+            KerchunkEntry::Range { uri, offset, .. } => {
+                let abs_offset = offset.checked_add(start).ok_or_else(|| {
+                    DggsStreamError::InvalidMetadata("Kerchunk byte offset overflow".into())
+                })?;
+                if is_remote_url(uri) {
+                    self.read_remote_range(uri, abs_offset, actual_len)
+                        .map(Some)
+                } else {
+                    self.read_local_range(Path::new(uri), abs_offset, actual_len)
+                        .map(Some)
+                }
+            }
+        }
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
     }
 
     fn is_remote(&self) -> bool {
@@ -491,6 +747,126 @@ impl ZarrStore for KerchunkStore {
 
     fn label(&self) -> &str {
         &self.label
+    }
+}
+
+/// Adapter exposing any [`ZarrStore`] plus optional consolidated metadata to [`zarrs`] as a
+/// synchronous [`ReadableStorageTraits`] backend with byte-range read support.
+pub(crate) struct ZarrsStoreAdapter {
+    inner: Arc<dyn ZarrStore>,
+    consolidated: HashMap<String, ZarrsBytes>,
+}
+
+impl std::fmt::Debug for ZarrsStoreAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZarrsStoreAdapter")
+            .field("label", &self.inner.label())
+            .field("consolidated_keys", &self.consolidated.len())
+            .finish()
+    }
+}
+
+impl ZarrsStoreAdapter {
+    pub(crate) fn new(inner: Arc<dyn ZarrStore>, consolidated: HashMap<String, Vec<u8>>) -> Self {
+        let consolidated = consolidated
+            .into_iter()
+            .map(|(k, v)| (k.trim_matches('/').to_string(), ZarrsBytes::from(v)))
+            .collect();
+        Self {
+            inner,
+            consolidated,
+        }
+    }
+}
+
+#[inline]
+fn to_storage_err(err: DggsStreamError) -> StorageError {
+    StorageError::Other(err.to_string())
+}
+
+impl ReadableStorageTraits for ZarrsStoreAdapter {
+    fn get(&self, key: &StoreKey) -> std::result::Result<MaybeBytes, StorageError> {
+        let k = key.as_str().trim_matches('/');
+        if let Some(bytes) = self.consolidated.get(k) {
+            return Ok(Some(bytes.clone()));
+        }
+        if k.is_empty() {
+            return Ok(None);
+        }
+        self.inner
+            .get(k)
+            .map(|opt| opt.map(ZarrsBytes::from))
+            .map_err(to_storage_err)
+    }
+
+    fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> std::result::Result<MaybeBytesIterator<'a>, StorageError> {
+        let k = key.as_str().trim_matches('/');
+        if let Some(data) = self.consolidated.get(k).cloned() {
+            let out = Box::new(byte_ranges.map(move |byte_range| {
+                let total = data.len() as u64;
+                let invalid = match byte_range {
+                    ByteRange::FromStart(offset, len) => offset + len.unwrap_or(0) > total,
+                    ByteRange::Suffix(len) => len > total,
+                };
+                if invalid {
+                    return Err(InvalidByteRangeError::new(byte_range, total).into());
+                }
+                let range = byte_range.to_range_usize(total);
+                Ok(data.slice(range))
+            }));
+            return Ok(Some(out));
+        }
+        if k.is_empty() {
+            return Ok(None);
+        }
+        let Some(total) = self.inner.size_key(k).map_err(to_storage_err)? else {
+            return Ok(None);
+        };
+        let key_owned = k.to_string();
+        let inner = Arc::clone(&self.inner);
+        let out = Box::new(byte_ranges.map(move |byte_range| {
+            let valid = match byte_range {
+                ByteRange::FromStart(offset, len) => offset
+                    .checked_add(len.unwrap_or(0))
+                    .is_some_and(|end| end <= total),
+                ByteRange::Suffix(len) => len <= total,
+            };
+            if !valid {
+                return Err(InvalidByteRangeError::new(byte_range, total).into());
+            }
+            let start = byte_range.start(total);
+            let len_u64 = byte_range.length(total);
+            if len_u64 == 0 {
+                return Ok(ZarrsBytes::new());
+            }
+            let len = usize::try_from(len_u64)
+                .map_err(|_| StorageError::Other("byte range exceeds usize".into()))?;
+            let bytes = inner
+                .get_partial(&key_owned, start, Some(len))
+                .map_err(to_storage_err)?
+                .ok_or_else(|| StorageError::Other(format!("key '{key_owned}' disappeared")))?;
+            Ok(ZarrsBytes::from(bytes))
+        }));
+        Ok(Some(out))
+    }
+
+    fn size_key(&self, key: &StoreKey) -> std::result::Result<Option<u64>, StorageError> {
+        let k = key.as_str().trim_matches('/');
+        if let Some(bytes) = self.consolidated.get(k) {
+            return Ok(Some(bytes.len() as u64));
+        }
+        if k.is_empty() {
+            return Ok(None);
+        }
+        self.inner.size_key(k).map_err(to_storage_err)
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        self.inner.supports_get_partial()
     }
 }
 
@@ -659,5 +1035,37 @@ mod tests {
         assert_eq!(kstore.get("inline_b64").unwrap().unwrap(), vec![1, 2, 3, 4]);
         assert_eq!(kstore.get("t2m/0.0").unwrap().unwrap(), payload_bytes);
         assert!(kstore.get("t2m/0.1").unwrap().is_none());
+
+        // Partial reads via ZarrsStoreAdapter (FromStart, Suffix, consolidated, and missing keys).
+        let mut cons = HashMap::new();
+        cons.insert("cons.json".to_string(), br#"{"ok":true}"#.to_vec());
+        let adapter = ZarrsStoreAdapter::new(Arc::clone(&kstore), cons);
+        assert!(adapter.supports_get_partial());
+        assert_eq!(
+            adapter
+                .size_key(&StoreKey::new("t2m/0.0").unwrap())
+                .unwrap(),
+            Some(16)
+        );
+        assert!(adapter
+            .size_key(&StoreKey::new("t2m/0.1").unwrap())
+            .unwrap()
+            .is_none());
+        let parts: Vec<Vec<u8>> = adapter
+            .get_partial_many(
+                &StoreKey::new("t2m/0.0").unwrap(),
+                Box::new([ByteRange::FromStart(4, Some(4)), ByteRange::Suffix(4)].into_iter()),
+            )
+            .unwrap()
+            .unwrap()
+            .map(|r| r.unwrap().to_vec())
+            .collect();
+        assert_eq!(parts[0], payload_bytes[4..8]);
+        assert_eq!(parts[1], payload_bytes[12..16]);
+        let cons_slice = adapter
+            .get_partial(&StoreKey::new("cons.json").unwrap(), ByteRange::Suffix(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cons_slice.as_ref(), b"true}");
     }
 }

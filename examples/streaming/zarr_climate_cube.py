@@ -1,6 +1,6 @@
 """Zarr v2/v3, Kerchunk v1, and Rotated-Pole Climate Cube Worked Example.
 
-Demonstrates pure-Rust Zarr ingestion without `zarr`, `xarray`, or NetCDF/HDF5 C deps:
+Demonstrates `zarrs`-backed Zarr ingestion without `zarr`, `xarray`, or NetCDF/HDF5 C deps:
 1. Zarr v2 time-major cube (`chunks=(1, 8, 12)`), south-up `lat`, CF `scale_factor`/`add_offset`,
    and CF `days since 2025-01-01` time coordinates -> UTC timestamps.
 2. Zarr v3 space-major cube (`chunks=(12, 8, 12)`) showing `traversal="space_major"` reading
@@ -160,6 +160,7 @@ def _write_climate_v3(
                     "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [len(vals)]}},
                     "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
                     "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                    "fill_value": "NaN",
                     "dimension_names": [name],
                     "attributes": attrs,
                 }
