@@ -90,6 +90,7 @@ fn print_help() {
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
+          dggs-stream-cli zarr <store|kerchunk.json> [options]  Aggregate Zarr climate/weather cubes\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
           dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out>  Transcode H3-indexed Parquet to PMTiles v3\n  \
@@ -190,6 +191,15 @@ fn print_help() {
           --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
           --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
           dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\
+        Zarr & Kerchunk climate cubes (`zarr`):\n  \
+          -v, --variable <NAME>      Variable to scan (default: auto if single >=2D array)\n  \
+          --time-agg <none|mean|min|max|sum|pool>  Fold across time or emit long rows\n  \
+          --traversal <auto|time_major|space_major>  Chunk traversal strategy\n  \
+          --time-slice <START:END>   Select 0-based time steps [START, END)\n  \
+          --sel <DIM=IDX>            Select index on an extra dimension (e.g. level=0)\n  \
+          --ground-area, --mass-preserve, --transfer, --interpolation, --crs, --bbox,\n  \
+          -r, --grid, --format, -o   As for raster scans (auto resolution supported)\n\n  \
+          dggs-stream-cli zarr era5.zarr -v t2m -r auto --time-agg mean\n\n\
         Partitioned scans (shell fan-out; plan and scan with the same --crs and --bbox):\n  \
           plan --target-chunks <N>       TIFF tiles/strips per partition (default: 256)\n  \
           ipc --partition <SPEC|@FILE>   Scan one partition (adds a partial_state column)\n  \
@@ -256,6 +266,8 @@ fn main() {
         }),
         "polyfill" => dggs_stream_cli::polyfill::parse_args(rest)
             .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
+        "zarr" => dggs_stream_cli::zarr::parse_args(rest)
+            .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::zarr::run(&opts, w))),
         "points" | "point-shares" | "geometries" => {
             use dggs_stream_cli::points::{parse_args, run, PointCommand};
             let command = match subcmd {

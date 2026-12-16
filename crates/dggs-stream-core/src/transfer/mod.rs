@@ -490,10 +490,11 @@ fn categorical_needs_exact_i64(mosaic: &MosaicReader, config: &MultiResolutionCo
         return true;
     }
     mosaic.tiles.iter().any(|tile| {
-        tile.reader.chunk_info.as_ref().is_some_and(|info| {
-            info.bits_per_sample >= 64
-                && matches!(info.sample_format, SampleFormat::Uint | SampleFormat::Int)
-        })
+        tile.reader
+            .sample_format_and_bits()
+            .is_some_and(|(fmt, bits)| {
+                bits >= 64 && matches!(fmt, SampleFormat::Uint | SampleFormat::Int)
+            })
     })
 }
 

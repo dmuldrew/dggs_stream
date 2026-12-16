@@ -1,0 +1,2310 @@
+//! Streaming DGGS aggregation of Zarr cubes with optional time axis, time-major and
+//! space-major traversal, temporal folding, and Kerchunk / rotated-pole support.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use tiff::decoder::DecodingResult;
+use tiff::tags::SampleFormat;
+
+use super::codecs::{
+    chunk_strides, decode_chunk_bytes, fill_decoding_result, pack_elements_into_decoding_result,
+    Endianness, ZarrDType,
+};
+use super::metadata::{TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
+use super::store::ZarrStore;
+use crate::aggregator::accumulator::ContinuousAccumulator;
+use crate::aggregator::multi_horizon::multiband::{Bands, MultiBandRecord, MultiBandStreamer};
+use crate::aggregator::multi_horizon::{
+    MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
+};
+use crate::aggregator::output_policy::{ContinuousStats, OutputPolicy};
+use crate::columnar::ground_area::{
+    categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
+};
+use crate::columnar::{
+    ArrowDataType, CategoricalBatchReader, CategoricalFormat, ColumnArray, ColumnField,
+    ColumnSchema, ContinuousBatchReader, RecordBatch,
+};
+use crate::encoding::fast_hex_string;
+use crate::error::{DggsStreamError, Result};
+use crate::grid::GridKind;
+use crate::kind::{infer_kind, KindSpec, RasterKind};
+use crate::raster::mosaic::MosaicReader;
+use crate::raster::{
+    ChunkLayout, ExternalChunkSource, GeoTiffMetadata, GeoTiffStreamReader, RasterChunk,
+};
+use crate::resolution::ResolutionSpec;
+use crate::transfer::TransferMode;
+
+const MAX_SPACE_MAJOR_BANDS: usize = 256;
+
+/// Traversal strategy across chunks of a Zarr cube with a time axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZarrTraversal {
+    /// Use `SpaceMajor` when >1 time step is scanned and `chunk_t > 1`, else `TimeMajor`.
+    #[default]
+    Auto,
+    /// One spatial scan per time step; emits cells per step with minimal memory.
+    TimeMajor,
+    /// Process time-chunk bands via multi-band scanning so each Zarr chunk is read once.
+    SpaceMajor,
+}
+
+impl ZarrTraversal {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "auto" => Ok(Self::Auto),
+            "time_major" | "time" => Ok(Self::TimeMajor),
+            "space_major" | "space" => Ok(Self::SpaceMajor),
+            other => Err(DggsStreamError::InvalidParameter(format!(
+                "Invalid traversal '{other}': expected 'auto', 'time_major', or 'space_major'"
+            ))),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::TimeMajor => "time_major",
+            Self::SpaceMajor => "space_major",
+        }
+    }
+}
+
+/// Optional temporal aggregation across selected time steps of a Zarr cube.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeAgg {
+    /// Emit long `(cell, resolution, time, ...)` rows without folding across time.
+    #[default]
+    None,
+    /// Per-cell arithmetic mean of each step's cell statistic (`sum` if `mass_preserve`).
+    Mean,
+    /// Per-cell minimum across time steps.
+    Min,
+    /// Per-cell maximum across time steps.
+    Max,
+    /// Per-cell sum across time steps.
+    Sum,
+    /// Pool all samples across time into one [`ContinuousAccumulator`] per `(cell, resolution)`.
+    Pool,
+}
+
+impl TimeAgg {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "mean" => Ok(Self::Mean),
+            "min" => Ok(Self::Min),
+            "max" => Ok(Self::Max),
+            "sum" => Ok(Self::Sum),
+            "pool" => Ok(Self::Pool),
+            other => Err(DggsStreamError::InvalidParameter(format!(
+                "Invalid time_agg '{other}': expected 'none', 'mean', 'min', 'max', 'sum', or 'pool'"
+            ))),
+        }
+    }
+
+    pub const fn is_fold(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Atomic counter tracking physical Zarr chunks read from the backing store.
+#[derive(Debug, Default)]
+pub struct ZarrChunkCounter {
+    chunks_read: AtomicU64,
+}
+
+impl ZarrChunkCounter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn inc(&self) {
+        self.chunks_read.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn count(&self) -> u64 {
+        self.chunks_read.load(Ordering::Relaxed)
+    }
+}
+
+/// Full configuration for a [`ZarrBatchReader`] scan.
+#[derive(Clone)]
+pub struct ZarrScanConfig {
+    pub raster: MultiResolutionConfig,
+    /// Continuous vs categorical interpretation (`Auto` by default).
+    pub kind: KindSpec,
+    /// If `Some`, resolved against the opened Zarr cube before streaming.
+    pub res_spec: Option<ResolutionSpec>,
+    pub ground_area: bool,
+    pub time_agg: TimeAgg,
+    pub traversal: ZarrTraversal,
+    /// Optional 0-based `[start, end)` time index range.
+    pub time_range: Option<(usize, usize)>,
+    pub batch_size: usize,
+}
+
+impl Default for ZarrScanConfig {
+    fn default() -> Self {
+        Self {
+            raster: MultiResolutionConfig::single(5),
+            kind: KindSpec::Auto,
+            res_spec: Some(ResolutionSpec::AUTO),
+            ground_area: false,
+            time_agg: TimeAgg::None,
+            traversal: ZarrTraversal::Auto,
+            time_range: None,
+            batch_size: 65_536,
+        }
+    }
+}
+
+/// Runtime telemetry reported for a Zarr scan.
+#[derive(Debug, Clone)]
+pub struct ZarrScanStats {
+    pub chunks_read: u64,
+    pub time_steps: usize,
+    pub traversal_used: ZarrTraversal,
+    pub resolved_transfer: String,
+    pub is_utc_timestamp: bool,
+    pub resolutions: Vec<u8>,
+}
+
+type DecodedSlot = Arc<OnceLock<std::result::Result<Option<Arc<Vec<u8>>>, String>>>;
+
+struct CacheState {
+    capacity: usize,
+    entries: HashMap<Vec<usize>, DecodedSlot>,
+    order: VecDeque<Vec<usize>>,
+}
+
+/// Thread-safe bounded LRU chunk cache with single-flight deduplication per Zarr chunk key.
+struct DecodedZarrChunkCache {
+    store: Arc<dyn ZarrStore>,
+    array: ZarrArrayMeta,
+    counter: Arc<ZarrChunkCounter>,
+    state: Mutex<CacheState>,
+}
+
+impl DecodedZarrChunkCache {
+    fn new(
+        store: Arc<dyn ZarrStore>,
+        array: ZarrArrayMeta,
+        counter: Arc<ZarrChunkCounter>,
+        capacity: usize,
+    ) -> Self {
+        Self {
+            store,
+            array,
+            counter,
+            state: Mutex::new(CacheState {
+                capacity: capacity.max(8),
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+        }
+    }
+
+    fn get_chunk(&self, coords: &[usize]) -> Result<Option<Arc<Vec<u8>>>> {
+        let key_vec = coords.to_vec();
+        let slot = {
+            let mut st = self.state.lock().map_err(|_| {
+                DggsStreamError::StreamFailed("Zarr chunk cache lock poisoned".into())
+            })?;
+            if let Some(existing) = st.entries.get(&key_vec) {
+                Arc::clone(existing)
+            } else {
+                let slot: DecodedSlot = Arc::new(OnceLock::new());
+                if st.entries.len() >= st.capacity {
+                    while let Some(old) = st.order.pop_front() {
+                        if st.entries.remove(&old).is_some() {
+                            break;
+                        }
+                    }
+                }
+                st.entries.insert(key_vec.clone(), Arc::clone(&slot));
+                st.order.push_back(key_vec);
+                slot
+            }
+        };
+
+        let res = slot.get_or_init(|| {
+            let chunk_key = self.array.chunk_key(coords);
+            match self.store.get(&chunk_key) {
+                Ok(Some(raw)) => {
+                    self.counter.inc();
+                    let expected = self.array.chunk_raw_byte_len();
+                    match decode_chunk_bytes(&raw, &self.array.codecs, expected) {
+                        Ok(dec) => Ok(Some(Arc::new(dec))),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+
+        match res {
+            Ok(Some(bytes)) => Ok(Some(Arc::clone(bytes))),
+            Ok(None) => Ok(None),
+            Err(msg) => Err(DggsStreamError::InvalidMetadata(msg.clone())),
+        }
+    }
+}
+
+fn build_spatial_layout(cube: &ZarrCubeMetadata) -> ChunkLayout {
+    let cx = cube.array.chunks[cube.axes.x_axis].max(1) as u32;
+    let cy = cube.array.chunks[cube.axes.y_axis].max(1) as u32;
+    ChunkLayout::new_tiled(cube.width, cube.height, cx, cy)
+}
+
+fn build_geo_metadata(
+    cube: &ZarrCubeMetadata,
+    samples_per_pixel: u16,
+    scale_offset: bool,
+) -> GeoTiffMetadata {
+    let scaling = if scale_offset && !cube.scaling.is_identity() {
+        vec![cube.scaling; samples_per_pixel.max(1) as usize]
+    } else {
+        Vec::new()
+    };
+    GeoTiffMetadata::from_external(
+        cube.width,
+        cube.height,
+        cube.geotransform,
+        cube.nodata,
+        cube.epsg,
+        cube.proj_string.clone(),
+        samples_per_pixel,
+        scaling,
+        None,
+    )
+}
+
+fn build_chunk_reader(
+    cube: &ZarrCubeMetadata,
+    samples_per_pixel: u16,
+    scale_offset: bool,
+    backend: Arc<dyn ExternalChunkSource>,
+) -> GeoTiffStreamReader {
+    let meta = build_geo_metadata(cube, samples_per_pixel, scale_offset);
+    let layout = build_spatial_layout(cube);
+    let label = PathBuf::from(format!("{}::{}", cube.store.label(), cube.variable_name));
+    GeoTiffStreamReader::from_external(label, meta, layout, backend)
+}
+
+/// [`ExternalChunkSource`] serving a single time step (or 2D slice) as `samples_per_pixel = 1`.
+struct ZarrSliceBackend {
+    cube: Arc<ZarrCubeMetadata>,
+    cache: Arc<DecodedZarrChunkCache>,
+    time_idx: Option<usize>,
+}
+
+impl ZarrSliceBackend {
+    fn coords_for(&self, t_chunk: usize, yc: usize, xc: usize) -> Vec<usize> {
+        let mut coords = vec![0usize; self.cube.array.shape.len()];
+        coords[self.cube.axes.y_axis] = yc;
+        coords[self.cube.axes.x_axis] = xc;
+        if let Some(t_ax) = self.cube.axes.time_axis {
+            coords[t_ax] = t_chunk;
+        }
+        for &(ax, idx) in &self.cube.axes.fixed_axes {
+            coords[ax] = idx / self.cube.array.chunks[ax].max(1);
+        }
+        coords
+    }
+
+    fn fill_missing_bytes(&self) -> Vec<u8> {
+        let fv = self
+            .cube
+            .nodata
+            .unwrap_or(match self.cube.array.dtype.scalar {
+                super::codecs::ScalarType::F32 | super::codecs::ScalarType::F64 => f64::NAN,
+                _ => 0.0,
+            });
+        let dr = fill_decoding_result(1, self.cube.array.dtype, Some(fv), None);
+        raw_element_bytes(&dr, self.cube.array.dtype)
+    }
+}
+
+impl ExternalChunkSource for ZarrSliceBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let arr = &self.cube.array;
+        let ax = &self.cube.axes;
+        let cy = arr.chunks[ax.y_axis].max(1);
+        let cx = arr.chunks[ax.x_axis].max(1);
+        let strides = chunk_strides(&arr.chunks, &arr.storage_order);
+
+        let (t_chunk, t_base) = match (ax.time_axis, self.time_idx) {
+            (Some(t_ax), Some(t_abs)) => {
+                let ct = arr.chunks[t_ax].max(1);
+                (t_abs / ct, (t_abs % ct) * strides[t_ax])
+            }
+            _ => (0, 0),
+        };
+        let mut fixed_base = t_base;
+        for &(f_ax, f_idx) in &ax.fixed_axes {
+            let cf = arr.chunks[f_ax].max(1);
+            fixed_base += (f_idx % cf) * strides[f_ax];
+        }
+
+        let xc = bounds.col_offset as usize / cx;
+        let x_local_start = bounds.col_offset as usize % cx;
+        let w = bounds.width as usize;
+        let h = bounds.height as usize;
+        let img_h = self.cube.height as usize;
+
+        if h == 0 || w == 0 {
+            return Ok(fill_decoding_result(
+                0,
+                arr.dtype,
+                self.cube.nodata,
+                target_buffer,
+            ));
+        }
+
+        let z_y_first = if self.cube.flip_y {
+            img_h - 1 - bounds.row_offset as usize
+        } else {
+            bounds.row_offset as usize
+        };
+        let z_y_last = if self.cube.flip_y {
+            img_h - (bounds.row_offset as usize + h)
+        } else {
+            bounds.row_offset as usize + h - 1
+        };
+        let yc_min = z_y_first.min(z_y_last) / cy;
+        let yc_max = z_y_first.max(z_y_last) / cy;
+
+        let total = w * h;
+        if yc_min == yc_max {
+            let coords = self.coords_for(t_chunk, yc_min, xc);
+            let Some(chunk_bytes) = self.cache.get_chunk(&coords)? else {
+                return Ok(fill_decoding_result(
+                    total,
+                    arr.dtype,
+                    self.cube.nodata,
+                    target_buffer,
+                ));
+            };
+            let mut offsets = Vec::with_capacity(total);
+            for r in 0..h {
+                let r_north = bounds.row_offset as usize + r;
+                let zy = if self.cube.flip_y {
+                    img_h - 1 - r_north
+                } else {
+                    r_north
+                };
+                let y_local = zy % cy;
+                let row_base = fixed_base + y_local * strides[ax.y_axis];
+                for c in 0..w {
+                    offsets.push(row_base + (x_local_start + c) * strides[ax.x_axis]);
+                }
+            }
+            return Ok(pack_elements_into_decoding_result(
+                &chunk_bytes,
+                arr.dtype,
+                &offsets,
+                target_buffer,
+            ));
+        }
+
+        // South-up boundary rows spanning two adjacent Zarr y-chunks: stitch rows in order.
+        let bw = arr.dtype.scalar.byte_width();
+        let fill_bytes = self.fill_missing_bytes();
+        let mut raw_window = vec![0u8; total * bw];
+        let mut cached_two: [(usize, Option<Arc<Vec<u8>>>); 2] = [(yc_min, None), (yc_max, None)];
+        for (yc, slot) in &mut cached_two {
+            let coords = self.coords_for(t_chunk, *yc, xc);
+            *slot = self.cache.get_chunk(&coords)?;
+        }
+        for r in 0..h {
+            let r_north = bounds.row_offset as usize + r;
+            let zy = img_h - 1 - r_north;
+            let yc = zy / cy;
+            let y_local = zy % cy;
+            let chunk_opt = if yc == yc_min {
+                cached_two[0].1.as_deref()
+            } else {
+                cached_two[1].1.as_deref()
+            };
+            for c in 0..w {
+                let dst = (r * w + c) * bw;
+                if let Some(bytes) = chunk_opt {
+                    let elem = fixed_base
+                        + y_local * strides[ax.y_axis]
+                        + (x_local_start + c) * strides[ax.x_axis];
+                    let src = elem * bw;
+                    raw_window[dst..dst + bw].copy_from_slice(&bytes[src..src + bw]);
+                } else {
+                    raw_window[dst..dst + bw].copy_from_slice(&fill_bytes);
+                }
+            }
+        }
+        let sequential: Vec<usize> = (0..total).collect();
+        Ok(pack_elements_into_decoding_result(
+            &raw_window,
+            arr.dtype,
+            &sequential,
+            target_buffer,
+        ))
+    }
+
+    fn sample_format(&self) -> SampleFormat {
+        self.cube.array.dtype.scalar.sample_format()
+    }
+
+    fn bits_per_sample(&self) -> u8 {
+        self.cube.array.dtype.scalar.bits_per_sample()
+    }
+
+    fn is_remote(&self) -> bool {
+        self.cube.store.is_remote()
+    }
+}
+
+/// [`ExternalChunkSource`] packing a contiguous window of time steps `[t_start..t_end)` inside
+/// ONE Zarr time chunk as interleaved bands `(row, col, t_rel)` for [`MultiBandStreamer`].
+struct ZarrTimeChunkBackend {
+    cube: Arc<ZarrCubeMetadata>,
+    cache: Arc<DecodedZarrChunkCache>,
+    t_chunk: usize,
+    t_local_start: usize,
+    t_len: usize,
+}
+
+impl ExternalChunkSource for ZarrTimeChunkBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let arr = &self.cube.array;
+        let ax = &self.cube.axes;
+        let t_ax = ax.time_axis.expect("space-major requires time axis");
+        let cy = arr.chunks[ax.y_axis].max(1);
+        let cx = arr.chunks[ax.x_axis].max(1);
+        let strides = chunk_strides(&arr.chunks, &arr.storage_order);
+
+        let mut fixed_base = 0usize;
+        for &(f_ax, f_idx) in &ax.fixed_axes {
+            let cf = arr.chunks[f_ax].max(1);
+            fixed_base += (f_idx % cf) * strides[f_ax];
+        }
+
+        let xc = bounds.col_offset as usize / cx;
+        let x_local_start = bounds.col_offset as usize % cx;
+        let w = bounds.width as usize;
+        let h = bounds.height as usize;
+        let img_h = self.cube.height as usize;
+        let total = w * h * self.t_len;
+        if total == 0 {
+            return Ok(fill_decoding_result(
+                0,
+                arr.dtype,
+                self.cube.nodata,
+                target_buffer,
+            ));
+        }
+
+        let z_y_first = if self.cube.flip_y {
+            img_h - 1 - bounds.row_offset as usize
+        } else {
+            bounds.row_offset as usize
+        };
+        let z_y_last = if self.cube.flip_y {
+            img_h - (bounds.row_offset as usize + h)
+        } else {
+            bounds.row_offset as usize + h - 1
+        };
+        let yc_min = z_y_first.min(z_y_last) / cy;
+        let yc_max = z_y_first.max(z_y_last) / cy;
+
+        let make_coords = |yc: usize| -> Vec<usize> {
+            let mut coords = vec![0usize; arr.shape.len()];
+            coords[ax.y_axis] = yc;
+            coords[ax.x_axis] = xc;
+            coords[t_ax] = self.t_chunk;
+            for &(f_ax, f_idx) in &ax.fixed_axes {
+                coords[f_ax] = f_idx / arr.chunks[f_ax].max(1);
+            }
+            coords
+        };
+
+        if yc_min == yc_max {
+            let Some(chunk_bytes) = self.cache.get_chunk(&make_coords(yc_min))? else {
+                return Ok(fill_decoding_result(
+                    total,
+                    arr.dtype,
+                    self.cube.nodata,
+                    target_buffer,
+                ));
+            };
+            let mut offsets = Vec::with_capacity(total);
+            for r in 0..h {
+                let r_north = bounds.row_offset as usize + r;
+                let zy = if self.cube.flip_y {
+                    img_h - 1 - r_north
+                } else {
+                    r_north
+                };
+                let y_local = zy % cy;
+                let row_base = fixed_base + y_local * strides[ax.y_axis];
+                for c in 0..w {
+                    let pix_base = row_base + (x_local_start + c) * strides[ax.x_axis];
+                    for dt in 0..self.t_len {
+                        offsets.push(pix_base + (self.t_local_start + dt) * strides[t_ax]);
+                    }
+                }
+            }
+            return Ok(pack_elements_into_decoding_result(
+                &chunk_bytes,
+                arr.dtype,
+                &offsets,
+                target_buffer,
+            ));
+        }
+
+        // South-up boundary spanning two Zarr y-chunks: stitch row-by-row.
+        let bw = arr.dtype.scalar.byte_width();
+        let fill_dr = fill_decoding_result(1, arr.dtype, self.cube.nodata, None);
+        let fill_bytes = raw_element_bytes(&fill_dr, arr.dtype);
+        let c0 = self.cache.get_chunk(&make_coords(yc_min))?;
+        let c1 = self.cache.get_chunk(&make_coords(yc_max))?;
+        let mut raw_window = vec![0u8; total * bw];
+        for r in 0..h {
+            let r_north = bounds.row_offset as usize + r;
+            let zy = img_h - 1 - r_north;
+            let yc = zy / cy;
+            let y_local = zy % cy;
+            let chunk_opt = if yc == yc_min {
+                c0.as_deref()
+            } else {
+                c1.as_deref()
+            };
+            for c in 0..w {
+                for dt in 0..self.t_len {
+                    let dst = ((r * w + c) * self.t_len + dt) * bw;
+                    if let Some(bytes) = chunk_opt {
+                        let elem = fixed_base
+                            + y_local * strides[ax.y_axis]
+                            + (x_local_start + c) * strides[ax.x_axis]
+                            + (self.t_local_start + dt) * strides[t_ax];
+                        let src = elem * bw;
+                        raw_window[dst..dst + bw].copy_from_slice(&bytes[src..src + bw]);
+                    } else {
+                        raw_window[dst..dst + bw].copy_from_slice(&fill_bytes);
+                    }
+                }
+            }
+        }
+        let sequential: Vec<usize> = (0..total).collect();
+        Ok(pack_elements_into_decoding_result(
+            &raw_window,
+            arr.dtype,
+            &sequential,
+            target_buffer,
+        ))
+    }
+
+    fn sample_format(&self) -> SampleFormat {
+        self.cube.array.dtype.scalar.sample_format()
+    }
+
+    fn bits_per_sample(&self) -> u8 {
+        self.cube.array.dtype.scalar.bits_per_sample()
+    }
+
+    fn is_remote(&self) -> bool {
+        self.cube.store.is_remote()
+    }
+}
+
+fn raw_element_bytes(dr: &DecodingResult, dtype: ZarrDType) -> Vec<u8> {
+    let bw = dtype.scalar.byte_width();
+    let mut out = vec![0u8; bw];
+    match (dr, dtype.endian) {
+        (DecodingResult::U8(v), _) => out[0] = v[0],
+        (DecodingResult::I8(v), _) => out[0] = v[0] as u8,
+        (DecodingResult::U16(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::U16(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::I16(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::I16(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::U32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::U32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::I32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::I32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::F32(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::F32(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::F64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::F64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::U64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::U64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::I64(v), Endianness::Little) => out.copy_from_slice(&v[0].to_le_bytes()),
+        (DecodingResult::I64(v), Endianness::Big) => out.copy_from_slice(&v[0].to_be_bytes()),
+        (DecodingResult::F16(_), _) => {}
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct ScalarTimeFold {
+    value: f64,
+    count: u64,
+}
+
+impl ScalarTimeFold {
+    fn from_first(x: f64) -> Self {
+        Self { value: x, count: 1 }
+    }
+
+    fn update(&mut self, agg: TimeAgg, x: f64) {
+        self.count += 1;
+        match agg {
+            TimeAgg::Mean | TimeAgg::Sum => self.value += x,
+            TimeAgg::Min => self.value = self.value.min(x),
+            TimeAgg::Max => self.value = self.value.max(x),
+            TimeAgg::None | TimeAgg::Pool => {}
+        }
+    }
+
+    fn finalize(self, agg: TimeAgg) -> f64 {
+        match agg {
+            TimeAgg::Mean => self.value / (self.count.max(1) as f64),
+            TimeAgg::Min | TimeAgg::Max | TimeAgg::Sum | TimeAgg::None | TimeAgg::Pool => {
+                self.value
+            }
+        }
+    }
+}
+
+fn long_continuous_schema(
+    grid: GridKind,
+    policy: &OutputPolicy,
+    ground_area: bool,
+) -> ColumnSchema {
+    if ground_area {
+        ColumnSchema::new(vec![
+            ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+            ColumnField::new("resolution", ArrowDataType::UInt8, false),
+            ColumnField::new("time", ArrowDataType::Int64, false),
+            ColumnField::new("pixel_count", ArrowDataType::Float64, false),
+            ColumnField::new("retained_area_m2", ArrowDataType::Float64, false),
+            ColumnField::new("area_weighted_sum", ArrowDataType::Float64, false),
+            ColumnField::new("area_weighted_mean", ArrowDataType::Float64, false),
+            ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
+        ])
+    } else {
+        ColumnSchema::new(vec![
+            ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+            ColumnField::new("resolution", ArrowDataType::UInt8, false),
+            ColumnField::new("time", ArrowDataType::Int64, false),
+            ColumnField::new("count", ArrowDataType::Float64, false),
+            ColumnField::new("sum", ArrowDataType::Float64, false),
+            ColumnField::new("mean", ArrowDataType::Float64, false),
+            ColumnField::new("stddev", ArrowDataType::Float64, true),
+            ColumnField::new("min", ArrowDataType::Float64, false),
+            ColumnField::new("max", ArrowDataType::Float64, false),
+            ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
+        ])
+        .with_output_policy(policy)
+    }
+}
+
+fn fold_scalar_schema(grid: GridKind) -> ColumnSchema {
+    ColumnSchema::new(vec![
+        ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
+        ColumnField::new("resolution", ArrowDataType::UInt8, false),
+        ColumnField::new("value", ArrowDataType::Float64, false),
+        ColumnField::new("time_count", ArrowDataType::UInt64, false),
+        ColumnField::new(grid.hex_column_name(), ArrowDataType::Utf8, false),
+    ])
+}
+
+#[derive(Clone)]
+struct LongContRow {
+    res: u8,
+    cell: u64,
+    time: i64,
+    acc: ContinuousAccumulator,
+}
+
+enum ScanDriver {
+    DirectContinuous(Box<ContinuousBatchReader>),
+    DirectCategorical(Box<CategoricalBatchReader>),
+    DirectGroundArea(Box<GroundAreaBatchReader>),
+    LongTimeMajor {
+        step_cursor: usize,
+        active_cont: Option<Box<MultiScanHorizonStreamer>>,
+        active_area: Option<GroundAreaBatchReader>,
+        pending_cont: VecDeque<LongContRow>,
+    },
+    LongSpaceMajorBand {
+        band_cursor: usize,
+        bands: Vec<(usize, usize)>,
+        active_mb: Option<MultiBandStreamer>,
+        active_t_indices: Vec<usize>,
+        pending_cont: VecDeque<LongContRow>,
+    },
+    FoldAccumulate {
+        done: bool,
+        scalar_rows: Option<Vec<(u8, u64, f64, u64)>>,
+        pool_rows: Option<Vec<(u8, u64, ContinuousAccumulator)>>,
+        cursor: usize,
+    },
+    FoldSpaceMajorSingleBand {
+        streamer: Box<MultiBandStreamer>,
+        agg: TimeAgg,
+        use_sum: bool,
+        min_count: Option<f64>,
+        min_mean: Option<f64>,
+        max_mean: Option<f64>,
+    },
+}
+
+/// Open a Zarr store, inspect metadata, resolve resolution/traversal, and stream [`RecordBatch`]es.
+pub fn scan_zarr(
+    path_or_url: &str,
+    open_opts: &ZarrOpenOptions,
+    config: &ZarrScanConfig,
+) -> Result<ZarrBatchReader> {
+    ZarrBatchReader::open(path_or_url, open_opts, config)
+}
+
+/// Streaming [`Iterator<Item = Result<RecordBatch>>`] producing DGGS cells from a Zarr cube.
+pub struct ZarrBatchReader {
+    cube: Arc<ZarrCubeMetadata>,
+    cfg: ZarrScanConfig,
+    raster_cfg: MultiResolutionConfig,
+    policy: OutputPolicy,
+    counter: Arc<ZarrChunkCounter>,
+    time_indices: Vec<usize>,
+    time_axis: Option<TimeAxis>,
+    traversal_used: ZarrTraversal,
+    resolved_mode: TransferMode,
+    resolved_transfer: String,
+    schema: Arc<ColumnSchema>,
+    driver: ScanDriver,
+    finished: bool,
+}
+
+impl ZarrBatchReader {
+    /// Open a Zarr cube and prepare the streaming DGGS aggregation pipeline.
+    pub fn open(
+        path_or_url: &str,
+        open_opts: &ZarrOpenOptions,
+        config: &ZarrScanConfig,
+    ) -> Result<Self> {
+        let mut cube = ZarrCubeMetadata::open(path_or_url, open_opts)?;
+        if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
+            cube.nodata = config.raster.custom_nodata;
+        }
+        let cube = Arc::new(cube);
+        let counter = Arc::new(ZarrChunkCounter::new());
+
+        let mut raster_cfg = config.raster.clone();
+        raster_cfg.apply_scale_offset = open_opts.scale_offset;
+
+        // Lightweight single-step reader for auto resolution and transfer mode resolution.
+        let preview_cache = Arc::new(DecodedZarrChunkCache::new(
+            Arc::clone(&cube.store),
+            cube.array.clone(),
+            Arc::clone(&counter),
+            8,
+        ));
+        let preview_backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
+            cube: Arc::clone(&cube),
+            cache: preview_cache,
+            time_idx: cube.axes.time_axis.map(|_| 0),
+        });
+        let preview_reader =
+            build_chunk_reader(&cube, 1, raster_cfg.apply_scale_offset, preview_backend);
+
+        let kind = match config.kind {
+            KindSpec::Continuous => RasterKind::Continuous,
+            KindSpec::Categorical => RasterKind::Categorical,
+            KindSpec::Auto => infer_kind(&preview_reader, 1)?,
+        };
+        let is_categorical = kind == RasterKind::Categorical;
+
+        let preview_mosaic = Arc::new(MosaicReader::from_single_reader(
+            preview_reader,
+            raster_cfg.bbox,
+            raster_cfg.custom_crs.as_deref(),
+        )?);
+        if let Some(ref spec) = config.res_spec {
+            raster_cfg.resolutions = spec.resolve(raster_cfg.grid, &preview_mosaic)?;
+        }
+        raster_cfg.validate()?;
+
+        let resolved_mode = if config.ground_area {
+            if is_categorical {
+                raster_cfg
+                    .transfer
+                    .resolve_for_ground_area_categorical(&preview_mosaic, &raster_cfg)
+            } else {
+                raster_cfg
+                    .transfer
+                    .resolve_for_ground_area(&preview_mosaic, &raster_cfg)
+            }
+        } else {
+            raster_cfg
+                .transfer
+                .resolve_for_mosaic(&preview_mosaic, &raster_cfg, is_categorical)
+        };
+        let resolved_transfer = format!("{resolved_mode:?}");
+
+        let time_axis = cube.time.clone();
+        let time_indices: Vec<usize> = match &time_axis {
+            None => {
+                if config.time_agg.is_fold() {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "time_agg requires a Zarr cube with a time dimension".into(),
+                    ));
+                }
+                Vec::new()
+            }
+            Some(tax) => {
+                let total = tax.values.len();
+                let (s, e) = config.time_range.unwrap_or((0, total));
+                if s >= e || e > total {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "Invalid time_slice [{s}, {e}) for time dimension of length {total}"
+                    )));
+                }
+                (s..e).collect()
+            }
+        };
+
+        let policy = raster_cfg.output_policy();
+        let batch_size = config.batch_size.max(1);
+
+        // 2D cube: hand off directly to existing single-step batch readers.
+        if time_indices.is_empty() {
+            let slice_cache = Arc::new(DecodedZarrChunkCache::new(
+                Arc::clone(&cube.store),
+                cube.array.clone(),
+                Arc::clone(&counter),
+                default_cache_cap(&raster_cfg),
+            ));
+            let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
+                cube: Arc::clone(&cube),
+                cache: slice_cache,
+                time_idx: None,
+            });
+            let reader = build_chunk_reader(&cube, 1, raster_cfg.apply_scale_offset, backend);
+            let mosaic = Arc::new(MosaicReader::from_single_reader(
+                reader,
+                raster_cfg.bbox,
+                raster_cfg.custom_crs.as_deref(),
+            )?);
+
+            let (schema, driver) = if config.ground_area {
+                let gschema = if is_categorical {
+                    categorical_ground_area_schema(raster_cfg.grid, false)
+                } else {
+                    ground_area_schema(raster_cfg.grid, false)
+                };
+                let proj: Vec<usize> = (0..gschema.fields.len()).collect();
+                let gr = if is_categorical {
+                    GroundAreaBatchReader::open_mosaic_categorical(
+                        mosaic,
+                        &raster_cfg,
+                        proj,
+                        batch_size,
+                        None,
+                    )?
+                } else {
+                    GroundAreaBatchReader::open_mosaic(mosaic, &raster_cfg, proj, batch_size, None)?
+                };
+                (gr.schema(), ScanDriver::DirectGroundArea(Box::new(gr)))
+            } else if is_categorical {
+                let streamer = MultiCategoricalHorizonStreamer::new_mosaic(mosaic, &raster_cfg)?;
+                let cr = CategoricalBatchReader::from_streamer(
+                    streamer,
+                    CategoricalFormat::Wide,
+                    None,
+                    batch_size,
+                    None,
+                )?;
+                (cr.schema(), ScanDriver::DirectCategorical(Box::new(cr)))
+            } else {
+                let streamer = MultiScanHorizonStreamer::new_mosaic(mosaic, &raster_cfg)?;
+                let cr = ContinuousBatchReader::from_streamer(
+                    streamer,
+                    raster_cfg.quantiles.clone(),
+                    None,
+                    batch_size,
+                    None,
+                )?;
+                (cr.schema(), ScanDriver::DirectContinuous(Box::new(cr)))
+            };
+
+            return Ok(Self {
+                cube,
+                cfg: config.clone(),
+                raster_cfg,
+                policy,
+                counter,
+                time_indices,
+                time_axis,
+                traversal_used: ZarrTraversal::TimeMajor,
+                resolved_mode,
+                resolved_transfer,
+                schema,
+                driver,
+                finished: false,
+            });
+        }
+
+        if is_categorical {
+            return Err(DggsStreamError::InvalidParameter(
+                "3D+ temporal Zarr cubes currently support continuous variables (kind='continuous')".into(),
+            ));
+        }
+
+        let t_axis = cube.axes.time_axis.expect("time_axis exists");
+        let chunk_t = cube.array.chunks[t_axis].max(1);
+        let traversal_used = match config.traversal {
+            ZarrTraversal::Auto => {
+                if time_indices.len() > 1 && chunk_t > 1 {
+                    ZarrTraversal::SpaceMajor
+                } else {
+                    ZarrTraversal::TimeMajor
+                }
+            }
+            explicit => explicit,
+        };
+
+        let can_multiband_space_major = traversal_used == ZarrTraversal::SpaceMajor
+            && !config.ground_area
+            && !matches!(resolved_mode, TransferMode::Interpolate(_));
+
+        let bands = group_time_chunks(&time_indices, chunk_t);
+
+        let (schema, driver) = match config.time_agg {
+            TimeAgg::None => {
+                let s = Arc::new(long_continuous_schema(
+                    raster_cfg.grid,
+                    &policy,
+                    config.ground_area,
+                ));
+                let drv = if can_multiband_space_major {
+                    ScanDriver::LongSpaceMajorBand {
+                        band_cursor: 0,
+                        bands,
+                        active_mb: None,
+                        active_t_indices: Vec::new(),
+                        pending_cont: VecDeque::new(),
+                    }
+                } else {
+                    ScanDriver::LongTimeMajor {
+                        step_cursor: 0,
+                        active_cont: None,
+                        active_area: None,
+                        pending_cont: VecDeque::new(),
+                    }
+                };
+                (s, drv)
+            }
+            TimeAgg::Pool => {
+                let s = Arc::new(
+                    ColumnSchema::continuous_for(raster_cfg.grid, &[]).with_output_policy(&policy),
+                );
+                let drv = ScanDriver::FoldAccumulate {
+                    done: false,
+                    scalar_rows: None,
+                    pool_rows: None,
+                    cursor: 0,
+                };
+                (s, drv)
+            }
+            TimeAgg::Mean | TimeAgg::Min | TimeAgg::Max | TimeAgg::Sum => {
+                let s = Arc::new(fold_scalar_schema(raster_cfg.grid));
+                let drv = if can_multiband_space_major && bands.len() == 1 {
+                    let (t_start, len) = bands[0];
+                    let cache = Arc::new(DecodedZarrChunkCache::new(
+                        Arc::clone(&cube.store),
+                        cube.array.clone(),
+                        Arc::clone(&counter),
+                        default_cache_cap(&raster_cfg),
+                    ));
+                    let streamer =
+                        open_band_streamer(&cube, &raster_cfg, resolved_mode, cache, t_start, len)?;
+                    ScanDriver::FoldSpaceMajorSingleBand {
+                        streamer: Box::new(streamer),
+                        agg: config.time_agg,
+                        use_sum: matches!(
+                            resolved_mode,
+                            TransferMode::Overlay {
+                                mass_preserve: true,
+                                ..
+                            }
+                        ),
+                        min_count: raster_cfg.min_count,
+                        min_mean: raster_cfg.min_mean,
+                        max_mean: raster_cfg.max_mean,
+                    }
+                } else {
+                    ScanDriver::FoldAccumulate {
+                        done: false,
+                        scalar_rows: None,
+                        pool_rows: None,
+                        cursor: 0,
+                    }
+                };
+                (s, drv)
+            }
+        };
+
+        Ok(Self {
+            cube,
+            cfg: config.clone(),
+            raster_cfg,
+            policy,
+            counter,
+            time_indices,
+            time_axis,
+            traversal_used,
+            resolved_mode,
+            resolved_transfer,
+            schema,
+            driver,
+            finished: false,
+        })
+    }
+
+    pub fn schema(&self) -> Arc<ColumnSchema> {
+        Arc::clone(&self.schema)
+    }
+
+    pub fn stats(&self) -> ZarrScanStats {
+        ZarrScanStats {
+            chunks_read: self.counter.count(),
+            time_steps: self.time_indices.len(),
+            traversal_used: self.traversal_used,
+            resolved_transfer: self.resolved_transfer.clone(),
+            is_utc_timestamp: self.time_axis.as_ref().is_some_and(|t| t.is_utc_timestamp),
+            resolutions: self.raster_cfg.resolutions.clone(),
+        }
+    }
+}
+
+fn default_cache_cap(cfg: &MultiResolutionConfig) -> usize {
+    let w = cfg
+        .aggregation_workers
+        .unwrap_or(4)
+        .max(cfg.decode_workers)
+        .max(2);
+    (w * 8).clamp(32, 256)
+}
+
+/// Partition sorted `time_indices` into contiguous runs within ONE Zarr time chunk and `<= MAX_SPACE_MAJOR_BANDS`.
+fn group_time_chunks(time_indices: &[usize], chunk_t: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < time_indices.len() {
+        let start = time_indices[i];
+        let tc = start / chunk_t;
+        let mut len = 1usize;
+        while i + len < time_indices.len()
+            && len < MAX_SPACE_MAJOR_BANDS
+            && time_indices[i + len] == start + len
+            && time_indices[i + len] / chunk_t == tc
+        {
+            len += 1;
+        }
+        out.push((start, len));
+        i += len;
+    }
+    out
+}
+
+fn clean_multiband_config(
+    base: &MultiResolutionConfig,
+    resolved_transfer: TransferMode,
+) -> MultiResolutionConfig {
+    let mut cfg = base.clone();
+    cfg.transfer = resolved_transfer;
+    cfg.band = 1;
+    cfg.min_count = None;
+    cfg.min_mean = None;
+    cfg.max_mean = None;
+    cfg.min_majority_fraction = None;
+    cfg.spectral_formula = None;
+    cfg.partition = None;
+    cfg.histogram = None;
+    cfg.remapper = None;
+    cfg.quantiles.clear();
+    cfg
+}
+
+fn open_band_streamer(
+    cube: &Arc<ZarrCubeMetadata>,
+    raster_cfg: &MultiResolutionConfig,
+    resolved_mode: TransferMode,
+    cache: Arc<DecodedZarrChunkCache>,
+    t_start: usize,
+    t_len: usize,
+) -> Result<MultiBandStreamer> {
+    let t_ax = cube.axes.time_axis.expect("time axis required");
+    let ct = cube.array.chunks[t_ax].max(1);
+    let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrTimeChunkBackend {
+        cube: Arc::clone(cube),
+        cache,
+        t_chunk: t_start / ct,
+        t_local_start: t_start % ct,
+        t_len,
+    });
+    let reader = build_chunk_reader(cube, t_len as u16, raster_cfg.apply_scale_offset, backend);
+    let mb_cfg = clean_multiband_config(raster_cfg, resolved_mode);
+    MultiBandStreamer::new(reader, &mb_cfg, Bands::All)
+}
+
+fn passes_cont_filters(
+    acc: &ContinuousAccumulator,
+    policy: &OutputPolicy,
+    min_count: Option<f64>,
+    min_mean: Option<f64>,
+    max_mean: Option<f64>,
+) -> bool {
+    if acc.count == 0.0 && !policy.emits_nodata() {
+        return false;
+    }
+    if min_count.is_some_and(|mc| acc.count < mc) {
+        return false;
+    }
+    if acc.count > 0.0 {
+        let m = acc.mean();
+        if min_mean.is_some_and(|lo| m < lo) || max_mean.is_some_and(|hi| m > hi) {
+            return false;
+        }
+    }
+    true
+}
+
+impl Iterator for ZarrBatchReader {
+    type Item = Result<RecordBatch>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        let batch_size = self.cfg.batch_size.max(1);
+        let res = match &mut self.driver {
+            ScanDriver::DirectContinuous(r) => match r.next() {
+                Some(v) => v.map(Some),
+                None => Ok(None),
+            },
+            ScanDriver::DirectCategorical(r) => match r.next() {
+                Some(v) => v.map(Some),
+                None => Ok(None),
+            },
+            ScanDriver::DirectGroundArea(r) => match r.next() {
+                Some(v) => v.map(Some),
+                None => Ok(None),
+            },
+            ScanDriver::LongTimeMajor { .. } | ScanDriver::LongSpaceMajorBand { .. } => {
+                self.next_long_batch(batch_size)
+            }
+            ScanDriver::FoldSpaceMajorSingleBand { .. } => {
+                self.next_fold_single_band_batch(batch_size)
+            }
+            ScanDriver::FoldAccumulate { .. } => self.next_fold_accumulate_batch(batch_size),
+        };
+        match res {
+            Ok(Some(batch)) => Some(Ok(batch)),
+            Ok(None) => {
+                self.finished = true;
+                None
+            }
+            Err(err) => {
+                self.finished = true;
+                Some(Err(err))
+            }
+        }
+    }
+}
+
+impl ZarrBatchReader {
+    fn open_single_step_reader(
+        cube: &Arc<ZarrCubeMetadata>,
+        raster_cfg: &MultiResolutionConfig,
+        counter: &Arc<ZarrChunkCounter>,
+        t_idx: usize,
+        shared_cache: Option<&Arc<DecodedZarrChunkCache>>,
+    ) -> Result<GeoTiffStreamReader> {
+        let cache = match shared_cache {
+            Some(c) => Arc::clone(c),
+            None => Arc::new(DecodedZarrChunkCache::new(
+                Arc::clone(&cube.store),
+                cube.array.clone(),
+                Arc::clone(counter),
+                default_cache_cap(raster_cfg),
+            )),
+        };
+        let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
+            cube: Arc::clone(cube),
+            cache,
+            time_idx: Some(t_idx),
+        });
+        Ok(build_chunk_reader(
+            cube,
+            1,
+            raster_cfg.apply_scale_offset,
+            backend,
+        ))
+    }
+
+    fn build_long_cont_batch(
+        schema: &Arc<ColumnSchema>,
+        policy: &OutputPolicy,
+        rows: &[LongContRow],
+    ) -> Result<RecordBatch> {
+        let n = rows.len();
+        let mut cell_ids = Vec::with_capacity(n);
+        let mut resolutions = Vec::with_capacity(n);
+        let mut times = Vec::with_capacity(n);
+        let mut counts = Vec::with_capacity(n);
+        let mut sums = Vec::with_capacity(n);
+        let mut means = Vec::with_capacity(n);
+        let mut mean_valid = Vec::with_capacity(n);
+        let mut stddevs = Vec::with_capacity(n);
+        let mut stddev_valid = Vec::with_capacity(n);
+        let mut mins = Vec::with_capacity(n);
+        let mut min_valid = Vec::with_capacity(n);
+        let mut maxs = Vec::with_capacity(n);
+        let mut max_valid = Vec::with_capacity(n);
+        let mut hexs = Vec::with_capacity(n);
+
+        for row in rows {
+            let ContinuousStats {
+                mean,
+                stddev,
+                count,
+                min,
+                max,
+                sum,
+            } = policy.continuous(&row.acc);
+            cell_ids.push(row.cell);
+            resolutions.push(row.res);
+            times.push(row.time);
+            counts.push(count);
+            sums.push(sum);
+            mean_valid.push(mean.is_some());
+            means.push(mean.unwrap_or(0.0));
+            stddev_valid.push(stddev.is_some());
+            stddevs.push(stddev.unwrap_or(0.0));
+            min_valid.push(min.is_some());
+            mins.push(min.unwrap_or(0.0));
+            max_valid.push(max.is_some());
+            maxs.push(max.unwrap_or(0.0));
+            hexs.push(fast_hex_string(row.cell));
+        }
+        let null_opt = |valid: Vec<bool>| valid.iter().any(|&v| !v).then_some(valid);
+
+        let columns = vec![
+            ColumnArray::UInt64 {
+                values: cell_ids,
+                validity: None,
+            },
+            ColumnArray::UInt8 {
+                values: resolutions,
+                validity: None,
+            },
+            ColumnArray::Int64 {
+                values: times,
+                validity: None,
+            },
+            ColumnArray::Float64 {
+                values: counts,
+                validity: None,
+            },
+            ColumnArray::Float64 {
+                values: sums,
+                validity: None,
+            },
+            ColumnArray::Float64 {
+                values: means,
+                validity: null_opt(mean_valid),
+            },
+            ColumnArray::Float64 {
+                values: stddevs,
+                validity: Some(stddev_valid),
+            },
+            ColumnArray::Float64 {
+                values: mins,
+                validity: null_opt(min_valid),
+            },
+            ColumnArray::Float64 {
+                values: maxs,
+                validity: null_opt(max_valid),
+            },
+            ColumnArray::Utf8 {
+                values: hexs,
+                validity: None,
+            },
+        ];
+        RecordBatch::try_new(Arc::clone(schema), columns)
+    }
+
+    /// Reorder a `GroundAreaBatchReader` batch (`index, hex, res, pixel_count, area, wsum, wmean`)
+    /// into the long ground-area schema with a constant `time` column spliced at index 2.
+    fn splice_time_into_ground_area_batch(
+        schema: &Arc<ColumnSchema>,
+        ga_batch: RecordBatch,
+        time_val: i64,
+    ) -> Result<RecordBatch> {
+        let nrows = ga_batch.num_rows;
+        let cols = ga_batch.columns;
+        // GroundArea schema order without WKB: [0: index, 1: hex, 2: resolution, 3: pixel_count, 4: area, 5: wsum, 6: wmean]
+        let reordered = vec![
+            cols[0].clone(),
+            cols[2].clone(),
+            ColumnArray::Int64 {
+                values: vec![time_val; nrows],
+                validity: None,
+            },
+            cols[3].clone(),
+            cols[4].clone(),
+            cols[5].clone(),
+            cols[6].clone(),
+            cols[1].clone(),
+        ];
+        RecordBatch::try_new(Arc::clone(schema), reordered)
+    }
+
+    fn build_fold_scalar_batch(
+        schema: &Arc<ColumnSchema>,
+        policy: &OutputPolicy,
+        rows: &[(u8, u64, f64, u64)],
+    ) -> Result<RecordBatch> {
+        let n = rows.len();
+        let mut cell_ids = Vec::with_capacity(n);
+        let mut resolutions = Vec::with_capacity(n);
+        let mut values = Vec::with_capacity(n);
+        let mut tcounts = Vec::with_capacity(n);
+        let mut hexs = Vec::with_capacity(n);
+        for &(res, cell, val, cnt) in rows {
+            cell_ids.push(cell);
+            resolutions.push(res);
+            values.push(policy.round(val));
+            tcounts.push(cnt);
+            hexs.push(fast_hex_string(cell));
+        }
+        RecordBatch::try_new(
+            Arc::clone(schema),
+            vec![
+                ColumnArray::UInt64 {
+                    values: cell_ids,
+                    validity: None,
+                },
+                ColumnArray::UInt8 {
+                    values: resolutions,
+                    validity: None,
+                },
+                ColumnArray::Float64 {
+                    values,
+                    validity: None,
+                },
+                ColumnArray::UInt64 {
+                    values: tcounts,
+                    validity: None,
+                },
+                ColumnArray::Utf8 {
+                    values: hexs,
+                    validity: None,
+                },
+            ],
+        )
+    }
+
+    fn next_long_batch(&mut self, batch_size: usize) -> Result<Option<RecordBatch>> {
+        let time_vals = &self.time_axis.as_ref().expect("time axis").values;
+        match &mut self.driver {
+            ScanDriver::LongTimeMajor {
+                step_cursor,
+                active_cont,
+                active_area,
+                pending_cont,
+            } => {
+                let shared_cache = if self.traversal_used == ZarrTraversal::SpaceMajor {
+                    Some(Arc::new(DecodedZarrChunkCache::new(
+                        Arc::clone(&self.cube.store),
+                        self.cube.array.clone(),
+                        Arc::clone(&self.counter),
+                        default_cache_cap(&self.raster_cfg),
+                    )))
+                } else {
+                    None
+                };
+
+                loop {
+                    if self.cfg.ground_area {
+                        if active_area.is_none() {
+                            if *step_cursor >= self.time_indices.len() {
+                                return Ok(None);
+                            }
+                            let t_idx = self.time_indices[*step_cursor];
+                            let reader = Self::open_single_step_reader(
+                                &self.cube,
+                                &self.raster_cfg,
+                                &self.counter,
+                                t_idx,
+                                shared_cache.as_ref(),
+                            )?;
+                            let mosaic = Arc::new(MosaicReader::from_single_reader(
+                                reader,
+                                self.raster_cfg.bbox,
+                                self.raster_cfg.custom_crs.as_deref(),
+                            )?);
+                            let gschema = ground_area_schema(self.raster_cfg.grid, false);
+                            let proj: Vec<usize> = (0..gschema.fields.len()).collect();
+                            *active_area = Some(GroundAreaBatchReader::open_mosaic(
+                                mosaic,
+                                &self.raster_cfg,
+                                proj,
+                                batch_size,
+                                None,
+                            )?);
+                        }
+                        if let Some(ga_reader) = active_area.as_mut() {
+                            match ga_reader.next() {
+                                Some(Ok(batch)) => {
+                                    let t_val = time_vals[self.time_indices[*step_cursor]];
+                                    return Ok(Some(Self::splice_time_into_ground_area_batch(
+                                        &self.schema,
+                                        batch,
+                                        t_val,
+                                    )?));
+                                }
+                                Some(Err(e)) => return Err(e),
+                                None => {
+                                    *active_area = None;
+                                    *step_cursor += 1;
+                                }
+                            }
+                        }
+                    } else {
+                        if pending_cont.len() >= batch_size {
+                            let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
+                            return Ok(Some(Self::build_long_cont_batch(
+                                &self.schema,
+                                &self.policy,
+                                &out,
+                            )?));
+                        }
+                        if active_cont.is_none() {
+                            if *step_cursor >= self.time_indices.len() {
+                                if pending_cont.is_empty() {
+                                    return Ok(None);
+                                }
+                                let out: Vec<LongContRow> = pending_cont.drain(..).collect();
+                                return Ok(Some(Self::build_long_cont_batch(
+                                    &self.schema,
+                                    &self.policy,
+                                    &out,
+                                )?));
+                            }
+                            let t_idx = self.time_indices[*step_cursor];
+                            let reader = Self::open_single_step_reader(
+                                &self.cube,
+                                &self.raster_cfg,
+                                &self.counter,
+                                t_idx,
+                                shared_cache.as_ref(),
+                            )?;
+                            let mosaic = Arc::new(MosaicReader::from_single_reader(
+                                reader,
+                                self.raster_cfg.bbox,
+                                self.raster_cfg.custom_crs.as_deref(),
+                            )?);
+                            *active_cont = Some(Box::new(MultiScanHorizonStreamer::new_mosaic(
+                                mosaic,
+                                &self.raster_cfg,
+                            )?));
+                        }
+                        if let Some(streamer) = active_cont.as_mut() {
+                            let t_val = time_vals[self.time_indices[*step_cursor]];
+                            let batch = streamer.fetch_next_batch(batch_size)?;
+                            if batch.is_empty() {
+                                *active_cont = None;
+                                *step_cursor += 1;
+                            } else {
+                                for rec in batch {
+                                    pending_cont.push_back(LongContRow {
+                                        res: rec.resolution,
+                                        cell: rec.cell_id,
+                                        time: t_val,
+                                        acc: rec.accumulator,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ScanDriver::LongSpaceMajorBand {
+                band_cursor,
+                bands,
+                active_mb,
+                active_t_indices,
+                pending_cont,
+            } => loop {
+                if pending_cont.len() >= batch_size {
+                    let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
+                    return Ok(Some(Self::build_long_cont_batch(
+                        &self.schema,
+                        &self.policy,
+                        &out,
+                    )?));
+                }
+                if active_mb.is_none() {
+                    if *band_cursor >= bands.len() {
+                        if pending_cont.is_empty() {
+                            return Ok(None);
+                        }
+                        let out: Vec<LongContRow> = pending_cont.drain(..).collect();
+                        return Ok(Some(Self::build_long_cont_batch(
+                            &self.schema,
+                            &self.policy,
+                            &out,
+                        )?));
+                    }
+                    let (t_start, len) = bands[*band_cursor];
+                    let cache = Arc::new(DecodedZarrChunkCache::new(
+                        Arc::clone(&self.cube.store),
+                        self.cube.array.clone(),
+                        Arc::clone(&self.counter),
+                        default_cache_cap(&self.raster_cfg),
+                    ));
+                    let mb = open_band_streamer(
+                        &self.cube,
+                        &self.raster_cfg,
+                        self.resolved_mode,
+                        cache,
+                        t_start,
+                        len,
+                    )?;
+                    *active_mb = Some(mb);
+                    *active_t_indices = (t_start..t_start + len).collect();
+                }
+                if let Some(mb) = active_mb.as_mut() {
+                    let recs: Vec<MultiBandRecord> =
+                        mb.fetch_next_batch((batch_size / active_t_indices.len().max(1)).max(64))?;
+                    if recs.is_empty() {
+                        *active_mb = None;
+                        *band_cursor += 1;
+                    } else {
+                        for rec in recs {
+                            for (slot, &t_idx) in active_t_indices.iter().enumerate() {
+                                let acc = &rec.statistics[slot];
+                                if passes_cont_filters(
+                                    acc,
+                                    &self.policy,
+                                    self.raster_cfg.min_count,
+                                    self.raster_cfg.min_mean,
+                                    self.raster_cfg.max_mean,
+                                ) {
+                                    pending_cont.push_back(LongContRow {
+                                        res: rec.resolution,
+                                        cell: rec.cell_id,
+                                        time: time_vals[t_idx],
+                                        acc: acc.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    fn next_fold_single_band_batch(&mut self, batch_size: usize) -> Result<Option<RecordBatch>> {
+        let ScanDriver::FoldSpaceMajorSingleBand {
+            streamer,
+            agg,
+            use_sum,
+            min_count,
+            min_mean,
+            max_mean,
+        } = &mut self.driver
+        else {
+            unreachable!();
+        };
+        let mut rows = Vec::with_capacity(batch_size.min(4096));
+        while rows.len() < batch_size {
+            let chunk = streamer.fetch_next_batch(batch_size - rows.len())?;
+            if chunk.is_empty() {
+                break;
+            }
+            for rec in chunk {
+                let mut fold: Option<ScalarTimeFold> = None;
+                for acc in &rec.statistics {
+                    if acc.count <= 0.0
+                        || !passes_cont_filters(
+                            acc,
+                            &OutputPolicy::default(),
+                            *min_count,
+                            *min_mean,
+                            *max_mean,
+                        )
+                    {
+                        continue;
+                    }
+                    let val = if *use_sum { acc.sum } else { acc.mean() };
+                    if !val.is_finite() {
+                        continue;
+                    }
+                    match fold.as_mut() {
+                        Some(f) => f.update(*agg, val),
+                        None => fold = Some(ScalarTimeFold::from_first(val)),
+                    }
+                }
+                if let Some(f) = fold {
+                    rows.push((rec.resolution, rec.cell_id, f.finalize(*agg), f.count));
+                }
+            }
+        }
+        if rows.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(Self::build_fold_scalar_batch(
+                &self.schema,
+                &self.policy,
+                &rows,
+            )?))
+        }
+    }
+
+    fn next_fold_accumulate_batch(&mut self, batch_size: usize) -> Result<Option<RecordBatch>> {
+        let (already_done, has_scalar, has_pool) = match &self.driver {
+            ScanDriver::FoldAccumulate {
+                done,
+                scalar_rows,
+                pool_rows,
+                ..
+            } => (*done, scalar_rows.is_some(), pool_rows.is_some()),
+            _ => unreachable!(),
+        };
+
+        if !already_done && !has_scalar && !has_pool {
+            let agg = self.cfg.time_agg;
+            let t_axis = self.cube.axes.time_axis.expect("time axis");
+            let ct = self.cube.array.chunks[t_axis].max(1);
+            let mut scalar_map: BTreeMap<(u8, u64), ScalarTimeFold> = BTreeMap::new();
+            let mut pool_map: BTreeMap<(u8, u64), ContinuousAccumulator> = BTreeMap::new();
+
+            let shared_cache = if self.traversal_used == ZarrTraversal::SpaceMajor {
+                Some(Arc::new(DecodedZarrChunkCache::new(
+                    Arc::clone(&self.cube.store),
+                    self.cube.array.clone(),
+                    Arc::clone(&self.counter),
+                    default_cache_cap(&self.raster_cfg),
+                )))
+            } else {
+                None
+            };
+
+            let resolved = self.resolved_mode;
+            let use_multiband = self.traversal_used == ZarrTraversal::SpaceMajor
+                && !self.cfg.ground_area
+                && !matches!(resolved, TransferMode::Interpolate(_));
+            let use_sum = matches!(
+                resolved,
+                TransferMode::Overlay {
+                    mass_preserve: true,
+                    ..
+                }
+            );
+
+            if use_multiband {
+                let bands = group_time_chunks(&self.time_indices, ct);
+                for (t_start, len) in bands {
+                    let cache = shared_cache.as_ref().expect("cache").clone();
+                    let mut mb = open_band_streamer(
+                        &self.cube,
+                        &self.raster_cfg,
+                        resolved,
+                        cache,
+                        t_start,
+                        len,
+                    )?;
+                    loop {
+                        let chunk = mb.fetch_next_batch(4096)?;
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        for rec in chunk {
+                            for acc in &rec.statistics {
+                                if !passes_cont_filters(
+                                    acc,
+                                    &OutputPolicy::default(),
+                                    self.raster_cfg.min_count,
+                                    self.raster_cfg.min_mean,
+                                    self.raster_cfg.max_mean,
+                                ) || acc.count <= 0.0
+                                {
+                                    continue;
+                                }
+                                let key = (rec.resolution, rec.cell_id);
+                                if agg == TimeAgg::Pool {
+                                    pool_map
+                                        .entry(key)
+                                        .and_modify(|e| e.merge(acc))
+                                        .or_insert_with(|| acc.clone());
+                                } else {
+                                    let val = if use_sum { acc.sum } else { acc.mean() };
+                                    if val.is_finite() {
+                                        scalar_map
+                                            .entry(key)
+                                            .and_modify(|f| f.update(agg, val))
+                                            .or_insert_with(|| ScalarTimeFold::from_first(val));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for &t_idx in &self.time_indices {
+                    let reader = Self::open_single_step_reader(
+                        &self.cube,
+                        &self.raster_cfg,
+                        &self.counter,
+                        t_idx,
+                        shared_cache.as_ref(),
+                    )?;
+                    let mosaic = Arc::new(MosaicReader::from_single_reader(
+                        reader,
+                        self.raster_cfg.bbox,
+                        self.raster_cfg.custom_crs.as_deref(),
+                    )?);
+                    if self.cfg.ground_area {
+                        let gschema = ground_area_schema(self.raster_cfg.grid, false);
+                        let proj: Vec<usize> = (0..gschema.fields.len()).collect();
+                        let ga_reader = GroundAreaBatchReader::open_mosaic(
+                            mosaic,
+                            &self.raster_cfg,
+                            proj,
+                            4096,
+                            None,
+                        )?;
+                        let val_col = if use_sum {
+                            "area_weighted_sum"
+                        } else {
+                            "area_weighted_mean"
+                        };
+                        for batch_res in ga_reader {
+                            let batch = batch_res?;
+                            let id_col_name = self.raster_cfg.grid.index_column_name();
+                            let cells = match batch.column_by_name(id_col_name).unwrap() {
+                                ColumnArray::UInt64 { values, .. } => values,
+                                _ => unreachable!(),
+                            };
+                            let ress = match batch.column_by_name("resolution").unwrap() {
+                                ColumnArray::UInt8 { values, .. } => values,
+                                _ => unreachable!(),
+                            };
+                            let vals = match batch.column_by_name(val_col).unwrap() {
+                                ColumnArray::Float64 { values, .. } => values,
+                                _ => unreachable!(),
+                            };
+                            for i in 0..cells.len() {
+                                let v = vals[i];
+                                if v.is_finite() {
+                                    scalar_map
+                                        .entry((ress[i], cells[i]))
+                                        .and_modify(|f| f.update(agg, v))
+                                        .or_insert_with(|| ScalarTimeFold::from_first(v));
+                                }
+                            }
+                        }
+                    } else {
+                        let mut streamer =
+                            MultiScanHorizonStreamer::new_mosaic(mosaic, &self.raster_cfg)?;
+                        loop {
+                            let chunk = streamer.fetch_next_batch(4096)?;
+                            if chunk.is_empty() {
+                                break;
+                            }
+                            for rec in chunk {
+                                if rec.accumulator.count <= 0.0 {
+                                    continue;
+                                }
+                                let key = (rec.resolution, rec.cell_id);
+                                if agg == TimeAgg::Pool {
+                                    pool_map
+                                        .entry(key)
+                                        .and_modify(|e| e.merge(&rec.accumulator))
+                                        .or_insert_with(|| rec.accumulator.clone());
+                                } else {
+                                    let val = if use_sum {
+                                        rec.accumulator.sum
+                                    } else {
+                                        rec.accumulator.mean()
+                                    };
+                                    if val.is_finite() {
+                                        scalar_map
+                                            .entry(key)
+                                            .and_modify(|f| f.update(agg, val))
+                                            .or_insert_with(|| ScalarTimeFold::from_first(val));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if agg == TimeAgg::Pool {
+                let rows: Vec<_> = pool_map.into_iter().map(|((r, c), a)| (r, c, a)).collect();
+                self.driver = ScanDriver::FoldAccumulate {
+                    done: true,
+                    scalar_rows: None,
+                    pool_rows: Some(rows),
+                    cursor: 0,
+                };
+            } else {
+                let rows: Vec<_> = scalar_map
+                    .into_iter()
+                    .map(|((r, c), f)| (r, c, f.finalize(agg), f.count))
+                    .collect();
+                self.driver = ScanDriver::FoldAccumulate {
+                    done: true,
+                    scalar_rows: Some(rows),
+                    pool_rows: None,
+                    cursor: 0,
+                };
+            }
+        }
+
+        match &mut self.driver {
+            ScanDriver::FoldAccumulate {
+                scalar_rows: Some(rows),
+                cursor,
+                ..
+            } => {
+                if *cursor >= rows.len() {
+                    return Ok(None);
+                }
+                let end = (*cursor + batch_size).min(rows.len());
+                let slice = &rows[*cursor..end];
+                *cursor = end;
+                Ok(Some(Self::build_fold_scalar_batch(
+                    &self.schema,
+                    &self.policy,
+                    slice,
+                )?))
+            }
+            ScanDriver::FoldAccumulate {
+                pool_rows: Some(rows),
+                cursor,
+                ..
+            } => {
+                if *cursor >= rows.len() {
+                    return Ok(None);
+                }
+                let end = (*cursor + batch_size).min(rows.len());
+                let slice: Vec<crate::aggregator::multi_horizon::MultiContinuousRecord> = rows
+                    [*cursor..end]
+                    .iter()
+                    .map(|(res, cell, acc)| {
+                        crate::aggregator::multi_horizon::MultiContinuousRecord {
+                            resolution: *res,
+                            cell_id: *cell,
+                            accumulator: acc.clone(),
+                        }
+                    })
+                    .collect();
+                *cursor = end;
+                Ok(Some(RecordBatch::from_continuous_records_with(
+                    self.raster_cfg.grid,
+                    &self.policy,
+                    &slice,
+                    &[],
+                    None,
+                )?))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    fn write_f64_raw(path: &std::path::Path, vals: &[f64]) {
+        let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn zlib_compress(raw: &[u8]) -> Vec<u8> {
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
+        e.write_all(raw).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_v2_cube(
+        dir: &std::path::Path,
+        times: &[f64],
+        lats: &[f64],
+        lons: &[f64],
+        chunks: [usize; 3],
+        data: &[f32],
+        fill: Option<f32>,
+        extra_gm: Option<(&str, serde_json::Value)>,
+    ) {
+        fs::write(dir.join(".zgroup"), br#"{"zarr_format":2}"#).unwrap();
+        for name in ["time", "lat", "lon", "t2m"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        fs::write(
+            dir.join("time/.zarray"),
+            format!(
+                r#"{{"zarr_format":2,"shape":[{}],"chunks":[{}],"dtype":"<f8","compressor":null,"fill_value":null,"filters":null,"order":"C"}}"#,
+                times.len(),
+                times.len()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("time/.zattrs"),
+            br#"{"_ARRAY_DIMENSIONS":["time"],"units":"days since 2025-01-01","calendar":"proleptic_gregorian"}"#,
+        )
+        .unwrap();
+        write_f64_raw(&dir.join("time/0"), times);
+
+        fs::write(
+            dir.join("lat/.zarray"),
+            format!(
+                r#"{{"zarr_format":2,"shape":[{}],"chunks":[{}],"dtype":"<f8","compressor":null,"fill_value":null,"filters":null,"order":"C"}}"#,
+                lats.len(),
+                lats.len()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("lat/.zattrs"),
+            br#"{"_ARRAY_DIMENSIONS":["lat"],"units":"degrees_north"}"#,
+        )
+        .unwrap();
+        write_f64_raw(&dir.join("lat/0"), lats);
+
+        fs::write(
+            dir.join("lon/.zarray"),
+            format!(
+                r#"{{"zarr_format":2,"shape":[{}],"chunks":[{}],"dtype":"<f8","compressor":null,"fill_value":null,"filters":null,"order":"C"}}"#,
+                lons.len(),
+                lons.len()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("lon/.zattrs"),
+            br#"{"_ARRAY_DIMENSIONS":["lon"],"units":"degrees_east"}"#,
+        )
+        .unwrap();
+        write_f64_raw(&dir.join("lon/0"), lons);
+
+        let fill_json = match fill {
+            Some(v) => serde_json::json!(v),
+            None => serde_json::json!("NaN"),
+        };
+        let zarray = serde_json::json!({
+            "zarr_format": 2,
+            "shape": [times.len(), lats.len(), lons.len()],
+            "chunks": chunks,
+            "dtype": "<f4",
+            "compressor": {"id": "zlib", "level": 1},
+            "fill_value": fill_json,
+            "filters": null,
+            "order": "C"
+        });
+        fs::write(
+            dir.join("t2m/.zarray"),
+            serde_json::to_vec(&zarray).unwrap(),
+        )
+        .unwrap();
+        let mut t2m_attrs = serde_json::json!({
+            "_ARRAY_DIMENSIONS": ["time", "lat", "lon"],
+            "units": "K"
+        });
+        if let Some((gm_name, gm_attrs)) = extra_gm {
+            t2m_attrs
+                .as_object_mut()
+                .unwrap()
+                .insert("grid_mapping".into(), serde_json::json!(gm_name));
+            fs::create_dir_all(dir.join(gm_name)).unwrap();
+            fs::write(
+                dir.join(format!("{gm_name}/.zarray")),
+                br#"{"zarr_format":2,"shape":[1],"chunks":[1],"dtype":"|u1","compressor":null,"fill_value":0,"filters":null,"order":"C"}"#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("{gm_name}/.zattrs")),
+                serde_json::to_vec(&gm_attrs).unwrap(),
+            )
+            .unwrap();
+        }
+        fs::write(
+            dir.join("t2m/.zattrs"),
+            serde_json::to_vec(&t2m_attrs).unwrap(),
+        )
+        .unwrap();
+
+        let (nt, ny, nx) = (times.len(), lats.len(), lons.len());
+        let (ct, cy, cx) = (chunks[0], chunks[1], chunks[2]);
+        for tc in 0..nt.div_ceil(ct) {
+            for yc in 0..ny.div_ceil(cy) {
+                for xc in 0..nx.div_ceil(cx) {
+                    let mut raw = Vec::with_capacity(ct * cy * cx * 4);
+                    for dt in 0..ct {
+                        let t = tc * ct + dt;
+                        for dy in 0..cy {
+                            let y = yc * cy + dy;
+                            for dx in 0..cx {
+                                let x = xc * cx + dx;
+                                let val = if t < nt && y < ny && x < nx {
+                                    data[(t * ny + y) * nx + x]
+                                } else {
+                                    f32::NAN
+                                };
+                                raw.extend_from_slice(&val.to_le_bytes());
+                            }
+                        }
+                    }
+                    fs::write(dir.join(format!("t2m/{tc}.{yc}.{xc}")), zlib_compress(&raw))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    fn collect_long_map(batches: Vec<RecordBatch>, grid: GridKind) -> HashMap<(u64, i64), f64> {
+        let idx_col = grid.index_column_name();
+        let mut map = HashMap::new();
+        for b in batches {
+            let cells = match b.column_by_name(idx_col).unwrap() {
+                ColumnArray::UInt64 { values, .. } => values,
+                _ => unreachable!(),
+            };
+            let times = match b.column_by_name("time").unwrap() {
+                ColumnArray::Int64 { values, .. } => values,
+                _ => unreachable!(),
+            };
+            let means = match b.column_by_name("mean").unwrap() {
+                ColumnArray::Float64 { values, .. } => values,
+                _ => unreachable!(),
+            };
+            for i in 0..cells.len() {
+                map.insert((cells[i], times[i]), means[i]);
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn space_major_and_time_major_agree_and_reduce_chunk_reads() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0];
+        let lats = [48.0, 49.0, 50.0, 51.0, 52.0];
+        let lons = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let mut data = Vec::new();
+        for t in 0..times.len() {
+            for y in 0..lats.len() {
+                for x in 0..lons.len() {
+                    data.push(280.0 + (t * 5 + y + x) as f32 * 0.25);
+                }
+            }
+        }
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [4, 3, 4],
+            &data,
+            None,
+            None,
+        );
+
+        let opts = ZarrOpenOptions::new();
+        let path = dir.path().to_str().unwrap();
+
+        let mut cfg_sm = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(4),
+            res_spec: None,
+            traversal: ZarrTraversal::SpaceMajor,
+            ..Default::default()
+        };
+        cfg_sm.raster.transfer = TransferMode::OVERLAY;
+
+        let mut r_sm = scan_zarr(path, &opts, &cfg_sm).unwrap();
+        let b_sm: Vec<RecordBatch> = r_sm.by_ref().collect::<Result<Vec<_>>>().unwrap();
+        let st_sm = r_sm.stats();
+
+        let cfg_tm = ZarrScanConfig {
+            traversal: ZarrTraversal::TimeMajor,
+            ..cfg_sm.clone()
+        };
+        let mut r_tm = scan_zarr(path, &opts, &cfg_tm).unwrap();
+        let b_tm: Vec<RecordBatch> = r_tm.by_ref().collect::<Result<Vec<_>>>().unwrap();
+        let st_tm = r_tm.stats();
+
+        assert_eq!(st_sm.chunks_read, 4);
+        assert_eq!(st_tm.chunks_read, 16);
+
+        let m_sm = collect_long_map(b_sm, GridKind::H3);
+        let m_tm = collect_long_map(b_tm, GridKind::H3);
+        assert_eq!(m_sm.len(), m_tm.len());
+        for (k, v) in &m_sm {
+            let v2 = m_tm[k];
+            assert!((v - v2).abs() < 1e-10, "key {k:?}: {v} vs {v2}");
+        }
+
+        for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
+            let mut fcfg = ZarrScanConfig {
+                raster: MultiResolutionConfig::single(if grid == GridKind::H3 { 4 } else { 5 }),
+                res_spec: None,
+                time_agg: TimeAgg::Mean,
+                traversal: ZarrTraversal::SpaceMajor,
+                ..Default::default()
+            };
+            fcfg.raster.grid = grid;
+            let s_batches: Vec<_> = scan_zarr(path, &opts, &fcfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            fcfg.traversal = ZarrTraversal::TimeMajor;
+            let t_batches: Vec<_> = scan_zarr(path, &opts, &fcfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert!(!s_batches.is_empty());
+            assert_eq!(s_batches.len(), t_batches.len());
+        }
+    }
+
+    #[test]
+    fn rotated_pole_and_mass_preserve_and_ground_area() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0];
+        let rlats = [-4.0, -3.0, -2.0, -1.0];
+        let rlons = [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
+        let data: Vec<f32> = (0..times.len() * rlats.len() * rlons.len())
+            .map(|i| 10.0 + i as f32 * 0.5)
+            .collect();
+        let gm = serde_json::json!({
+            "grid_mapping_name": "rotated_latitude_longitude",
+            "grid_north_pole_latitude": 39.25,
+            "grid_north_pole_longitude": -162.0,
+            "north_pole_grid_longitude": 0.0
+        });
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &rlats,
+            &rlons,
+            [2, 4, 6],
+            &data,
+            None,
+            Some(("rotated_pole", gm)),
+        );
+
+        let mut opts = ZarrOpenOptions::new();
+        opts.y_dim = Some("lat".into());
+        opts.x_dim = Some("lon".into());
+
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            ..Default::default()
+        };
+        cfg.raster.transfer = TransferMode::Overlay {
+            weighted: true,
+            mass_preserve: true,
+        };
+        let batches: Vec<_> = scan_zarr(dir.path().to_str().unwrap(), &opts, &cfg)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let mut sum_by_time: HashMap<i64, f64> = HashMap::new();
+        for b in batches {
+            let times_c = match b.column_by_name("time").unwrap() {
+                ColumnArray::Int64 { values, .. } => values,
+                _ => unreachable!(),
+            };
+            let sums_c = match b.column_by_name("sum").unwrap() {
+                ColumnArray::Float64 { values, .. } => values,
+                _ => unreachable!(),
+            };
+            for (t, s) in times_c.iter().zip(sums_c.iter()) {
+                *sum_by_time.entry(*t).or_insert(0.0) += *s;
+            }
+        }
+        assert_eq!(sum_by_time.len(), 2);
+        let step0: f64 = data[..24].iter().map(|&v| f64::from(v)).sum();
+        let mut sorted_t: Vec<_> = sum_by_time.into_iter().collect();
+        sorted_t.sort_by_key(|p| p.0);
+        assert!(
+            (sorted_t[0].1 - step0).abs() < 1e-4,
+            "{} vs {step0}",
+            sorted_t[0].1
+        );
+
+        let dir2 = TempDir::new().unwrap();
+        let uniform_lats = [0.0, 1.0, 2.0, 3.0];
+        let uniform_lons = [10.0, 11.0, 12.0, 13.0];
+        let vals2 = vec![100.0f32; 4 * 4 * 2];
+        build_v2_cube(
+            dir2.path(),
+            &[0.0, 1.0],
+            &uniform_lats,
+            &uniform_lons,
+            [2, 4, 4],
+            &vals2,
+            None,
+            None,
+        );
+        let mut gcfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            ground_area: true,
+            ..Default::default()
+        };
+        gcfg.raster.transfer = TransferMode::OVERLAY;
+        let ga_batches: Vec<_> = scan_zarr(
+            dir2.path().to_str().unwrap(),
+            &ZarrOpenOptions::new(),
+            &gcfg,
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+        assert!(!ga_batches.is_empty());
+        assert!(ga_batches[0].column_by_name("area_weighted_mean").is_some());
+    }
+}

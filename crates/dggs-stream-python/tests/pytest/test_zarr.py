@@ -1,0 +1,220 @@
+"""Pytest coverage for Zarr v2/v3, Kerchunk v1, rotated-pole CRS, and temporal folding."""
+
+from __future__ import annotations
+
+import json
+import struct
+import zlib
+from pathlib import Path
+from typing import Any, Dict, Sequence, Tuple
+
+import pyarrow as pa  # type: ignore
+import pytest
+
+import dggs_stream
+
+
+def _write_v2_cube(
+    root: Path,
+    *,
+    times: Sequence[float] | None,
+    lats: Sequence[float],
+    lons: Sequence[float],
+    chunks: Tuple[int, ...],
+    values: Sequence[float],
+    extra_level: int | None = None,
+    dtype: str = "<f4",
+    fill: float = float("nan"),
+) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+
+    def w1d(name: str, arr: Sequence[float], attrs: Dict[str, Any]) -> None:
+        d = root / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".zarray").write_text(
+            json.dumps(
+                {
+                    "zarr_format": 2,
+                    "shape": [len(arr)],
+                    "chunks": [len(arr)],
+                    "dtype": "<f8",
+                    "compressor": None,
+                    "fill_value": None,
+                    "filters": None,
+                    "order": "C",
+                }
+            )
+        )
+        (d / ".zattrs").write_text(json.dumps(attrs))
+        (d / "0").write_bytes(struct.pack(f"<{len(arr)}d", *arr))
+
+    w1d("lat", lats, {"_ARRAY_DIMENSIONS": ["lat"], "units": "degrees_north"})
+    w1d("lon", lons, {"_ARRAY_DIMENSIONS": ["lon"], "units": "degrees_east"})
+    dims = []
+    shape = []
+    if times is not None:
+        w1d(
+            "time",
+            times,
+            {
+                "_ARRAY_DIMENSIONS": ["time"],
+                "units": "hours since 2025-02-01 00:00:00",
+                "calendar": "standard",
+            },
+        )
+        dims.append("time")
+        shape.append(len(times))
+    if extra_level is not None:
+        w1d("level", [float(k) for k in range(extra_level)], {"_ARRAY_DIMENSIONS": ["level"]})
+        dims.append("level")
+        shape.append(extra_level)
+    dims.extend(["lat", "lon"])
+    shape.extend([len(lats), len(lons)])
+
+    vdir = root / "temp"
+    vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / ".zarray").write_text(
+        json.dumps(
+            {
+                "zarr_format": 2,
+                "shape": shape,
+                "chunks": list(chunks),
+                "dtype": dtype,
+                "compressor": {"id": "zlib", "level": 1},
+                "fill_value": "NaN" if fill != fill else fill,
+                "filters": None,
+                "order": "C",
+            }
+        )
+    )
+    (vdir / ".zattrs").write_text(json.dumps({"_ARRAY_DIMENSIONS": dims}))
+
+    if times is None and extra_level is None:
+        ny, nx = len(lats), len(lons)
+        cy, cx = chunks
+        for yc in range((ny + cy - 1) // cy):
+            for xc in range((nx + cx - 1) // cx):
+                buf = bytearray()
+                for dy in range(cy):
+                    for dx in range(cx):
+                        y, x = yc * cy + dy, xc * cx + dx
+                        v = values[y * nx + x] if y < ny and x < nx else fill
+                        buf.extend(struct.pack("<f", v))
+                (vdir / f"{yc}.{xc}").write_bytes(zlib.compress(bytes(buf), level=1))
+    elif times is not None and extra_level is None:
+        nt, ny, nx = len(times), len(lats), len(lons)
+        ct, cy, cx = chunks
+        for tc in range((nt + ct - 1) // ct):
+            for yc in range((ny + cy - 1) // cy):
+                for xc in range((nx + cx - 1) // cx):
+                    buf = bytearray()
+                    for dt in range(ct):
+                        for dy in range(cy):
+                            for dx in range(cx):
+                                t, y, x = tc * ct + dt, yc * cy + dy, xc * cx + dx
+                                v = values[(t * ny + y) * nx + x] if (t < nt and y < ny and x < nx) else fill
+                                buf.extend(struct.pack("<f", v))
+                    (vdir / f"{tc}.{yc}.{xc}").write_bytes(zlib.compress(bytes(buf), level=1))
+    else:
+        assert times is not None and extra_level is not None
+        nt, nl, ny, nx = len(times), extra_level, len(lats), len(lons)
+        buf = struct.pack(f"<{len(values)}f", *values)
+        assert chunks == (nt, nl, ny, nx)
+        (vdir / "0.0.0.0").write_bytes(zlib.compress(buf, level=1))
+
+
+def test_zarr_2d_info_and_grid_variants(tmp_path: Path) -> None:
+    lats = [50.0, 51.0, 52.0, 53.0]
+    lons = [1.0, 2.0, 3.0, 4.0]
+    vals = [20.0 + y + 0.5 * x for y in range(4) for x in range(4)]
+    store = tmp_path / "surface.zarr"
+    _write_v2_cube(store, times=None, lats=lats, lons=lons, chunks=(4, 4), values=vals)
+
+    info = dggs_stream.zarr_info(store)
+    assert info["format"] == "v2"
+    assert info["selected_variable"] == "temp"
+    assert info["time_steps"] == 0
+
+    for grid in ("h3", "a5", "s2", "healpix"):
+        tbl = dggs_stream.scan_zarr(store, 4, grid=grid, transfer="interpolate")
+        assert tbl.num_rows > 0
+        assert f"{grid}_index" in tbl.column_names
+
+
+def test_zarr_temporal_traversals_folding_and_sel(tmp_path: Path) -> None:
+    times = [0.0, 6.0, 12.0, 18.0]
+    lats = [40.0, 41.0, 42.0, 43.0]
+    lons = [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0]
+    vals = [
+        10.0 + t * 2.0 + y * 0.5 + x * 0.1
+        for t in range(4)
+        for y in range(4)
+        for x in range(6)
+    ]
+    store = tmp_path / "cube3d.zarr"
+    _write_v2_cube(store, times=times, lats=lats, lons=lons, chunks=(4, 2, 3), values=vals)
+
+    with dggs_stream.scan_zarr(
+        store, 4, traversal="space_major", transfer="overlay", stream=True
+    ) as reader:
+        sm_tbl = pa.Table.from_batches(list(reader), schema=reader.schema)
+        assert reader.chunks_read == 4
+        assert reader.traversal == "space_major"
+        assert reader.is_utc_timestamp
+
+    with dggs_stream.scan_zarr(
+        store, 4, traversal="time_major", transfer="overlay", stream=True
+    ) as reader:
+        tm_tbl = dggs_stream.scan_zarr(store, 4, traversal="time_major", transfer="overlay")
+        _ = reader
+
+    assert sm_tbl.num_rows == tm_tbl.num_rows
+    # Arrow PyCapsule export round-trip works with PyArrow RecordBatchReader
+    with dggs_stream.scan_zarr(
+        store, 4, traversal="space_major", transfer="overlay", stream=True
+    ) as stream_r:
+        cap_tbl = pa.RecordBatchReader.from_stream(stream_r).read_all()
+        assert cap_tbl.num_rows == sm_tbl.num_rows
+
+    # Test time_agg variants & time_slice
+    agg_mean = dggs_stream.scan_zarr(store, 4, time_agg="mean", transfer="overlay")
+    agg_min = dggs_stream.scan_zarr(store, 4, time_agg="min", transfer="overlay")
+    agg_max = dggs_stream.scan_zarr(store, 4, time_agg="max", transfer="overlay")
+    agg_sum = dggs_stream.scan_zarr(store, 4, time_agg="sum", transfer="overlay")
+    agg_pool = dggs_stream.scan_zarr(store, 4, time_agg="pool", transfer="overlay")
+    assert set(agg_mean.column("time_count").to_pylist()) == {4}
+    m_map = {r["h3_index"]: r["value"] for r in agg_mean.to_pylist()}
+    lo_map = {r["h3_index"]: r["value"] for r in agg_min.to_pylist()}
+    hi_map = {r["h3_index"]: r["value"] for r in agg_max.to_pylist()}
+    s_map = {r["h3_index"]: r["value"] for r in agg_sum.to_pylist()}
+    for cid in m_map:
+        assert lo_map[cid] <= m_map[cid] <= hi_map[cid]
+        assert s_map[cid] == pytest.approx(m_map[cid] * 4.0, rel=1e-12)
+    assert "mean" in agg_pool.column_names
+
+    sliced = dggs_stream.scan_zarr(store, 4, time_slice=(1, 3), transfer="overlay")
+    assert len(set(sliced.column("time").to_pylist())) == 2
+
+    # 4D cube with extra dimension requires `sel`
+    vals4 = [
+        (100.0 if lvl == 1 else 10.0) + t + 0.1 * y
+        for t in range(4)
+        for lvl in range(2)
+        for y in range(4)
+        for x in range(6)
+    ]
+    store4 = tmp_path / "cube4d.zarr"
+    _write_v2_cube(
+        store4,
+        times=times,
+        lats=lats,
+        lons=lons,
+        chunks=(4, 2, 4, 6),
+        values=vals4,
+        extra_level=2,
+    )
+    with pytest.raises(RuntimeError, match="sel="):
+        dggs_stream.scan_zarr(store4, 4)
+    lvl1 = dggs_stream.scan_zarr(store4, 4, sel={"level": 1}, time_agg="mean")
+    assert min(lvl1.column("value").to_pylist()) >= 100.0

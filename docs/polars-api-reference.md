@@ -29,6 +29,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | :--- | :--- | :--- |
 | [`scan_raster(path, resolutions=8, **opts)`](#scan_raster) | `pl.LazyFrame` | Lazy scan with projection, predicate and row-limit pushdown |
 | [`read_raster(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | Eager scan |
+| [`scan_zarr(path, resolutions="auto", **opts)`](#scan_zarr) | `pa.Table` or `ZarrCellsReader` | Stream a Zarr v2/v3 cube or Kerchunk v1 JSON (with optional time axis, `time_agg`, `ground_area`, and rotated-pole CRS) onto DGGS cells |
+| [`zarr_info(path, **opts)`](#scan_zarr) | `dict` | Inspect Zarr / Kerchunk variables, shapes, chunking, CRS, bounds, and CF time units without decoding data chunks |
 | [`raster_to_cells(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | `read_raster` under the name of DuckDB's `raster_to_cells` |
 | [`RasterArrowStream(path, resolutions=8, **opts)`](#rasterarrowstream) | stream object | Arrow PyCapsule producer, batch iterator, PyArrow / dict conversion |
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
@@ -1148,6 +1150,36 @@ regions = pl.DataFrame({
     "h3_index": [dggs_stream.h3_polygon_to_cells(shapely.to_wkb(g), 7, "covers") for g in gdf.geometry],
 }).explode("h3_index").with_columns(pl.col("h3_index").cast(pl.UInt64))
 ```
+
+---
+
+## `scan_zarr`
+
+```python
+zarr_info(
+    path, *, variable=None, x_dim=None, y_dim=None, time_dim=None,
+    sel=None, crs=None, nodata=None, scale_offset=True,
+)
+scan_zarr(
+    path, resolutions="auto", *, variable=None,
+    x_dim=None, y_dim=None, time_dim=None, sel=None,
+    grid="h3", kind=None, transfer=None, interpolation=None,
+    overlay_weighted=None, mass_preserve=None, ground_area=False,
+    crs=None, nodata=None, bbox=None, scale_offset=True,
+    time_agg=None, time_slice=None, traversal="auto",
+    batch_size=65536, min_count=None, min_mean=None, max_mean=None,
+    nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
+)
+```
+
+Streams a pure-Rust Zarr v2 directory, Zarr v3 directory, remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells without `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
+
+* **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
+* **Time axis (`time_agg`, `traversal`):**
+  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum).
+  * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema.
+  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1` (decompressing each Zarr time-chunk once via `MultiBandStreamer`), or `"time_major"` (one spatial pass per step, minimal memory).
+  * `stream=True` returns a `ZarrCellsReader` implementing `__iter__` and `__arrow_c_stream__`, with `.chunks_read`, `.time_steps`, `.traversal`, and `.transfer`.
 
 ---
 

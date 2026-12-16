@@ -1042,15 +1042,9 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 #### 2. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
 
-**Why it fits:** Zarr and NetCDF metadata give every chunk's extent before any data is read, which is what pruning and eviction need. Regular latitude/longitude grids take the identity fast path. Rotated-pole grids (common in regional climate models such as CORDEX) use PROJ's `ob_tran`; supporting them means confirming the CRS path (`proj4rs`) handles it and adding correctness and eviction tests of their own.
+**Implemented for Zarr & Kerchunk:** Pure-Rust Zarr v2/v3 and Kerchunk v1 ingestion (`scan_zarr`, `zarr_info`, `ZarrCellsReader`, `dggs-stream-cli zarr`), reusing `GeoTiffStreamReader` via `ExternalChunkSource`, all transfer modes (`auto`, `assign_centers`, `interpolate`, `overlay`, `mass_preserve`), `auto` resolution, ellipsoidal `ground_area`, CF `scale_factor`/`add_offset` and `units since ...` UTC timestamps, plus an analytical rotated-pole fast path (`RotatedPoleFast` for `+proj=ob_tran +o_proj=longlat` / CF `rotated_latitude_longitude`). Both time-major (`traversal="time_major"`) and space-major (`traversal="space_major"` reading each Zarr time-chunk once) traversals are implemented, along with `time_agg` (`none`, `mean`, `min`, `max`, `sum`, `pool`) and the runnable [`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py) example.
 
-**Already in place:** climate pixels (0.25° ERA5 is about 28 km) are coarser than most useful cells, which the `interpolate` and `overlay` / `mass_preserve` transfer modes now cover, with `auto` resolution picking a starting resolution. Ground-area overlay (`ground_area`) removes the high-latitude bias of global means on lon/lat grids.
-
-**The design question is time.** Two chunk layouts are common, and they need opposite traversal orders:
-* **One time step over a large area**, such as `(time=1, y=720, x=1440)`. Traverse time-major: each step is one raster pass, cells close per step, and memory is one step's horizon.
-* **Many time steps over a small area**, such as `(time=365, y=32, x=32)`. Traverse space-major with one accumulator per (cell, step). Memory grows with the number of steps. Offer `time_agg := 'mean' | 'max' | ...` to fold time away, or a long `({grid}_index, time, ...)` output emitted as each cell closes.
-
-**Dependencies.** Zarr can be read in pure Rust. NetCDF4 and HDF5 normally link the C libraries, so they belong behind a feature flag; kerchunk / VirtualiZarr reference files present NetCDF chunks as a Zarr store and avoid the C dependency. GRIB2 reduced Gaussian grids (native ERA5) are not regular, so they belong with swaths.
+**Remaining for this track:** Native HDF5/NetCDF4 binary decoding (behind a feature flag) and reduced Gaussian / GRIB2 grids (belonging with satellite swaths).
 
 #### 3. Spatially Sorted GeoParquet (Lines and Polygons)
 
@@ -1099,7 +1093,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 ### Suggested Order
 
 1. **The rest of the point functions in DuckDB and the CLI** (tracks, stay points, enrichment). Aggregation and shares are bound in both already, and tumbling, sliding and session windows are in core, Python and the CLI.
-2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
+2. ~~**Zarr with a time axis.**~~ Implemented for pure-Rust Zarr v2/v3 + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding (`scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
 3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
 4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
 5. **Swaths.** They bring the scanline key, and depend on the footprint and time-binning work from steps 2 and 3.

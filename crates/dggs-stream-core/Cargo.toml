@@ -48,6 +48,8 @@ ureq.workspace = true
 url.workspace = true
 weezl.workspace = true
 zstd.workspace = true
+lz4_flex.workspace = true
+snap.workspace = true
 libc.workspace = true
 crossbeam-deque.workspace = true
 

@@ -59,6 +59,8 @@ ureq = { version = "3.5.1", default-features = false, features = ["rustls", "gzi
 url = "2.5"
 weezl = "0.2"
 zstd = { version = "0.14", default-features = false }
+lz4_flex = "0.14"
+snap = "1.1"
 libc = "0.2"
 crossbeam-deque = "0.8"
 
