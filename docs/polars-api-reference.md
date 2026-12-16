@@ -1155,6 +1155,8 @@ regions = pl.DataFrame({
 
 ## Point clouds (COPC / LAZ)
 
+See [Worked example 5](worked-examples.md#5-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) for an end-to-end LiDAR canopy height and stand-polygon join walkthrough.
+
 ```python
 info = dggs_stream.copc_info("forest.copc.laz")
 chm = dggs_stream.scan_copc(

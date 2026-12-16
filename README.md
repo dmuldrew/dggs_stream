@@ -283,6 +283,7 @@ direct measure than forest classes: aggregate it with `h3_raster_continuous_aggr
 | [Flooded area at parcels and roads](docs/worked-examples.md#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
 | [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
 | [Land temperature by latitude band and by city](docs/worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
+| [Canopy height and forest structure from airborne LiDAR](docs/worked-examples.md#5-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) | Python & CLI | H3 | Octree `CopcChunkSource`: single-pass `mode="canopy"` (`canopy_quantile=0.95`) + `mode="classification"` |
 
 > No GDAL. No intermediate files. The raster *becomes* a queryable table source — a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, a file in one command from the CLI — on whichever grid fits the question.
 
@@ -980,7 +981,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
-| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
+| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, COPC LiDAR canopy height |
 | [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
 | [Transfer Modes](docs/transfer-modes.md) | Centre assignment, interpolation (cell-centre or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
@@ -1069,7 +1070,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 **Status (unreleased).** Implemented in `dggs-stream-core::copc`, `dggs-stream-cli copc`, and Python (`copc_info`, `scan_copc`, `CopcCellsReader`):
 * **`CopcChunkSource`** reads COPC 1.0 (`.copc.laz`) octree hierarchy pages locally or over HTTP/HTTPS/S3 range requests (with a pure-Rust `laz` decoder and sequential `.las`/`.laz` fallback), prunes by `bbox` and `max_depth`/`target_spacing`, and sorts nodes by certified WGS84 north bound descending (coarse nodes first among ties) so `PointAggregator` completes and evicts cells north-to-south while streaming.
 * **Statistics & filtering:** `mode` selects `z`, `intensity`, `classification` (`PointKind::Categorical` class fractions), `return_number`, `number_of_returns`, `density`, or single-pass `canopy` (`CanopyAggregator`: ground `min`/`mean` vs canopy top max/`canopy_quantile`, `canopy_height`, `point_count`, and `first_return_count`). Supports ASPRS class allow/block lists, return filters (`all`, `first`, `last`, `only`, `multi`), withheld/synthetic/overlap flag filtering, and all 4 grids (`h3`, `a5`, `s2`, `healpix`).
-* **3D CRS & vertical datums:** extracts horizontal EPSG / PROJ strings from LAS WKT VLR (2112, ignoring `VERT_CS`/`VERTCRS` in compound WKT) and GeoKey VLRs (34735–34737). Elevations (`z`) remain in the file's vertical datum without geoid shift ([datum caveats](docs/crs-and-projection.md)); `canopy_height = canopy_top - ground_mean` cancels any constant vertical offset. See [`examples/streaming/copc_canopy_height.py`](examples/streaming/copc_canopy_height.py).
+* **3D CRS & vertical datums:** extracts horizontal EPSG / PROJ strings from LAS WKT VLR (2112, ignoring `VERT_CS`/`VERTCRS` in compound WKT) and GeoKey VLRs (34735–34737). Elevations (`z`) remain in the file's vertical datum without geoid shift ([datum caveats](docs/crs-and-projection.md)); `canopy_height = canopy_top - ground_mean` cancels any constant vertical offset. See [worked example 5](docs/worked-examples.md#5-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) and [`examples/streaming/copc_canopy_height.py`](examples/streaming/copc_canopy_height.py).
 
 #### 5. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
 
