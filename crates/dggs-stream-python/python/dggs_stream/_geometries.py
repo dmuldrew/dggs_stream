@@ -39,14 +39,18 @@ def _geoparquet_meta(schema_arrow: Any, geometry: str) -> dict[str, Any]:
 
 def _find_bbox_covering(
     file_meta: Any, schema_arrow: Any, geometry: str, bbox_column: Optional[str]
-) -> Optional[str]:
-    """Return the Parquet leaf path prefix of a GeoParquet 1.1 bbox covering struct, or None."""
+) -> Optional[Tuple[str, str]]:
+    """Return the Parquet leaf paths `(ymin, ymax)` of a GeoParquet 1.1 bbox covering, or None.
+
+    Metadata may map the bounds to any leaf names (`bounds.bottom`/`bounds.top`); an explicit
+    `bbox_column` uses the conventional `ymin`/`ymax` leaves.
+    """
     col_names = {
         file_meta.schema.column(i).path for i in range(file_meta.num_columns)
     }
     if bbox_column is not None:
         if f"{bbox_column}.ymax" in col_names and f"{bbox_column}.ymin" in col_names:
-            return bbox_column
+            return f"{bbox_column}.ymin", f"{bbox_column}.ymax"
         raise ValueError(
             f"bbox covering column {bbox_column!r} with ymin/ymax subcolumns not found"
         )
@@ -68,12 +72,12 @@ def _find_bbox_covering(
         and isinstance(ymin_path, list)
         and len(ymax_path) == 2
         and len(ymin_path) == 2
-        and ymax_path[0] == ymin_path[0]
-        and ymax_path[1] == "ymax" and ymin_path[1] == "ymin"
+        and all(isinstance(p, str) for p in (*ymax_path, *ymin_path))
     ):
-        prefix = ymax_path[0]
-        if f"{prefix}.{ymax_path[1]}" in col_names and f"{prefix}.{ymin_path[1]}" in col_names:
-            return prefix
+        ymin_leaf = ".".join(ymin_path)
+        ymax_leaf = ".".join(ymax_path)
+        if ymin_leaf in col_names and ymax_leaf in col_names:
+            return ymin_leaf, ymax_leaf
     return None
 
 
@@ -97,13 +101,13 @@ def _scan_rg_bounds(
             schema = pf.schema_arrow
         if geometry not in schema.names:
             raise ValueError(f"{path} has no geometry column {geometry!r}")
-        prefix = _find_bbox_covering(meta, schema, geometry, bbox_column)
-        if prefix is None:
+        leaves = _find_bbox_covering(meta, schema, geometry, bbox_column)
+        if leaves is None:
             missing_stats = True
             continue
         col_paths = [meta.schema.column(i).path for i in range(meta.num_columns)]
-        ymin_idx = col_paths.index(f"{prefix}.ymin")
-        ymax_idx = col_paths.index(f"{prefix}.ymax")
+        ymin_idx = col_paths.index(leaves[0])
+        ymax_idx = col_paths.index(leaves[1])
         for rg_i in range(meta.num_row_groups):
             rg = meta.row_group(rg_i)
             if rg.num_rows == 0:

@@ -296,3 +296,49 @@ def test_ordered_file_handles_are_bounded(tmp_path, monkeypatch):
     assert sum(result["count"].to_pylist()) == pytest.approx(20)
     assert 0 < peak <= 16
     assert active == 0
+
+
+def test_custom_covering_leaf_names(tmp_path):
+    import json
+
+    src = tmp_path / "sorted.parquet"
+    table = pa.table({"geometry": [_rect_wkb(0, y, 0.1, y + 0.1) for y in (60, 30, 0)]})
+    dggs_stream.sort_geometries(table, src, row_group_size=1)
+    assert dggs_stream.parquet_geometry_order(src) == "north_to_south"
+
+    sorted_table = pq.read_table(src)
+    boxes = [
+        {"left": b["xmin"], "bottom": b["ymin"], "right": b["xmax"], "top": b["ymax"]}
+        for b in sorted_table["bbox"].to_pylist()
+    ]
+    geo = json.loads(sorted_table.schema.metadata[b"geo"])
+    geo["columns"]["geometry"]["covering"] = {
+        "bbox": {
+            "xmin": ["bounds", "left"],
+            "ymin": ["bounds", "bottom"],
+            "xmax": ["bounds", "right"],
+            "ymax": ["bounds", "top"],
+        }
+    }
+    custom = (
+        pa.table({"geometry": sorted_table["geometry"], "bounds": pa.array(boxes)})
+        .replace_schema_metadata(
+            {**sorted_table.schema.metadata, b"geo": json.dumps(geo).encode()}
+        )
+    )
+    path = tmp_path / "custom.parquet"
+    pq.write_table(custom, path, row_group_size=1)
+    assert dggs_stream.parquet_geometry_order(path) == "north_to_south"
+    expected = dggs_stream.geometries_to_cells(src, 6, grid="s2", order="none")
+    actual = dggs_stream.geometries_to_cells(path, 6, grid="s2")
+    assert sorted(actual["s2_index"].to_pylist()) == sorted(
+        expected["s2_index"].to_pylist()
+    )
+
+
+def test_geometry_shares_reports_oversized_polygons():
+    table = pa.table({"geometry": [_rect_wkb(0, 0, 10, 10)]})
+    coarse = dggs_stream.geometry_shares(table, 3)
+    assert coarse.num_rows > 0
+    with pytest.raises((RuntimeError, ValueError), match="polygon 0 at resolution 15"):
+        dggs_stream.geometry_shares(table, [3, 15])

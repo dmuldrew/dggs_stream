@@ -204,7 +204,7 @@ pub fn wkb_to_geometry(bytes: &[u8]) -> Result<WkbGeometry, &'static str> {
 pub fn wkb_bbox(bytes: &[u8]) -> Result<Option<[f64; 4]>, &'static str> {
     let mut cur = Cursor { bytes, pos: 0 };
     let mut out: Option<[f64; 4]> = None;
-    bbox_any(&mut cur, &mut out)?;
+    bbox_any(&mut cur, &mut out, false)?;
     if cur.remaining() != 0 {
         return Err("trailing bytes after WKB geometry");
     }
@@ -350,7 +350,14 @@ fn bbox_coords(
     Ok(())
 }
 
-fn bbox_any(cur: &mut Cursor<'_>, out: &mut Option<[f64; 4]>) -> Result<(), &'static str> {
+/// `in_multi` is set for the members of a MULTI* geometry, which must be simple
+/// geometries: rejecting nested multi-geometries bounds the recursion depth on
+/// untrusted WKB instead of exhausting the native stack.
+fn bbox_any(
+    cur: &mut Cursor<'_>,
+    out: &mut Option<[f64; 4]>,
+    in_multi: bool,
+) -> Result<(), &'static str> {
     let h = read_header(cur)?;
     match h.base_type {
         WKB_POINT => {
@@ -382,12 +389,15 @@ fn bbox_any(cur: &mut Cursor<'_>, out: &mut Option<[f64; 4]>) -> Result<(), &'st
             }
         }
         WKB_MULTIPOINT | WKB_MULTILINESTRING | WKB_MULTIPOLYGON => {
+            if in_multi {
+                return Err("nested WKB multi-geometry");
+            }
             let n = cur.u32(h.little)? as usize;
             if n.saturating_mul(9) > cur.remaining() {
                 return Err("truncated WKB");
             }
             for _ in 0..n {
-                bbox_any(cur, out)?;
+                bbox_any(cur, out, true)?;
             }
         }
         _ => return Err("unsupported WKB geometry type for bbox"),
@@ -398,6 +408,19 @@ fn bbox_any(cur: &mut Cursor<'_>, out: &mut Option<[f64; 4]>) -> Result<(), &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bbox_rejects_deeply_nested_multi_geometries() {
+        // MULTIPOLYGON containing MULTIPOLYGON containing ... (depth 100_000).
+        let mut wkb = Vec::new();
+        for _ in 0..100_000 {
+            wkb.push(1u8);
+            wkb.extend_from_slice(&6u32.to_le_bytes());
+            wkb.extend_from_slice(&1u32.to_le_bytes());
+        }
+        wkb.extend_from_slice(&[0u8; 64]);
+        assert!(wkb_bbox(&wkb).is_err());
+    }
 
     fn ring_bytes(out: &mut Vec<u8>, pts: &[(f64, f64)], little: bool) {
         let put_u32 = |out: &mut Vec<u8>, v: u32| {

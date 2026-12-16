@@ -17,7 +17,7 @@ use dggs_stream_core::points::{
     CellWeights, DasymetricFallback, GeometryAggregator, GeometryWeight, PointKind, PointsConfig,
     GEOMETRY_COLUMN,
 };
-use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
+use dggs_stream_core::scalar_ops::{try_parse_resolutions_str_for, PolygonToCellsError};
 use dggs_stream_core::source::{BoundedBatches, PointBatches, PointOrder};
 use dggs_stream_core::GridKind;
 use serde_json::Value;
@@ -470,28 +470,42 @@ pub unsafe extern "C" fn dggs_stream_py_geometry_shares(
                         continue;
                     };
                     let feat = offset + i as u64;
+                    // Invalid geometries are skipped; any other clipping failure (such as
+                    // a polygon exceeding the cell-fill limit) is an error, so the table
+                    // never silently lacks a feature's contribution.
+                    let clip_err = |kind: &str, res: u8, err: PolygonToCellsError| {
+                        invalid(format!("{kind} {feat} at resolution {res}: {err}"))
+                    };
                     for &res in &config.resolutions {
                         match &geom {
                             WkbGeometry::MultiPolygon(poly) => {
-                                if let Ok(shares) = polygon_shares(config.grid, res, poly) {
-                                    for s in shares {
-                                        f_idx.push(feat);
-                                        res_col.push(res);
-                                        cell_col.push(s.cell);
-                                        frac_col.push(s.fraction);
-                                        meas_col.push(s.area_m2);
+                                match polygon_shares(config.grid, res, poly) {
+                                    Ok(shares) => {
+                                        for s in shares {
+                                            f_idx.push(feat);
+                                            res_col.push(res);
+                                            cell_col.push(s.cell);
+                                            frac_col.push(s.fraction);
+                                            meas_col.push(s.area_m2);
+                                        }
                                     }
+                                    Err(PolygonToCellsError::InvalidGeometry(_)) => {}
+                                    Err(err) => return Err(clip_err("polygon", res, err)),
                                 }
                             }
                             WkbGeometry::MultiLineString(lines) => {
-                                if let Ok(shares) = line_shares(config.grid, res, lines) {
-                                    for s in shares {
-                                        f_idx.push(feat);
-                                        res_col.push(res);
-                                        cell_col.push(s.cell);
-                                        frac_col.push(s.fraction);
-                                        meas_col.push(s.length_m);
+                                match line_shares(config.grid, res, lines) {
+                                    Ok(shares) => {
+                                        for s in shares {
+                                            f_idx.push(feat);
+                                            res_col.push(res);
+                                            cell_col.push(s.cell);
+                                            frac_col.push(s.fraction);
+                                            meas_col.push(s.length_m);
+                                        }
                                     }
+                                    Err(PolygonToCellsError::InvalidGeometry(_)) => {}
+                                    Err(err) => return Err(clip_err("line", res, err)),
                                 }
                             }
                         }
