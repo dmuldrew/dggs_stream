@@ -13,6 +13,7 @@ Windowed DGGS cell statistics from a stream of points. The guide is
 
 | `vessel_traffic.py` | The guide's second worked example: port calls and anchorage waits from AIS stays (`stay_points`, harbour polygons filled with `polygon_to_cells`), lane traffic from AIS tracks (`track_cells`: vessel-hours, transits and vessels per cell, including cells no fix lands in), and `VesselStreams`, which does both one batch at a time without a stream processor. Runs on its own synthetic AIS: `python vessel_traffic.py`. |
 | `swath_sentinel5p_no2.py` | Satellite swaths onto DGGS cells (`swath_to_cells`, `SwathCellsReader`): polar-turning Sentinel-5P orbits with `EvictionKey::Scanline` mid-orbit cell eviction, 4-corner footprint polygons crossing ±180°, `qa_min=0.75` screening, `composite='daily'`, and MODIS/VIIRS bow-tie overlap (`average`, `cutline`, `first`). |
+| `anonymous_telemetry.py` | The guide's third worked example: adaptive-resolution `k`-anonymity rollups (`rollup_k_anonymous`) on synthetic cellular signal telemetry — showing why naive `min_count` leaks a lone 200-ping device, comparing `mode="collapse"` vs `"preserve_dense"` on S2 (`res=14` down to `min_resolution=11`), auditing zero leaks/overlaps (`verify_k_anonymity`), and streaming partial `entity_state` batches via `WindowedAnonymousRollup`. Runs standalone: `python anonymous_telemetry.py`. |
 
 Both are tested against a batch run over each window's points:
 `crates/dggs-stream-python/tests/pytest/test_streaming_examples.py` (in CI),
@@ -21,4 +22,5 @@ Both are tested against a batch run over each window's points:
 wildfire example is tested in `test_wildfire_example.py`: the lookup and per-batch
 context run in CI, the Flink job where PyFlink is installed. The vessel example is
 tested in `test_vessel_traffic_example.py` (in CI), including streamed batches against
-one batch run.
+one batch run. The anonymous telemetry example is tested in
+`test_anonymous_telemetry_example.py` (in CI).
