@@ -223,3 +223,32 @@ def test_zarr_temporal_traversals_folding_and_sel(tmp_path: Path) -> None:
         dggs_stream.scan_zarr(store4, 4)
     lvl1 = dggs_stream.scan_zarr(store4, 4, sel={"level": 1}, time_agg="mean")
     assert min(lvl1.column("value").to_pylist()) >= 100.0
+
+
+def test_multichunk_folds_and_numeric_time(tmp_path: Path) -> None:
+    store = tmp_path / "subdaily.zarr"
+    times = [0.0, 0.25, 0.5, 0.75]
+    values = [1.0, 4.0, 2.0, 9.0]
+    _write_v2_cube(
+        store,
+        times=times,
+        lats=[40.0, 41.0],
+        lons=[2.0, 3.0],
+        chunks=(2, 2, 2),
+        values=[v for v in values for _ in range(4)],
+    )
+    attrs_path = store / "time/.zattrs"
+    attrs = json.loads(attrs_path.read_text())
+    attrs.update(units="days since 2001-01-01", calendar="360_day")
+    attrs_path.write_text(json.dumps(attrs))
+    for traversal in ("space_major", "time_major"):
+        options = dict(
+            traversal=traversal, transfer="assign_centers", kind="continuous", batch_size=2
+        )
+        table = dggs_stream.scan_zarr(store, 4, **options)
+        assert sorted(set(table["time"].to_pylist())) == times
+        for agg, expected in [("mean", 4), ("sum", 16), ("min", 1), ("max", 9), ("pool", 4)]:
+            folded = dggs_stream.scan_zarr(store, 4, time_agg=agg, **options)
+            assert folded.num_rows == 4
+            column = "mean" if agg == "pool" else "value"
+            assert folded[column].to_pylist() == [expected] * 4

@@ -196,6 +196,7 @@ def _write_climate_v3(
                 "fill_value": -32768,
                 "dimension_names": ["time", "lat", "lon"],
                 "attributes": {
+                    "_FillValue": -32768,
                     "units": "K",
                     "scale_factor": scale_factor,
                     "add_offset": add_offset,

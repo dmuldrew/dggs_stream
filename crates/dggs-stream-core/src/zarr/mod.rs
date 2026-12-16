@@ -10,13 +10,14 @@
 //! NetCDF/HDF5 dependencies.
 //!
 //! Multi-step cubes with a time axis support both **time-major** (one spatial pass per step,
-//! cells close per step) and **space-major** (each Zarr time-chunk decompressed once via
+//! cells close per step) and **space-major** (time steps grouped within chunks via
 //! [`MultiBandStreamer`](crate::aggregator::multi_horizon::multiband::MultiBandStreamer)) traversal,
 //! emitting either a long `(cell, resolution, time, ...)` table or folding across time via
 //! `mean`, `min`, `max`, `sum`, or `pool`.
 
 pub mod codecs;
 mod decode_guard;
+mod fold;
 pub mod metadata;
 pub mod scan;
 pub mod store;

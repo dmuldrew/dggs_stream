@@ -1222,10 +1222,11 @@ scan_zarr(
 Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
 
 * **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
+* The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
 * **Time axis (`time_agg`, `traversal`):**
-  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum).
-  * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema.
-  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1` (decompressing each Zarr time-chunk once via `MultiBandStreamer`), or `"time_major"` (one spatial pass per step, minimal memory).
+  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.
+  * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema. Pooling is unavailable with `ground_area=True`. Multi-pass folds and pooling consume all selected steps before returning the first batch and can spill sorted runs to temporary storage.
+  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1` (processing time bands together), or `"time_major"` (one spatial pass per step). Ground-area and interpolation scans report `"time_major"` and can reuse decoded chunks across steps.
   * `stream=True` returns a `ZarrCellsReader` implementing `__iter__` and `__arrow_c_stream__`, with `.chunks_read`, `.time_steps`, `.traversal`, and `.transfer`.
 
 ---

@@ -73,7 +73,9 @@ pub struct ZarrArrayMeta {
     pub chunks: Vec<usize>,
     pub is_sharded: bool,
     pub scalar: ScalarType,
+    /// Storage value for absent chunks.
     pub fill_value: Option<f64>,
+    pub nodata: Option<f64>,
     pub dims: Vec<String>,
     pub attrs: Map<String, Value>,
     pub(crate) handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
@@ -93,8 +95,8 @@ impl ZarrArrayMeta {
 /// Decoded time axis for a multi-step cube.
 #[derive(Debug, Clone)]
 pub struct TimeAxis {
-    /// Time coordinate per step: Unix epoch microseconds if `is_utc_timestamp`, else integer ticks.
-    pub values: Vec<i64>,
+    /// Time coordinate per step: Unix epoch microseconds if `is_utc_timestamp`, else integer ticks. Fractional numeric axes use raw_values instead.
+    pub values: Option<Vec<i64>>,
     /// Whether `values` are CF-parsed UTC Unix timestamps in microseconds.
     pub is_utc_timestamp: bool,
     pub units: Option<String>,
@@ -371,8 +373,7 @@ impl MetadataCache {
                 register_chunk_limit(&self.adapter, &arr);
                 let mut meta = array_meta_from_zarrs(norm, Arc::new(arr))?;
                 if omitted_fill {
-                    meta.fill_value = parse_fill_value_json(meta.attrs.get("_FillValue"))
-                        .or_else(|| parse_fill_value_json(meta.attrs.get("missing_value")));
+                    meta.fill_value = None;
                 }
                 Ok(Some(meta))
             }
@@ -572,10 +573,12 @@ fn array_meta_from_zarrs(
                 .and_then(|v| v.first().copied())
         }),
     };
-    let fill_value = raw_fill
-        .or_else(|| parse_fill_value_json(attrs.get("_FillValue")))
-        .or_else(|| parse_fill_value_json(attrs.get("missing_value")));
-
+    let nodata = parse_fill_value_json(attrs.get("_FillValue"))
+        .or_else(|| parse_fill_value_json(attrs.get("missing_value")))
+        .or(match format {
+            ZarrFormat::V2 => raw_fill,
+            ZarrFormat::V3 => None,
+        });
     let attr_dims = parse_dims_list(&attrs, ndim);
     let dims = match handle.dimension_names() {
         Some(names) if names.len() == ndim => names
@@ -593,7 +596,8 @@ fn array_meta_from_zarrs(
         chunks,
         is_sharded,
         scalar,
-        fill_value,
+        fill_value: raw_fill,
+        nodata,
         dims,
         attrs,
         handle,
@@ -753,6 +757,11 @@ fn resolve_axes(dims: &[String], shape: &[usize], opts: &ZarrOpenOptions) -> Res
         opts.time_dim.as_deref(),
         &["time", "t", "valid_time", "step", "date"],
     )?;
+    if time_axis.is_some_and(|t| t == x_axis || t == y_axis) {
+        return Err(DggsStreamError::InvalidParameter(
+            "time_dim must differ from x_dim and y_dim".into(),
+        ));
+    }
     let mut fixed_axes = Vec::new();
     for (idx, dim) in dims.iter().enumerate() {
         if idx == y_axis || idx == x_axis || time_axis == Some(idx) {
@@ -772,6 +781,13 @@ fn resolve_axes(dims: &[String], shape: &[usize], opts: &ZarrOpenOptions) -> Res
             return Err(DggsStreamError::InvalidParameter(format!(
                 "Variable has extra dimension '{dim}' of length {}; select an index via sel={{'{dim}': 0}}",
                 shape[idx]
+            )));
+        }
+    }
+    for dim in opts.sel.keys() {
+        if !fixed_axes.iter().any(|&(i, _)| &dims[i] == dim) {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "sel key '{dim}' must name an extra dimension"
             )));
         }
     }
@@ -960,8 +976,29 @@ fn parse_cf_time_units(units: &str) -> Option<(i128, i128)> {
     };
 
     let s = since_rest.trim().trim_end_matches(['z', 'Z']);
-    // Strip trailing timezone offset like +00:00 if present.
-    let s = s.split('+').next().unwrap_or(s).trim();
+    // CF reference times use local time plus a signed offset from UTC.
+    let (s, offset_minutes) = if let Some(pos) = s
+        .rfind(['+', '-'])
+        .filter(|&p| s[..p].matches('-').count() == 2)
+    {
+        let zone = s[pos + 1..].trim();
+        let (hours, minutes) = if let Some(pair) = zone.split_once(':') {
+            pair
+        } else if zone.len() > 2 {
+            zone.split_at_checked(zone.len() - 2)?
+        } else {
+            (zone, "0")
+        };
+        let h: i64 = hours.parse().ok()?;
+        let m: i64 = minutes.parse().ok()?;
+        if !(0..24).contains(&h) || !(0..60).contains(&m) {
+            return None;
+        }
+        let sign = if s.as_bytes()[pos] == b'-' { -1 } else { 1 };
+        (s[..pos].trim(), sign * (60 * h + m))
+    } else {
+        (s, 0)
+    };
     let (date_str, time_str) = match s.find(['T', 't', ' ']) {
         Some(pos) => (&s[..pos], s[pos + 1..].trim()),
         None => (s, "00:00:00"),
@@ -992,8 +1029,28 @@ fn parse_cf_time_units(units: &str) -> Option<(i128, i128)> {
         }
     }
 
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > last_day
+        || !(0..24).contains(&hh)
+        || !(0..60).contains(&mm)
+        || !(0..60).contains(&ss)
+        || tparts.next().is_some()
+        || dparts.next().is_some()
+        || year > 999999
+    {
+        return None;
+    }
     let days = days_from_civil(year, month, day) as i128;
-    let total_secs = days * 86_400 + i128::from(hh) * 3_600 + i128::from(mm) * 60 + i128::from(ss);
+    let total_secs = days * 86_400
+        + i128::from(hh) * 3_600
+        + i128::from(mm - offset_minutes) * 60
+        + i128::from(ss);
     Some((unit_us, total_secs * 1_000_000 + frac_us))
 }
 
@@ -1005,7 +1062,7 @@ fn build_time_axis(
 ) -> Result<TimeAxis> {
     let Some(t_meta) = cache.read_array(store, time_name)? else {
         return Ok(TimeAxis {
-            values: (0..expected_len as i64).collect(),
+            values: Some((0..expected_len as i64).collect()),
             is_utc_timestamp: false,
             units: None,
             calendar: None,
@@ -1053,7 +1110,7 @@ fn build_time_axis(
             }
             if ok {
                 return Ok(TimeAxis {
-                    values,
+                    values: Some(values),
                     is_utc_timestamp: true,
                     units,
                     calendar,
@@ -1065,13 +1122,8 @@ fn build_time_axis(
 
     let values = raw_values
         .iter()
-        .enumerate()
-        .map(|(idx, &v)| {
-            if v.is_finite() {
-                v.round() as i64
-            } else {
-                idx as i64
-            }
+        .map(|&v| {
+            (v.fract() == 0.0 && v >= i64::MIN as f64 && v < -(i64::MIN as f64)).then_some(v as i64)
         })
         .collect();
     Ok(TimeAxis {
@@ -1129,7 +1181,7 @@ pub fn inspect_zarr_cube(
         selected_variable: cube.variable_name.clone(),
         width: cube.width,
         height: cube.height,
-        time_steps: cube.time.as_ref().map_or(0, |t| t.values.len()),
+        time_steps: cube.time.as_ref().map_or(0, |t| t.raw_values.len()),
         crs: cube.crs_label.clone(),
         bounds_wgs84,
         time_units: cube.time.as_ref().and_then(|t| t.units.clone()),
@@ -1282,7 +1334,7 @@ impl ZarrCubeMetadata {
             Some(crs_label.clone())
         };
 
-        let nodata = opts.nodata.or(array.fill_value);
+        let nodata = opts.nodata.or(array.nodata);
         let scaling = if opts.scale_offset {
             let scale = attr_f64(&array.attrs, "scale_factor").unwrap_or(1.0);
             let offset = attr_f64(&array.attrs, "add_offset").unwrap_or(0.0);
@@ -1341,7 +1393,34 @@ mod tests {
     }
 
     #[test]
+    fn validates_axes_and_selections() {
+        let dims = ["time", "lat", "lon", "height"].map(String::from);
+        let mut opts = ZarrOpenOptions::new();
+        let shape = [3, 2, 2, 1];
+        opts.time_dim = Some("lon".into());
+        assert!(resolve_axes(&dims, &shape, &opts).is_err());
+        opts.time_dim = None;
+        for name in ["time", "lat", "unknown"] {
+            opts.sel.clear();
+            opts.sel.insert(name.into(), 0);
+            assert!(resolve_axes(&dims, &shape, &opts).is_err());
+        }
+        opts.sel.clear();
+        opts.sel.insert("height".into(), 0);
+        assert!(resolve_axes(&dims, &shape, &opts).is_ok());
+    }
+
+    #[test]
     fn parses_cf_time_units_and_days_from_civil() {
+        for (zone, minutes) in [("+02:00", -120), ("-05:00", 300), ("+0530", -330), ("Z", 0)] {
+            let units = format!("hours since 1970-01-01 00:00:00.125 {zone}");
+            assert_eq!(
+                parse_cf_time_units(&units).unwrap().1,
+                minutes * 60_000_000 + 125_000
+            );
+        }
+        assert!(parse_cf_time_units("days since 2025-02-29").is_none());
+        assert!(parse_cf_time_units("days since 2024-02-29").is_some());
         let (unit_us, epoch_us) = parse_cf_time_units("days since 1970-01-01 00:00:00").unwrap();
         assert_eq!(unit_us, 86_400 * 1_000_000);
         assert_eq!(epoch_us, 0);

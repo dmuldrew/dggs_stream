@@ -1,11 +1,11 @@
 //! Zarr backing stores: local directories, HTTP/S3 object stores, and Kerchunk v1 JSON references.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs::storage::{
@@ -234,11 +234,49 @@ impl ZarrStore for FilesystemStore {
     }
 }
 
+// Each remote handle owns its own block cache. Bound retained handles across
+// objects, including cached misses. Never hold the LRU lock during I/O.
+const MAX_HANDLES: usize = 16;
+type HandleSlot<T> = Arc<Mutex<Option<T>>>;
+struct HandleCache<K, T>(Mutex<VecDeque<(K, HandleSlot<T>)>>);
+
+impl<K: Eq, T: Clone> HandleCache<K, T> {
+    fn new() -> Self {
+        Self(Mutex::new(VecDeque::new()))
+    }
+
+    fn get_or_open(&self, key: K, open: impl FnOnce() -> Result<T>) -> Result<T> {
+        let poisoned = |_| DggsStreamError::StreamFailed("Zarr handle cache lock poisoned".into());
+        let slot = {
+            let mut entries = self.0.lock().map_err(poisoned)?;
+            let slot = if let Some(i) = entries.iter().position(|(k, _)| k == &key) {
+                entries.remove(i).unwrap().1
+            } else {
+                if entries.len() == MAX_HANDLES {
+                    entries.pop_front();
+                }
+                Arc::new(Mutex::new(None))
+            };
+            entries.push_back((key, Arc::clone(&slot)));
+            slot
+        };
+        let mut value = slot
+            .lock()
+            .map_err(|_| DggsStreamError::StreamFailed("Zarr handle lock poisoned".into()))?;
+        if let Some(v) = value.as_ref() {
+            return Ok(v.clone());
+        }
+        let opened = open()?;
+        *value = Some(opened.clone());
+        Ok(opened)
+    }
+}
+
 /// Zarr store reading keys over HTTP / HTTPS / S3 via [`RemoteHttpSource`].
 #[derive(Clone)]
 pub struct HttpStore {
     base_url: String,
-    sources: Arc<RwLock<HashMap<String, Option<Arc<RemoteHttpSource>>>>>,
+    sources: Arc<HandleCache<String, Option<Arc<RemoteHttpSource>>>>,
 }
 
 impl HttpStore {
@@ -247,36 +285,26 @@ impl HttpStore {
         let normalized = normalize_url(base_url)?;
         Ok(Self {
             base_url: normalized.trim_end_matches('/').to_string(),
-            sources: Arc::new(RwLock::new(HashMap::new())),
+            sources: Arc::new(HandleCache::new()),
         })
     }
 
     fn source_for(&self, key: &str) -> Result<Option<Arc<RemoteHttpSource>>> {
         let norm = normalize_key(key)?;
-        {
-            let guard = self.sources.read().map_err(|_| {
-                DggsStreamError::StreamFailed("HttpStore source cache lock poisoned".into())
-            })?;
-            if let Some(cached) = guard.get(&norm) {
-                return Ok(cached.clone());
-            }
-        }
         let url = format!("{}/{}", self.base_url, norm);
-        let opened = match RemoteHttpSource::open(&url) {
-            Ok(src) => Some(Arc::new(src)),
-            Err(err) => {
-                let msg = err.to_string();
-                if msg.contains("404") || msg.contains("Not Found") {
-                    None
-                } else {
-                    return Err(err);
+        self.sources.get_or_open(norm, || {
+            Ok(match RemoteHttpSource::open(&url) {
+                Ok(src) => Some(Arc::new(src)),
+                Err(err) => {
+                    let msg = err.to_string();
+                    if msg.contains("404") || msg.contains("Not Found") {
+                        None
+                    } else {
+                        return Err(err);
+                    }
                 }
-            }
-        };
-        let mut guard = self.sources.write().map_err(|_| {
-            DggsStreamError::StreamFailed("HttpStore source cache lock poisoned".into())
-        })?;
-        Ok(guard.entry(norm).or_insert(opened).clone())
+            })
+        })
     }
 }
 
@@ -372,8 +400,8 @@ pub struct KerchunkStore {
     label: String,
     refs: HashMap<String, KerchunkEntry>,
     has_remote: bool,
-    local_files: RwLock<HashMap<PathBuf, Arc<Mutex<File>>>>,
-    remote_sources: RwLock<HashMap<String, Arc<RemoteHttpSource>>>,
+    local_files: HandleCache<PathBuf, Arc<Mutex<File>>>,
+    remote_sources: HandleCache<String, Arc<RemoteHttpSource>>,
 }
 
 impl KerchunkStore {
@@ -534,47 +562,26 @@ impl KerchunkStore {
             label: label.to_string(),
             refs,
             has_remote,
-            local_files: RwLock::new(HashMap::new()),
-            remote_sources: RwLock::new(HashMap::new()),
+            local_files: HandleCache::new(),
+            remote_sources: HandleCache::new(),
         })
     }
 
     fn open_local_file(&self, path: &Path) -> Result<Arc<Mutex<File>>> {
-        {
-            let guard = self.local_files.read().map_err(|_| {
-                DggsStreamError::StreamFailed("Kerchunk file cache lock poisoned".into())
+        self.local_files.get_or_open(path.to_owned(), || {
+            let opened = File::open(path).map_err(|e| {
+                DggsStreamError::InvalidParameter(format!(
+                    "Failed to open Kerchunk target '{}': {e}",
+                    path.display()
+                ))
             })?;
-            if let Some(f) = guard.get(path) {
-                return Ok(Arc::clone(f));
-            }
-        }
-        let opened = File::open(path).map_err(|e| {
-            DggsStreamError::InvalidParameter(format!(
-                "Failed to open Kerchunk target '{}': {e}",
-                path.display()
-            ))
-        })?;
-        let arc = Arc::new(Mutex::new(opened));
-        let mut guard = self.local_files.write().map_err(|_| {
-            DggsStreamError::StreamFailed("Kerchunk file cache lock poisoned".into())
-        })?;
-        Ok(Arc::clone(guard.entry(path.to_path_buf()).or_insert(arc)))
+            Ok(Arc::new(Mutex::new(opened)))
+        })
     }
 
     fn open_remote_source(&self, uri: &str) -> Result<Arc<RemoteHttpSource>> {
-        {
-            let guard = self.remote_sources.read().map_err(|_| {
-                DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
-            })?;
-            if let Some(s) = guard.get(uri) {
-                return Ok(Arc::clone(s));
-            }
-        }
-        let opened = Arc::new(RemoteHttpSource::open(uri)?);
-        let mut guard = self.remote_sources.write().map_err(|_| {
-            DggsStreamError::StreamFailed("Kerchunk remote cache lock poisoned".into())
-        })?;
-        Ok(Arc::clone(guard.entry(uri.to_string()).or_insert(opened)))
+        self.remote_sources
+            .get_or_open(uri.to_owned(), || RemoteHttpSource::open(uri).map(Arc::new))
     }
 
     fn read_local_range(&self, path: &Path, offset: u64, length: usize) -> Result<Vec<u8>> {
@@ -1156,6 +1163,22 @@ mod tests {
     }
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    fn bounded_handles_reuse_recent_entries_and_retry_errors() {
+        let cache = HandleCache::new();
+        for i in 0..MAX_HANDLES {
+            cache.get_or_open(i, || Ok(i)).unwrap();
+        }
+        cache.get_or_open(0, || panic!("cached")).unwrap();
+        cache.get_or_open(MAX_HANDLES, || Ok(42)).unwrap();
+        assert_eq!(cache.0.lock().unwrap().len(), MAX_HANDLES);
+        cache.get_or_open(0, || panic!("recent")).unwrap();
+        assert!(cache
+            .get_or_open(1, || Err(DggsStreamError::StreamFailed("retry".into())))
+            .is_err());
+        assert_eq!(cache.get_or_open(1, || Ok(19)).unwrap(), 19);
+    }
 
     #[test]
     fn filesystem_and_kerchunk_stores_read_inline_and_byte_ranges() {

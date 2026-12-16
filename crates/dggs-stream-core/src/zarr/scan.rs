@@ -1,7 +1,8 @@
 //! Streaming DGGS aggregation of Zarr cubes with optional time axis, time-major and
 //! space-major traversal, temporal folding, and Kerchunk / rotated-pole support.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use super::fold::{scalar, Folds};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -189,7 +190,7 @@ struct CacheState {
     order: VecDeque<Vec<usize>>,
 }
 
-/// Thread-safe bounded LRU chunk cache with single-flight deduplication per Zarr chunk/subchunk.
+/// Thread-safe bounded FIFO chunk cache with single-flight deduplication per Zarr chunk/subchunk.
 struct DecodedZarrChunkCache {
     array: ZarrArrayMeta,
     shard_cache: Option<ArrayShardedReadableExtCache>,
@@ -212,7 +213,7 @@ impl DecodedZarrChunkCache {
             shard_cache,
             counter,
             state: Mutex::new(CacheState {
-                capacity: capacity.max(8),
+                capacity: capacity.max(1),
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             }),
@@ -402,10 +403,12 @@ impl ZarrSliceBackend {
     }
 
     fn fill_missing_bytes(&self) -> Vec<u8> {
-        let fv = self.cube.nodata.unwrap_or(match self.cube.array.scalar {
-            ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => f64::NAN,
-            _ => 0.0,
-        });
+        let fv = self.cube.array.fill_value.or(self.cube.nodata).unwrap_or(
+            match self.cube.array.scalar {
+                ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => f64::NAN,
+                _ => 0.0,
+            },
+        );
         raw_native_fill_bytes(self.cube.array.scalar, Some(fv))
     }
 }
@@ -437,7 +440,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
             return Ok(fill_decoding_result(
                 0,
                 arr.scalar,
-                self.cube.nodata,
+                arr.fill_value.or(self.cube.nodata),
                 target_buffer,
             ));
         }
@@ -462,7 +465,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
                 return Ok(fill_decoding_result(
                     total,
                     arr.scalar,
-                    self.cube.nodata,
+                    arr.fill_value.or(self.cube.nodata),
                     target_buffer,
                 ));
             };
@@ -583,7 +586,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             return Ok(fill_decoding_result(
                 0,
                 arr.scalar,
-                self.cube.nodata,
+                arr.fill_value.or(self.cube.nodata),
                 target_buffer,
             ));
         }
@@ -618,7 +621,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
                 return Ok(fill_decoding_result(
                     total,
                     arr.scalar,
-                    self.cube.nodata,
+                    arr.fill_value.or(self.cube.nodata),
                     target_buffer,
                 ));
             };
@@ -652,7 +655,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         // South-up boundary spanning two Zarr y-chunks: stitch row-by-row.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
-        let fill_bytes = raw_native_fill_bytes(arr.scalar, self.cube.nodata);
+        let fill_bytes = raw_native_fill_bytes(arr.scalar, arr.fill_value.or(self.cube.nodata));
         let prep = |yc: usize| -> Result<Option<PreparedStitchChunk>> {
             Ok(self
                 .cache
@@ -749,12 +752,13 @@ fn long_continuous_schema(
     grid: GridKind,
     policy: &OutputPolicy,
     ground_area: bool,
+    time_type: ArrowDataType,
 ) -> ColumnSchema {
     if ground_area {
         ColumnSchema::new(vec![
             ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
             ColumnField::new("resolution", ArrowDataType::UInt8, false),
-            ColumnField::new("time", ArrowDataType::Int64, false),
+            ColumnField::new("time", time_type, false),
             ColumnField::new("pixel_count", ArrowDataType::Float64, false),
             ColumnField::new("retained_area_m2", ArrowDataType::Float64, false),
             ColumnField::new("area_weighted_sum", ArrowDataType::Float64, false),
@@ -765,7 +769,7 @@ fn long_continuous_schema(
         ColumnSchema::new(vec![
             ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
             ColumnField::new("resolution", ArrowDataType::UInt8, false),
-            ColumnField::new("time", ArrowDataType::Int64, false),
+            ColumnField::new("time", time_type, false),
             ColumnField::new("count", ArrowDataType::Float64, false),
             ColumnField::new("sum", ArrowDataType::Float64, false),
             ColumnField::new("mean", ArrowDataType::Float64, false),
@@ -792,7 +796,7 @@ fn fold_scalar_schema(grid: GridKind) -> ColumnSchema {
 struct LongContRow {
     res: u8,
     cell: u64,
-    time: i64,
+    time: usize,
     acc: ContinuousAccumulator,
 }
 
@@ -801,6 +805,7 @@ enum ScanDriver {
     DirectCategorical(Box<CategoricalBatchReader>),
     DirectGroundArea(Box<GroundAreaBatchReader>),
     LongTimeMajor {
+        shared_cache: Option<Arc<DecodedZarrChunkCache>>,
         step_cursor: usize,
         active_cont: Option<Box<MultiScanHorizonStreamer>>,
         active_area: Option<GroundAreaBatchReader>,
@@ -814,10 +819,7 @@ enum ScanDriver {
         pending_cont: VecDeque<LongContRow>,
     },
     FoldAccumulate {
-        done: bool,
-        scalar_rows: Option<Vec<(u8, u64, f64, u64)>>,
-        pool_rows: Option<Vec<(u8, u64, ContinuousAccumulator)>>,
-        cursor: usize,
+        folds: Option<Folds>,
     },
     FoldSpaceMajorSingleBand {
         streamer: Box<MultiBandStreamer>,
@@ -846,7 +848,6 @@ pub struct ZarrBatchReader {
     policy: OutputPolicy,
     counter: Arc<ZarrChunkCounter>,
     time_indices: Vec<usize>,
-    time_axis: Option<TimeAxis>,
     traversal_used: ZarrTraversal,
     resolved_mode: TransferMode,
     resolved_transfer: String,
@@ -862,6 +863,11 @@ impl ZarrBatchReader {
         open_opts: &ZarrOpenOptions,
         config: &ZarrScanConfig,
     ) -> Result<Self> {
+        if config.ground_area && config.time_agg == TimeAgg::Pool {
+            return Err(DggsStreamError::InvalidParameter(
+                "time_agg=pool does not support ground_area; use a scalar time aggregation".into(),
+            ));
+        }
         let mut cube = ZarrCubeMetadata::open(path_or_url, open_opts)?;
         if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
             cube.nodata = config.raster.custom_nodata;
@@ -877,7 +883,7 @@ impl ZarrBatchReader {
             Arc::clone(&cube.store),
             cube.array.clone(),
             Arc::clone(&counter),
-            8,
+            default_cache_cap(&raster_cfg, &cube.array).min(8),
         ));
         let preview_backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
             cube: Arc::clone(&cube),
@@ -921,8 +927,8 @@ impl ZarrBatchReader {
         };
         let resolved_transfer = format!("{resolved_mode:?}");
 
-        let time_axis = cube.time.clone();
-        let time_indices: Vec<usize> = match &time_axis {
+        let time_axis = cube.time.as_ref();
+        let time_indices: Vec<usize> = match time_axis {
             None => {
                 if config.time_agg.is_fold() {
                     return Err(DggsStreamError::InvalidParameter(
@@ -932,7 +938,7 @@ impl ZarrBatchReader {
                 Vec::new()
             }
             Some(tax) => {
-                let total = tax.values.len();
+                let total = tax.raw_values.len();
                 let (s, e) = config.time_range.unwrap_or((0, total));
                 if s >= e || e > total {
                     return Err(DggsStreamError::InvalidParameter(format!(
@@ -952,7 +958,7 @@ impl ZarrBatchReader {
                 Arc::clone(&cube.store),
                 cube.array.clone(),
                 Arc::clone(&counter),
-                default_cache_cap(&raster_cfg),
+                default_cache_cap(&raster_cfg, &cube.array),
             ));
             let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
                 cube: Arc::clone(&cube),
@@ -1014,7 +1020,6 @@ impl ZarrBatchReader {
                 policy,
                 counter,
                 time_indices,
-                time_axis,
                 traversal_used: ZarrTraversal::TimeMajor,
                 resolved_mode,
                 resolved_transfer,
@@ -1055,6 +1060,11 @@ impl ZarrBatchReader {
                     raster_cfg.grid,
                     &policy,
                     config.ground_area,
+                    if time_axis.unwrap().values.is_some() {
+                        ArrowDataType::Int64
+                    } else {
+                        ArrowDataType::Float64
+                    },
                 ));
                 let drv = if can_multiband_space_major {
                     ScanDriver::LongSpaceMajorBand {
@@ -1066,6 +1076,14 @@ impl ZarrBatchReader {
                     }
                 } else {
                     ScanDriver::LongTimeMajor {
+                        shared_cache: (traversal_used == ZarrTraversal::SpaceMajor).then(|| {
+                            Arc::new(DecodedZarrChunkCache::new(
+                                Arc::clone(&cube.store),
+                                cube.array.clone(),
+                                Arc::clone(&counter),
+                                default_cache_cap(&raster_cfg, &cube.array),
+                            ))
+                        }),
                         step_cursor: 0,
                         active_cont: None,
                         active_area: None,
@@ -1078,12 +1096,7 @@ impl ZarrBatchReader {
                 let s = Arc::new(
                     ColumnSchema::continuous_for(raster_cfg.grid, &[]).with_output_policy(&policy),
                 );
-                let drv = ScanDriver::FoldAccumulate {
-                    done: false,
-                    scalar_rows: None,
-                    pool_rows: None,
-                    cursor: 0,
-                };
+                let drv = ScanDriver::FoldAccumulate { folds: None };
                 (s, drv)
             }
             TimeAgg::Mean | TimeAgg::Min | TimeAgg::Max | TimeAgg::Sum => {
@@ -1094,7 +1107,7 @@ impl ZarrBatchReader {
                         Arc::clone(&cube.store),
                         cube.array.clone(),
                         Arc::clone(&counter),
-                        default_cache_cap(&raster_cfg),
+                        default_cache_cap(&raster_cfg, &cube.array),
                     ));
                     let streamer =
                         open_band_streamer(&cube, &raster_cfg, resolved_mode, cache, t_start, len)?;
@@ -1113,12 +1126,7 @@ impl ZarrBatchReader {
                         max_mean: raster_cfg.max_mean,
                     }
                 } else {
-                    ScanDriver::FoldAccumulate {
-                        done: false,
-                        scalar_rows: None,
-                        pool_rows: None,
-                        cursor: 0,
-                    }
+                    ScanDriver::FoldAccumulate { folds: None }
                 };
                 (s, drv)
             }
@@ -1131,7 +1139,6 @@ impl ZarrBatchReader {
             policy,
             counter,
             time_indices,
-            time_axis,
             traversal_used,
             resolved_mode,
             resolved_transfer,
@@ -1149,21 +1156,29 @@ impl ZarrBatchReader {
         ZarrScanStats {
             chunks_read: self.counter.count(),
             time_steps: self.time_indices.len(),
-            traversal_used: self.traversal_used,
+            traversal_used: if self.cfg.ground_area
+                || matches!(self.resolved_mode, TransferMode::Interpolate(_))
+            {
+                ZarrTraversal::TimeMajor
+            } else {
+                self.traversal_used
+            },
             resolved_transfer: self.resolved_transfer.clone(),
-            is_utc_timestamp: self.time_axis.as_ref().is_some_and(|t| t.is_utc_timestamp),
+            is_utc_timestamp: self.cube.time.as_ref().is_some_and(|t| t.is_utc_timestamp),
             resolutions: self.raster_cfg.resolutions.clone(),
         }
     }
 }
 
-fn default_cache_cap(cfg: &MultiResolutionConfig) -> usize {
+fn default_cache_cap(cfg: &MultiResolutionConfig, array: &ZarrArrayMeta) -> usize {
     let w = cfg
         .aggregation_workers
         .unwrap_or(4)
         .max(cfg.decode_workers)
         .max(2);
-    (w * 8).clamp(32, 256)
+    // One nominal chunk is the minimum working set, even for oversized chunks.
+    let slots = cfg.decode_budget_bytes / array.chunk_raw_byte_len().max(1);
+    slots.clamp(1, w.saturating_mul(8).clamp(32, 256))
 }
 
 /// Partition sorted `time_indices` into contiguous runs within ONE Zarr time chunk and `<= MAX_SPACE_MAJOR_BANDS`.
@@ -1307,7 +1322,7 @@ impl ZarrBatchReader {
                 Arc::clone(&cube.store),
                 cube.array.clone(),
                 Arc::clone(counter),
-                default_cache_cap(raster_cfg),
+                default_cache_cap(raster_cfg, &cube.array),
             )),
         };
         let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrSliceBackend {
@@ -1323,9 +1338,23 @@ impl ZarrBatchReader {
         ))
     }
 
+    fn time_column(axis: &TimeAxis, indices: impl Iterator<Item = usize>) -> ColumnArray {
+        match &axis.values {
+            Some(values) => ColumnArray::Int64 {
+                values: indices.map(|i| values[i]).collect(),
+                validity: None,
+            },
+            None => ColumnArray::Float64 {
+                values: indices.map(|i| axis.raw_values[i]).collect(),
+                validity: None,
+            },
+        }
+    }
+
     fn build_long_cont_batch(
         schema: &Arc<ColumnSchema>,
         policy: &OutputPolicy,
+        axis: &TimeAxis,
         rows: &[LongContRow],
     ) -> Result<RecordBatch> {
         let n = rows.len();
@@ -1379,10 +1408,7 @@ impl ZarrBatchReader {
                 values: resolutions,
                 validity: None,
             },
-            ColumnArray::Int64 {
-                values: times,
-                validity: None,
-            },
+            Self::time_column(axis, times.into_iter()),
             ColumnArray::Float64 {
                 values: counts,
                 validity: None,
@@ -1420,7 +1446,8 @@ impl ZarrBatchReader {
     fn splice_time_into_ground_area_batch(
         schema: &Arc<ColumnSchema>,
         ga_batch: RecordBatch,
-        time_val: i64,
+        axis: &TimeAxis,
+        time_val: usize,
     ) -> Result<RecordBatch> {
         let nrows = ga_batch.num_rows;
         let cols = ga_batch.columns;
@@ -1428,10 +1455,7 @@ impl ZarrBatchReader {
         let reordered = vec![
             cols[0].clone(),
             cols[2].clone(),
-            ColumnArray::Int64 {
-                values: vec![time_val; nrows],
-                validity: None,
-            },
+            Self::time_column(axis, std::iter::repeat_n(time_val, nrows)),
             cols[3].clone(),
             cols[4].clone(),
             cols[5].clone(),
@@ -1487,130 +1511,121 @@ impl ZarrBatchReader {
     }
 
     fn next_long_batch(&mut self, batch_size: usize) -> Result<Option<RecordBatch>> {
-        let time_vals = &self.time_axis.as_ref().expect("time axis").values;
+        let axis = self.cube.time.as_ref().expect("time axis");
         match &mut self.driver {
             ScanDriver::LongTimeMajor {
+                shared_cache,
                 step_cursor,
                 active_cont,
                 active_area,
                 pending_cont,
-            } => {
-                let shared_cache = if self.traversal_used == ZarrTraversal::SpaceMajor {
-                    Some(Arc::new(DecodedZarrChunkCache::new(
-                        Arc::clone(&self.cube.store),
-                        self.cube.array.clone(),
-                        Arc::clone(&self.counter),
-                        default_cache_cap(&self.raster_cfg),
-                    )))
+            } => loop {
+                if self.cfg.ground_area {
+                    if active_area.is_none() {
+                        if *step_cursor >= self.time_indices.len() {
+                            return Ok(None);
+                        }
+                        let t_idx = self.time_indices[*step_cursor];
+                        let reader = Self::open_single_step_reader(
+                            &self.cube,
+                            &self.raster_cfg,
+                            &self.counter,
+                            t_idx,
+                            shared_cache.as_ref(),
+                        )?;
+                        let mosaic = Arc::new(MosaicReader::from_single_reader(
+                            reader,
+                            self.raster_cfg.bbox,
+                            self.raster_cfg.custom_crs.as_deref(),
+                        )?);
+                        let gschema = ground_area_schema(self.raster_cfg.grid, false);
+                        let proj: Vec<usize> = (0..gschema.fields.len()).collect();
+                        *active_area = Some(GroundAreaBatchReader::open_mosaic(
+                            mosaic,
+                            &self.raster_cfg,
+                            proj,
+                            batch_size,
+                            None,
+                        )?);
+                    }
+                    if let Some(ga_reader) = active_area.as_mut() {
+                        match ga_reader.next() {
+                            Some(Ok(batch)) => {
+                                let t_val = self.time_indices[*step_cursor];
+                                return Ok(Some(Self::splice_time_into_ground_area_batch(
+                                    &self.schema,
+                                    batch,
+                                    axis,
+                                    t_val,
+                                )?));
+                            }
+                            Some(Err(e)) => return Err(e),
+                            None => {
+                                *active_area = None;
+                                *step_cursor += 1;
+                            }
+                        }
+                    }
                 } else {
-                    None
-                };
-
-                loop {
-                    if self.cfg.ground_area {
-                        if active_area.is_none() {
-                            if *step_cursor >= self.time_indices.len() {
+                    if pending_cont.len() >= batch_size {
+                        let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
+                        return Ok(Some(Self::build_long_cont_batch(
+                            &self.schema,
+                            &self.policy,
+                            axis,
+                            &out,
+                        )?));
+                    }
+                    if active_cont.is_none() {
+                        if *step_cursor >= self.time_indices.len() {
+                            if pending_cont.is_empty() {
                                 return Ok(None);
                             }
-                            let t_idx = self.time_indices[*step_cursor];
-                            let reader = Self::open_single_step_reader(
-                                &self.cube,
-                                &self.raster_cfg,
-                                &self.counter,
-                                t_idx,
-                                shared_cache.as_ref(),
-                            )?;
-                            let mosaic = Arc::new(MosaicReader::from_single_reader(
-                                reader,
-                                self.raster_cfg.bbox,
-                                self.raster_cfg.custom_crs.as_deref(),
-                            )?);
-                            let gschema = ground_area_schema(self.raster_cfg.grid, false);
-                            let proj: Vec<usize> = (0..gschema.fields.len()).collect();
-                            *active_area = Some(GroundAreaBatchReader::open_mosaic(
-                                mosaic,
-                                &self.raster_cfg,
-                                proj,
-                                batch_size,
-                                None,
-                            )?);
-                        }
-                        if let Some(ga_reader) = active_area.as_mut() {
-                            match ga_reader.next() {
-                                Some(Ok(batch)) => {
-                                    let t_val = time_vals[self.time_indices[*step_cursor]];
-                                    return Ok(Some(Self::splice_time_into_ground_area_batch(
-                                        &self.schema,
-                                        batch,
-                                        t_val,
-                                    )?));
-                                }
-                                Some(Err(e)) => return Err(e),
-                                None => {
-                                    *active_area = None;
-                                    *step_cursor += 1;
-                                }
-                            }
-                        }
-                    } else {
-                        if pending_cont.len() >= batch_size {
-                            let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
+                            let out: Vec<LongContRow> = pending_cont.drain(..).collect();
                             return Ok(Some(Self::build_long_cont_batch(
                                 &self.schema,
                                 &self.policy,
+                                axis,
                                 &out,
                             )?));
                         }
-                        if active_cont.is_none() {
-                            if *step_cursor >= self.time_indices.len() {
-                                if pending_cont.is_empty() {
-                                    return Ok(None);
-                                }
-                                let out: Vec<LongContRow> = pending_cont.drain(..).collect();
-                                return Ok(Some(Self::build_long_cont_batch(
-                                    &self.schema,
-                                    &self.policy,
-                                    &out,
-                                )?));
-                            }
-                            let t_idx = self.time_indices[*step_cursor];
-                            let reader = Self::open_single_step_reader(
-                                &self.cube,
-                                &self.raster_cfg,
-                                &self.counter,
-                                t_idx,
-                                shared_cache.as_ref(),
-                            )?;
-                            let mosaic = Arc::new(MosaicReader::from_single_reader(
-                                reader,
-                                self.raster_cfg.bbox,
-                                self.raster_cfg.custom_crs.as_deref(),
-                            )?);
-                            *active_cont = Some(Box::new(MultiScanHorizonStreamer::new_mosaic(
-                                mosaic,
-                                &self.raster_cfg,
-                            )?));
-                        }
-                        if let Some(streamer) = active_cont.as_mut() {
-                            let t_val = time_vals[self.time_indices[*step_cursor]];
-                            let batch = streamer.fetch_next_batch(batch_size)?;
-                            if batch.is_empty() {
-                                *active_cont = None;
-                                *step_cursor += 1;
-                            } else {
-                                for rec in batch {
-                                    pending_cont.push_back(LongContRow {
-                                        res: rec.resolution,
-                                        cell: rec.cell_id,
-                                        time: t_val,
-                                        acc: rec.accumulator,
-                                    });
-                                }
+                        let t_idx = self.time_indices[*step_cursor];
+                        let reader = Self::open_single_step_reader(
+                            &self.cube,
+                            &self.raster_cfg,
+                            &self.counter,
+                            t_idx,
+                            shared_cache.as_ref(),
+                        )?;
+                        let mosaic = Arc::new(MosaicReader::from_single_reader(
+                            reader,
+                            self.raster_cfg.bbox,
+                            self.raster_cfg.custom_crs.as_deref(),
+                        )?);
+                        *active_cont = Some(Box::new(MultiScanHorizonStreamer::new_mosaic(
+                            mosaic,
+                            &self.raster_cfg,
+                        )?));
+                    }
+                    if let Some(streamer) = active_cont.as_mut() {
+                        let t_val = self.time_indices[*step_cursor];
+                        let batch = streamer.fetch_next_batch(batch_size)?;
+                        if batch.is_empty() {
+                            *active_cont = None;
+                            *step_cursor += 1;
+                        } else {
+                            for rec in batch {
+                                pending_cont.push_back(LongContRow {
+                                    res: rec.resolution,
+                                    cell: rec.cell_id,
+                                    time: t_val,
+                                    acc: rec.accumulator,
+                                });
                             }
                         }
                     }
                 }
-            }
+            },
             ScanDriver::LongSpaceMajorBand {
                 band_cursor,
                 bands,
@@ -1623,6 +1638,7 @@ impl ZarrBatchReader {
                     return Ok(Some(Self::build_long_cont_batch(
                         &self.schema,
                         &self.policy,
+                        axis,
                         &out,
                     )?));
                 }
@@ -1635,6 +1651,7 @@ impl ZarrBatchReader {
                         return Ok(Some(Self::build_long_cont_batch(
                             &self.schema,
                             &self.policy,
+                            axis,
                             &out,
                         )?));
                     }
@@ -1643,7 +1660,7 @@ impl ZarrBatchReader {
                         Arc::clone(&self.cube.store),
                         self.cube.array.clone(),
                         Arc::clone(&self.counter),
-                        default_cache_cap(&self.raster_cfg),
+                        default_cache_cap(&self.raster_cfg, &self.cube.array),
                     ));
                     let mb = open_band_streamer(
                         &self.cube,
@@ -1676,7 +1693,7 @@ impl ZarrBatchReader {
                                     pending_cont.push_back(LongContRow {
                                         res: rec.resolution,
                                         cell: rec.cell_id,
-                                        time: time_vals[t_idx],
+                                        time: t_idx,
                                         acc: acc.clone(),
                                     });
                                 }
@@ -1747,29 +1764,20 @@ impl ZarrBatchReader {
     }
 
     fn next_fold_accumulate_batch(&mut self, batch_size: usize) -> Result<Option<RecordBatch>> {
-        let (already_done, has_scalar, has_pool) = match &self.driver {
-            ScanDriver::FoldAccumulate {
-                done,
-                scalar_rows,
-                pool_rows,
-                ..
-            } => (*done, scalar_rows.is_some(), pool_rows.is_some()),
-            _ => unreachable!(),
+        let ScanDriver::FoldAccumulate { folds } = &mut self.driver else {
+            unreachable!()
         };
-
-        if !already_done && !has_scalar && !has_pool {
+        if folds.is_none() {
+            let mut output = Folds::default();
             let agg = self.cfg.time_agg;
             let t_axis = self.cube.axes.time_axis.expect("time axis");
             let ct = self.cube.array.chunks[t_axis].max(1);
-            let mut scalar_map: BTreeMap<(u8, u64), ScalarTimeFold> = BTreeMap::new();
-            let mut pool_map: BTreeMap<(u8, u64), ContinuousAccumulator> = BTreeMap::new();
-
             let shared_cache = if self.traversal_used == ZarrTraversal::SpaceMajor {
                 Some(Arc::new(DecodedZarrChunkCache::new(
                     Arc::clone(&self.cube.store),
                     self.cube.array.clone(),
                     Arc::clone(&self.counter),
-                    default_cache_cap(&self.raster_cfg),
+                    default_cache_cap(&self.raster_cfg, &self.cube.array),
                 )))
             } else {
                 None
@@ -1818,17 +1826,15 @@ impl ZarrBatchReader {
                                 }
                                 let key = (rec.resolution, rec.cell_id);
                                 if agg == TimeAgg::Pool {
-                                    pool_map
-                                        .entry(key)
-                                        .and_modify(|e| e.merge(acc))
-                                        .or_insert_with(|| acc.clone());
+                                    output.add(&self.raster_cfg, key, acc)?;
                                 } else {
                                     let val = if use_sum { acc.sum } else { acc.mean() };
                                     if val.is_finite() {
-                                        scalar_map
-                                            .entry(key)
-                                            .and_modify(|f| f.update(agg, val))
-                                            .or_insert_with(|| ScalarTimeFold::from_first(val));
+                                        output.add(
+                                            &self.raster_cfg,
+                                            key,
+                                            &ContinuousAccumulator::new(val),
+                                        )?;
                                     }
                                 }
                             }
@@ -1882,10 +1888,11 @@ impl ZarrBatchReader {
                             for i in 0..cells.len() {
                                 let v = vals[i];
                                 if v.is_finite() {
-                                    scalar_map
-                                        .entry((ress[i], cells[i]))
-                                        .and_modify(|f| f.update(agg, v))
-                                        .or_insert_with(|| ScalarTimeFold::from_first(v));
+                                    output.add(
+                                        &self.raster_cfg,
+                                        (ress[i], cells[i]),
+                                        &ContinuousAccumulator::new(v),
+                                    )?;
                                 }
                             }
                         }
@@ -1903,10 +1910,7 @@ impl ZarrBatchReader {
                                 }
                                 let key = (rec.resolution, rec.cell_id);
                                 if agg == TimeAgg::Pool {
-                                    pool_map
-                                        .entry(key)
-                                        .and_modify(|e| e.merge(&rec.accumulator))
-                                        .or_insert_with(|| rec.accumulator.clone());
+                                    output.add(&self.raster_cfg, key, &rec.accumulator)?;
                                 } else {
                                     let val = if use_sum {
                                         rec.accumulator.sum
@@ -1914,10 +1918,11 @@ impl ZarrBatchReader {
                                         rec.accumulator.mean()
                                     };
                                     if val.is_finite() {
-                                        scalar_map
-                                            .entry(key)
-                                            .and_modify(|f| f.update(agg, val))
-                                            .or_insert_with(|| ScalarTimeFold::from_first(val));
+                                        output.add(
+                                            &self.raster_cfg,
+                                            key,
+                                            &ContinuousAccumulator::new(val),
+                                        )?;
                                     }
                                 }
                             }
@@ -1926,76 +1931,44 @@ impl ZarrBatchReader {
                 }
             }
 
-            if agg == TimeAgg::Pool {
-                let rows: Vec<_> = pool_map.into_iter().map(|((r, c), a)| (r, c, a)).collect();
-                self.driver = ScanDriver::FoldAccumulate {
-                    done: true,
-                    scalar_rows: None,
-                    pool_rows: Some(rows),
-                    cursor: 0,
-                };
-            } else {
-                let rows: Vec<_> = scalar_map
-                    .into_iter()
-                    .map(|((r, c), f)| (r, c, f.finalize(agg), f.count))
-                    .collect();
-                self.driver = ScanDriver::FoldAccumulate {
-                    done: true,
-                    scalar_rows: Some(rows),
-                    pool_rows: None,
-                    cursor: 0,
-                };
-            }
+            *folds = Some(output);
         }
 
-        match &mut self.driver {
-            ScanDriver::FoldAccumulate {
-                scalar_rows: Some(rows),
-                cursor,
-                ..
-            } => {
-                if *cursor >= rows.len() {
-                    return Ok(None);
-                }
-                let end = (*cursor + batch_size).min(rows.len());
-                let slice = &rows[*cursor..end];
-                *cursor = end;
-                Ok(Some(Self::build_fold_scalar_batch(
-                    &self.schema,
-                    &self.policy,
-                    slice,
-                )?))
+        let folds = folds.as_mut().unwrap();
+        let mut pooled = Vec::new();
+        let mut values = Vec::new();
+        for _ in 0..batch_size {
+            let Some((resolution, cell_id, accumulator)) = folds.next_row()? else {
+                break;
+            };
+            if self.cfg.time_agg == TimeAgg::Pool {
+                pooled.push(crate::aggregator::multi_horizon::MultiContinuousRecord {
+                    resolution,
+                    cell_id,
+                    accumulator,
+                });
+            } else {
+                values.push((
+                    resolution,
+                    cell_id,
+                    scalar(self.cfg.time_agg, &accumulator),
+                    accumulator.count as u64,
+                ));
             }
-            ScanDriver::FoldAccumulate {
-                pool_rows: Some(rows),
-                cursor,
-                ..
-            } => {
-                if *cursor >= rows.len() {
-                    return Ok(None);
-                }
-                let end = (*cursor + batch_size).min(rows.len());
-                let slice: Vec<crate::aggregator::multi_horizon::MultiContinuousRecord> = rows
-                    [*cursor..end]
-                    .iter()
-                    .map(|(res, cell, acc)| {
-                        crate::aggregator::multi_horizon::MultiContinuousRecord {
-                            resolution: *res,
-                            cell_id: *cell,
-                            accumulator: acc.clone(),
-                        }
-                    })
-                    .collect();
-                *cursor = end;
-                Ok(Some(RecordBatch::from_continuous_records_with(
-                    self.raster_cfg.grid,
-                    &self.policy,
-                    &slice,
-                    &[],
-                    None,
-                )?))
-            }
-            _ => Ok(None),
+        }
+        if !pooled.is_empty() {
+            RecordBatch::from_continuous_records_with(
+                self.raster_cfg.grid,
+                &self.policy,
+                &pooled,
+                &[],
+                None,
+            )
+            .map(Some)
+        } else if !values.is_empty() {
+            Self::build_fold_scalar_batch(&self.schema, &self.policy, &values).map(Some)
+        } else {
+            Ok(None)
         }
     }
 }
@@ -2260,6 +2233,74 @@ mod tests {
                 .unwrap();
             assert!(!s_batches.is_empty());
             assert_eq!(s_batches.len(), t_batches.len());
+        }
+    }
+
+    #[test]
+    fn fractional_times_and_fallback_cache_survive_small_batches() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_str().unwrap();
+        build_v2_cube(
+            dir.path(),
+            &[0., 0.25, 0.5],
+            &[0., 1.],
+            &[10., 11.],
+            [3, 2, 2],
+            &[1.; 12],
+            None,
+            None,
+        );
+        fs::write(dir.path().join("time/.zattrs"), br#"{"_ARRAY_DIMENSIONS":["time"],"units":"days since 2000-01-01","calendar":"360_day"}"#).unwrap();
+        let opts = ZarrOpenOptions::new();
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(3),
+            kind: KindSpec::Continuous,
+            res_spec: None,
+            batch_size: 1,
+            ..Default::default()
+        };
+        cfg.raster.transfer = TransferMode::OVERLAY;
+        for area in [false, true] {
+            cfg.ground_area = area;
+            let mut reader = scan_zarr(path, &opts, &cfg).unwrap();
+            let mut times = Vec::new();
+            for batch in reader.by_ref() {
+                let batch = batch.unwrap();
+                let ColumnArray::Float64 { values, .. } = batch.column_by_name("time").unwrap()
+                else {
+                    panic!("expected fractional times")
+                };
+                times.extend_from_slice(values);
+            }
+            times.sort_by(f64::total_cmp);
+            times.dedup();
+            assert_eq!(times, [0., 0.25, 0.5]);
+            assert_eq!(reader.stats().chunks_read, 1);
+            assert_eq!(
+                reader.stats().traversal_used,
+                if area {
+                    ZarrTraversal::TimeMajor
+                } else {
+                    ZarrTraversal::SpaceMajor
+                }
+            );
+        }
+        cfg.time_agg = TimeAgg::Pool;
+        assert!(matches!(
+            scan_zarr(path, &opts, &cfg),
+            Err(DggsStreamError::InvalidParameter(_))
+        ));
+        cfg.ground_area = false;
+        let rows = scan_zarr(path, &opts, &cfg)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(!rows.is_empty());
+        for b in rows {
+            let ColumnArray::Float64 { values, .. } = b.column_by_name("mean").unwrap() else {
+                panic!()
+            };
+            assert_eq!(values, &[1.]);
         }
     }
 
@@ -2591,5 +2632,18 @@ mod tests {
         for (k, v) in &m_s {
             assert!((v - m_u[k]).abs() < 1e-10, "key {k:?}: {v} vs {}", m_u[k]);
         }
+
+        // Keep the storage fill distinct from the scientific missing value.
+        let meta_path = dir.path().join("t2m/zarr.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        doc["fill_value"] = serde_json::json!(0);
+        doc["attributes"]["_FillValue"] = serde_json::json!(-9999);
+        fs::write(&meta_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let cube = ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &opts).unwrap();
+        assert_eq!(cube.nodata, Some(-9999.));
+        assert_eq!(cube.array.fill_value, Some(0.));
+        cfg.raster.decode_budget_bytes = cube.array.chunk_raw_byte_len() * 2;
+        assert_eq!(default_cache_cap(&cfg.raster, &cube.array), 2);
     }
 }
