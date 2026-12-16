@@ -1,10 +1,13 @@
 //! Adaptive-resolution k-anonymity rollups over DGGS cells.
 //!
 //! Instead of dropping every sparse cell below `k` or coarsening an entire map to one low
-//! resolution, [`rollup_k_anonymous_stream`] tracks distinct entities per cell with a compact
-//! monoid ([`CappedEntitySet`]) and iteratively rolls sparse cells up to their immediate
-//! DGGS parents ([`GridKind::immediate_parent`]) down to `min_resolution`, merging exact
-//! partial states ([`ContinuousAccumulator`] / [`CategoricalAccumulator`]).
+//! resolution, [`rollup_k_anonymous_stream`](crate::anonymize::rollup_k_anonymous_stream)
+//! tracks distinct entities per cell with a compact monoid
+//! ([`CappedEntitySet`](crate::anonymize::CappedEntitySet)) and iteratively rolls sparse cells
+//! up to their immediate DGGS parents ([`GridKind::immediate_parent`](crate::grid::GridKind::immediate_parent))
+//! down to `min_resolution`, merging exact partial states
+//! ([`ContinuousAccumulator`](crate::aggregator::ContinuousAccumulator) /
+//! [`CategoricalAccumulator`](crate::aggregator::CategoricalAccumulator)).
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
@@ -89,6 +92,17 @@ impl CappedEntitySet {
     }
 
     /// Configured saturation cap.
+    /// Mark the set dense and release its hash buffer: a saturated set never reads it.
+    fn saturate(&mut self) {
+        self.saturated = true;
+        self.hashes = Vec::new();
+    }
+
+    /// Bytes the set owns on the heap.
+    pub fn heap_bytes(&self) -> usize {
+        self.hashes.capacity() * size_of::<u64>()
+    }
+
     pub fn limit(&self) -> u32 {
         self.limit
     }
@@ -100,8 +114,7 @@ impl CappedEntitySet {
         }
         if let Err(pos) = self.hashes.binary_search(&hash) {
             if self.hashes.len() + 1 >= self.limit as usize {
-                self.saturated = true;
-                self.hashes.clear();
+                self.saturate();
             } else {
                 self.hashes.insert(pos, hash);
             }
@@ -151,8 +164,7 @@ impl CappedEntitySet {
         }
         self.limit = target_limit;
         if self.saturated || other.saturated {
-            self.saturated = true;
-            self.hashes.clear();
+            self.saturate();
             return Ok(());
         }
         let a = &self.hashes;
@@ -180,24 +192,21 @@ impl CappedEntitySet {
             };
             merged.push(val);
             if merged.len() >= target_limit as usize {
-                self.saturated = true;
-                self.hashes.clear();
+                self.saturate();
                 return Ok(());
             }
         }
         for &v in &a[i..] {
             merged.push(v);
             if merged.len() >= target_limit as usize {
-                self.saturated = true;
-                self.hashes.clear();
+                self.saturate();
                 return Ok(());
             }
         }
         for &v in &b[j..] {
             merged.push(v);
             if merged.len() >= target_limit as usize {
-                self.saturated = true;
-                self.hashes.clear();
+                self.saturate();
                 return Ok(());
             }
         }
@@ -293,14 +302,17 @@ impl CappedEntitySet {
 pub enum RollupMode {
     /// Strict non-overlapping partition: if any non-empty child has `< k` distinct entities
     /// (or points were directly recorded at the parent), collapse all children into the parent.
-    /// Guarantees zero differencing leakage and non-overlapping geometry.
+    /// Guarantees zero differencing leakage and an index-disjoint output (no emitted cell is
+    /// another's ancestor). On S2 and HEALPix, whose children tile their parent, the
+    /// polygons are disjoint too; on H3 and A5, whose children cross the parent boundary, a
+    /// fine cell kept beside a coarse cell from another branch can overlap it geometrically.
     #[default]
     Collapse,
     /// Keep dense (`>= k`) children at fine resolution. If *any* sparse sibling is present,
     /// roll all sparse siblings only if none is isolated: in practice, drop sparse siblings
     /// when a dense sibling already emits separately, while still rolling up parents whose
-    /// non-empty children are all sparse. Zero cell overlap and no single-child differencing
-    /// leak.
+    /// non-empty children are all sparse. Index-disjoint (see [`RollupMode::Collapse`] for
+    /// polygon overlap on H3 and A5) and no single-child differencing leak.
     PreserveDense,
 }
 
@@ -479,6 +491,10 @@ trait RollupAcc: PartialState + Clone {
     fn fresh(quantiles: &[QuantileTarget]) -> Self;
     fn merge_acc(&mut self, other: &Self);
     fn count(&self) -> f64;
+    /// Whether the state carries a quantile sketch (`None` for kinds without sketches).
+    fn has_sketch(&self) -> Option<bool> {
+        None
+    }
     fn to_record(resolution: u8, cell_id: u64, acc: Self) -> Self::Record;
     fn to_batches(
         config: &RollupConfig,
@@ -504,6 +520,10 @@ impl RollupAcc for ContinuousAccumulator {
 
     fn count(&self) -> f64 {
         self.count
+    }
+
+    fn has_sketch(&self) -> Option<bool> {
+        Some(self.quantiles.is_some())
     }
 
     fn to_record(resolution: u8, cell_id: u64, acc: Self) -> Self::Record {
@@ -807,6 +827,11 @@ fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
     let mut cells: CellMap<A> = FxHashMap::default();
     let idx_col = config.grid.index_column_name();
     let limit = config.aggregation_budget_bytes;
+    // A sketched state that absorbs an unsketched one counts both sides' samples but only
+    // describes one side's distribution. Percentiles requested now, or from these partials
+    // later, would come from part of the input, so such a mix is refused.
+    let sketches_matter = !config.quantiles.is_empty() || config.partial;
+    let mut seen_sketch: Option<bool> = None;
 
     for batch in batches {
         let batch = batch?;
@@ -872,6 +897,26 @@ fn accumulate_partials<A: RollupAcc, B: Borrow<RecordBatch>>(
                 )));
             }
             let acc: A = decode_partial_state(&states[i], limit)?;
+            if let (true, Some(sketched)) = (sketches_matter && acc.count() > 0.0, acc.has_sketch())
+            {
+                if !config.quantiles.is_empty() && !sketched {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "quantiles were requested, but a partial_state carries no quantile \
+                         sketch: build every partial with the same quantiles"
+                            .into(),
+                    ));
+                }
+                match seen_sketch {
+                    Some(prev) if prev != sketched => {
+                        return Err(DggsStreamError::InvalidParameter(
+                            "partial states mix workers with and without quantile sketches: \
+                             merged percentiles would describe only part of the samples"
+                                .into(),
+                        ));
+                    }
+                    _ => seen_sketch = Some(sketched),
+                }
+            }
             let ent = CappedEntitySet::decode(&ent_states[i])?;
             if ent.limit() < config.k {
                 return Err(DggsStreamError::InvalidParameter(format!(
@@ -1349,25 +1394,9 @@ pub fn rollup_k_anonymous_stream<B: Borrow<RecordBatch>>(
     let shape = classify_batch(first.borrow(), config.grid)?;
     let kind = match shape {
         InputShape::Partial => {
-            let mut detected = detect_partial_kind(first.borrow())?;
-            let mut rest = Vec::new();
-            for b in batches {
-                let b = b?;
-                let kind_b = detect_partial_kind(b.borrow())?;
-                if let (Some(a), Some(c)) = (detected, kind_b) {
-                    if a != c {
-                        return Err(DggsStreamError::InvalidParameter(format!(
-                            "partial states of different scan kinds ({a:?} and {c:?}) cannot be \
-                             merged together"
-                        )));
-                    }
-                }
-                if detected.is_none() {
-                    detected = kind_b;
-                }
-                rest.push(b);
-            }
-            let kind = detected.unwrap_or(PointKind::Continuous);
+            // Every row carries its kind, so the first nonempty batch decides it; later
+            // batches are checked as they stream through instead of being buffered.
+            let kind = detect_partial_kind(first.borrow())?.unwrap_or(PointKind::Continuous);
             if let Some(explicit) = config.kind {
                 if explicit != kind {
                     return Err(DggsStreamError::InvalidParameter(format!(
@@ -1375,7 +1404,19 @@ pub fn rollup_k_anonymous_stream<B: Borrow<RecordBatch>>(
                     )));
                 }
             }
-            let all = std::iter::once(Ok(first)).chain(rest.into_iter().map(Ok));
+            let rest = batches.map(move |b| {
+                let b = b?;
+                if let Some(other) = detect_partial_kind(b.borrow())? {
+                    if other != kind {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "partial states of different scan kinds ({kind:?} and {other:?}) \
+                             cannot be merged together"
+                        )));
+                    }
+                }
+                Ok(b)
+            });
+            let all = std::iter::once(Ok(first)).chain(rest);
             return match kind {
                 PointKind::Continuous => {
                     let (cells, stats) =
@@ -1732,5 +1773,70 @@ mod tests {
             let emitted: Vec<(u8, u64)> = act_pairs.iter().map(|&(r, id, _, _)| (r, id)).collect();
             assert_disjoint(grid, &emitted);
         }
+    }
+
+    #[test]
+    fn saturation_releases_the_hash_buffer() {
+        let mut set = CappedEntitySet::new(64).unwrap();
+        for h in 0..63u64 {
+            set.insert(h);
+        }
+        assert!(set.heap_bytes() > 0);
+        set.insert(1_000);
+        assert!(set.meets(64).unwrap());
+        assert_eq!(set.heap_bytes(), 0, "insert saturation keeps no buffer");
+
+        let (mut a, mut b) = (
+            CappedEntitySet::new(64).unwrap(),
+            CappedEntitySet::new(64).unwrap(),
+        );
+        for h in 0..40u64 {
+            a.insert(h);
+            b.insert(h + 100);
+        }
+        assert!(a.heap_bytes() > 0);
+        a.merge(&b, 64).unwrap();
+        assert!(a.meets(64).unwrap());
+        assert_eq!(a.heap_bytes(), 0, "merge saturation keeps no buffer");
+    }
+
+    #[test]
+    fn partials_mixing_sketched_and_unsketched_workers_are_refused() {
+        let grid = GridKind::H3;
+        let cell = grid.cell_at(37.77, -122.41, 9).unwrap();
+        let sketched_in = point_batch(grid, &[cell, cell], &["a", "b"], &[10.0, 10.0]);
+        let plain_in = point_batch(grid, &[cell; 4], &["c", "d", "e", "f"], &[90.0; 4]);
+        let mut sketched_cfg = RollupConfig::new(grid, 4);
+        sketched_cfg.partial = true;
+        sketched_cfg.quantiles = QuantileTarget::parse_list("p50").unwrap();
+        let mut plain_cfg = RollupConfig::new(grid, 4);
+        plain_cfg.partial = true;
+        let (_, sketched, _) =
+            rollup_k_anonymous_stream([Ok(&sketched_in)].into_iter(), &sketched_cfg).unwrap();
+        let (_, plain, _) =
+            rollup_k_anonymous_stream([Ok(&plain_in)].into_iter(), &plain_cfg).unwrap();
+
+        let mut final_p50 = RollupConfig::new(grid, 4);
+        final_p50.min_resolution = Some(7);
+        final_p50.quantiles = QuantileTarget::parse_list("p50").unwrap();
+        let mut final_plain = final_p50.clone();
+        final_plain.quantiles = Vec::new();
+        let compact = plain_cfg.clone();
+        let orders: [Vec<&RecordBatch>; 2] = [
+            sketched.iter().chain(plain.iter()).collect(),
+            plain.iter().chain(sketched.iter()).collect(),
+        ];
+        for order in &orders {
+            for (cfg, what) in [(&final_p50, "percentiles"), (&compact, "compaction")] {
+                let err = rollup_k_anonymous_stream(order.iter().copied().map(Ok), cfg)
+                    .expect_err(what)
+                    .to_string();
+                assert!(err.contains("quantile sketch"), "{what}: {err}");
+            }
+            // Without percentiles now or later, the sketches are never read.
+            rollup_k_anonymous_stream(order.iter().copied().map(Ok), &final_plain).unwrap();
+        }
+        // Sketched partials alone still give percentiles.
+        rollup_k_anonymous_stream(sketched.iter().map(Ok), &final_p50).unwrap();
     }
 }

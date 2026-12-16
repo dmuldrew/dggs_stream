@@ -76,8 +76,11 @@ def rollup_k_anonymous(
     - `mode`: `"collapse"` (default, also accepted as `"disjoint"`) collapses all siblings
       into their parent whenever any non-empty child has `< k` distinct entities;
       `"preserve_dense"` keeps dense (`>= k`) children at fine resolution while rolling up
-      sparse-only parents and suppressing isolated sparse siblings next to dense ones. Both
-      modes guarantee non-overlapping output cells with at least `k` distinct entities.
+      sparse-only parents and suppressing isolated sparse siblings next to dense ones. In
+      both modes every output cell has at least `k` distinct entities and no output cell is
+      another's ancestor. The polygons are disjoint on `s2` and `healpix`; on `h3` and `a5`,
+      whose children cross their parent's boundary, cells kept at different resolutions can
+      overlap geometrically.
     - `kind`: `"continuous"` (default for raw/pre-indexed) or `"categorical"` (inferred from
       `partial_state` headers when merging partial inputs).
 
@@ -124,19 +127,26 @@ def rollup_k_anonymous(
     source = _as_batch_reader(data, batch_size)
     idx_col = f"{grid}_index"
     if source is None:
-        # Empty list input: synthesize minimal empty schema matching raw or pre-indexed.
+        # Empty list input: synthesize an empty raw or pre-indexed table under the
+        # configured column names, with the selected value and weight columns.
         empty_fields = (
             [
                 (idx_col, pa.uint64()),
-                ("entity", pa.utf8()),
+                (entity, pa.utf8()),
             ]
             if resolution is None
             else [
-                ("lon", pa.float64()),
-                ("lat", pa.float64()),
-                ("entity", pa.utf8()),
+                (lon, pa.float64()),
+                (lat, pa.float64()),
+                (entity, pa.utf8()),
             ]
         )
+        if value is not None:
+            empty_fields.append(
+                (value, pa.int64() if kind == "categorical" else pa.float64())
+            )
+        if weight is not None:
+            empty_fields.append((weight, pa.float64()))
         source = pa.table(
             {name: pa.array([], type=ty) for name, ty in empty_fields}
         ).to_reader()
@@ -207,6 +217,9 @@ def rollup_k_anonymous(
 
     if not has_partial:
         ent_t = source.schema.field(entity).type
+        if pa.types.is_dictionary(ent_t):
+            # The cast below decodes dictionary-encoded IDs to their values.
+            ent_t = ent_t.value_type
         if pa.types.is_signed_integer(ent_t):
             ent_cast = pa.int64()
         elif pa.types.is_unsigned_integer(ent_t):

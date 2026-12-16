@@ -253,3 +253,43 @@ def test_partial_limit_below_target_k_raises_and_empty_input() -> None:
     assert res_empty.num_rows == 0
     assert "s2_index" in res_empty.column_names
     assert int(res_empty.schema.metadata[b"output_cells"]) == 0
+
+
+@pytest.mark.parametrize("raw", [True, False])
+def test_empty_list_honours_configured_column_names(raw: bool) -> None:
+    kwargs = dict(
+        k=2, min_resolution=9, grid="s2", entity="device_id", value="rsrp_dbm",
+        weight="w",
+    )
+    if raw:
+        kwargs.update(resolution=12, lon="x", lat="y")
+    out = dggs_stream.rollup_k_anonymous([], **kwargs)
+    assert out.num_rows == 0
+    assert "s2_index" in out.column_names
+    assert int(out.schema.metadata[b"output_cells"]) == 0
+    # Configuration mistakes still raise on empty input.
+    with pytest.raises(ValueError, match="categorical"):
+        dggs_stream.rollup_k_anonymous(
+            [], k=2, min_resolution=9, grid="s2", kind="categorical"
+        )
+
+
+def test_dictionary_encoded_entity_ids_match_plain_strings() -> None:
+    n = 60
+    tbl = pa.table(
+        {
+            "lon": pa.array([-122.41 + (i % 5) * 1e-4 for i in range(n)], pa.float64()),
+            "lat": pa.array([37.77] * n, pa.float64()),
+            "entity": pa.array([f"dev_{i % 9}" for i in range(n)], pa.utf8()),
+            "value": pa.array([float(i % 7) for i in range(n)], pa.float64()),
+        }
+    )
+    dict_tbl = tbl.set_column(
+        tbl.schema.get_field_index("entity"), "entity",
+        tbl.column("entity").dictionary_encode(),
+    )
+    kwargs = dict(k=3, min_resolution=7, resolution=9, grid="h3", value="value")
+    plain = dggs_stream.rollup_k_anonymous(tbl, **kwargs)
+    encoded = dggs_stream.rollup_k_anonymous(dict_tbl, **kwargs)
+    assert plain.num_rows > 0
+    assert encoded.equals(plain)
