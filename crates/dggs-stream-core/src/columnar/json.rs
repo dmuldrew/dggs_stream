@@ -68,10 +68,13 @@ pub fn row_json_object(batch: &RecordBatch, row: usize) -> serde_json::Value {
             column_json_value(&batch.columns[col_idx], row),
         );
     }
+    // zarrs enables serde_json's preserve_order feature. Keep the original
+    // sorted output identical to the streaming JSON Lines writer.
+    map.sort_keys();
     serde_json::Value::Object(map)
 }
 
-/// The columns of `batch` in the order `serde_json` writes an object's keys (sorted; a name
+/// The columns of `batch` in sorted key order (a name
 /// given twice keeps its last column, as [`row_json_object`] does), each with its key
 /// already written out as `"name":`.
 fn json_keys(batch: &RecordBatch) -> Result<Vec<(usize, Vec<u8>)>> {
@@ -252,6 +255,7 @@ pub fn batches_to_columnar_json(schema: &ColumnSchema, batches: &[RecordBatch]) 
         map.insert(field.name.clone(), serde_json::Value::Array(values));
     }
 
+    map.sort_keys();
     serde_json::to_string(&serde_json::Value::Object(map))
         .map_err(|error| DggsStreamError::StreamFailed(error.to_string()))
 }
