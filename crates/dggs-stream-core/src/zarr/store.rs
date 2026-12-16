@@ -923,6 +923,16 @@ fn resolve_uri(raw: &str, base_dir: Option<&Path>, base_url: Option<&str>) -> Re
     if is_remote_url(s) {
         return Ok(s.to_string());
     }
+    // A manifest fetched over the network must not direct the scan at the operator's
+    // local files: only remote URLs and paths relative to the manifest URL are allowed.
+    if base_dir.is_none()
+        && base_url.is_some()
+        && (s.starts_with("file://") || Path::new(s).is_absolute())
+    {
+        return Err(DggsStreamError::InvalidMetadata(format!(
+            "remote Kerchunk manifest references local path '{s}'"
+        )));
+    }
     if let Some(file_rest) = s.strip_prefix("file://") {
         return Ok(file_rest.to_string());
     }
@@ -988,6 +998,26 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_manifest_rejects_local_references() {
+        let base = Some("https://example.com/data");
+        assert!(resolve_uri("/etc/passwd", None, base).is_err());
+        assert!(resolve_uri("file:///etc/passwd", None, base).is_err());
+        assert_eq!(
+            resolve_uri("chunks/0.0", None, base).unwrap(),
+            "https://example.com/data/chunks/0.0"
+        );
+        assert_eq!(
+            resolve_uri("s3://bucket/key", None, base).unwrap(),
+            "s3://bucket/key"
+        );
+        // Local manifests keep resolving local paths.
+        assert_eq!(
+            resolve_uri("/data/x.nc", Some(Path::new("/m")), None).unwrap(),
+            "/data/x.nc"
+        );
+    }
     use std::io::Write;
     use tempfile::TempDir;
 
