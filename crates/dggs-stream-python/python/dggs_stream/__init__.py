@@ -21,10 +21,13 @@ Provides:
   GPS), with entry and exit times, for time in cell and transits per cell.
 - `stay_points()`: where tracks stopped (fixes within a radius for a minimum time), with
   each stay's centre and, optionally, its cell.
+- `rollup_k_anonymous()`: adaptive-resolution k-anonymity rollups (with mergeable
+  `entity_state` partials across workers and windows).
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,
   `RasterArrowStream(partition=...)`, `merge_partials`).
 """
 
+from ._anonymize import ENTITY_STATE_COLUMN, rollup_k_anonymous
 from ._arrow import RasterArrowStream
 from ._copc import CopcCellsReader, copc_info, scan_copc
 from ._enrich import CellLookup, enrich_points
@@ -62,7 +65,9 @@ from ._stays import stay_points
 from ._tracks import track_cells
 
 __all__ = [
+    "ENTITY_STATE_COLUMN",
     "PARTIAL_STATE_COLUMN",
+    "rollup_k_anonymous",
     "RasterArrowStream",
     "merge_partials",
     "parquet_to_pmtiles",

@@ -2,6 +2,7 @@
 // C-ABI & PyCapsule Entry Points for Python (`ctypes` / `PyCapsule_New`)
 // =============================================================================
 
+mod anonymize;
 pub(crate) mod args;
 mod arrow;
 mod batch_reader;
@@ -15,6 +16,7 @@ mod scalars;
 mod stays;
 mod v2;
 
+pub use anonymize::*;
 pub use arrow::*;
 pub use batch_reader::*;
 pub use capsules::*;
