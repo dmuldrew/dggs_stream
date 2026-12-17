@@ -59,7 +59,7 @@ See [Engines](#engines) for what each one supports.
 
 ### Beyond rasters
 
-Rasters are where the project started, not where it has to stop. dggs_stream already counts or averages point locations, such as GPS fixes or ship positions, on the same cells, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Points can come from files or live feeds, grouped by time if needed, in DuckDB, the CLI or Python. Python can also add raster values to each point, fill in routes between sparse fixes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 
 Roads and boundaries such as census tracts work on the same cells too. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
