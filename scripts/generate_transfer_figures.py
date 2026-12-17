@@ -16,6 +16,7 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
 ``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``, ``assets/readme_example.svg``,
+``assets/example_h3_canopy.svg``,
 ``assets/example_stream_wildfire.svg``,
 ``assets/mode_speed_ratio.svg`` and
 ``assets/accuracy_vs_overlay.svg`` (whose data it reads
@@ -2946,7 +2947,7 @@ def bbox_pruning():
     svg.save("bbox_pruning.svg")
 
 
-# --------------------------------------------- figure 11: worked example 3, snowpack on S2
+# --------------------------------------------- figure 11: worked example 4, snowpack on S2
 
 
 SERIES = [
@@ -2962,7 +2963,7 @@ def example_s2_snowpack():
     svg = Svg(
         W,
         H,
-        "Worked example 3: snowpack on S2, roll-up, one sub-basin per cell, and snow-cover bounds",
+        "Worked example 4: snowpack on S2, roll-up, one sub-basin per cell, and snow-cover bounds",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -3195,7 +3196,7 @@ def example_s2_snowpack():
     svg.save("example_s2_snowpack.svg")
 
 
-# --------------------------------------- figure 12: worked example 4, temperature on HEALPix
+# --------------------------------------- figure 12: worked example 5, temperature on HEALPix
 
 
 def bicubic_2d(values, x, y):
@@ -3219,7 +3220,7 @@ def example_healpix_temperature():
     svg = Svg(
         W,
         H,
-        "Worked example 4: land temperature on HEALPix, rings, coastal cells and city-scale interpolation",
+        "Worked example 5: land temperature on HEALPix, rings, coastal cells and city-scale interpolation",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -3903,7 +3904,7 @@ def accuracy_chart():
     svg.save("accuracy_vs_overlay.svg")
 
 
-# ---------------------------------------------- figure 15: worked example 2, flooding on H3
+# ---------------------------------------------- figure 15: worked example 3, flooding on H3
 
 
 def clip_segment(a, b, poly):
@@ -3940,7 +3941,7 @@ def example_h3_flood():
     svg = Svg(
         W,
         H,
-        "Worked example 2: flood depth on H3, parcels joined on the cell id and roads joined on shape",
+        "Worked example 3: flood depth on H3, parcels joined on the cell id and roads joined on shape",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -4228,7 +4229,7 @@ def example_h3_flood():
     svg.save("example_h3_flood.svg")
 
 
-# ------------------------------------------- figure 16: worked example 1, wetland loss on A5
+# ------------------------------------------- figure 16: worked example 2, wetland loss on A5
 
 
 def cairo_pentagons(s, ncols, nrows, seg=0.36):
@@ -4267,7 +4268,7 @@ def example_a5_wetland():
     svg = Svg(
         W,
         H,
-        "Worked example 1: wetland loss on A5, exact class areas per cell, change, and protected land by centre",
+        "Worked example 2: wetland loss on A5, exact class areas per cell, change, and protected land by centre",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -4498,13 +4499,9 @@ def example_a5_wetland():
 
 
 def readme_example():
-    W, H = 1040, 540
-    svg = Svg(
-        W,
-        H,
-        "README worked example: land cover meets census tracts on H3, then canopy near each home",
-        key=True,
-    )
+    """Two figures: steps 1-3 for the README, steps 4-7 for worked example 1."""
+    H = 540
+    svg = Svg(360, H, "README worked example: land cover meets census tracts on H3")
     cw, ch, top = 320, 500, 20
     gw, gh = 284, 214
     pix = 30.0
@@ -4640,17 +4637,26 @@ def readme_example():
         12,
         17,
     )
-    y = top + 476
-    lx = x0 + 16
-    for k in (FOREST, DEVELOPED, GRASS, WATER):
-        svg.add(
-            f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
-        )
-        svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
-        lx += 22 + 6.5 * len(cname[k]) + 8
+    def legend(x0):
+        y = top + 476
+        lx = x0 + 16
+        for k in (FOREST, DEVELOPED, GRASS, WATER):
+            svg.add(
+                f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
+            )
+            svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
+            lx += 22 + 6.5 * len(cname[k]) + 8
+
+    legend(x0)
+    svg.save("readme_example.svg")
+
+    # The closures above draw into whichever figure ``svg`` names when they run.
+    svg = Svg(
+        700, H, "Worked example 1: forest share on fine H3 cells, then canopy near each home"
+    )
 
     # ---- (b) step 4: forest share on resolution-12 hexagons by overlay
-    x0 = 20 + cw + 20
+    x0 = 20
     svg.card(
         x0,
         top,
@@ -4742,9 +4748,10 @@ def readme_example():
         12,
         17,
     )
+    legend(x0)
 
     # ---- (c) steps 5-7: canopy within 100 m of a home
-    x0 = 20 + 2 * (cw + 20)
+    x0 = 20 + cw + 20
     svg.card(
         x0,
         top,
@@ -4834,7 +4841,7 @@ def readme_example():
         12,
         17,
     )
-    svg.save("readme_example.svg")
+    svg.save("example_h3_canopy.svg")
 
 # ------------------------------------- streaming enrichment: wildfire hazard for live pings
 

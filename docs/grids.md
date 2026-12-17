@@ -181,6 +181,8 @@ so cells straddling the shared edge are included.
 Polygon fills enforce `POLYGON_TO_CELLS_MAX_CELLS` (10,000,000) and reject oversized
 requests using grid-specific estimates. S2 and HEALPix use the original part bounds to
 estimate work and prune the descent when filling a rejoined feature.
+`H3_POLYGON_TO_CELLS_MAX_CELLS` remains a compatibility alias. Rust APIs are grid-neutral where
+behaviour spans grids; H3-specific convenience APIs use explicit `h3` names.
 
 ## PMTiles zoom levels
 

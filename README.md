@@ -8,6 +8,8 @@
 
 A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF, Cloud-Optimized GeoTIFFs) in a single pass and aggregates them into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so large files don't run out of memory.
 
+No GDAL. No intermediate files. The raster becomes a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/global-grid-comparison.svg">
@@ -18,7 +20,7 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 ### What goes in
 
-Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)). In DuckDB and Python, `raster_to_cells` is the one function to start with ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
+Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you.
 
 ### How pixels become cells
 
@@ -37,13 +39,12 @@ Every grid and engine offers the same modes, except PostgreSQL, which uses `assi
 
 ### What comes out
 
-Results come in three forms:
+The main result is a table with one row per cell: the cell's ID and its statistics, such as the mean, minimum and maximum elevation, or the main land cover class and its share. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine.
 
-| Output | What it's for | Available in |
-| :--- | :--- | :--- |
-| **A table of cells** | Querying and joining with other data, in SQL or a DataFrame | Every engine |
-| **A PMTiles file** | A web map served as one static file, with no map server | DuckDB, Python, CLI |
-| **A GeoParquet file** | Opening in GIS tools such as QGIS, GeoPandas or BigQuery | DuckDB, Python, CLI |
+It can also be saved as a file (DuckDB, Python and the CLI):
+
+- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
+- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### Where it runs
 
@@ -115,42 +116,37 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
-The same Kauai elevation on each grid, extruded in 3D:
+The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
-![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](assets/viewer_grid_compare_still.webp)
+![West Kauai's elevation extruded in 3D on H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds.](assets/viewer_grid_compare_still.webp)
 
-*One raster, one camera, four pyramids: H3 resolutions 6–10 and A5, S2 and HEALPix resolutions 11–16, built with `dggs-stream-cli pmtiles --grid` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md). A5, S2 and HEALPix serve resolution n at zoom n, so at a given zoom their cells differ in size from H3's and from each other's by up to about 3×: at zoom 12, 292 H3, 782 A5, 275 S2 and 632 HEALPix cells cover Kauai. See [Grids](docs/grids.md).*
+*The grids size their levels differently, so at the same zoom each shows cells of a different size. Built with `dggs-stream-cli pmtiles` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md) ([how it was recorded](pmtiles_viewer/README.md#recording-the-previews)).*
 
-*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. [How to record it](pmtiles_viewer/README.md#recording-the-previews).*
+*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
-**Which one should I use?**
+**Which one should I use?** If you're not sure, start with H3.
 
-- **H3: the default.** Use it when you'll join with data that is already H3-indexed, since Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all speak it. Use it too when neighbours matter, such as distance bands, flows or "the cells around this one", because all six neighbours are the same distance away.
-- **A5: totals and densities that must be unbiased.** Hectares of forest, people per km², tonnes of carbon. Every cell at a resolution has the same area, so a cell count times one constant is an area and maps of per-cell values aren't skewed by cell size. Rolling A5 cells up to a parent is approximate, as it is with H3.
-- **S2: exact hierarchies and region coverings.** Fine cells roll up into coarse ones with no gaps or overlaps, and cell ids follow a Hilbert curve, so a region becomes a few contiguous id ranges. Cell area varies about 2.1×, so it isn't the grid for area totals.
-- **HEALPix: global and latitude-dependent analysis.** Cells are equal-area and arranged in rings of constant latitude, which makes zonal (latitude-band) averages exact and suits whole-globe climate and astronomy data. It also nests exactly. Cells are less compact near the poles and toward the corners of its base cells.
+- **H3** is the most widely used grid. Pick it to combine your results with data that already uses H3 (Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all support it), or when neighbours matter, such as "the cells around this one", because each hexagon's six neighbours are the same distance away.
+- **A5** gives every cell the same area. Pick it for totals and densities, such as hectares of forest or people per km², so a map doesn't look different just because some cells are bigger.
+- **S2** nests perfectly: each cell splits into exactly four smaller ones, so adding small cells up into big ones is exact. Pick it to roll results up between levels, or to describe a region as a short list of cell ranges. Its cells vary in size, so it suits area totals less well.
+- **HEALPix** gives every cell the same area and lines the cells up in rings of equal latitude. Pick it for whole-globe data such as climate or astronomy, or for averages by latitude band. It also nests perfectly.
 
-**Picking a resolution.** Aim for cells a little larger than the raster's pixels; much smaller cells come back empty. `resolutions := 'auto'` in DuckDB (Python `resolutions="auto"`, CLI `-r auto`) picks the resolution whose cells are closest in area to the pixels; `auto+1` is the closest with cells smaller than a pixel and `auto-1` the closest with cells at least pixel-sized. `auto-finer` and `auto-coarser` name the two sides with an exact match included: the largest cells at most a pixel, or the smallest at least a pixel.
+**Picking a resolution.** Each grid has numbered levels, from a few huge cells covering the globe to tiny ones under a metre across. A good starting point is cells about the size of the raster's pixels, and setting the resolution to `auto` picks that for you (`resolutions := 'auto'` in DuckDB, `"auto"` in Python, `-r auto` on the CLI). `auto+1`, `auto+2` and so on give smaller cells; `auto-1`, `auto-2` and so on give bigger ones, for an overview. See [Grids](docs/grids.md#automatic-resolution) for the details.
 
 [Worked Examples](docs/worked-examples.md) shows each grid on a question that suits it. For the grids' own documentation, see [H3](https://h3geo.org/docs/), [A5](https://a5geo.org/), [S2](https://s2geometry.io/devguide/s2cell_hierarchy) and [HEALPix](https://healpix.sourceforge.io/).
-
-H3 is the default, not the only choice. The same scans index pixels onto A5 equal-area
-pentagons, Google S2 cells and HEALPix equal-area quadrilaterals, in every engine; `auto`
-picks the resolution whose cells match the pixel size on whichever grid you choose. See
-[Grids](docs/grids.md).
 
 ### Raster Meets Table: A Worked Example
 
 A city planning department has two datasets:
 
-1. **A land cover raster** — a 30-meter NLCD GeoTIFF classifying every pixel as forest, grassland, impervious surface, water, etc.
-2. **A census demographics table** — 4,200 census tract boundary polygons (GeoJSON / GeoParquet) with total population and median income.
+1. **A land cover map**: the 30-metre NLCD raster, which labels every pixel as forest, grassland, pavement, water and so on.
+2. **Census tracts**: a GeoJSON file of 4,200 neighbourhood boundaries, each with its population and median income.
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
-![Three panels of a made-up city. Steps 1–3: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](assets/readme_example.svg)
+<img src="assets/readme_example.svg" width="360" alt="A made-up city: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff.">
 
-Without a shared spatial index, answering this requires an expensive GIS overlay: reprojecting rasters, clipping polygons, rasterizing geometries, and managing gigabytes of temporary scratch files. With dggs_stream, both datasets meet on the H3 hexagonal grid. In DuckDB:
+Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the polygons and juggling large temporary files. With dggs_stream, both datasets become the same H3 hexagons, and the question turns into an ordinary SQL join. In DuckDB:
 
 ```sql
 -- Reading and polyfilling the tracts uses DuckDB's spatial extension alongside dggs_stream:
@@ -199,93 +195,14 @@ HAVING avg(t.forest_share) < 0.30     -- Less than 30% tree canopy
 ORDER BY canopy_share;
 ```
 
-DuckDB's advantage is reach: the same SQL runs from the DuckDB CLI or from Python, Node.js and
-R, and one session joins the raster with vector files, Parquet and S3 data through DuckDB's
-other extensions. It also exposes every engine option, including compaction and memory budgets.
-Unlike SedonaDB, `WHERE` filters apply after aggregation, so narrow the scan with parameters
-such as `bbox := '...'`.
+A tract average hides differences from street to street. [Worked example 1: canopy around each home](docs/worked-examples.md#1-canopy-around-each-home--duckdb-on-h3-continued)
+continues with steps 4–7, scoring every home on the tree canopy within 100 m, using hexagons
+smaller than the raster's pixels.
 
+The same SQL runs from the DuckDB command line or from Python, Node.js and R, and DuckDB can
+read the census file, Parquet or cloud storage in the same query. To scan only part of a large
+raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster has been read.
 
-#### Going further: canopy around each home
-
-A tract-level join answers "which tracts", but a resident feels the trees on their own street.
-Overture's building footprints narrow the question to *how much canopy lies within 100 m of each
-home*. Each home is buffered by 100 m and the buffer is filled with resolution-12 hexagons
-(about 20 m across, a third of an NLCD pixel each): roughly a hundred cells per home. Each home
-is then scored on its own neighbourhood, not on its tract's average.
-
-```sql
--- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
-
--- 4. Forest share of every resolution-12 hexagon (about 307 m², a third of an NLCD pixel).
---    transfer := 'overlay' splits each pixel across the hexagons it overlaps, so every
---    hexagon gets the exact share of its area in each class, even with no pixel centre
---    inside it. In the long layout each class in a hexagon is its own row; summing over
---    all of them keeps hexagons with no forest (0).
-CREATE TABLE forest_h3 AS
-SELECT h3_index,
-       sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
-                THEN fraction ELSE 0 END) AS forest_share
-FROM raster_to_cells(
-    'nlcd_landcover_2021.tif', resolution := 12, kind := 'categorical', format := 'long',
-    transfer := 'overlay',
-    bbox := '-90.32,38.53,-90.12,38.77'          -- the city's bounding box
-)
-GROUP BY h3_index;
-
--- 5. Homes in the low-income, dense tracts, from Overture's buildings theme
-CREATE TABLE homes AS
-SELECT b.id, t.tract_name, b.geometry
-FROM read_parquet(
-    's3://overturemaps-us-west-2/release/<release>/theme=buildings/type=building/*',
-    hive_partitioning = true) AS b
-JOIN ST_Read('census_tracts.geojson') AS t
-  ON ST_Contains(t.geom, ST_Centroid(b.geometry))
-WHERE t.tract_name IN (SELECT tract_name FROM census_tracts_h3
-                       WHERE median_income < 45000 AND pop_density_per_sqkm > 3000)
-  AND b.subtype = 'residential'                   -- many buildings have no subtype yet
-  AND b.bbox.xmin > -90.32 AND b.bbox.xmax < -90.12
-  AND b.bbox.ymin >  38.53 AND b.bbox.ymax <  38.77;
-
--- 6. Each home's neighbourhood: buffer 100 m in metres (EPSG:5070), back to lon/lat, then
---    every resolution-12 hexagon whose centre is inside the buffer. 'contains_centroid'
---    (the default) lets edge hexagons fall in or out, so the errors roughly cancel;
---    'covers' would keep every hexagon the buffer touches and overshoot 100 m.
-CREATE TABLE home_hexes AS
-SELECT id, tract_name,
-       unnest(h3_polygon_to_cells(ST_AsWKB(ST_Transform(
-           ST_Buffer(ST_Transform(geometry, 'EPSG:4326', 'EPSG:5070', always_xy := true), 100),
-           'EPSG:5070', 'EPSG:4326', always_xy := true)), 12, 'contains_centroid')) AS h3_index
-FROM homes;
-
--- 7. Canopy near each home, then per tract. With overlay every hexagon over the raster
---    has a row, so the inner join loses nothing inside the city.
-WITH per_home AS (
-    SELECT h.id, h.tract_name, avg(f.forest_share) AS canopy_near_home
-    FROM home_hexes AS h
-    JOIN forest_h3 AS f USING (h3_index)
-    GROUP BY h.id, h.tract_name
-)
-SELECT tract_name,
-       count(*)                                           AS homes,
-       round(avg(canopy_near_home), 3)                    AS avg_canopy_near_home,
-       round(avg((canopy_near_home < 0.10)::INTEGER), 2)  AS share_of_homes_under_10pct
-FROM per_home
-GROUP BY tract_name
-ORDER BY avg_canopy_near_home;
-```
-
-The averages in step 7 count every hexagon the same; H3 cells next to each other are almost
-exactly the same size, so within 100 m that is effectively area-weighted, and at about 20 m the
-error at the edge of the buffer, where a hexagon is wholly in or out, is small. Cells this much
-finer than the pixels only work because of the transfer mode: with the default centre
-assignment, two of every three resolution-12 hexagons would hold no NLCD pixel centre and drop
-out of the join, and the rest would be all-or-nothing. `overlay` gives each one its exact class
-areas instead; `transfer := 'auto'` runs overlay for categorical scans too. The NLCD
-[Tree Canopy Cover](https://www.mrlc.gov/data) product (percent canopy per pixel) is a more
-direct measure than forest classes: aggregate it with `raster_to_cells` (`kind := 'continuous'`,
-the default), use `mean` in place of `forest_share`, and `transfer := 'auto'` to interpolate it
-smoothly.
 
 ### More worked examples
 
@@ -293,34 +210,42 @@ smoothly.
 
 | Question | Engine | Grid | Transfer mode |
 | :--- | :--- | :--- | :--- |
-| [Wetland loss inside vs. outside protected areas](docs/worked-examples.md#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 (equal-area) | Categorical overlay: exact class areas |
-| [Flooded area at parcels and roads](docs/worked-examples.md#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
-| [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
-| [Land temperature by latitude band and by city](docs/worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
-
-> No GDAL. No intermediate files. The raster *becomes* a queryable table source — a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, a file in one command from the CLI — on whichever grid fits the question.
+| [Canopy around each home](docs/worked-examples.md#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 (cells smaller than a pixel) | Categorical overlay |
+| [Wetland loss inside vs. outside protected areas](docs/worked-examples.md#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 (equal-area) | Categorical overlay: exact class areas |
+| [Flooded area at parcels and roads](docs/worked-examples.md#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
+| [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
+| [Land temperature by latitude band and by city](docs/worked-examples.md#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
 
 ### Why Intermediate Cell Aggregations Change Everything
 
-Materializing both raster and vector datasets into intermediate cell tables (or Parquet files) provides fundamental architectural advantages over traditional GIS workflows:
+The worked example saves each dataset as a table of cells before joining them. Keeping that
+cell table, in a database or a Parquet file, pays off:
 
-#### 1. Benefits for Vector Datasets
-* **Polyfill Once, Eliminate Geometry Math**: Administrative boundaries (census tracts, voting precincts, parcel lots) often contain thousands of vertices. Evaluating spatial containment (`ST_Contains`, `ST_Intersects`) across millions of records is computationally brutal. Polyfilling vector polygons into grid cells once eliminates all downstream polygonal math.
-* **Decoupled Update Cycles**: Demographic tables, property boundaries, and customer records update frequently (daily, monthly, or annually), while foundational rasters (elevation DEMs, land cover) change rarely. Pre-indexing vectors into grid cells lets you incorporate updated vector tables with a 50ms hash join—without re-reading a 50 GB raster.
-* **Standardizing Irregular Shapes (MAUP Mitigation)**: Census tracts and zip codes vary radically in area—a rural tract can be 1,000× larger than an urban one, severely distorting statistical comparisons. Polyfilling vectors into uniform cells discretizes irregular boundaries into near-equal spatial units (exactly equal-area on the A5 and HEALPix grids).
-
-#### 2. Benefits for Raster Ingestion
-* **Scan Once, Query Everywhere**: Decompressing and processing an 8–50 GB GeoTIFF (billions of pixels) is an intensive operation you only want to do once. Once aggregated into `canopy_h3` or exported to Parquet, downstream analyses query in milliseconds without touching raw raster pixels again.
-* **Drastic Storage Reduction**: A multi-gigabyte raster compresses into a compact, columnar cell table that is 50×–100× smaller on disk. You can easily version-control it, store it in your cloud data lake (S3/R2), or query it from DuckDB, Polars, PostgreSQL, Snowflake, or BigQuery.
-
-#### 3. Benefits for Spatial Joining & Visualization
-* **$O(1)$ Hash Joins vs $O(N \times M)$ Geometry Math**: Converting both raster pixels and vector polygons to 64-bit integer cell ids replaces expensive topological intersection algorithms with hardware-speed **integer equality hash joins** (`JOIN ON c.h3_index = t.h3_index`).
-* **Universal Lingua Franca**: Any number of disparate rasters (elevation, temperature, canopy) and vector layers (demographics, parcels, sensor points) can be joined together in a single multi-way query—eliminating projection mismatches, resolution differences, and resampling errors.
-* **Direct PMTiles from Vector Parquet**: Intermediate cell tables stored in Parquet can be transcoded directly into multi-zoom web map pyramids (DuckDB `h3_parquet_to_pmtiles`) without Tippecanoe, GDAL, or GeoJSON scratch files. Zoom bands span the table's resolutions, and `COPY ... (min_zoom, max_zoom)` (Rust: `ExternalFeatureExport::with_zoom_limits`) clips the range.
+* **Scan once, query many times.** Reading a large raster is the slow part; afterwards, queries
+  on its cell table take milliseconds and never touch the pixels again. The table is also far
+  smaller than the raster.
+* **Shapes become cells once.** Census tracts or parcels with thousands of corner points are
+  turned into cells once, so later queries skip slow geometry tests (`ST_Contains`,
+  `ST_Intersects`).
+* **Joins on a number.** Pixels and shapes share 64-bit cell IDs, so combining any number of
+  layers is a plain, fast equality join (`JOIN ON c.h3_index = t.h3_index`), whatever their
+  original projection or pixel size.
+* **Update one side only.** When population figures or property lines change, re-index just that
+  table and join it to the raster cells you already have.
+* **Fair comparisons.** Cells are all about the same size (exactly equal-area on A5 and HEALPix),
+  unlike tracts or ZIP codes, which can differ 1,000-fold.
+* **Web maps from Parquet.** DuckDB's `h3_parquet_to_pmtiles` turns a saved cell table into a
+  zoomable web map ([PMTiles](docs/pmtiles.md)).
 
 ### From Query to Web Map in One Step
 
-dggs_stream can export results directly to a **PMTiles v3** single-file vector tile archive — a multi-resolution pyramid ready for MapLibre, Kepler.gl, or Felt with zero intermediate files and zero tile servers:
+A web map shows big cells when you zoom out and small ones when you zoom in, so it needs the
+data at several resolutions. dggs_stream builds all of them in one pass over the raster and saves
+them as a **PMTiles** file: a whole web map in a single file, which MapLibre, Kepler.gl or Felt
+can show straight from cloud storage, with no map server.
+
+Here resolutions 5 to 8 of a land cover raster become one map, from the command line, Python or
+DuckDB:
 
 ```bash
 dggs-stream-cli pmtiles nlcd_landcover_2021.tif -c -r 5,6,7,8 -o landcover_canopy.pmtiles
@@ -338,8 +263,10 @@ SELECT * FROM h3_raster_to_pmtiles(
 );
 ```
 
+Rust programs can also turn their own cell values into a map:
+
 ```rust
-// Rust: tile your own cell features. The grid is explicit (H3, A5, S2 or HEALPix).
+// Name the grid: H3, A5, S2 or HEALPix.
 use dggs_stream_core::pmtiles::{CellFeature, MvtValue, PmtilesTiler};
 use dggs_stream_core::GridKind;
 
@@ -349,36 +276,37 @@ let features = cells.iter().map(|&(cell_id, canopy)| {
 let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmtiles")?;
 ```
 
-Upload `landcover_canopy.pmtiles` to S3, R2, or GitHub Pages, open it in MapLibre GL JS, and zoom from state level to city block.
+Put `landcover_canopy.pmtiles` on S3, R2 or GitHub Pages, open it in MapLibre GL JS, and zoom
+from a whole state down to city blocks.
 
 <img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid of Kauai elevation from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover; the same raster on [all four grids side by side](#choosing-a-grid) is above. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
+To look at a file without writing any code, use [PMTiles Grid Studio](pmtiles_viewer/README.md),
+the browser viewer in this repository. Above, it zooms into Kauai elevation from resolution 6 to
+10, raises the cells in 3D and shows one cell's numbers on hover. The same island on
+[all four grids](#choosing-a-grid) is further up. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
 
-A web map needs tiles at every zoom level — from hemispheric overview down to street-level detail. dggs_stream builds this entire multi-resolution pyramid in a single pass over the raster, aggregating pixels simultaneously across all requested H3 resolutions. See [PMTiles & Multi-Resolution](docs/pmtiles.md) for the full deep dive.
+[PMTiles & Multi-Resolution](docs/pmtiles.md) covers how resolutions map to zoom levels, the other
+grids and the export options.
 
 ### Design Principles
 
-| Principle | What It Means |
+| Principle | What it means for you |
 | :--- | :--- |
-| **Pure Rust, Zero C++ Dependencies** | No GDAL, PROJ or Python runtime; each engine ships as one native library or binary |
-| **One Core, Many Engines** | DuckDB, DataFusion, Python/Polars, PostgreSQL and the CLI all drive the same streamers and return the same cells |
-| **Budgeted aggregation** | Configurable accumulator budget with disk spilling; total RAM also includes decoding and prefetch buffers |
-| **Multi-Core Throughput** | Raster chunks aggregated in parallel windows across CPU cores |
-| **Native PMTiles v3 Export** | Single-file web maps — zero Tippecanoe, zero tile servers |
-| **Native GeoParquet 1.1 Export** | Stack-allocated WKB polygons with PROJJSON metadata |
-| **Cloud-Native Streaming** | HTTP/S3 COG range prefetching — no local copies needed |
-| **Sub-Pixel Super-Sampling** | RGSS, Hex, Gaussian, 8-Rooks boundary anti-aliasing |
-| **Four Grids, One Pipeline** | H3, A5, S2 and HEALPix behind one `GridSpec` table, in every engine ([Grids](docs/grids.md)) |
-| **Choice of Pixel Transfer** | Pixel-centre assignment, interpolation at cell centres for fine cells, or area-weighted overlay (curved cell edges traced to a 1/64-pixel tolerance); per-cell histograms, NoData emission, rounding and an opt-in runtime profile ([Scan Options](docs/scan-options.md)) |
+| **Pure Rust** | No GDAL, PROJ or Python to install; each engine is a single library or program |
+| **One core, many engines** | DuckDB, PostgreSQL, Python, DataFusion and the command line all run the same code, so they give the same cells |
+| **Four grids** | H3, A5, S2 and HEALPix work the same way in every engine ([Grids](docs/grids.md)) |
+| **Bounded memory** | Statistics are kept within a memory budget you can set, and spill to disk if needed; reading the file uses some memory on top ([Engineering](docs/engineering.md)) |
+| **Uses every core** | Parts of the raster are processed in parallel |
+| **Reads from the cloud** | Cloud-Optimized GeoTIFFs are read over HTTP or S3 a piece at a time, with no download first |
+| **Your choice of transfer** | Assign pixels by centre, interpolate for small cells, or overlay for exact edges ([Transfer Modes](docs/transfer-modes.md)), plus options such as class histograms and rounding ([Scan Options](docs/scan-options.md)) |
+| **Optional sampling** | Several sample points per pixel or per cell in place of one, so a pixel on a cell edge can be split between cells ([Sampling](docs/super-sampling.md)) |
+| **Maps and files built in** | Writes PMTiles web maps and GeoParquet files directly, with no Tippecanoe or tile server |
 
-Built-in HTTP/S3 reads pin strong ETags per URL and use `If-Match`, failing if the
-object changes during a scan. Rust `HttpTransport` clones share each URL's pin:
-changing `url` selects an independent validator, and returning to a previous URL
-retains its original pin. Servers with weak or missing ETags have no snapshot
-guarantee; use immutable/versioned URLs. A server that ignores `Range` sends the
-whole file into memory, so such downloads are capped at 1 GiB; raise the cap with
-`DGGS_STREAM_MAX_FULL_BODY_BYTES`. See [remote COG streaming](docs/engines/core.md#remote-cog-prefetching).
+Remote reads are safe against files changing mid-scan: if the object at a URL is replaced during
+a scan, the scan stops with an error rather than mixing two versions. Servers that don't support
+this check, or don't support partial reads, have limits described in
+[remote COG streaming](docs/engines/core.md#remote-cog-prefetching).
 
 ---
 
@@ -392,31 +320,28 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
 - **Results stream into your tool.** Cells arrive in DuckDB, Polars, PostgreSQL,
   DataFusion or the CLI as they finish, so joins and exports can start before the raster
   is fully read, and a `LIMIT` can stop the scan early.
-- **Memory stays within a budget.** If the active cells outgrow the aggregation
-  budget (64 MiB by default), partial results spill to temporary files on disk and are
-  merged at the end. On a 36-tile block of the 30 m Copernicus DEM, the raster grows 36×
-  while the scan's peak heap grows 2.5×, to 156 MiB
-  ([how it was measured](docs/engineering.md#measured-memory)).
-
-  <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
-- **Some inputs wait for the end.** After a spill, and for projections whose chunk bounds
-  can't be certified (many PROJ-string projections, Albers chunks near the cone apex), the scanner
-  can't prove a cell is finished, so cells are held until the whole file is read.
-  See [Bounding boxes and pruning](docs/crs-and-projection.md#bounding-boxes-and-pruning)
-  for which projections are certified.
+- **Memory stays within budgets.** The cells in progress get a memory budget (64 MiB by
+  default); if they outgrow it, partial results are saved to temporary files on disk and
+  combined at the end. The rest of the pipeline uses memory too: decoded raster chunks have
+  their own budget (256 MiB by default), files read from the cloud are fetched up to 32 MiB
+  ahead, and output batches and the host tool, such as DuckDB, add their own. DuckDB's optional
+  cell compaction is unbounded unless you give it a budget. So a scan needs more than the
+  64 MiB alone, but its memory grows far more slowly than the file
+  ([memory in detail](docs/engineering.md#downstream-backpressure-and-memory-limits)).
+- **Some scans wait for the end.** After a spill to disk, and for some map projections
+  where the scanner can't be sure which cells a part of the file reaches, it can't tell when
+  a cell is finished. Those cells are held until the whole file is read, then sent on
+  ([which projections](docs/crs-and-projection.md#bounding-boxes-and-pruning)).
 - **One pass, every resolution.** Each pixel is located once and counted at every
   requested resolution, which is how a multi-zoom PMTiles pyramid comes from a
   single read.
-- **Fine cells and partial pixels.** For cells finer than the pixels, `transfer=interpolate`
-  interpolates a value at each cell's centre; `transfer=overlay` splits each pixel across the
-  cells it overlaps, tracing curved cell edges to 1/64 of a pixel, with
-  [modes](docs/transfer-modes.md#the-overlay-modes) for conserved totals, true ground area,
-  class areas and valid-coverage filtering. `transfer=auto` picks between the two from the
-  cell-to-pixel size ratio. Both stream the raster in bands of rows, decode chunks ahead of the
-  scan, and clip fine cells in parallel ([details](docs/transfer-modes.md#performance)).
-  Overlay accumulates runs of whole pixels as slices; Rust callers can hook that path with
-  [`TransferAccumulator::add_band_unit_slice`](docs/engines/core.md#custom-transfer-accumulators).
-  See [Scan Options](docs/scan-options.md).
+- **Pixels shared across cells.** The `interpolate` and `overlay`
+  [transfer modes](#how-pixels-become-cells) work the same streaming way: they read the
+  raster in bands of rows, decode the next part ahead of time and use every CPU core
+  ([performance](docs/transfer-modes.md#performance)). Overlay also has
+  [variants](docs/transfer-modes.md#the-overlay-modes) for keeping totals, measuring true
+  ground area and counting class areas. Every option is listed in
+  [Scan Options](docs/scan-options.md).
 
 See [Core Engineering Architecture](#core-engineering-architecture) for how each step is
 implemented.
@@ -425,82 +350,77 @@ implemented.
 
 ## Engines
 
-The repository is a Cargo workspace: `dggs-stream-core` does all decoding, reprojection,
-aggregation and export, and each engine crate is a thin adapter over it, so every engine
-returns the same cells and statistics for the same input.
+dggs_stream runs inside the tools below. They all share one Rust core that reads the
+raster, converts its projection and computes the statistics, so the same file gives the same
+cells and numbers whichever tool you use. Start with the one you already work in.
 
-| Engine | Crate | Get it | Docs |
+| Engine | Good if you… | How to get it | Docs |
 | :--- | :--- | :--- | :--- |
-| **DuckDB** | `dggs-stream-duckdb` | Pre-built `.duckdb_extension` from [Releases](https://github.com/dmuldrew/dggs_stream/releases), Docker, or `cargo build --release` → `libdggs_stream.{so,dylib,dll}` | [DuckDB deep dive](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
-| **Python / Polars** | `dggs-stream-python` | `pip install ./crates/dggs-stream-python` (wheels are built in CI; not yet on PyPI) | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
-| **PostgreSQL 13–18** | `dggs-stream-pg` | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
-| **Apache DataFusion / SedonaDB** | `dggs-stream-sedona` | Cargo dependency (DataFusion pinned to SedonaDB's version); SedonaDB Python: `maturin build` in `crates/dggs-stream-sedona/python` | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
-| **Apache Spark / Apache Sedona** | `dggs-stream-python` (on every executor) | The `dggs-stream` wheel (`dggs_stream.spark` data source on Spark 4.0+); or `docker compose up --build sedona` (Apache Sedona 1.9.1, Spark 4.0) | [Spark & Apache Sedona](docs/engines/spark.md) |
-| **CLI** | `dggs-stream-cli` | `cargo build --release -p dggs-stream-cli` (also in the Python wheel) | [CLI](docs/engines/cli.md) |
-| **Rust library** | `dggs-stream-core` | Cargo dependency | [Core Engine](docs/engines/core.md) |
+| **DuckDB** | want SQL on your own machine | Download the extension from [Releases](https://github.com/dmuldrew/dggs_stream/releases), use Docker, or build it with `cargo build --release` | [DuckDB](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
+| **Python / Polars** | work in notebooks or with data frames | `pip install ./crates/dggs-stream-python` (not yet on PyPI) | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
+| **PostgreSQL 13–18** | keep your data in a database | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
+| **Apache DataFusion / SedonaDB** | build query pipelines in Rust or SedonaDB | Add `dggs-stream-sedona` as a Cargo dependency; for SedonaDB in Python, run `maturin build` in `crates/dggs-stream-sedona/python` | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
+| **Apache Spark / Apache Sedona** | process many files across a cluster | Install the `dggs-stream` Python wheel on every worker (Spark 4.0+), or try it with `docker compose up --build sedona` | [Spark & Apache Sedona](docs/engines/spark.md) |
+| **Command line** | want output files without writing code | `cargo build --release -p dggs-stream-cli` (also included in the Python wheel) | [CLI](docs/engines/cli.md) |
+| **Rust library** | want to build it into your own program | Add `dggs-stream-core` as a Cargo dependency | [Core Engine](docs/engines/core.md) |
 
-**Grids.** Every engine indexes pixels onto Uber H3 hexagons (resolutions 0–15, the default), A5
-pentagons (0–30), Google S2 cells (levels 0–30, 64-bit cell ids) and HEALPix
-cells (nested scheme, depths 0–29, NUNIQ ids `4 * 4^depth + pixel`); see [Choosing a grid](#choosing-a-grid). In DuckDB,
-`raster_to_cells(path, grid := 's2', kind := ...)` and the grid-generic scalars
-(`lonlat_to_cell`, `cell_to_lat`, `cell_to_parent`, ..., with the grid as an optional last
-argument) take the grid as a value, with the same names as the Python helpers; each grid
-also has its own functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...).
-Output columns are named for the grid (`s2_index`, `s2_hex`). The CLI takes
-`--grid h3|a5|s2|healpix`, Python and SedonaDB a `grid` option, and PostgreSQL has
-`{grid}_raster_*_aggregate` functions. See the [DuckDB registered functions](docs/engines/duckdb.md#registered-functions).
+**Grids.** Every engine works with all four grids: H3 (the default), A5, S2 and HEALPix
+([Choosing a grid](#choosing-a-grid)). You pick one with an option, such as
+`grid := 's2'` in DuckDB, `grid=` in Python and SedonaDB, or `--grid s2` on the command line.
+PostgreSQL, like DuckDB, also has one set of functions per grid, such as
+`s2_raster_continuous_aggregate`. The cell ID columns are named after the grid, such as
+`s2_index` ([DuckDB functions](docs/engines/duckdb.md#registered-functions)).
 
-Feature coverage differs per engine. DuckDB and Python take the same scan options under the
-same names (sampling, bands, spectral formulas, quantiles, remapping, transfer modes, worker
-counts and budgets); a list in core (`dggs_stream_core::scan_options`) records them, and tests
-on both sides fail if either binding drifts from it. Compaction is DuckDB-only. Python also
-pushes Polars filters into the engine, and DataFusion exposes most options through builders.
-PostgreSQL and the CLI expose the common subset (resolutions, CRS, NoData, bbox,
-categorical layout). Every engine takes the grid, `auto` resolution, the NoData policy and
-`decimals`; transfer modes and histograms are in every engine except PostgreSQL, and the
-runtime profile in all but PostgreSQL ([Scan Options](docs/scan-options.md#option-names-by-engine)).
-The [Engines Overview](docs/engines/README.md) has the
-full capability matrix, shared output schemas, a side-by-side cheat sheet and the
-cross-engine parity tests. Each engine deep dive covers install, recipes (basic and
-advanced scans, scalar helpers, joins, exports, remote COGs, mosaics, categorical queries),
-internals and troubleshooting.
+**What each one supports.** The basics work everywhere: the grid, `auto` resolution, what to
+do with missing pixels (NoData) and rounding (`decimals`).
+
+- **DuckDB and Python** have the most options, under the same names in both: sampling, band
+  maths, quantiles, value remapping, transfer modes, worker counts and memory budgets. Tests
+  keep the two in step. Only DuckDB can compact cells into coarser parents, and Python can
+  pass Polars filters down into the scan.
+- **DataFusion** offers most of the same options in Rust code.
+- **PostgreSQL and the command line** cover the common options: resolution, projection,
+  NoData, bounding box and the layout of class results. The command line also has transfer
+  modes and histograms; PostgreSQL does not.
+
+The [Engines Overview](docs/engines/README.md) has the full feature table, side-by-side
+examples and the tests that check every engine gives the same results, and
+[Scan Options](docs/scan-options.md#option-names-by-engine) lists each option's name per
+engine. Each engine's own page covers installing, recipes and troubleshooting.
 
 ### Quick Start
+
+Each tool below turns an elevation file, `dem.tif`, into H3 resolution-8 cells with the mean
+elevation and pixel count of each. Pick the tool you already use; [Engines](#engines) says how to
+install it.
 
 **DuckDB**
 
 ```sql
 LOAD 'target/release/libdggs_stream.dylib'; -- or INSTALL from a release, see the DuckDB deep dive
+
+-- Mean elevation of each cell
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolution := 8)   -- = h3_raster_continuous_aggregate(...)
+FROM raster_to_cells('dem.tif', resolution := 8)
 LIMIT 5;
 
--- Any grid, either kind ('auto' reads it from the header: float or scaled = continuous,
--- colour palette = categorical)
+-- A land cover map on S2 cells: each cell's main class and the share of every class
 SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
--- The third resolution with cells at least pixel-sized; 'auto' picks area-weighted overlay for them
+-- Let it pick the resolution: 'auto' is about pixel-sized cells, 'auto-3' three levels bigger
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolutions := 'auto-3', transfer := 'auto');
+FROM raster_to_cells('dem.tif', resolutions := 'auto-3');
 
--- Polyfill a WKB polygon: list of UBIGINT cells; containment defaults to 'contains_centroid'
+-- The cells that cover each polygon
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
 
--- Grid-generic scalars, named like the Python helpers (H3 when the grid is left out)
+-- A cell's latitude and its parent, on any grid (H3 when the grid is left out)
 SELECT cell_to_lat(s2_index, 's2'), cell_to_parent(s2_index, 10, 's2') FROM s2_cells;
 ```
 
-DuckDB table functions take the resolution as a named parameter (`resolution := 8` or
-`resolutions := '7,8'`), never positionally. PostgreSQL, DataFusion and SedonaDB also accept it
-as the second argument.
-
-See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes and [grid-generic functions](docs/sql-api-reference.md#grid-generic-functions) for the scalars
-(also available in Python as `dggs_stream.h3_polygon_to_cells`).
-On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
-jointly covered by parts of a feature split at the antimeridian.
-Rust callers can use `POLYGON_TO_CELLS_MAX_CELLS` for the polygon-fill output budget;
-Rust APIs are grid-neutral where behavior spans grids; H3-specific convenience APIs use explicit `h3` names.
-`H3_POLYGON_TO_CELLS_MAX_CELLS` remains a compatibility alias.
+In DuckDB the resolution is always named: `resolution := 8`, or `resolutions := '7,8'` for
+several. The [SQL API Reference](docs/sql-api-reference.md) lists every function, including the
+[polygon fill options](docs/sql-api-reference.md#h3_polygon_to_cells).
 
 **Python / Polars**
 
@@ -508,15 +428,16 @@ Rust APIs are grid-neutral where behavior spans grids; H3-specific convenience A
 import polars as pl
 import dggs_stream
 
+# Mean elevation of each cell with more than 10 pixels
 df = (dggs_stream.scan_raster("dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
 
-# The same entry point and options as DuckDB's raster_to_cells
+# Land cover on S2, with the same options as DuckDB's raster_to_cells
 classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
 
-# Population from a people-per-km² raster in lon/lat: integrate over each cell's true area
+# People per cell from a people-per-km² map, using each cell's true ground area
 pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, transfer="overlay")
          .select("h3_hex", (pl.col("area_weighted_sum") / 1e6).alias("population"))
          .collect())
@@ -529,31 +450,18 @@ CREATE EXTENSION dggs_stream;
 SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/data/dem.tif', 8) LIMIT 5;
 ```
 
-**CLI**
+**Command line**
 
 ```bash
+# The first 5 cells, as JSON lines
 dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 5
-dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet --compression zstd   # snappy by default
-dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl     # feature-to-cell rows
-dggs-stream-cli jsonl dem.tif --grid healpix -r auto --transfer auto   # choices reported on stderr
-dggs-stream-cli jsonl dem_cog.tif -r 8 --overview auto   # approximate: read a COG overview (default is native pixels)
+# Two resolutions, saved as Parquet
+dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet
+# Polygons from a GeoJSON file, as S2 cells
+dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
+# HEALPix cells at a resolution picked for you (the choice is printed)
+dggs-stream-cli jsonl dem.tif --grid healpix -r auto
 ```
-
-**Raster scans without a `SessionContext`** (`dggs_stream_sedona::scan`)
-
-```rust
-use dggs_stream_sedona::scan::{ContinuousRasterTableProvider, FilterPredicate, RasterScan};
-
-let provider = ContinuousRasterTableProvider::try_new("dem.tif", vec![8])?;
-let plan = provider.scan(Some(&[0, 2]), &[FilterPredicate::MinCount(10.0)], Some(1000))?;
-for batch in plan.execute()? { /* RecordBatch with h3_index, mean */ }
-```
-
-This is the layer under the DataFusion adapter below. Call `supports_filters_pushdown` to learn
-which predicates you still have to apply to the scan's rows. With compaction on, it reports every predicate `Unsupported` and the scan returns
-the full compacted table; `RasterTable` (below) then leaves those `WHERE` clauses to
-DataFusion. The adapter defers `LIMIT` until after all residual filters, including inexact
-pushdowns. See [filter pushdown](docs/engines/datafusion.md).
 
 **Apache DataFusion / SedonaDB**
 
@@ -577,29 +485,23 @@ let paths = resolve_raster_sources("dem.tif")?;
 let reader = ContinuousBatchReader::open(&paths, &MultiResolutionConfig::new(vec![8]), None, 2048, None)?;
 ```
 
-For continuous statistics from several bands of one interleaved or band-separated TIFF, `MultiBandStreamer` shares decoding and either center assignment or pixel–cell overlap calculations and returns one accumulator per band. [Rust multi-band scans](docs/engines/core.md#multi-band-continuous-scans)
+**Next steps.** Each engine's page goes further. Some places to start:
 
-Select bands 3 and 1 with `--bands 3,1` in CLI IPC, JSONL, or Parquet output, `bands := '3,1'` in DuckDB, `'bands=3,1'` in DataFusion and SedonaDB SQL, or `scan_raster(..., bands=[3, 1])` in Python and Polars. DuckDB exports them with `bands` and `geoparquet := true` on each grid’s direct Parquet exporter. Python also streams these columns to GeoParquet with `raster_to_parquet(src, dst, 12, bands=[3, 1])`. The CLI can write H3 GeoParquet as a Hive dataset split by parent cell with `--partition-by-parent-res R`, so a query on one parent reads one directory ([CLI guide](docs/engines/cli.md#hive-partitioned-h3-output)). Each cell has columns such as `band_3_mean` and `band_1_count`. [DuckDB example](docs/engines/duckdb.md#multiple-bands-in-one-pass)
-
-Continuous readers build per-cell quantile sketches only when a configured quantile
-column is projected (or the full schema is requested). The schema is unchanged;
-`ContinuousBatchReader::tracks_quantiles()` reports the decision, and
-`columnar::quantiles_projected()` exposes the projection rule.
-`aggregator::multi_horizon::QuantilePlan` evaluates projected percentiles and IQR
-with one sketch sweep per cell, sharing repeated probabilities. See the
-[core engine guide](docs/engines/core.md#batched-quantile-evaluation) for details.
+- Several bands of one file in a single pass: [DuckDB](docs/engines/duckdb.md#multiple-bands-in-one-pass), [Rust](docs/engines/core.md#multi-band-continuous-scans)
+- Percentiles per cell: [core engine guide](docs/engines/core.md#batched-quantile-evaluation)
+- Command-line options such as compression, COG overviews and partitioned GeoParquet: [CLI](docs/engines/cli.md)
+- Scans without a DataFusion `SessionContext`: [table providers](docs/engines/datafusion.md#table-providers), and which filters are pushed into the scan: [pushdown](docs/engines/datafusion.md#pushdown)
 
 ### Partitioned scans (distributed workers)
 
-One raster or mosaic can be split across independent workers (Spark tasks, batch jobs)
-that each read a disjoint set of TIFF tiles, with results identical to a single scan:
-plan the partitions from metadata, scan each one, then merge the few cells that straddle
-a partition edge. Rows whose `partial_state` column is null are final; the others are
-merged per cell. A continuous weighted overlay scan (`transfer="overlay"`, Python and Spark)
-differs in what is partial: a cell's coverage decision needs its total covered area, so
-a cell that another partition might also touch stays partial, and the rest are finalized
-by their worker on H3 and WGS84 tiles; projected overlay emits only partial rows (see
-[Partitioned weighted overlay](docs/engines/spark.md#partitioned-weighted-overlay)).
+A very large raster or mosaic can be split across many machines, such as Spark tasks or batch
+jobs, and the result is the same as scanning it in one go. It takes three steps:
+
+1. **Plan**: split the file into parts, using only its metadata.
+2. **Scan**: each worker scans one part.
+3. **Merge**: most cells are finished by one worker. Cells on the edge between two parts come
+   back as pieces, each with a `partial_state` value (null on finished cells), and are merged
+   into one row.
 
 ```python
 import pyarrow as pa, pyarrow.compute as pc, dggs_stream
@@ -608,11 +510,11 @@ specs = dggs_stream.plan_partitions("dem.tif", target_chunks=256)          # dri
 parts = [pa.table(dggs_stream.RasterArrowStream("dem.tif", 8, partition=s))  # workers
          for s in specs]
 cells = pa.concat_tables(parts)
-final = cells.filter(pc.is_null(cells["partial_state"])).drop(["partial_state"])
-merged = dggs_stream.merge_partials(cells.filter(pc.is_valid(cells["partial_state"])))
+final = cells.filter(pc.is_null(cells["partial_state"])).drop(["partial_state"])      # finished
+merged = dggs_stream.merge_partials(cells.filter(pc.is_valid(cells["partial_state"])))  # edge cells
 ```
 
-The SQL engines merge with an aggregate, so a `GROUP BY` gathers each cell's partial rows:
+In SQL, a `GROUP BY` gathers each cell's pieces and a merge function combines them:
 
 ```sql
 -- DuckDB (SedonaDB SQL is the same, with the spec as a string argument)
@@ -622,190 +524,198 @@ SELECT h3_index, resolution, h3_merge_partials(partial_state) AS cell
 FROM partial_rows GROUP BY h3_index, resolution;   -- cell.mean, cell.count, ...
 ```
 
-From a shell, `dggs-stream-cli plan` / `ipc --partition` / `merge` fan out with `xargs -P`
-or batch jobs ([CLI guide](docs/engines/cli.md#partitioned-scans)).
+From a shell, `dggs-stream-cli plan`, `ipc --partition` and `merge` do the same steps, run in
+parallel with `xargs -P` or batch jobs ([CLI guide](docs/engines/cli.md#partitioned-scans)).
 
-Ground-area center scans partition the same way, with the same plan: scan with
-`ground_area=True` (Python), `ground_area := true` (DuckDB) or `ipc --ground-area --partition`
-(CLI), and merge their partial rows with `merge_partials(partials, ground_area=True)`,
-`h3_merge_ground_area_partials(partial_state)` or `merge` (CLI partition files record the scan
-kind). In Rust, merge with `GroundAreaKernel::partial_merger(&config)`. Ground-area overlay has
-no partial states and refuses `partition`. Spark takes `ground_area` too (data source option,
-`dggs_stream.spark.merge_partials(..., ground_area=True)`, and `dggs_stream_merge`, which
-recognises the columns); SedonaDB has no ground-area scans yet.
-
-To round merged cells as a scan with `decimals` rounds its other rows, give the merge the
-same value: `merge_partials(..., decimals=2)` in Python, or the second argument of DuckDB's
-merge aggregates (`h3_merge_partials(partial_state, 2)`); the CLI `merge` reads it from the
-partition files. Without it, Python and DuckDB return unrounded statistics. DuckDB's
-aggregates apply no value filters, so filter merged rows there yourself, on the unrounded
-statistics, as the scans do.
-
-In Rust the same steps are `plan_partitions`, `MultiResolutionConfig::partition` and
-`PartialMerger` (DataFusion providers: `plan_partitions` / `with_partition`). See
-[Partitioned scans](docs/engines/core.md#partitioned-scans) and the
-[Python](docs/engines/python-polars.md#partitioned-scans-spark-and-other-distributed-engines),
-[Spark & Apache Sedona](docs/engines/spark.md),
-[DuckDB](docs/engines/duckdb.md#partitioned-scans) and
-[DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) guides.
+A few scan types need matching options when merging: true ground-area scans
+(`ground_area=True`), rounded results (`decimals`) and weighted overlay. Each engine's guide
+covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and-other-distributed-engines),
+[Spark & Apache Sedona](docs/engines/spark.md) (including
+[weighted overlay](docs/engines/spark.md#partitioned-weighted-overlay)),
+[DuckDB](docs/engines/duckdb.md#partitioned-scans),
+[DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) and
+[Rust](docs/engines/core.md#partitioned-scans).
 
 ### Points, Tracks and Live Feeds
 
-Point events (GPS fixes, AIS pings, geolocated requests) aggregate onto the same grids and
-into the same schemas as raster scans, so the two join on the cell id. The Python package
-has the full set below; DuckDB and the CLI have the aggregation and shares (next
-subsection).
+Many datasets are lists of locations rather than images: GPS fixes from delivery vans, ship
+positions (AIS), or the places app requests come from. dggs_stream counts and averages these on
+the same cells as rasters, with the same columns, so you can put points and raster results side
+by side with a join on the cell ID. Python has every tool below; DuckDB and the command line
+cover counting and averaging ([next part](#in-duckdb-and-the-command-line)).
 
 ```python
 import dggs_stream as ds
 
-# Offline: raster statistics per cell, the lookup a live job reads
+# Raster statistics per cell, prepared ahead of time: here, wildfire hazard
 hazard = ds.raster_to_cells("whp.tif", 9, kind="categorical", transfer="overlay")
 
-# Points onto cells; sorted north to south, cells complete while the file is read
+# Pings per cell. Sorting the file north to south first lets cells finish while it is read;
+# fixes less accurate than 500 m are dropped, the rest are spread over the cells they may be in
 ds.sort_points("pings/", "pings_sorted.parquet", memory_mb=2048)
 footfall = ds.points_to_cells("pings_sorted.parquet", [7, 9], order="north_to_south",
                               accuracy="acc", max_accuracy=500)
 
-tagged = ds.enrich_points(pings, hazard)                     # each ping + its cell's statistics
-visits = ds.track_cells(ais, 8, time="ts", track="mmsi")     # cells crossed between sparse fixes
+tagged = ds.enrich_points(pings, hazard)                     # each ping with its cell's hazard
+visits = ds.track_cells(ais, 8, time="ts", track="mmsi")     # cells a ship crossed between fixes
 stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 min within 500 m
 ```
 
 | Function | What it does |
 | :--- | :--- |
-| `points_to_cells` | Points onto cells at several resolutions, with values, weights, quantiles, categorical classes and accuracy radii spread over the cells they cover; within `aggregation_budget_mb`, spilling past it; `partial=True` for states that `merge_partials` combines across windows or days; `time=`, `window=` for tumbling event-time windows emitted as the watermark passes them |
-| `point_shares` | Each point's cells and fractions, for stream processors that keep their own window state |
-| `sort_points` | Sorts point Parquet north to south out of core, so `order="north_to_south"` scans stream |
-| `enrich_points` / `CellLookup` | Tags points with the statistics of their cells from a raster scan |
-| `track_cells` | Great-circle interpolation between fixes: one row per stay in a cell, with entry and exit times |
-| `stay_points` | Stay-point detection (Li et al., 2008), with `pending=True` for runs a live batch cannot close yet |
+| `points_to_cells` | Counts and averages points per cell, at one or more resolutions. Handles values, weights, classes and GPS accuracy, stays within a memory budget, and can group points into time windows (such as every 5 minutes) as they arrive |
+| `point_shares` | Lists each point's cells and how much of the point each gets, for streaming tools that keep their own windows |
+| `sort_points` | Sorts a large point file north to south, even if it doesn't fit in memory, so scans can stream |
+| `enrich_points` / `CellLookup` | Adds the raster statistics of each point's cell, such as the hazard where a van is |
+| `track_cells` | Fills in the route between sparse fixes along the shortest path on the globe, with the time spent in each cell |
+| `stay_points` | Finds where something stopped, such as a ship in port, even in a live feed |
 
-[Stream Processors](docs/stream-processors.md) shows them inside Flink, Arroyo or RisingWave
-windows and in an exactly-once micro-batch Kafka consumer, with two worked examples:
+[Stream Processors](docs/stream-processors.md) shows these tools inside Flink, Arroyo,
+RisingWave and a Kafka consumer, with two worked examples:
 [wildfire hazard alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
 [port calls and shipping lanes](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes).
-Reference: [Polars API](docs/polars-api-reference.md#points_to_cells).
+Every option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
 
-**In DuckDB and the CLI.** SQL gets the shares and the aggregates; a `GROUP BY` with
-`time_bucket` makes the windows ([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)).
-The CLI reads Parquet, NDJSON, or NDJSON on stdin for a live feed, and writes each window as
-it closes ([CLI guide](docs/engines/cli.md#points)):
+#### In DuckDB and the command line
+
+In SQL, `point_shares` gives each point's cells and `point_stats` averages a value per cell;
+group by `time_bucket` for time windows
+([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)).
+The command line reads Parquet or NDJSON files, or a live feed on standard input, and writes each
+time window as soon as it closes ([CLI guide](docs/engines/cli.md#points)).
 
 ```sql
+-- Average speed per cell, every 5 minutes (point_class_stats for classes)
 SELECT s.cell AS h3_index, time_bucket(INTERVAL 5 MINUTE, ts) AS window_start,
-       point_stats(speed, s.fraction) AS st          -- point_class_stats for classes
+       point_stats(speed, s.fraction) AS st
 FROM pings, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
 GROUP BY ALL;
 ```
 
 ```sh
+# The same from a live feed: one result per cell for every 5-minute window
 tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300
 ```
 
-### Polygons by Area Share
+### Lines and Polygons
 
-Polygons (census tracts, parcels, flood footprints, another grid's cells) aggregate onto
-cells by the share of each polygon's area in each cell, into the same schemas as points.
-Fractions sum to exactly 1 per polygon, so totals such as population are split over cells
-and conserved (areal interpolation); weighting by area instead gives area-weighted means of
-densities, or class coverage for categorical values. The CLI reads WKB from Parquet or
-GeoParquet ([CLI guide](docs/engines/cli.md#polygons)); Rust has `GeometryAggregator` and the
-stateless `geometries::polygon_shares`.
+Lines, such as roads, rivers and pipelines, and polygons, such as census tracts, parcels and flood
+outlines, can be moved onto cells too. Each shape is split over the cells it touches, and the
+results have the same columns as point results.
+
+- **Polygons are split by area.** If a tract with 1,000 people lies 30% in one cell and 70% in
+  another, the cells get 300 and 700.
+- **Lines are split by length.** If 40% of a road's length runs through a cell, that cell gets
+  40% of the road's value, such as its traffic count. Lengths are measured along the Earth's
+  surface.
+- **Totals stay correct.** Every shape's shares add up to exactly 1, so nothing is lost or
+  counted twice.
+- **Other ways to weight.** Weighting by area in m² or length in metres instead gives averages,
+  such as the area-weighted price per m², or how much of each cell every land use covers. In
+  Python, a raster can also guide the split, so a tract's people go only to its built-up cells.
 
 ```sh
+# Census tract population onto resolution-8 hexagons
 dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
+# Metres of road in each cell (the count column)
+dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.jsonl
 ```
+
+The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
+Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
+has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_shares`.
 
 ---
 
 ## Core Engineering Architecture
 
-dggs_stream's throughput and memory profile come from seven principles, shared by every engine:
+Every engine runs the same core, and seven design choices keep it fast and its memory small.
+[Engineering](docs/engineering.md) explains each one in full.
 
-| # | Engineering Pillar | Impact |
+| # | Idea | What it does |
 | :---: | :--- | :--- |
-| 1 | **Southernmost Scan-Line Horizon Eviction** | Bounded aggregation memory: cells are emitted as soon as they are certified complete; disk spilling otherwise |
-| 2 | **Sequential H3 Spans & In-Register Run Accumulation** | One H3 lookup per pixel, but ~98% fewer hash table updates: equal-cell runs accumulate in registers and flush once |
-| 3 | **ROI Bounding Box Chunk Pruning** | Non-intersecting chunks skipped before any read or decompression, for CRSs with certified bounds, including EPSG:3413/3031 polar grids ([details](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
-| 4 | **Work-Stealing Parallelism** | Rayon kernel windows in every engine, which also compute each new cell's eviction key so the serial merge stays short ([measurements](docs/worker-scaling.md)); DuckDB additionally scans with one `init_local` state per thread |
-| 5 | **Bounded Prefetch & Decode Pipeline** | `memmap2` zero-copy reads, parallel decompression into a single-hop in-order ring, and recycled buffers under `decode_budget_bytes` |
-| 6 | **Coalesced Cloud Range Reads** | Adjacent COG/S3 tile ranges merged into single HTTP requests and prefetched ahead of the decoders |
-| 7 | **Exact CRS Transformation with Analytical Fast Paths** | Every sample transformed at its true position; identity and analytical Web Mercator/Albers paths skip Proj4 and supply the certified bounds that pruning and eviction rely on |
+| 1 | **Finish cells as the scan passes them** (scan-line horizon eviction) | The file is read from north to south. Once no unread part can reach a cell, the cell is sent on and its memory freed; past the budget, open cells spill to disk |
+| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighbouring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
+| 3 | **Skip what is outside the area** (bounding-box pruning) | Parts of the file outside a requested bounding box are never read or decompressed, for projections with certified bounds ([which ones](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
+| 4 | **Use every core** (work-stealing parallelism) | Chunks are spread over all CPU cores in every engine and merged back in order ([measurements](docs/worker-scaling.md)); DuckDB also sends rows from every thread |
+| 5 | **Read ahead within a budget** (bounded prefetch and decode) | Local files are memory-mapped, and chunks are decompressed in parallel ahead of the scan into recycled buffers, within `decode_budget_bytes` |
+| 6 | **Fewer cloud requests** (coalesced range reads) | Neighbouring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
+| 7 | **Exact projections, fast** (CRS fast paths) | Every pixel is converted at its true position; common projections (none, Web Mercator, Albers) use exact formulas that skip PROJ and give the bounds that ideas 1 and 3 rely on |
 
-> 📖 **Detailed explanations** of each architectural pillar — See [docs/engineering.md](docs/engineering.md)  
-> 🗺️ **Source Module Architecture** — File-by-file breakdown of crate internals mapped to these principles: [docs/module-architecture.md](docs/module-architecture.md)
+The same ideas now cover points, lines and polygons. Every input is read through one
+`ChunkSource` interface, which hands out chunks along with a bound on everything still unread:
+a latitude for raster tiles, sorted point files and GeoParquet shapes, or an event time for live
+feeds. That bound is what tells the core a cell is finished.
+
+> 📖 **Each idea in depth:** [docs/engineering.md](docs/engineering.md)  
+> 🗺️ **Where each lives in the code:** [docs/module-architecture.md](docs/module-architecture.md)
 
 ---
 
 ## Architecture Diagram
 
+How data flows from the inputs, through the core, to each engine:
+
 ```mermaid
 flowchart TD
-    subgraph ENGINES ["Engine Adapters"]
-        DUCK["DuckDB table functions<br/>bind -> init_local -> scan"]
-        PY["Python / Polars<br/>Arrow PyCapsule + IO source"]
-        DF["DataFusion / SedonaDB<br/>TableProvider + table functions"]
-        PG["PostgreSQL<br/>value-per-call SRFs"]
-        CLI["CLI<br/>jsonl / ipc / parquet / pmtiles"]
+    subgraph INPUTS ["Inputs"]
+        RASTER[("Rasters: GeoTIFF / COG<br/>local file, HTTP(S) or S3")]
+        POINTS[("Points: Parquet, NDJSON<br/>or a live feed")]
+        SHAPES[("Lines and polygons<br/>GeoParquet / WKB")]
     end
 
-    subgraph IO ["Zero-Copy Disk, Cloud & Buffer Layer"]
-        FILE[("GeoTIFF / COG (Local NVMe, HTTP/S, or AWS S3)")]
-        MMAP["memmap2: Userspace Virtual Memory Direct Mapping"]
-        POOL["Lock-Free Buffer Pool (crossbeam_deque::Injector)"]
-        QUEUE["OrderedPrefetchQueue: Single-Hop In-Order Ring Buffer"]
-        FILE --> MMAP --> QUEUE
-        POOL <.->|"Steal / Recycle"| QUEUE
+    subgraph READ ["Raster reading"]
+        PREFETCH["Memory-mapped files and coalesced cloud reads,<br/>decoded in parallel ahead of the scan<br/>(recycled buffers, decode_budget_bytes)"]
     end
 
-    subgraph PIPELINE ["dggs-stream-core: Scanline Horizon Processing Engine"]
-        CHUNK["Decompressed Strip / Tile Batch Stream"]
-        QUEUE --> CHUNK
-
-        subgraph WORKER ["High-Throughput Chunk Processor"]
-            NODATA{"100% NoData Chunk?"}
-            CHUNK --> NODATA
-            NODATA -- "Yes" --> SKIP["Instant O(1) Skip"]
-            NODATA -- "No" --> HOIST["Absolute Pixel Coordinates"]
-            HOIST --> STEP["CRS Transform at Sample Position"]
-            STEP --> LOOKAHEAD["Exact Cell Indexing (GridSpec: H3 / A5 / S2 / HEALPix) and Sequential Spans"]
-            LOOKAHEAD --> RUN["In-Register Run Accumulator (Registers)"]
-        end
-
-        subgraph HORIZON ["Southernmost Scan-Line Horizon Eviction"]
-            ACTIVE_MAP["FxHashMap&lt;u64, Accumulator&gt; (Budgeted Active Front)"]
-            PQUEUE["Priority Queue: HexEvictionEntry (Lat_south)"]
-            RUN -->|"Flush Run Boundary"| ACTIVE_MAP
-            RUN -->|"Register New Cell"| PQUEUE
-            EVICT{"Lat_south > Lat_horizon?"}
-            PQUEUE --> EVICT
-            EVICT -- "Yes" --> POP["Evict Finished Hexagons (Free RAM)"]
-            EVICT -- "No" --> KEEP["Retain in Active Front"]
-        end
-
-        subgraph TRANSFER ["transfer = interpolate / overlay"]
-            BANDS["TransferStream: bands of rows, interpolation or area-weighted pixel overlap"]
-            OPEN["Cells open across band edges"]
-            CHUNK -.->|"instead of the horizon kernel"| BANDS
-            BANDS --> OPEN
-        end
+    subgraph SOURCES ["ChunkSource: chunks plus a bound on what is still unread"]
+        RC["RasterChunks<br/>assign_centers"]
+        TB["TransferBlocks<br/>interpolate / overlay"]
+        PB["PointBatches<br/>sorted north to south"]
+        ET["EventTimeBatches<br/>live feed, watermark"]
+        BB["BoundedBatches<br/>GeoParquet bbox order"]
     end
 
-    subgraph OUTPUT ["Streaming Sinks"]
-        BUFFER["Completed Hexagon Buffer"]
-        POP --> BUFFER
-        OPEN -->|"finished cells"| BUFFER
-        BATCH["Columnar batches: DuckDB DataChunk / Arrow RecordBatch / PG rows / NDJSON / DGGSIPC1"]
-        FILES["File exporters: GeoParquet 1.1 / PMTiles v3"]
-        BUFFER -->|"drain on demand"| BATCH
-        BUFFER --> FILES
+    RASTER --> PREFETCH
+    PREFETCH --> RC
+    PREFETCH --> TB
+    POINTS --> PB
+    POINTS --> ET
+    SHAPES --> BB
+
+    subgraph CORE ["dggs-stream-core"]
+        KERNEL["Pixel kernel: exact CRS transform,<br/>cell lookup on H3 / A5 / S2 / HEALPix,<br/>runs of equal cells added in registers"]
+        TRANSFER["TransferStream: interpolation or<br/>area-weighted pixel overlap,<br/>cells open across block edges"]
+        SHARES["Shares: each point, line or polygon<br/>split over its cells"]
+        STORE["Open cells in hash maps,<br/>within the aggregation budget"]
+        SPILL[("Spill runs on disk,<br/>merged at the end")]
+        HORIZON{"Has the unread bound<br/>passed the cell?"}
+        RC --> KERNEL --> STORE
+        PB --> SHARES
+        ET --> SHARES
+        BB --> SHARES
+        SHARES --> STORE
+        STORE <-->|"over budget"| SPILL
+        STORE --> HORIZON
+        TB --> TRANSFER --> HORIZON
+        HORIZON -- "not yet" --> KEEP["Stays open"]
     end
 
+    subgraph OUTPUT ["Outputs"]
+        DONE["Finished cells"]
+        BATCH["Rows and batches: DuckDB DataChunk, Arrow RecordBatch,<br/>PostgreSQL rows, NDJSON, Arrow IPC"]
+        FILES["Files: GeoParquet 1.1, PMTiles v3"]
+        DONE --> BATCH
+        DONE --> FILES
+    end
+    HORIZON -- "yes" --> DONE
+
+    ENGINES["Engines: DuckDB · Python, Polars and Spark ·<br/>DataFusion and SedonaDB · PostgreSQL · command line"]
     BATCH --> ENGINES
 ```
 
-> 🗺️ **Looking for source file responsibilities?** See the complete [Source Module Architecture](docs/module-architecture.md) for a guide to every file in the workspace.
+> 🗺️ **Looking for a specific file?** [Source Module Architecture](docs/module-architecture.md)
+> describes every file in the workspace.
 
 ---
 
