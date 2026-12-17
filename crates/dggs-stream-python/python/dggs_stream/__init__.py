@@ -12,6 +12,9 @@ Provides:
 - `points_to_cells()`: aggregation of WGS84 point events (GPS fixes, geolocated
   requests) onto the same cells and columns as the raster scans; `point_shares()` gives
   each point's cells and fractions before aggregation, for engines with their own state.
+- `geometries_to_cells()` / `geometry_shares()`: exact area- or length-weighted
+  aggregation of WKB polygons and lines onto DGGS cells, with optional `dasymetric_weights`
+  and north-to-south GeoParquet streaming (`sort_geometries`, `parquet_geometry_order`).
 - `sort_points()` sorts point Parquet north to south (out of core), so
   `points_to_cells(..., order="north_to_south")` completes cells while it reads;
   `parquet_point_order()` reads a file's order from its metadata.
@@ -32,6 +35,13 @@ from ._arrow import RasterArrowStream
 from ._copc import CopcCellsReader, copc_info, scan_copc
 from ._enrich import CellLookup, enrich_points
 from ._exports import parquet_to_pmtiles, raster_to_parquet, raster_to_pmtiles
+from ._geometries import (
+    GeometryCellsReader,
+    geometries_to_cells,
+    geometry_shares,
+    parquet_geometry_order,
+    sort_geometries,
+)
 from ._grid import (
     auto_resolution,
     cell_is_valid,
@@ -84,6 +94,11 @@ __all__ = [
     "CopcCellsReader",
     "copc_info",
     "scan_copc",
+    "GeometryCellsReader",
+    "geometries_to_cells",
+    "geometry_shares",
+    "sort_geometries",
+    "parquet_geometry_order",
     "scan_raster",
     "read_raster",
     "raster_to_cells",

@@ -1023,7 +1023,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | **Shipped** (core, Python, CLI): octree `CopcChunkSource`, LOD/bbox pruning, single-pass `canopy` height mode, `.las`/`.laz` fallback |
-| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share | **Polygons shipped, unordered** (CLI, Rust: every cell completes at the end); sorted streaming and lines not started |
+| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights` |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
 
 #### 1. Real-Time Feeds (AIS, GPS, IoT)

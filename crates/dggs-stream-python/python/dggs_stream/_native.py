@@ -305,6 +305,36 @@ def _load_lib_locked() -> ctypes.CDLL:
     if hasattr(lib, "dggs_stream_py_point_shares"):
         lib.dggs_stream_py_point_shares.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
         lib.dggs_stream_py_point_shares.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_geometries_open"):
+        u64p = ctypes.POINTER(ctypes.c_uint64)
+        lib.dggs_stream_py_geometries_open.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+        ] + err_ptr
+        lib.dggs_stream_py_geometries_open.restype = ctypes.c_void_p
+        lib.dggs_stream_py_geometries_schema.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_geometries_schema.restype = ctypes.c_void_p
+        lib.dggs_stream_py_geometries_next.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_geometries_next.restype = ctypes.c_void_p
+        lib.dggs_stream_py_geometries_stats.argtypes = [
+            ctypes.c_void_p,
+            u64p,
+            u64p,
+            u64p,
+            u64p,
+            u64p,
+            u64p,
+        ]
+        lib.dggs_stream_py_geometries_stats.restype = None
+        lib.dggs_stream_py_geometries_free.argtypes = [ctypes.c_void_p]
+        lib.dggs_stream_py_geometries_free.restype = None
+    if hasattr(lib, "dggs_stream_py_geometry_shares"):
+        lib.dggs_stream_py_geometry_shares.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
+        lib.dggs_stream_py_geometry_shares.restype = ctypes.c_void_p
+    if hasattr(lib, "dggs_stream_py_wkb_bboxes"):
+        lib.dggs_stream_py_wkb_bboxes.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_wkb_bboxes.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_rollup_k_anonymous"):
         lib.dggs_stream_py_rollup_k_anonymous.argtypes = [
             ctypes.c_void_p,
