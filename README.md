@@ -55,8 +55,6 @@ Rasters are where the project started, not where it has to stop. dggs_stream alr
 
 Roads and boundaries such as census tracts work on the same cells too. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
-> **Note:** A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explicit ID migration before use. See [A5 index version](docs/grids.md#a5-index-version).
-
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
