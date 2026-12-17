@@ -22,18 +22,18 @@ Raster files, such as GeoTIFFs, where each pixel holds either a measurement (ele
 
 ### How pixels become cells
 
-Each scan picks a `transfer` mode, the same on every grid and in every engine but PostgreSQL:
+Pixels are squares and cells are hexagons or other shapes, so their edges never line up, and a cell can be much bigger or smaller than a pixel. The `transfer` option decides how pixel values are shared out among cells. The default, `auto`, picks a sensible mode for you, so most people never need to set it:
 
-| `transfer` | Each cell gets | Best when |
+| `transfer` | How each cell gets its value | Good for |
 | :--- | :--- | :--- |
-| `auto` (default) | Whichever mode below suits the raster and resolution | General use |
-| `assign_centers` | The pixels whose centres it holds | Speed at roughly 1–16 pixels per cell |
-| `interpolate` | The value interpolated at its centre | Cells smaller than the pixels |
-| `overlay` | Every pixel it overlaps, weighted by the share inside it | Edges, totals or areas must be exact |
+| `auto` (default) | Picks one of the modes below | Most uses |
+| `assign_centers` | From the pixels whose centre falls inside it | Speed, when cells and pixels are similar in size |
+| `interpolate` | Read from the raster at the cell's centre | Cells smaller than a pixel |
+| `overlay` | From every pixel it touches, weighted by how much of the pixel is inside | Exact edges, totals and areas |
 
 ![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
-[Transfer Modes](docs/transfer-modes.md) covers each mode in depth, including overlays that conserve totals or weight by true ground area, and sub-pixel and sub-cell [sampling](docs/super-sampling.md).
+Every grid and engine offers the same modes, except PostgreSQL, which uses `assign_centers` only. [Transfer Modes](docs/transfer-modes.md) explains each one in depth.
 
 ### What comes out
 
