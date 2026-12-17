@@ -51,9 +51,12 @@ It can also be saved as a file (DuckDB, Python and the CLI):
 Use it from tools you may already know. Each one runs the same engine, so the results match:
 
 - **DuckDB** or **PostgreSQL**, in SQL
-- **Python**, with Polars or PyArrow, and on Spark clusters
+- **Python**, with Polars or PyArrow
+- **Apache Spark** or **Apache Sedona**, across a cluster
 - **DataFusion** or **SedonaDB**, from Rust or Python
 - **The command line**, a single program with nothing else to install
+- **Rust**, as a library inside your own program
+- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
 
 See [Engines](#engines) for what each one supports.
 
@@ -570,8 +573,8 @@ stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 
 | `track_cells` | Fills in the route between sparse fixes along the shortest path on the globe, with the time spent in each cell |
 | `stay_points` | Finds where something stopped, such as a ship in port, even in a live feed |
 
-[Stream Processors](docs/stream-processors.md) shows these tools inside Flink, Arroyo,
-RisingWave and a Kafka consumer, with two worked examples:
+[Stream Processors](docs/stream-processors.md) shows these tools inside Flink (PyFlink, or Java
+operators through JNI), Spark Structured Streaming and Kafka consumers, with worked examples:
 [wildfire hazard alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
 [port calls and shipping lanes](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes).
 Every option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
@@ -621,7 +624,7 @@ dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
 dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.jsonl
 ```
 
-The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
+The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#lines-and-polygons)),
 Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
 has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_shares`.
 

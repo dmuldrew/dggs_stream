@@ -37,7 +37,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 ### 1. Real-Time Feeds (AIS, GPS, IoT)
 
-**Where it stands.** Once listed last, this is the path that moved first. Python's point functions cover the per-event work, and the [Stream Processors](stream-processors.md) guide shows how Flink, Arroyo, RisingWave or a plain micro-batch Kafka consumer supply the windows:
+**Where it stands.** Once listed last, this is the path that moved first. Python's point functions cover the per-event work, and the [Stream Processors](stream-processors.md) guide shows how Flink, Spark Structured Streaming or a plain micro-batch Kafka consumer supply the windows:
 
 * `points_to_cells` and `point_shares`: points (optionally spread over an accuracy radius) onto cells, with `partial=True` states that `merge_partials` combines across windows and backfill days.
 * `enrich_points` / `CellLookup`: tag each live position with precomputed raster statistics for its cell (hazard, land cover, population), the distinctive feature the original plan called for ([wildfire worked example](stream-processors.md#worked-example-wildfire-hazard-alerts)).
