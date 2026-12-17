@@ -261,13 +261,13 @@ restated with the exactly equivalent `+rf=a/(a-b)` before proj4rs sees them.
 
 ```sql
 -- Auto-detect from GeoTIFF metadata (most common)
-SELECT * FROM h3_raster_continuous_aggregate('sentinel2_utm32n.tif', resolution := 8);
+SELECT * FROM raster_to_cells('sentinel2_utm32n.tif', resolution := 8);
 
 -- Explicitly supply CRS for unreferenced GeoTIFFs (or override existing CRS)
-SELECT * FROM h3_raster_continuous_aggregate('legacy_raster.tif', resolution := 8, crs := 'EPSG:32632');
+SELECT * FROM raster_to_cells('legacy_raster.tif', resolution := 8, crs := 'EPSG:32632');
 
 -- Supply full PROJ string (Lambert Conformal Conic)
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'conus_climate.tif',
     resolution := 7,
     crs := '+proj=lcc +lat_1=25 +lat_2=60 +lat_0=42.5 +lon_0=-100 +datum=NAD83 +units=m'

@@ -83,7 +83,7 @@ SELECT
     round(mean, 2) AS mean_elevation,
     round(stddev, 2) AS ruggedness,
     count AS pixels
-FROM h3_raster_continuous_aggregate(
+FROM raster_to_cells(
     'california_dem.tif',
     resolutions := [7, 8, 9]
 )
@@ -98,9 +98,9 @@ SELECT
     majority_class,
     round(majority_fraction * 100, 1) AS dominance_pct,
     unique_classes
-FROM h3_raster_categorical_aggregate(
+FROM raster_to_cells(
     'nlcd_landcover_2021.tif',
-    resolutions := [7, 8]
+    resolutions := [7, 8], kind := 'categorical'
 )
 ORDER BY resolution ASC, dominance_pct DESC;
 ```
