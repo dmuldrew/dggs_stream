@@ -469,6 +469,8 @@ Maps, the question becomes *how much tree canopy lies within 100 m of each home?
 a 100 m circle filled with small hexagons (about 20 m across, a third of an NLCD pixel), roughly
 a hundred per home, and is scored on those rather than on its tract's average.
 
+![Two panels of the README's made-up city. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](../assets/example_h3_canopy.svg)
+
 ```sql
 -- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
 
