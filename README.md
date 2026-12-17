@@ -114,13 +114,13 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
-The same Kauai elevation on each grid, extruded in 3D:
+The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
-![The last frame of the comparison: west Kauai extruded in 3D at zoom 11.1 on H3 (hexagons, resolution 7), A5 (pentagons, resolution 11), S2 (quadrilaterals, level 11) and HEALPix (diamonds, depth 11).](assets/viewer_grid_compare_still.webp)
+![West Kauai's elevation extruded in 3D on H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds.](assets/viewer_grid_compare_still.webp)
 
-*One raster, one camera, four pyramids: H3 resolutions 6–10 and A5, S2 and HEALPix resolutions 11–16, built with `dggs-stream-cli pmtiles --grid` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md). A5, S2 and HEALPix serve resolution n at zoom n, so at a given zoom their cells differ in size from H3's and from each other's by up to about 3×: at zoom 12, 292 H3, 782 A5, 275 S2 and 632 HEALPix cells cover Kauai. See [Grids](docs/grids.md).*
+*The grids size their levels differently, so at the same zoom each shows cells of a different size. Built with `dggs-stream-cli pmtiles` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md) ([how it was recorded](pmtiles_viewer/README.md#recording-the-previews)).*
 
-*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. [How to record it](pmtiles_viewer/README.md#recording-the-previews).*
+*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
 **Which one should I use?**
 
