@@ -388,40 +388,37 @@ engine. Each engine's own page covers installing, recipes and troubleshooting.
 
 ### Quick Start
 
+Each tool below turns an elevation file, `dem.tif`, into H3 resolution-8 cells with the mean
+elevation and pixel count of each. Pick the tool you already use; [Engines](#engines) says how to
+install it.
+
 **DuckDB**
 
 ```sql
 LOAD 'target/release/libdggs_stream.dylib'; -- or INSTALL from a release, see the DuckDB deep dive
+
+-- Mean elevation of each cell
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolution := 8)   -- = h3_raster_continuous_aggregate(...)
+FROM raster_to_cells('dem.tif', resolution := 8)
 LIMIT 5;
 
--- Any grid, either kind ('auto' reads it from the header: float or scaled = continuous,
--- colour palette = categorical)
+-- A land cover map on S2 cells: each cell's main class and the share of every class
 SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
--- The third resolution with cells at least pixel-sized; 'auto' picks area-weighted overlay for them
+-- Let it pick the resolution: 'auto' is about pixel-sized cells, 'auto-3' three levels bigger
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolutions := 'auto-3', transfer := 'auto');
+FROM raster_to_cells('dem.tif', resolutions := 'auto-3');
 
--- Polyfill a WKB polygon: list of UBIGINT cells; containment defaults to 'contains_centroid'
+-- The cells that cover each polygon
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
 
--- Grid-generic scalars, named like the Python helpers (H3 when the grid is left out)
+-- A cell's latitude and its parent, on any grid (H3 when the grid is left out)
 SELECT cell_to_lat(s2_index, 's2'), cell_to_parent(s2_index, 10, 's2') FROM s2_cells;
 ```
 
-DuckDB table functions take the resolution as a named parameter (`resolution := 8` or
-`resolutions := '7,8'`), never positionally. PostgreSQL, DataFusion and SedonaDB also accept it
-as the second argument.
-
-See [`h3_polygon_to_cells`](docs/sql-api-reference.md#h3_polygon_to_cells) for the containment modes and [grid-generic functions](docs/sql-api-reference.md#grid-generic-functions) for the scalars
-(also available in Python as `dggs_stream.h3_polygon_to_cells`).
-On S2, HEALPix and A5, [full containment](docs/grids.md#polygon-fill) includes cells
-jointly covered by parts of a feature split at the antimeridian.
-Rust callers can use `POLYGON_TO_CELLS_MAX_CELLS` for the polygon-fill output budget;
-Rust APIs are grid-neutral where behavior spans grids; H3-specific convenience APIs use explicit `h3` names.
-`H3_POLYGON_TO_CELLS_MAX_CELLS` remains a compatibility alias.
+In DuckDB the resolution is always named: `resolution := 8`, or `resolutions := '7,8'` for
+several. The [SQL API Reference](docs/sql-api-reference.md) lists every function, including the
+[polygon fill options](docs/sql-api-reference.md#h3_polygon_to_cells).
 
 **Python / Polars**
 
@@ -429,15 +426,16 @@ Rust APIs are grid-neutral where behavior spans grids; H3-specific convenience A
 import polars as pl
 import dggs_stream
 
+# Mean elevation of each cell with more than 10 pixels
 df = (dggs_stream.scan_raster("dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
 
-# The same entry point and options as DuckDB's raster_to_cells
+# Land cover on S2, with the same options as DuckDB's raster_to_cells
 classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
 
-# Population from a people-per-km² raster in lon/lat: integrate over each cell's true area
+# People per cell from a people-per-km² map, using each cell's true ground area
 pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, transfer="overlay")
          .select("h3_hex", (pl.col("area_weighted_sum") / 1e6).alias("population"))
          .collect())
@@ -450,31 +448,18 @@ CREATE EXTENSION dggs_stream;
 SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/data/dem.tif', 8) LIMIT 5;
 ```
 
-**CLI**
+**Command line**
 
 ```bash
+# The first 5 cells, as JSON lines
 dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 5
-dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet --compression zstd   # snappy by default
-dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl     # feature-to-cell rows
-dggs-stream-cli jsonl dem.tif --grid healpix -r auto --transfer auto   # choices reported on stderr
-dggs-stream-cli jsonl dem_cog.tif -r 8 --overview auto   # approximate: read a COG overview (default is native pixels)
+# Two resolutions, saved as Parquet
+dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet
+# Polygons from a GeoJSON file, as S2 cells
+dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
+# HEALPix cells at a resolution picked for you (the choice is printed)
+dggs-stream-cli jsonl dem.tif --grid healpix -r auto
 ```
-
-**Raster scans without a `SessionContext`** (`dggs_stream_sedona::scan`)
-
-```rust
-use dggs_stream_sedona::scan::{ContinuousRasterTableProvider, FilterPredicate, RasterScan};
-
-let provider = ContinuousRasterTableProvider::try_new("dem.tif", vec![8])?;
-let plan = provider.scan(Some(&[0, 2]), &[FilterPredicate::MinCount(10.0)], Some(1000))?;
-for batch in plan.execute()? { /* RecordBatch with h3_index, mean */ }
-```
-
-This is the layer under the DataFusion adapter below. Call `supports_filters_pushdown` to learn
-which predicates you still have to apply to the scan's rows. With compaction on, it reports every predicate `Unsupported` and the scan returns
-the full compacted table; `RasterTable` (below) then leaves those `WHERE` clauses to
-DataFusion. The adapter defers `LIMIT` until after all residual filters, including inexact
-pushdowns. See [filter pushdown](docs/engines/datafusion.md).
 
 **Apache DataFusion / SedonaDB**
 
@@ -498,17 +483,12 @@ let paths = resolve_raster_sources("dem.tif")?;
 let reader = ContinuousBatchReader::open(&paths, &MultiResolutionConfig::new(vec![8]), None, 2048, None)?;
 ```
 
-For continuous statistics from several bands of one interleaved or band-separated TIFF, `MultiBandStreamer` shares decoding and either center assignment or pixel–cell overlap calculations and returns one accumulator per band. [Rust multi-band scans](docs/engines/core.md#multi-band-continuous-scans)
+**Next steps.** Each engine's page goes further. Some places to start:
 
-Select bands 3 and 1 with `--bands 3,1` in CLI IPC, JSONL, or Parquet output, `bands := '3,1'` in DuckDB, `'bands=3,1'` in DataFusion and SedonaDB SQL, or `scan_raster(..., bands=[3, 1])` in Python and Polars. DuckDB exports them with `bands` and `geoparquet := true` on each grid’s direct Parquet exporter. Python also streams these columns to GeoParquet with `raster_to_parquet(src, dst, 12, bands=[3, 1])`. The CLI can write H3 GeoParquet as a Hive dataset split by parent cell with `--partition-by-parent-res R`, so a query on one parent reads one directory ([CLI guide](docs/engines/cli.md#hive-partitioned-h3-output)). Each cell has columns such as `band_3_mean` and `band_1_count`. [DuckDB example](docs/engines/duckdb.md#multiple-bands-in-one-pass)
-
-Continuous readers build per-cell quantile sketches only when a configured quantile
-column is projected (or the full schema is requested). The schema is unchanged;
-`ContinuousBatchReader::tracks_quantiles()` reports the decision, and
-`columnar::quantiles_projected()` exposes the projection rule.
-`aggregator::multi_horizon::QuantilePlan` evaluates projected percentiles and IQR
-with one sketch sweep per cell, sharing repeated probabilities. See the
-[core engine guide](docs/engines/core.md#batched-quantile-evaluation) for details.
+- Several bands of one file in a single pass: [DuckDB](docs/engines/duckdb.md#multiple-bands-in-one-pass), [Rust](docs/engines/core.md#multi-band-continuous-scans)
+- Percentiles per cell: [core engine guide](docs/engines/core.md#batched-quantile-evaluation)
+- Command-line options such as compression, COG overviews and partitioned GeoParquet: [CLI](docs/engines/cli.md)
+- Scans without a DataFusion `SessionContext`: [table providers](docs/engines/datafusion.md#table-providers), and which filters are pushed into the scan: [pushdown](docs/engines/datafusion.md#pushdown)
 
 ### Partitioned scans (distributed workers)
 
