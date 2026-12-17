@@ -1221,6 +1221,8 @@ chm = dggs_stream.scan_copc(
 | `scan_copc(path, resolutions, *, grid=None, mode="z", kind=None, quantiles=None, canopy_quantile=None, classes=None, exclude_classes=None, ground_classes=None, canopy_classes=None, returns="all", exclude_withheld=True, exclude_synthetic=False, exclude_overlap=False, min_z=None, max_z=None, crs=None, bbox=None, max_depth=None, target_spacing=None, min_count=None, partial=False, aggregation_budget_mb=None, columns=None, stream=False)` | Stream `.copc.laz` octree voxels north-to-south (pruned by `bbox` and `max_depth`/`target_spacing`) or read plain `.las`/`.laz` sequentially. `mode` accepts `"z"`, `"intensity"`, `"classification"` (defaults to `kind="categorical"`), `"return_number"`, `"number_of_returns"`, `"density"`, or single-pass `"canopy"` (emitting `point_count`, `first_return_count`, `ground_count`, `ground_min`, `ground_mean`, `canopy_count`, `canopy_max`, `canopy_mean`, `canopy_top`, `canopy_height`). |
 | `CopcCellsReader` | Returned by `scan_copc(..., stream=True)`. Exposes `schema`, `read_next_batch()`, `__iter__()`, `read_all()`, `__arrow_c_stream__()`, `stats`, `nodes_planned`, `nodes_read`, `peak_cells`, `bytes_read`, `range_requests`, and `evicting`. |
 
+With `canopy_quantile`, the percentile sketch uses elevations above the LAS header’s minimum Z across all chunks and spill runs. Its approximation error scales with elevation above that file minimum, so areas with large relief can still have larger errors. Elevation columns retain the source datum. Omit `canopy_quantile` for the exact maximum.
+
 ---
 
 ## Errors at a glance

@@ -314,10 +314,7 @@ fn scan_copc_with_transformer(
     )?;
     meta.load_hierarchy(&mut byte_source, cap, |xy| {
         config.bbox.is_none_or(|bbox| {
-            crate::aggregator::multi_horizon::coordinates::rect_intersects_bbox(
-                &source::voxel_bounds(&transformer, xy),
-                &bbox,
-            )
+            source::voxel_intersects_bbox(&source::voxel_bounds(&transformer, xy), &bbox)
         })
     })?;
 
@@ -1098,6 +1095,72 @@ mod tests {
         let bstats = breader.stats();
         assert!(bstats.nodes_read < 4);
         assert!(batches.iter().map(|b| b.num_rows).sum::<usize>() >= 1);
+    }
+
+    #[test]
+    fn dateline_pruning_agrees_with_point_filter() {
+        use crate::aggregator::multi_horizon::coordinates::is_point_in_bbox;
+        let node = CopcHierarchyNode {
+            level: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+            offset: 0,
+            byte_size: 1,
+            point_count: 2,
+            bounds_xy: [179.5, 10., 180., 11.],
+        };
+        for bbox in [
+            [-180., 10., -179., 11.],
+            [-180., 12., -179., 13.],
+            [-179., 10., -178., 11.],
+            [179., 10., 180., 11.],
+        ] {
+            let expected = [179.5, 180.]
+                .iter()
+                .any(|&lon| is_point_in_bbox(lon, 10.5, Some(bbox)));
+            let (planned, _) =
+                plan_copc_nodes(&[node], &CrsTransformer::Wgs84Identity, Some(bbox), None);
+            assert_eq!(!planned.is_empty(), expected, "{bbox:?}");
+        }
+    }
+
+    #[test]
+    fn canopy_percentiles_translate_with_elevation() {
+        let scan = |base: f64| {
+            let mut pts = vec![sample_forest_nodes()[0].points[0].clone(); 101];
+            for pt in &mut pts {
+                pt.class = 5;
+                pt.z = base + 10.;
+            }
+            pts[0].class = 2;
+            pts[0].z = base;
+            pts[100].z = base + 20.;
+            let bytes = build_plain_las_or_laz(&pts, false, true);
+            let mut cfg = CopcScanConfig::new(GridKind::H3, vec![7]);
+            cfg.mode = CopcScanMode::CanopyHeight(CanopyConfig {
+                canopy_quantile: Some(0.95),
+                canopy_classes: Some(vec![5]),
+                ..Default::default()
+            });
+            let mut reader =
+                scan_copc_source(CopcByteSource::from_bytes(bytes), cfg, None).unwrap();
+            let batch = reader.next_batch().unwrap().unwrap();
+            let value = |name| match batch.column_by_name(name).unwrap() {
+                ColumnArray::Float64 { values, .. } => values[0],
+                _ => panic!("expected float column"),
+            };
+            let height = value("canopy_height");
+            assert!((height - 10.).abs() < 0.21);
+            assert_eq!(value("ground_min"), base);
+            assert_eq!(value("ground_mean"), base);
+            assert_eq!(value("canopy_max"), base + 20.);
+            assert_eq!(value("canopy_mean"), base + 10.1);
+            assert_eq!(value("canopy_top"), base + height);
+            height
+        };
+        assert_eq!(scan(0.), scan(2000.));
+        assert_eq!(scan(0.), scan(-2000.));
     }
 
     #[test]

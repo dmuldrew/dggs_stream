@@ -37,6 +37,7 @@ pub struct CanopyConfig {
     /// When `None`, every non-noise class (excluding `7` and `18`) contributes to canopy.
     pub canopy_classes: Option<Vec<u8>>,
     /// Optional high quantile `0.0..=1.0` (e.g. `0.95` or `0.98`) used for `canopy_top`.
+    /// The logarithmic sketch measures elevations relative to the file minimum.
     /// When `None`, `canopy_top` equals exact `canopy_max`.
     pub canopy_quantile: Option<f64>,
 }
@@ -186,6 +187,7 @@ pub struct CanopyAggregator {
     canopy: CanopyConfig,
     min_count: Option<f64>,
     cells: CellStore<CanopyAccumulator>,
+    z_origin: f64,
     evicting: bool,
     horizon: f64,
     peak_open: usize,
@@ -242,6 +244,7 @@ impl CanopyAggregator {
             canopy,
             min_count,
             cells,
+            z_origin: 0.0,
             evicting: false,
             horizon: f64::INFINITY,
             peak_open: 0,
@@ -300,6 +303,11 @@ impl CanopyAggregator {
         projection: Option<&[usize]>,
     ) -> Result<Option<RecordBatch>> {
         if !std::mem::replace(&mut self.started, true) {
+            // One reference for every chunk and spill run keeps logarithmic
+            // bins independent of vertical datum. Restore it only for elevations.
+            if self.canopy.canopy_quantile.is_some() && source.min_z().is_finite() {
+                self.z_origin = source.min_z();
+            }
             self.evicting = source.current_unread_bound().is_finite() || {
                 use crate::source::ChunkSource;
                 source.eviction_key() == EvictionKey::Latitude
@@ -389,7 +397,8 @@ impl CanopyAggregator {
         {
             let mut w = self.cells.writer(0);
             for (pt_idx, slot, cell) in indexed.into_iter().flatten() {
-                let pt = points[pt_idx];
+                let mut pt = points[pt_idx];
+                pt.z -= self.z_origin;
                 let is_new = w.update(
                     slot,
                     cell,
@@ -487,9 +496,13 @@ impl CanopyAggregator {
             } else {
                 0.0
             };
-            ground_min.push(if has_g { acc.ground.min } else { 0.0 });
+            ground_min.push(if has_g {
+                acc.ground.min + self.z_origin
+            } else {
+                0.0
+            });
             ground_min_val.push(has_g);
-            ground_mean.push(g_mean);
+            ground_mean.push(if has_g { g_mean + self.z_origin } else { 0.0 });
             ground_mean_val.push(has_g);
 
             let cc = acc.canopy.count as u64;
@@ -508,15 +521,19 @@ impl CanopyAggregator {
             } else {
                 0.0
             };
-            canopy_max.push(if has_c { acc.canopy.max } else { 0.0 });
+            canopy_max.push(if has_c {
+                acc.canopy.max + self.z_origin
+            } else {
+                0.0
+            });
             canopy_max_val.push(has_c);
             canopy_mean.push(if has_c {
-                acc.canopy.sum / acc.canopy.count
+                acc.canopy.sum / acc.canopy.count + self.z_origin
             } else {
                 0.0
             });
             canopy_mean_val.push(has_c);
-            canopy_top.push(c_top);
+            canopy_top.push(if has_c { c_top + self.z_origin } else { 0.0 });
             canopy_top_val.push(has_c);
 
             let has_ch = has_g && has_c;

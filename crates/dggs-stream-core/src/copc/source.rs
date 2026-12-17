@@ -134,6 +134,14 @@ pub fn effective_max_depth(
     })
 }
 
+// COPC points can lie on a voxel's eastern edge. The exact point filter
+// wraps +180 to -180, so test that alias for both pages and data nodes.
+pub(super) fn voxel_intersects_bbox(bounds: &[f64; 4], bbox: &[f64; 4]) -> bool {
+    rect_intersects_bbox(bounds, bbox)
+        || (bounds[2] == 180.0
+            && rect_intersects_bbox(&[-180.0, bounds[1], -180.0, bounds[3]], bbox))
+}
+
 pub(super) fn voxel_bounds(transformer: &CrsTransformer, bounds_xy: [f64; 4]) -> [f64; 4] {
     let [min_x, min_y, max_x, max_y] = bounds_xy;
     let dx = (max_x - min_x).max(1e-9);
@@ -165,7 +173,7 @@ pub fn plan_copc_nodes(
         }
         let bounds = voxel_bounds(transformer, node.bounds_xy);
         if let Some(ref b) = bbox {
-            if !rect_intersects_bbox(&bounds, b) {
+            if !voxel_intersects_bbox(&bounds, b) {
                 continue;
             }
         }
@@ -238,6 +246,10 @@ pub struct CopcChunkSource {
 }
 
 impl CopcChunkSource {
+    pub(super) fn min_z(&self) -> f64 {
+        self.header.min[2]
+    }
+
     /// Build a [`CopcChunkSource`] from already-parsed LAS/COPC metadata and open byte source.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parsed(
