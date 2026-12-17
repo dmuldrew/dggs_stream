@@ -43,6 +43,10 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
 | [`swath_to_cells(swath, resolutions, *, footprint="auto", ...)`](#satellite-swaths-sentinel-5p-modis-viirs) | `pa.Table`, or `SwathCellsReader` with `stream=True` | Aggregate 2D satellite swaths onto cells with scanline-block eviction, pixel footprint polygons, QA filtering, overlap rules, and UTC composites |
+| [`geometries_to_cells(geometries, resolutions, *, geometry="geometry", ...)`](#geometries_to_cells) | `pa.Table`, or `GeometryCellsReader` with `stream=True` | Aggregate WKB polygons and lines onto cells by area, length, or dasymetric weights |
+| [`geometry_shares(geometries, resolutions, *, geometry="geometry", ...)`](#geometry_shares) | `pa.Table` | Each polygon or line's cells, `fraction` and `measure` (`area_m2` or `length_m`) |
+| [`sort_geometries(source, destination, *, geometry="geometry", ...)`](#sort_geometries) | `dict` | Sort WKB geometries north to south with GeoParquet 1.1 `bbox` covering metadata |
+| [`parquet_geometry_order(geometries, *, geometry="geometry", ...)`](#parquet_geometry_order) | `str` | Inspect GeoParquet footer `bbox` statistics (`"north_to_south"`, `"unsorted"`, `"unknown"`) |
 | [`rollup_k_anonymous(data, *, k, min_resolution=None, ...)`](#rollup_k_anonymous) | `pa.Table`, or `(pa.Table, dict)` with `return_stats=True` | Adaptive-resolution k-anonymity rollup over points, cells, or `entity_state` partials |
 | `profile_raster(path, resolutions=8, **opts)` | `dict` | Run a scan with a runtime profile: `{"rows": ..., "profile": {...}}` ([Scan Options](scan-options.md#runtime-profile)) |
 | `auto_resolution(path, grid="h3", *, offset=0, crs=None)` | `int` | The resolution `resolutions="auto"` picks ([Grids](grids.md#automatic-resolution)) |
@@ -1047,6 +1051,76 @@ stays into port calls.
 
 ---
 
+## `geometries_to_cells`
+
+```python
+geometries_to_cells(
+    geometries, resolutions, *,
+    geometry="geometry", value=None, weight=None, weight_by="fraction",
+    dasymetric_weights=None, dasymetric_column=None, dasymetric_fallback="area",
+    order=None, grid=None, kind="continuous", quantiles=None, min_count=None,
+    columns=None, batch_size=65_536, stream=False, partial=False,
+    aggregation_budget_mb=None,
+)
+```
+
+Aggregate WKB `POLYGON`, `MULTIPOLYGON`, `LINESTRING`, and `MULTILINESTRING` features in
+WGS84 degrees onto `grid` cells, in the same output schema as `points_to_cells`.
+
+- **`weight_by`:** `"fraction"` (default; splits totals conservatively over cells by area
+  or geodesic length fraction), `"area"` (polygons only; area in m²), or `"length"`
+  (lines only; great-circle length in metres without double-counting shared boundaries).
+- **`dasymetric_weights`:** cell table (`<grid>_index` + `dasymetric_column`, defaulting
+  to `"weight"`, `"mean"`, `"fraction"`, or `"count"`) used to reweight `"fraction"` splits
+  proportionally to ancillary weights (e.g. built-up land cover) so zero population or
+  emissions land in uninhabited cells. `dasymetric_fallback` chooses `"area"` (conserve
+  totals uniformly when a feature's cells all have weight 0) or `"drop"`.
+- **`order`:** on GeoParquet paths, `None` auto-detects GeoParquet 1.1 `bbox` covering
+  statistics, warns when row groups are unsorted, and streams north-to-south when sorted;
+  `"north_to_south"` enforces covering stats; `"none"` forces unordered scanning.
+
+`stream=True` returns a `GeometryCellsReader` exposing `geometries`, `skipped_geometries`,
+`peak_cells`, `spill_runs`, `dasymetric_fallbacks`, and `dasymetric_dropped`. See
+[`examples/streaming/geoparquet_dasymetric.py`](../examples/streaming/geoparquet_dasymetric.py).
+
+## `geometry_shares`
+
+```python
+geometry_shares(geometries, resolutions, *, geometry="geometry", grid=None, keep=None, batch_size=65_536)
+```
+
+Per-feature cell shares before aggregation: `keep` columns, `feature`, `resolution`,
+`<grid>_index`, `fraction` (summing to 1 per feature), and `measure` (`area_m2` for
+polygons, `length_m` for lines).
+
+## `sort_geometries`
+
+```python
+sort_geometries(source, destination, *, geometry="geometry", row_group_size=16_384,
+                bbox_column="bbox", memory_mb=512, temp_dir=None)
+```
+
+Compute WGS84 `(xmin, ymin, xmax, ymax)` bounding boxes for WKB features, sort rows north
+to south (`ymax` descending), attach GeoParquet 1.1 `bbox` covering metadata, and write
+`destination`. The sorter requires NumPy and stages the input in a temporary Parquet
+file under `temp_dir`. It spills latitude bands to disk when needed. Allow space for
+the staged input and spilled bands. The memory budget is approximate and individual
+input batches can exceed it.
+
+Lines follow the shorter great-circle arc between vertices, including across the
+antimeridian. Add an intermediate vertex for antipodal endpoints. The clipper
+approximates arcs with short chords. Sorting includes interior latitude extrema
+in line bounds. Automatic eviction requires complete bounds for the selected
+geometry column and either polygon-only metadata or bounds produced by this sorter.
+
+## `parquet_geometry_order`
+
+```python
+parquet_geometry_order(geometries, *, geometry="geometry", bbox_column=None)
+```
+
+Inspect GeoParquet 1.1 row-group `bbox` statistics without reading geometry rows; returns
+`"north_to_south"`, `"unsorted"`, or `"unknown"`.
 ## `rollup_k_anonymous`
 
 ```python

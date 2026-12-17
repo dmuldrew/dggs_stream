@@ -170,6 +170,7 @@ fn h3_map(c: &mut Criterion) {
 
 criterion_group!(
     benches,
+    detailed_routes,
     streaming,
     single_quantile,
     hash_sensitive,
@@ -905,5 +906,24 @@ fn sinks(c: &mut Criterion) {
         });
     });
 
+    group.finish();
+}
+
+/// Increase route length at fixed vertex spacing so both the number of
+/// segments and the number of distinct candidate cells grow together.
+fn detailed_routes(c: &mut Criterion) {
+    use dggs_stream_core::{geometries::line_shares, grid::GridKind};
+    use geo_types::{LineString, MultiLineString};
+
+    let mut group = c.benchmark_group("detailed_routes");
+    for n in [1_000, 2_000, 4_000, 8_000] {
+        let route = MultiLineString(vec![LineString::from_iter(
+            (0..=n).map(|i| (f64::from(i) * 0.002, 10.0)),
+        )]);
+        group.throughput(Throughput::Elements(n as u64));
+        group.bench_with_input(BenchmarkId::new("s2_15", n), &route, |b, route| {
+            b.iter(|| line_shares(GridKind::S2, 15, black_box(route)).unwrap());
+        });
+    }
     group.finish();
 }

@@ -33,9 +33,9 @@
 //! members overlap is counted for each. Longitudes must be continuous along each ring: split a
 //! polygon that crosses the antimeridian at ±180°, or give it longitudes beyond ±180°.
 
-use geo_types::{LineString, MultiPolygon};
+use geo_types::{LineString, MultiLineString, MultiPolygon};
 
-use crate::encoding::wkb_reader::wkb_to_multipolygon;
+use crate::encoding::wkb_reader::{wkb_to_multilinestring, wkb_to_multipolygon};
 use crate::grid::GridKind;
 use crate::scalar_ops::{grid_polygon_to_cells_into, ContainmentMode, PolygonToCellsError};
 
@@ -54,6 +54,38 @@ pub struct CellShare {
     pub fraction: f64,
     /// The polygon's area in the cell, in square metres.
     pub area_m2: f64,
+}
+
+/// A cell's share of a linestring or multilinestring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineShare {
+    pub cell: u64,
+    /// The fraction of the line's length in the cell; the fractions across cells sum to 1.
+    pub fraction: f64,
+    /// The line length inside the cell, in spherical metres.
+    pub length_m: f64,
+}
+
+/// The cells `lines` (WGS84 longitude/latitude degrees) crosses at resolution `res` of
+/// `grid`, in cell-id order, with the share and length of each. Empty when zero length.
+pub fn line_shares(
+    grid: GridKind,
+    res: u8,
+    lines: &MultiLineString<f64>,
+) -> Result<Vec<LineShare>, PolygonToCellsError> {
+    let mut out = Vec::new();
+    line_shares_into(grid, res, lines, &mut Scratch::default(), &mut out)?;
+    Ok(out)
+}
+
+/// [`line_shares`] of a WKB `LINESTRING` or `MULTILINESTRING`.
+pub fn line_shares_wkb(
+    grid: GridKind,
+    res: u8,
+    wkb: &[u8],
+) -> Result<Vec<LineShare>, PolygonToCellsError> {
+    let lines = wkb_to_multilinestring(wkb).map_err(PolygonToCellsError::InvalidGeometry)?;
+    line_shares(grid, res, &lines)
 }
 
 /// A point of the equal-area plane: (longitude in radians, sine of latitude).
@@ -109,6 +141,240 @@ struct ClipScratch {
     a: Vec<Pt>,
     b: Vec<Pt>,
     pieces: Vec<Vec<Pt>>,
+}
+
+/// [`line_shares`] into `out` (cleared first), with reusable buffers.
+pub(crate) fn line_shares_into(
+    grid: GridKind,
+    res: u8,
+    lines: &MultiLineString<f64>,
+    scratch: &mut Scratch,
+    out: &mut Vec<LineShare>,
+) -> Result<(), PolygonToCellsError> {
+    out.clear();
+    if res > grid.max_resolution() {
+        return Err(PolygonToCellsError::InvalidResolution(i64::from(res)));
+    }
+    use crate::grid::wrap_lon_180;
+    use crate::scalar_ops::POLYGON_TO_CELLS_MAX_CELLS as LIMIT;
+    let step = boundary_step_deg(grid, res);
+    let mut cell_lengths: rustc_hash::FxHashMap<u64, f64> = Default::default();
+    let mut intervals: Vec<(f64, f64, u64)> = Vec::new();
+    let mut pending = Vec::new();
+    for line in &lines.0 {
+        if line
+            .0
+            .iter()
+            .any(|c| !c.x.is_finite() || !(-90.0..=90.0).contains(&c.y))
+        {
+            return Err(PolygonToCellsError::InvalidGeometry(
+                "invalid line coordinate",
+            ));
+        }
+        for edge in line.0.windows(2) {
+            let (mut a, mut b) = (edge[0], edge[1]);
+            a.x = wrap_lon_180(a.x);
+            b.x = a.x + wrap_lon_180(wrap_lon_180(b.x) - a.x);
+            pending.push((a, b, 0));
+            while let Some((a, b, depth)) = pending.pop() {
+                if a == b {
+                    continue;
+                }
+                // The normalized sum of the endpoint unit vectors bisects the
+                // minor arc. Rotate longitude so a lies on the prime meridian.
+                let (sa, ca) = a.y.to_radians().sin_cos();
+                let (sb, cb) = b.y.to_radians().sin_cos();
+                let (sd, cd) = (b.x - a.x).to_radians().sin_cos();
+                let (x, y, z) = (ca + cb * cd, cb * sd, sa + sb);
+                let r = x.hypot(y);
+                if r.hypot(z) < 1e-14 {
+                    return Err(PolygonToCellsError::InvalidGeometry(
+                        "antipodal line endpoints require an intermediate vertex",
+                    ));
+                }
+                let mid = geo_types::Coord {
+                    x: a.x + y.atan2(x).to_degrees(),
+                    y: z.atan2(r).to_degrees(),
+                };
+                let bend = ((mid.x - (a.x + b.x) * 0.5) * mid.y.to_radians().cos())
+                    .hypot(mid.y - ((sa + sb) * 0.5).asin().to_degrees());
+                // Bound both projection error and the number of candidate cells
+                // per chord. The stack holds only one branch of the subdivision.
+                // Opposite bends can cancel at the midpoint of an arc crossing
+                // the equator. Test each half separately in that case.
+                let crosses_equator = depth == 0 && sa * sb < 0.0;
+                if depth < 40
+                    && (crosses_equator
+                        || bend > (step / 32.0).min(0.0001)
+                        || edge_steps(a, b, step) > 64)
+                {
+                    pending.push((mid, b, depth + 1));
+                    pending.push((a, mid, depth + 1));
+                    continue;
+                }
+                clip_line_chord(
+                    grid,
+                    res,
+                    [a, b],
+                    step,
+                    scratch,
+                    &mut intervals,
+                    &mut cell_lengths,
+                );
+                if cell_lengths.len() > LIMIT {
+                    return Err(PolygonToCellsError::TooManyCells {
+                        estimate: cell_lengths.len(),
+                        limit: LIMIT,
+                    });
+                }
+            }
+        }
+    }
+
+    let total: f64 = cell_lengths.values().sum();
+    if total <= 0.0 {
+        return Ok(());
+    }
+    out.extend(cell_lengths.into_iter().map(|(cell, length_m)| LineShare {
+        cell,
+        fraction: length_m / total,
+        length_m,
+    }));
+    out.sort_unstable_by_key(|s| s.cell);
+    Ok(())
+}
+
+fn clip_line_chord(
+    grid: GridKind,
+    res: u8,
+    [a, b]: [geo_types::Coord<f64>; 2],
+    step: f64,
+    scratch: &mut Scratch,
+    intervals: &mut Vec<(f64, f64, u64)>,
+    cell_lengths: &mut rustc_hash::FxHashMap<u64, f64>,
+) {
+    let edge = [a, b];
+    sample_chain_cells(
+        grid,
+        res,
+        std::iter::once(edge.as_slice()),
+        step,
+        &mut scratch.crossed,
+    );
+    let p0 = (a.x.to_radians(), a.y.to_radians().sin());
+    let p1 = (b.x.to_radians(), b.y.to_radians().sin());
+    let dp = (p1.0 - p0.0, p1.1 - p0.1);
+    let seg_box = [
+        p0.0.min(p1.0),
+        p0.1.min(p1.1),
+        p0.0.max(p1.0),
+        p0.1.max(p1.1),
+    ];
+    intervals.clear();
+    for (cell, ring) in &scratch.crossed {
+        let origin = ring[0];
+        let bounds = bbox(ring);
+        if bounds[1] > seg_box[3] || bounds[3] < seg_box[1] {
+            continue;
+        }
+        // Polar rings can span a whole turn. Clip every copy
+        // intersecting the chord, including both sides of the seam.
+        let first = ((seg_box[0] - bounds[2]) / TAU).ceil() as i32;
+        let last = ((seg_box[2] - bounds[0]) / TAU).floor() as i32;
+        if first > last {
+            continue;
+        }
+        let local = &mut scratch.clip.a;
+        local.clear();
+        local.extend(ring.iter().map(|&(x, y)| (x - origin.0, y - origin.1)));
+        convex_pieces(local, &mut scratch.clip.pieces);
+        for turn in first..=last {
+            let shift = f64::from(turn) * TAU;
+            for piece in &scratch.clip.pieces {
+                if let Some((lo, hi)) =
+                    segment_convex_interval(p0, dp, (origin.0 + shift, origin.1), piece)
+                {
+                    intervals.push((lo, hi, *cell));
+                }
+            }
+        }
+    }
+    intervals.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.2.cmp(&y.2)));
+
+    // Measure cumulative distances from the same origin so subdivision
+    // conserves the arc length, even when a chord spans several cells.
+    let point = |t: f64| (p0.0 + t * dp.0, (p0.1 + t * dp.1).clamp(-1.0, 1.0).asin());
+    let length = spherical_distance_m(p0.0, a.y.to_radians(), p1.0, b.y.to_radians());
+    let mut measured = 0.0;
+    let mut add = |end: f64, cell: u64| {
+        let (lon, lat) = point(end);
+        let distance = if end >= 1.0 {
+            length
+        } else {
+            spherical_distance_m(p0.0, a.y.to_radians(), lon, lat).min(length)
+        };
+        if distance > measured {
+            *cell_lengths.entry(cell).or_default() += distance - measured;
+            measured = distance;
+        }
+    };
+    let mut covered = 0.0;
+    // A sentinel closes any trailing gap between projected cell boundaries.
+    for &(lo, hi, cell) in intervals.iter().chain(std::iter::once(&(1.0, 1.0, 0))) {
+        if lo > covered + 1e-12 {
+            let (lon, lat) = point((lo + covered) * 0.5);
+            if let Some(id) = grid.cell_at(
+                lat.to_degrees(),
+                crate::grid::wrap_lon_180(lon.to_degrees()),
+                res,
+            ) {
+                add(lo, id);
+            }
+        }
+        if hi > lo && hi > covered {
+            add(hi, cell);
+            covered = hi;
+        }
+    }
+}
+
+/// Spherical haversine distance in metres between two `(lon_rad, lat_rad)` coordinates.
+fn spherical_distance_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
+    let dlat = (lat2 - lat1) * 0.5;
+    let dlon = (lon2 - lon1) * 0.5;
+    let a = dlat.sin().powi(2) + lat1.cos() * lat2.cos() * dlon.sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.min(1.0).sqrt().asin()
+}
+
+/// Parameter interval `[lo, hi] ⊆ [0, 1]` where segment `s(t) = (p0 - at) + t * dp` lies inside
+/// convex CCW `clip`.
+fn segment_convex_interval(p0: Pt, dp: Pt, at: Pt, clip: &[Pt]) -> Option<(f64, f64)> {
+    let m = clip.len();
+    if m < 3 {
+        return None;
+    }
+    let s0 = (p0.0 - at.0, p0.1 - at.1);
+    let mut t_enter = 0.0f64;
+    let mut t_exit = 1.0f64;
+    for e in 0..m {
+        let (p, q) = (clip[e], clip[(e + 1) % m]);
+        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+        let num = ex * (s0.1 - p.1) - ey * (s0.0 - p.0);
+        let den = ex * dp.1 - ey * dp.0;
+        if den.abs() <= 1e-18 {
+            if num < -1e-12 {
+                return None;
+            }
+        } else if den > 0.0 {
+            t_enter = t_enter.max(-num / den);
+        } else {
+            t_exit = t_exit.min(-num / den);
+        }
+        if t_enter >= t_exit - 1e-12 {
+            return None;
+        }
+    }
+    (t_exit > t_enter + 1e-12).then_some((t_enter, t_exit))
 }
 
 /// [`polygon_shares`] into `out` (cleared first), with reusable buffers.
@@ -308,17 +574,28 @@ fn boundary_cells(
     step: f64,
     out: &mut Vec<(u64, Vec<Pt>)>,
 ) {
+    let rings = polygon
+        .0
+        .iter()
+        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
+        .map(|ring| ring.0.as_slice());
+    sample_chain_cells(grid, res, rings, step, out);
+}
+
+fn sample_chain_cells<'a>(
+    grid: GridKind,
+    res: u8,
+    chains: impl Iterator<Item = &'a [geo_types::Coord<f64>]>,
+    step: f64,
+    out: &mut Vec<(u64, Vec<Pt>)>,
+) {
     out.clear();
     // Neighbouring samples mostly fall in the same few cells: test the cells found last
     // before looking a point up.
     let mut recent = RecentCells::default();
     let mut boundary = [(0.0, 0.0); 10];
-    let rings = polygon
-        .0
-        .iter()
-        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()));
-    for ring in rings {
-        for edge in ring.0.windows(2) {
+    for ring in chains {
+        for edge in ring.windows(2) {
             let (a, b) = (edge[0], edge[1]);
             let steps = edge_steps(a, b, step);
             // The unit normal of the edge, in local degrees of arc.
@@ -982,5 +1259,98 @@ mod tests {
             polygon_shares_wkb(GridKind::H3, 8, &wkb).unwrap(),
             polygon_shares(GridKind::H3, 8, &p).unwrap()
         );
+    }
+
+    #[test]
+    fn equator_crossing_matches_explicit_great_circle_midpoint() {
+        let shares = |points: Vec<(f64, f64)>| {
+            line_shares(
+                GridKind::S2,
+                3,
+                &MultiLineString(vec![LineString::from(points)]),
+            )
+            .unwrap()
+        };
+        let arc = shares(vec![(-40., -30.), (40., 30.)]);
+        let halves = shares(vec![(-40., -30.), (0., 0.), (40., 30.)]);
+        assert_eq!(arc.len(), halves.len());
+        for (a, b) in arc.iter().zip(halves) {
+            assert_eq!(a.cell, b.cell);
+            assert_close(a.length_m, b.length_m, 1e-8, "equator crossing");
+        }
+    }
+
+    #[test]
+    fn great_circle_visits_the_apex_cell_instead_of_the_parallel() {
+        let route = MultiLineString(vec![LineString::from(vec![(-40., 70.), (40., 70.)])]);
+        let apex = (70_f64.to_radians().tan() / 40_f64.to_radians().cos())
+            .atan()
+            .to_degrees();
+        for grid in GRIDS {
+            let res = res_near(grid, 25.);
+            let shares = line_shares(grid, res, &route).unwrap();
+            let visits = |lat| {
+                let cell = grid.cell_at(lat, 0., res).unwrap();
+                shares.iter().any(|share| share.cell == cell)
+            };
+            assert!(visits(apex), "{grid:?}");
+            assert!(!visits(70.), "{grid:?}");
+        }
+    }
+
+    #[test]
+    fn polar_and_dateline_multilines_conserve_length() {
+        let lines = MultiLineString(vec![
+            LineString::from(vec![(0.0, 80.0), (180.0, 80.0)]),
+            LineString::from(vec![(179.0, 0.0), (-179.0, 0.0)]),
+        ]);
+        let expected = 22.0_f64.to_radians() * EARTH_RADIUS_M;
+        for grid in GRIDS {
+            let shares = line_shares(grid, 4, &lines).unwrap();
+            let length = shares.iter().map(|s| s.length_m).sum::<f64>();
+            assert_close(length, expected, 1e-8, "polar and dateline arcs");
+        }
+    }
+
+    #[test]
+    fn lines_split_geodesic_length_and_conserve_fractions_across_grids() {
+        let line: LineString<f64> = LineString::new(vec![
+            Coord { x: -0.2, y: 51.4 },
+            Coord { x: 0.1, y: 51.55 },
+            Coord { x: 0.25, y: 51.5 },
+        ]);
+        let expected_m: f64 = line
+            .0
+            .windows(2)
+            .map(|e| {
+                spherical_distance_m(
+                    e[0].x.to_radians(),
+                    e[0].y.to_radians(),
+                    e[1].x.to_radians(),
+                    e[1].y.to_radians(),
+                )
+            })
+            .sum();
+        let mls = MultiLineString(vec![line]);
+        for grid in GRIDS {
+            let res = res_near(grid, 2.0);
+            let shares = line_shares(grid, res, &mls).unwrap();
+            assert!(shares.len() >= 5, "{grid:?}: {} cells", shares.len());
+            assert!(shares.windows(2).all(|w| w[0].cell < w[1].cell));
+            let frac_sum: f64 = shares.iter().map(|s| s.fraction).sum();
+            let len_sum: f64 = shares.iter().map(|s| s.length_m).sum();
+            assert_close(frac_sum, 1.0, 1e-12, "line fractions");
+            assert_close(len_sum, expected_m, 1e-3, "line length_m");
+            assert!(shares.iter().all(|s| s.fraction > 0.0 && s.length_m > 0.0));
+        }
+
+        // Empty / point-only lines yield no shares.
+        assert!(line_shares(
+            GridKind::S2,
+            10,
+            &MultiLineString(vec![LineString::new(vec![Coord { x: 0.0, y: 0.0 }])])
+        )
+        .unwrap()
+        .is_empty());
     }
 }
