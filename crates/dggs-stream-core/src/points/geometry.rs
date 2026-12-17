@@ -5,15 +5,19 @@
 //! a point whose weight is split over many cells.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use geo_types::MultiPolygon;
+use geo_types::{MultiLineString, MultiPolygon};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use super::{PointAggregator, PointKind, Points, PointsConfig, Share};
 use crate::columnar::{ColumnArray, ColumnSchema, RecordBatch};
-use crate::encoding::wkb_reader::wkb_to_multipolygon;
+use crate::encoding::wkb_reader::{wkb_to_geometry, WkbGeometry};
 use crate::error::{DggsStreamError, Result};
-use crate::geometries::{polygon_shares_into, CellShare, Scratch};
+use crate::geometries::{line_shares_into, polygon_shares_into, CellShare, LineShare, Scratch};
+use crate::grid::GridKind;
 use crate::scalar_ops::PolygonToCellsError;
 use crate::source::ChunkSource;
 
@@ -112,20 +116,18 @@ fn window_geometries(window_shares: usize, per_polygon: Option<f64>, threads: us
     }
 }
 
-/// What a polygon adds to each cell it overlaps, as the weight of its value there.
+/// What a geometry adds to each cell it overlaps, as the weight of its value there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GeometryWeight {
-    /// The fraction of the polygon's area in the cell. A cell's `sum` is the share of
-    /// each polygon's value that falls in it, so values that are totals (population,
-    /// emissions) are split over cells and conserved; `count` is the expected number of
-    /// polygons.
+    /// The fraction of the geometry's area (or length for lines) in the cell. A cell's
+    /// `sum` splits feature totals across cells and conserves them; `count` is the expected
+    /// number of features.
     #[default]
     Fraction,
-    /// The polygon's area in the cell, in square metres. A cell's `mean` is the
-    /// area-weighted average of the values over the part of the cell polygons cover,
-    /// for values that are densities or rates (temperature, price per m²); `count` is the
-    /// covered area.
+    /// The polygon's area in the cell, in square metres (`count` is the covered area).
     Area,
+    /// The line's length in the cell, in spherical metres (`count` is total line length).
+    Length,
 }
 
 impl GeometryWeight {
@@ -133,15 +135,162 @@ impl GeometryWeight {
         match s.trim().to_ascii_lowercase().as_str() {
             "fraction" => Some(Self::Fraction),
             "area" => Some(Self::Area),
+            "length" => Some(Self::Length),
             _ => None,
         }
     }
 
-    fn of(self, share: &CellShare) -> f64 {
+    fn of_polygon(self, share: &CellShare) -> Option<f64> {
         match self {
-            Self::Fraction => share.fraction,
-            Self::Area => share.area_m2,
+            Self::Fraction => Some(share.fraction),
+            Self::Area => Some(share.area_m2),
+            Self::Length => None,
         }
+    }
+
+    fn of_line(self, share: &LineShare) -> Option<f64> {
+        match self {
+            Self::Fraction => Some(share.fraction),
+            Self::Length => Some(share.length_m),
+            Self::Area => None,
+        }
+    }
+}
+
+/// How [`CellWeights`] treats a feature whose covered cells all have zero (or absent)
+/// ancillary weight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DasymetricFallback {
+    /// Fall back to uniform area/length fraction across the feature's cells, conserving the
+    /// feature's total.
+    #[default]
+    Area,
+    /// Drop the feature without emitting weight.
+    Drop,
+}
+
+impl DasymetricFallback {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "area" | "uniform" => Some(Self::Area),
+            "drop" => Some(Self::Drop),
+            _ => None,
+        }
+    }
+}
+
+/// Per-cell non-negative ancillary weights (e.g. built-up fraction or population proxy
+/// from an aggregated raster) used for dasymetric areal interpolation in
+/// [`GeometryAggregator::with_dasymetric`].
+pub struct CellWeights {
+    weights: FxHashMap<u64, f64>,
+    fallback: DasymetricFallback,
+    fallbacks: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl CellWeights {
+    /// Construct from a map of `cell_id -> weight` (non-negative finite floats).
+    pub fn new(weights: FxHashMap<u64, f64>, fallback: DasymetricFallback) -> Result<Self> {
+        for (&cell, &w) in &weights {
+            if !w.is_finite() || w < 0.0 {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "dasymetric weight for cell {cell} must be finite and non-negative, got {w}"
+                )));
+            }
+        }
+        Ok(Self {
+            weights,
+            fallback,
+            fallbacks: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+        })
+    }
+
+    /// Build [`CellWeights`] from columnar batches holding `<grid>_index` (`UInt64` or `Int64`)
+    /// and `weight_col` (`Float64`). Duplicate cell entries are summed.
+    pub fn from_batches(
+        grid: GridKind,
+        batches: impl IntoIterator<Item = Result<RecordBatch>>,
+        weight_col: &str,
+        fallback: DasymetricFallback,
+    ) -> Result<Self> {
+        let idx_col = grid.index_column_name();
+        let mut weights: FxHashMap<u64, f64> = FxHashMap::default();
+        for batch in batches {
+            let batch = batch?;
+            let ids: Cow<'_, [u64]> = match batch.column_by_name(idx_col) {
+                Some(ColumnArray::UInt64 { values, validity }) => {
+                    if validity.as_ref().is_some_and(|v| !v.iter().all(|&b| b)) {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "dasymetric weight '{idx_col}' column must not contain nulls"
+                        )));
+                    }
+                    Cow::Borrowed(values.as_slice())
+                }
+                Some(ColumnArray::Int64 { values, validity }) => {
+                    if validity.as_ref().is_some_and(|v| !v.iter().all(|&b| b)) {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "dasymetric weight '{idx_col}' column must not contain nulls"
+                        )));
+                    }
+                    Cow::Owned(values.iter().map(|&v| v as u64).collect())
+                }
+                Some(other) => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "dasymetric weight '{idx_col}' must be UInt64 or Int64, got {:?}",
+                        other.data_type()
+                    )))
+                }
+                None => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "dasymetric weights have no '{idx_col}' column"
+                    )))
+                }
+            };
+            let (vals, val_validity) = match batch.column_by_name(weight_col) {
+                Some(ColumnArray::Float64 { values, validity }) => (values, validity.as_deref()),
+                Some(other) => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "dasymetric weight column '{weight_col}' must be Float64, got {:?}",
+                        other.data_type()
+                    )))
+                }
+                None => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "dasymetric weights have no '{weight_col}' column"
+                    )))
+                }
+            };
+            for (i, &cell) in ids.iter().enumerate() {
+                if val_validity.is_some_and(|v| !v[i]) {
+                    continue;
+                }
+                let w = vals[i];
+                if !w.is_finite() || w < 0.0 {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "dasymetric weight for cell {cell} must be finite and non-negative, got {w}"
+                    )));
+                }
+                if w > 0.0 {
+                    *weights.entry(cell).or_default() += w;
+                }
+            }
+        }
+        Self::new(weights, fallback)
+    }
+
+    #[inline]
+    fn get(&self, cell: u64) -> f64 {
+        self.weights.get(&cell).copied().unwrap_or(0.0)
+    }
+
+    pub fn fallbacks(&self) -> u64 {
+        self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 }
 
@@ -175,16 +324,45 @@ impl GeometryAggregator {
         Ok(Self { inner })
     }
 
-    /// Polygons with at least one cell share, aggregated so far.
+    /// Attach per-cell ancillary weights for dasymetric disaggregation. Requires
+    /// [`GeometryWeight::Fraction`] so totals are reweighted rather than areas or lengths.
+    pub fn with_dasymetric(mut self, weights: CellWeights) -> Result<Self> {
+        if self.inner.geometry != Some(GeometryWeight::Fraction) {
+            return Err(DggsStreamError::InvalidParameter(
+                "dasymetric weights require weight_by='fraction'".into(),
+            ));
+        }
+        self.inner.dasymetric = Some(Arc::new(weights));
+        Ok(self)
+    }
+
+    /// Features with at least one cell share, aggregated so far.
     pub fn geometries(&self) -> u64 {
         self.inner.points
     }
 
-    /// Polygons skipped: invalid or empty WKB, no area, a coordinate outside WGS84, a
-    /// missing or non-finite value (when values are given), or a weight that is not
-    /// positive and finite.
+    /// Features skipped: invalid or empty WKB, zero area/length, a coordinate outside WGS84,
+    /// a missing or non-finite value (when values are given), a weight that is not
+    /// positive and finite, or dropped by `DasymetricFallback::Drop`.
     pub fn skipped(&self) -> u64 {
         self.inner.skipped
+    }
+
+    /// Features whose cells all had zero ancillary weight and fell back to uniform shares
+    /// under [`DasymetricFallback::Area`].
+    pub fn dasymetric_fallbacks(&self) -> u64 {
+        self.inner.dasymetric.as_ref().map_or(0, |d| d.fallbacks())
+    }
+
+    /// Features dropped because all covered cells had zero ancillary weight under
+    /// [`DasymetricFallback::Drop`].
+    pub fn dasymetric_dropped(&self) -> u64 {
+        self.inner.dasymetric.as_ref().map_or(0, |d| d.dropped())
+    }
+
+    /// Peak cells open in memory at once.
+    pub fn peak_cell_count(&self) -> usize {
+        self.inner.peak_cell_count()
     }
 
     /// Open cells, over all resolutions.
@@ -202,11 +380,11 @@ impl GeometryAggregator {
         self.inner.spill_bytes_written()
     }
 
-    /// Add polygons given as WKB `POLYGON` or `MULTIPOLYGON` (WGS84 longitude/latitude
-    /// degrees), with `values` per polygon.
+    /// Add polygons and/or lines given as WKB (`POLYGON`, `MULTIPOLYGON`, `LINESTRING`,
+    /// `MULTILINESTRING` in WGS84 degrees), with `values` per feature.
     pub fn push_wkb(&mut self, wkb: &[&[u8]], values: GeometryValues<'_>) -> Result<()> {
         self.inner
-            .push_geometries(wkb.len(), values, |i| Ok(wkb_to_multipolygon(wkb[i]).ok()))
+            .push_geometries(wkb.len(), values, |i| Ok(wkb_to_geometry(wkb[i]).ok()))
     }
 
     /// Add polygons (WGS84 longitude/latitude degrees), with `values` per polygon.
@@ -215,8 +393,20 @@ impl GeometryAggregator {
         polygons: &[MultiPolygon<f64>],
         values: GeometryValues<'_>,
     ) -> Result<()> {
-        self.inner
-            .push_geometries(polygons.len(), values, |i| Ok(Some(polygons[i].clone())))
+        self.inner.push_geometries(polygons.len(), values, |i| {
+            Ok(Some(WkbGeometry::MultiPolygon(polygons[i].clone())))
+        })
+    }
+
+    /// Add lines (WGS84 longitude/latitude degrees), with `values` per feature.
+    pub fn push_lines(
+        &mut self,
+        lines: &[MultiLineString<f64>],
+        values: GeometryValues<'_>,
+    ) -> Result<()> {
+        self.inner.push_geometries(lines.len(), values, |i| {
+            Ok(Some(WkbGeometry::MultiLineString(lines[i].clone())))
+        })
     }
 
     /// Add one batch read by name: [`GEOMETRY_COLUMN`] (Binary WKB), and optionally
@@ -265,19 +455,19 @@ impl GeometryAggregator {
 }
 
 impl PointAggregator {
-    /// Add `n` polygons, the `i`th from `polygon(i)` (`None` to skip it), with `values`:
+    /// Add `n` geometries, the `i`th from `geom(i)` (`None` to skip it), with `values`:
     /// each split into its cells' shares at every resolution, in parallel, and applied in
     /// input order.
     fn push_geometries(
         &mut self,
         n: usize,
         values: GeometryValues<'_>,
-        polygon: impl Fn(usize) -> Result<Option<MultiPolygon<f64>>> + Sync,
+        geom: impl Fn(usize) -> Result<Option<WkbGeometry>> + Sync,
     ) -> Result<()> {
         let weight_by = self
             .geometry
             .expect("push_geometries is only called on a geometry aggregator");
-        // The polygons' values as a point batch: shares refer to their rows, and the
+        // The features' values as a point batch: shares refer to their rows, and the
         // accumulators read values and weights from it as from points.
         let origin = vec![0.0; n];
         let points = Points {
@@ -292,31 +482,100 @@ impl PointAggregator {
         let valid = |i: usize| points.is_valid(i, f64::INFINITY);
         let (grid, resolutions) = (self.config.grid, self.resolutions.clone());
         let resolutions = &resolutions;
+        let dasy_arc = self.dasymetric.clone();
+        let dasy = dasy_arc.as_deref();
         let parallel = rayon::current_thread_index().is_none() && n > 1;
-        let index = |scratch: &mut (Scratch, Vec<CellShare>), i: usize| -> Result<Vec<Share>> {
+        #[derive(Default)]
+        struct GeometryScratch {
+            geom: Scratch,
+            poly_cells: Vec<CellShare>,
+            line_cells: Vec<LineShare>,
+            raw: Vec<(u64, f64)>,
+        }
+        let index = |scratch: &mut GeometryScratch, i: usize| -> Result<Vec<Share>> {
             let mut shares = Vec::new();
             if !valid(i) {
                 return Ok(shares);
             }
-            let Some(polygon) = polygon(i)? else {
+            let Some(g) = geom(i)? else {
                 return Ok(shares);
             };
-            let (scratch, cells) = scratch;
+            let GeometryScratch {
+                geom: scratch,
+                poly_cells,
+                line_cells,
+                raw,
+            } = scratch;
             for (slot, &res) in resolutions.iter().enumerate() {
-                match polygon_shares_into(grid, res, &polygon, scratch, cells) {
-                    Ok(()) => {}
-                    Err(PolygonToCellsError::InvalidGeometry(_)) => return Ok(Vec::new()),
-                    Err(err) => {
-                        return Err(DggsStreamError::InvalidParameter(format!(
-                            "polygon {i} at resolution {res}: {err}"
-                        )))
+                raw.clear();
+                match &g {
+                    WkbGeometry::MultiPolygon(polygon) => {
+                        match polygon_shares_into(grid, res, polygon, scratch, poly_cells) {
+                            Ok(()) => {}
+                            Err(PolygonToCellsError::InvalidGeometry(_)) => return Ok(Vec::new()),
+                            Err(err) => {
+                                return Err(DggsStreamError::InvalidParameter(format!(
+                                    "polygon {i} at resolution {res}: {err}"
+                                )))
+                            }
+                        }
+                        for c in poly_cells.iter() {
+                            if let Some(w) = weight_by.of_polygon(c) {
+                                raw.push((c.cell, w));
+                            }
+                        }
+                    }
+                    WkbGeometry::MultiLineString(lines) => {
+                        match line_shares_into(grid, res, lines, scratch, line_cells) {
+                            Ok(()) => {}
+                            Err(PolygonToCellsError::InvalidGeometry(_)) => return Ok(Vec::new()),
+                            Err(err) => {
+                                return Err(DggsStreamError::InvalidParameter(format!(
+                                    "line {i} at resolution {res}: {err}"
+                                )))
+                            }
+                        }
+                        for c in line_cells.iter() {
+                            if let Some(w) = weight_by.of_line(c) {
+                                raw.push((c.cell, w));
+                            }
+                        }
                     }
                 }
-                shares.extend(cells.iter().map(|c| Share {
+                if raw.is_empty() {
+                    continue;
+                }
+                if let Some(weights) = dasy {
+                    let denom: f64 = raw.iter().map(|&(cell, f)| f * weights.get(cell)).sum();
+                    if denom > 0.0 && denom.is_finite() {
+                        for &(cell, f) in raw.iter() {
+                            let rw = f * weights.get(cell) / denom;
+                            if rw > 0.0 {
+                                shares.push(Share {
+                                    point: i,
+                                    slot,
+                                    cell,
+                                    fraction: rw,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    match weights.fallback {
+                        DasymetricFallback::Area => {
+                            weights.fallbacks.fetch_add(1, Ordering::Relaxed);
+                        }
+                        DasymetricFallback::Drop => {
+                            weights.dropped.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                }
+                shares.extend(raw.iter().map(|&(cell, f)| Share {
                     point: i,
                     slot,
-                    cell: c.cell,
-                    fraction: weight_by.of(c),
+                    cell,
+                    fraction: f,
                 }));
             }
             Ok(shares)
@@ -397,7 +656,7 @@ impl PointAggregator {
         };
         self.push_geometries(n, geometry_values, |i| {
             Ok(if keep(i) {
-                wkb_to_multipolygon(rows[i]).ok()
+                wkb_to_geometry(rows[i]).ok()
             } else {
                 None
             })
@@ -789,13 +1048,140 @@ mod tests {
     }
 
     #[test]
-    fn ordered_and_event_time_sources_are_refused() {
-        let config = PointsConfig::new(GridKind::H3, vec![7]);
-        let mut agg = GeometryAggregator::new(config, GeometryWeight::Fraction).unwrap();
-        let mut source = PointBatches::new(std::iter::empty(), PointOrder::NorthToSouth);
-        assert!(agg.next_output(&mut source, None).is_err());
+    fn ordered_sources_evict_and_weight_parsing_matches() {
         assert!(GeometryWeight::parse("AREA") == Some(GeometryWeight::Area));
-        assert!(GeometryWeight::parse("length").is_none());
+        assert!(GeometryWeight::parse("LENGTH") == Some(GeometryWeight::Length));
+        assert!(GeometryWeight::parse("volume").is_none());
+
+        // Line segments under GeometryWeight::Length preserve total geodesic length.
+        let line = geo_types::LineString::new(vec![
+            geo_types::Coord { x: -0.1, y: 51.45 },
+            geo_types::Coord { x: 0.15, y: 51.55 },
+        ]);
+        let mls = MultiLineString(vec![line.clone()]);
+        let expected_m: f64 = crate::geometries::line_shares(GridKind::S2, 11, &mls)
+            .unwrap()
+            .iter()
+            .map(|s| s.length_m)
+            .sum();
+        let config = PointsConfig::new(GridKind::S2, vec![11]);
+        let mut agg = GeometryAggregator::new(config, GeometryWeight::Length).unwrap();
+        agg.push_lines(&[mls], GeometryValues::default()).unwrap();
+        let batch = agg.finish(None).unwrap();
+        let got_m: f64 = f64s(&batch, "count").iter().sum();
+        assert!((got_m - expected_m).abs() < 1e-6);
+
+        // Latitude eviction via BoundedBatches matches unordered and keeps peak_cells lower.
+        let bands: Vec<_> = (0..6)
+            .map(|k| {
+                let lat = 51.9 - (k as f64) * 0.12;
+                let p = MultiPolygon(vec![rect(-0.1, lat - 0.04, 0.1, lat)]);
+                let pop = 100.0;
+                let wkb_bytes = wkb(&p.0[0]);
+                let schema = Arc::new(ColumnSchema::new(vec![
+                    ColumnField::new(GEOMETRY_COLUMN, ArrowDataType::Binary, false),
+                    ColumnField::new("value", ArrowDataType::Float64, false),
+                ]));
+                let b = RecordBatch::try_new(
+                    schema,
+                    vec![
+                        ColumnArray::Binary {
+                            values: vec![wkb_bytes],
+                            validity: None,
+                        },
+                        ColumnArray::Float64 {
+                            values: vec![pop],
+                            validity: None,
+                        },
+                    ],
+                )
+                .unwrap();
+                let next_bound = if k == 5 {
+                    f64::NEG_INFINITY
+                } else {
+                    lat - 0.12
+                };
+                (b, next_bound, lat - 0.04)
+            })
+            .collect();
+
+        let mut unordered = GeometryAggregator::new(
+            PointsConfig::new(GridKind::S2, vec![10]),
+            GeometryWeight::Fraction,
+        )
+        .unwrap();
+        let mut src_u = PointBatches::new(
+            bands.iter().map(|(b, _, _)| Ok(b.clone())),
+            PointOrder::Unordered,
+        );
+        let mut ref_rows = BTreeMap::new();
+        unordered
+            .run(&mut src_u, None, |b| {
+                for (&c, &s) in u64s(&b, "s2_index").iter().zip(f64s(&b, "sum").iter()) {
+                    ref_rows.insert(c, s);
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let mut ordered = GeometryAggregator::new(
+            PointsConfig::new(GridKind::S2, vec![10]),
+            GeometryWeight::Fraction,
+        )
+        .unwrap();
+        let mut src_o = crate::source::BoundedBatches::new(
+            bands.iter().map(|(b, bound, _)| Ok((b.clone(), *bound))),
+        );
+        let mut got_rows = BTreeMap::new();
+        let mut batches_out = 0;
+        ordered
+            .run(&mut src_o, None, |b| {
+                batches_out += 1;
+                for (&c, &s) in u64s(&b, "s2_index").iter().zip(f64s(&b, "sum").iter()) {
+                    got_rows.insert(c, s);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got_rows.len(), ref_rows.len());
+        for (c, v) in &ref_rows {
+            assert!((got_rows[c] - v).abs() < 1e-9);
+        }
+        assert!(
+            ordered.peak_cell_count() < ref_rows.len(),
+            "peak {} vs total {}",
+            ordered.peak_cell_count(),
+            ref_rows.len()
+        );
+
+        // Dasymetric weights concentrate 100% of population onto non-zero cells.
+        let poly = MultiPolygon(vec![rect(-0.05, 51.48, 0.05, 51.54)]);
+        let all_shares = crate::geometries::polygon_shares(GridKind::S2, 11, &poly).unwrap();
+        assert!(all_shares.len() >= 4);
+        let mut wmap = FxHashMap::default();
+        wmap.insert(all_shares[0].cell, 1.0);
+        wmap.insert(all_shares[1].cell, 3.0);
+        let weights = CellWeights::new(wmap, DasymetricFallback::Area).unwrap();
+        let mut d_agg = GeometryAggregator::new(
+            PointsConfig::new(GridKind::S2, vec![11]),
+            GeometryWeight::Fraction,
+        )
+        .unwrap()
+        .with_dasymetric(weights)
+        .unwrap();
+        d_agg
+            .push_polygons(
+                &[poly],
+                GeometryValues {
+                    values: Some(&[400.0]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let d_batch = d_agg.finish(None).unwrap();
+        assert_eq!(d_batch.num_rows, 2);
+        let sum_pop: f64 = f64s(&d_batch, "sum").iter().sum();
+        assert!((sum_pop - 400.0).abs() < 1e-9);
     }
 
     #[test]
