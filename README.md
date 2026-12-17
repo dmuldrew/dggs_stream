@@ -12,7 +12,7 @@ Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost
 
 The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)).
 
-The streaming design is not tied to rasters: points, lines and polygons already land on the same cells, and climate data, lidar point clouds and satellite swaths are possible next steps (see [Future Directions](#future-directions)).
+Rasters are where the project started, not where it has to stop. GPS points, roads and boundaries such as census tracts already work on the same cells. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps. See [Future Directions](#future-directions).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
