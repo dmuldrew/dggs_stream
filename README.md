@@ -37,13 +37,12 @@ Every grid and engine offers the same modes, except PostgreSQL, which uses `assi
 
 ### What comes out
 
-Results come in three forms:
+The main result is a table with one row per cell: the cell's ID and its statistics, such as the mean, minimum and maximum elevation, or the main land cover class and its share. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine.
 
-| Output | What it's for | Available in |
-| :--- | :--- | :--- |
-| **A table of cells** | Querying and joining with other data, in SQL or a DataFrame | Every engine |
-| **A PMTiles file** | A web map served as one static file, with no map server | DuckDB, Python, CLI |
-| **A GeoParquet file** | Opening in GIS tools such as QGIS, GeoPandas or BigQuery | DuckDB, Python, CLI |
+It can also be saved as a file (DuckDB, Python and the CLI):
+
+- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
+- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### Where it runs
 
