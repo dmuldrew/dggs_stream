@@ -1015,15 +1015,17 @@ Most of what a new input needs is already independent of the input. After the sa
 
 * `EventTimeBatches` reads a live feed in arrival order with an `EvictionKey::EventTime` bound: the negated watermark (latest time read minus the allowed lateness). It assigns each point to its tumbling or sliding windows and drops points whose windows had all closed. `WindowedPointAggregator` keeps one point aggregator per open window and emits a window's cells once the watermark passes its end; with session windows it keeps each cell's open sessions instead, joining two when a point falls within the gap of both, and emits a session once the watermark passes its last point plus the gap (Python `points_to_cells(time=..., window=..., slide=..., session_gap=...)`, CLI `--window`, `--slide`, `--session-gap`).
 
+* `BoundedBatches` reads GeoParquet lines and polygons in descending order of the row groups' north bounds (from the GeoParquet 1.1 bbox covering), checks that order as it reads, and bounds the unread batches by the northernmost latitude still to come, so `geometries_to_cells(..., stream=True)` completes cells as it goes.
+
 Still to do: compaction and partitioned output for points, and the **scanline** key, which will arrive with the first swath reader.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
-| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
+| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python, Spark Structured Streaming; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
-| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights` |
+| Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI `geometries`): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights`; not yet in DuckDB or SedonaDB |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
 
 #### 1. Real-Time Feeds (AIS, GPS, IoT)
@@ -1038,6 +1040,8 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 **In core now.** The eviction rule with an event-time key: cells are keyed by (cell, window) and close when the **watermark** passes the end of their window, with memory bounded by open windows × their cells. `points_to_cells(time=..., window=..., allowed_lateness=...)` runs tumbling windows, drops and counts late points, and streams each window out as it closes. `slide=` makes them sliding windows (each point counted in every window holding it), and `session_gap=` gives session windows per cell: runs of a cell's points closer than the gap, emitted once the watermark passes the last point plus the gap.
 
 **In DuckDB and the CLI.** DuckDB has `point_shares` and the point aggregates (`point_stats`, `point_class_stats`, and `point_partial` / `point_class_partial` for `h3_merge_partials`), so windows are a `GROUP BY time_bucket(...)` and sliding windows a merge of partial states. The CLI's `points` reads Parquet, NDJSON files or NDJSON on stdin, runs tumbling, sliding (`--slide`) or per-cell session (`--session-gap`) windows with allowed lateness, and flushes each closed window; `point-shares` lists the shares.
+
+**In Spark.** `dggs_stream.spark` runs points through Structured Streaming: `cell_udf`, SQL tumbling windows (`plain_windowed_points`), and a two-stage merge of partial states (`points_to_partials`, `merge_windowed_partials`) for batch jobs and `foreachBatch` sinks.
 
 **Still to do.** A per-partition watermark for multi-partition topics (the [micro-batch consumer](docs/stream-processors.md#a-micro-batch-kafka-consumer-without-flink) does this today); Arrow IPC on stdin for the CLI; and tracks, stay points and enrichment in DuckDB and the CLI, plus SedonaDB bindings. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag.
 
@@ -1055,13 +1059,16 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 #### 3. Spatially Sorted GeoParquet (Lines and Polygons)
 
-**Why it fits:** GeoParquet 1.1 bbox covering columns give each row group min/max statistics in the footer, so the reader can choose its own row-group order (descending north bound) before reading a row. Polygon fill and exact-overlap weighting already exist (`{grid}_polygon_to_cells`, `overlay`). Points are covered by `points_to_cells`; the value left is in lines and polygons.
+**Why it fits:** GeoParquet 1.1 bbox covering columns give each row group min/max statistics in the footer, so the reader can choose its own row-group order (descending north bound) before reading a row.
 
-**Effectiveness depends on how the file is sorted.** In Hilbert- or geohash-sorted files, row groups are compact and cells evict early. In an unsorted file every row group spans the whole extent and the scan falls back to spilling. The reader should detect this from the footer and warn, and `sort_points` should grow a geometry counterpart.
+**Where it stands.** Shipped in core, Python and the CLI:
 
-**Where the value is:**
-* **Lines and polygons with exact coverage.** Road length per cell, or area-weighted sums such as splitting each census tract's population across cells by the fraction of the tract each covers.
-* **Dasymetric mapping** combines this source with the raster engine: each polygon's total is split using raster weights, for example putting population only on built-up land-cover pixels. Few tools do this in bounded memory, and it extends the [land cover and census tracts example](#raster-meets-table-a-worked-example) directly.
+* `geometries_to_cells` and `geometry_shares` (CLI `geometries`): polygons onto cells by the share of their area in each cell (`polygon_shares`), and lines by their exactly clipped length in each cell, with `weight_by` choosing how totals are split.
+* **Order detection.** `parquet_geometry_order` reads the row-group order from the footer, and a scan warns when row groups span the whole extent, where it falls back to spilling. `sort_geometries` is the geometry counterpart of `sort_points` and writes a file in north-to-south order.
+* **Bounded memory.** With a sorted file, `stream=True` reads through `BoundedBatches` and emits cells as the bound passes them.
+* **Dasymetric mapping.** `dasymetric_weights=` takes a raster scan's cell table and splits each polygon's total by those weights instead of by area, for example putting population only on built-up land-cover cells. It extends the [land cover and census tracts example](#raster-meets-table-a-worked-example) directly.
+
+**Still to do.** DuckDB and SedonaDB bindings (DuckDB has `{grid}_polygon_to_cells` but not area shares, line lengths or dasymetric weights), and reading geometries from stdin in the CLI.
 
 #### 4. Point Clouds (COPC / LAZ)
 
@@ -1088,8 +1095,8 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 Directions that are not new sources, roughly in order of reach per unit of work:
 
-* **Engine parity.** Transfer modes and histograms in PostgreSQL; ground-area scans in SedonaDB; partitioned weighted overlay finalised per worker on projected rasters, not only H3 and WGS84 tiles; the point functions outside Python.
-* **Distribution.** Wheels on PyPI and the extension in DuckDB's community repository, so the first run needs no build.
+* **Engine parity.** Transfer modes and histograms in PostgreSQL (it still assigns pixels by centre only); ground-area scans in SedonaDB; partitioned weighted overlay finalised per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment outside Python; the line and polygon functions in DuckDB and SedonaDB.
+* **Distribution.** Wheels on PyPI and the extension in DuckDB's community repository, so the first run needs no build. CI already builds the wheels and runs the community-extension build (`make release`); neither is published yet.
 * **More codecs in pure Rust.** LERC (Esri elevation services), WebP and JPEG 2000 are the formats users most often have to convert with `gdal_translate` first.
 * **Collections, not just files.** Scan a STAC search result as one mosaic per date, so the time-binned accumulators above serve Sentinel-2 and Landsat stacks as well as climate cubes; change detection then becomes a join of two cell tables.
 * **Cells back to rasters.** The inverse transfer: write a cell table (or a join of several) to a COG at a chosen pixel size, so results reach tools that only read rasters.
@@ -1099,11 +1106,12 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 ### Suggested Order
 
-1. **The rest of the point functions in DuckDB and the CLI** (tracks, stay points, enrichment). Aggregation and shares are bound in both already, and tumbling, sliding and session windows are in core, Python and the CLI.
+Done since this list was first written: the point aggregation functions in DuckDB and the CLI, tumbling, sliding and session windows in core, Python and the CLI, and GeoParquet lines and polygons with dasymetric weighting (formerly step 3).
+
+1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
-3. **GeoParquet lines and polygons, plus dasymetric weighting.** Reuses polygon fill and `overlay`, and is the most distinctive capability on this list.
-4. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
-5. **Swaths.** They bring the scanline key, and depend on the footprint and time-binning work from steps 2 and 3.
+3. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
+4. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
 
 ---
 
