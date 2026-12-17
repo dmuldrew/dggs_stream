@@ -47,7 +47,14 @@ Results come in three forms:
 
 ### Where it runs
 
-The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)).
+Use it from tools you may already know. Each one runs the same engine, so the results match:
+
+- **DuckDB** or **PostgreSQL**, in SQL
+- **Python**, with Polars or PyArrow, and on Spark clusters
+- **DataFusion** or **SedonaDB**, from Rust or Python
+- **The command line**, a single program with nothing else to install
+
+See [Engines](#engines) for what each one supports.
 
 ### Beyond rasters
 
