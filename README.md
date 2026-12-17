@@ -413,45 +413,43 @@ implemented.
 
 ## Engines
 
-The repository is a Cargo workspace: `dggs-stream-core` does all decoding, reprojection,
-aggregation and export, and each engine crate is a thin adapter over it, so every engine
-returns the same cells and statistics for the same input.
+dggs_stream runs inside the tools below. They all share one Rust core that reads the
+raster, converts its projection and computes the statistics, so the same file gives the same
+cells and numbers whichever tool you use. Start with the one you already work in.
 
-| Engine | Crate | Get it | Docs |
+| Engine | Good if you… | How to get it | Docs |
 | :--- | :--- | :--- | :--- |
-| **DuckDB** | `dggs-stream-duckdb` | Pre-built `.duckdb_extension` from [Releases](https://github.com/dmuldrew/dggs_stream/releases), Docker, or `cargo build --release` → `libdggs_stream.{so,dylib,dll}` | [DuckDB deep dive](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
-| **Python / Polars** | `dggs-stream-python` | `pip install ./crates/dggs-stream-python` (wheels are built in CI; not yet on PyPI) | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
-| **PostgreSQL 13–18** | `dggs-stream-pg` | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
-| **Apache DataFusion / SedonaDB** | `dggs-stream-sedona` | Cargo dependency (DataFusion pinned to SedonaDB's version); SedonaDB Python: `maturin build` in `crates/dggs-stream-sedona/python` | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
-| **Apache Spark / Apache Sedona** | `dggs-stream-python` (on every executor) | The `dggs-stream` wheel (`dggs_stream.spark` data source on Spark 4.0+); or `docker compose up --build sedona` (Apache Sedona 1.9.1, Spark 4.0) | [Spark & Apache Sedona](docs/engines/spark.md) |
-| **CLI** | `dggs-stream-cli` | `cargo build --release -p dggs-stream-cli` (also in the Python wheel) | [CLI](docs/engines/cli.md) |
-| **Rust library** | `dggs-stream-core` | Cargo dependency | [Core Engine](docs/engines/core.md) |
+| **DuckDB** | want SQL on your own machine | Download the extension from [Releases](https://github.com/dmuldrew/dggs_stream/releases), use Docker, or build it with `cargo build --release` | [DuckDB](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
+| **Python / Polars** | work in notebooks or with data frames | `pip install ./crates/dggs-stream-python` (not yet on PyPI) | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
+| **PostgreSQL 13–18** | keep your data in a database | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
+| **Apache DataFusion / SedonaDB** | build query pipelines in Rust or SedonaDB | Add `dggs-stream-sedona` as a Cargo dependency; for SedonaDB in Python, run `maturin build` in `crates/dggs-stream-sedona/python` | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
+| **Apache Spark / Apache Sedona** | process many files across a cluster | Install the `dggs-stream` Python wheel on every worker (Spark 4.0+), or try it with `docker compose up --build sedona` | [Spark & Apache Sedona](docs/engines/spark.md) |
+| **Command line** | want output files without writing code | `cargo build --release -p dggs-stream-cli` (also included in the Python wheel) | [CLI](docs/engines/cli.md) |
+| **Rust library** | want to build it into your own program | Add `dggs-stream-core` as a Cargo dependency | [Core Engine](docs/engines/core.md) |
 
-**Grids.** Every engine indexes pixels onto Uber H3 hexagons (resolutions 0–15, the default), A5
-pentagons (0–30), Google S2 cells (levels 0–30, 64-bit cell ids) and HEALPix
-cells (nested scheme, depths 0–29, NUNIQ ids `4 * 4^depth + pixel`); see [Choosing a grid](#choosing-a-grid). In DuckDB,
-`raster_to_cells(path, grid := 's2', kind := ...)` and the grid-generic scalars
-(`lonlat_to_cell`, `cell_to_lat`, `cell_to_parent`, ..., with the grid as an optional last
-argument) take the grid as a value, with the same names as the Python helpers; each grid
-also has its own functions (`s2_raster_continuous_aggregate`, `healpix_lonlat_to_cell`, ...).
-Output columns are named for the grid (`s2_index`, `s2_hex`). The CLI takes
-`--grid h3|a5|s2|healpix`, Python and SedonaDB a `grid` option, and PostgreSQL has
-`{grid}_raster_*_aggregate` functions. See the [DuckDB registered functions](docs/engines/duckdb.md#registered-functions).
+**Grids.** Every engine works with all four grids: H3 (the default), A5, S2 and HEALPix
+([Choosing a grid](#choosing-a-grid)). You pick one with an option, such as
+`grid := 's2'` in DuckDB, `grid=` in Python and SedonaDB, or `--grid s2` on the command line.
+PostgreSQL, like DuckDB, also has one set of functions per grid, such as
+`s2_raster_continuous_aggregate`. The cell ID columns are named after the grid, such as
+`s2_index` ([DuckDB functions](docs/engines/duckdb.md#registered-functions)).
 
-Feature coverage differs per engine. DuckDB and Python take the same scan options under the
-same names (sampling, bands, spectral formulas, quantiles, remapping, transfer modes, worker
-counts and budgets); a list in core (`dggs_stream_core::scan_options`) records them, and tests
-on both sides fail if either binding drifts from it. Compaction is DuckDB-only. Python also
-pushes Polars filters into the engine, and DataFusion exposes most options through builders.
-PostgreSQL and the CLI expose the common subset (resolutions, CRS, NoData, bbox,
-categorical layout). Every engine takes the grid, `auto` resolution, the NoData policy and
-`decimals`; transfer modes and histograms are in every engine except PostgreSQL, and the
-runtime profile in all but PostgreSQL ([Scan Options](docs/scan-options.md#option-names-by-engine)).
-The [Engines Overview](docs/engines/README.md) has the
-full capability matrix, shared output schemas, a side-by-side cheat sheet and the
-cross-engine parity tests. Each engine deep dive covers install, recipes (basic and
-advanced scans, scalar helpers, joins, exports, remote COGs, mosaics, categorical queries),
-internals and troubleshooting.
+**What each one supports.** The basics work everywhere: the grid, `auto` resolution, what to
+do with missing pixels (NoData) and rounding (`decimals`).
+
+- **DuckDB and Python** have the most options, under the same names in both: sampling, band
+  maths, quantiles, value remapping, transfer modes, worker counts and memory budgets. Tests
+  keep the two in step. Only DuckDB can compact cells into coarser parents, and Python can
+  pass Polars filters down into the scan.
+- **DataFusion** offers most of the same options in Rust code.
+- **PostgreSQL and the command line** cover the common options: resolution, projection,
+  NoData, bounding box and the layout of class results. The command line also has transfer
+  modes and histograms; PostgreSQL does not.
+
+The [Engines Overview](docs/engines/README.md) has the full feature table, side-by-side
+examples and the tests that check every engine gives the same results, and
+[Scan Options](docs/scan-options.md#option-names-by-engine) lists each option's name per
+engine. Each engine's own page covers installing, recipes and troubleshooting.
 
 ### Quick Start
 
