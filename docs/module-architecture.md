@@ -5,9 +5,19 @@
 This document details the responsibility of every source file in the engine crate
 [`crates/dggs-stream-core/src/`](../crates/dggs-stream-core/src) and the DuckDB adapter
 [`crates/dggs-stream-duckdb/src/`](../crates/dggs-stream-duckdb/src), organized by module.
-The other engine adapters (DataFusion, Python/Polars, PostgreSQL, CLI) are covered in the
+The other engine adapters are thin layers over the core, covered in the
 [engine deep dives](engines/README.md). Before the workspace split these modules lived
 under the root `src/`.
+
+| Crate | What it holds | Covered in |
+| :--- | :--- | :--- |
+| [`dggs-stream-core`](../crates/dggs-stream-core) | Decoding, reprojection, grids, aggregation, points, lines and polygons, and every exporter | This document |
+| [`dggs-stream-duckdb`](../crates/dggs-stream-duckdb) | The DuckDB loadable extension: C-API bindings and SQL functions | This document |
+| [`dggs-stream-python`](../crates/dggs-stream-python) | Python / Polars bindings (`ffi/`, the Polars IO source in `scanner.rs`), also used on Spark executors | [Python & Polars](engines/python-polars.md), [Spark](engines/spark.md) |
+| [`dggs-stream-pg`](../crates/dggs-stream-pg) | The PostgreSQL extension (`fmgr/`: ABI, magic block, scalars and set-returning functions) | [PostgreSQL](engines/postgresql.md) |
+| [`dggs-stream-sedona`](../crates/dggs-stream-sedona) | DataFusion / SedonaDB table providers, table functions and UDFs (a separate workspace; `python/` builds the SedonaDB Python bindings) | [DataFusion & SedonaDB](engines/datafusion.md) |
+| [`dggs-stream-cli`](../crates/dggs-stream-cli) | The `dggs-stream-cli` program: argument parsing, exports, points and shapes, polyfill and partition merging | [CLI](engines/cli.md) |
+| [`dggs-stream-test-support`](../crates/dggs-stream-test-support) | Test fixtures shared by the crates' test suites; not shipped | — |
 
 ---
 
@@ -53,7 +63,7 @@ DuckDB's `raster_to_cells` and Python's `raster_to_cells` / `scan_raster` / `Ras
 | [`mod.rs`](../crates/dggs-stream-core/src/encoding/mod.rs) | Module declarations and public re-exports (`fast_hex_u64`, `parse_hex_u64`, `cell_to_wkb`, `h3_index_to_wkb`). |
 | [`fast_hex.rs`](../crates/dggs-stream-core/src/encoding/fast_hex.rs) | Zero-allocation hexadecimal formatting (`fast_hex_u64`) and parsing (`parse_hex_u64`) between 64-bit integer H3 cell IDs and lowercase hexadecimal ASCII strings using a 16-byte stack lookup table. |
 | [`wkb.rs`](../crates/dggs-stream-core/src/encoding/wkb.rs) | Stack-allocated OGC 2D WKB serialization (`cell_to_wkb`, `h3_index_to_wkb`) into a fixed stack buffer (`WkbBuf`, `WKB_BUF_LEN` bytes) with no heap allocation. Ordinary cells are a `Polygon`; cells crossing the antimeridian are a `MultiPolygon` cut at ±180°, and the two pole cells are counter-clockwise polar caps, so planar GIS tools read every cell as valid. |
-| [`wkb_reader.rs`](../crates/dggs-stream-core/src/encoding/wkb_reader.rs) | WKB reader for `POLYGON` / `MULTIPOLYGON` input to polygon fill: OGC/ISO 2D, Z, M and ZM type codes and PostGIS EWKB flags, in either byte order. Z and M are skipped. |
+| [`wkb_reader.rs`](../crates/dggs-stream-core/src/encoding/wkb_reader.rs) | WKB reader for polygon fill and for line and polygon aggregation: `wkb_to_multipolygon`, `wkb_to_multilinestring`, `wkb_to_geometry` (either, as `WkbGeometry`) and `wkb_bbox`. Reads OGC/ISO 2D, Z, M and ZM type codes and PostGIS EWKB flags, in either byte order. Z and M are skipped. |
 
 ---
 
@@ -94,6 +104,8 @@ Grid-independent options a scan can add to the default pixel-centre kernel. See 
 | :--- | :--- |
 | [`transfer/mod.rs`](../crates/dggs-stream-core/src/transfer/mod.rs) | `TransferMode` (`AssignCenters`, `Interpolate(Interpolation)`, `Overlay { weighted, mass_preserve }`) and its validation against other options. |
 | [`transfer/stream.rs`](../crates/dggs-stream-core/src/transfer/stream.rs) | `TransferStream`: plans each tile into blocks of rows and cells, and runs `interpolate` and `overlay` over them. It holds the cells still open across a block edge, finishes them once no later pixel can reach them, honours bbox, mosaic ownership, alpha and `emit`, and normalises weights under `mass_preserve`. The continuous and categorical streamers hand off to it when `config.transfer` is not the default; the horizon kernel is then idle. Its submodules split the work: `planning.rs` (blocks), `source.rs` (`TransferBlocks`, the planned blocks and their windows as a `ChunkSource`, with the per-tile prefetcher and chunk cache), `workers.rs` (the interpolation and overlay cell workers), `accumulators.rs`, `geometry.rs`, and `ground_area.rs` (physical-area overlay for a north-up WGS84 raster). |
+| [`transfer/stream/cell_clip.rs`](../crates/dggs-stream-core/src/transfer/stream/cell_clip.rs) | Clips one cell's polygons against a row window; shared by weighted overlay and ground-area overlay, which differ only in what a clipped span reports (planar overlap, or that plus its ellipsoidal area) and what they accumulate. |
+| [`transfer/stream/compaction.rs`](../crates/dggs-stream-core/src/transfer/stream/compaction.rs) | Child-to-parent compaction of finished `interpolate` and `overlay` cells, with the same one-level rule as the centre-assignment compactor. A group missing a child is decomposed into its children once no sibling can still arrive (or past the byte limit), so no parent duplicates a child. |
 | [`transfer/partial.rs`](../crates/dggs-stream-core/src/transfer/partial.rs) | Mergeable state for continuous weighted overlay, whose count is valid area. |
 | [`transfer/stream/edges.rs`](../crates/dggs-stream-core/src/transfer/stream/edges.rs) | Samples each side of a cell in its native geometry (great circle, HEALPix projection, A5 face) and subdivides it until the projected curve is within 1/64 pixel of its chord. Returns the corners unchanged, without allocating, when no side needs it. Sides that meet a pole stay straight. |
 | [`transfer/window.rs`](../crates/dggs-stream-core/src/transfer/window.rs) | `RowWindow`: a band of rows of one band as `f64` (NoData and zero-alpha pixels as NaN), decoded through a chunk cache shared by consecutive windows. |
@@ -141,9 +153,21 @@ Format-independent byte access shared by every reader: raster tiles today, and t
 
 ---
 
-### Point Events and Polygons — [`points.rs`](../crates/dggs-stream-core/src/points.rs), [`points/`](../crates/dggs-stream-core/src/points), [`cells.rs`](../crates/dggs-stream-core/src/cells.rs), [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs)
+### Chunk Sources — [`source.rs`](../crates/dggs-stream-core/src/source.rs)
 
-Points, and the pings of live feeds, aggregated onto cells. Points are read from a `ChunkSource` (`source.rs`: `PointBatches`, or `EventTimeBatches` with a watermark), indexed into weighted shares of cells, and added to a cell store.
+Every scan reads its input as an ordered list of chunks, each with a certified bound on everything still unread, so cells finish (and leave memory) before the input ends. See [Future Directions](future-directions.md) for the design and what is still to come.
+
+| File | Responsibility |
+| :--- | :--- |
+| [`source.rs`](../crates/dggs-stream-core/src/source.rs) | The `ChunkSource` trait (`next_chunk`, `unread_bound`) and `EvictionKey`, the space bounds are measured in: `None`, `Latitude`, `RasterRows` (Albers reference rows), `ColumnBands` or `EventTime` (the negated watermark). Its point and shape sources: `PointBatches` (`PointOrder::NorthToSouth` checks the order as it reads, or unordered), `BoundedBatches` (GeoParquet lines and polygons in descending order of their row groups' north bounds) and `EventTimeBatches` with `EventTimeWindows` (`WindowKind`: tumbling, sliding or session) for live feeds. Re-exports the raster sources `RasterChunks` and `TransferBlocks`. |
+| [`aggregator/multi_horizon/raster_source.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/raster_source.rs) | `RasterChunks`: a mosaic's decoded chunks as a `ChunkSource`, in `chunk_refs` order, batched so the horizon maps can absorb each batch, with the bound of every chunk still unread in the stream's `EvictionSpace`. The centre-assignment controller reads its chunks and its horizon from it alone. |
+| [`transfer/stream/source.rs`](../crates/dggs-stream-core/src/transfer/stream/source.rs) | `TransferBlocks`, the same for `interpolate` and `overlay` (see [Scan options](#scan-options--transfer-histogramrs-run_profilers)). |
+
+---
+
+### Points, Lines and Polygons — [`points.rs`](../crates/dggs-stream-core/src/points.rs), [`points/`](../crates/dggs-stream-core/src/points), [`cells.rs`](../crates/dggs-stream-core/src/cells.rs), [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs), [`stays.rs`](../crates/dggs-stream-core/src/stays.rs)
+
+Points, the pings of live feeds, and lines and polygons, aggregated onto cells. They are read from a [chunk source](#chunk-sources--sourcers) (`PointBatches`, `EventTimeBatches` with a watermark, or `BoundedBatches`), indexed into weighted shares of cells, and added to a cell store.
 
 | File | Responsibility |
 | :--- | :--- |
@@ -152,7 +176,14 @@ Points, and the pings of live feeds, aggregated onto cells. Points are read from
 | [`points/windowed.rs`](../crates/dggs-stream-core/src/points/windowed.rs) | `WindowedPointAggregator`: tumbling and sliding event-time windows. One cell store holds every open window, binned by window start, so the open windows share the budget; windows whose end the watermark passes are read out in time order with `window_start` and `window_end`. |
 | [`points/session.rs`](../crates/dggs-stream-core/src/points/session.rs) | Session windows per cell, in memory. |
 | [`points/geometry.rs`](../crates/dggs-stream-core/src/points/geometry.rs) | `GeometryAggregator`: polygons and lines (WKB or `geo_types`) as shares of the point aggregator, each feature's row a "point" whose weight is split over its cells by area or length fraction, area or length (`GeometryWeight`); same store, budget, spilling and output. Reads unordered input, or a `BoundedBatches` source sorted north to south, which completes cells as it goes. |
-| [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs) | `polygon_shares`: a polygon's cells with their area and area fraction, measured in the equal-area plane (`x` = longitude, `y` = sine of latitude). Cells along the rings come from sampling them (and beside them) and are clipped by Sutherland–Hodgman against convex pieces of the cell; the rest come from the grid's `contains_centroid` fill and take their whole area. |
+| [`geometries.rs`](../crates/dggs-stream-core/src/geometries.rs) | `polygon_shares` (and `polygon_shares_wkb`): a polygon's cells with their area and area fraction, measured in the equal-area plane (`x` = longitude, `y` = sine of latitude). Cells along the rings come from sampling them (and beside them) and are clipped by Sutherland–Hodgman against convex pieces of the cell; the rest come from the grid's `contains_centroid` fill and take their whole area. `line_shares` (and `line_shares_wkb`, `line_shares_into`): a `LineString` or `MultiLineString` clipped to the cells of any grid, with each cell's great-circle length in metres and its fraction of the line, the fractions summing to 1. WKB input is decoded by [`wkb_reader.rs`](../crates/dggs-stream-core/src/encoding/wkb_reader.rs). |
+| [`stays.rs`](../crates/dggs-stream-core/src/stays.rs) | `find_stays`: stay-point detection (Li et al., 2008). A stay is a run of consecutive fixes of one track within a radius of the run's first fix that spans at least a minimum duration (`StayParams`, optionally with a maximum gap); distances are great-circle, compared as chords so small radii keep full precision. Returns `Stays`; Python's `stay_points` uses it, with `pending` runs for live batches. |
+
+---
+
+### [`dggs-stream-core/src/anonymize.rs`](../crates/dggs-stream-core/src/anonymize.rs) — k-Anonymous Rollups
+
+`rollup_k_anonymous_stream`: adaptive-resolution k-anonymity over cells. Rather than dropping every cell with fewer than `k` distinct entities, or coarsening the whole map, it tracks distinct entities per cell with a capped set (`CappedEntitySet`) and rolls sparse cells up to their immediate parents (`GridKind::immediate_parent`) down to `min_resolution`, merging the exact partial states of the continuous and categorical accumulators. `RollupConfig` sets `k`, the resolutions and the `RollupMode`: `Collapse` (the default; no output cell is another's ancestor) or a mode that keeps dense children at fine resolution. `RollupStats` counts input, output, rolled-up and suppressed cells and suppressed or skipped points; `entity_partial_state_schema` is the schema of the two-stage partials that carry entity sets alongside the statistics. Python's `rollup_k_anonymous` binds it.
 
 ---
 
@@ -182,6 +213,7 @@ Points, and the pings of live feeds, aggregated onto cells. Points are read from
 | :--- | :--- |
 | [`controller/`](../crates/dggs-stream-core/src/aggregator/multi_horizon/controller/mod.rs) | Central multi-resolution scanline horizon streamer controller (`MultiHorizonStreamer`). Orchestrates chunk prefetch dispatch, parallel kernel windows, 32-way sharded aggregation maps, horizon progression, eviction & compaction delegation, and lifecycle state transitions. `construct.rs` builds it over a mosaic; `batch.rs` processes one prefetched batch (windows, horizon merge, eviction, spill); `pipeline.rs` runs worker windows and merges their map sets strictly in window order; `advance.rs` sizes batches, finalizes at EOF and latches failures. |
 | [`eviction_space.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/eviction_space.rs) | The ordered key space that decides when a held cell is complete: every chunk gets a bound and every cell a key, and a cell leaves once its key passes the largest bound of any unread chunk. `EvictionSpace::Latitude` for rasters whose rows follow parallels; `EvictionSpace::Rows` (rows of a reference grid) for single-projection Albers rasters, whose rows curve across parallels. |
+| [`raster_source.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/raster_source.rs) | `RasterChunks`, the raster reader as a `ChunkSource` ([Chunk Sources](#chunk-sources--sourcers)). |
 | [`spill.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/spill.rs) | Lossless accumulator runs written when a map exceeds its budget, merged two at a time with binary-carry levels so each spill does not rewrite the whole history. |
 | [`partition.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/partition.rs), [`partial.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/partial.rs) | Partitioned scans. `plan_partitions` cuts a mosaic into `ScanPartition`s (rectangular blocks of the chunk grid) from metadata only; a worker sets `MultiResolutionConfig::partition` and streams only its chunks, classifying each finished cell as interior (final) or boundary (partial). `partial.rs` encodes partial states in the spill-run format and merges them, so merged cells equal a single scan's up to summation order. |
 | [`streamer_facade.rs`](../crates/dggs-stream-core/src/aggregator/multi_horizon/streamer_facade.rs) | The façade shared by the typed continuous and categorical streamers. |
@@ -236,6 +268,7 @@ Points, and the pings of live feeds, aggregated onto cells. Points are read from
 | File | Responsibility |
 | :--- | :--- |
 | [`scalar.rs`](../crates/dggs-stream-duckdb/src/functions/scalar.rs) | Registers every scalar function. The per-grid set (`{grid}_to_string`, `string_to_{grid}`, `{grid}_to_lat`, `{grid}_to_lng`, `{grid}_get_resolution`, `{grid}_is_valid`, `{grid}_to_wkb`, `{grid}_to_geometry` / `{grid}_cell_to_geometry`, `{grid}_cell_to_parent`, `{grid}_lonlat_to_cell`, `{grid}_polygon_to_cells`) is registered once per grid from const-generic kernels. It also registers the grid-generic names (`cell_to_string`, `string_to_cell`, `cell_to_lat`, `cell_to_lng`, `cell_resolution`, `cell_is_valid`, `cell_to_parent`, `cell_to_wkb`, `cell_to_geometry`, `lonlat_to_cell`, `polygon_to_cells`), each as an overload set: without a trailing grid argument it runs the H3 kernel, with one the `generic_scalar` kernel. On the DuckDB 2.0 build, `h3_polygon_to_cells` has a bind callback that folds constant resolution/containment arguments and rejects invalid ones at plan time. |
+| [`point_functions.rs`](../crates/dggs-stream-duckdb/src/functions/point_functions.rs) | The SQL form of `points_to_cells`: `point_shares(lon, lat, resolution [, accuracy [, grid [, model, samples]]])` lists the cells a point falls in with its fraction in each (several for a point spread over its accuracy radius), and the aggregates `point_stats(value [, weight])` and `point_class_stats(class [, weight])` return a cell's continuous or categorical statistics, with the columns of `h3_merge_partials` and `h3_merge_categorical_partials`. A query unnests the shares and groups by cell, and by `time_bucket(...)` for windows. |
 | [`generic_scalar.rs`](../crates/dggs-stream-duckdb/src/functions/generic_scalar.rs) | Kernels for the grid-generic scalars when the grid is given, with the Python helpers' names and argument order (`dggs_stream.cell_to_lat(cell, grid=...)`). The trailing `VARCHAR` names the grid and the call runs that grid's kernel, which reads its arguments by position and ignores the extra column. One call names one grid: non-NULL grid values must all agree, and a row whose grid is NULL returns NULL. |
 
 #### Re-exported Encoding Utilities (implemented in `crate::encoding`)
