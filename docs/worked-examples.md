@@ -4,25 +4,111 @@
 
 The README's [worked example](../README.md#raster-meets-table-a-worked-example) joins a land
 cover raster to census tracts in DuckDB on H3. Every engine can also index pixels onto A5, S2
-and HEALPix, and each grid is good at something different. The first four examples below each pair a
-real question with the engine and grid that suit it, and each joins a raster to vector or tabular
+and HEALPix, and each grid is good at something different. The first example carries the
+README's example from census tracts down to single homes. The other four each pair a real
+question with the engine and grid that suit it, and each joins a raster to vector or tabular
 data, either on a shared cell id or on cell shapes. Each one also uses a different
-[transfer mode](transfer-modes.md), the setting that decides how pixels become cells. The fifth
-carries the README's example from census tracts down to single homes.
+[transfer mode](transfer-modes.md), the setting that decides how pixels become cells.
 
 | Question | Engine | Grid | What the grid brings | Transfer mode |
 | :--- | :--- | :--- | :--- | :--- |
-| [Wetland loss inside vs. outside protected areas](#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
-| [Flooded area at parcels and roads](#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
-| [Snowpack per sub-basin, rolled up to the basin](#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
-| [Land temperature by latitude band and by city](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
-| [Canopy around each home](#5-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 | Fine hexagons, a third of a pixel, that fill a 100 m circle | Categorical `overlay` on cells smaller than a pixel |
+| [Canopy around each home](#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 | Fine hexagons, a third of a pixel, that fill a 100 m circle | Categorical `overlay` on cells smaller than a pixel |
+| [Wetland loss inside vs. outside protected areas](#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
+| [Flooded area at parcels and roads](#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
+| [Snowpack per sub-basin, rolled up to the basin](#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
+| [Land temperature by latitude band and by city](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
 
 Without a shared spatial index, each of these needs a GIS overlay: reprojecting rasters, clipping
 polygons, rasterizing geometries and managing gigabytes of scratch files. With dggs_stream, the
 raster becomes a table of cells and the rest is a join.
 
-## 1. Wetland loss inside vs. outside protected areas — Polars on A5
+## 1. Canopy around each home — DuckDB on H3 (continued)
+
+**The question**: *How much tree canopy lies within 100 m of each home in the low-income, densely
+populated tracts?*
+
+**Data**: the NLCD land cover raster and census tracts from the README's
+[worked example](../README.md#raster-meets-table-a-worked-example), plus building footprints from
+Overture Maps. Step 5 reuses the `census_tracts_h3` table from that example's step 2.
+
+A tract average hides differences from street to street. With building footprints from Overture
+Maps, the question becomes *how much tree canopy lies within 100 m of each home?* Each home gets
+a 100 m circle filled with small hexagons (about 20 m across, a third of an NLCD pixel), roughly
+a hundred per home, and is scored on those rather than on its tract's average.
+
+![Two panels of the README's made-up city. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](../assets/example_h3_canopy.svg)
+
+```sql
+-- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
+
+-- 4. Forest share of every resolution-12 hexagon (about 307 m², a third of an NLCD pixel).
+--    transfer := 'overlay' splits each pixel across the hexagons it overlaps, so every
+--    hexagon gets the exact share of its area in each class, even with no pixel centre
+--    inside it. In the long layout each class in a hexagon is its own row; summing over
+--    all of them keeps hexagons with no forest (0).
+CREATE TABLE forest_h3 AS
+SELECT h3_index,
+       sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
+                THEN fraction ELSE 0 END) AS forest_share
+FROM raster_to_cells(
+    'nlcd_landcover_2021.tif', resolution := 12, kind := 'categorical', format := 'long',
+    transfer := 'overlay',
+    bbox := '-90.32,38.53,-90.12,38.77'          -- the city's bounding box
+)
+GROUP BY h3_index;
+
+-- 5. Homes in the low-income, dense tracts, from Overture's buildings theme
+CREATE TABLE homes AS
+SELECT b.id, t.tract_name, b.geometry
+FROM read_parquet(
+    's3://overturemaps-us-west-2/release/<release>/theme=buildings/type=building/*',
+    hive_partitioning = true) AS b
+JOIN ST_Read('census_tracts.geojson') AS t
+  ON ST_Contains(t.geom, ST_Centroid(b.geometry))
+WHERE t.tract_name IN (SELECT tract_name FROM census_tracts_h3
+                       WHERE median_income < 45000 AND pop_density_per_sqkm > 3000)
+  AND b.subtype = 'residential'                   -- many buildings have no subtype yet
+  AND b.bbox.xmin > -90.32 AND b.bbox.xmax < -90.12
+  AND b.bbox.ymin >  38.53 AND b.bbox.ymax <  38.77;
+
+-- 6. Each home's neighbourhood: buffer 100 m in metres (EPSG:5070), back to lon/lat, then
+--    every resolution-12 hexagon whose centre is inside the buffer. 'contains_centroid'
+--    (the default) lets edge hexagons fall in or out, so the errors roughly cancel;
+--    'covers' would keep every hexagon the buffer touches and overshoot 100 m.
+CREATE TABLE home_hexes AS
+SELECT id, tract_name,
+       unnest(h3_polygon_to_cells(ST_AsWKB(ST_Transform(
+           ST_Buffer(ST_Transform(geometry, 'EPSG:4326', 'EPSG:5070', always_xy := true), 100),
+           'EPSG:5070', 'EPSG:4326', always_xy := true)), 12, 'contains_centroid')) AS h3_index
+FROM homes;
+
+-- 7. Canopy near each home, then per tract. With overlay every hexagon over the raster
+--    has a row, so the inner join loses nothing inside the city.
+WITH per_home AS (
+    SELECT h.id, h.tract_name, avg(f.forest_share) AS canopy_near_home
+    FROM home_hexes AS h
+    JOIN forest_h3 AS f USING (h3_index)
+    GROUP BY h.id, h.tract_name
+)
+SELECT tract_name,
+       count(*)                                           AS homes,
+       round(avg(canopy_near_home), 3)                    AS avg_canopy_near_home,
+       round(avg((canopy_near_home < 0.10)::INTEGER), 2)  AS share_of_homes_under_10pct
+FROM per_home
+GROUP BY tract_name
+ORDER BY avg_canopy_near_home;
+```
+
+Hexagons this much smaller than the pixels only work because of the transfer mode. Assigning
+pixels by their centres would leave two of every three hexagons empty; `overlay` gives each one
+its exact share of every land cover class. Neighbouring H3 hexagons are almost the same size, so
+the plain averages in step 7 are effectively area-weighted.
+
+For a more direct measure, NLCD's [Tree Canopy Cover](https://www.mrlc.gov/data) product gives
+the percentage of canopy in each pixel: scan it with `raster_to_cells` and use `mean` in place of
+`forest_share`.
+
+## 2. Wetland loss inside vs. outside protected areas — Polars on A5
 
 **The question**: *How much wetland did coastal Louisiana lose between 2001 and 2021, and did
 strictly protected land lose less?*
@@ -118,11 +204,11 @@ of the raster is read. For a map, `(wet_2001_km2 - wet_2021_km2) / CELL_KM2` is 
 cell's ground that stopped being wetland; it compares fairly across cells only because they all
 have the same area. Pixel counts are areas here only because every NLCD pixel covers the same
 900 m². On a continuous lon/lat raster, whose pixels shrink toward the poles,
-`ground_area=True` weights by true m² instead ([example 4](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix));
+`ground_area=True` weights by true m² instead ([example 5](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix));
 categorical scans are weighted by pixel. See the
 [Python scan parameters](engines/python-polars.md#scan-parameters).
 
-## 2. Flooded area at parcels and roads — DuckDB on H3
+## 3. Flooded area at parcels and roads — DuckDB on H3
 
 **The question**: *In a 100-year flood in Houston, which parcels take on more than 30 cm of water,
 how much of their ground is under water, and how many kilometres of road become impassable?*
@@ -237,7 +323,7 @@ To keep only hexagons that are mostly under water, add `valid_coverage_threshold
 NoData pixels count against a hexagon's coverage, so the filter keeps hexagons at least half
 flooded.
 
-## 3. Snowpack per sub-basin, rolled up to the basin — SedonaDB on S2
+## 4. Snowpack per sub-basin, rolled up to the basin — SedonaDB on S2
 
 **The question**: *On April 1, how much snow water does each sub-basin of the Colorado Headwaters
 hold, and how much does the basin hold as a whole?*
@@ -342,11 +428,11 @@ raster, so each cell's `area_weighted_sum` is its SWE integrated over true groun
 mm × m², and `area_weighted_sum / 1e12` is km³ of water. To check SNODAS against SNOTEL station
 readings, go the other way: `transfer="interpolate"` at a level far finer than the pixels (level
 16, about 0.02 km², with a small `bbox`) gives a bilinear SWE at each station's cell, as
-[example 4](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) does for cities.
+[example 5](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) does for cities.
 To join on cell ids instead, as DuckDB and Polars do, see [DataFusion &
 SedonaDB](engines/datafusion.md#from-sedonadbs-python-api).
 
-## 4. Land temperature by latitude band and by city — CLI on HEALPix
+## 5. Land temperature by latitude band and by city — CLI on HEALPix
 
 **The question**: *How does average land temperature change from pole to pole, how much land
 lies in each latitude band, and what is the mean temperature at each Alpine city?*
@@ -454,89 +540,3 @@ gets no `nearest` row, so step 5 uses outer joins, keeps such cities with an emp
 and lists them first. Interpolation smooths between pixels but adds no detail finer than them. A valley
 city still gets the average of its 18 km neighbourhood, mountains included; for that you need a
 finer raster or a lapse-rate correction from a DEM.
-
-## 5. Canopy around each home — DuckDB on H3 (continued)
-
-**The question**: *How much tree canopy lies within 100 m of each home in the low-income, densely
-populated tracts?*
-
-**Data**: the NLCD land cover raster and census tracts from the README's
-[worked example](../README.md#raster-meets-table-a-worked-example), plus building footprints from
-Overture Maps. Step 5 reuses the `census_tracts_h3` table from that example's step 2.
-
-A tract average hides differences from street to street. With building footprints from Overture
-Maps, the question becomes *how much tree canopy lies within 100 m of each home?* Each home gets
-a 100 m circle filled with small hexagons (about 20 m across, a third of an NLCD pixel), roughly
-a hundred per home, and is scored on those rather than on its tract's average.
-
-![Two panels of the README's made-up city. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](../assets/example_h3_canopy.svg)
-
-```sql
--- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
-
--- 4. Forest share of every resolution-12 hexagon (about 307 m², a third of an NLCD pixel).
---    transfer := 'overlay' splits each pixel across the hexagons it overlaps, so every
---    hexagon gets the exact share of its area in each class, even with no pixel centre
---    inside it. In the long layout each class in a hexagon is its own row; summing over
---    all of them keeps hexagons with no forest (0).
-CREATE TABLE forest_h3 AS
-SELECT h3_index,
-       sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
-                THEN fraction ELSE 0 END) AS forest_share
-FROM raster_to_cells(
-    'nlcd_landcover_2021.tif', resolution := 12, kind := 'categorical', format := 'long',
-    transfer := 'overlay',
-    bbox := '-90.32,38.53,-90.12,38.77'          -- the city's bounding box
-)
-GROUP BY h3_index;
-
--- 5. Homes in the low-income, dense tracts, from Overture's buildings theme
-CREATE TABLE homes AS
-SELECT b.id, t.tract_name, b.geometry
-FROM read_parquet(
-    's3://overturemaps-us-west-2/release/<release>/theme=buildings/type=building/*',
-    hive_partitioning = true) AS b
-JOIN ST_Read('census_tracts.geojson') AS t
-  ON ST_Contains(t.geom, ST_Centroid(b.geometry))
-WHERE t.tract_name IN (SELECT tract_name FROM census_tracts_h3
-                       WHERE median_income < 45000 AND pop_density_per_sqkm > 3000)
-  AND b.subtype = 'residential'                   -- many buildings have no subtype yet
-  AND b.bbox.xmin > -90.32 AND b.bbox.xmax < -90.12
-  AND b.bbox.ymin >  38.53 AND b.bbox.ymax <  38.77;
-
--- 6. Each home's neighbourhood: buffer 100 m in metres (EPSG:5070), back to lon/lat, then
---    every resolution-12 hexagon whose centre is inside the buffer. 'contains_centroid'
---    (the default) lets edge hexagons fall in or out, so the errors roughly cancel;
---    'covers' would keep every hexagon the buffer touches and overshoot 100 m.
-CREATE TABLE home_hexes AS
-SELECT id, tract_name,
-       unnest(h3_polygon_to_cells(ST_AsWKB(ST_Transform(
-           ST_Buffer(ST_Transform(geometry, 'EPSG:4326', 'EPSG:5070', always_xy := true), 100),
-           'EPSG:5070', 'EPSG:4326', always_xy := true)), 12, 'contains_centroid')) AS h3_index
-FROM homes;
-
--- 7. Canopy near each home, then per tract. With overlay every hexagon over the raster
---    has a row, so the inner join loses nothing inside the city.
-WITH per_home AS (
-    SELECT h.id, h.tract_name, avg(f.forest_share) AS canopy_near_home
-    FROM home_hexes AS h
-    JOIN forest_h3 AS f USING (h3_index)
-    GROUP BY h.id, h.tract_name
-)
-SELECT tract_name,
-       count(*)                                           AS homes,
-       round(avg(canopy_near_home), 3)                    AS avg_canopy_near_home,
-       round(avg((canopy_near_home < 0.10)::INTEGER), 2)  AS share_of_homes_under_10pct
-FROM per_home
-GROUP BY tract_name
-ORDER BY avg_canopy_near_home;
-```
-
-Hexagons this much smaller than the pixels only work because of the transfer mode. Assigning
-pixels by their centres would leave two of every three hexagons empty; `overlay` gives each one
-its exact share of every land cover class. Neighbouring H3 hexagons are almost the same size, so
-the plain averages in step 7 are effectively area-weighted.
-
-For a more direct measure, NLCD's [Tree Canopy Cover](https://www.mrlc.gov/data) product gives
-the percentage of canopy in each pixel: scan it with `raster_to_cells` and use `mean` in place of
-`forest_share`.

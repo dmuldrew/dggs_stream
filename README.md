@@ -195,16 +195,14 @@ HAVING avg(t.forest_share) < 0.30     -- Less than 30% tree canopy
 ORDER BY canopy_share;
 ```
 
+A tract average hides differences from street to street. [Worked example 1: canopy around each home](docs/worked-examples.md#1-canopy-around-each-home--duckdb-on-h3-continued)
+continues with steps 4–7, scoring every home on the tree canopy within 100 m, using hexagons
+smaller than the raster's pixels.
+
 The same SQL runs from the DuckDB command line or from Python, Node.js and R, and DuckDB can
 read the census file, Parquet or cloud storage in the same query. To scan only part of a large
 raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster has been read.
 
-
-#### Going further
-
-A tract average hides differences from street to street. [Canopy around each home](docs/worked-examples.md#5-canopy-around-each-home--duckdb-on-h3-continued)
-carries this example down to single buildings: it scores every home on the tree canopy within
-100 m, using hexagons smaller than the raster's pixels.
 
 ### More worked examples
 
@@ -212,11 +210,11 @@ carries this example down to single buildings: it scores every home on the tree 
 
 | Question | Engine | Grid | Transfer mode |
 | :--- | :--- | :--- | :--- |
-| [Wetland loss inside vs. outside protected areas](docs/worked-examples.md#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 (equal-area) | Categorical overlay: exact class areas |
-| [Flooded area at parcels and roads](docs/worked-examples.md#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
-| [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
-| [Land temperature by latitude band and by city](docs/worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
-| [Canopy around each home](docs/worked-examples.md#5-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 (cells smaller than a pixel) | Categorical overlay |
+| [Canopy around each home](docs/worked-examples.md#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 (cells smaller than a pixel) | Categorical overlay |
+| [Wetland loss inside vs. outside protected areas](docs/worked-examples.md#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 (equal-area) | Categorical overlay: exact class areas |
+| [Flooded area at parcels and roads](docs/worked-examples.md#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
+| [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
+| [Land temperature by latitude band and by city](docs/worked-examples.md#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
 
 ### Why Intermediate Cell Aggregations Change Everything
 
