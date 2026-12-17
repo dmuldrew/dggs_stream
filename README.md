@@ -492,15 +492,14 @@ let reader = ContinuousBatchReader::open(&paths, &MultiResolutionConfig::new(vec
 
 ### Partitioned scans (distributed workers)
 
-One raster or mosaic can be split across independent workers (Spark tasks, batch jobs)
-that each read a disjoint set of TIFF tiles, with results identical to a single scan:
-plan the partitions from metadata, scan each one, then merge the few cells that straddle
-a partition edge. Rows whose `partial_state` column is null are final; the others are
-merged per cell. A continuous weighted overlay scan (`transfer="overlay"`, Python and Spark)
-differs in what is partial: a cell's coverage decision needs its total covered area, so
-a cell that another partition might also touch stays partial, and the rest are finalized
-by their worker on H3 and WGS84 tiles; projected overlay emits only partial rows (see
-[Partitioned weighted overlay](docs/engines/spark.md#partitioned-weighted-overlay)).
+A very large raster or mosaic can be split across many machines, such as Spark tasks or batch
+jobs, and the result is the same as scanning it in one go. It takes three steps:
+
+1. **Plan**: split the file into parts, using only its metadata.
+2. **Scan**: each worker scans one part.
+3. **Merge**: most cells are finished by one worker. Cells on the edge between two parts come
+   back as pieces, each with a `partial_state` value (null on finished cells), and are merged
+   into one row.
 
 ```python
 import pyarrow as pa, pyarrow.compute as pc, dggs_stream
@@ -509,11 +508,11 @@ specs = dggs_stream.plan_partitions("dem.tif", target_chunks=256)          # dri
 parts = [pa.table(dggs_stream.RasterArrowStream("dem.tif", 8, partition=s))  # workers
          for s in specs]
 cells = pa.concat_tables(parts)
-final = cells.filter(pc.is_null(cells["partial_state"])).drop(["partial_state"])
-merged = dggs_stream.merge_partials(cells.filter(pc.is_valid(cells["partial_state"])))
+final = cells.filter(pc.is_null(cells["partial_state"])).drop(["partial_state"])      # finished
+merged = dggs_stream.merge_partials(cells.filter(pc.is_valid(cells["partial_state"])))  # edge cells
 ```
 
-The SQL engines merge with an aggregate, so a `GROUP BY` gathers each cell's partial rows:
+In SQL, a `GROUP BY` gathers each cell's pieces and a merge function combines them:
 
 ```sql
 -- DuckDB (SedonaDB SQL is the same, with the spec as a string argument)
@@ -523,32 +522,17 @@ SELECT h3_index, resolution, h3_merge_partials(partial_state) AS cell
 FROM partial_rows GROUP BY h3_index, resolution;   -- cell.mean, cell.count, ...
 ```
 
-From a shell, `dggs-stream-cli plan` / `ipc --partition` / `merge` fan out with `xargs -P`
-or batch jobs ([CLI guide](docs/engines/cli.md#partitioned-scans)).
+From a shell, `dggs-stream-cli plan`, `ipc --partition` and `merge` do the same steps, run in
+parallel with `xargs -P` or batch jobs ([CLI guide](docs/engines/cli.md#partitioned-scans)).
 
-Ground-area center scans partition the same way, with the same plan: scan with
-`ground_area=True` (Python), `ground_area := true` (DuckDB) or `ipc --ground-area --partition`
-(CLI), and merge their partial rows with `merge_partials(partials, ground_area=True)`,
-`h3_merge_ground_area_partials(partial_state)` or `merge` (CLI partition files record the scan
-kind). In Rust, merge with `GroundAreaKernel::partial_merger(&config)`. Ground-area overlay has
-no partial states and refuses `partition`. Spark takes `ground_area` too (data source option,
-`dggs_stream.spark.merge_partials(..., ground_area=True)`, and `dggs_stream_merge`, which
-recognises the columns); SedonaDB has no ground-area scans yet.
-
-To round merged cells as a scan with `decimals` rounds its other rows, give the merge the
-same value: `merge_partials(..., decimals=2)` in Python, or the second argument of DuckDB's
-merge aggregates (`h3_merge_partials(partial_state, 2)`); the CLI `merge` reads it from the
-partition files. Without it, Python and DuckDB return unrounded statistics. DuckDB's
-aggregates apply no value filters, so filter merged rows there yourself, on the unrounded
-statistics, as the scans do.
-
-In Rust the same steps are `plan_partitions`, `MultiResolutionConfig::partition` and
-`PartialMerger` (DataFusion providers: `plan_partitions` / `with_partition`). See
-[Partitioned scans](docs/engines/core.md#partitioned-scans) and the
-[Python](docs/engines/python-polars.md#partitioned-scans-spark-and-other-distributed-engines),
-[Spark & Apache Sedona](docs/engines/spark.md),
-[DuckDB](docs/engines/duckdb.md#partitioned-scans) and
-[DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) guides.
+A few scan types need matching options when merging: true ground-area scans
+(`ground_area=True`), rounded results (`decimals`) and weighted overlay. Each engine's guide
+covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and-other-distributed-engines),
+[Spark & Apache Sedona](docs/engines/spark.md) (including
+[weighted overlay](docs/engines/spark.md#partitioned-weighted-overlay)),
+[DuckDB](docs/engines/duckdb.md#partitioned-scans),
+[DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) and
+[Rust](docs/engines/core.md#partitioned-scans).
 
 ### Points, Tracks and Live Feeds
 
