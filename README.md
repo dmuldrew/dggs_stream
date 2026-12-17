@@ -320,10 +320,14 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
 - **Results stream into your tool.** Cells arrive in DuckDB, Polars, PostgreSQL,
   DataFusion or the CLI as they finish, so joins and exports can start before the raster
   is fully read, and a `LIMIT` can stop the scan early.
-- **Memory stays within a budget.** If the cells in progress outgrow the memory budget
-  (64 MiB by default), partial results are saved to temporary files on disk and combined at
-  the end. In one test, a raster 36 times bigger needed only 2.5 times the memory, 156 MiB
-  ([how it was measured](docs/engineering.md#measured-memory)).
+- **Memory stays within budgets.** The cells in progress get a memory budget (64 MiB by
+  default); if they outgrow it, partial results are saved to temporary files on disk and
+  combined at the end. The rest of the pipeline uses memory too: decoded raster chunks have
+  their own budget (256 MiB by default), files read from the cloud are fetched up to 32 MiB
+  ahead, and output batches and the host tool, such as DuckDB, add their own. DuckDB's optional
+  cell compaction is unbounded unless you give it a budget. So a scan needs more than the
+  64 MiB alone, but its memory grows far more slowly than the file
+  ([memory in detail](docs/engineering.md#downstream-backpressure-and-memory-limits)).
 
   <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
 - **Some scans wait for the end.** After a spill to disk, and for some map projections
