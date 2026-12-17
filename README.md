@@ -137,14 +137,14 @@ The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
 A city planning department has two datasets:
 
-1. **A land cover raster** — a 30-meter NLCD GeoTIFF classifying every pixel as forest, grassland, impervious surface, water, etc.
-2. **A census demographics table** — 4,200 census tract boundary polygons (GeoJSON / GeoParquet) with total population and median income.
+1. **A land cover map**: the 30-metre NLCD raster, which labels every pixel as forest, grassland, pavement, water and so on.
+2. **Census tracts**: a GeoJSON file of 4,200 neighbourhood boundaries, each with its population and median income.
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
 ![Three panels of a made-up city. Steps 1–3: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 12 of 42 hexagons hold a pixel centre, so centre assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 103 resolution-12 hexagons whose centres lie inside it; the mean of their forest shares, 0.18, is the canopy near that home.](assets/readme_example.svg)
 
-Without a shared spatial index, answering this requires an expensive GIS overlay: reprojecting rasters, clipping polygons, rasterizing geometries, and managing gigabytes of temporary scratch files. With dggs_stream, both datasets meet on the H3 hexagonal grid. In DuckDB:
+Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the polygons and juggling large temporary files. With dggs_stream, both datasets become the same H3 hexagons, and the question turns into an ordinary SQL join. In DuckDB:
 
 ```sql
 -- Reading and polyfilling the tracts uses DuckDB's spatial extension alongside dggs_stream:
@@ -193,20 +193,17 @@ HAVING avg(t.forest_share) < 0.30     -- Less than 30% tree canopy
 ORDER BY canopy_share;
 ```
 
-DuckDB's advantage is reach: the same SQL runs from the DuckDB CLI or from Python, Node.js and
-R, and one session joins the raster with vector files, Parquet and S3 data through DuckDB's
-other extensions. It also exposes every engine option, including compaction and memory budgets.
-Unlike SedonaDB, `WHERE` filters apply after aggregation, so narrow the scan with parameters
-such as `bbox := '...'`.
+The same SQL runs from the DuckDB command line or from Python, Node.js and R, and DuckDB can
+read the census file, Parquet or cloud storage in the same query. To scan only part of a large
+raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster has been read.
 
 
 #### Going further: canopy around each home
 
-A tract-level join answers "which tracts", but a resident feels the trees on their own street.
-Overture's building footprints narrow the question to *how much canopy lies within 100 m of each
-home*. Each home is buffered by 100 m and the buffer is filled with resolution-12 hexagons
-(about 20 m across, a third of an NLCD pixel each): roughly a hundred cells per home. Each home
-is then scored on its own neighbourhood, not on its tract's average.
+A tract average hides differences from street to street. With building footprints from Overture
+Maps, the question becomes *how much tree canopy lies within 100 m of each home?* Each home gets
+a 100 m circle filled with small hexagons (about 20 m across, a third of an NLCD pixel), roughly
+a hundred per home, and is scored on those rather than on its tract's average.
 
 ```sql
 -- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
@@ -269,17 +266,14 @@ GROUP BY tract_name
 ORDER BY avg_canopy_near_home;
 ```
 
-The averages in step 7 count every hexagon the same; H3 cells next to each other are almost
-exactly the same size, so within 100 m that is effectively area-weighted, and at about 20 m the
-error at the edge of the buffer, where a hexagon is wholly in or out, is small. Cells this much
-finer than the pixels only work because of the transfer mode: with the default centre
-assignment, two of every three resolution-12 hexagons would hold no NLCD pixel centre and drop
-out of the join, and the rest would be all-or-nothing. `overlay` gives each one its exact class
-areas instead; `transfer := 'auto'` runs overlay for categorical scans too. The NLCD
-[Tree Canopy Cover](https://www.mrlc.gov/data) product (percent canopy per pixel) is a more
-direct measure than forest classes: aggregate it with `raster_to_cells` (`kind := 'continuous'`,
-the default), use `mean` in place of `forest_share`, and `transfer := 'auto'` to interpolate it
-smoothly.
+Hexagons this much smaller than the pixels only work because of the transfer mode. Assigning
+pixels by their centres would leave two of every three hexagons empty; `overlay` gives each one
+its exact share of every land cover class. Neighbouring H3 hexagons are almost the same size, so
+the plain averages in step 7 are effectively area-weighted.
+
+For a more direct measure, NLCD's [Tree Canopy Cover](https://www.mrlc.gov/data) product gives
+the percentage of canopy in each pixel: scan it with `raster_to_cells` and use `mean` in place of
+`forest_share`.
 
 ### More worked examples
 
