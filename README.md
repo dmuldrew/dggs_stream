@@ -16,9 +16,13 @@ A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF,
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-**What goes in.** Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)). In DuckDB and Python, `raster_to_cells` is the one function to start with ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
+### What goes in
 
-**How pixels become cells.** Each scan picks a `transfer` mode, the same on every grid and in every engine but PostgreSQL:
+Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)). In DuckDB and Python, `raster_to_cells` is the one function to start with ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
+
+### How pixels become cells
+
+Each scan picks a `transfer` mode, the same on every grid and in every engine but PostgreSQL:
 
 | `transfer` | Each cell gets | Best when |
 | :--- | :--- | :--- |
@@ -31,7 +35,9 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 [Transfer Modes](docs/transfer-modes.md) covers each mode in depth, including overlays that conserve totals or weight by true ground area, and sub-pixel and sub-cell [sampling](docs/super-sampling.md).
 
-**What comes out.** Results come in three forms:
+### What comes out
+
+Results come in three forms:
 
 | Output | What it's for | Available in |
 | :--- | :--- | :--- |
@@ -39,9 +45,13 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 | **A PMTiles file** | A web map served as one static file, with no map server | DuckDB, Python, CLI |
 | **A GeoParquet file** | Opening in GIS tools such as QGIS, GeoPandas or BigQuery | DuckDB, Python, CLI |
 
-**Where it runs.** The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)). Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so files larger than memory are fine.
+### Where it runs
 
-**Beyond rasters.** Rasters are where the project started, not where it has to stop. dggs_stream already counts or averages point locations, such as GPS fixes or ship positions, on the same cells, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Points can come from files or live feeds, grouped by time if needed, in DuckDB, the CLI or Python. Python can also add raster values to each point, fill in routes between sparse fixes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)). Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so files larger than memory are fine.
+
+### Beyond rasters
+
+Rasters are where the project started, not where it has to stop. dggs_stream already counts or averages point locations, such as GPS fixes or ship positions, on the same cells, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Points can come from files or live feeds, grouped by time if needed, in DuckDB, the CLI or Python. Python can also add raster values to each point, fill in routes between sparse fixes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 
 Roads and boundaries such as census tracts work on the same cells too. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
