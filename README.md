@@ -320,31 +320,26 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
 - **Results stream into your tool.** Cells arrive in DuckDB, Polars, PostgreSQL,
   DataFusion or the CLI as they finish, so joins and exports can start before the raster
   is fully read, and a `LIMIT` can stop the scan early.
-- **Memory stays within a budget.** If the active cells outgrow the aggregation
-  budget (64 MiB by default), partial results spill to temporary files on disk and are
-  merged at the end. On a 36-tile block of the 30 m Copernicus DEM, the raster grows 36×
-  while the scan's peak heap grows 2.5×, to 156 MiB
+- **Memory stays within a budget.** If the cells in progress outgrow the memory budget
+  (64 MiB by default), partial results are saved to temporary files on disk and combined at
+  the end. In one test, a raster 36 times bigger needed only 2.5 times the memory, 156 MiB
   ([how it was measured](docs/engineering.md#measured-memory)).
 
   <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
-- **Some inputs wait for the end.** After a spill, and for projections whose chunk bounds
-  can't be certified (many PROJ-string projections, Albers chunks near the cone apex), the scanner
-  can't prove a cell is finished, so cells are held until the whole file is read.
-  See [Bounding boxes and pruning](docs/crs-and-projection.md#bounding-boxes-and-pruning)
-  for which projections are certified.
+- **Some scans wait for the end.** After a spill to disk, and for some map projections
+  where the scanner can't be sure which cells a part of the file reaches, it can't tell when
+  a cell is finished. Those cells are held until the whole file is read, then sent on
+  ([which projections](docs/crs-and-projection.md#bounding-boxes-and-pruning)).
 - **One pass, every resolution.** Each pixel is located once and counted at every
   requested resolution, which is how a multi-zoom PMTiles pyramid comes from a
   single read.
-- **Fine cells and partial pixels.** For cells finer than the pixels, `transfer=interpolate`
-  interpolates a value at each cell's centre; `transfer=overlay` splits each pixel across the
-  cells it overlaps, tracing curved cell edges to 1/64 of a pixel, with
-  [modes](docs/transfer-modes.md#the-overlay-modes) for conserved totals, true ground area,
-  class areas and valid-coverage filtering. `transfer=auto` picks between the two from the
-  cell-to-pixel size ratio. Both stream the raster in bands of rows, decode chunks ahead of the
-  scan, and clip fine cells in parallel ([details](docs/transfer-modes.md#performance)).
-  Overlay accumulates runs of whole pixels as slices; Rust callers can hook that path with
-  [`TransferAccumulator::add_band_unit_slice`](docs/engines/core.md#custom-transfer-accumulators).
-  See [Scan Options](docs/scan-options.md).
+- **Pixels shared across cells.** The `interpolate` and `overlay`
+  [transfer modes](#how-pixels-become-cells) work the same streaming way: they read the
+  raster in bands of rows, decode the next part ahead of time and use every CPU core
+  ([performance](docs/transfer-modes.md#performance)). Overlay also has
+  [variants](docs/transfer-modes.md#the-overlay-modes) for keeping totals, measuring true
+  ground area and counting class areas. Every option is listed in
+  [Scan Options](docs/scan-options.md).
 
 See [Core Engineering Architecture](#core-engineering-architecture) for how each step is
 implemented.
