@@ -20,7 +20,7 @@ Rasters are where the project started, not where it has to stop. GPS points, roa
   <img alt="Global cell boundaries on four Equal Earth maps: H3 hexagons and pentagons, A5 pentagons, S2 quadrilaterals, and HEALPix curved-edge quadrilaterals." src="assets/global-grid-comparison.svg">
 </picture>
 
-Each panel shows every cell at the indicated level. Cell counts give a common reference because each grid defines its own resolution scale. [Compare grid properties](docs/grids.md).
+The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
 Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) and **categorical** classifications (land cover, zoning, soil types) with dedicated streaming engines. One `kind` option picks between them (`'continuous'`, `'categorical'`, or `'auto'` to read it from the raster header), and DuckDB and Python share one entry point for every grid and kind: `raster_to_cells` ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
 
