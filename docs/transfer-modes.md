@@ -334,7 +334,7 @@ Then check the questions that change the answer:
 
 ```sql
 SELECT h3_index, mean, count
-FROM h3_raster_continuous_aggregate('sst.tif', resolution := 5, transfer := 'overlay');
+FROM raster_to_cells('sst.tif', resolution := 5, transfer := 'overlay');
 ```
 
 `mean` is an area-weighted mean and `count` the overlapped area in pixels, so `count` times the
@@ -565,16 +565,16 @@ dggs-stream-cli jsonl density_per_km2.tif -r 8 --ground-area --transfer overlay
 **DuckDB** (named parameters of the raster scan and export functions)
 
 ```sql
-SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolutions := 'auto', transfer := 'auto');
+SELECT * FROM raster_to_cells('dem.tif', resolutions := 'auto', transfer := 'auto');
 
-SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolution := 12,
+SELECT * FROM raster_to_cells('dem.tif', resolution := 12,
     transfer := 'interpolate', interpolation := 'bicubic');
 
-SELECT sum(sum) FROM h3_raster_continuous_aggregate('population.tif', resolution := 7,
+SELECT sum(sum) FROM raster_to_cells('population.tif', resolution := 7,
     transfer := 'overlay', mass_preserve := true);
 
 SELECT sum(area_weighted_sum) / 1e6 AS population
-FROM h3_raster_continuous_aggregate('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
+FROM raster_to_cells('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
 ```
 
 **Python / Polars** (keyword arguments of `scan_raster` and the exporters)
