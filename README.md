@@ -291,26 +291,22 @@ grids and the export options.
 
 ### Design Principles
 
-| Principle | What It Means |
+| Principle | What it means for you |
 | :--- | :--- |
-| **Pure Rust, Zero C++ Dependencies** | No GDAL, PROJ or Python runtime; each engine ships as one native library or binary |
-| **One Core, Many Engines** | DuckDB, DataFusion, Python/Polars, PostgreSQL and the CLI all drive the same streamers and return the same cells |
-| **Budgeted aggregation** | Configurable accumulator budget with disk spilling; total RAM also includes decoding and prefetch buffers |
-| **Multi-Core Throughput** | Raster chunks aggregated in parallel windows across CPU cores |
-| **Native PMTiles v3 Export** | Single-file web maps — zero Tippecanoe, zero tile servers |
-| **Native GeoParquet 1.1 Export** | Stack-allocated WKB polygons with PROJJSON metadata |
-| **Cloud-Native Streaming** | HTTP/S3 COG range prefetching — no local copies needed |
-| **Sub-Pixel Super-Sampling** | RGSS, Hex, Gaussian, 8-Rooks boundary anti-aliasing |
-| **Four Grids, One Pipeline** | H3, A5, S2 and HEALPix behind one `GridSpec` table, in every engine ([Grids](docs/grids.md)) |
-| **Choice of Pixel Transfer** | Pixel-centre assignment, interpolation at cell centres for fine cells, or area-weighted overlay (curved cell edges traced to a 1/64-pixel tolerance); per-cell histograms, NoData emission, rounding and an opt-in runtime profile ([Scan Options](docs/scan-options.md)) |
+| **Pure Rust** | No GDAL, PROJ or Python to install; each engine is a single library or program |
+| **One core, many engines** | DuckDB, PostgreSQL, Python, DataFusion and the command line all run the same code, so they give the same cells |
+| **Four grids** | H3, A5, S2 and HEALPix work the same way in every engine ([Grids](docs/grids.md)) |
+| **Bounded memory** | Statistics are kept within a memory budget you can set, and spill to disk if needed; reading the file uses some memory on top ([Engineering](docs/engineering.md)) |
+| **Uses every core** | Parts of the raster are processed in parallel |
+| **Reads from the cloud** | Cloud-Optimized GeoTIFFs are read over HTTP or S3 a piece at a time, with no download first |
+| **Your choice of transfer** | Assign pixels by centre, interpolate for small cells, or overlay for exact edges ([Transfer Modes](docs/transfer-modes.md)), plus options such as class histograms and rounding ([Scan Options](docs/scan-options.md)) |
+| **Optional sampling** | Several sample points per pixel or per cell in place of one, so a pixel on a cell edge can be split between cells ([Sampling](docs/super-sampling.md)) |
+| **Maps and files built in** | Writes PMTiles web maps and GeoParquet files directly, with no Tippecanoe or tile server |
 
-Built-in HTTP/S3 reads pin strong ETags per URL and use `If-Match`, failing if the
-object changes during a scan. Rust `HttpTransport` clones share each URL's pin:
-changing `url` selects an independent validator, and returning to a previous URL
-retains its original pin. Servers with weak or missing ETags have no snapshot
-guarantee; use immutable/versioned URLs. A server that ignores `Range` sends the
-whole file into memory, so such downloads are capped at 1 GiB; raise the cap with
-`DGGS_STREAM_MAX_FULL_BODY_BYTES`. See [remote COG streaming](docs/engines/core.md#remote-cog-prefetching).
+Remote reads are safe against files changing mid-scan: if the object at a URL is replaced during
+a scan, the scan stops with an error rather than mixing two versions. Servers that don't support
+this check, or don't support partial reads, have limits described in
+[remote COG streaming](docs/engines/core.md#remote-cog-prefetching).
 
 ---
 
