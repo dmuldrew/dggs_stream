@@ -3,19 +3,22 @@
 [← Back to README](../../README.md)
 
 dggs_stream is a Cargo workspace. One pure-Rust engine (`dggs-stream-core`) does all raster
-decoding, CRS transformation, H3 aggregation and file export; five thin adapter crates
-expose it to different query engines and runtimes. Every adapter drives the same
-streamers, so the same raster and parameters produce the same cells and statistics
-in every engine.
+decoding, CRS transformation, aggregation onto H3, A5, S2 and HEALPix cells, point, line and
+polygon aggregation, and file export; five thin adapter crates expose it to different query
+engines and runtimes. Every adapter drives the same streamers, so the same input and
+parameters produce the same cells and statistics in every engine. Apache Spark and Apache
+Sedona run the Python package on each executor ([Spark & Apache Sedona](spark.md)), and
+stream processors (Kafka consumers, Flink, Spark Structured Streaming) call it per window
+([Stream Processors](../stream-processors.md)).
 
 ```mermaid
 flowchart TD
-    CORE["dggs-stream-core<br/>GeoTIFF/COG I/O · CRS · scanline H3 aggregation<br/>RecordBatch · Arrow C Stream · IPC/JSONL · Parquet · PMTiles"]
+    CORE["dggs-stream-core<br/>GeoTIFF/COG I/O · CRS · scanline aggregation on H3 / A5 / S2 / HEALPix<br/>points · lines · polygons<br/>RecordBatch · Arrow C Stream · IPC/JSONL · Parquet · PMTiles"]
     DUCK["dggs-stream-duckdb<br/>DuckDB C-API extension"]
     SED["dggs-stream-sedona (standalone workspace)<br/>Apache DataFusion / SedonaDB adapter + scan layer"]
-    PY["dggs-stream-python<br/>ctypes C-ABI + Arrow PyCapsules + Polars IO source"]
+    PY["dggs-stream-python<br/>ctypes C-ABI + Arrow PyCapsules + Polars IO source<br/>Spark data source · Flink via JNI"]
     PG["dggs-stream-pg<br/>PostgreSQL V1 fmgr extension"]
-    CLI["dggs-stream-cli<br/>ipc · jsonl · parquet · pmtiles"]
+    CLI["dggs-stream-cli<br/>ipc · jsonl · parquet · pmtiles · points · geometries · polyfill"]
     ROOT["dggs_stream (root crate)<br/>facade + libdggs_stream cdylib (DuckDB)"]
     CORE --> DUCK & SED & PY & PG & CLI
     DUCK & PY & PG & CLI --> ROOT
@@ -31,6 +34,7 @@ flowchart TD
 | `dggs-stream-python` | [`crates/dggs-stream-python`](../../crates/dggs-stream-python) | `cdylib` + `dggs-stream` wheel | [Python & Polars](python-polars.md), [Spark & Apache Sedona](spark.md) |
 | `dggs-stream-pg` | [`crates/dggs-stream-pg`](../../crates/dggs-stream-pg) | `cdylib` (`dggs_stream_pg.so` with `--features pg-extension`) | [PostgreSQL](postgresql.md) |
 | `dggs-stream-cli` | [`crates/dggs-stream-cli`](../../crates/dggs-stream-cli) | `dggs-stream-cli` executable (also built as `dggs-stream` from the root crate) | [CLI](cli.md) |
+| `dggs-stream-test-support` | [`crates/dggs-stream-test-support`](../../crates/dggs-stream-test-support) | `rlib`, test fixtures shared by the crates' suites; not published | — |
 | `dggs_stream` | [`.`](../../) | `cdylib` + `rlib` facade | — |
 
 The root `dggs_stream` crate re-exports each member under a short name
@@ -69,8 +73,16 @@ keep working. `cargo build --release` at the root still produces
 | NoData policy (`emit`) and `decimals` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Runtime profile | ✅ (`profile := true`) | ✅ (`with_profile`) | ✅ (`profile_raster`) | — | ✅ (`--profile`) |
 | Cell scalar helpers (every grid) | ✅ | ✅ (vectorized) | ✅ | ✅ | — |
-| Polygon fill (`{grid}_polygon_to_cells`) | ✅ | ✅ | ✅ | — | — |
+| Polygon fill (`{grid}_polygon_to_cells`) | ✅ | ✅ | ✅ | — | ✅ (`polyfill`) |
+| Point aggregation ([Points](../../README.md#points-tracks-and-live-feeds)) | ✅ (`point_shares`, `point_stats`, `point_class_stats`) | — | ✅ (`points_to_cells`, `point_shares`) | — | ✅ (`points`) |
+| Event-time windows on points | ✅ (`GROUP BY time_bucket(...)`) | — | ✅ (`time=`, `window=`, `slide=`, `session_gap=`) | — | ✅ (`--time`, `--window`; live NDJSON on stdin) |
+| Lines and polygons by length / area share | — | — | ✅ (`geometries_to_cells`, `geometry_shares`) | — | ✅ (`geometries`, `--weight-by`) |
+| Raster enrichment, track interpolation, stay points | — | — | ✅ (`enrich_points`, `track_cells`, `stay_points`) | — | — |
+| k-anonymous rollups | — | — | ✅ (`rollup_k_anonymous`) | — | — |
 | Output transport | DuckDB `DataChunk` | `RecordBatch` / `ArrowArrayStream` | Arrow PyCapsule | heap tuples (value-per-call SRF) | `DGGSIPC1` / NDJSON / files |
+
+Spark and Apache Sedona use the Python column: the `dggs_stream` data source and
+`mapInArrow` scans run the same package on every executor ([Spark & Apache Sedona](spark.md)).
 
 ## Same Task, Every Engine
 
@@ -79,7 +91,7 @@ Each deep dive has a recipes section covering the same tasks. The core calls, si
 | Task | DuckDB | Python / Polars | PostgreSQL | CLI | DataFusion |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Continuous scan | `raster_to_cells('dem.tif', resolution := 8)` | `scan_raster("dem.tif", 8)` | `h3_raster_continuous_aggregate('/data/dem.tif', 8)` | `dggs-stream-cli jsonl dem.tif -r 8` | `ContinuousRasterTableProvider::try_new("dem.tif", vec![8])?` |
-| Categorical scan | `raster_to_cells(..., kind := 'categorical', format := 'long')` | `scan_raster(..., categorical=True, format="long")` | `h3_raster_categorical_aggregate(...)` (wide only) | `jsonl ... -c --format long` | `CategoricalRasterTableProvider::try_new(..)?.with_format(Long)` |
+| Categorical scan | `raster_to_cells(..., kind := 'categorical', format := 'long')` | `scan_raster(..., kind="categorical", format="long")` | `h3_raster_categorical_aggregate(...)` (wide only) | `jsonl ... -c --format long` | `CategoricalRasterTableProvider::try_new(..)?.with_format(Long)` |
 | Several resolutions | `resolutions := '7,8'` | `[7, 8]` | one call per resolution | `-r 7,8` | `vec![7, 8]` |
 | Another grid | `grid := 's2'` or `s2_raster_continuous_aggregate(...)` | `grid="s2"` | `s2_raster_continuous_aggregate(...)` | `--grid s2` | `.with_grid(GridKind::S2)` or `s2_raster_continuous_aggregate(...)` in SQL |
 | Pixel-sized cells | `resolutions := 'auto'` | `"auto"` | `s2_auto_resolution('/data/dem.tif')` | `-r auto` | `'auto'` argument in SQL |
@@ -92,6 +104,8 @@ Each deep dive has a recipes section covering the same tasks. The core calls, si
 | GeoParquet export | `h3_raster_to_parquet(...)` | `raster_to_parquet(...)` | — (`COPY` to CSV) | `dggs-stream-cli parquet ... -o` | — (core `ParquetWriter`) |
 | PMTiles export | `h3_raster_to_pmtiles(...)` | `raster_to_pmtiles(...)` | — | `dggs-stream-cli pmtiles ... -o` | `COPY (query) TO 'out.pmtiles'` (`dggs-stream-sedona`) |
 | Parquet → PMTiles | `h3_parquet_to_pmtiles(...)` | `parquet_to_pmtiles(...)` | — | `dggs-stream-cli parquet-to-pmtiles ... -o` | — (core `process_parquet_to_pmtiles`) |
+| Points per cell | `point_stats(v, s.fraction)` over `UNNEST(point_shares(lon, lat, 9))` | `points_to_cells("pings.parquet", 9, value="v")` | — | `dggs-stream-cli points pings.parquet -r 9 --value v` | — |
+| Lines and polygons | — | `geometries_to_cells("tracts.parquet", 8, value="population")` | — | `dggs-stream-cli geometries tracts.parquet -r 8 --value population` | — |
 | Recipes | [DuckDB](duckdb.md#sql-usage--recipes) | [Python](python-polars.md#recipes) | [PostgreSQL](postgresql.md#recipes) | [CLI](cli.md#recipes) | [DataFusion](datafusion.md#recipes) |
 
 Mosaics (globs, comma-separated lists, VRT) are accepted by every adapter through
@@ -170,3 +184,7 @@ For the full test inventory, see [Test Coverage](../testing.md).
 | Notebooks, Polars `LazyFrame`s, PyArrow, GeoPandas/Lonboard | [Python & Polars](python-polars.md) |
 | Rasters aggregated inside an existing PostgreSQL / PostGIS database | [PostgreSQL](postgresql.md) |
 | Shell pipelines, ClickHouse executable table functions, batch jobs | [CLI](cli.md) |
+| Many large rasters across a cluster, or spatial SQL with Apache Sedona | [Spark & Apache Sedona](spark.md) |
+| GPS, AIS or other point feeds, live or from files | [Python & Polars](python-polars.md), the [CLI](cli.md#points) or DuckDB's [point functions](../sql-api-reference.md#points-point_shares-and-the-point-aggregates) |
+| Windows over a live feed in Kafka, Flink or Spark Structured Streaming | [Stream Processors](../stream-processors.md) |
+| An application that embeds the engine | [Core Engine](core.md) |
