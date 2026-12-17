@@ -200,7 +200,14 @@ pub(crate) fn line_shares_into(
                     .hypot(mid.y - ((sa + sb) * 0.5).asin().to_degrees());
                 // Bound both projection error and the number of candidate cells
                 // per chord. The stack holds only one branch of the subdivision.
-                if depth < 40 && (bend > (step / 32.0).min(0.0001) || edge_steps(a, b, step) > 64) {
+                // Opposite bends can cancel at the midpoint of an arc crossing
+                // the equator. Test each half separately in that case.
+                let crosses_equator = depth == 0 && sa * sb < 0.0;
+                if depth < 40
+                    && (crosses_equator
+                        || bend > (step / 32.0).min(0.0001)
+                        || edge_steps(a, b, step) > 64)
+                {
                     pending.push((mid, b, depth + 1));
                     pending.push((a, mid, depth + 1));
                     continue;
@@ -1252,6 +1259,43 @@ mod tests {
             polygon_shares_wkb(GridKind::H3, 8, &wkb).unwrap(),
             polygon_shares(GridKind::H3, 8, &p).unwrap()
         );
+    }
+
+    #[test]
+    fn equator_crossing_matches_explicit_great_circle_midpoint() {
+        let shares = |points: Vec<(f64, f64)>| {
+            line_shares(
+                GridKind::S2,
+                3,
+                &MultiLineString(vec![LineString::from(points)]),
+            )
+            .unwrap()
+        };
+        let arc = shares(vec![(-40., -30.), (40., 30.)]);
+        let halves = shares(vec![(-40., -30.), (0., 0.), (40., 30.)]);
+        assert_eq!(arc.len(), halves.len());
+        for (a, b) in arc.iter().zip(halves) {
+            assert_eq!(a.cell, b.cell);
+            assert_close(a.length_m, b.length_m, 1e-8, "equator crossing");
+        }
+    }
+
+    #[test]
+    fn great_circle_visits_the_apex_cell_instead_of_the_parallel() {
+        let route = MultiLineString(vec![LineString::from(vec![(-40., 70.), (40., 70.)])]);
+        let apex = (70_f64.to_radians().tan() / 40_f64.to_radians().cos())
+            .atan()
+            .to_degrees();
+        for grid in GRIDS {
+            let res = res_near(grid, 25.);
+            let shares = line_shares(grid, res, &route).unwrap();
+            let visits = |lat| {
+                let cell = grid.cell_at(lat, 0., res).unwrap();
+                shares.iter().any(|share| share.cell == cell)
+            };
+            assert!(visits(apex), "{grid:?}");
+            assert!(!visits(70.), "{grid:?}");
+        }
     }
 
     #[test]
