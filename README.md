@@ -122,12 +122,12 @@ The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
 *Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
-**Which one should I use?**
+**Which one should I use?** If you're not sure, start with H3.
 
-- **H3: the default.** Use it when you'll join with data that is already H3-indexed, since Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all speak it. Use it too when neighbours matter, such as distance bands, flows or "the cells around this one", because all six neighbours are the same distance away.
-- **A5: totals and densities that must be unbiased.** Hectares of forest, people per km², tonnes of carbon. Every cell at a resolution has the same area, so a cell count times one constant is an area and maps of per-cell values aren't skewed by cell size. Rolling A5 cells up to a parent is approximate, as it is with H3.
-- **S2: exact hierarchies and region coverings.** Fine cells roll up into coarse ones with no gaps or overlaps, and cell ids follow a Hilbert curve, so a region becomes a few contiguous id ranges. Cell area varies about 2.1×, so it isn't the grid for area totals.
-- **HEALPix: global and latitude-dependent analysis.** Cells are equal-area and arranged in rings of constant latitude, which makes zonal (latitude-band) averages exact and suits whole-globe climate and astronomy data. It also nests exactly. Cells are less compact near the poles and toward the corners of its base cells.
+- **H3** is the most widely used grid. Pick it to combine your results with data that already uses H3 (Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all support it), or when neighbours matter, such as "the cells around this one", because each hexagon's six neighbours are the same distance away.
+- **A5** gives every cell the same area. Pick it for totals and densities, such as hectares of forest or people per km², so a map doesn't look different just because some cells are bigger.
+- **S2** nests perfectly: each cell splits into exactly four smaller ones, so adding small cells up into big ones is exact. Pick it to roll results up between levels, or to describe a region as a short list of cell ranges. Its cells vary in size, so it suits area totals less well.
+- **HEALPix** gives every cell the same area and lines the cells up in rings of equal latitude. Pick it for whole-globe data such as climate or astronomy, or for averages by latitude band. It also nests perfectly.
 
 **Picking a resolution.** Aim for cells a little larger than the raster's pixels; much smaller cells come back empty. `resolutions := 'auto'` in DuckDB (Python `resolutions="auto"`, CLI `-r auto`) picks the resolution whose cells are closest in area to the pixels; `auto+1` is the closest with cells smaller than a pixel and `auto-1` the closest with cells at least pixel-sized. `auto-finer` and `auto-coarser` name the two sides with an exact match included: the largest cells at most a pixel, or the smallest at least a pixel.
 
