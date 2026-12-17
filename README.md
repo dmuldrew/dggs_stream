@@ -218,40 +218,24 @@ raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster 
 
 ### Why Intermediate Cell Aggregations Change Everything
 
-The worked example saves each dataset as a table of cells before joining them. That middle
-step, a cell table kept in a database or a Parquet file, is what makes the rest easy.
+The worked example saves each dataset as a table of cells before joining them. Keeping that
+cell table, in a database or a Parquet file, pays off:
 
-#### 1. For boundaries and other shapes
-* **Convert once, skip the geometry maths**: boundaries such as census tracts, voting precincts
-  and land parcels can have thousands of corner points, and testing which shapes contain which
-  places (`ST_Contains`, `ST_Intersects`) gets slow across millions of rows. Turn each shape into
-  cells once, and later queries never touch the shapes again.
-* **Update tables without re-reading the raster**: population figures, property lines and
-  customer lists change often, while elevation or land cover maps rarely do. Re-index the table
-  that changed and join it to the cell table you already have, without scanning a 50 GB raster
-  again.
-* **Compare like with like**: census tracts and ZIP codes vary hugely in size, and a rural tract
-  can be 1,000 times larger than an urban one, which skews comparisons between them. Cells are
-  all about the same size (exactly the same area on A5 and HEALPix).
-
-#### 2. For rasters
-* **Scan once, query many times**: reading a large GeoTIFF of billions of pixels is the slow part,
-  so you only want to do it once. After that, queries on the cell table (such as `canopy_h3`)
-  take milliseconds and never touch the pixels again.
-* **Much smaller files**: a multi-gigabyte raster becomes a compact cell table, small enough to
-  keep under version control or in cloud storage, and readable by DuckDB, Polars, PostgreSQL,
-  Snowflake or BigQuery.
-
-#### 3. For joining and mapping
-* **Joins on a number, not a shape**: when pixels and shapes both become 64-bit cell IDs,
-  matching them is a plain equality join (`JOIN ON c.h3_index = t.h3_index`), which databases do
-  very fast, in place of slow shape-intersection tests.
-* **One common key for everything**: any number of rasters (elevation, temperature, canopy) and
-  other layers (population, parcels, sensor readings) can be joined in one query, without
-  worrying about mismatched projections or pixel sizes.
-* **Web maps straight from Parquet**: a cell table saved as Parquet can become a zoomable web map
-  (PMTiles) with DuckDB's `h3_parquet_to_pmtiles`, with no other tools or scratch files. See
-  [PMTiles](docs/pmtiles.md) for zoom levels and options.
+* **Scan once, query many times.** Reading a large raster is the slow part; afterwards, queries
+  on its cell table take milliseconds and never touch the pixels again. The table is also far
+  smaller than the raster.
+* **Shapes become cells once.** Census tracts or parcels with thousands of corner points are
+  turned into cells once, so later queries skip slow geometry tests (`ST_Contains`,
+  `ST_Intersects`).
+* **Joins on a number.** Pixels and shapes share 64-bit cell IDs, so combining any number of
+  layers is a plain, fast equality join (`JOIN ON c.h3_index = t.h3_index`), whatever their
+  original projection or pixel size.
+* **Update one side only.** When population figures or property lines change, re-index just that
+  table and join it to the raster cells you already have.
+* **Fair comparisons.** Cells are all about the same size (exactly equal-area on A5 and HEALPix),
+  unlike tracts or ZIP codes, which can differ 1,000-fold.
+* **Web maps from Parquet.** DuckDB's `h3_parquet_to_pmtiles` turns a saved cell table into a
+  zoomable web map ([PMTiles](docs/pmtiles.md)).
 
 ### From Query to Web Map in One Step
 
