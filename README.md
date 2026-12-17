@@ -328,8 +328,6 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
   cell compaction is unbounded unless you give it a budget. So a scan needs more than the
   64 MiB alone, but its memory grows far more slowly than the file
   ([memory in detail](docs/engineering.md#downstream-backpressure-and-memory-limits)).
-
-  <img src="assets/memory_profile.svg" width="720" alt="Peak heap of a resolution-9 H3 scan on single GeoTIFFs of 1, 4, 16 and 36 Copernicus DEM tiles: 62, 122, 149 and 156 MiB, against decompressed raster sizes of 49 to 1780 MiB, and the heap over time for the 36-tile scan levelling off below its 156 MiB peak.">
 - **Some scans wait for the end.** After a spill to disk, and for some map projections
   where the scanner can't be sure which cells a part of the file reaches, it can't tell when
   a cell is finished. Those cells are held until the whole file is read, then sent on
