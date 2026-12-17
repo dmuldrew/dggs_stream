@@ -133,11 +133,6 @@ The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
 [Worked Examples](docs/worked-examples.md) shows each grid on a question that suits it. For the grids' own documentation, see [H3](https://h3geo.org/docs/), [A5](https://a5geo.org/), [S2](https://s2geometry.io/devguide/s2cell_hierarchy) and [HEALPix](https://healpix.sourceforge.io/).
 
-H3 is the default, not the only choice. The same scans index pixels onto A5 equal-area
-pentagons, Google S2 cells and HEALPix equal-area quadrilaterals, in every engine; `auto`
-picks the resolution whose cells match the pixel size on whichever grid you choose. See
-[Grids](docs/grids.md).
-
 ### Raster Meets Table: A Worked Example
 
 A city planning department has two datasets:
