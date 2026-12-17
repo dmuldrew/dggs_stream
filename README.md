@@ -18,7 +18,7 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 ### What goes in
 
-Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)). In DuckDB and Python, `raster_to_cells` is the one function to start with ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
+Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you.
 
 ### How pixels become cells
 
