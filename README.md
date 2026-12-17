@@ -599,17 +599,24 @@ tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --w
 
 ### Polygons by Area Share
 
-Polygons (census tracts, parcels, flood footprints, another grid's cells) aggregate onto
-cells by the share of each polygon's area in each cell, into the same schemas as points.
-Fractions sum to exactly 1 per polygon, so totals such as population are split over cells
-and conserved (areal interpolation); weighting by area instead gives area-weighted means of
-densities, or class coverage for categorical values. The CLI reads WKB from Parquet or
-GeoParquet ([CLI guide](docs/engines/cli.md#polygons)); Rust has `GeometryAggregator` and the
-stateless `geometries::polygon_shares`.
+Polygons such as census tracts, parcels or flood outlines can be moved onto cells too. Each
+polygon is split by how much of its area falls in each cell, and the results have the same
+columns as point results.
+
+- **Totals stay correct.** If a tract with 1,000 people lies 30% in one cell and 70% in
+  another, the cells get 300 and 700. Every polygon's shares add up to exactly 1, so nothing is
+  lost or counted twice.
+- **Averages and classes.** Weighting by area instead gives the area-weighted average of
+  values such as price per m², or how much of each cell every land use covers.
 
 ```sh
+# Census tract population onto resolution-8 hexagons
 dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
 ```
+
+The command line reads polygons from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
+Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
+has `GeometryAggregator` and `geometries::polygon_shares`.
 
 ---
 
