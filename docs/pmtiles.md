@@ -85,7 +85,7 @@ SELECT
     count AS pixels
 FROM raster_to_cells(
     'california_dem.tif',
-    resolutions := [7, 8, 9]
+    resolutions := '7,8,9'
 )
 ORDER BY resolution ASC, pixels DESC;
 ```
@@ -100,7 +100,7 @@ SELECT
     unique_classes
 FROM raster_to_cells(
     'nlcd_landcover_2021.tif',
-    resolutions := [7, 8], kind := 'categorical'
+    resolutions := '7,8', kind := 'categorical'
 )
 ORDER BY resolution ASC, dominance_pct DESC;
 ```

@@ -128,5 +128,5 @@ Do you need exact pixel-cell area overlap or conserved totals (>= 1:1 px/cell, o
 
 ## Performance Tuning Tips
 1. **Region of Interest (ROI) Pruning**: Always specify `min_lon`, `min_lat`, `max_lon`, `max_lat` when analyzing spatial subsets. Non-overlapping GeoTIFF blocks are discarded instantly before reading from disk.
-2. **Multi-Resolution Single Passes**: When creating multi-zoom web layers, use `resolutions := [6, 7, 8]` or `h3_raster_to_pmtiles(...)` rather than separate SQL queries to read the underlying GeoTIFF only once.
+2. **Multi-Resolution Single Passes**: When creating multi-zoom web layers, use `resolutions := '6,7,8'` or `h3_raster_to_pmtiles(...)` rather than separate SQL queries to read the underlying GeoTIFF only once.
 
