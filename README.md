@@ -45,7 +45,7 @@ CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; N
 | **PMTiles v3** | Web maps — zero servers, one file | DuckDB, Python, CLI |
 | **GeoParquet 1.1** | GIS interchange (QGIS, GeoPandas, BigQuery) | DuckDB, Python, CLI |
 
-Point events land on the same cells: Python's `points_to_cells`, `enrich_points`, `track_cells` and `stay_points` aggregate GPS and AIS pings, tag them with raster cell statistics, and follow tracks between sparse fixes, in batch or inside a stream processor (see [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+Point events land on the same cells. DuckDB (`point_shares`, `point_stats`), the CLI (`points`, `point-shares`) and Python (`points_to_cells`) aggregate GPS and AIS pings onto cells, per time window if needed. Python also tags pings with raster cell statistics (`enrich_points`), follows tracks between sparse fixes (`track_cells`) and finds stays (`stay_points`), in batch or inside a stream processor (see [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 
 ---
 
