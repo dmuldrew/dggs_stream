@@ -172,6 +172,64 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for PointBatches<I> {
     }
 }
 
+/// Geometry or point batches paired with a caller-supplied monotone north-to-south
+/// `unread_bound` (for instance from GeoParquet 1.1 row-group `bbox.ymax` statistics).
+///
+/// Each item yields `(batch, next_unread_bound)` where `next_unread_bound` upper-bounds
+/// the northernmost latitude of all batches remaining *after* `batch`. Monotonicity
+/// (`next_unread_bound <= previous_bound`) is enforced while reading.
+pub struct BoundedBatches<I> {
+    batches: I,
+    bound: f64,
+    done: bool,
+}
+
+impl<I: Iterator<Item = Result<(RecordBatch, f64)>>> BoundedBatches<I> {
+    pub fn new(batches: I) -> Self {
+        Self {
+            batches,
+            bound: f64::INFINITY,
+            done: false,
+        }
+    }
+}
+
+impl<I: Iterator<Item = Result<(RecordBatch, f64)>>> ChunkSource for BoundedBatches<I> {
+    type Chunk = RecordBatch;
+
+    fn eviction_key(&self) -> EvictionKey {
+        EvictionKey::Latitude
+    }
+
+    fn next_chunk(&mut self) -> Result<Option<RecordBatch>> {
+        if self.done {
+            return Ok(None);
+        }
+        let Some((batch, next_bound)) = self.batches.next().transpose()? else {
+            self.bound = f64::NEG_INFINITY;
+            self.done = true;
+            return Ok(None);
+        };
+        if next_bound.is_nan() {
+            return Err(DggsStreamError::InvalidParameter(
+                "unread_bound must not be NaN".into(),
+            ));
+        }
+        if next_bound > self.bound {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "unread_bound is not monotone north to south: {next_bound} follows {}",
+                self.bound
+            )));
+        }
+        self.bound = next_bound;
+        Ok(Some(batch))
+    }
+
+    fn unread_bound(&self) -> f64 {
+        self.bound
+    }
+}
+
 /// Most windows a sliding window can put one point in: `size / slide`, rounded up.
 pub const MAX_WINDOWS_PER_POINT: i64 = 1024;
 

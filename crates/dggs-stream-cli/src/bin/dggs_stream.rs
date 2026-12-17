@@ -183,11 +183,11 @@ fn print_help() {
           --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
           --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
           tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\
-        Polygons (`geometries`; a (Geo)Parquet file with a WKB column, WGS84 degrees):\n  \
-          --geometry <COL>           WKB polygon column (default: geometry)\n  \
-          --weight-by <fraction|area>  What a polygon adds to each cell: its area fraction\n                                     \
-                                     (default; sum splits totals such as population) or\n                                     \
-                                     area in m² (mean is the area-weighted average)\n  \
+        Geometries (`geometries`; a (Geo)Parquet file with a WKB column, WGS84 degrees):\n  \
+          --geometry <COL>           WKB geometry column (default: geometry)\n  \
+          --weight-by <fraction|area|length>  What a geometry adds to each cell: its area/length\n                                     \
+                                     fraction (default; sum splits totals such as population),\n                                     \
+                                     polygon area in m², or line length in m\n  \
           --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
           --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
           dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\

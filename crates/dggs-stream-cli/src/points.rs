@@ -240,7 +240,7 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
                 let text = value()?;
                 geometry_weight = Some(GeometryWeight::parse(text).ok_or_else(|| {
                     invalid(format!(
-                        "--weight-by expects fraction or area, got '{text}'"
+                        "--weight-by expects fraction, area or length, got '{text}'"
                     ))
                 })?)
             }
@@ -2172,8 +2172,8 @@ mod tests {
                 "applies to points",
             ),
             (
-                &["t.parquet", "-r", "7", "--weight-by", "length"],
-                "fraction or area",
+                &["t.parquet", "-r", "7", "--weight-by", "volume"],
+                "fraction, area or length",
             ),
             (&["-", "-r", "7"], "not stdin"),
         ] {
