@@ -629,91 +629,93 @@ has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_sha
 
 ## Core Engineering Architecture
 
-dggs_stream's throughput and memory profile come from seven principles, shared by every engine:
+Every engine runs the same core, and seven design choices keep it fast and its memory small.
+[Engineering](docs/engineering.md) explains each one in full.
 
-| # | Engineering Pillar | Impact |
+| # | Idea | What it does |
 | :---: | :--- | :--- |
-| 1 | **Southernmost Scan-Line Horizon Eviction** | Bounded aggregation memory: cells are emitted as soon as they are certified complete; disk spilling otherwise |
-| 2 | **Sequential H3 Spans & In-Register Run Accumulation** | One H3 lookup per pixel, but ~98% fewer hash table updates: equal-cell runs accumulate in registers and flush once |
-| 3 | **ROI Bounding Box Chunk Pruning** | Non-intersecting chunks skipped before any read or decompression, for CRSs with certified bounds, including EPSG:3413/3031 polar grids ([details](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
-| 4 | **Work-Stealing Parallelism** | Rayon kernel windows in every engine, which also compute each new cell's eviction key so the serial merge stays short ([measurements](docs/worker-scaling.md)); DuckDB additionally scans with one `init_local` state per thread |
-| 5 | **Bounded Prefetch & Decode Pipeline** | `memmap2` zero-copy reads, parallel decompression into a single-hop in-order ring, and recycled buffers under `decode_budget_bytes` |
-| 6 | **Coalesced Cloud Range Reads** | Adjacent COG/S3 tile ranges merged into single HTTP requests and prefetched ahead of the decoders |
-| 7 | **Exact CRS Transformation with Analytical Fast Paths** | Every sample transformed at its true position; identity and analytical Web Mercator/Albers paths skip Proj4 and supply the certified bounds that pruning and eviction rely on |
+| 1 | **Finish cells as the scan passes them** (scan-line horizon eviction) | The file is read from north to south. Once no unread part can reach a cell, the cell is sent on and its memory freed; past the budget, open cells spill to disk |
+| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighbouring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
+| 3 | **Skip what is outside the area** (bounding-box pruning) | Parts of the file outside a requested bounding box are never read or decompressed, for projections with certified bounds ([which ones](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
+| 4 | **Use every core** (work-stealing parallelism) | Chunks are spread over all CPU cores in every engine and merged back in order ([measurements](docs/worker-scaling.md)); DuckDB also sends rows from every thread |
+| 5 | **Read ahead within a budget** (bounded prefetch and decode) | Local files are memory-mapped, and chunks are decompressed in parallel ahead of the scan into recycled buffers, within `decode_budget_bytes` |
+| 6 | **Fewer cloud requests** (coalesced range reads) | Neighbouring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
+| 7 | **Exact projections, fast** (CRS fast paths) | Every pixel is converted at its true position; common projections (none, Web Mercator, Albers) use exact formulas that skip PROJ and give the bounds that ideas 1 and 3 rely on |
 
-> 📖 **Detailed explanations** of each architectural pillar — See [docs/engineering.md](docs/engineering.md)  
-> 🗺️ **Source Module Architecture** — File-by-file breakdown of crate internals mapped to these principles: [docs/module-architecture.md](docs/module-architecture.md)
+The same ideas now cover points, lines and polygons. Every input is read through one
+`ChunkSource` interface, which hands out chunks along with a bound on everything still unread:
+a latitude for raster tiles, sorted point files and GeoParquet shapes, or an event time for live
+feeds. That bound is what tells the core a cell is finished.
+
+> 📖 **Each idea in depth:** [docs/engineering.md](docs/engineering.md)  
+> 🗺️ **Where each lives in the code:** [docs/module-architecture.md](docs/module-architecture.md)
 
 ---
 
 ## Architecture Diagram
 
+How data flows from the inputs, through the core, to each engine:
+
 ```mermaid
 flowchart TD
-    subgraph ENGINES ["Engine Adapters"]
-        DUCK["DuckDB table functions<br/>bind -> init_local -> scan"]
-        PY["Python / Polars<br/>Arrow PyCapsule + IO source"]
-        DF["DataFusion / SedonaDB<br/>TableProvider + table functions"]
-        PG["PostgreSQL<br/>value-per-call SRFs"]
-        CLI["CLI<br/>jsonl / ipc / parquet / pmtiles"]
+    subgraph INPUTS ["Inputs"]
+        RASTER[("Rasters: GeoTIFF / COG<br/>local file, HTTP(S) or S3")]
+        POINTS[("Points: Parquet, NDJSON<br/>or a live feed")]
+        SHAPES[("Lines and polygons<br/>GeoParquet / WKB")]
     end
 
-    subgraph IO ["Zero-Copy Disk, Cloud & Buffer Layer"]
-        FILE[("GeoTIFF / COG (Local NVMe, HTTP/S, or AWS S3)")]
-        MMAP["memmap2: Userspace Virtual Memory Direct Mapping"]
-        POOL["Lock-Free Buffer Pool (crossbeam_deque::Injector)"]
-        QUEUE["OrderedPrefetchQueue: Single-Hop In-Order Ring Buffer"]
-        FILE --> MMAP --> QUEUE
-        POOL <.->|"Steal / Recycle"| QUEUE
+    subgraph READ ["Raster reading"]
+        PREFETCH["Memory-mapped files and coalesced cloud reads,<br/>decoded in parallel ahead of the scan<br/>(recycled buffers, decode_budget_bytes)"]
     end
 
-    subgraph PIPELINE ["dggs-stream-core: Scanline Horizon Processing Engine"]
-        CHUNK["Decompressed Strip / Tile Batch Stream"]
-        QUEUE --> CHUNK
-
-        subgraph WORKER ["High-Throughput Chunk Processor"]
-            NODATA{"100% NoData Chunk?"}
-            CHUNK --> NODATA
-            NODATA -- "Yes" --> SKIP["Instant O(1) Skip"]
-            NODATA -- "No" --> HOIST["Absolute Pixel Coordinates"]
-            HOIST --> STEP["CRS Transform at Sample Position"]
-            STEP --> LOOKAHEAD["Exact Cell Indexing (GridSpec: H3 / A5 / S2 / HEALPix) and Sequential Spans"]
-            LOOKAHEAD --> RUN["In-Register Run Accumulator (Registers)"]
-        end
-
-        subgraph HORIZON ["Southernmost Scan-Line Horizon Eviction"]
-            ACTIVE_MAP["FxHashMap&lt;u64, Accumulator&gt; (Budgeted Active Front)"]
-            PQUEUE["Priority Queue: HexEvictionEntry (Lat_south)"]
-            RUN -->|"Flush Run Boundary"| ACTIVE_MAP
-            RUN -->|"Register New Cell"| PQUEUE
-            EVICT{"Lat_south > Lat_horizon?"}
-            PQUEUE --> EVICT
-            EVICT -- "Yes" --> POP["Evict Finished Hexagons (Free RAM)"]
-            EVICT -- "No" --> KEEP["Retain in Active Front"]
-        end
-
-        subgraph TRANSFER ["transfer = interpolate / overlay"]
-            BANDS["TransferStream: bands of rows, interpolation or area-weighted pixel overlap"]
-            OPEN["Cells open across band edges"]
-            CHUNK -.->|"instead of the horizon kernel"| BANDS
-            BANDS --> OPEN
-        end
+    subgraph SOURCES ["ChunkSource: chunks plus a bound on what is still unread"]
+        RC["RasterChunks<br/>assign_centers"]
+        TB["TransferBlocks<br/>interpolate / overlay"]
+        PB["PointBatches<br/>sorted north to south"]
+        ET["EventTimeBatches<br/>live feed, watermark"]
+        BB["BoundedBatches<br/>GeoParquet bbox order"]
     end
 
-    subgraph OUTPUT ["Streaming Sinks"]
-        BUFFER["Completed Hexagon Buffer"]
-        POP --> BUFFER
-        OPEN -->|"finished cells"| BUFFER
-        BATCH["Columnar batches: DuckDB DataChunk / Arrow RecordBatch / PG rows / NDJSON / DGGSIPC1"]
-        FILES["File exporters: GeoParquet 1.1 / PMTiles v3"]
-        BUFFER -->|"drain on demand"| BATCH
-        BUFFER --> FILES
+    RASTER --> PREFETCH
+    PREFETCH --> RC
+    PREFETCH --> TB
+    POINTS --> PB
+    POINTS --> ET
+    SHAPES --> BB
+
+    subgraph CORE ["dggs-stream-core"]
+        KERNEL["Pixel kernel: exact CRS transform,<br/>cell lookup on H3 / A5 / S2 / HEALPix,<br/>runs of equal cells added in registers"]
+        TRANSFER["TransferStream: interpolation or<br/>area-weighted pixel overlap,<br/>cells open across block edges"]
+        SHARES["Shares: each point, line or polygon<br/>split over its cells"]
+        STORE["Open cells in hash maps,<br/>within the aggregation budget"]
+        SPILL[("Spill runs on disk,<br/>merged at the end")]
+        HORIZON{"Has the unread bound<br/>passed the cell?"}
+        RC --> KERNEL --> STORE
+        PB --> SHARES
+        ET --> SHARES
+        BB --> SHARES
+        SHARES --> STORE
+        STORE <-->|"over budget"| SPILL
+        STORE --> HORIZON
+        TB --> TRANSFER --> HORIZON
+        HORIZON -- "not yet" --> KEEP["Stays open"]
     end
 
+    subgraph OUTPUT ["Outputs"]
+        DONE["Finished cells"]
+        BATCH["Rows and batches: DuckDB DataChunk, Arrow RecordBatch,<br/>PostgreSQL rows, NDJSON, Arrow IPC"]
+        FILES["Files: GeoParquet 1.1, PMTiles v3"]
+        DONE --> BATCH
+        DONE --> FILES
+    end
+    HORIZON -- "yes" --> DONE
+
+    ENGINES["Engines: DuckDB · Python, Polars and Spark ·<br/>DataFusion and SedonaDB · PostgreSQL · command line"]
     BATCH --> ENGINES
 ```
 
-> 🗺️ **Looking for source file responsibilities?** See the complete [Source Module Architecture](docs/module-architecture.md) for a guide to every file in the workspace.
+> 🗺️ **Looking for a specific file?** [Source Module Architecture](docs/module-architecture.md)
+> describes every file in the workspace.
 
 ---
 
