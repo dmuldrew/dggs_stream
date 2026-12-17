@@ -624,7 +624,7 @@ dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
 dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.jsonl
 ```
 
-The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
+The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#lines-and-polygons)),
 Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
 has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_shares`.
 

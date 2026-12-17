@@ -8,14 +8,16 @@
 `dggs-stream-core` ([`crates/dggs-stream-core`](../../crates/dggs-stream-core)) is the
 engine-neutral library every adapter builds on. It has no dependency on DuckDB,
 PostgreSQL, Python or DataFusion. It holds the modules that used to live in the root
-`src/` (raster I/O, CRS, aggregator, encoding, Parquet, PMTiles, transcode), plus two
-modules added for the multi-engine split:
+`src/` (raster I/O, CRS, aggregator, encoding, Parquet, PMTiles, transcode), the grids
+(`grid`, `resolution`: H3, A5, S2 and HEALPix), the transfer modes (`transfer`), the
+non-raster inputs ([below](#points-lines-and-polygons): `source`, `points`, `geometries`,
+`stays`, `anonymize`), plus two modules added for the multi-engine split:
 
 - [`columnar`](../../crates/dggs-stream-core/src/columnar/mod.rs): an Arrow-shaped
   `RecordBatch` model, streaming batch readers, the Arrow C Data / C Stream interface,
   and the `DGGSIPC1` / NDJSON serializers.
-- [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the H3 scalar helpers
-  and parameter parsers that all adapters share.
+- [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the cell scalar helpers
+  (every grid) and parameter parsers that all adapters share.
 
 See [Module Architecture](../module-architecture.md) for a file-by-file map of the
 aggregation internals and [Engineering Architecture](../engineering.md) for streaming,
@@ -728,6 +730,29 @@ cargo run --release -p dggs-stream-core --example partition_overhead -- [--quick
 Child compaction cannot be combined with a partition (sibling groups may span
 partitions), and record-only reads (`drain_completed_into`, `fetch_next_batch`) are
 refused so partials cannot be dropped silently.
+
+## Points, Lines and Polygons
+
+The same cells and output schemas for inputs that are not rasters. Every input, rasters
+included, is read through a [`ChunkSource`](../../crates/dggs-stream-core/src/source.rs):
+ordered chunks plus a bound on everything still unread (an `EvictionKey`: latitude, raster
+rows, column bands or event time), so cells finish before the input ends. See
+[Future Directions](../future-directions.md) for the design.
+
+| API | What it does |
+| :--- | :--- |
+| `source::PointBatches`, `BoundedBatches`, `EventTimeBatches` | Point batches (unordered, or sorted north to south and checked as read), GeoParquet lines and polygons in row-group bbox order, and a live feed with a watermark and tumbling, sliding or session windows (`EventTimeWindows`) |
+| `points::PointsConfig`, `PointAggregator` | Points onto cells at several resolutions, with values, weights, classes, accuracy spreads and quantiles, in a budgeted cell store that spills to disk; `run` or `next_output` over a `ChunkSource`; `partial` states merge across windows or workers |
+| `points::WindowedPointAggregator` | The same per event-time window, emitting each window once the watermark passes it |
+| `points::GeometryAggregator`, `GeometryWeight` | Lines and polygons as weighted shares of the point aggregator: by area or length fraction (`Fraction`, conserving totals), `Area` in m² or `Length` in metres; optional dasymetric weights from a cell table |
+| `geometries::polygon_shares`, `line_shares` (and `_wkb` forms) | One feature's cells with each cell's area or length and fraction, summing to 1 |
+| `stays::find_stays` | Stay-point detection on a track (radius, minimum duration, optional maximum gap) |
+| `anonymize::rollup_k_anonymous_stream` | k-anonymous rollups: cells with fewer than `k` distinct entities roll up to their parents (`RollupConfig`, `RollupMode`, `RollupStats`) |
+
+The Python functions (`points_to_cells`, `geometries_to_cells`, `stay_points`,
+`rollup_k_anonymous`, ...), the CLI's `points` and `geometries` and DuckDB's point functions
+are thin layers over these. The [Module Architecture](../module-architecture.md#chunk-sources--sourcers)
+lists the files.
 
 ## Columnar Model
 

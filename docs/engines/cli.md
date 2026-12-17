@@ -220,11 +220,12 @@ GROUP BY ALL;
 `point-shares` writes `point` (the row number in the input), `resolution`, the grid's index
 column and `fraction`, in point order. Points it would skip have no rows.
 
-## Polygons
+## Lines and polygons
 
-`geometries` aggregates polygons onto cells by the share of each polygon's area in each
-cell, with the output columns of `points`. It reads a Parquet or GeoParquet file whose
-`--geometry` column (default `geometry`) holds WKB `POLYGON` or `MULTIPOLYGON` values in
+`geometries` aggregates lines and polygons onto cells, splitting each polygon by the share of
+its area in each cell and each line by the share of its length, with the output columns of
+`points`. It reads a Parquet or GeoParquet file whose `--geometry` column (default
+`geometry`) holds WKB `POLYGON`, `MULTIPOLYGON`, `LINESTRING` or `MULTILINESTRING` values in
 WGS84 longitude/latitude degrees.
 
 ```sh
@@ -239,24 +240,30 @@ dggs-stream-cli geometries zones.parquet -r 9 --value price_m2 --weight-by area
 # Land-use class coverage per cell: class areas, majority class and purity
 dggs-stream-cli geometries parcels.parquet --geometry geom -r 10 --value land_use \
     --kind categorical --weight-by area
+
+# Road length per cell: count is the metres of road in each cell
+dggs-stream-cli geometries roads.parquet -r 9 --weight-by length
 ```
 
-**Weights.** `--weight-by fraction` (the default) adds each polygon's value to a cell with the
-fraction of the polygon's area there as its weight: `sum` splits values that are totals and
-conserves them, and `count` is the expected number of polygons. `--weight-by area` uses the
-area in m² instead: `mean` is the area-weighted average of the values over the part of the
-cell the polygons cover, and `count` (or a categorical scan's class counts) is covered area.
-`--weight` multiplies either.
+**Weights.** `--weight-by fraction` (the default) adds each feature's value to a cell with the
+fraction of the polygon's area (or the line's length) there as its weight: `sum` splits values
+that are totals and conserves them, and `count` is the expected number of features.
+`--weight-by area` (polygons) uses the area in m² instead: `mean` is the area-weighted average
+of the values over the part of the cell the polygons cover, and `count` (or a categorical
+scan's class counts) is covered area. `--weight-by length` (lines) uses the length in metres
+along the sphere: `mean` is the length-weighted average and `count` is total line length.
+`--weight` multiplies any of them.
 
 **Areas** are measured on the sphere (radius 6,371,008.8 m) with polygon and cell edges taken
 as straight lines in Lambert's cylindrical equal-area projection, which matches published
 cell geometry to within slivers for anything smaller than a continent. A polygon's fractions
 sum to exactly 1. Cells wholly inside a polygon take their whole area; only the cells along
 its rings are clipped, so the work grows with the polygon's boundary. Split a polygon that
-crosses the antimeridian at ±180°, or give it continuous longitudes beyond ±180°.
+crosses the antimeridian at ±180°, or give it continuous longitudes beyond ±180°. Line lengths
+are great-circle lengths on the same sphere, and a line's fractions also sum to exactly 1.
 
-A row with a null geometry, value or weight, WKB that is not a polygon, or a polygon without
-area is skipped and counted on stderr; a polygon that would cover more than the polygon-fill
+A row with a null geometry, value or weight, WKB that is not a line or polygon, or a feature
+with no area or length is skipped and counted on stderr; a polygon that would cover more than the polygon-fill
 limit at a resolution fails the run. Every cell completes at the end of the input, spilling
 to disk past `--aggregation-budget-mb`. `--value`, `--weight`, `--kind`, `--quantiles`,
 `--min-count`, `--partial`, `--grid` and `--format` work as for `points`; the point-only
