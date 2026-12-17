@@ -8,6 +8,8 @@
 
 A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF, Cloud-Optimized GeoTIFFs) in a single pass and aggregates them into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so large files don't run out of memory.
 
+> **No GDAL. No intermediate files.** The raster *becomes* a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/global-grid-comparison.svg">
@@ -215,8 +217,6 @@ carries this example down to single buildings: it scores every home on the tree 
 | [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
 | [Land temperature by latitude band and by city](docs/worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
 | [Canopy around each home](docs/worked-examples.md#5-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 (cells smaller than a pixel) | Categorical overlay |
-
-> No GDAL. No intermediate files. The raster *becomes* a queryable table source — a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, a file in one command from the CLI — on whichever grid fits the question.
 
 ### Why Intermediate Cell Aggregations Change Everything
 
