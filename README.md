@@ -51,9 +51,11 @@ It can also be saved as a file (DuckDB, Python and the CLI):
 Use it from tools you may already know. Each one runs the same engine, so the results match:
 
 - **DuckDB** or **PostgreSQL**, in SQL
-- **Python**, with Polars or PyArrow, and on Spark clusters
+- **Python**, with Polars or PyArrow
+- **Apache Spark** or **Apache Sedona**, across a cluster
 - **DataFusion** or **SedonaDB**, from Rust or Python
 - **The command line**, a single program with nothing else to install
+- **Rust**, as a library inside your own program
 
 See [Engines](#engines) for what each one supports.
 
