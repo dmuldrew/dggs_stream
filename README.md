@@ -597,26 +597,33 @@ GROUP BY ALL;
 tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300
 ```
 
-### Polygons by Area Share
+### Lines and Polygons
 
-Polygons such as census tracts, parcels or flood outlines can be moved onto cells too. Each
-polygon is split by how much of its area falls in each cell, and the results have the same
-columns as point results.
+Lines, such as roads, rivers and pipelines, and polygons, such as census tracts, parcels and flood
+outlines, can be moved onto cells too. Each shape is split over the cells it touches, and the
+results have the same columns as point results.
 
-- **Totals stay correct.** If a tract with 1,000 people lies 30% in one cell and 70% in
-  another, the cells get 300 and 700. Every polygon's shares add up to exactly 1, so nothing is
-  lost or counted twice.
-- **Averages and classes.** Weighting by area instead gives the area-weighted average of
-  values such as price per m², or how much of each cell every land use covers.
+- **Polygons are split by area.** If a tract with 1,000 people lies 30% in one cell and 70% in
+  another, the cells get 300 and 700.
+- **Lines are split by length.** If 40% of a road's length runs through a cell, that cell gets
+  40% of the road's value, such as its traffic count. Lengths are measured along the Earth's
+  surface.
+- **Totals stay correct.** Every shape's shares add up to exactly 1, so nothing is lost or
+  counted twice.
+- **Other ways to weight.** Weighting by area in m² or length in metres instead gives averages,
+  such as the area-weighted price per m², or how much of each cell every land use covers. In
+  Python, a raster can also guide the split, so a tract's people go only to its built-up cells.
 
 ```sh
 # Census tract population onto resolution-8 hexagons
 dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
+# Metres of road in each cell (the count column)
+dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.jsonl
 ```
 
-The command line reads polygons from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
+The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#polygons)),
 Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
-has `GeometryAggregator` and `geometries::polygon_shares`.
+has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_shares`.
 
 ---
 
