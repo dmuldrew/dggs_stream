@@ -45,7 +45,7 @@ CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; N
 | **PMTiles v3** | Web maps — zero servers, one file | DuckDB, Python, CLI |
 | **GeoParquet 1.1** | GIS interchange (QGIS, GeoPandas, BigQuery) | DuckDB, Python, CLI |
 
-Point events land on the same cells. DuckDB (`point_shares`, `point_stats`), the CLI (`points`, `point-shares`) and Python (`points_to_cells`) aggregate GPS and AIS pings onto cells, per time window if needed. Python also tags pings with raster cell statistics (`enrich_points`), follows tracks between sparse fixes (`track_cells`) and finds stays (`stay_points`), in batch or inside a stream processor (see [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+Point data uses the same cells. GPS fixes, ship positions (AIS) and other located events can be counted and summarised per cell, so they join directly with raster results. This works in DuckDB, the CLI and Python, on files or on a live feed split into time windows. Python can also label each point with the raster statistics of its cell, fill in a vehicle's path between sparse fixes, and find where it stopped. See [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds).
 
 ---
 
