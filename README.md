@@ -6,7 +6,7 @@
 [![Python / Polars](https://img.shields.io/badge/Python-Polars_%7C_Arrow-3776AB.svg)](docs/engines/python-polars.md)
 [![PostgreSQL 13–18](https://img.shields.io/badge/PostgreSQL-13–18-336791.svg)](docs/engines/postgresql.md)
 
-A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF, Cloud-Optimized GeoTIFFs) in a single pass and aggregates them into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. It also generates cloud-native **PMTiles v3** vector pyramids for instant web visualization. Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed. The same engine ships as a native DuckDB extension, DataFusion-style table providers, a Python/Polars package, a PostgreSQL extension and a command-line tool (see [Engines](#engines)). Point events land on the same cells: Python's `points_to_cells`, `enrich_points`, `track_cells` and `stay_points` aggregate GPS and AIS pings, tag them with raster cell statistics, and follow tracks between sparse fixes, in batch or inside a stream processor (see [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF, Cloud-Optimized GeoTIFFs) in a single pass and aggregates them into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so large files don't run out of memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
@@ -14,40 +14,53 @@ A pure-Rust engine that streams multi-gigabyte geospatial raster files (GeoTIFF,
   <img alt="Global cell boundaries on four Equal Earth maps: H3 hexagons and pentagons, A5 pentagons, S2 quadrilaterals, and HEALPix curved-edge quadrilaterals." src="assets/global-grid-comparison.svg">
 </picture>
 
-Each panel shows every cell at the indicated level. Cell counts give a common reference because each grid defines its own resolution scale. [Compare grid properties](docs/grids.md).
+The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) and **categorical** classifications (land cover, zoning, soil types) with dedicated streaming engines. One `kind` option picks between them (`'continuous'`, `'categorical'`, or `'auto'` to read it from the raster header), and DuckDB and Python share one entry point for every grid and kind: `raster_to_cells` ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
+### What goes in
 
-**How pixels become cells** is a per-scan choice, the same on every grid and in every engine but PostgreSQL ([Transfer Modes](docs/transfer-modes.md)):
+Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)). In DuckDB and Python, `raster_to_cells` is the one function to start with ([SQL](docs/sql-api-reference.md#any-grid-either-kind-raster_to_cellsfile_path-), [Python](docs/polars-api-reference.md#read_raster)).
 
-| `transfer` | Each cell gets | Best when |
+### How pixels become cells
+
+Pixels are squares and cells are hexagons or other shapes, so their edges never line up, and a cell can be much bigger or smaller than a pixel. The `transfer` option decides how pixel values are shared out among cells. The default, `auto`, picks a sensible mode for you, so most people never need to set it:
+
+| `transfer` | How each cell gets its value | Good for |
 | :--- | :--- | :--- |
-| `auto` (default) | `interpolate` for continuous rasters with cells finer than pixels, `overlay` from 1:1 up (or `assign_centers` where required) | General use; pair with `resolutions="auto"` for pixel-sized cells |
-| `assign_centers` | The pixels whose centres it holds | Speed in the ~1:1–16:1 px/cell band or horizon-only options (`formula`, count histograms) |
-| `interpolate` | The value interpolated at its centre | Cells finer than the pixels |
-| `overlay` | Every pixel it overlaps, weighted by the part inside it, with modes that [conserve totals](docs/transfer-modes.md#mass-preserving-mass_preserve), [weight by true ground area](docs/transfer-modes.md#ground-area-overlay-ground_area) on lon/lat rasters, or [measure class areas](docs/transfer-modes.md#categorical-overlay-class-areas) | Cells ≥ pixel size (`≥ 20` px/cell is also the fastest mode across all grids), or when edges, totals, or km² must be exact |
-
-The modes differ in which side does the looking:
-
-- **From the pixels.** `assign_centers` drops each pixel's centre into one cell. Sub-pixel [`sampling`](docs/super-sampling.md) (`rgss`, `5point`, ...) refines it by dropping several weighted points per pixel, so a pixel on an edge is split roughly by area and cell edges are anti-aliased.
-- **From the cells.** `interpolate` asks the raster for its value at each cell's centre, or at sub-cell `sampling` points spread across the cell, so every cell gets one, however small.
-- **Exactly, both ways.** `overlay` intersects each cell with each pixel, which is what sampling approximates. Prefer it whenever edges or totals matter. Sub-pixel sampling stays useful where only the default kernel runs: spectral formulas and partitioned scans other than single-band continuous overlay. Sub-cell sampling gives interpolated cells a spread and class shares, and with `bicubic` comes closest when pixels are point samples of a smooth field ([comparison](docs/transfer-modes.md#sub-cell-sampling-and-the-two-references)).
-
-`sampling` works with `assign_centers` (points inside each pixel) and `interpolate` (points inside each cell); `overlay` refuses it, since it already integrates each pixel's exact share. `transfer = "sample"` is rejected with a pointer to both.
+| `auto` (default) | Picks one of the modes below | Most uses |
+| `assign_centers` | From the pixels whose centre falls inside it | Speed, when cells and pixels are similar in size |
+| `interpolate` | Read from the raster at the cell's centre | Cells smaller than a pixel |
+| `overlay` | From every pixel it touches, weighted by how much of the pixel is inside | Exact edges, totals and areas |
 
 ![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
-CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; NAD83 and ETRS89 paths include documented approximations. See [accuracy and weighting contracts](docs/testing.md#accuracy-and-weighting-contracts) for interpretation and regression coverage.
+Every grid and engine offers the same modes, except PostgreSQL, which uses `assign_centers` only. [Transfer Modes](docs/transfer-modes.md) explains each one in depth.
 
-| Output | Use Case | Available In |
+### What comes out
+
+Results come in three forms:
+
+| Output | What it's for | Available in |
 | :--- | :--- | :--- |
-| **Cell table / Arrow stream** | SQL analytics, JOINs, DataFrames | DuckDB, Python/Polars, PostgreSQL, DataFusion, CLI (NDJSON / `DGGSIPC1`) |
-| **PMTiles v3** | Web maps — zero servers, one file | DuckDB, Python, CLI |
-| **GeoParquet 1.1** | GIS interchange (QGIS, GeoPandas, BigQuery) | DuckDB, Python, CLI |
+| **A table of cells** | Querying and joining with other data, in SQL or a DataFrame | Every engine |
+| **A PMTiles file** | A web map served as one static file, with no map server | DuckDB, Python, CLI |
+| **A GeoParquet file** | Opening in GIS tools such as QGIS, GeoPandas or BigQuery | DuckDB, Python, CLI |
 
----
+### Where it runs
 
-A5 uses the 1.0 cell-ID system. Existing A5 0.x data needs re-indexing or explicit ID migration before use. See [A5 index version](docs/grids.md#a5-index-version).
+Use it from tools you may already know. Each one runs the same engine, so the results match:
+
+- **DuckDB** or **PostgreSQL**, in SQL
+- **Python**, with Polars or PyArrow, and on Spark clusters
+- **DataFusion** or **SedonaDB**, from Rust or Python
+- **The command line**, a single program with nothing else to install
+
+See [Engines](#engines) for what each one supports.
+
+### Beyond rasters
+
+Rasters are where the project started, not where it has to stop. dggs_stream already counts or averages point locations, such as GPS fixes or ship positions, on the same cells, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Points can come from files or live feeds, grouped by time if needed, in DuckDB, the CLI or Python. Python can also add raster values to each point, fill in routes between sparse fixes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+
+Roads and boundaries such as census tracts work on the same cells too. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ## 📖 Table of Contents
 
