@@ -153,8 +153,8 @@ CREATE TABLE flood_h3 AS
 SELECT h3_index, max AS max_depth_m, p90 AS p90_depth_m,
        count * 9 AS flooded_m2,         -- overlapped wet area in 3 m x 3 m pixels
        geom
-FROM h3_raster_continuous_aggregate(
-    'flood_depth_100yr.tif', resolution := 11,
+FROM raster_to_cells(
+    'flood_depth_100yr.tif', resolution := 11,  -- grid := 'h3' and kind := 'continuous' by default
     transfer := 'auto',                 -- ~240 pixels per hexagon: area-weighted overlay
     quantiles := 'p90',                 -- streaming 90th percentile per hexagon
     geom := true,                       -- native GEOMETRY column for the road join

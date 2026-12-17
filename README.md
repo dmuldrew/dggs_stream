@@ -150,8 +150,8 @@ CREATE TABLE canopy_h3 AS
 SELECT h3_index,
        sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
                 THEN fraction ELSE 0 END) AS forest_share
-FROM h3_raster_categorical_aggregate(
-    'nlcd_landcover_2021.tif', resolution := 8, format := 'long'
+FROM raster_to_cells(
+    'nlcd_landcover_2021.tif', resolution := 8, kind := 'categorical', format := 'long'
 )
 GROUP BY h3_index;
 
@@ -213,8 +213,8 @@ CREATE TABLE forest_h3 AS
 SELECT h3_index,
        sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
                 THEN fraction ELSE 0 END) AS forest_share
-FROM h3_raster_categorical_aggregate(
-    'nlcd_landcover_2021.tif', resolution := 12, format := 'long',
+FROM raster_to_cells(
+    'nlcd_landcover_2021.tif', resolution := 12, kind := 'categorical', format := 'long',
     transfer := 'overlay',
     bbox := '-90.32,38.53,-90.12,38.77'          -- the city's bounding box
 )
@@ -270,8 +270,9 @@ assignment, two of every three resolution-12 hexagons would hold no NLCD pixel c
 out of the join, and the rest would be all-or-nothing. `overlay` gives each one its exact class
 areas instead; `transfer := 'auto'` runs overlay for categorical scans too. The NLCD
 [Tree Canopy Cover](https://www.mrlc.gov/data) product (percent canopy per pixel) is a more
-direct measure than forest classes: aggregate it with `h3_raster_continuous_aggregate`, use
-`mean` in place of `forest_share`, and `transfer := 'auto'` to interpolate it smoothly.
+direct measure than forest classes: aggregate it with `raster_to_cells` (`kind := 'continuous'`,
+the default), use `mean` in place of `forest_share`, and `transfer := 'auto'` to interpolate it
+smoothly.
 
 ### More worked examples
 
