@@ -994,7 +994,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 
 ## Future Directions
 
-dggs_stream started with rasters, but the idea behind it is broader. It reads data in a planned order, so it knows when a cell has seen all of its data. It can then write that cell out and free its memory, which is how it handles files far larger than memory. Any data source that can say up front roughly where each piece of it lies can work the same way. These are the directions the project could grow in. They are written down so today's design choices keep them possible.
+dggs_stream started with rasters, but the idea behind it is broader. It reads data in a planned order, so it knows when a cell has seen all of its data. It can then write that cell out and free its memory, which is how it handles files far larger than memory. Any data source that can say up front roughly where each piece of it lies can work the same way. These are the directions the project could grow in.
 
 **Already working beyond rasters:**
 * **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark).

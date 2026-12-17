@@ -2,8 +2,6 @@
 
 [← Back to README](../README.md) · [Architecture Evolution](architecture-evolution.md) · [Stream Processors](stream-processors.md)
 
-Nothing here is scheduled. These are recorded so that later design decisions keep the paths open.
-
 ## Beyond Rasters: Input Sources the Same Design Could Stream
 
 The engine's central rule never mentions pixels: *a cell is sealed once its certified bound passes the bound of every chunk still unread* ([Lesson 29](architecture-evolution.md#lesson-29-key-eviction-by-the-scans-own-order-not-by-geography)). Any input that can say, before it is read, roughly where each of its pieces lies can stream the same way, with finished cells leaving memory early. This section records the input sources that fit that rule, what each would reuse, and what each would need.
