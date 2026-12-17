@@ -239,7 +239,13 @@ cell table, in a database or a Parquet file, pays off:
 
 ### From Query to Web Map in One Step
 
-dggs_stream can export results directly to a **PMTiles v3** single-file vector tile archive — a multi-resolution pyramid ready for MapLibre, Kepler.gl, or Felt with zero intermediate files and zero tile servers:
+A web map shows big cells when you zoom out and small ones when you zoom in, so it needs the
+data at several resolutions. dggs_stream builds all of them in one pass over the raster and saves
+them as a **PMTiles** file: a whole web map in a single file, which MapLibre, Kepler.gl or Felt
+can show straight from cloud storage, with no map server.
+
+Here resolutions 5 to 8 of a land cover raster become one map, from the command line, Python or
+DuckDB:
 
 ```bash
 dggs-stream-cli pmtiles nlcd_landcover_2021.tif -c -r 5,6,7,8 -o landcover_canopy.pmtiles
@@ -257,8 +263,10 @@ SELECT * FROM h3_raster_to_pmtiles(
 );
 ```
 
+Rust programs can also turn their own cell values into a map:
+
 ```rust
-// Rust: tile your own cell features. The grid is explicit (H3, A5, S2 or HEALPix).
+// Name the grid: H3, A5, S2 or HEALPix.
 use dggs_stream_core::pmtiles::{CellFeature, MvtValue, PmtilesTiler};
 use dggs_stream_core::GridKind;
 
@@ -268,13 +276,18 @@ let features = cells.iter().map(|&(cell_id, canopy)| {
 let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmtiles")?;
 ```
 
-Upload `landcover_canopy.pmtiles` to S3, R2, or GitHub Pages, open it in MapLibre GL JS, and zoom from state level to city block.
+Put `landcover_canopy.pmtiles` on S3, R2 or GitHub Pages, open it in MapLibre GL JS, and zoom
+from a whole state down to city blocks.
 
 <img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-The repository ships a browser viewer for these archives, [PMTiles Grid Studio](pmtiles_viewer/README.md). Above, it zooms through an H3 pyramid of Kauai elevation from resolution 6 to 10, extrudes the cells in 3D and reads one out on hover; the same raster on [all four grids side by side](#choosing-a-grid) is above. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
+To look at a file without writing any code, use [PMTiles Grid Studio](pmtiles_viewer/README.md),
+the browser viewer in this repository. Above, it zooms into Kauai elevation from resolution 6 to
+10, raises the cells in 3D and shows one cell's numbers on hover. The same island on
+[all four grids](#choosing-a-grid) is further up. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
 
-A web map needs tiles at every zoom level — from hemispheric overview down to street-level detail. dggs_stream builds this entire multi-resolution pyramid in a single pass over the raster, aggregating pixels simultaneously across all requested H3 resolutions. See [PMTiles & Multi-Resolution](docs/pmtiles.md) for the full deep dive.
+[PMTiles & Multi-Resolution](docs/pmtiles.md) covers how resolutions map to zoom levels, the other
+grids and the export options.
 
 ### Design Principles
 
