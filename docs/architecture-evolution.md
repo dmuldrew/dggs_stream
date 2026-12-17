@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [Core Engineering](engineering.md) · [Architecture Comparison](architecture-comparison.md) · [Optimal Raster Format](optimal-raster-format.md)
 
-This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The input sources beyond rasters that the same design could stream are listed under [Future Directions](../README.md#future-directions) in the README.
+This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The input sources beyond rasters that the same design could stream are listed in [Future Directions](future-directions.md).
 
 More importantly, it documents the **engineering hypotheses that failed**, the **subtle geodetic and concurrency bugs uncovered under continental-scale stress testing**, and the **systems lessons learned** along the way.
 
@@ -538,4 +538,4 @@ These reported measurements used the original endpoint-probing implementation (`
 
 ## Beyond Rasters
 
-The input sources beyond rasters that the same streaming design could take on, and how far each has come, are now kept in the README's [Future Directions](../README.md#future-directions).
+The input sources beyond rasters that the same streaming design could take on, and how far each has come, are now kept in [Future Directions](future-directions.md).
