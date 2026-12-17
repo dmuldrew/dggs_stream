@@ -994,11 +994,23 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 
 ## Future Directions
 
-Nothing here is scheduled; [Future Directions](docs/future-directions.md) has the full plan, what each step would reuse, and what each still needs.
+dggs_stream started with rasters, but the idea behind it is broader. It reads data in a planned order, so it knows when a cell has seen all of its data. It can then write that cell out and free its memory, which is how it handles files far larger than memory. Any data source that can say up front roughly where each piece of it lies can work the same way. These are the directions the project could grow in. None of them is scheduled; they are written down so today's design choices keep them possible.
 
-* **New input sources, through one `ChunkSource` trait.** Any input that can say roughly where each piece lies before reading it can stream with early eviction. Sorted point Parquet, live feeds (event-time windows, Spark) and spatially sorted GeoParquet lines and polygons (with dasymetric weighting) have shipped. Climate cubes (Zarr, NetCDF), point clouds (COPC) and satellite swaths have not started.
-* **Beyond new inputs.** Engine parity (transfer modes in PostgreSQL, ground area in SedonaDB, tracks, stay points and enrichment outside Python, the geometry functions in DuckDB and SedonaDB), wheels on PyPI and the DuckDB community repository, more pure-Rust codecs, STAC collections, cells back to rasters, xdggs and OGC API – DGGS outputs, incremental PMTiles and cell neighbourhoods.
-* **Next up.** The remaining point and geometry bindings in DuckDB and the CLI, then Zarr with a time axis, COPC and swaths.
+**Already working beyond rasters:**
+* **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark).
+* **Lines and polygons**, such as roads or census tracts, split across the cells they cross (Python and the CLI). A tract's population can be spread by area, or only onto the built-up cells a land cover raster finds.
+
+**Possible new kinds of data:**
+* **Weather and climate data** (Zarr, NetCDF): grids that change over time.
+* **Lidar point clouds** (COPC): for example, tree height in every cell.
+* **Satellite swaths**: images taken along a satellite's path instead of on a regular map grid.
+
+**Making what exists easier to use:**
+* The same features in every engine. Some work today only in Python or only in DuckDB.
+* Installing without building from source: Python wheels on PyPI, and the DuckDB extension in DuckDB's community repository.
+* Turning cell tables back into rasters, and live web maps that update as new data arrives.
+
+[Future Directions](docs/future-directions.md) has the full plan: how far each idea has come, what it would reuse, what it still needs, and a suggested order.
 
 ---
 
