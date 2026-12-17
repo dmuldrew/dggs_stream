@@ -218,21 +218,40 @@ raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster 
 
 ### Why Intermediate Cell Aggregations Change Everything
 
-Materializing both raster and vector datasets into intermediate cell tables (or Parquet files) provides fundamental architectural advantages over traditional GIS workflows:
+The worked example saves each dataset as a table of cells before joining them. That middle
+step, a cell table kept in a database or a Parquet file, is what makes the rest easy.
 
-#### 1. Benefits for Vector Datasets
-* **Polyfill Once, Eliminate Geometry Math**: Administrative boundaries (census tracts, voting precincts, parcel lots) often contain thousands of vertices. Evaluating spatial containment (`ST_Contains`, `ST_Intersects`) across millions of records is computationally brutal. Polyfilling vector polygons into grid cells once eliminates all downstream polygonal math.
-* **Decoupled Update Cycles**: Demographic tables, property boundaries, and customer records update frequently (daily, monthly, or annually), while foundational rasters (elevation DEMs, land cover) change rarely. Pre-indexing vectors into grid cells lets you incorporate updated vector tables with a 50ms hash join—without re-reading a 50 GB raster.
-* **Standardizing Irregular Shapes (MAUP Mitigation)**: Census tracts and zip codes vary radically in area—a rural tract can be 1,000× larger than an urban one, severely distorting statistical comparisons. Polyfilling vectors into uniform cells discretizes irregular boundaries into near-equal spatial units (exactly equal-area on the A5 and HEALPix grids).
+#### 1. For boundaries and other shapes
+* **Convert once, skip the geometry maths**: boundaries such as census tracts, voting precincts
+  and land parcels can have thousands of corner points, and testing which shapes contain which
+  places (`ST_Contains`, `ST_Intersects`) gets slow across millions of rows. Turn each shape into
+  cells once, and later queries never touch the shapes again.
+* **Update tables without re-reading the raster**: population figures, property lines and
+  customer lists change often, while elevation or land cover maps rarely do. Re-index the table
+  that changed and join it to the cell table you already have, without scanning a 50 GB raster
+  again.
+* **Compare like with like**: census tracts and ZIP codes vary hugely in size, and a rural tract
+  can be 1,000 times larger than an urban one, which skews comparisons between them. Cells are
+  all about the same size (exactly the same area on A5 and HEALPix).
 
-#### 2. Benefits for Raster Ingestion
-* **Scan Once, Query Everywhere**: Decompressing and processing an 8–50 GB GeoTIFF (billions of pixels) is an intensive operation you only want to do once. Once aggregated into `canopy_h3` or exported to Parquet, downstream analyses query in milliseconds without touching raw raster pixels again.
-* **Drastic Storage Reduction**: A multi-gigabyte raster compresses into a compact, columnar cell table that is 50×–100× smaller on disk. You can easily version-control it, store it in your cloud data lake (S3/R2), or query it from DuckDB, Polars, PostgreSQL, Snowflake, or BigQuery.
+#### 2. For rasters
+* **Scan once, query many times**: reading a large GeoTIFF of billions of pixels is the slow part,
+  so you only want to do it once. After that, queries on the cell table (such as `canopy_h3`)
+  take milliseconds and never touch the pixels again.
+* **Much smaller files**: a multi-gigabyte raster becomes a compact cell table, small enough to
+  keep under version control or in cloud storage, and readable by DuckDB, Polars, PostgreSQL,
+  Snowflake or BigQuery.
 
-#### 3. Benefits for Spatial Joining & Visualization
-* **$O(1)$ Hash Joins vs $O(N \times M)$ Geometry Math**: Converting both raster pixels and vector polygons to 64-bit integer cell ids replaces expensive topological intersection algorithms with hardware-speed **integer equality hash joins** (`JOIN ON c.h3_index = t.h3_index`).
-* **Universal Lingua Franca**: Any number of disparate rasters (elevation, temperature, canopy) and vector layers (demographics, parcels, sensor points) can be joined together in a single multi-way query—eliminating projection mismatches, resolution differences, and resampling errors.
-* **Direct PMTiles from Vector Parquet**: Intermediate cell tables stored in Parquet can be transcoded directly into multi-zoom web map pyramids (DuckDB `h3_parquet_to_pmtiles`) without Tippecanoe, GDAL, or GeoJSON scratch files. Zoom bands span the table's resolutions, and `COPY ... (min_zoom, max_zoom)` (Rust: `ExternalFeatureExport::with_zoom_limits`) clips the range.
+#### 3. For joining and mapping
+* **Joins on a number, not a shape**: when pixels and shapes both become 64-bit cell IDs,
+  matching them is a plain equality join (`JOIN ON c.h3_index = t.h3_index`), which databases do
+  very fast, in place of slow shape-intersection tests.
+* **One common key for everything**: any number of rasters (elevation, temperature, canopy) and
+  other layers (population, parcels, sensor readings) can be joined in one query, without
+  worrying about mismatched projections or pixel sizes.
+* **Web maps straight from Parquet**: a cell table saved as Parquet can become a zoomable web map
+  (PMTiles) with DuckDB's `h3_parquet_to_pmtiles`, with no other tools or scratch files. See
+  [PMTiles](docs/pmtiles.md) for zoom levels and options.
 
 ### From Query to Web Map in One Step
 
