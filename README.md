@@ -37,7 +37,7 @@ Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) a
 
 [Transfer Modes](docs/transfer-modes.md) covers each mode in depth, including overlays that conserve totals or weight by true ground area, and sub-pixel and sub-cell [sampling](docs/super-sampling.md).
 
-CRS projection tolerances do not imply the same absolute WGS84 datum accuracy; NAD83 and ETRS89 paths include documented approximations. See [accuracy and weighting contracts](docs/testing.md#accuracy-and-weighting-contracts) for interpretation and regression coverage.
+Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre. Some datums, such as NAD83 and ETRS89, are treated as WGS84 without a shift, which can move positions by a metre or so. That rarely matters, but it can put a pixel near a cell's edge into the neighbouring cell. See [Datum Shifts](docs/crs-and-projection.md#datum-shifts) and the [accuracy notes](docs/testing.md#accuracy-and-weighting-contracts).
 
 Results come out in three forms:
 
