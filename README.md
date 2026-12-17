@@ -37,7 +37,7 @@ Supports **continuous** surfaces (elevation, temperature, NDVI, precipitation) a
 
 [Transfer Modes](docs/transfer-modes.md) covers each mode in depth, including overlays that conserve totals or weight by true ground area, and sub-pixel and sub-cell [sampling](docs/super-sampling.md).
 
-Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre.
+Rasters in most map projections are converted to latitude and longitude for you, and the projection maths is checked to within a centimetre ([CRS & Projections](docs/crs-and-projection.md)).
 
 Results come out in three forms:
 
