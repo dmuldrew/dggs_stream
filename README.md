@@ -47,7 +47,7 @@ Results come out in three forms:
 | **A PMTiles file** | A web map served as one static file, with no map server | DuckDB, Python, CLI |
 | **A GeoParquet file** | Opening in GIS tools such as QGIS, GeoPandas or BigQuery | DuckDB, Python, CLI |
 
-dggs_stream also works with lists of locations, such as phone GPS fixes or ship positions. It counts or averages them per cell, on the same grid the raster results use, so the two can be joined on the cell ID. For example, you could put the number of delivery vans that passed through each hexagon next to that hexagon's flood depth. Locations can come from a file or a live feed, and can be grouped by time, such as every five minutes, in DuckDB, the CLI or Python. Python can also tag each location with its cell's raster values, fill in a vehicle's route between infrequent GPS fixes, and find where it stopped. See [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds).
+dggs_stream also counts or averages point locations, such as GPS fixes or ship positions, on the same cells, so they join with raster results by cell ID: delivery vans per hexagon next to flood depth, for example. Points can come from files or live feeds, grouped by time if needed, in DuckDB, the CLI or Python. Python can also add raster values to each point, fill in routes between sparse fixes and find stops. See [Points, Tracks and Live Feeds](#points-tracks-and-live-feeds).
 
 ---
 
