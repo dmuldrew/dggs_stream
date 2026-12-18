@@ -32,6 +32,7 @@ Provides:
 
 from ._anonymize import ENTITY_STATE_COLUMN, rollup_k_anonymous
 from ._arrow import RasterArrowStream
+from ._copc import CopcCellsReader, copc_info, scan_copc
 from ._enrich import CellLookup, enrich_points
 from ._exports import parquet_to_pmtiles, raster_to_parquet, raster_to_pmtiles
 from ._geometries import (
@@ -91,6 +92,9 @@ __all__ = [
     "track_cells",
     "stay_points",
     "PointCellsReader",
+    "CopcCellsReader",
+    "copc_info",
+    "scan_copc",
     "GeometryCellsReader",
     "geometries_to_cells",
     "geometry_shares",
