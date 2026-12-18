@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Install: [Pre-compiled binaries](#pre-compiled-binaries), or try it in [Docker](#docker-quickstart).
+> - First queries: [Basic continuous aggregation](#basic-continuous-aggregation) and [Categorical aggregation](#categorical-aggregation).
+> - Join cells to your tables: [Spatial joins](#spatial-joins).
+> - Save results: [Export to GeoParquet](#export-to-geoparquet) and [PMTiles v3 export](#pmtiles-v3-export).
+> - It won't load: [Troubleshooting](#troubleshooting). Every function and option is in the [SQL API Reference](../sql-api-reference.md).
+
 **Environment migration:** replace the `RASTER_H3_` prefix with `DGGS_STREAM_` for `WORKERS`, `FETCH_WORKERS`, `DECODE_BUDGET_MB`, `USE_DUCKDB_FS` and shared core settings (see [core guide](core.md)). Preserve values and restart the process after updating its environment. The old names are ignored; SQL session settings are unchanged by this environment cleanup.
 
 

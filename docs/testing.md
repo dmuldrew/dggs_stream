@@ -2,6 +2,13 @@
 
 [← Back to README](../README.md)
 
+> **Start here**
+>
+> - Run the tests: [Running the Tests](#running-the-tests).
+> - What runs on every pull request: [What CI Runs](#what-ci-runs).
+> - Find the suite for an area of the code: [Contents](#contents).
+> - Results checked across engines: [Cross-engine parity](#24-cross-engine-parity).
+
 This page lists every test suite in the workspace, grouped by what it protects, and
 explains how to run each group and what CI runs. The counts below are the number of
 `#[test]` / `#[tokio::test]` (or pytest `test_*`) functions at the time of writing

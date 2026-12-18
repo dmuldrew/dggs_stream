@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Scan a raster in Rust: the [Batch pipeline](#batch-pipeline) and [Batch readers](#batch-readers).
+> - Read cloud files: [Remote COG prefetching](#remote-cog-prefetching) and [Remote credentials](#remote-credentials).
+> - Split a scan across machines: [Partitioned scans](#partitioned-scans).
+> - Points, lines and polygons: [Points, Lines and Polygons](#points-lines-and-polygons).
+> - Pick features to compile: [Cargo Features](#cargo-features).
+
 **Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored.
 
 

@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Every command and option: [Usage](#usage).
+> - First run: [Basic continuous aggregation](#basic-continuous-aggregation) and [Categorical aggregation](#categorical-aggregation).
+> - What each output looks like: [Output Formats](#output-formats).
+> - Files for other tools and web maps: [Export to GeoParquet and PMTiles](#export-to-geoparquet-and-pmtiles).
+> - Many machines or a shell pipeline: [Partitioned scans](#partitioned-scans) and [Shell pipelines](#shell-pipelines).
+
 **Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.
 
 

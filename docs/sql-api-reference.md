@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md) · [Polars API Reference →](polars-api-reference.md)
 
+> **Start here**
+>
+> - One function for every grid and both kinds of raster: [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-).
+> - Every scan option: [Named Parameters](#named-parameters), and what each statistic means: [Aggregation Statistics](#aggregation-statistics-mathematical-definitions--geospatial-use-cases).
+> - Land cover and other classes: [Categorical Rasters](#categorical-rasters-h3_raster_categorical_aggregatefile_path-).
+> - Write files: [Parquet](#direct-parquet-export-h3_raster_to_parquetfile_path-output_parquet-) and [PMTiles](#pmtiles-v3-export-h3_raster_to_pmtilesfile_path-output_pmtiles-).
+> - Cell IDs, parents and points: [Scalar Helper Functions](#scalar-helper-functions).
+
 This document is the complete **SQL** reference for the `dggs_stream` DuckDB extension ([DuckDB deep dive](engines/duckdb.md)), including table functions for continuous and categorical raster aggregation, direct Parquet and PMTiles v3 vector export, and scalar utility functions. For the Python package (Polars `LazyFrame`s, Arrow streams and Python helpers) see the [Polars API Reference](polars-api-reference.md).
 
 The other engines accept a subset of these parameters; see their deep dives under [Engines](engines/README.md). Statistic definitions and output column meanings apply to every engine.

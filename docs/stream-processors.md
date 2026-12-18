@@ -1,5 +1,13 @@
 # Stream Processors: Kafka and Flink
 
+> **Start here**
+>
+> - What dggs_stream does in a streaming stack, and what stays with Flink or Kafka: the table below.
+> - Choose how much to hand over: [Three Levels of Integration](#three-levels-of-integration).
+> - A complete example: [Wildfire Hazard Alerts](#worked-example-wildfire-hazard-alerts).
+> - No Flink: [A Micro-Batch Kafka Consumer](#a-micro-batch-kafka-consumer-without-flink).
+> - Privacy before sharing: [Privacy-Preserving Mobility and Signal Maps](#worked-example-privacy-preserving-mobility-and-signal-maps).
+
 dggs_stream is not a stream processor. In a streaming stack it is the spatial kernel: it
 says which cells a point falls in, with what weight, and how to aggregate and merge cell
 statistics. Time, state and delivery stay with the stream processor:

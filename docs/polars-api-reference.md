@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md) · [← SQL API Reference](sql-api-reference.md)
 
+> **Start here**
+>
+> - Scan a raster into a Polars `LazyFrame`: [`scan_raster`](#scan_raster), with every option in [Scan options](#scan-options).
+> - What the columns mean: [Output schemas](#output-schemas).
+> - Write files: [`raster_to_parquet`](#raster_to_parquet) and [`raster_to_pmtiles`](#raster_to_pmtiles).
+> - Points, tracks and shapes: [`points_to_cells`](#points_to_cells), [`track_cells`](#track_cells) and [`geometries_to_cells`](#geometries_to_cells).
+> - Something failed: [Errors at a glance](#errors-at-a-glance).
+
 This document is the complete reference for the `dggs_stream` Python package
 ([Python & Polars deep dive](engines/python-polars.md)): the Polars IO source
 (`scan_raster`, `read_raster`), the Arrow PyCapsule stream (`RasterArrowStream`),
