@@ -79,9 +79,28 @@ See [Engines](#engines) for what each one supports.
 this repository to cells, a SQL join and a web map in about fifteen minutes. Unfamiliar terms
 are in the [Glossary](docs/glossary.md).
 
-- [Motivation & Project Goals](#motivation--project-goals) · [Choosing a grid](#choosing-a-grid) · [How It Works](#how-it-works)
-- [Engines](#engines) · [Quick Start](#quick-start) · [Beyond Rasters](#beyond-rasters)
-- [Troubleshooting](#troubleshooting--common-pitfalls) · [Building from Source](#building-from-source) · [Future Directions](#future-directions)
+- **Background**: what the project is for and how it works
+  - [Motivation & Project Goals](#motivation--project-goals): why rasters and tables are hard to
+    combine, how grid cells bridge them, a worked join, keeping cell tables, web maps in one step
+    and the design principles
+  - [Choosing a grid](#choosing-a-grid): H3, A5, S2 and HEALPix compared by cell shape, equal
+    area, how children nest and neighbors
+  - [How It Works](#how-it-works): the north-to-south scan that sends finished cells on early
+    and keeps memory within a budget
+- **Hands-on**: running it in your tool
+  - [Engines](#engines): DuckDB, Python & Polars, PostgreSQL, DataFusion & SedonaDB and Spark,
+    who each suits and how to get it
+  - [Quick Start](#quick-start): first queries in every engine on the sample raster, then
+    [partitioned scans](#partitioned-scans-distributed-workers) across many workers
+  - [Beyond Rasters](#beyond-rasters): points, GPS tracks, live feeds, lines and polygons on
+    the same grids
+- **Help and plans**
+  - [Troubleshooting](#troubleshooting--common-pitfalls): what you see, what it means and the
+    fix, from a missing CRS to fractional counts
+  - [Building from Source](#building-from-source): the two build commands, with pointers to
+    packaging, tests and benchmarks
+  - [Future Directions](#future-directions): what already works beyond rasters, and data that
+    could come next, such as climate grids, lidar and satellite swaths
 - [Deep Dives](#-deep-dives), the guides for every engine, in four groups:
   - [Start here](#start-here): Getting Started, Worked Examples and the Glossary
   - [Using it](#using-it): grids, scan options and transfer modes, projections, raster formats, PMTiles web maps and stream processing
