@@ -3602,7 +3602,7 @@ fn transfer_scans_of_a_global_equal_area_raster_cover_every_longitude() {
         for (band, (&g, &r)) in got.iter().zip(&reference).enumerate() {
             assert!(
                 g * 10 >= r * 9,
-                "{mode:?}: {g} cells at {}°..{}°, centre assignment has {r}",
+                "{mode:?}: {g} cells at {}°..{}°, center assignment has {r}",
                 band as i32 * 10 - 180,
                 band as i32 * 10 - 170
             );

@@ -573,7 +573,7 @@ impl PointsConfig {
         if let Some(max) = self.max_accuracy {
             if !max.is_finite() || max <= 0.0 {
                 return Err(DggsStreamError::InvalidParameter(format!(
-                    "max_accuracy must be a positive number of metres, got {max}"
+                    "max_accuracy must be a positive number of meters, got {max}"
                 )));
             }
         }

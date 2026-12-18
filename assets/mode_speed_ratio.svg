@@ -7,7 +7,7 @@
 <filter id="cellHalo" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="1.8" result="wide"/><feFlood flood-color="#0f172a" flood-opacity="0.85"/><feComposite in2="wide" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <text x="24.0" y="34.0" font-size="17" font-weight="700" fill="#f8fafc" text-anchor="start">Is overlay faster than assign_centers?</text>
-<text x="24.0" y="56.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Centre assignment's scan time ÷ overlay's, about 60,000 cells per grid (medians of five runs). Above 1, overlay is faster.</text>
+<text x="24.0" y="56.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Center assignment's scan time ÷ overlay's, about 60,000 cells per grid (medians of five runs). Above 1, overlay is faster.</text>
 <line x1="24" y1="80" x2="42" y2="80" stroke="#338ced" stroke-width="2.5"/>
 <circle cx="33.00" cy="80.00" r="4" fill="#338ced" stroke="#0f172a" stroke-width="1.5"/>
 <text x="48.0" y="84.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start">H3</text>

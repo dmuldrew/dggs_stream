@@ -341,7 +341,7 @@ pub fn pixel_ground_area_m2(tile: &TileDescriptor) -> Result<f64> {
         Ok(area)
     } else {
         Err(DggsStreamError::InvalidParameter(format!(
-            "cannot measure the ground size of a pixel of {}: its centre pixel has no area \
+            "cannot measure the ground size of a pixel of {}: its center pixel has no area \
              in WGS84 (check the raster's geotransform and CRS); give an explicit resolution",
             tile.file_path.display()
         )))

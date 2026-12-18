@@ -1,7 +1,7 @@
 """Scan options carried by the `_v2` entry points (`band`, `sampling`, `overlap_rule`,
 `min_majority_fraction`, `spectral_formula`), the `overlap_rule` of `plan_partitions`, and
 `parquet_to_pmtiles`. Expected values are computed independently from the pixel values and
-the `h3` package's cell of each pixel centre.
+the `h3` package's cell of each pixel center.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def two_band_tif(tmp_path_factory) -> Path:
 
 
 def per_cell(value) -> dict:
-    """Per-cell `(count, sum)` of `value(c, r)` over the two-band raster's pixel centres."""
+    """Per-cell `(count, sum)` of `value(c, r)` over the two-band raster's pixel centers."""
     acc = defaultdict(lambda: [0.0, 0.0])
     for (c, r), cell in pixel_cells(W, H, RES).items():
         acc[cell][0] += 1.0

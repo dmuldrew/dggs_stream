@@ -1364,7 +1364,7 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
         &classes,
         "quantiles applies only to kind = 'continuous'",
     );
-    refused("kind := 'auto'", &classes, "no colour palette");
+    refused("kind := 'auto'", &classes, "no color palette");
     refused(
         "transfer := 'overlay', aggregation_budget_mb := 64",
         &dem,

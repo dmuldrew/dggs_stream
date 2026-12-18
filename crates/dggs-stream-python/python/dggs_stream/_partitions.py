@@ -173,7 +173,7 @@ def merge_partials(
     `area_weighted_mean`, and a merge fails if a merged cell's statistics overflow. With
     `categorical=True` as well, they hold the categorical ground-area columns.
     `categorical` and `ground_area` are each `True`, `False` or `None` (the default). A
-    flag left `None` is recognised from the input's (or `columns`') scan columns, or else
+    flag left `None` is recognized from the input's (or `columns`') scan columns, or else
     read from the partial states' headers, so key-only projections merge without either. A
     flag given, `False` included, is authoritative: states of another kind are refused.
 

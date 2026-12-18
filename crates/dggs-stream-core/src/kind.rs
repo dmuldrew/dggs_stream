@@ -185,7 +185,7 @@ pub fn infer_kind(reader: &GeoTiffStreamReader, band: usize) -> Result<RasterKin
     }
     Err(DggsStreamError::InvalidParameter(format!(
         "kind = 'auto' cannot tell whether {} holds measurements or class codes: \
-         its integer band {band} has no colour palette and no scale/offset. \
+         its integer band {band} has no color palette and no scale/offset. \
          Pass kind = 'continuous' or kind = 'categorical'",
         reader.file_path.display()
     )))

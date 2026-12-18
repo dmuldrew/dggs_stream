@@ -68,7 +68,7 @@ def code(s: str, color: str = CYAN) -> str:
 
 
 def wgs84_deg_box_area_km2(lat_deg: float, d_deg: float = 0.1) -> float:
-    """Exact WGS84 ellipsoidal area (km^2) of a ``d_deg x d_deg`` box centred at ``lat_deg``."""
+    """Exact WGS84 ellipsoidal area (km^2) of a ``d_deg x d_deg`` box centered at ``lat_deg``."""
     a = 6378.137
     f = 1.0 / 298.257223563
     e2 = f * (2.0 - f)
@@ -566,7 +566,7 @@ def histograms_and_nodata() -> None:
     svg = Svg(
         W,
         H,
-        "NoData policies and valid_coverage_threshold alongside histogram normalisation modes none, fraction and density",
+        "NoData policies and valid_coverage_threshold alongside histogram normalization modes none, fraction and density",
     )
 
     top, cw, ch = 18, 490, 508
@@ -647,7 +647,7 @@ def histograms_and_nodata() -> None:
         top,
         cw,
         ch,
-        "HISTOGRAM NORMALISATION",
+        "HISTOGRAM NORMALIZATION",
         CYAN,
         "Uneven bins: none vs. fraction vs. density",
         "edges [0, 10, 30, 100] (widths 10, 20, 70) · weights [10, 6, 4] (total 20)",
@@ -1136,7 +1136,7 @@ def cog_overview_selection() -> None:
     svg.text(
         bx,
         top + ch - 36,
-        f"Legend: {code('cyan hex', CYAN)} = target cell (~28,000 m²); coloured square = overview pixel.",
+        f"Legend: {code('cyan hex', CYAN)} = target cell (~28,000 m²); colored square = overview pixel.",
         11,
         MUTED,
         500,

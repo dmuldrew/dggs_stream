@@ -83,13 +83,13 @@ def cell_is_valid(cell_or_hex: Union[int, str], grid: str = "h3") -> bool:
 
 
 def cell_to_lat(cell_or_hex: Union[int, str], grid: str = "h3") -> float:
-    """Centre latitude in degrees (NaN for an invalid cell)."""
+    """Center latitude in degrees (NaN for an invalid cell)."""
     lib, code = _grid_code(grid)
     return float(lib.dggs_stream_py_grid_to_lat(code, _as_cell(cell_or_hex)))
 
 
 def cell_to_lng(cell_or_hex: Union[int, str], grid: str = "h3") -> float:
-    """Centre longitude in degrees (NaN for an invalid cell)."""
+    """Center longitude in degrees (NaN for an invalid cell)."""
     lib, code = _grid_code(grid)
     return float(lib.dggs_stream_py_grid_to_lng(code, _as_cell(cell_or_hex)))
 

@@ -143,7 +143,7 @@ pub fn find_stays(
     } = params;
     if !(radius_m.is_finite() && radius_m >= 0.0) {
         return Err(DggsStreamError::InvalidParameter(format!(
-            "stays: radius must be a non-negative number of metres, got {radius_m}"
+            "stays: radius must be a non-negative number of meters, got {radius_m}"
         )));
     }
     if !(min_duration.is_finite() && min_duration >= 0.0) {

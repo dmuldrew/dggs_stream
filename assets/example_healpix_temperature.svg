@@ -235,7 +235,7 @@
 <text x="36.0" y="320.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">HEALPix at depth 2 (192 cells), drawn exactly;</text>
 <text x="36.0" y="337.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">the example runs depth 8 (786,432 cells of</text>
 <text x="36.0" y="354.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">about 649 km²). Shading groups cells by the</text>
-<text x="36.0" y="371.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">latitude of their centre, 30° bands here,</text>
+<text x="36.0" y="371.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">latitude of their center, 30° bands here,</text>
 <text x="36.0" y="388.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">10° in the example.</text>
 <text x="36.0" y="405.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
 <text x="36.0" y="422.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Equal areas and constant-latitude rings make</text>
@@ -751,7 +751,7 @@
 <text x="716.0" y="348.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">nearest</tspan>: the cells in a pixel share one value,</text>
 <text x="716.0" y="365.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">and a city takes whichever side it falls on.</text>
 <text x="716.0" y="382.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">bicubic</tspan>: smooth from cell to cell (it can</text>
-<text x="716.0" y="399.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">overshoot at sharp ridges). Centre assignment</text>
+<text x="716.0" y="399.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">overshoot at sharp ridges). Center assignment</text>
 <text x="716.0" y="416.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">would leave 23 of 24 cells, cities included,</text>
 <text x="716.0" y="433.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">empty.</text>
 <rect x="24" y="524" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
@@ -760,5 +760,5 @@
 <rect x="35" y="535" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
 <text x="54.0" y="539.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
 <polygon class="cell" points="324.00,546.00 314.47,540.50 314.47,529.50 324.00,524.00 333.53,529.50 333.53,540.50" fill="none" stroke="#f8fafc"/>
-<text x="344.0" y="539.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+<text x="344.0" y="539.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (color marks the cell or its role)</text>
 </svg>

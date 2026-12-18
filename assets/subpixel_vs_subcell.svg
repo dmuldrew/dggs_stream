@@ -82,7 +82,7 @@
 <text x="784.0" y="319.0" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">71</text>
 <text x="548.0" y="418.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#a78bfa">center</tspan>: count 1 · mean 62.2 · min = max · stddev 0</text>
 <text x="548.0" y="438.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#34d399">rgss</tspan>: count 1 · mean 62.2 · min 54 · max 71 · stddev 9.7</text>
-<text x="548.0" y="466.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">One cell, smaller than the pixels (values shown at their centres).</text>
+<text x="548.0" y="466.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">One cell, smaller than the pixels (values shown at their centers).</text>
 <text x="548.0" y="483.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Each sample is a position in the cell; its value is interpolated</text>
 <text x="548.0" y="500.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">from the pixels around it (<tspan fill="#fbbf24">dashed</tspan>: bilinear taps of one point).</text>
 <text x="548.0" y="517.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Weights still sum to 1, so the cell's count stays 1, but now it has</text>
@@ -94,5 +94,5 @@
 <rect x="35" y="595" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
 <text x="54.0" y="599.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
 <polygon class="cell" points="324.00,606.00 314.47,600.50 314.47,589.50 324.00,584.00 333.53,589.50 333.53,600.50" fill="none" stroke="#f8fafc"/>
-<text x="344.0" y="599.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+<text x="344.0" y="599.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (color marks the cell or its role)</text>
 </svg>

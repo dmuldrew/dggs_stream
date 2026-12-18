@@ -292,7 +292,7 @@ def main() -> None:
     # dggs_stream and Sedona (h3-java) share 64-bit cell ids, so Sedona's own H3 functions join
     # straight onto the aggregated cells.
     finest = max(resolutions)
-    print(f"Resolution-{finest} cells within ~2 km of the centre, via Sedona's ST_H3CellIDs:")
+    print(f"Resolution-{finest} cells within ~2 km of the center, via Sedona's ST_H3CellIDs:")
     sedona.sql(
         f"""
         WITH area AS (

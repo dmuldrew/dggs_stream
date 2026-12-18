@@ -270,5 +270,5 @@
 <rect x="35" y="695" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
 <text x="54.0" y="699.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
 <polygon class="cell" points="324.00,706.00 314.47,700.50 314.47,689.50 324.00,684.00 333.53,689.50 333.53,700.50" fill="none" stroke="#f8fafc"/>
-<text x="344.0" y="699.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+<text x="344.0" y="699.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (color marks the cell or its role)</text>
 </svg>

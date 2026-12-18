@@ -395,7 +395,7 @@ fn main() {
     };
     let budget = budget_mb.map_or("default (64 MiB)".to_string(), |mb| format!("{mb} MiB"));
     report.push(&format!(
-        "{side}×{side} px rasters ({mpx:.1} Mpx, {PIXEL_DEG}° pixels), centre sampling, \
+        "{side}×{side} px rasters ({mpx:.1} Mpx, {PIXEL_DEG}° pixels), center sampling, \
          aggregation budget {budget}, `decode_workers` 4. Available parallelism: {cores}. \
          Median of {reps} run(s) after one warm-up.\n\n\
          `merge %` is the serial merge's share of wall time; it includes spilling, which \
@@ -492,7 +492,7 @@ fn main() {
     report.push(&format!(
         "### Summary\n\nAt the highest worker count. `speedup` is end-to-end, \
          `kernel speedup` the parallel stage alone. Verdict: merge above 20% of wall time \
-         → parallelise, below 10% → leave serial.\n\n{summary}\n"
+         → parallelize, below 10% → leave serial.\n\n{summary}\n"
     ));
     report.finish(json_path.as_deref());
 }

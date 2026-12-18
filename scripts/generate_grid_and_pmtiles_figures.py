@@ -58,7 +58,7 @@ def cairo_tiling(
     """Generate an exact, gap-free, equal-area Cairo pentagonal tiling around ``(cx, cy)``.
 
     Each unit square holds area 1.0 split into congruent convex pentagons of area 0.5,
-    every pentagon sharing an exact edge with five neighbours.
+    every pentagon sharing an exact edge with five neighbors.
     """
     s = (math.sqrt(3.0) - 1.0) / 2.0  # ~0.366025 -> equilateral-angle symmetric Cairo pentagon
     raw: list[tuple[tuple[str, int, int], list[tuple[float, float]]]] = []
@@ -85,7 +85,7 @@ def cairo_tiling(
 
 
 def cairo_pentagon(cx: float, cy: float, scale: float) -> list[tuple[float, float]]:
-    """Single canonical north-facing Cairo pentagon centred at ``(cx, cy)``."""
+    """Single canonical north-facing Cairo pentagon centered at ``(cx, cy)``."""
     s = (math.sqrt(3.0) - 1.0) / 2.0
     raw = [(-s, 0.0), (s, 0.0), (0.5, 0.5), (0.0, 1.0 - s), (-0.5, 0.5)]
     pcx, pcy = poly_centroid(raw)
@@ -237,17 +237,17 @@ class Svg:
 
 
 def grid_nesting_neighbors() -> None:
-    """4-panel comparison of parent->child nesting and edge/corner neighbours for H3, A5, S2, HEALPix."""
+    """4-panel comparison of parent->child nesting and edge/corner neighbors for H3, A5, S2, HEALPix."""
     W, H = 1040, 580
     svg = Svg(
         W,
         H,
-        "Local parent-child nesting and edge versus corner neighbours across H3, A5, S2 and HEALPix",
+        "Local parent-child nesting and edge versus corner neighbors across H3, A5, S2 and HEALPix",
     )
 
     top, cw, ch, gap = 18, 235, 506, 20
     cards = [
-        ("H3", "APERTURE 7 · HEXAGON", CYAN, "H3 · Hexagons", "6 equidistant neighbours"),
+        ("H3", "APERTURE 7 · HEXAGON", CYAN, "H3 · Hexagons", "6 equidistant neighbors"),
         ("A5", "APERTURE 4 · PENTAGON", EMERALD, "A5 · Pentagons", "equal area · 5 edge nbrs"),
         ("S2", "APERTURE 4 · CUBE QUAD", VIOLET, "S2 · Cube quads", "Hilbert-ordered exact tree"),
         ("HEALPix", "APERTURE 4 · DIAMOND", AMBER, "HEALPix · Diamonds", "iso-latitude rings + exact"),
@@ -374,7 +374,7 @@ def grid_nesting_neighbors() -> None:
         svg.add(
             f'<rect x="{nx}" y="{ny}" width="{nw}" height="{nh}" rx="8" fill="{BG}" stroke="{EDGE}" stroke-width="1"/>'
         )
-        svg.text(nx + 10, ny + 17, "NEIGHBOURS", 9.5, MUTED, 700, mono=True)
+        svg.text(nx + 10, ny + 17, "NEIGHBORS", 9.5, MUTED, 700, mono=True)
         ncx, ncy = nx + nw / 2.0, ny + nh / 2.0 + 10.0
 
         svg.add(f'<g clip-path="url(#clipNbr{idx})">')
@@ -517,8 +517,8 @@ def grid_nesting_neighbors() -> None:
     ly = top + ch + 20
     legend = [
         (TEXT, "Parent outline (dashed = non-exact child boundary)"),
-        (CYAN, "Edge-sharing neighbours"),
-        (MUTED, "Corner-only neighbours (dashed, d = √2)"),
+        (CYAN, "Edge-sharing neighbors"),
+        (MUTED, "Corner-only neighbors (dashed, d = √2)"),
     ]
     lx = 24
     for col, lbl in legend:

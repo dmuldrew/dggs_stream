@@ -232,7 +232,7 @@ fn mosaic_scaling(sides: &[usize], reps: usize, report: &mut Report) {
     report.section(
         "Mosaic planning and ownership scaling",
         &format!(
-            "{TILE_PX}×{TILE_PX} px tiles overlapping by {OVERLAP_PX} px. `plan ms (est.)` = mosaic open minus opening the files alone; allocations include both opening and planning. Owner calls are `is_point_owned_by` at {POINTS} pixel centres sampled equally from every tile's full footprint, including non-overlap samples. Overlapping pixels can be sampled from either tile. Peak bytes are approximate, scheduling-dependent allocator accounting, not RSS."
+            "{TILE_PX}×{TILE_PX} px tiles overlapping by {OVERLAP_PX} px. `plan ms (est.)` = mosaic open minus opening the files alone; allocations include both opening and planning. Owner calls are `is_point_owned_by` at {POINTS} pixel centers sampled equally from every tile's full footprint, including non-overlap samples. Overlapping pixels can be sampled from either tile. Peak bytes are approximate, scheduling-dependent allocator accounting, not RSS."
         ),
         table,
         json!(rows),

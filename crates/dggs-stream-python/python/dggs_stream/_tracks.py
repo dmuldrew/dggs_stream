@@ -31,7 +31,7 @@ def _cell_count(grid: str, resolution: int) -> float:
 
 
 def _default_step(grid: str, resolution: int) -> float:
-    """A sample spacing, in metres, of a sixteenth of the side of a mean-area cell."""
+    """A sample spacing, in meters, of a sixteenth of the side of a mean-area cell."""
     area = 4.0 * math.pi * _EARTH_RADIUS**2 / _cell_count(grid, resolution)
     return math.sqrt(area) / 16.0
 
@@ -335,7 +335,7 @@ def track_cells(
     the track in a cell, with the time it entered and left.
 
     Consecutive fixes of a track (rows with equal `track` values, ordered by `time`) are
-    joined by the great circle between them, travelled at constant speed. Where pings are
+    joined by the great circle between them, traveled at constant speed. Where pings are
     sparse (AIS, low-rate GPS) the path crosses cells no fix lands in; this attributes
     time and distance to each of them, so "time in cell" and "transits per cell" hold
     between fixes. Sum `duration` per cell for time in cell, and count rows with
@@ -346,7 +346,7 @@ def track_cells(
       all fixes as one track.
     - `max_gap`: fixes further apart in time than this (seconds for timestamps, else the
       time column's unit) are not joined; the track restarts at the later fix.
-    - `step`: sample spacing in metres along each segment; defaults to a sixteenth of the
+    - `step`: sample spacing in meters along each segment; defaults to a sixteenth of the
       side of a mean-area cell at `resolution`. Cell changes between samples are then
       located by bisection to 1/256 of a step, so a path that only clips a cell corner
       for less than a step can miss it.
@@ -357,7 +357,7 @@ def track_cells(
 
     Returns a PyArrow Table with the `track` columns, then the grid's index column
     (`h3_index`, ...), `enter` and `exit` (timestamps keep their type, numbers come out
-    as float64), `duration` (seconds for timestamps, else the time column's unit), `distance` (metres along the path),
+    as float64), `duration` (seconds for timestamps, else the time column's unit), `distance` (meters along the path),
     `entered` (the visit began by crossing into the cell, not at the track's first fix)
     and `exited` (it ended by crossing out, not at the track's last fix); ordered by
     track and time.
@@ -378,7 +378,7 @@ def track_cells(
     if step is None:
         step = _default_step(grid, resolution)
     elif isinstance(step, bool) or not isinstance(step, numbers.Real) or not (math.isfinite(step) and step > 0):
-        raise ValueError(f"step must be a positive number of metres, got {step!r}")
+        raise ValueError(f"step must be a positive number of meters, got {step!r}")
     if max_gap is not None and (
         isinstance(max_gap, bool)
         or not isinstance(max_gap, numbers.Real)

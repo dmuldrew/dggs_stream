@@ -139,7 +139,7 @@ def _resolve_kind(
     """Whether a scan is categorical, from `kind` (or the older `categorical` flag).
 
     `kind` is `"continuous"`, `"categorical"` or `"auto"` (decided from the raster header:
-    float values or a scale/offset are continuous, a colour palette is categorical, and
+    float values or a scale/offset are continuous, a color palette is categorical, and
     other integer rasters are an error). With `kind` given, an option that only the other
     kind accepts (named in `set_options`) is an error, as in DuckDB's `raster_to_cells`.
     Without it the older rules hold: `categorical=True` or any histogram option makes the

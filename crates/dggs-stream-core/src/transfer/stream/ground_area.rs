@@ -325,7 +325,7 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
         if value.is_nan() || value.abs() >= EXACT {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "categorical ground-area overlay cannot tell class {value} from its \
-                 neighbours: class IDs must be below 2^53 in magnitude; use center assignment"
+                 neighbors: class IDs must be below 2^53 in magnitude; use center assignment"
             )));
         }
         // As the categorical overlay maps a stored value to its class.

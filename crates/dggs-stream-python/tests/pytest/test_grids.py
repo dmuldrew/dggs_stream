@@ -1,6 +1,6 @@
 """Every grid (`h3`, `a5`, `s2`, `healpix`) through the Python API: scans, Polars
 pushdown, partitions, exports and scalar helpers. Expected cells come from indexing
-each pixel centre with the scalar `lonlat_to_cell`, a path separate from the scan's."""
+each pixel center with the scalar `lonlat_to_cell`, a path separate from the scan's."""
 
 from __future__ import annotations
 
