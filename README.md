@@ -38,6 +38,11 @@ Rasters and tables don't mix: a raster is a grid of pixels in its own projection
 - **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type); the `kind` option says which, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
 - **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and Polygons](#lines-and-polygons)).
+- **Climate and weather cubes:** grids that change over time, such as daily temperature, in Zarr v2 or v3 stores or Kerchunk references, from a local disk, a web server or S3. Each time step can be kept, or the steps can be folded into one mean, minimum, maximum or sum ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)). NetCDF and GRIB files are not read directly yet.
+- **LiDAR point clouds:** COPC, LAZ and LAS files, local or over HTTP and S3. Each cell can get canopy height and the share of ground, vegetation and buildings. A COPC file can be previewed at a coarse level of detail without downloading every point ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)).
+- **Satellite swaths:** images taken along a satellite's path rather than on a map grid, such as Sentinel-5P, MODIS or VIIRS granules, as arrays or Parquet. Pixel footprints, quality masks, overlapping orbits and hourly, daily or monthly composites are handled ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)).
+
+Climate cubes, point clouds and swaths are read from Python and the command line.
 
 **Out:** a table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
 
@@ -69,7 +74,7 @@ Use it from tools you may already know. Each one runs the same engine, so the re
 - **DataFusion** or **SedonaDB**, from Rust or Python
 - **The command line**, a single program with nothing else to install
 - **Rust**, as a library inside your own program
-- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
+- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points, or **DuckDB 2.0 triggers**, which window a feed inside the database ([Stream Processors](docs/stream-processors.md))
 
 See [Engines](#engines) for what each one supports.
 
@@ -597,7 +602,7 @@ A raster rarely answers a question on its own. It has to meet other data: where 
 - **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
 
-Climate cubes in Zarr ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), lidar point clouds ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)) and satellite swaths ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)) work too ([Future Directions](#future-directions)).
+Climate cubes in Zarr ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), lidar point clouds ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)) and satellite swaths ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)) land on the same cells from Python and the command line ([What data goes in](#what-data-goes-in-what-comes-out)).
 
 ### Points, Tracks and Live Feeds
 
@@ -878,11 +883,16 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 dggs_stream started with rasters, but the idea behind it is broader. It reads data in a planned order, so it knows when a cell has seen all of its data. It can then write that cell out and free its memory, which is how it handles files far larger than memory. Any data source that can say up front roughly where each piece of it lies can work the same way. These are the directions the project could grow in.
 
 **Already working beyond rasters:**
-* **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark).
+* **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark). In DuckDB 2.0, triggers can window a live feed as it is inserted, with no stream processor ([`duckdb_triggers.py`](examples/streaming/duckdb_triggers.py)).
 * **Lines and polygons**, such as roads or census tracts, split across the cells they cross (Python and the CLI). A tract's population can be spread by area, or only onto the built-up cells a land cover raster finds.
-* **LiDAR point clouds** from COPC, LAZ and LAS files, including [canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) in Python and the CLI.
-* **Satellite swaths**, such as Sentinel-5P or MODIS, images taken along a satellite's path instead of on a regular map grid, with pixel footprints, quality masks and daily composites (Python and the CLI).
-* **Weather and climate data** in Zarr v2/v3 or Kerchunk references: grids that change over time, folded over time or kept per step (Python and the CLI). NetCDF and GRIB files are not read directly yet.
+* **LiDAR point clouds** from COPC, LAZ and LAS files, local or over HTTP and S3, including [canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) in Python and the CLI. A COPC scan skips the parts of the file outside the area or level of detail asked for.
+* **Satellite swaths**, such as Sentinel-5P, MODIS or VIIRS, images taken along a satellite's path instead of on a regular map grid, with pixel footprints, quality masks, overlapping orbits and hourly, daily or monthly composites (Python and the CLI). Cells are written out as the satellite passes them, including over the poles.
+* **Weather and climate data** in Zarr v2/v3 or Kerchunk references, local or over HTTP and S3: grids that change over time, folded over time or kept per step (Python and the CLI), including rotated-pole regional climate grids.
+
+**Next for the new inputs:**
+* NetCDF and GRIB files read directly, without first converting them to Zarr or writing Kerchunk references.
+* Climate cubes, point clouds and swaths in DuckDB and the other engines, not only Python and the command line.
+* Compaction and partitioned output for points, as rasters already have.
 
 **Making what exists easier to use:**
 * The same features in every engine. Some work today only in Python or only in DuckDB.
