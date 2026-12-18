@@ -773,7 +773,7 @@ fn a5_cells_in_bbox_covers_wide_thin_strip() {
 
 #[test]
 fn polar_cells_honour_the_bbox_in_direct_overlay() {
-    // The cell holding the pole is assigned whole pixels by centre. A bbox must
+    // The cell holding the pole is assigned whole pixels by center. A bbox must
     // still drop the pixels outside it, as it does for every other cell.
     let (west, north, step) = (-10.0, 90.0, 0.05);
     let value = |c: u32, r: u32| (1 + (7 * c + 3 * r) % 41) as f32;
@@ -990,7 +990,7 @@ fn deferred_samples_at_a_shared_file_edge_come_from_the_file_with_a_pixel_there(
                 .unwrap()
                 .map(|(tile, c, r)| (tile.tile_idx, c, r))
         };
-        // The edge point is column 0 of the east file, from either centre tile.
+        // The edge point is column 0 of the east file, from either center tile.
         let (idx, col, row) = owner(0, None, 1.0).unwrap();
         assert_eq!((idx, col), (1, 0.0), "{rule:?}");
         assert!((row - 2.0).abs() < 1e-9);
@@ -1378,7 +1378,7 @@ fn wrapped_windows_hold_only_the_chunks_the_planner_counts() {
 /// at their sample size, several bands at the widened `f64` size), and the scan's
 /// cells match the default budget's.
 /// With no interpolation margin and one chunk row in the decode budget, nearest-
-/// neighbour blocks stop at chunk-row boundaries as overlay blocks do: a block across
+/// neighbor blocks stop at chunk-row boundaries as overlay blocks do: a block across
 /// one would hold two chunk rows and fall back from prefetch.
 #[test]
 fn nearest_blocks_stay_within_one_chunk_row_on_a_one_row_budget() {
@@ -2101,7 +2101,7 @@ fn pre_349_cells_in_bbox(
             if e - w < 1e-12 || north - south < 1e-12 {
                 continue;
             }
-            // A cell that holds the whole rectangle has neither its centre nor an edge
+            // A cell that holds the whole rectangle has neither its center nor an edge
             // crossing in it, so the fill can miss it; the rectangle's corners are in it.
             if mode == ContainmentMode::Covers {
                 for (lon, lat) in [(w, south), (e, south), (e, north), (w, north)] {
@@ -2159,7 +2159,7 @@ fn pre_349_cells_in_bbox(
 
 /// The candidate cells of #349's sliced, parallel fill equal the pre-#349 fill on
 /// random boxes for every grid and both modes, including antimeridian boxes, H3's
-/// +-85 deg switch-over and boxes whose slice seams fall on HEALPix cell centres.
+/// +-85 deg switch-over and boxes whose slice seams fall on HEALPix cell centers.
 #[test]
 fn sliced_parallel_cell_fill_matches_pre_349_fill() {
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -2175,7 +2175,7 @@ fn sliced_parallel_cell_fill_matches_pre_349_fill() {
     let mut compared = 0;
     for grid in GridKind::ALL {
         for _ in 0..40 {
-            // Cells a few hundred metres to tens of km across; boxes 1..~60k cells.
+            // Cells a few hundred meters to tens of km across; boxes 1..~60k cells.
             let res = (0..=grid.max_resolution())
                 .find(|&r| grid.spec().max_cell_diameter_km(r) <= 2.0 + 40.0 * rnd())
                 .unwrap();
@@ -2250,7 +2250,7 @@ fn sliced_parallel_cell_fill_matches_pre_349_fill() {
                 }
             }
         }
-        // HEALPix/S2 centres on 11.25 deg meridians: a whole-world-wide band sliced 32 ways.
+        // HEALPix/S2 centers on 11.25 deg meridians: a whole-world-wide band sliced 32 ways.
         for res in [3u8, 5] {
             let bbox = [
                 -180.0,

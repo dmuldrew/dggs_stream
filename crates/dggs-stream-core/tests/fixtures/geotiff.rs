@@ -497,7 +497,7 @@ pub fn corrupt_strip_geotiff() -> NamedTempFile {
 pub enum Crs {
     /// EPSG:4326 with the origin (upper-left corner) in degrees.
     Geographic { lon: f64, lat: f64, pixel_deg: f64 },
-    /// EPSG:32610 (UTM 10N) with the origin in metres.
+    /// EPSG:32610 (UTM 10N) with the origin in meters.
     Utm10n {
         easting: f64,
         northing: f64,

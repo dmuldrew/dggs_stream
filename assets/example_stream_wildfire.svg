@@ -173,7 +173,7 @@
 <text x="36.0" y="360.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">270 m hazard pixels under resolution-9 hexagons</text>
 <text x="36.0" y="377.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">of 0.105 km² (about 1.4 pixels each), to scale.</text>
 <text x="36.0" y="394.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#38bdf8">━</tspan> 4 of 53 hexagons where whole pixels</text>
-<text x="36.0" y="411.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">   counted by centre miss: 2 get no pixel,</text>
+<text x="36.0" y="411.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">   counted by center miss: 2 get no pixel,</text>
 <text x="36.0" y="428.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">   2 a high-hazard share off by over 0.25.</text>
 <text x="36.0" y="445.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Overlay gives each hexagon every class's exact</text>
 <text x="36.0" y="462.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">area share; high_hazard (high + very high) is</text>
@@ -441,5 +441,5 @@
 <rect x="35" y="555" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
 <text x="54.0" y="559.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
 <polygon class="cell" points="324.00,566.00 314.47,560.50 314.47,549.50 324.00,544.00 333.53,549.50 333.53,560.50" fill="none" stroke="#f8fafc"/>
-<text x="344.0" y="559.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+<text x="344.0" y="559.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (color marks the cell or its role)</text>
 </svg>

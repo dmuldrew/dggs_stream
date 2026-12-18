@@ -4,24 +4,112 @@
 
 The README's [worked example](../README.md#raster-meets-table-a-worked-example) joins a land
 cover raster to census tracts in DuckDB on H3. Every engine can also index pixels onto A5, S2
-and HEALPix, and each grid is good at something different. The four examples below each pair a
-real question with the engine and grid that suit it, and each joins a raster to vector or tabular
+and HEALPix, and each grid is good at something different. The first example carries the
+README's example from census tracts down to single homes. The other four each pair a real
+question with the engine and grid that suit it, and each joins a raster to vector or tabular
 data, either on a shared cell id or on cell shapes. Each one also uses a different
 [transfer mode](transfer-modes.md), the setting that decides how pixels become cells, or `EvictionKey::Scanline` for polar satellite swaths.
 
 | Question | Engine | Grid | What the grid brings | Transfer / Scan mode |
 | :--- | :--- | :--- | :--- | :--- |
-| [Wetland loss inside vs. outside protected areas](#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
-| [Flooded area at parcels and roads](#2-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
-| [Snowpack per sub-basin, rolled up to the basin](#3-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
-| [Land temperature by latitude band and by city](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
-| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](#5-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | Equal-stride hexagons joining Level-2 swaths straight to downwind emission inventories | `EvictionKey::Scanline` with 4-corner footprint polygons, `qa_min`, `OverlapRule`, and UTC daily composites |
+| [Canopy around each home](#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 | Fine hexagons, a third of a pixel, that fill a 100 m circle | Categorical `overlay` on cells smaller than a pixel |
+| [Wetland loss inside vs. outside protected areas](#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
+| [Flooded area at parcels and roads](#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
+| [Snowpack per sub-basin, rolled up to the basin](#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
+| [Land temperature by latitude band and by city](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
+| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](#6-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | Equal-stride hexagons joining Level-2 swaths straight to downwind emission inventories | `EvictionKey::Scanline` with 4-corner footprint polygons, `qa_min`, `OverlapRule`, and UTC daily composites |
 
 Without a shared spatial index, each of these needs a GIS overlay: reprojecting rasters, clipping
 polygons, rasterizing geometries and managing gigabytes of scratch files. With dggs_stream, the
 raster becomes a table of cells and the rest is a join.
 
-## 1. Wetland loss inside vs. outside protected areas — Polars on A5
+## 1. Canopy around each home — DuckDB on H3 (continued)
+
+**The question**: *How much tree canopy lies within 100 m of each home in the low-income, densely
+populated tracts?*
+
+**Data**: the NLCD land cover raster and census tracts from the README's
+[worked example](../README.md#raster-meets-table-a-worked-example), plus building footprints from
+Overture Maps. Step 5 reuses the `census_tracts_h3` table from that example's step 2.
+
+A tract average hides differences from street to street. With building footprints from Overture
+Maps, the question becomes *how much tree canopy lies within 100 m of each home?* Each home gets
+a 100 m circle filled with small hexagons (about 20 m across, a third of an NLCD pixel), roughly
+a hundred per home, and is scored on those rather than on its tract's average.
+
+![Two stacked panels of the README's made-up city. Step 4: 30 m pixels under resolution-12 hexagons a third of their size, shaded by forest share from overlay; only 16 of 56 hexagons hold a pixel center, so center assignment would drop the rest. Steps 5–7: a home's 100 m buffer filled with the 102 resolution-12 hexagons whose centers lie inside it; the mean of their forest shares, 0.20, is the canopy near that home.](../assets/example_h3_canopy.svg)
+
+```sql
+-- Overture is read straight from S3: INSTALL httpfs; LOAD httpfs; SET s3_region = 'us-west-2';
+
+-- 4. Forest share of every resolution-12 hexagon (about 307 m², a third of an NLCD pixel).
+--    transfer := 'overlay' splits each pixel across the hexagons it overlaps, so every
+--    hexagon gets the exact share of its area in each class, even with no pixel center
+--    inside it. In the long layout each class in a hexagon is its own row; summing over
+--    all of them keeps hexagons with no forest (0).
+CREATE TABLE forest_h3 AS
+SELECT h3_index,
+       sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
+                THEN fraction ELSE 0 END) AS forest_share
+FROM raster_to_cells(
+    'nlcd_landcover_2021.tif', resolution := 12, kind := 'categorical', format := 'long',
+    transfer := 'overlay',
+    bbox := '-90.32,38.53,-90.12,38.77'          -- the city's bounding box
+)
+GROUP BY h3_index;
+
+-- 5. Homes in the low-income, dense tracts, from Overture's buildings theme
+CREATE TABLE homes AS
+SELECT b.id, t.tract_name, b.geometry
+FROM read_parquet(
+    's3://overturemaps-us-west-2/release/<release>/theme=buildings/type=building/*',
+    hive_partitioning = true) AS b
+JOIN ST_Read('census_tracts.geojson') AS t
+  ON ST_Contains(t.geom, ST_Centroid(b.geometry))
+WHERE t.tract_name IN (SELECT tract_name FROM census_tracts_h3
+                       WHERE median_income < 45000 AND pop_density_per_sqkm > 3000)
+  AND b.subtype = 'residential'                   -- many buildings have no subtype yet
+  AND b.bbox.xmin > -90.32 AND b.bbox.xmax < -90.12
+  AND b.bbox.ymin >  38.53 AND b.bbox.ymax <  38.77;
+
+-- 6. Each home's neighborhood: buffer 100 m in meters (EPSG:5070), back to lon/lat, then
+--    every resolution-12 hexagon whose center is inside the buffer. 'contains_centroid'
+--    (the default) lets edge hexagons fall in or out, so the errors roughly cancel;
+--    'covers' would keep every hexagon the buffer touches and overshoot 100 m.
+CREATE TABLE home_hexes AS
+SELECT id, tract_name,
+       unnest(h3_polygon_to_cells(ST_AsWKB(ST_Transform(
+           ST_Buffer(ST_Transform(geometry, 'EPSG:4326', 'EPSG:5070', always_xy := true), 100),
+           'EPSG:5070', 'EPSG:4326', always_xy := true)), 12, 'contains_centroid')) AS h3_index
+FROM homes;
+
+-- 7. Canopy near each home, then per tract. With overlay every hexagon over the raster
+--    has a row, so the inner join loses nothing inside the city.
+WITH per_home AS (
+    SELECT h.id, h.tract_name, avg(f.forest_share) AS canopy_near_home
+    FROM home_hexes AS h
+    JOIN forest_h3 AS f USING (h3_index)
+    GROUP BY h.id, h.tract_name
+)
+SELECT tract_name,
+       count(*)                                           AS homes,
+       round(avg(canopy_near_home), 3)                    AS avg_canopy_near_home,
+       round(avg((canopy_near_home < 0.10)::INTEGER), 2)  AS share_of_homes_under_10pct
+FROM per_home
+GROUP BY tract_name
+ORDER BY avg_canopy_near_home;
+```
+
+Hexagons this much smaller than the pixels only work because of the transfer mode. Assigning
+pixels by their centers would leave two of every three hexagons empty; `overlay` gives each one
+its exact share of every land cover class. Neighboring H3 hexagons are almost the same size, so
+the plain averages in step 7 are effectively area-weighted.
+
+For a more direct measure, NLCD's [Tree Canopy Cover](https://www.mrlc.gov/data) product gives
+the percentage of canopy in each pixel: scan it with `raster_to_cells` and use `mean` in place of
+`forest_share`.
+
+## 2. Wetland loss inside vs. outside protected areas — Polars on A5
 
 **The question**: *How much wetland did coastal Louisiana lose between 2001 and 2021, and did
 strictly protected land lose less?*
@@ -30,19 +118,19 @@ strictly protected land lose less?*
 database.
 
 **Why A5**: every A5 cell at a resolution has the same area. A cell straddling a protected-area
-boundary goes wholly to one side, by its centre, and because every cell is the same size those
-whole-cell assignments don't favour either side the way small and large H3 cells would (H3 cell
+boundary goes wholly to one side, by its center, and because every cell is the same size those
+whole-cell assignments don't favor either side the way small and large H3 cells would (H3 cell
 area varies by location). Per-cell results are comparable for the same reason: a map of wetland
 lost per cell is a density map. The areas themselves come from pixel counts: NLCD is in an
 equal-area projection (EPSG:5070), so every pixel covers exactly 900 m².
 
-**Why categorical overlay**: with the default centre assignment, a pixel on a cell's edge counts
+**Why categorical overlay**: with the default center assignment, a pixel on a cell's edge counts
 wholly for one cell, so each cell's wetland area is off by up to a ring of pixels. With
 `transfer="overlay"`, a pixel 40% inside a cell adds 0.4 of a pixel to that cell's count, so
 every cell's wetland area is exact. At about 140 pixels per cell, `transfer="auto"` would pick
 overlay too.
 
-![Three panels drawn to scale, 30 m pixels under equal-area pentagonal cells of 0.127 km², about 141 pixels each (a Cairo tiling standing in for A5's pentagons). Left: wetland in 2001, with each cell's wetland area in km², edge pixels counted by the share inside. Middle: wetland kept and lost by 2021, with each cell's lost area as a share of its 0.127 km², a fair density map because every cell has the same area. Right: cells whose centre lies inside a protected area are grouped apart from the rest; in this made-up landscape, protected cells lose 3% of their wetland and the rest 36%.](../assets/example_a5_wetland.svg)
+![Three panels drawn to scale, 30 m pixels under equal-area pentagonal cells of 0.127 km², about 141 pixels each (a Cairo tiling standing in for A5's pentagons). Left: wetland in 2001, with each cell's wetland area in km², edge pixels counted by the share inside. Middle: wetland kept and lost by 2021, with each cell's lost area as a share of its 0.127 km², a fair density map because every cell has the same area. Right: cells whose center lies inside a protected area are grouped apart from the rest; in this made-up landscape, protected cells lose 3% of their wetland and the rest 36%.](../assets/example_a5_wetland.svg)
 
 ```python
 # pip install "./crates/dggs-stream-python[polars]" geopandas
@@ -81,7 +169,7 @@ wetland = (
 
 # 2. Polyfill strictly protected areas (GAP status 1 and 2) into the same A5 cells.
 #    The default containment, 'contains_centroid', gives a cell to a polygon only if the cell's
-#    centre is inside it; unique() drops cells shared by overlapping designations.
+#    center is inside it; unique() drops cells shared by overlapping designations.
 padus = gpd.read_file(
     "PADUS4_1Geodatabase.gdb", layer="PADUS4_1Fee",
     bbox=gpd.GeoSeries([shapely.box(*BBOX)], crs=4326),
@@ -117,16 +205,16 @@ of the raster is read. For a map, `(wet_2001_km2 - wet_2021_km2) / CELL_KM2` is 
 cell's ground that stopped being wetland; it compares fairly across cells only because they all
 have the same area. Pixel counts are areas here only because every NLCD pixel covers the same
 900 m². On a continuous lon/lat raster, whose pixels shrink toward the poles,
-`ground_area=True` weights by true m² instead ([example 4](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix));
+`ground_area=True` weights by true m² instead ([example 5](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix));
 categorical scans are weighted by pixel. See the
 [Python scan parameters](engines/python-polars.md#scan-parameters).
 
-## 2. Flooded area at parcels and roads — DuckDB on H3
+## 3. Flooded area at parcels and roads — DuckDB on H3
 
 **The question**: *In a 100-year flood in Houston, which parcels take on more than 30 cm of water,
-how much of their ground is under water, and how many kilometres of road become impassable?*
+how much of their ground is under water, and how many kilometers of road become impassable?*
 
-**Data**: a 100-year flood depth GeoTIFF (3 m pixels in a projected CRS, depth in metres, NoData
+**Data**: a 100-year flood depth GeoTIFF (3 m pixels in a projected CRS, depth in meters, NoData
 where the ground stays dry), a county parcel GeoParquet file, and Overture Maps road segments read
 directly from S3.
 
@@ -136,12 +224,12 @@ other datasets you might join later are most likely to be indexed on already.
 **Why `transfer := 'auto'`**: a hexagon holds about 240 of these 3 m pixels, so `auto` picks
 weighted `overlay`. Each hexagon then gets every pixel it overlaps, split at its edges by area:
 `count` becomes the wet area in pixels, exact to a fraction of a pixel, and `max` sees a deep
-pixel even when its centre lies in the next hexagon. Because dry ground is NoData, `count × 9 m²`
+pixel even when its center lies in the next hexagon. Because dry ground is NoData, `count × 9 m²`
 is the flooded area of each hexagon. Fed a 30 m flood model, the same call would still pick
 `overlay` (about 2.4 pixels per hexagon), and at resolution 13, with cells finer than the
 pixels, `interpolate`.
 
-![Three panels drawn to scale, 3 m flood pixels under resolution-11 hexagons of about 2,150 m². Left: hexagons whose deepest water reaches 0.3 m are kept; one is kept only because overlay counts edge pixels centred in the next hexagon, where its water reaches 0.345 m against 0.297 m by centres alone. Middle: three parcels, polyfilled with covers, join the kept hexagons on h3_index, and each takes the deepest 90th-percentile depth among them; a 240 m² parcel smaller than a hexagon still gets cells. Right: roads are intersected with the kept hexagons, giving 78 m of an arterial and 66 m of a residential street impassable; since hexagons don't overlap, no length counts twice.](../assets/example_h3_flood.svg)
+![Three panels drawn to scale, 3 m flood pixels under resolution-11 hexagons of about 2,150 m². Left: hexagons whose deepest water reaches 0.3 m are kept; one is kept only because overlay counts edge pixels centered in the next hexagon, where its water reaches 0.345 m against 0.297 m by centers alone. Middle: three parcels, polyfilled with covers, join the kept hexagons on h3_index, and each takes the deepest 90th-percentile depth among them; a 240 m² parcel smaller than a hexagon still gets cells. Right: roads are intersected with the kept hexagons, giving 78 m of an arterial and 66 m of a residential street impassable; since hexagons don't overlap, no length counts twice.](../assets/example_h3_flood.svg)
 
 ```sql
 INSTALL spatial; LOAD spatial;
@@ -154,8 +242,8 @@ CREATE TABLE flood_h3 AS
 SELECT h3_index, max AS max_depth_m, p90 AS p90_depth_m,
        count * 9 AS flooded_m2,         -- overlapped wet area in 3 m x 3 m pixels
        geom
-FROM h3_raster_continuous_aggregate(
-    'flood_depth_100yr.tif', resolution := 11,
+FROM raster_to_cells(
+    'flood_depth_100yr.tif', resolution := 11,  -- grid := 'h3' and kind := 'continuous' by default
     transfer := 'auto',                 -- ~240 pixels per hexagon: area-weighted overlay
     quantiles := 'p90',                 -- streaming 90th percentile per hexagon
     geom := true,                       -- native GEOMETRY column for the road join
@@ -182,7 +270,7 @@ WHERE subtype = 'road'
   AND bbox.ymax >  29.52 AND bbox.ymin <  30.11;
 
 -- 4a. Flooded parcels: an integer hash join on the shared H3 index. A parcel can span several
---     hexagons and a hexagon several parcels, so depth is summarised per parcel, and flooded
+--     hexagons and a hexagon several parcels, so depth is summarized per parcel, and flooded
 --     ground per land use from distinct hexagons, so no hexagon counts twice in one land use.
 WITH parcel_flood AS (
     SELECT p.parcel_id, p.land_use, p.assessed_value, f.h3_index, f.p90_depth_m, f.flooded_m2
@@ -236,7 +324,7 @@ To keep only hexagons that are mostly under water, add `valid_coverage_threshold
 NoData pixels count against a hexagon's coverage, so the filter keeps hexagons at least half
 flooded.
 
-## 3. Snowpack per sub-basin, rolled up to the basin — SedonaDB on S2
+## 4. Snowpack per sub-basin, rolled up to the basin — SedonaDB on S2
 
 **The question**: *On April 1, how much snow water does each sub-basin of the Colorado Headwaters
 hold, and how much does the basin hold as a whole?*
@@ -249,15 +337,15 @@ to coarse cells with no gaps or overlaps. Each cell is also given to exactly one
 sub-basins add up to the basin.
 
 **Why `transfer="overlay"`**: a level-13 cell holds only about two SNODAS pixels (30 arc-seconds,
-about 0.66 km² here). With centre assignment that is one, two or three whole pixels depending on
-where the centres fall, and a pixel on the edge counts wholly for one side. Overlay splits every
+about 0.66 km² here). With center assignment that is one, two or three whole pixels depending on
+where the centers fall, and a pixel on the edge counts wholly for one side. Overlay splits every
 edge pixel by area, so each cell's `mean` is the true area-weighted mean and its `count` the
 overlapped area in pixels. Because S2 children tile their parent and each pixel's shares add up
 to the whole pixel, the level-9 roll-up in step 4 is the same weighted mean a direct level-9
 overlay would give. (`transfer="auto"` picks overlay here too; it is spelled out because the
 roll-up depends on it.)
 
-![Three panels. Left: level-13 cells touching the basin's box are scanned; level-9 parents wholly inside the box have all 256 children, so their mean equals a direct level-9 overlay, while parents cut by the box are left out. Middle: each level-13 cell joins the one sub-basin holding its centre, so the sub-basins' cell counts add up to the basin's. Right: cells whose minimum snow water is above zero are all snow and give a lower bound on snow cover; cells whose maximum is above zero include every snowy pixel and give an upper bound.](../assets/example_s2_snowpack.svg)
+![Three panels. Left: level-13 cells touching the basin's box are scanned; level-9 parents wholly inside the box have all 256 children, so their mean equals a direct level-9 overlay, while parents cut by the box are left out. Middle: each level-13 cell joins the one sub-basin holding its center, so the sub-basins' cell counts add up to the basin's. Right: cells whose minimum snow water is above zero are all snow and give a lower bound on snow cover; cells whose maximum is above zero include every snowy pixel and give an upper bound.](../assets/example_s2_snowpack.svg)
 
 ```python
 # Build the bindings: cd crates/dggs-stream-sedona/python && maturin develop --release
@@ -291,7 +379,7 @@ sd.sql(f"""
     WHERE ST_Intersects(wkb, ST_SetSRID(ST_GeomFromWKT('{basin_box}'), 4326))
 """).to_view("swe_cells")
 
-# 3. Each cell goes to the one sub-basin that holds its centre. GROUPING SETS gives one row per
+# 3. Each cell goes to the one sub-basin that holds its center. GROUPING SETS gives one row per
 #    sub-basin plus one per basin (HUC6 = the first six digits of HUC8), with no grand total.
 #    A cell's mean can't say how many of its pixels have snow, so snow cover is bracketed:
 #    pixels in cells whose minimum SWE is above 0 are all snow-covered (a lower bound), and
@@ -341,11 +429,11 @@ raster, so each cell's `area_weighted_sum` is its SWE integrated over true groun
 mm × m², and `area_weighted_sum / 1e12` is km³ of water. To check SNODAS against SNOTEL station
 readings, go the other way: `transfer="interpolate"` at a level far finer than the pixels (level
 16, about 0.02 km², with a small `bbox`) gives a bilinear SWE at each station's cell, as
-[example 4](#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) does for cities.
+[example 5](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) does for cities.
 To join on cell ids instead, as DuckDB and Polars do, see [DataFusion &
 SedonaDB](engines/datafusion.md#from-sedonadbs-python-api).
 
-## 4. Land temperature by latitude band and by city — CLI on HEALPix
+## 5. Land temperature by latitude band and by city — CLI on HEALPix
 
 **The question**: *How does average land temperature change from pole to pole, how much land
 lies in each latitude band, and what is the mean temperature at each Alpine city?*
@@ -366,7 +454,7 @@ m². Summed over a band, they give the band's land area and its area-weighted me
 exactly, coastal cells included.
 
 **Why `-r auto`**: it picks the resolution whose cells are closest in area to a pixel at the
-raster's centre: depth 8 here (786,432 cells of about 649 km²), without looking up either
+raster's center: depth 8 here (786,432 cells of about 649 km²), without looking up either
 number.
 
 ![Three panels. Left: HEALPix at depth 2 drawn exactly, every cell the same area and arranged in rings of constant latitude, shaded by latitude band. Middle: a coastal cell that is 80% land over land and NoData ocean pixels, so its retained area is about 522 of its 649 km². Right: cells at depth 11, 24 per 10-arc-minute pixel, valued by nearest, where every cell in a pixel shares one value, and by bicubic, which varies smoothly; a city just inside a pixel edge reads 10.0 °C nearest and 8.5 °C bicubic.](../assets/example_healpix_temperature.svg)
@@ -381,7 +469,7 @@ dggs-stream-cli jsonl wc2.1_10m_bio_1.tif --grid healpix -r auto \
 # 2. The same raster as a web map: one PMTiles archive, zooming from depth 4 to depth 8
 dggs-stream-cli pmtiles wc2.1_10m_bio_1.tif --grid healpix -r 4,5,6,7,8 -o bio1_healpix.pmtiles
 
-# 3. Summarise by 10° band in DuckDB; healpix_to_lat comes from the dggs_stream extension.
+# 3. Summarize by 10° band in DuckDB; healpix_to_lat comes from the dggs_stream extension.
 #    (Installed from a custom repository? Use LOAD dggs_stream FROM <repository> instead.)
 duckdb -c "
 LOAD dggs_stream;
@@ -393,7 +481,7 @@ GROUP BY ALL
 ORDER BY band_south_deg DESC"
 
 # 4. City-scale cells over the Alps: the third depth finer than a pixel (depth 11, about
-#    10 km², 1/24 of a pixel here; `auto` is depth 8, just over a pixel). Too fine for centre assignment, so interpolate, once per kernel.
+#    10 km², 1/24 of a pixel here; `auto` is depth 8, just over a pixel). Too fine for center assignment, so interpolate, once per kernel.
 for kernel in nearest bicubic; do
   dggs-stream-cli jsonl wc2.1_10m_bio_1.tif --grid healpix -r auto+3 --bbox 5,43,17,49 \
       --transfer interpolate --interpolation $kernel \
@@ -433,12 +521,12 @@ centroid latitude lies within a fraction of a cell (about 0.2°) of its ring's, 
 10° bands; a cell straddling a band's edge counts wholly in one band.
 
 **Why interpolate for the cities**: a 10′ pixel is about 13 × 18 km at the Alps' latitude, far
-larger than a city's cell at depth 11. With centre assignment, about 23 of every 24 depth-11
-cells would hold no pixel centre and be missing, cities included. `interpolate` gives every cell
-whose centre lies on the raster one value, read at that centre:
+larger than a city's cell at depth 11. With center assignment, about 23 of every 24 depth-11
+cells would hold no pixel center and be missing, cities included. `interpolate` gives every cell
+whose center lies on the raster one value, read at that center:
 
-- `nearest` returns the value of the pixel holding the centre, so the two dozen cells in a pixel
-  share one value and a city near a pixel edge takes whichever side its centre falls on. It is
+- `nearest` returns the value of the pixel holding the center, so the two dozen cells in a pixel
+  share one value and a city near a pixel edge takes whichever side its center falls on. It is
   the only kernel for categorical rasters.
 - `bicubic` fits a smooth surface through the 4 × 4 surrounding pixels, so the value changes
   continuously from cell to cell, and the `difference` column shows how much the nearest pixel
@@ -446,17 +534,17 @@ whose centre lies on the raster one value, read at that centre:
 - `bilinear`, the default and what `--transfer auto` picks here, never overshoots;
   `lanczos` is the sharpest and rings most.
 
-On the coast, ocean pixels are NoData: `bilinear` leaves them out and renormalises the rest, and
+On the coast, ocean pixels are NoData: `bilinear` leaves them out and renormalizes the rest, and
 `bicubic` and `lanczos` fall back to `bilinear` when any tap is NoData, so a harbour city still
-gets a value. `nearest` has no such fallback: a city whose cell centre falls on an ocean pixel
+gets a value. `nearest` has no such fallback: a city whose cell center falls on an ocean pixel
 gets no `nearest` row, so step 5 uses outer joins, keeps such cities with an empty `nearest_c`,
 and lists them first. Interpolation smooths between pixels but adds no detail finer than them. A valley
-city still gets the average of its 18 km neighbourhood, mountains included; for that you need a
+city still gets the average of its 18 km neighborhood, mountains included; for that you need a
 finer raster or a lapse-rate correction from a DEM.
 
 ---
 
-## 5. Sentinel-5P NO2 composites and MODIS bow-tie overlap — Python and CLI on H3
+## 6. Sentinel-5P NO2 composites and MODIS bow-tie overlap — Python and CLI on H3
 
 **The question**: *Across two polar-crossing TROPOMI / Sentinel-5P orbits (ascending over Europe to
 88°N, turning over the Arctic, and descending across the ±180° antimeridian), what is the daily

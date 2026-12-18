@@ -13,8 +13,8 @@ mode in depth; in short:
 | Mode | What a cell gets | When to use it |
 | :--- | :--- | :--- |
 | `auto` (default) | One of the three below, chosen from the cell-to-pixel area ratio and the other options | General use (`interpolate` below 1:1, `overlay` from 1:1 up, `assign_centers` where needed) |
-| `assign_centers` | Every pixel whose centre it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells ~1–16× pixel size where speed beats edges, or when using `formula` / count histograms |
-| `interpolate` | The value interpolated at its centre (`interpolation`: `nearest`, `bilinear`, `bicubic`, `lanczos`), or across sub-cell [`sampling`](super-sampling.md) points inside the cell | Cells finer than or comparable to the pixels; sub-cell sampling adds intra-cell spread |
+| `assign_centers` | Every pixel whose center it holds (or sub-pixel samples, see [Super-Sampling](super-sampling.md)) | Cells ~1–16× pixel size where speed beats edges, or when using `formula` / count histograms |
+| `interpolate` | The value interpolated at its center (`interpolation`: `nearest`, `bilinear`, `bicubic`, `lanczos`), or across sub-cell [`sampling`](super-sampling.md) points inside the cell | Cells finer than or comparable to the pixels; sub-cell sampling adds intra-cell spread |
 | `overlay` | Every pixel it overlaps, weighted by the fraction it covers | Many pixels per cell, exact edges, conserved totals |
 
 The [overlay modes](transfer-modes.md#the-overlay-modes) refine `overlay`:
@@ -40,7 +40,7 @@ A `HistogramSpec` adds a per-cell histogram to a categorical scan. It has three 
 | :--- | :--- |
 | Classes (`histogram`) | `values`: one class per pixel value. `N:min:max`: N equal bins. `e0,e1,...`: explicit, ascending bin edges (for continuous rasters) |
 | Weight (`histogram_weight`) | `count` (the default), or `area`: each pixel's overlapped area, in pixels. `area` runs the weighted `overlay` mode and refuses `overlay_weighted=false` |
-| Normalisation (`histogram_normalize`) | `none` (the default), `fraction` (weights sum to 1), or `density` (bins only: weights divided by the bin width, so they integrate to 1) |
+| Normalization (`histogram_normalize`) | `none` (the default), `fraction` (weights sum to 1), or `density` (bins only: weights divided by the bin width, so they integrate to 1) |
 
 How values are binned:
 - Calibrated values (scale and offset applied) are binned.
@@ -109,7 +109,7 @@ An opt-in record of where a scan's time went. It works in release builds, and a 
 a profile takes no clock readings for it.
 
 - **Phases.** `fetch`, `tiff_decode`, `kernel`, `horizon` (with `spill`), `stall` and
-  `serialize` (Parquet and PMTiles writes). On the pixel-centre path, `kernel` is split into
+  `serialize` (Parquet and PMTiles writes). On the pixel-center path, `kernel` is split into
   `crs_transform`, `grid_index` and `accumulate`; that split is a sampled estimate.
 - **Times.** Wall time is summed over worker threads. CPU time is reported where the platform
   has per-thread clocks (Unix).

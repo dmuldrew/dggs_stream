@@ -641,7 +641,7 @@ fn test_s2_and_healpix_continuous_table_scans_and_cell_filters() {
         assert!(rows.len() > 1, "{grid}");
         let pixels: f64 = rows.iter().map(|r| r.1).sum();
         assert!((pixels - 1024.0).abs() < 1e-6, "{grid}");
-        // Every pixel centre's cell is present.
+        // Every pixel center's cell is present.
         for (col, row) in [(0.5, 0.5), (15.5, 20.5), (31.5, 31.5)] {
             let cell = grid
                 .cell_at(37.80 - row * 0.001, -122.45 + col * 0.001, 14)

@@ -165,7 +165,7 @@ fn bounds_meeting_window(
     };
     bounds
         .filter(|&[w, s, east, n]| {
-            // The extent's longitudes are offsets from its centre. Either extent may sit on
+            // The extent's longitudes are offsets from its center. Either extent may sit on
             // another longitude branch.
             let (west, east_lon) = (e.centre_lon + e.west, e.centre_lon + e.east);
             e.south <= n
@@ -1174,7 +1174,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let width = i64::from(window.width());
         let rows = (i64::from(block.rows.start), i64::from(block.rows.end));
         let band_width = window.width() as usize;
-        // Cells this large are assigned whole pixels by centre (see below).
+        // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         let cells = if coarse {
             Vec::new()
@@ -1228,7 +1228,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let mut cell_ends = Vec::new();
         let longitude_bounds = periodic_longitude_bounds(tile);
         let mut failures = 0;
-        // The cell holding each pixel centre of the block, built when first needed.
+        // The cell holding each pixel center of the block, built when first needed.
         let mut pixel_cells: Option<Vec<Option<u64>>> = None;
         let owners_of_block = || {
             let mut owners = Vec::with_capacity(band_width * block.rows.len());
@@ -1287,7 +1287,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 && !mean_filtered
                 && histogram_bins.is_none()
                 && (!A::CATEGORICAL || remapper.is_none());
-            // Whether a pixel centre lies in the bbox and, in a mosaic, this tile.
+            // Whether a pixel center lies in the bbox and, in a mosaic, this tile.
             let pixel_selected = |offset: usize| {
                 let col = (clipped_c0 + offset) as f64;
                 let (x, y) = gt.pixel_to_coord(col + 0.5, row as f64 + 0.5);
@@ -1299,7 +1299,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     })
             };
             // The direct parallel path keeps no cache (its polygon spans select pixels
-            // themselves), but this centre-assignment fallback must still filter.
+            // themselves), but this center-assignment fallback must still filter.
             let filtered = bbox_filter.is_some() || several_tiles;
             let is_selected = |offset: usize| match selected.as_ref() {
                 Some(cache) => {
@@ -1630,7 +1630,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Time the fused serial clip/accumulate work, pausing the caller's clock
         // during parallel batches whose worker clocks are summed separately.
         let profile = self.profile.as_deref();
-        // Coarse cells are exactly those holding a pixel centre.
+        // Coarse cells are exactly those holding a pixel center.
         let cells = if coarse {
             let timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
             let owners = owners_of_block();
@@ -1719,7 +1719,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             } else if coarse || self.grid.interior_pole(cell).is_some() {
                 // A cell holding a pole has no polygon in a lon/lat raster, and the edges
                 // of a very large cell are far from straight in pixel space: such a cell
-                // takes the pixels whose centres it holds.
+                // takes the pixels whose centers it holds.
                 end_row = i64::from(tile.reader.metadata.height);
                 let owners = pixel_cells.get_or_insert_with(&owners_of_block);
                 for (pixel, owner) in owners.iter().enumerate() {

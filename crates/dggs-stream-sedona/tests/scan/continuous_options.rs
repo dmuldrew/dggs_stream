@@ -76,7 +76,7 @@ fn rgba_tif(width: u32, height: u32) -> NamedTempFile {
 
 #[test]
 fn with_nodata_drops_matching_pixels_like_core() {
-    // Pixel-centre counts: the default `auto` overlays, which counts fractions.
+    // Pixel-center counts: the default `auto` overlays, which counts fractions.
     let (_tmp, path) = gradient_tif();
     let paths = vec![path.clone()];
 

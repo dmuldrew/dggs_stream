@@ -8,7 +8,7 @@ Demonstrates three capabilities together:
    `geometries_to_cells` evicts completed cells while reading (`peak_cells < total_cells`).
 2. **Line length per cell (`weight_by="length"`):** clips WKB `LINESTRING` /
    `MULTILINESTRING` road networks cleanly to each DGGS cell and sums exact spherical
-   metres without double-counting along shared cell borders.
+   meters without double-counting along shared cell borders.
 3. **Dasymetric population mapping (`dasymetric_weights`):** disaggregates census tract
    populations using built-up land-cover cell weights so zero population lands in parks
    or water while every tract's total population is conserved (`area` vs `drop` fallback).
@@ -63,7 +63,7 @@ def line_wkb(coords: Sequence[Tuple[float, float]]) -> bytes:
 
 
 def haversine_m(coords: Sequence[Tuple[float, float]]) -> float:
-    """Exact spherical polyline length in metres on IUGG mean Earth radius."""
+    """Exact spherical polyline length in meters on IUGG mean Earth radius."""
     total = 0.0
     for (lon1, lat1), (lon2, lat2) in zip(coords, coords[1:]):
         lam1, phi1 = math.radians(lon1), math.radians(lat1)

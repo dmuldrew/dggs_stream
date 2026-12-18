@@ -301,7 +301,7 @@ pub struct MultiResolutionConfig {
     /// Active aggregation budget in bytes (not a whole-process RSS limit).
     /// Includes table capacity and dynamic accumulator state; oversized individual states fail.
     pub aggregation_budget_bytes: usize,
-    /// Reject transfer kernels that would ignore a user-specified centre-assignment budget.
+    /// Reject transfer kernels that would ignore a user-specified center-assignment budget.
     pub require_aggregation_budget: bool,
     /// Optional directory for automatically cleaned-up temporary aggregation runs.
     pub spill_directory: Option<std::path::PathBuf>,
@@ -408,8 +408,8 @@ pub struct MultiResolutionConfig {
     /// Collect runtime telemetry of the scan into this profile (see
     /// [`crate::run_profile`]). `None` (the default) costs one check per chunk.
     pub profile: Option<Arc<crate::run_profile::RunProfile>>,
-    /// How pixels are transferred onto cells: centre assignment (the default, the
-    /// single-pass horizon kernel), interpolation at cell centres, or an area-weighted
+    /// How pixels are transferred onto cells: center assignment (the default, the
+    /// single-pass horizon kernel), interpolation at cell centers, or an area-weighted
     /// overlay. See [`crate::transfer`].
     pub transfer: crate::transfer::TransferMode,
     /// Use a compatible reduced COG image for approximate center scans.
@@ -582,7 +582,7 @@ impl MultiResolutionConfig {
                         .into(),
                 ));
             }
-            // `auto` falls back to centre assignment for these options, which cannot
+            // `auto` falls back to center assignment for these options, which cannot
             // enforce a coverage threshold: refuse instead of dropping the filter.
             if self.transfer.is_auto()
                 && (self.spectral_formula.is_some()

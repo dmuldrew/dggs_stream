@@ -51,7 +51,7 @@
 <rect x="327.8" y="369.0" width="68.3" height="16.3" rx="4" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="1"/>
 <text x="362.0" y="380.0" font-size="9.8" font-weight="700" fill="#f8fafc" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.56% I/O</text>
 <text x="569.0" y="380.0" font-size="10.5" font-weight="500" fill="#fb7185" text-anchor="end">rejected (pixel &gt; cell)</text>
-<text x="42.0" y="436.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Legend: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">cyan hex</tspan> = target cell (~28,000 m²); coloured square = overview pixel.</text>
+<text x="42.0" y="436.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Legend: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">cyan hex</tspan> = target cell (~28,000 m²); colored square = overview pixel.</text>
 <text x="42.0" y="455.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">stderr reports the chosen TIFF IFD and dimensions per tile (IFD 0 = native).</text>
 <rect x="625" y="18" width="395" height="454" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="641" y="32" width="186" height="21" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>

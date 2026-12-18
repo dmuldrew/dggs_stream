@@ -634,10 +634,10 @@ class StayPoints(KeyedProcessFunction):
 def device_stays(pings, radius_m: float = 50.0, min_minutes: float = 5,
                  max_gap_minutes: float = 30, resolution: int = 9):
     """
-    Each device's stays: where it stayed within `radius_m` metres for at least
+    Each device's stays: where it stayed within `radius_m` meters for at least
     `min_minutes`, with no gap between pings over `max_gap_minutes`. `pings` is a
     DataStream of PING_TYPE rows (ts in epoch milliseconds); `duration` is milliseconds
-    and `h3_index` the cell of the stay's centre. Count stays per cell and window for
+    and `h3_index` the cell of the stay's center. Count stays per cell and window for
     visits, or join `h3_index` to site footprints.
     """
     timed = pings.assign_timestamps_and_watermarks(

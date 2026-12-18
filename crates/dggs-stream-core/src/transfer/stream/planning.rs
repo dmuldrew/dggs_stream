@@ -777,7 +777,7 @@ pub(super) fn plan_run_chunk_misses(
     (misses, blocks_covered.max(1), max_window_chunks)
 }
 
-/// Unpadded WGS84 extent of a pixel block, transformed once across its boundary and centre.
+/// Unpadded WGS84 extent of a pixel block, transformed once across its boundary and center.
 pub(super) fn raw_block_extent(
     tile: &TileDescriptor,
     rows: &Range<u32>,
@@ -869,7 +869,7 @@ pub(super) fn raw_block_extent(
     })
 }
 
-/// Pad `ext` for `grid` at `resolution` so it holds every cell whose centre is on the block
+/// Pad `ext` for `grid` at `resolution` so it holds every cell whose center is on the block
 /// (and, for an `overlay`, every cell that touches the block).
 pub(super) fn pad_block_extent(
     ext: &RawBlockExtent,

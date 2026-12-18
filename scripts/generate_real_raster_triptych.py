@@ -7,8 +7,8 @@ renders the matching raw raster slice via ``gdal_translate``, and composes a thr
 SVG triptych:
 
   1. Raw 30 m GeoTIFF pixels (~1.86M burnable/land pixels over Kauai)
-  2. Exact H3 resolution-7 WKB polygons coloured by area-weighted ``mean`` flame length
-  3. The same H3 resolution-7 polygons coloured by intra-cell ``stddev``
+  2. Exact H3 resolution-7 WKB polygons colored by area-weighted ``mean`` flame length
+  3. The same H3 resolution-7 polygons colored by intra-cell ``stddev``
 
 Run from the repository root (requires ``data/CFL_HI_wgs84_cog.tif``,
 ``target/release/dggs-stream-cli``, and ``gdal_translate``)::
@@ -51,7 +51,7 @@ FONT = "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
 MONO = "ui-monospace, SFMono-Regular, Menlo, monospace"
 
 
-# --------------------------------------------------------------------------- colour ramps
+# --------------------------------------------------------------------------- color ramps
 
 
 def lerp_rgb(c0: tuple[int, int, int], c1: tuple[int, int, int], t: float) -> tuple[int, int, int]:

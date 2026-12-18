@@ -100,7 +100,7 @@ def test_lookup_conserves_people_and_class_shares(rasters, lookup):
         shares = json.loads(hist)
         assert high == pytest.approx(shares.get("4", 0.0) + shares.get("5", 0.0), abs=1e-12)
         assert 0.0 <= high <= 1.0 + 1e-9
-    # Cells on class boundaries get each class's share, not the class at their centre.
+    # Cells on class boundaries get each class's share, not the class at their center.
     mixed = [h for h in cells.column("histogram").to_pylist() if h and len(json.loads(h)) > 1]
     assert len(mixed) > 100
 

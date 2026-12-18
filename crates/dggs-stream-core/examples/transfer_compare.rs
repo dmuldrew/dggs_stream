@@ -12,7 +12,7 @@
 //! Prints `MODE_RUN CELLS MILLISECONDS PEAK_RSS_KIB RATIO`: the mode actually run (`auto`
 //! reports its choice), the cells emitted, the scan time, the process's peak resident
 //! memory from `/proc/self/status` (`-` where that file doesn't exist), and the mean cell
-//! area over the ground area of the raster's centre pixel, the ratio `auto` decides by.
+//! area over the ground area of the raster's center pixel, the ratio `auto` decides by.
 //! With CELLS_CSV it also writes one line per cell for accuracy comparisons:
 //! `cell_id,count,mean` (continuous) or `cell_id,total,class:weight;class:weight...`
 //! (categorical). Time separate runs without it.

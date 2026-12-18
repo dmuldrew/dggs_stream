@@ -15,7 +15,7 @@ then only for lag monitoring.
 
 Records are JSON objects such as `{"ts": 1767225600000, "lon": 2.35, "lat": 48.86,
 "speed": 4.2, "acc": 25.0}`: event time in milliseconds, a position, a value and an
-optional GPS accuracy radius in metres.
+optional GPS accuracy radius in meters.
 
     python kafka_microbatch.py --bootstrap localhost:9092 --topic pings --db cells.sqlite
 

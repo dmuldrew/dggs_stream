@@ -350,7 +350,7 @@ fn antimeridian_bbox_preserves_weight_on_all_grids() {
 
 /// Single-resolution H3 and A5 rows clip a bbox in batch; they must keep exactly the
 /// pixels the scalar predicate keeps, which compares normalized longitudes. At decimal
-/// bbox edges the raw and normalized longitudes of one pixel centre can fall on either
+/// bbox edges the raw and normalized longitudes of one pixel center can fall on either
 /// side (here -10.1 raw vs -10.099999999999994 normalized).
 #[test]
 fn row_batch_bbox_clipping_matches_the_scalar_predicate_at_decimal_edges() {

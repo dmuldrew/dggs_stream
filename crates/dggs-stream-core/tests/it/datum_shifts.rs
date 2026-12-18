@@ -1,7 +1,7 @@
 //! Helmert datum shifts (`+towgs84`) against PROJ (`cs2cs` 9.8.1).
 //!
 //! Each reference point was produced by projecting a WGS84 location into the
-//! CRS with `cs2cs`, rounding to whole metres, and inverting with `cs2cs` using
+//! CRS with `cs2cs`, rounding to whole meters, and inverting with `cs2cs` using
 //! the identical PROJ definition (same `+towgs84`). That checks the
 //! implementation to 0.01 m. A second set of references is PROJ's default
 //! `EPSG:<code> -> EPSG:4326` transformation (national grids where PROJ has
@@ -11,7 +11,7 @@
 use dggs_stream_core::crs::transformer::CrsTransformer;
 use dggs_stream_core::error::DggsStreamError;
 
-/// Ground distance in metres (equirectangular; fine at these separations).
+/// Ground distance in meters (equirectangular; fine at these separations).
 fn ground_m(a: (f64, f64), b: (f64, f64)) -> f64 {
     let r = 6_378_137.0_f64;
     let lat = ((a.1 + b.1) / 2.0).to_radians();
@@ -27,7 +27,7 @@ struct Reference {
     same_helmert: (f64, f64),
     /// `cs2cs EPSG:<code> EPSG:4326` (PROJ's preferred transformation).
     proj_default: (f64, f64),
-    /// EPSG-published accuracy of the Helmert transformation used, metres.
+    /// EPSG-published accuracy of the Helmert transformation used, meters.
     accuracy_m: f64,
 }
 

@@ -1,6 +1,6 @@
 //! Every grid (`h3`, `a5`, `s2`, `healpix`) through SQL: table functions, pushdown,
 //! scalar functions, polygon fill and `COPY ... TO '*.pmtiles'`. Expected cells come from
-//! `GridKind::cell_at` on each pixel centre, a path separate from the scan's.
+//! `GridKind::cell_at` on each pixel center, a path separate from the scan's.
 
 mod common;
 
@@ -43,7 +43,7 @@ fn context() -> SessionContext {
     ctx
 }
 
-/// `cell -> (count, sum)` of the `gradient_tif(SIZE, SIZE)` pixels, by pixel centre.
+/// `cell -> (count, sum)` of the `gradient_tif(SIZE, SIZE)` pixels, by pixel center.
 fn expected(grid: GridKind, res: u8) -> BTreeMap<u64, (f64, f64)> {
     let mut cells = BTreeMap::new();
     for y in 0..SIZE {

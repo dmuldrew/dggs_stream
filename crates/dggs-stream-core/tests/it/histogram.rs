@@ -1,5 +1,5 @@
 //! `HistogramSpec`: value and binned per-cell histograms against a brute-force count of
-//! pixel centres, on every grid, through the streamer and the columnar reader.
+//! pixel centers, on every grid, through the streamer and the columnar reader.
 
 use std::collections::BTreeMap;
 

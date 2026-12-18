@@ -83,9 +83,9 @@ SELECT
     round(mean, 2) AS mean_elevation,
     round(stddev, 2) AS ruggedness,
     count AS pixels
-FROM h3_raster_continuous_aggregate(
+FROM raster_to_cells(
     'california_dem.tif',
-    resolutions := [7, 8, 9]
+    resolutions := '7,8,9'
 )
 ORDER BY resolution ASC, pixels DESC;
 ```
@@ -98,9 +98,9 @@ SELECT
     majority_class,
     round(majority_fraction * 100, 1) AS dominance_pct,
     unique_classes
-FROM h3_raster_categorical_aggregate(
+FROM raster_to_cells(
     'nlcd_landcover_2021.tif',
-    resolutions := [7, 8]
+    resolutions := '7,8', kind := 'categorical'
 )
 ORDER BY resolution ASC, dominance_pct DESC;
 ```
@@ -326,6 +326,6 @@ dggs_stream includes a browser-based visual exploration studio for inspecting co
 
 <img src="../assets/viewer_kauai_dem_zoom.webp" width="800" alt="The studio zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
 
-*One archive, five resolutions: each zoom band serves the H3 resolution in the [mapping above](#h3-resolution-to-pmtiles-zoom-level-mapping), and the legend's colour ramp re-calibrates from the archive's [`resolution_stats`](#embedded-multi-resolution-statistical-metadata-resolution_stats) at each one. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
+*One archive, five resolutions: each zoom band serves the H3 resolution in the [mapping above](#h3-resolution-to-pmtiles-zoom-level-mapping), and the legend's color ramp re-calibrates from the archive's [`resolution_stats`](#embedded-multi-resolution-statistical-metadata-resolution_stats) at each one. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
 > 📖 **Full viewer documentation** — See [pmtiles_viewer/README.md](../pmtiles_viewer/README.md) for launch methods, data schemas, studio controls, and features.

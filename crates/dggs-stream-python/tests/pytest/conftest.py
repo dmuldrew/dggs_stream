@@ -4,7 +4,7 @@ Polars and PyArrow.
 The package is imported from `crates/dggs-stream-python/python` and loads the native library
 from `DGGS_STREAM_PYTHON_LIB` or, failing that, `target/{release,debug}` (build it with
 `cargo build -p dggs-stream-python --lib`). Rasters are written by a minimal TIFF writer, and
-the expected per-cell values are computed independently by indexing every pixel centre with
+the expected per-cell values are computed independently by indexing every pixel center with
 the `h3` package.
 """
 
@@ -113,7 +113,7 @@ def class_value(c: int, r: int) -> int:
 
 
 def pixel_cells(width: int, height: int, res: int) -> Dict[Tuple[int, int], int]:
-    """H3 cell of each pixel centre, indexed directly with the `h3` package."""
+    """H3 cell of each pixel center, indexed directly with the `h3` package."""
     h3 = pytest.importorskip("h3")
     cells = {}
     for r in range(height):

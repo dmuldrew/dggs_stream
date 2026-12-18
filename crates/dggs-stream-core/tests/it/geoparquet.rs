@@ -800,7 +800,7 @@ fn parquet_writer_preserves_each_grids_index_schema_and_cell_id() {
 
     let dir = tempfile::tempdir().unwrap();
     let tif = dir.path().join("one_pixel.tif");
-    // The centre lies on S2's south face, where IDs have their high bit set.
+    // The center lies on S2's south face, where IDs have their high bit set.
     helpers::TestGeoTiffBuilder::new(1, 1)
         .origin(140.0, -40.0)
         .pixel_size(0.001)

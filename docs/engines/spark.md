@@ -137,7 +137,7 @@ SELECT * FROM dggs_stream_merge(TABLE(dem_parts), 'quantiles=p50, min_count=20')
 - **`dggs_stream_merge(TABLE(t) [, 'name=value, ...'])`** is the same merge as a SQL table
   function (a Python UDTF). It hashes rows into `buckets` groups by the grid's index column (default 64)
   and merges each group in one call. Options: `quantiles`, `min_count`, `min_mean`,
-  `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (both recognised
+  `max_mean`, `min_majority_fraction`, `categorical` and `ground_area` (both recognized
   from the columns, or for a key-only projection from the partial states, when omitted)
   and `buckets`; the output columns are the input's without
   `partial_state`.
@@ -265,7 +265,7 @@ sedona.sql("""
 Sedona's H3 functions produce the same ids, so they join without conversion:
 
 ```sql
--- Cells within ~2 km of the raster's centre, found with Sedona's own H3 cover
+-- Cells within ~2 km of the raster's center, found with Sedona's own H3 cover
 WITH area AS (
   SELECT explode(ST_H3CellIDs(ST_Buffer(ST_Centroid(ST_Envelope_Aggr(geom)), 0.02), 9, true)) AS h3_index
   FROM cells WHERE resolution = 9

@@ -1,7 +1,7 @@
 """Scan options carried by the `_v2` entry points (`band`, `sampling`, `overlap_rule`,
 `min_majority_fraction`, `spectral_formula`), the `overlap_rule` of `plan_partitions`, and
 `parquet_to_pmtiles`. Expected values are computed independently from the pixel values and
-the `h3` package's cell of each pixel centre.
+the `h3` package's cell of each pixel center.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def two_band_tif(tmp_path_factory) -> Path:
 
 
 def per_cell(value) -> dict:
-    """Per-cell `(count, sum)` of `value(c, r)` over the two-band raster's pixel centres."""
+    """Per-cell `(count, sum)` of `value(c, r)` over the two-band raster's pixel centers."""
     acc = defaultdict(lambda: [0.0, 0.0])
     for (c, r), cell in pixel_cells(W, H, RES).items():
         acc[cell][0] += 1.0
@@ -154,7 +154,7 @@ def test_sub_pixel_sampling_spreads_each_pixel_over_cells(dggs_stream, two_band_
 
 
 def test_unknown_sampling_is_an_error(dggs_stream, two_band_tif):
-    # Core falls back to centre sampling for unknown names; the adapter refuses them.
+    # Core falls back to center sampling for unknown names; the adapter refuses them.
     with pytest.raises(RuntimeError, match="Invalid sampling 'bilinear'"):
         dggs_stream.RasterArrowStream(two_band_tif, RES, sampling="bilinear").to_dict()
 
@@ -365,7 +365,7 @@ def test_scan_budgets_spill_with_equivalent_results(dggs_stream, tmp_path):
 
     path = tmp_path / "spill.tif"
     write_geotiff(path, 256, 64, lambda c, r: (c + r) % 17, pixel=0.001, rows_per_strip=16)
-    # The aggregation budget bounds the centre-assignment kernel, which `auto` does not
+    # The aggregation budget bounds the center-assignment kernel, which `auto` does not
     # pick at this resolution.
     centres = {"transfer": "assign_centers"}
     budgets = {"aggregation_budget_mb": 1, "decode_budget_mb": 1, **centres}
@@ -402,7 +402,7 @@ def test_aggregation_budget_checks_the_mode_auto_picks(dggs_stream, gradient_tif
         dggs_stream.RasterArrowStream(
             gradient_tif, 6, transfer="auto", aggregation_budget_mb=1
         ).to_dict()
-    # Sub-pixel sampling makes `auto` assign centres, where the budget applies. A small
+    # Sub-pixel sampling makes `auto` assign centers, where the budget applies. A small
     # budget can change the order cells are merged in, so compare to rounding.
     from polars.testing import assert_frame_equal
 
@@ -413,7 +413,7 @@ def test_aggregation_budget_checks_the_mode_auto_picks(dggs_stream, gradient_tif
 
 
 def test_aggregation_budget_accepts_strict_transforms_with_default_transfer(dggs_stream, gradient_tif):
-    # `strict_transforms` makes `auto` assign centres, where the aggregation budget
+    # `strict_transforms` makes `auto` assign centers, where the aggregation budget
     # applies. The budget check must resolve `auto` with that flag set: at resolution 6
     # it would otherwise choose overlay and refuse the budget.
     from polars.testing import assert_frame_equal

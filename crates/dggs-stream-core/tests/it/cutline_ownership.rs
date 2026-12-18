@@ -106,7 +106,7 @@ fn assert_matches_reference(
 #[test]
 fn cutline_matches_reference_on_overlapping_grid() {
     let dir = tempfile::tempdir().unwrap();
-    // 4×4 grid of 96 px tiles overlapping their neighbours by 16 px.
+    // 4×4 grid of 96 px tiles overlapping their neighbors by 16 px.
     let stride = 80.0 * 0.001;
     let tiles: Vec<_> = (0..16)
         .map(|i| {

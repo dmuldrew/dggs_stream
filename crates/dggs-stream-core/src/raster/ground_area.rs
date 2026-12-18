@@ -15,7 +15,7 @@ fn invalid(message: &str) -> DggsStreamError {
     DggsStreamError::InvalidParameter(format!("invalid WGS84 footprint: {message}"))
 }
 
-/// Area in square metres of a WGS84 rectangle bounded by meridians and parallels.
+/// Area in square meters of a WGS84 rectangle bounded by meridians and parallels.
 ///
 /// Longitude and latitude are degrees. Longitudes must lie in [-180, 180]; an
 /// east longitude smaller than west denotes a crossing of the antimeridian.

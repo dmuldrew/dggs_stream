@@ -34,7 +34,7 @@ fn geographic_pixel_area_is_the_ellipsoidal_footprint() {
             .pixel_size(pixel)
             .create_f32_tempfile(|_, _| 1.0);
         let mosaic = open(&[path]);
-        // The centre pixel: column 20, row 15.
+        // The center pixel: column 20, row 15.
         let (west, north) = (lon + 20.0 * pixel, lat - 15.0 * pixel);
         let exact = wgs84_rectangle_area(west, north - pixel, west + pixel, north).unwrap();
         let measured = mosaic_pixel_ground_area_m2(&mosaic).unwrap();
@@ -85,7 +85,7 @@ fn auto_picks_the_area_matched_resolution_on_every_grid() {
     let area = mosaic_pixel_ground_area_m2(&mosaic).unwrap();
     for grid in GridKind::ALL {
         let matched = area_matched_resolution(grid, area);
-        // The match is within one aperture step of the pixel area, and no neighbour is
+        // The match is within one aperture step of the pixel area, and no neighbor is
         // closer.
         let ratio = (grid.area_m2(matched) / area).ln().abs();
         let aperture = f64::from(grid.spec().aperture);
@@ -252,7 +252,7 @@ fn named_selectors_resolve_from_paths_on_every_grid() {
         );
     }
 
-    // Centimetre pixels are finer than H3's finest cells (about 0.9 m²): nothing is at
+    // Centimeter pixels are finer than H3's finest cells (about 0.9 m²): nothing is at
     // most a pixel, while `auto-coarser` still resolves to the finest resolution.
     let (_tmp, tiny) = TestGeoTiffBuilder::new(8, 8)
         .pixel_size(1e-7)

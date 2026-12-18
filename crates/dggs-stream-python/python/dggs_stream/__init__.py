@@ -23,7 +23,7 @@ Provides:
 - `track_cells()`: the cells a track passes through between sparse fixes (AIS, low-rate
   GPS), with entry and exit times, for time in cell and transits per cell.
 - `stay_points()`: where tracks stopped (fixes within a radius for a minimum time), with
-  each stay's centre and, optionally, its cell.
+  each stay's center and, optionally, its cell.
 - `rollup_k_anonymous()`: adaptive-resolution k-anonymity rollups (with mergeable
   `entity_state` partials across workers and windows).
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,

@@ -148,7 +148,7 @@ fn requester_pays_is_not_scoped() {
     assert_eq!(header(&headers, "x-amz-request-payer"), Some("requester"));
 }
 
-/// The agent keeps ureq 2's behaviour: environment proxy variables are
+/// The agent keeps ureq 2's behavior: environment proxy variables are
 /// ignored, redirects are returned to `send_range` to follow, a per-read (not whole-body) timeout, and
 /// status codes returned as responses so `Retry-After` can be read. Its
 /// per-connection buffers are sized down from ureq 3's 128 KiB defaults,

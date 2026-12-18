@@ -419,7 +419,7 @@ fn cell_ring(grid: GridKind, cell: u64, level: u8) -> Option<Ring> {
     for i in 0..n {
         let (lon, lat) = traced[i];
         if lat.abs() >= 90.0 - 1e-9 {
-            // A pole has no longitude: run along it between the neighbours' meridians.
+            // A pole has no longitude: run along it between the neighbors' meridians.
             points.push((traced[(i + n - 1) % n].0, lat.clamp(-90.0, 90.0)));
             points.push((traced[(i + 1) % n].0, lat.clamp(-90.0, 90.0)));
         } else {
@@ -1163,7 +1163,7 @@ fn cell_matches(
             let Some((lat, mut lon)) = grid.center_lat_lng(cell) else {
                 return false;
             };
-            // Bring the centre onto the same turn as the (shifted) ring.
+            // Bring the center onto the same turn as the (shifted) ring.
             let reference = ring.points[0].0;
             while lon - reference > 180.0 {
                 lon -= 360.0;

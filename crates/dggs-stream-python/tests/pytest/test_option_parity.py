@@ -1,4 +1,4 @@
-"""The Python scan options match DuckDB's `raster_to_cells` through the shared catalogue
+"""The Python scan options match DuckDB's `raster_to_cells` through the shared catalog
 in `dggs_stream_core::scan_options` (checked against DuckDB in its registration tests)."""
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ def test_scan_options_match_duckdb(dggs_stream):
     cat = catalogue(dggs_stream)
     expected = set(cat["shared"]) | set(cat["python_only"])
     accepted = parameters(dggs_stream.RasterArrowStream.__init__)
-    assert sorted(accepted - expected) == [], "accepted but not in the shared catalogue"
-    assert sorted(expected - accepted) == [], "in the shared catalogue but not accepted"
+    assert sorted(accepted - expected) == [], "accepted but not in the shared catalog"
+    assert sorted(expected - accepted) == [], "in the shared catalog but not accepted"
     # `scan_raster` takes the same options except `partition` (a stream-level option).
     assert parameters(dggs_stream.scan_raster) == accepted - {"partition"}
 

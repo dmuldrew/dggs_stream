@@ -122,7 +122,7 @@ def test_spread_points_combine_class_histograms(dggs_stream, classes_tif):
         w = sum(f for _, f, _ in items)
         for h, f, _ in items:
             shares = json.loads(h)
-            total = sum(shares.values())  # rounded shares: each cell is normalised to 1
+            total = sum(shares.values())  # rounded shares: each cell is normalized to 1
             for k, v in shares.items():
                 acc[k] += f * v / total / w
         return ("mixed", dict(acc))

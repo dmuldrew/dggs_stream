@@ -179,7 +179,7 @@ fn budgets_follow_the_transfer_mode_auto_resolves_to() {
     let budgeted = scan(r#"{"transfer":"overlay","decode_budget_mb":1}"#).unwrap();
     assert_eq!(budgeted, overlay);
 
-    // The aggregation budget belongs to centre assignment alone.
+    // The aggregation budget belongs to center assignment alone.
     let err = scan(r#"{"transfer":"overlay","aggregation_budget_mb":1}"#).unwrap_err();
     assert!(
         err.contains("applies only to transfer='assign_centers'"),
@@ -190,7 +190,7 @@ fn budgets_follow_the_transfer_mode_auto_resolves_to() {
     // resolves to overlay, so the budget is refused with the mode named...
     let err = scan(r#"{"transfer":"auto","aggregation_budget_mb":1}"#).unwrap_err();
     assert!(err.contains("transfer='auto' chose 'overlay'"), "{err}");
-    // ...while sub-pixel sampling makes `auto` assign centres, where the budget applies.
+    // ...while sub-pixel sampling makes `auto` assign centers, where the budget applies.
     // A small aggregation budget can change the order cells are emitted and merged in,
     // so compare rows sorted by cell, with numbers equal to rounding.
     let rows = |columns: &serde_json::Map<String, serde_json::Value>| {
@@ -580,7 +580,7 @@ fn v2_ground_area_overlay_matches_the_core_on_every_grid() {
                     );
                 }
             }
-            // Overlay counts partial pixels, which centre assignment never does.
+            // Overlay counts partial pixels, which center assignment never does.
             assert!(
                 rows.iter().any(|r| r.1.fract() != 0.0),
                 "{grid}: no fractional counts"

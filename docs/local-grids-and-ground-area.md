@@ -13,7 +13,7 @@ Keep the default deployment pure Rust. Start with explicitly supplied local NTv2
 
 ## Local grid transformations
 
-The first supported operation is an explicit PROJ definition with a required local NTv2 grid and a WGS84 target. Do not infer a national transformation solely from an EPSG code or silently substitute identity/Helmert transformations. Document each grid's source datum, target datum, geographic extent, units, convention and licence. A horizontal grid is not a vertical or epoch transformation.
+The first supported operation is an explicit PROJ definition with a required local NTv2 grid and a WGS84 target. Do not infer a national transformation solely from an EPSG code or silently substitute identity/Helmert transformations. Document each grid's source datum, target datum, geographic extent, units, convention and license. A horizontal grid is not a vertical or epoch transformation.
 
 Verify the grid API of the locked proj4rs 0.1.10 before selecting reuse or a dependency update. Upstream main exposes experimental grid loading, but that does not establish the pinned version's capabilities. Changes to a process-global grid registry must account for concurrent scans, bounded memory and embedding in databases. Prefer immutable, per-transform grid ownership; avoid replacing another library user's global loader.
 
@@ -25,9 +25,9 @@ Tests: synthetic constant and varying shifts, both byte orders, nested grids, bo
 
 ## Opt-in ground-area statistics
 
-Expose a weighting option with pixel weighting as the default and an explicit ground-area mode. Preserve pixel contribution count separately from retained ground area in square metres. Do not relabel square metres as a pixel count or silently change existing min_count semantics.
+Expose a weighting option with pixel weighting as the default and an explicit ground-area mode. Preserve pixel contribution count separately from retained ground area in square meters. Do not relabel square meters as a pixel count or silently change existing min_count semantics.
 
-In ground-area mode, retain per-cell sum(A_i * value_i), sum(A_i), and sum(A_i^2), where A_i is the retained area contribution of one source pixel to that cell. Mean divides the area-weighted sum by retained area. Category fractions use retained class area divided by retained total area. Min/max retain their observation meaning. State explicitly that area-weighted sums have value-times-square-metre units and are not automatically totals for extensive raster quantities.
+In ground-area mode, retain per-cell sum(A_i * value_i), sum(A_i), and sum(A_i^2), where A_i is the retained area contribution of one source pixel to that cell. Mean divides the area-weighted sum by retained area. Category fractions use retained class area divided by retained total area. Min/max retain their observation meaning. State explicitly that area-weighted sums have value-times-square-meter units and are not automatically totals for extensive raster quantities.
 
 Keep the reliability-weighted variance contract, merging all contributions from one pixel to the same cell before squaring its weight. Pixel counts, area weights, quantile weights and categorical weights must remain consistent with nodata, alpha, bbox filtering and mosaic ownership. Define an explicit area-weighted sum field instead of overloading an existing pixel sum without an API migration.
 

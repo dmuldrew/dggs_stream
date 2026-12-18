@@ -24,7 +24,7 @@
 //! apart, and one or two such steps to either side (on the rings as they are clipped:
 //! long edges are first split at points on their equal-area lines), and are clipped against the polygon's rings (Sutherland–Hodgman against
 //! the cell, split into convex pieces when it is not convex). Every other cell the polygon
-//! reaches is wholly inside it, and takes its whole area: those are the cells whose centre
+//! reaches is wholly inside it, and takes its whole area: those are the cells whose center
 //! is inside, from the grid's polygon fill
 //! ([`ContainsCentroid`](crate::scalar_ops::ContainmentMode::ContainsCentroid)), less the
 //! cells along the rings. The work grows with the polygon's boundary, not its area.
@@ -39,7 +39,7 @@ use crate::encoding::wkb_reader::{wkb_to_multilinestring, wkb_to_multipolygon};
 use crate::grid::GridKind;
 use crate::scalar_ops::{grid_polygon_to_cells_into, ContainmentMode, PolygonToCellsError};
 
-/// Mean Earth radius (IUGG), in metres: areas are reported on a sphere of this radius.
+/// Mean Earth radius (IUGG), in meters: areas are reported on a sphere of this radius.
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -52,7 +52,7 @@ pub struct CellShare {
     /// The fraction of the polygon's area in the cell; the fractions of a polygon's cells
     /// sum to 1.
     pub fraction: f64,
-    /// The polygon's area in the cell, in square metres.
+    /// The polygon's area in the cell, in square meters.
     pub area_m2: f64,
 }
 
@@ -62,7 +62,7 @@ pub struct LineShare {
     pub cell: u64,
     /// The fraction of the line's length in the cell; the fractions across cells sum to 1.
     pub fraction: f64,
-    /// The line length inside the cell, in spherical metres.
+    /// The line length inside the cell, in spherical meters.
     pub length_m: f64,
 }
 
@@ -338,7 +338,7 @@ fn clip_line_chord(
     }
 }
 
-/// Spherical haversine distance in metres between two `(lon_rad, lat_rad)` coordinates.
+/// Spherical haversine distance in meters between two `(lon_rad, lat_rad)` coordinates.
 fn spherical_distance_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     let dlat = (lat2 - lat1) * 0.5;
     let dlon = (lon2 - lon1) * 0.5;
@@ -396,7 +396,7 @@ pub(crate) fn polygon_shares_into(
     // and the boundary samples draw them) stray from those lines by a quarter of a step:
     // well within the band of samples beside each ring.
     let rings = on_clip_edges(polygon, step / 4.0);
-    // The cells whose centre is inside: wholly inside, unless the rings pass through
+    // The cells whose center is inside: wholly inside, unless the rings pass through
     // them. Long edges are split first, so the fill's model of an edge (a great-circle arc
     // on A5) agrees with the straight one to well within a cell. The fill also refuses a
     // polygon of too many cells before its rings are sampled.
@@ -482,7 +482,7 @@ fn edge_steps(a: geo_types::Coord<f64>, b: geo_types::Coord<f64>, step: f64) -> 
 
 /// `polygon` with points added on its edges as they are clipped (straight in the
 /// equal-area plane), until the edge drawn straight in longitude and latitude between
-/// neighbouring points strays from the clipped one by at most `tol` degrees of latitude.
+/// neighboring points strays from the clipped one by at most `tol` degrees of latitude.
 /// The bend grows with the square of an edge's length and with latitude, so short edges
 /// (most) are kept as they are.
 fn on_clip_edges(polygon: &MultiPolygon<f64>, tol: f64) -> MultiPolygon<f64> {
@@ -590,7 +590,7 @@ fn sample_chain_cells<'a>(
     out: &mut Vec<(u64, Vec<Pt>)>,
 ) {
     out.clear();
-    // Neighbouring samples mostly fall in the same few cells: test the cells found last
+    // Neighboring samples mostly fall in the same few cells: test the cells found last
     // before looking a point up.
     let mut recent = RecentCells::default();
     let mut boundary = [(0.0, 0.0); 10];
@@ -954,7 +954,7 @@ mod tests {
         polygon![(x: w, y: s), (x: e, y: s), (x: e, y: n), (x: w, y: n), (x: w, y: s)]
     }
 
-    /// The equal-area-plane area of a lon/lat rectangle, in square metres.
+    /// The equal-area-plane area of a lon/lat rectangle, in square meters.
     fn rect_area(w: f64, s: f64, e: f64, n: f64) -> f64 {
         (e - w).to_radians()
             * (n.to_radians().sin() - s.to_radians().sin())
@@ -1106,7 +1106,7 @@ mod tests {
             let own = polygon_shares(grid, res, &p).unwrap();
             let main = own.iter().find(|s| s.cell == cell).unwrap();
             // The cell's own edges in the equal-area model differ from lon/lat-planar
-            // neighbours' by slivers.
+            // neighbors' by slivers.
             assert!(main.fraction > 0.995, "{grid:?}: {}", main.fraction);
             let children = polygon_shares(grid, res + 1, &p).unwrap();
             assert_close(total(&children).0, 1.0, 1e-12, "fractions");
