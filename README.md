@@ -62,18 +62,13 @@ Use it from tools you may already know. Each one runs the same engine, so the re
 
 See [Engines](#engines) for what each one supports.
 
-### Beyond rasters
-
-Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
-
-Roads and boundaries such as census tracts work on the same cells too ([Lines and Polygons](#lines-and-polygons)). Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
-
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
   - [Choosing a grid](#choosing-a-grid)
 - [How It Works](#how-it-works)
 - [Engines](#engines)
+- [Beyond Rasters](#beyond-rasters)
 - [Core Engineering Architecture](#core-engineering-architecture)
 - [Architecture Diagram](#architecture-diagram)
 - [Core Dependencies](#core-dependencies--architectural-contributions)
@@ -540,6 +535,14 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 [DuckDB](docs/engines/duckdb.md#partitioned-scans),
 [DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) and
 [Rust](docs/engines/core.md#partitioned-scans).
+
+---
+
+## Beyond Rasters
+
+Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+
+Roads and boundaries such as census tracts work on the same cells too ([Lines and Polygons](#lines-and-polygons)). Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
