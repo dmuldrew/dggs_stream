@@ -76,18 +76,14 @@ See [Engines](#engines) for what each one supports.
 ## 📖 Table of Contents
 
 **New here?** [Getting Started](docs/getting-started.md) takes you from the sample raster in
-this repository to cells, a SQL join and a web map in about fifteen minutes.
+this repository to cells, a SQL join and a web map in about fifteen minutes. Unfamiliar terms
+are in the [Glossary](docs/glossary.md).
 
-- [Motivation & Project Goals](#motivation--project-goals)
-  - [Choosing a grid](#choosing-a-grid)
-- [How It Works](#how-it-works)
-- [Engines](#engines)
-- [Beyond Rasters](#beyond-rasters)
-- [Troubleshooting & Common Pitfalls](#troubleshooting--common-pitfalls)
-- [Building from Source](#building-from-source)
-- [Deep Dives](#-deep-dives)
-- [Future Directions](#future-directions)
-- [License](#license)
+- [Motivation & Project Goals](#motivation--project-goals) · [Choosing a grid](#choosing-a-grid) · [How It Works](#how-it-works)
+- [Engines](#engines) · [Quick Start](#quick-start) · [Beyond Rasters](#beyond-rasters)
+- [Troubleshooting](#troubleshooting--common-pitfalls) · [Building from Source](#building-from-source) · [Deep Dives](#-deep-dives) · [Future Directions](#future-directions)
+
+GitHub's outline button, at the top right of this file, lists every heading.
 
 ---
 
@@ -725,11 +721,52 @@ extension, the test suites and the benchmarks.
 
 ## 📖 Deep Dives
 
-Topic guides that apply to every engine. Engine-specific documentation is listed under
-[Engines](#engines).
+Guides that apply to every engine, grouped by what you're doing. Each engine's own page is
+listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/glossary.md).
+
+**Start here**
 
 | Document | What It Covers |
 | :--- | :--- |
+| [Getting Started](docs/getting-started.md) | A first session from start to finish: the sample raster, choosing a cell size, SQL, joining cells to a table and a web map |
+| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
+| [Glossary](docs/glossary.md) | The terms the docs use, from cells and resolutions to transfer modes, partial states and PMTiles |
+
+**Using it**
+
+| Document | What It Covers |
+| :--- | :--- |
+| [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
+| [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |
+| [Transfer Modes](docs/transfer-modes.md) | Center assignment, interpolation (cell-center or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
+| [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
+| [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy, local datum grids |
+| [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
+| [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
+| [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
+
+**Reference**
+
+| Document | What It Covers |
+| :--- | :--- |
+| [SQL API Reference](docs/sql-api-reference.md) | Every DuckDB table function, export, scalar function and option |
+| [Polars API Reference](docs/polars-api-reference.md) | The Python package: `scan_raster`, `read_raster`, Arrow streams, exporters, cell helpers |
+| [Engines Overview](docs/engines/README.md) | The feature table across engines, side-by-side examples and the parity tests |
+
+**How it works inside**
+
+| Document | What It Covers |
+| :--- | :--- |
+| [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, throughput and the data-flow diagram |
+| [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links, and the core dependencies |
+| [Architecture Comparison](docs/architecture-comparison.md) | Benchmarks vs Python/PostGIS/GDAL, environment trade-offs |
+| [Worker Scaling](docs/worker-scaling.md) and [Pruning Performance](docs/pruning-performance.md) | Measurements behind the parallel merge and bounding-box pruning |
+| [Ground Area & Local Datum Grids](docs/local-grids-and-ground-area.md) | Design and status of ground-area weighting and NTv2 grid shifts |
+| [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
+| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes, point clouds, swaths) and their status, engine parity, distribution and the suggested order |
+| [Test Coverage](docs/testing.md) | Every test suite grouped by category (geodetic, threading, eviction, codecs, engines…), gated tests, CI coverage |
+
+--- | :--- |
 | [Getting Started](docs/getting-started.md) | A first session from start to finish: the sample raster, choosing a cell size, SQL, joining cells to a table and a web map |
 | [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
 | [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |

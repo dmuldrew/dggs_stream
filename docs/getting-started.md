@@ -220,6 +220,8 @@ server ([PMTiles & Multi-Resolution](pmtiles.md)).
 
 ## Where to go next
 
+- **Terms.** The [Glossary](glossary.md) explains the words the docs use, from resolution and
+  NoData to transfer modes and partial states.
 - **Your own data.** Point the same commands at your own GeoTIFF. A land cover map needs
   `-c` (or `kind := 'categorical'` in SQL), which gives each cell's main class and the share of
   every class.
