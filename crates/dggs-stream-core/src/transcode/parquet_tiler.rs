@@ -21,6 +21,22 @@ use crate::pmtiles::pyramid::{
 };
 use crate::pmtiles::writer::PmtilesWriter;
 
+/// The tile property name for a Parquet column. The categorical scan's `majority_class` and
+/// `total_count` become `majority` and `count`, the names raster PMTiles archives use and
+/// PMTiles Grid Studio reads, unless the file already has a column of that name.
+fn tile_property_name<'a>(column: &'a str, columns: &[&str]) -> &'a str {
+    let alias = match column {
+        "majority_class" => "majority",
+        "total_count" => "count",
+        _ => return column,
+    };
+    if columns.contains(&alias) {
+        column
+    } else {
+        alias
+    }
+}
+
 /// Extent and statistics for a Parquet row group discovered during pre-scan
 #[derive(Debug, Clone, Copy)]
 pub struct RowGroupExtent {
@@ -338,6 +354,7 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
     // Build dynamic fields metadata for vector layer
     let idx_col = grid.index_column_name();
     let hex_col = grid.hex_column_name();
+    let column_names: Vec<&str> = schema.columns().iter().map(|c| c.name()).collect();
     let mut fields_map = serde_json::Map::new();
     fields_map.insert(idx_col.to_string(), json!("Number"));
     fields_map.insert(hex_col.to_string(), json!("String"));
@@ -356,7 +373,10 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
             }
             parquet::basic::Type::BOOLEAN => "Boolean",
         };
-        fields_map.insert(col.name().to_string(), json!(type_str));
+        fields_map.insert(
+            tile_property_name(col.name(), &column_names).to_string(),
+            json!(type_str),
+        );
     }
 
     let mut writer = PmtilesWriter::new(min_zoom, max_zoom, global_bbox, String::new())?;
@@ -371,7 +391,7 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
     let col_names: Vec<Cow<'static, str>> = schema
         .columns()
         .iter()
-        .map(|f| Cow::Owned(f.name().to_string()))
+        .map(|f| Cow::Owned(tile_property_name(f.name(), &column_names).to_string()))
         .collect();
 
     for (k, rg_ext) in scheduled_rgs.iter().enumerate() {
@@ -513,4 +533,24 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
         min_zoom,
         max_zoom,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tile_property_name;
+
+    #[test]
+    fn categorical_scan_columns_take_the_tile_property_names() {
+        let columns = ["h3_index", "majority_class", "total_count", "entropy"];
+        assert_eq!(tile_property_name("majority_class", &columns), "majority");
+        assert_eq!(tile_property_name("total_count", &columns), "count");
+        assert_eq!(tile_property_name("entropy", &columns), "entropy");
+        // A file that already has the tile name keeps both columns as they are.
+        let both = ["majority_class", "majority", "total_count", "count"];
+        assert_eq!(
+            tile_property_name("majority_class", &both),
+            "majority_class"
+        );
+        assert_eq!(tile_property_name("total_count", &both), "total_count");
+    }
 }

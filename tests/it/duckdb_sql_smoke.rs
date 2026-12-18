@@ -1327,7 +1327,7 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
         SELECT status = 'SUCCESS'
         FROM h3_raster_to_parquet({classes}, {parquet}, crs := 'EPSG:4326', resolution := 8,
             kind := 'categorical');
-        SELECT bool_and(majority = 7) FROM read_parquet({parquet});
+        SELECT bool_and(majority_class = 7) FROM read_parquet({parquet});
         "#,
         dem = quoted(&dem),
         classes = quoted(&classes),

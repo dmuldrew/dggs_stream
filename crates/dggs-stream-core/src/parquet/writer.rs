@@ -34,11 +34,12 @@ const CONTINUOUS_VALUE_COLUMNS: &[&str] = &[
     "DOUBLE count",
 ];
 
-/// The statistics columns of a categorical export, after the cell columns.
+/// The statistics columns of a categorical export, after the cell columns. They carry the
+/// same names as the categorical scan's columns.
 const CATEGORICAL_VALUE_COLUMNS: &[&str] = &[
-    "INT64 majority",
+    "INT64 majority_class",
     "DOUBLE majority_fraction",
-    "DOUBLE pixel_count",
+    "DOUBLE total_count",
     "INT64 distinct_classes",
     "DOUBLE entropy",
 ];

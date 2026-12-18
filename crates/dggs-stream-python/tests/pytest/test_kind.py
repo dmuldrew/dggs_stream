@@ -90,4 +90,4 @@ def test_exporters_take_kind(dggs_stream, classes_tif, tmp_path: Path):
     pl = pytest.importorskip("polars")
     out = tmp_path / "classes.parquet"
     assert dggs_stream.raster_to_parquet(classes_tif, out, RES, kind="categorical") > 0
-    assert "majority" in pl.read_parquet(out).columns
+    assert "majority_class" in pl.read_parquet(out).columns

@@ -262,7 +262,7 @@ fn test_geoparquet_categorical() {
         "Categorical GeoParquet must have 'geo' metadata key"
     );
 
-    // Compact categorical columns: [h3_index, geometry, majority, majority_fraction, pixel_count, distinct_classes, entropy]
+    // Compact categorical columns: [h3_index, geometry, majority_class, majority_fraction, total_count, distinct_classes, entropy]
     let schema = meta.file_metadata().schema_descr();
     assert_eq!(
         schema.num_columns(),
@@ -501,7 +501,7 @@ fn test_geoparquet_non_compact_categorical_metadata_and_columns() {
     let meta = reader.metadata();
 
     // Standard non-compact categorical GeoParquet schema must have 10 columns:
-    // [h3_index, h3_hex, geometry, majority, majority_fraction, pixel_count, distinct_classes, entropy, lat, lng]
+    // [h3_index, h3_hex, geometry, majority_class, majority_fraction, total_count, distinct_classes, entropy, lat, lng]
     let schema = meta.file_metadata().schema_descr();
     assert_eq!(
         schema.num_columns(),
@@ -512,9 +512,9 @@ fn test_geoparquet_non_compact_categorical_metadata_and_columns() {
     assert_eq!(schema.column(0).name(), "h3_index");
     assert_eq!(schema.column(1).name(), "h3_hex");
     assert_eq!(schema.column(2).name(), "geometry");
-    assert_eq!(schema.column(3).name(), "majority");
+    assert_eq!(schema.column(3).name(), "majority_class");
     assert_eq!(schema.column(4).name(), "majority_fraction");
-    assert_eq!(schema.column(5).name(), "pixel_count");
+    assert_eq!(schema.column(5).name(), "total_count");
     assert_eq!(schema.column(6).name(), "distinct_classes");
     assert_eq!(schema.column(7).name(), "entropy");
     assert_eq!(schema.column(8).name(), "lat");
