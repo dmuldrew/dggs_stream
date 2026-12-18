@@ -254,12 +254,14 @@ def sort_geometries(
     if geometry not in reader.schema.names:
         raise ValueError(f"geometry column {geometry!r} not found")
 
-    _validate_bbox_target(reader.schema, geometry, bbox_column)
-    # The unified schema inherits only the first file's metadata.
+    # The unified schema of several files inherits only the first file's metadata, so
+    # check each file against its own `geo` metadata instead.
     paths = _parquet_paths(source)
     if paths and len(paths) > 1 and bbox_column in reader.schema.names:
         for path in paths:
             _validate_bbox_target(pq.read_schema(path), geometry, bbox_column)
+    else:
+        _validate_bbox_target(reader.schema, geometry, bbox_column)
 
     class GeometrySorter(_Sorter):
         def latitudes(self, batch: Any) -> Any:
