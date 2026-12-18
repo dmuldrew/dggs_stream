@@ -8,26 +8,33 @@ batch and everything derived from it commit together, or roll back together.
 
 The triggers below chain into a pipeline that runs on every insert into `pings`:
 
-    pings ──fold_pings──▶ cell_minutes ──close_windows──▶ closed_windows ──prune_state──▶ (DELETE)
-      └────live_counts──▶ cell_live
+    pings ─fold_pings─▶ cell_minutes ─advance_clock─▶ stream_clock ─close_windows─▶ closed_windows
+      └─live_counts─▶ cell_live                                    prune_state, prune_live ◀─┘
 
 - `fold_pings` spreads each ping over its accuracy disk (`point_shares`) and appends one
   mergeable `point_partial` state per cell and minute to `cell_minutes`. Pings of windows
-  that have already closed are skipped.
+  the watermark has already passed are skipped.
 - `live_counts` keeps a running ping count per cell for the open 5-minute windows (`MERGE`,
   since DuckDB 2.0 does not allow `ON CONFLICT DO UPDATE` in these triggers).
-- `close_windows` fires on `cell_minutes`. Once the watermark (the latest event time seen,
-  minus `LATENESS`) passes the end of a 5-minute window, it merges that window's minute
-  states (`h3_merge_partials`) into one row per cell in `closed_windows`. Windows close in
-  order and once, so `closed_windows` is an outbox: a consumer reads rows with `seq` above
-  the last one it saw (`TriggerPipeline.poll`).
-- `prune_state` fires on `closed_windows` and deletes the minute states and live counts of
-  windows that just closed, so the state stays bounded however long the feed runs.
+- `advance_clock` fires after every fold, even one that added no state, and moves the
+  watermark in `stream_clock`: the latest event time of all stored pings (those without a
+  usable position included) minus `LATENESS_MINUTES`, rounded down to a window boundary.
+- `close_windows` fires on that update. Every window between the old and the new watermark
+  closes: its minute states are merged (`h3_merge_partials`) into one row per cell in
+  `closed_windows`. Windows close in order and once, so `closed_windows` is an outbox: a
+  consumer reads rows with `seq` above the last one it saw (`TriggerPipeline.poll`).
+- `prune_state` and `prune_live` fire on `closed_windows` and delete the minute states and
+  live counts of closed windows, so the state stays bounded however long the feed runs.
+
+The clock is a table rather than the last window in the outbox because a window can close
+with no rows (a gap in the feed): a delayed ping must not reopen it.
 
 What triggers do not give you: no timers (a window closes only when a later insert moves the
 watermark), no `BEFORE`, `WHEN` or row-level `UPDATE` triggers, and no push to consumers (the
 outbox is polled). A ping for a window that has already closed is stored in `pings` but
-adds no state and is not emitted; `TriggerPipeline.late` counts such pings.
+adds no state and is not emitted; `TriggerPipeline.late` counts such pings. A ping without a
+usable position or speed adds to no cell's statistics, as in `points_to_cells`. To stay short, the
+clock reads `max(ts)` over all of `pings` on every insert, a scan that grows with the table.
 
 `python duckdb_triggers.py [path/to/dggs_stream.duckdb_extension]` runs a synthetic feed of
 delivery vans. Needs `duckdb>=2.0`, `pyarrow` and the DuckDB extension built against the
@@ -68,10 +75,13 @@ CREATE TABLE pings (
     device VARCHAR, ts TIMESTAMP, lon DOUBLE, lat DOUBLE, accuracy_m DOUBLE, speed DOUBLE
 );
 
--- One mergeable state per cell and minute and insert; max_ts carries the event time.
-CREATE TABLE cell_minutes (
-    cell UBIGINT, minute TIMESTAMP, partial_state BLOB, max_ts TIMESTAMP
-);
+-- One mergeable state per cell and minute and insert.
+CREATE TABLE cell_minutes (cell UBIGINT, minute TIMESTAMP, partial_state BLOB);
+
+-- The stream's clock, one row: the latest event time stored and the watermark rounded down
+-- to a window boundary. Every window that ends at or before `closed_through` is closed.
+CREATE TABLE stream_clock (id INTEGER PRIMARY KEY, max_ts TIMESTAMP, closed_through TIMESTAMP);
+INSERT INTO stream_clock VALUES (1, '-infinity', '-infinity');
 
 -- Running ping counts for the open windows.
 CREATE TABLE cell_live (
@@ -92,19 +102,20 @@ CREATE TABLE closed_windows (
     max_speed DOUBLE
 );
 
+-- Pings of windows the watermark has already passed add no state. The clock is read before
+-- this batch moves it, because it moves only further down this trigger's chain.
 CREATE TRIGGER fold_pings AFTER INSERT ON pings
 REFERENCING NEW TABLE AS batch FOR EACH STATEMENT
 INSERT INTO cell_minutes
-SELECT u.s.cell,
-       time_bucket(INTERVAL 1 MINUTE, ts),
-       point_partial(speed, u.s.fraction),
-       max(ts)
+SELECT u.s.cell, time_bucket(INTERVAL 1 MINUTE, ts), point_partial(speed, u.s.fraction)
 FROM batch, UNNEST(point_shares(lon, lat, {RESOLUTION}, accuracy_m)) AS u(s)
--- Late pings of windows that have already closed add no state.
 WHERE time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE, ts)
-      > (SELECT coalesce(max(window_start), '-infinity'::TIMESTAMP) FROM closed_windows)
+      >= (SELECT closed_through FROM stream_clock)
 GROUP BY ALL;
 
+-- Live counts read the clock either before or after this batch moves it, as DuckDB does
+-- not document the order of triggers on one table. Either way no count survives for a
+-- closed window: one added before the close is pruned by it.
 CREATE TRIGGER live_counts AFTER INSERT ON pings
 REFERENCING NEW TABLE AS batch FOR EACH STATEMENT
 MERGE INTO cell_live USING (
@@ -113,46 +124,54 @@ MERGE INTO cell_live USING (
            sum(u.s.fraction) AS pings
     FROM batch, UNNEST(point_shares(lon, lat, {RESOLUTION}, accuracy_m)) AS u(s)
     WHERE time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE, ts)
-          > (SELECT coalesce(max(window_start), '-infinity'::TIMESTAMP) FROM closed_windows)
+          >= (SELECT closed_through FROM stream_clock)
     GROUP BY ALL
 ) d ON cell_live.cell = d.cell AND cell_live.window_start = d.window_start
 WHEN MATCHED THEN UPDATE SET pings = cell_live.pings + d.pings
 WHEN NOT MATCHED THEN INSERT VALUES (d.cell, d.window_start, d.pings);
 
--- Windows close in order: every window after the last closed one whose end the watermark
--- has passed. A late cell of an already closed window is never emitted.
-CREATE TRIGGER close_windows AFTER INSERT ON cell_minutes FOR EACH STATEMENT
+-- Fires after every fold, also one that added no state, and takes the event time from all
+-- stored pings, including those without usable coordinates.
+CREATE TRIGGER advance_clock AFTER INSERT ON cell_minutes FOR EACH STATEMENT
+UPDATE stream_clock SET
+    max_ts = greatest(max_ts, coalesce((SELECT max(ts) FROM pings), max_ts)),
+    closed_through = greatest(
+        closed_through,
+        coalesce(time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE,
+                             (SELECT max(ts) FROM pings) - INTERVAL {LATENESS_MINUTES} MINUTE),
+                 closed_through));
+
+-- The windows between the old and the new `closed_through` close, in order and once. A cell
+-- whose pings carried no usable speed has no statistics and is left out, as in
+-- `points_to_cells`.
+CREATE TRIGGER close_windows AFTER UPDATE ON stream_clock
+REFERENCING OLD TABLE AS old_clock NEW TABLE AS new_clock FOR EACH STATEMENT
 INSERT INTO closed_windows
     (cell, window_start, window_end, pings, mean_speed, stddev_speed, min_speed, max_speed)
 SELECT cell, window_start, window_start + INTERVAL {WINDOW_MINUTES} MINUTE,
        st.count, st.mean, st.stddev, st.min, st.max
 FROM (
-    SELECT cell, window_start, h3_merge_partials(partial_state) AS st
-    FROM (
-        SELECT cell, time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE, minute) AS window_start,
-               partial_state
-        FROM cell_minutes
-    )
-    WHERE window_start + INTERVAL {WINDOW_MINUTES} MINUTE
-              <= (SELECT max(max_ts) FROM cell_minutes) - INTERVAL {LATENESS_MINUTES} MINUTE
-      AND window_start > (SELECT coalesce(max(window_start), '-infinity'::TIMESTAMP)
-                          FROM closed_windows)
-    GROUP BY cell, window_start
+    SELECT cell, time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE, minute) AS window_start,
+           h3_merge_partials(partial_state) AS st
+    FROM cell_minutes
+    WHERE minute >= (SELECT closed_through FROM old_clock)
+      AND minute < (SELECT closed_through FROM new_clock)
+    GROUP BY ALL
 )
+WHERE st IS NOT NULL
 ORDER BY window_start, cell;
 
--- A closed window's state is no longer needed.
-CREATE TRIGGER prune_state AFTER INSERT ON closed_windows
-REFERENCING NEW TABLE AS closed FOR EACH STATEMENT
-DELETE FROM cell_minutes WHERE minute < (SELECT max(window_end) FROM closed);
+-- A closed window's state is no longer needed. This fires after every close, also one that
+-- emitted no rows.
+CREATE TRIGGER prune_state AFTER INSERT ON closed_windows FOR EACH STATEMENT
+DELETE FROM cell_minutes WHERE minute < (SELECT closed_through FROM stream_clock);
 """
 
 # DuckDB 2.0 allows one statement per trigger body, so the live counts are pruned by a
 # second trigger on the same table.
 PRUNE_LIVE_SQL = """
-CREATE TRIGGER prune_live AFTER INSERT ON closed_windows
-REFERENCING NEW TABLE AS closed FOR EACH STATEMENT
-DELETE FROM cell_live WHERE window_start < (SELECT max(window_end) FROM closed);
+CREATE TRIGGER prune_live AFTER INSERT ON closed_windows FOR EACH STATEMENT
+DELETE FROM cell_live WHERE window_start < (SELECT closed_through FROM stream_clock);
 """
 
 
@@ -179,12 +198,12 @@ class TriggerPipeline:
         self.late = 0
 
     def push(self, batch: pa.Table) -> None:
-        # Pings for a window that has already closed are counted before they are stored.
+        # Pings of windows the watermark has already passed are counted before they are stored.
         self.late += self.con.execute(
             f"""
             SELECT count(*) FROM batch
             WHERE time_bucket(INTERVAL {WINDOW_MINUTES} MINUTE, ts)
-                  <= (SELECT max(window_start) FROM closed_windows)
+                  < (SELECT closed_through FROM stream_clock)
             """
         ).fetchall()[0][0]
         self.con.execute("INSERT INTO pings SELECT * FROM batch")
@@ -213,8 +232,9 @@ def synthetic_pings(
     seed: int = 7,
 ) -> Iterator[pa.Table]:
     """Delivery vans driving loops around central San Francisco, one ping each every 10 s,
-    delivered in batches of `batch_seconds`. A few pings arrive one batch late, and
-    `late_fraction` of them arrive long after their window has closed."""
+    delivered in batches of `batch_seconds`. A few pings arrive one batch late,
+    `late_fraction` of them arrive long after their window has closed, and about 3% have no
+    position fix and 3% no speed."""
     rng = random.Random(seed)
     start = datetime(2026, 12, 18, 9, 0)
     centers = [(-122.42 + rng.uniform(-0.02, 0.02), 37.77 + rng.uniform(-0.02, 0.02))
@@ -236,6 +256,10 @@ def synthetic_pings(
                         "accuracy_m": rng.choice([None, 5.0, 15.0, 40.0]),
                         "speed": max(0.0, rng.gauss(8.0, 3.0)),
                     }
+                    if rng.random() < 0.03:  # no fix: the ping still moves the clock
+                        row["lon"] = row["lat"] = None
+                    elif rng.random() < 0.03:  # no speed reading
+                        row["speed"] = None
                     u = rng.random()
                     if u < late_fraction:
                         held.append((b + 20, row))  # 10 minutes late: its window has closed
