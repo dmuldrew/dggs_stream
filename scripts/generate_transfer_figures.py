@@ -4500,9 +4500,8 @@ def example_a5_wetland():
 
 def readme_example():
     """Two figures: steps 1-3 for the README, steps 4-7 for worked example 1."""
-    H = 540
     svg = Svg(700, 420, "README worked example: land cover meets census tracts on H3")
-    cw, ch, top = 320, 500, 20
+    cw, top = 320, 20
     gw, gh = 284, 214
     pix = 30.0
     FOREST, DEVELOPED, GRASS, WATER = 41, 22, 71, 11
