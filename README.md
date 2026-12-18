@@ -21,9 +21,9 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 <details>
 <summary>Watch cell resolution change while zooming to Kauai</summary>
 
-<img src="assets/grid_zoom_kauai.webp" width="800" alt="Four panels, one per grid, follow the same 3D camera: the whole globe with North America in view and each grid at its coarsest level (H3 resolution 0, A5 resolution 0, S2 level 0, HEALPix depth 0), then a pan and zoom to Hawaii while each grid steps one level at a time to smaller cells, ending tilted over Kauai at H3 resolution 6, A5 resolution 10, S2 level 11 and HEALPix depth 10, with cells of 20 to 41 km².">
+<img src="assets/grid_zoom_kauai.webp" width="800" alt="Four panels, one per grid, follow the same 3D camera: the whole globe with North America in view and each grid at its coarsest level (H3 resolution 0, A5 resolution 0, S2 level 0, HEALPix depth 0), then a pan and zoom to Hawaii while each grid steps one level at a time to smaller cells, reaching Kauai at H3 resolution 7, A5 resolution 11, S2 level 11 and HEALPix depth 11, with cells of 5 to 20 km². The camera then tilts and the cell outlines fill with color and rise into 3D columns whose height and color show each cell's mean elevation, highest over the island's mountainous center.">
 
-*Every DGGS is multi-resolution: a stack of levels over the same Earth, each with about 4 times as many smaller cells as the one above (7 for H3), so one grid serves both a whole-globe overview and a single island. The animation steps down that stack on each grid, from the coarsest level over the whole globe to Kauai, one level at a time. Cell outlines come from dggs_stream's own grid code; land: Natural Earth. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
+*Every DGGS is multi-resolution: a stack of levels over the same Earth, each with about 4 times as many smaller cells as the one above (7 for H3), so one grid serves both a whole-globe overview and a single island. The animation steps down that stack on each grid, from the coarsest level over the whole globe to Kauai, one level at a time, then the finest cells rise into columns of Kauai's mean elevation, computed by dggs_stream from the 30 m Copernicus DEM (heights exaggerated). Cell outlines come from dggs_stream's own grid code; land: Natural Earth; elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
 
 </details>
 
@@ -125,14 +125,6 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Children tile the parent** | Approximately (7 children) | No: the parent overlaps its children but doesn't cover them exactly | Exactly (4 children) | Exactly (4 children) |
 | **Neighbors** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighborhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
-
-The same elevation map of Kauai on each grid, with higher ground drawn taller:
-
-![West Kauai's elevation extruded in 3D on H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds.](assets/viewer_grid_compare_still.webp)
-
-*The grids size their levels differently, so at the same zoom each shows cells of a different size. Built with `dggs-stream-cli pmtiles` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md) ([how it was recorded](pmtiles_viewer/README.md#recording-the-previews)).*
-
-*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
 **Which one should I use?** If you're not sure, start with H3.
 

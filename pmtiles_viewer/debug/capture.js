@@ -22,7 +22,6 @@
 //   --name   output file prefix (default: viewer_<archive name>)
 //   --out    output directory (default: <repo>/assets)
 //   --fps    frames per second (default 12)
-//   --gif    also write a GIF
 //   --frames keep the PNG frames in this directory
 
 'use strict';
@@ -278,13 +277,11 @@ function parseArgs(argv) {
     name: null,
     out: path.join(REPO, 'assets'),
     fps: 12,
-    gif: false,
     frames: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i].replace(/^--/, '');
-    if (key === 'gif') opts.gif = true;
-    else if (key in opts) opts[key] = argv[++i];
+    if (key in opts) opts[key] = argv[++i];
     else throw new Error(`unknown option ${argv[i]}`);
   }
   opts.fps = Number(opts.fps);
@@ -305,11 +302,6 @@ async function main() {
   const webp = path.join(opts.out, `${opts.name}_zoom.webp`);
   encodeWebp(frames, `scale=${OUT_WIDTH}:-2:flags=lanczos`, webp);
   const written = [webp];
-  if (opts.gif) {
-    const gif = path.join(opts.out, `${opts.name}_zoom.gif`);
-    ffmpeg([...frames, '-vf', `fps=${opts.fps},scale=720:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, '-loop', '0', gif]);
-    written.push(gif);
-  }
   // Triptych: overview, deepest resolution, 3D extrusion with the hover readout.
   const triptych = path.join(opts.out, `${opts.name}_triptych.webp`);
   ffmpeg([
