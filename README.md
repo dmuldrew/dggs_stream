@@ -18,11 +18,40 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-### What data goes in
+### Who it's for
 
-- **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
+Anyone who needs map data next to ordinary tables: analysts joining elevation, land cover or climate rasters to customers, parcels or census tracts; data engineers loading rasters into SQL and DataFrame pipelines; and data scientists building features per area. You don't need a GIS server or GDAL, only a tool you may already use.
+
+### What goes in, what comes out
+
+**In:**
+
+- **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type); the `kind` option says which, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
 - **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and Polygons](#lines-and-polygons)).
+
+**Out:** a table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
+
+- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
+- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
+
+### Why cells
+
+Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+
+### Where it runs
+
+Use it from tools you may already know. Each one runs the same engine, so the results match:
+
+- **DuckDB** or **PostgreSQL**, in SQL
+- **Python**, with Polars or PyArrow
+- **Apache Spark** or **Apache Sedona**, across a cluster
+- **DataFusion** or **SedonaDB**, from Rust or Python
+- **The command line**, a single program with nothing else to install
+- **Rust**, as a library inside your own program
+- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
+
+See [Engines](#engines) for what each one supports.
 
 ### How pixels become cells
 
@@ -38,29 +67,6 @@ Pixels are squares and cells are hexagons or other shapes, so their edges never 
 ![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
 Every grid and engine offers the same modes, except PostgreSQL, which uses `assign_centers` only. [Transfer Modes](docs/transfer-modes.md) explains each one in depth.
-
-### What comes out
-
-The main result is a table with one row per cell: the cell's ID and its statistics, such as the mean, minimum and maximum elevation, or the main land cover class and its share. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine.
-
-It can also be saved as a file (DuckDB, Python and the CLI):
-
-- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
-- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
-
-### Where it runs
-
-Use it from tools you may already know. Each one runs the same engine, so the results match:
-
-- **DuckDB** or **PostgreSQL**, in SQL
-- **Python**, with Polars or PyArrow
-- **Apache Spark** or **Apache Sedona**, across a cluster
-- **DataFusion** or **SedonaDB**, from Rust or Python
-- **The command line**, a single program with nothing else to install
-- **Rust**, as a library inside your own program
-- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
-
-See [Engines](#engines) for what each one supports.
 
 ## 📖 Table of Contents
 
