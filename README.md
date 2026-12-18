@@ -550,51 +550,44 @@ Weather and climate data, lidar scans and satellite images taken along an orbit 
 
 ### Points, Tracks and Live Feeds
 
-Many datasets are lists of locations rather than images: GPS fixes from delivery vans, ship
-positions (AIS), or the places app requests come from. dggs_stream counts and averages these on
-the same cells as rasters, with the same columns, so you can put points and raster results side
-by side with a join on the cell ID. Python has every tool below; DuckDB and the command line
-cover counting and averaging ([next part](#in-duckdb-and-the-command-line)).
+Points land on the same cells, with the same columns, as raster results. Python has every tool
+below; DuckDB and the command line count and average ([next part](#in-duckdb-and-the-command-line)).
 
 ```python
 import dggs_stream as ds
 
-# Raster statistics per cell, prepared ahead of time: here, wildfire hazard
 hazard = ds.raster_to_cells("whp.tif", 9, kind="categorical", transfer="overlay")
 
-# Pings per cell. Sorting the file north to south first lets cells finish while it is read;
-# fixes less accurate than 500 m are dropped, the rest are spread over the cells they may be in
-ds.sort_points("pings/", "pings_sorted.parquet", memory_mb=2048)
-footfall = ds.points_to_cells("pings_sorted.parquet", [7, 9], order="north_to_south",
-                              accuracy="acc", max_accuracy=500)
+# Pings per cell; fixes less accurate than 500 m are dropped, the rest spread over nearby cells
+footfall = ds.points_to_cells("pings.parquet", [7, 9], accuracy="acc", max_accuracy=500)
 
-tagged = ds.enrich_points(pings, hazard)                     # each ping with its cell's hazard
-visits = ds.track_cells(ais, 8, time="ts", track="mmsi")     # cells a ship crossed between fixes
+tagged = ds.enrich_points(pings, hazard)                          # each ping with its cell's hazard
+visits = ds.track_cells(ais, 8, time="ts", track="mmsi")          # cells crossed between fixes
 stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 min within 500 m
 ```
 
 | Function | What it does |
 | :--- | :--- |
-| `points_to_cells` | Counts and averages points per cell, at one or more resolutions. Handles values, weights, classes and GPS accuracy, stays within a memory budget, and can group points into time windows (such as every 5 minutes) as they arrive |
-| `point_shares` | Lists each point's cells and how much of the point each gets, for streaming tools that keep their own windows |
-| `sort_points` | Sorts a large point file north to south, even if it doesn't fit in memory, so scans can stream |
-| `enrich_points` / `CellLookup` | Adds the raster statistics of each point's cell, such as the hazard where a van is |
-| `track_cells` | Fills in the route between sparse fixes along the shortest path on the globe, with the time spent in each cell |
+| `points_to_cells` | Counts and averages points per cell, with weights, classes, GPS accuracy and time windows, within a memory budget |
+| `point_shares` | Each point's cells and shares, for streaming tools that keep their own windows |
+| `sort_points` | Sorts a large point file north to south, so scans can finish cells as they read |
+| `enrich_points` | Adds each point's cell statistics from a raster, such as the hazard where a ping is |
+| `track_cells` | Fills in the route between sparse fixes, with the time spent in each cell |
 | `stay_points` | Finds where something stopped, such as a ship in port, even in a live feed |
+| `rollup_k_anonymous` | Merges cells with too few points into larger ones before the data is shared |
 
-[Stream Processors](docs/stream-processors.md) shows these tools inside Flink (PyFlink, or Java
-operators through JNI), Spark Structured Streaming and Kafka consumers, with worked examples:
-[wildfire hazard alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
-[port calls and shipping lanes](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes).
-Every option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
+[Stream Processors](docs/stream-processors.md) runs these in Flink, Spark Structured Streaming
+and Kafka consumers, with worked examples on
+[wildfire alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
+[port calls](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes). Every
+option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
 
 #### In DuckDB and the command line
 
-In SQL, `point_shares` gives each point's cells and `point_stats` averages a value per cell;
-group by `time_bucket` for time windows
-([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)).
-The command line reads Parquet or NDJSON files, or a live feed on standard input, and writes each
-time window as soon as it closes ([CLI guide](docs/engines/cli.md#points)).
+In SQL, `point_shares` gives each point's cells and `point_stats` averages a value per cell
+([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)). The
+command line reads Parquet, NDJSON or a live feed on standard input, and writes each time window
+as it closes ([CLI guide](docs/engines/cli.md#points)).
 
 ```sql
 -- Average speed per cell, every 5 minutes (point_class_stats for classes)
