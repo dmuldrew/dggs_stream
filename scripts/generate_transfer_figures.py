@@ -4649,14 +4649,13 @@ def readme_example():
         tx,
         my + 12,
         [
-            f'<tspan fill="{AMBER}">╌</tspan> a census tract, with its median income and',
-            "population density.",
-            "",
             f'<tspan fill="{TEXT}" font-weight="700">1.</tspan> The land cover becomes resolution-9 hexagons,',
             "each with its forest share (shade and number,",
             "in %), from about 117 pixels per 0.11 km².",
+            "",
             f'<tspan fill="{TEXT}" font-weight="700">2.</tspan> The tract becomes the hexagons it touches',
             f"({code('covers')}: any overlap).",
+            "",
             f'<tspan fill="{TEXT}" font-weight="700">3.</tspan> The two join on h3_index, and the tract\'s',
             "canopy share is the mean over its hexagons.",
             "",
@@ -4667,6 +4666,10 @@ def readme_example():
         18,
     )
     y = top1 + ch1 - 20
+    svg.add(
+        f'<line x1="{tx}" y1="{y - 22}" x2="{tx + 18}" y2="{y - 22}" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="5,3"/>'
+    )
+    svg.text(tx + 24, y - 18, "census tract (median income, population density)", 11, MUTED, 600)
     lx = tx
     for k in (FOREST, DEVELOPED, GRASS, WATER):
         svg.add(

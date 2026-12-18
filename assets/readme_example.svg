@@ -4864,19 +4864,20 @@
 <rect x="248.1" y="355.3" width="15.9" height="12" rx="3" fill="#0f172a" fill-opacity="0.8"/>
 <text x="256.1" y="363.3" font-size="8" font-weight="700" fill="#f8fafc" text-anchor="middle">17</text>
 </g>
-<text x="338.0" y="116.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#fbbf24">╌</tspan> a census tract, with its median income and</text>
-<text x="338.0" y="134.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">population density.</text>
-<text x="338.0" y="152.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
-<text x="338.0" y="170.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">1.</tspan> The land cover becomes resolution-9 hexagons,</text>
-<text x="338.0" y="188.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">each with its forest share (shade and number,</text>
-<text x="338.0" y="206.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">in %), from about 117 pixels per 0.11 km².</text>
-<text x="338.0" y="224.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">2.</tspan> The tract becomes the hexagons it touches</text>
-<text x="338.0" y="242.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">covers</tspan>: any overlap).</text>
-<text x="338.0" y="260.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">3.</tspan> The two join on h3_index, and the tract's</text>
-<text x="338.0" y="278.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">canopy share is the mean over its hexagons.</text>
-<text x="338.0" y="296.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
-<text x="338.0" y="314.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">canopy_share = 0.28</tspan> over 28 hexagons:</text>
-<text x="338.0" y="332.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">under 0.30, so this tract is on the list.</text>
+<text x="338.0" y="116.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">1.</tspan> The land cover becomes resolution-9 hexagons,</text>
+<text x="338.0" y="134.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">each with its forest share (shade and number,</text>
+<text x="338.0" y="152.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">in %), from about 117 pixels per 0.11 km².</text>
+<text x="338.0" y="170.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
+<text x="338.0" y="188.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">2.</tspan> The tract becomes the hexagons it touches</text>
+<text x="338.0" y="206.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">(<tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">covers</tspan>: any overlap).</text>
+<text x="338.0" y="224.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
+<text x="338.0" y="242.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">3.</tspan> The two join on h3_index, and the tract's</text>
+<text x="338.0" y="260.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">canopy share is the mean over its hexagons.</text>
+<text x="338.0" y="278.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
+<text x="338.0" y="296.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc" font-weight="700">canopy_share = 0.28</tspan> over 28 hexagons:</text>
+<text x="338.0" y="314.0" font-size="12.5" font-weight="500" fill="#94a3b8" text-anchor="start">under 0.30, so this tract is on the list.</text>
+<line x1="338" y1="368" x2="356" y2="368" stroke="#fbbf24" stroke-width="2.2" stroke-dasharray="5,3"/>
+<text x="362.0" y="372.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">census tract (median income, population density)</text>
 <rect x="338" y="381" width="10" height="10" rx="2" fill="#2f9e5b"/>
 <text x="352.0" y="390.0" font-size="11" font-weight="600" fill="#94a3b8" text-anchor="start">forest</text>
 <rect x="407.0" y="381" width="10" height="10" rx="2" fill="#64748b"/>
