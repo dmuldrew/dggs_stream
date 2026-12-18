@@ -96,3 +96,9 @@ Run-to-run spread on this machine was up to ±10%, so single-digit differences a
 1. **Minimized Allocation Churn**: By recycling decompression buffers via `DecodingBufferPool`, repetitive buffer allocations and OS page mappings are minimized during sustained streaming while strictly bounding retained idle memory.
 2. **Context-Switch Reduction**: Connecting background decompression workers directly to the aggregator ring buffer in `OrderedPrefetchQueue<T>` eliminates intermediate collector threads, cutting thread context switches and latency jitter.
 3. **Hardware Saturation**: Ingestion speeds approach the raw memory-bandwidth and hardware decompression limits of NVMe storage and modern SIMD vector engines, ensuring zero database CPU waste.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Module Architecture](module-architecture.md) · [Back to README](../README.md) · [Worker Scaling →](worker-scaling.md)

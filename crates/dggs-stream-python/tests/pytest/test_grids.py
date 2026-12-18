@@ -695,7 +695,7 @@ def test_transfer_overlay_conserves_mass(dggs_stream, gradient_tif, tmp_path, gr
         gradient_tif, out, res, grid=grid, transfer="overlay", mass_preserve=True
     )
     assert written == preserved.height
-    assert pl.read_parquet(out)["sum_value"].sum() == pytest.approx(total, rel=1e-9)
+    assert pl.read_parquet(out)["sum"].sum() == pytest.approx(total, rel=1e-9)
     assert dggs_stream.raster_to_pmtiles(
         gradient_tif, tmp_path / "sample.pmtiles", res, grid=grid, transfer="interpolate"
     ) > 0

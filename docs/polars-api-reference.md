@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md) · [← SQL API Reference](sql-api-reference.md)
 
+> **Start here**
+>
+> - Scan a raster into a Polars `LazyFrame`: [`scan_raster`](#scan_raster), with every option in [Scan options](#scan-options).
+> - What the columns mean: [Output schemas](#output-schemas).
+> - Write files: [`raster_to_parquet`](#raster_to_parquet) and [`raster_to_pmtiles`](#raster_to_pmtiles).
+> - Points, tracks and shapes: [`points_to_cells`](#points_to_cells), [`track_cells`](#track_cells) and [`geometries_to_cells`](#geometries_to_cells).
+> - Something failed: [Errors at a glance](#errors-at-a-glance).
+
 This document is the complete reference for the `dggs_stream` Python package
 ([Python & Polars deep dive](engines/python-polars.md)): the Polars IO source
 (`scan_raster`, `read_raster`), the Arrow PyCapsule stream (`RasterArrowStream`),
@@ -392,13 +400,13 @@ together).
 | `crs` | `str \| None` | `None` (auto) | Source CRS override. |
 | `geoparquet` | `bool` | `True` | Add a `geometry` WKB column and OGC GeoParquet 1.1 `geo` metadata (CRS `OGC:CRS84`). |
 
-The file uses Snappy compression and the compact exporter layout, whose column names differ
-from the scan schema:
+The file uses Snappy compression and the compact exporter layout, with the scan's column
+names:
 
 | Mode | Columns |
 | :--- | :--- |
-| Continuous | `h3_index` (Int64), `geometry`\*, `min_value`, `max_value`, `sum_value`, `avg_value`, `pixel_count` |
-| Categorical | `h3_index` (Int64), `geometry`\*, `majority`, `majority_fraction`, `pixel_count`, `distinct_classes`, `entropy` |
+| Continuous | `h3_index` (Int64), `geometry`\*, `min`, `max`, `sum`, `mean`, `count` |
+| Categorical | `h3_index` (Int64), `geometry`\*, `majority_class`, `majority_fraction`, `total_count`, `distinct_classes`, `entropy` |
 
 \* Only when `geoparquet=True`.
 
@@ -1389,3 +1397,9 @@ Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), r
 | `ValueError` | `h3_polygon_to_cells` | Unknown containment mode, or too many cells |
 | `RuntimeWarning` | `raster_to_parquet`, `raster_to_pmtiles` | Valid pixels dropped by failed coordinate transforms |
 | `RuntimeError: Could not locate libdggs_stream_python shared library` | First call of any function | Native library not found; see [Install](engines/python-polars.md#install) |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← SQL API Reference](sql-api-reference.md) · [Back to README](../README.md) · [Engines Overview →](engines/README.md)

@@ -290,3 +290,8 @@ For complete benchmarks, in-depth architectural explanations, and universal GDAL
 
 👉 **[Optimal Raster Format & Ingestion Speed Deep Dive](optimal-raster-format.md)**
 
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Super-Sampling](super-sampling.md) · [Back to README](../README.md) · [Optimal Raster Formats →](optimal-raster-format.md)

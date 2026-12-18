@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md)
 
+> **Start here**
+>
+> - Most scans need nothing from this page: the default, `auto`, picks a mode from the cell and pixel sizes ([how](#let-the-engine-choose-auto)).
+> - Picking a mode yourself: the table in [Choosing a mode](#choosing-a-mode).
+> - Totals that must add up, such as population: [mass-preserving overlay](#mass-preserving-mass_preserve).
+> - True ground area in m²: [ground-area overlay](#ground-area-overlay-ground_area).
+> - The option names in your tool: [Usage by engine](#usage-by-engine).
+
 `transfer` chooses how raster pixels are mapped onto grid cells. It works the same way on every
 grid (H3, A5, S2, HEALPix) and in every engine except PostgreSQL. This page covers, in order:
 
@@ -1200,3 +1208,9 @@ mass-preserving runs produced byte-identical output states at all four worker co
 | CONUS burn probability | 275,405 | 2 | 793.5 | 115.8 |
 | CONUS burn probability | 275,405 | 4 | 668.4 | 119.2 |
 | CONUS burn probability | 275,405 | 8 | 720.6 | 116.4 |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Scan Options](scan-options.md) · [Back to README](../README.md) · [Super-Sampling →](super-sampling.md)

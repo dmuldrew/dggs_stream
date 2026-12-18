@@ -29,7 +29,7 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 ### Why cells
 
-Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while store locations, parcels and GPS traces are rows in a database, each with a point, polygon or line geometry. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
 ### What data goes in, what comes out
 
@@ -75,19 +75,39 @@ See [Engines](#engines) for what each one supports.
 
 ## 📖 Table of Contents
 
-- [Motivation & Project Goals](#motivation--project-goals)
-  - [Choosing a grid](#choosing-a-grid)
-- [How It Works](#how-it-works)
-- [Engines](#engines)
-- [Beyond Rasters](#beyond-rasters)
-- [Core Engineering Architecture](#core-engineering-architecture)
-- [Architecture Diagram](#architecture-diagram)
-- [Core Dependencies](#core-dependencies--architectural-contributions)
-- [Troubleshooting & Common Pitfalls](#troubleshooting--common-pitfalls)
-- [Building & Testing Locally](#building--testing-locally)
-- [Deep Dives](#-deep-dives)
-- [Future Directions](#future-directions)
-- [License](#license)
+**New here?** [Getting Started](docs/getting-started.md) takes you from the sample raster in
+this repository to cells, a SQL join and a web map in about fifteen minutes. Unfamiliar terms
+are in the [Glossary](docs/glossary.md).
+
+- **Background**: what the project is for and how it works
+  - [Motivation & Project Goals](#motivation--project-goals): why rasters and tables are hard to
+    combine, how grid cells bridge them, a worked join, keeping cell tables, web maps in one step
+    and the design principles
+  - [Choosing a grid](#choosing-a-grid): H3, A5, S2 and HEALPix compared by cell shape, equal
+    area, how children nest and neighbors
+  - [How It Works](#how-it-works): the north-to-south scan that sends finished cells on early
+    and keeps memory within a budget
+- **Hands-on**: running it in your tool
+  - [Engines](#engines): DuckDB, Python & Polars, PostgreSQL, DataFusion & SedonaDB and Spark,
+    who each suits and how to get it
+  - [Quick Start](#quick-start): first queries in every engine on the sample raster, then
+    [partitioned scans](#partitioned-scans-distributed-workers) across many workers
+  - [Beyond Rasters](#beyond-rasters): points, GPS tracks, live feeds, lines and polygons on
+    the same grids, plus climate cubes, lidar point clouds and satellite swaths
+- **Help and plans**
+  - [Troubleshooting](#troubleshooting--common-pitfalls): what you see, what it means and the
+    fix, from a missing CRS to fractional counts
+  - [Building from Source](#building-from-source): the two build commands, with pointers to
+    packaging, tests and benchmarks
+  - [Future Directions](#future-directions): what already works beyond rasters, and data that
+    could come next, such as NetCDF and GRIB files
+- [Deep Dives](#-deep-dives), the guides for every engine, in four groups:
+  - [Start here](#start-here): Getting Started, Worked Examples and the Glossary
+  - [Using it](#using-it): grids, scan options and transfer modes, projections, raster formats, PMTiles web maps and stream processing
+  - [Reference](#reference): the SQL and Polars API references and the engines overview
+  - [How it works inside](#how-it-works-inside): architecture, benchmarks, design history, future directions and tests
+
+GitHub's outline button, at the top right of this file, lists every heading.
 
 ---
 
@@ -349,8 +369,8 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
   ground area and counting class areas. Every option is listed in
   [Scan Options](docs/scan-options.md).
 
-See [Core Engineering Architecture](#core-engineering-architecture) for how each step is
-implemented.
+[Core Engineering Architecture](docs/engineering.md) explains how each step is implemented,
+with a [diagram of the data flow](docs/engineering.md#how-data-flows).
 
 ---
 
@@ -396,26 +416,37 @@ engine. Each engine's own page covers installing, recipes and troubleshooting.
 
 ### Quick Start
 
-Each tool below turns an elevation file, `dem.tif`, into H3 resolution-8 cells with the mean
-elevation and pixel count of each. Pick the tool you already use; [Engines](#engines) says how to
-install it.
+Every snippet below runs on a sample that comes with the repository:
+[`examples/sample-data/kauai_dem.tif`](examples/sample-data/kauai_dem.tif), a 190 KB elevation
+map of Kauai with 90 m pixels. Each one turns it into H3 resolution-8 cells (about 0.7 km² each)
+with the mean elevation and pixel count of each. Run them from the repository's top folder, or
+[download the file](https://github.com/dmuldrew/dggs_stream/raw/main/examples/sample-data/kauai_dem.tif)
+first. Pick the tool you already use; [Engines](#engines) says how to install it, and
+[Getting Started](docs/getting-started.md) walks through a whole first session, from the sample
+to a web map.
 
 **DuckDB**
 
+<!-- check -->
 ```sql
-LOAD 'target/release/libdggs_stream.dylib'; -- or INSTALL from a release, see the DuckDB deep dive
+-- Start DuckDB with `duckdb -unsigned`; the DuckDB page covers INSTALL from a release
+LOAD '/path/to/dggs_stream.duckdb_extension';
 
 -- Mean elevation of each cell
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolution := 8)
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 8)
 LIMIT 5;
-
--- A land cover map on S2 cells: each cell's main class and the share of every class
-SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
 -- Let it pick the resolution: 'auto' is about pixel-sized cells, 'auto-3' three levels bigger
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolutions := 'auto-3');
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolutions := 'auto-3');
+```
+
+With your own data:
+
+```sql
+-- A land cover map on S2 cells: each cell's main class and the share of every class
+SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
 -- The cells that cover each polygon
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
@@ -430,15 +461,24 @@ several. The [SQL API Reference](docs/sql-api-reference.md) lists every function
 
 **Python / Polars**
 
+<!-- check -->
 ```python
 import polars as pl
 import dggs_stream
 
 # Mean elevation of each cell with more than 10 pixels
-df = (dggs_stream.scan_raster("dem.tif", 8)
+df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
+print(df)
+```
+
+With your own data:
+
+```python
+import polars as pl
+import dggs_stream
 
 # Land cover on S2, with the same options as DuckDB's raster_to_cells
 classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
@@ -453,20 +493,26 @@ pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, trans
 
 ```sql
 CREATE EXTENSION dggs_stream;
-SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/data/dem.tif', 8) LIMIT 5;
+SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/path/to/kauai_dem.tif', 8) LIMIT 5;
 ```
 
 **Command line**
 
+<!-- check -->
 ```bash
 # The first 5 cells, as JSON lines
-dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 5
+dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif -r 8 --columns h3_hex,mean,count --limit 5
 # Two resolutions, saved as Parquet
-dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet
+dggs-stream-cli parquet examples/sample-data/kauai_dem.tif -r 7,8 -o kauai_h3.parquet
+# HEALPix cells at a resolution picked for you (the choice is printed)
+dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto --limit 5
+```
+
+With your own data:
+
+```bash
 # Polygons from a GeoJSON file, as S2 cells
 dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
-# HEALPix cells at a resolution picked for you (the choice is printed)
-dggs-stream-cli jsonl dem.tif --grid healpix -r auto
 ```
 
 **Apache DataFusion / SedonaDB**
@@ -474,7 +520,7 @@ dggs-stream-cli jsonl dem.tif --grid healpix -r auto
 ```rust
 let ctx = sedona::context::SedonaContext::new_local_interactive().await?;
 dggs_stream_sedona::register_all(&ctx.ctx); // or a plain datafusion SessionContext
-ctx.sql("SELECT h3_index, mean FROM h3_raster_continuous_aggregate('dem.tif', 8) WHERE count >= 10")
+ctx.sql("SELECT h3_index, mean FROM h3_raster_continuous_aggregate('examples/sample-data/kauai_dem.tif', 8) WHERE count >= 10")
     .await?
     .show()
     .await?;
@@ -487,7 +533,7 @@ use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::ContinuousBatchReader;
 use dggs_stream_core::raster::mosaic::resolve_raster_sources;
 
-let paths = resolve_raster_sources("dem.tif")?;
+let paths = resolve_raster_sources("examples/sample-data/kauai_dem.tif")?;
 let reader = ContinuousBatchReader::open(&paths, &MultiResolutionConfig::new(vec![8]), None, 2048, None)?;
 ```
 
@@ -637,138 +683,35 @@ has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_sha
 
 ---
 
-## Core Engineering Architecture
-
-Every engine runs the same core, and seven design choices keep it fast and its memory small.
-[Engineering](docs/engineering.md) explains each one in full.
-
-| # | Idea | What it does |
-| :---: | :--- | :--- |
-| 1 | **Finish cells as the scan passes them** (scan-line horizon eviction) | The file is read from north to south. Once no unread part can reach a cell, the cell is sent on and its memory freed; past the budget, open cells spill to disk |
-| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighboring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
-| 3 | **Skip what is outside the area** (bounding-box pruning) | Parts of the file outside a requested bounding box are never read or decompressed, for projections with certified bounds ([which ones](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
-| 4 | **Use every core** (work-stealing parallelism) | Chunks are spread over all CPU cores in every engine and merged back in order ([measurements](docs/worker-scaling.md)); DuckDB also sends rows from every thread |
-| 5 | **Read ahead within a budget** (bounded prefetch and decode) | Local files are memory-mapped, and chunks are decompressed in parallel ahead of the scan into recycled buffers, within `decode_budget_bytes` |
-| 6 | **Fewer cloud requests** (coalesced range reads) | Neighboring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
-| 7 | **Exact projections, fast** (CRS fast paths) | Every pixel is converted at its true position; common projections (none, Web Mercator, Albers) use exact formulas that skip PROJ and give the bounds that ideas 1 and 3 rely on |
-
-The same ideas now cover points, lines and polygons. Every input is read through one
-`ChunkSource` interface, which hands out chunks along with a bound on everything still unread:
-a latitude for raster tiles, sorted point files and GeoParquet shapes, or an event time for live
-feeds. That bound is what tells the core a cell is finished.
-
-> 📖 **Each idea in depth:** [docs/engineering.md](docs/engineering.md)  
-> 🗺️ **Where each lives in the code:** [docs/module-architecture.md](docs/module-architecture.md)
-
----
-
-## Architecture Diagram
-
-How data flows from the inputs, through the core, to each engine:
-
-```mermaid
-flowchart TD
-    subgraph INPUTS ["Inputs"]
-        RASTER[("Rasters: GeoTIFF / COG<br/>local file, HTTP(S) or S3")]
-        POINTS[("Points: Parquet, NDJSON<br/>or a live feed")]
-        SHAPES[("Lines and polygons<br/>GeoParquet / WKB")]
-    end
-
-    subgraph READ ["Raster reading"]
-        PREFETCH["Memory-mapped files and coalesced cloud reads,<br/>decoded in parallel ahead of the scan<br/>(recycled buffers, decode_budget_bytes)"]
-    end
-
-    subgraph SOURCES ["ChunkSource: chunks plus a bound on what is still unread"]
-        RC["RasterChunks<br/>assign_centers"]
-        TB["TransferBlocks<br/>interpolate / overlay"]
-        PB["PointBatches<br/>sorted north to south"]
-        ET["EventTimeBatches<br/>live feed, watermark"]
-        BB["BoundedBatches<br/>GeoParquet bbox order"]
-    end
-
-    RASTER --> PREFETCH
-    PREFETCH --> RC
-    PREFETCH --> TB
-    POINTS --> PB
-    POINTS --> ET
-    SHAPES --> BB
-
-    subgraph CORE ["dggs-stream-core"]
-        KERNEL["Pixel kernel: exact CRS transform,<br/>cell lookup on H3 / A5 / S2 / HEALPix,<br/>runs of equal cells added in registers"]
-        TRANSFER["TransferStream: interpolation or<br/>area-weighted pixel overlap,<br/>cells open across block edges"]
-        SHARES["Shares: each point, line or polygon<br/>split over its cells"]
-        STORE["Open cells in hash maps,<br/>within the aggregation budget"]
-        SPILL[("Spill runs on disk,<br/>merged at the end")]
-        HORIZON{"Has the unread bound<br/>passed the cell?"}
-        RC --> KERNEL --> STORE
-        PB --> SHARES
-        ET --> SHARES
-        BB --> SHARES
-        SHARES --> STORE
-        STORE <-->|"over budget"| SPILL
-        STORE --> HORIZON
-        TB --> TRANSFER --> HORIZON
-        HORIZON -- "not yet" --> KEEP["Stays open"]
-    end
-
-    subgraph OUTPUT ["Outputs"]
-        DONE["Finished cells"]
-        BATCH["Rows and batches: DuckDB DataChunk, Arrow RecordBatch,<br/>PostgreSQL rows, NDJSON, Arrow IPC"]
-        FILES["Files: GeoParquet 1.1, PMTiles v3"]
-        DONE --> BATCH
-        DONE --> FILES
-    end
-    HORIZON -- "yes" --> DONE
-
-    ENGINES["Engines: DuckDB · Python, Polars and Spark ·<br/>DataFusion and SedonaDB · PostgreSQL · command line"]
-    BATCH --> ENGINES
-```
-
-> 🗺️ **Looking for a specific file?** [Source Module Architecture](docs/module-architecture.md)
-> describes every file in the workspace.
-
----
-
-## Core Dependencies & Architectural Contributions
-
-Version requirements live in [Cargo.toml](Cargo.toml); resolved versions live in [Cargo.lock](Cargo.lock).
-
-| Dependency | Purpose | Contribution |
-| :--- | :--- | :--- |
-| [`h3o`](https://crates.io/crates/h3o) | Pure-Rust H3 Engine | 100% Rust H3 DGGS — no C/C++ FFI overhead |
-| [`memmap2`](https://crates.io/crates/memmap2) | Virtual Memory I/O | Zero-copy GeoTIFF mapping with sequential readahead |
-| [`crossbeam-deque`](https://crates.io/crates/crossbeam-deque) | Lock-Free Buffer Pool | Concurrent work-stealing buffer recycling |
-| [`libdeflater`](https://crates.io/crates/libdeflater) | SIMD Deflate | Hardware-accelerated decompression (AVX-512, NEON) |
-| [`weezl`](https://crates.io/crates/weezl) | LZW Decoder | Fast streaming LZW for legacy GeoTIFFs |
-| [`parquet`](https://crates.io/crates/parquet) | GeoParquet Engine | Streaming row-group writer with OGC GeoParquet 1.1 |
-| [`tiff`](https://crates.io/crates/tiff) | GeoTIFF Decoder | Baseline TIFF, tiled TIFF, and BigTIFF support |
-| [`proj4rs`](https://crates.io/crates/proj4rs) | Geodetic Reprojection | Pure-Rust PROJ.4 (UTM, Lambert, Albers → WGS84) |
-| [`rustc-hash`](https://crates.io/crates/rustc-hash) | Fast Hasher | Maintained Fx hashing for numeric H3 cell keys (not a cryptographic hasher) |
-| [`rayon`](https://crates.io/crates/rayon) | Work-Stealing Parallelism | Lock-free data parallelism across CPU cores |
-| [`flate2`](https://crates.io/crates/flate2) | Tile Compression | Gzip for MVT payloads and PMTiles directories |
-| [`thiserror`](https://crates.io/crates/thiserror) & [`serde`](https://crates.io/crates/serde) | Error & Serialization | Typed error propagation and JSON formatting |
-
----
-
 ## Troubleshooting & Common Pitfalls
 
-Decoded TIFF chunks with invalid dimensions, overflowed layouts, or truncated source/destination
-buffers return an error before sample unpacking rather than indexing unchecked layouts.
-
-These apply to every engine. Engine-specific issues (DuckDB unsigned extensions, the
-Python native library path, PostgreSQL privileges and version mismatches) are in each
-deep dive's troubleshooting section: [DuckDB](docs/engines/duckdb.md#troubleshooting),
+Find what you're seeing in the first column. These apply to every engine; problems loading a
+particular engine are on its own page: [DuckDB](docs/engines/duckdb.md#troubleshooting),
 [Python](docs/engines/python-polars.md#troubleshooting),
 [PostgreSQL](docs/engines/postgresql.md#troubleshooting).
 
-### Missing or Non-Standard CRS
+| What you see | What it means | Go to |
+| :--- | :--- | :--- |
+| `No CRS detected in raster metadata. A CRS must be specified explicitly` | The file doesn't say which projection it uses | [The file has no CRS](#the-file-has-no-crs) |
+| A warning that valid samples *were dropped because their coordinate transform failed*, or cells in the wrong place | The CRS given doesn't match the file | [Pixels are dropped or cells land in the wrong place](#pixels-are-dropped-or-cells-land-in-the-wrong-place) |
+| `No mosaic tiles intersect the requested bounding box` | The bounding box misses the raster, or crosses 180° longitude | [A bounding box returns an error](#a-bounding-box-returns-an-error) |
+| Values about 100 or 1,000 times too large, or shifted by a constant | The file stores packed integers with a scale and offset | [Values are scaled or offset](#values-are-scaled-or-offset) |
+| `compression method Unknown(…) is unsupported` | The file uses a compression dggs_stream can't read | [The compression is unsupported](#the-compression-is-unsupported) |
+| Cells missing over the ocean or other empty areas | Pixels marked NoData are skipped | [Cells are missing](#cells-are-missing) |
+| `count` has a fraction, such as `104.6` | Pixels on a cell's edge are split between cells | [Counts are fractional](#counts-are-fractional) |
+| Neighboring cells with the same value, or `min`, `max` and `mean` all equal | The cells are smaller than the pixels | [Neighboring cells repeat values](#neighboring-cells-repeat-values) |
+| Local files fail to open inside a container | The container doesn't allow memory-mapped files | [Local files fail in a container](#local-files-fail-in-a-container) |
 
-If a GeoTIFF lacks embedded projection tags, dggs_stream halts with:
+### The file has no CRS
+
+If a GeoTIFF has no projection tags, the scan stops with:
+
 ```
-CRS transformation error: No CRS detected in raster metadata. A CRS must be specified explicitly.
+CRS not detected: Tile 0 ("grid.tif"): No CRS detected in raster metadata. A CRS must be specified explicitly (e.g. crs := 'EPSG:4326', crs := 'EPSG:5070').
 ```
 
-This prevents silent spatial corruption — meter-based coordinates treated as degrees would place hexagons in the wrong location. Specify the CRS explicitly:
+Guessing would be worse: coordinates in meters read as degrees put every cell in the wrong
+place. Give the CRS explicitly:
 
 | Engine | Override |
 | :--- | :--- |
@@ -778,18 +721,43 @@ This prevents silent spatial corruption — meter-based coordinates treated as d
 | CLI | `dggs-stream-cli jsonl grid.tif -r 8 --crs EPSG:32610` |
 | DataFusion | `ContinuousRasterTableProvider::try_new("grid.tif", vec![8])?.with_crs("EPSG:32610")` |
 
-Valid pixels whose transform fails or lands outside the valid latitude/longitude range are dropped rather than aborting the stream; they are counted by `transform_failures()` (core streamers and batch readers) and reported by the engines: a `transform_failures` column in DuckDB's export summaries, a PostgreSQL `WARNING`, a Python `RuntimeWarning` from the exporters and `scan_raster`, and a CLI warning on stderr. DuckDB (`strict_transforms := true`), Python (`strict_transforms=True`) and DataFusion (`with_strict_transforms(true)`) can fail the query instead. See [transform-failure diagnostics](docs/engines/core.md#transform-failure-diagnostics).
+[Supported CRS](docs/crs-and-projection.md) lists the projection families. Helmert datum shifts
+(`+towgs84`, and built-in national grids such as `EPSG:27700` and `EPSG:28992`) are applied;
+grid-based shifts such as NAD27 need a local NTv2 file named with `+nadgrids=<file>` in a CRS
+override, and are rejected without one ([Datum Shifts](docs/crs-and-projection.md#datum-shifts),
+[Grid shifts](docs/crs-and-projection.md#grid-shifts)).
 
-For supported projection families, see [Supported CRS](docs/crs-and-projection.md). Helmert datum shifts (`+towgs84`, and built-in national grids such as `EPSG:27700` and `EPSG:28992`) are applied; grid-based shifts such as NAD27 need a local NTv2 file named with `+nadgrids=<file>` in a CRS override, and are rejected without one (see [Datum Shifts](docs/crs-and-projection.md#datum-shifts) and [Grid shifts](docs/crs-and-projection.md#grid-shifts)). To convert your dataset into zero-trig native WGS84 for maximum throughput, see [Optimal Raster Format & Ingestion Speed](docs/optimal-raster-format.md).
+### Pixels are dropped or cells land in the wrong place
 
-### Scaled Values (GDAL Scale/Offset) and Alpha
+A CRS that doesn't match the file, such as a UTM raster scanned as `EPSG:4326`, puts pixels off
+the Earth. Those pixels are dropped rather than stopping the scan, and the engine says so: the
+CLI prints
 
-Bands that carry GDAL `SCALE`/`OFFSET` metadata (packed reflectance, temperatures) are
-aggregated as physical values, `stored * scale + offset`, including quantiles and spectral
-indices. NoData is matched on the stored value, categorical classes are never scaled, and
-pixels whose TIFF alpha sample is `0` are excluded. Invalid scale/offset metadata (including
-a zero or non-finite scale) is rejected when the file is opened, even in raw-value mode.
-To aggregate stored values from files with valid metadata instead:
+```
+warning: 10000 valid sample(s) were dropped because their coordinate transform failed or fell outside the valid latitude/longitude range; check the source CRS
+```
+
+Python raises a `RuntimeWarning`, PostgreSQL a `WARNING`, and DuckDB's exports report a
+`transform_failures` column. Check the CRS the file's provider documents and pass that one. To
+fail the query instead of dropping pixels, use `strict_transforms := true` (DuckDB),
+`strict_transforms=True` (Python) or `with_strict_transforms(true)` (DataFusion)
+([transform-failure diagnostics](docs/engines/core.md#transform-failure-diagnostics)).
+
+### A bounding box returns an error
+
+`No mosaic tiles intersect the requested bounding box` means no part of the raster lies inside
+the box. Check that it is in longitude and latitude, in the order min longitude, min latitude,
+max longitude, max latitude. A box across 180° longitude, such as 170°E to 170°W, also gives
+this error: split it into two scans, `170,…,180,…` and `-180,…,-170,…`. Rasters that themselves
+span 180° are handled without splitting.
+
+### Values are scaled or offset
+
+Bands with GDAL `SCALE`/`OFFSET` metadata (packed reflectance, temperatures) are aggregated as
+physical values, `stored × scale + offset`, including quantiles and spectral indices. NoData is
+matched on the stored value, categorical classes are never scaled, and pixels whose TIFF alpha
+sample is `0` are excluded. Invalid scale or offset metadata, such as a scale of zero, is
+rejected when the file is opened. To aggregate the stored values instead:
 
 | Engine | Opt-out |
 | :--- | :--- |
@@ -800,127 +768,107 @@ To aggregate stored values from files with valid metadata instead:
 
 PostgreSQL always calibrates. See [Band calibration and validity](docs/sql-api-reference.md#band-calibration-and-validity).
 
-### Antimeridian Crossing
+### The compression is unsupported
 
-For datasets spanning ±180° longitude, dggs_stream automatically wraps coordinates. For ROI bounding box filters across the antimeridian, split into two queries (e.g., `[170.0, 180.0]` and `[-180.0, -170.0]`).
-
-### BigTIFF & Codec Compatibility
-
-For JPEG-compressed GeoTIFFs with three interleaved 8-bit YCbCr samples and standard full-range color parameters, bands 1, 2 and 3 are red, green and blue. Selecting bands `3,1` returns blue and red. The reader supports shared JPEG tables for local and HTTP scans.
-
-Natively decodes TIFF 6.0 and BigTIFF (>4 GB) with: Raw, Deflate (Zlib), LZW, ZSTD, PackBits compression and `Float32/64`, `UInt8/16/32`, `Int8/16/32` pixel types. For unsupported codecs (JPEG2000, WebP, LERC), convert first:
+dggs_stream reads TIFF 6.0 and BigTIFF (over 4 GB) compressed with Deflate (Zlib), LZW, ZSTD,
+PackBits or JPEG, or uncompressed, with `Float32/64`, `UInt8/16/32` and `Int8/16/32` pixels.
+Files compressed with JPEG2000, WebP or LERC give an error such as
+`compression method Unknown(34887) is unsupported`. Convert them first:
 
 ```bash
 gdal_translate -co COMPRESS=DEFLATE input.tif output.tif
 ```
 
-For maximum ingestion throughput (up to 6× faster) and optimal L2 cache residency, see the recommended GDAL conversion recipes in the [Optimal Raster Format Deep Dive](docs/optimal-raster-format.md).
+For JPEG-compressed files with three 8-bit YCbCr samples, bands 1, 2 and 3 are red, green and
+blue. [Optimal Raster Formats](docs/optimal-raster-format.md) has GDAL recipes for files that
+scan up to 6× faster. Corrupt or truncated files give an error rather than wrong values.
 
-### Container Memory Mapping
+### Cells are missing
 
-dggs_stream uses `memmap2` for virtual memory mapping. Ensure container runtimes allow `mmap` system calls.
+Pixels marked NoData, such as the ocean in an elevation map, are skipped, and a cell with no
+valid pixel isn't output. To output every cell the raster touches, with `count` 0 for the
+empty ones, use `nodata_policy := 'emit'` (DuckDB), `nodata_policy="emit"` (Python) or
+`--nodata-policy emit` (CLI); to change which value counts as NoData, `nodata` or `--nodata`
+([NoData policy](docs/scan-options.md#nodata-policy-and-rounding)).
+
+### Counts are fractional
+
+By default (`transfer` `auto`), cells at least as large as the pixels use weighted overlay:
+each pixel on a cell's edge is split between the cells it overlaps, by area, so `count` is the
+number of pixels' worth of area in the cell. Use `transfer := 'assign_centers'` for whole-pixel
+counts ([`transfer = "auto"`](docs/transfer-modes.md#transfer--auto)).
+
+### Neighboring cells repeat values
+
+Cells much smaller than the pixels each take a value interpolated from the same few pixels, so
+neighbors look alike and a cell's `min`, `max` and `mean` can be equal. Finer cells add no
+detail beyond the raster's own. Use `auto` for cells about the size of a pixel, or a coarser
+resolution ([Automatic resolution](docs/grids.md#automatic-resolution)).
+
+### Local files fail in a container
+
+Local files are read through memory mapping (`memmap2`). Container runtimes or security
+profiles that block `mmap` stop local scans; allow it in the runtime's settings.
 
 ---
 
-## Building & Testing Locally
-
-### Prerequisites
-- [Rust](https://rustup.rs/) (Edition 2021+, stable toolchain)
-- Optional, for the engine tests that use them: [DuckDB CLI](https://duckdb.org/) 1.2.0+ on `PATH`, `python3` (with Polars/PyArrow for the Python tests), Docker (real PostgreSQL servers)
-
-### Build
-```bash
-cargo build --release
-```
-Outputs: `target/release/libdggs_stream.dylib` (macOS) / `.so` (Linux) / `.dll` (Windows) — the DuckDB extension — and the `dggs-stream` CLI (`dggs-stream-cli` when built from its own crate).
-
-To build the packaged `build/release/dggs_stream.duckdb_extension` the way the DuckDB community-extensions CI does, run `git submodule update --init && make configure && make release` ([Community Extension Build](docs/engines/duckdb.md#community-extension-build)).
-
-To package, sign and verify the extension yourself, use the `package_extension` binary:
+## Building from Source
 
 ```bash
-# Append the 534-byte DuckDB metadata footer (unsigned; load with allow_unsigned_extensions)
-cargo run --release --bin package_extension -- \
-    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension
-
-# Sign with an RSA-2048 key (-k, or DUCKDB_EXTENSION_SIGNING_KEY), write DuckDB 2.0's
-# .well-known/duckdb-extension-repo.json (-m) for CREATE EXTENSION REPOSITORY, and verify
-cargo run --release --bin package_extension -- \
-    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension \
-    -k signing_key.pem -m dist/.well-known/duckdb-extension-repo.json \
-    --verify target/release/dggs_stream.duckdb_extension
+cargo build --release                      # the DuckDB extension and the command line
+cargo build --release -p dggs-stream-cli   # the command line on its own
 ```
 
-`--help` lists every flag (`--gzip`, `--public-key`, `--platform`, `--print-platform`, …); the DuckDB deep dive covers the [signing scheme](docs/engines/duckdb.md#build-package-load) and the [trusted-repository workflow](docs/engines/duckdb.md#option-b-install-via-custom-repository).
-
-Other workspace members build individually:
-
-```bash
-cargo build --release -p dggs-stream-cli                         # dggs-stream-cli executable
-cargo build --release -p dggs-stream-python                      # libdggs_stream_python (Python ctypes library)
-cargo build --release -p dggs-stream-pg --features pg-extension  # PostgreSQL module (needs pg_config or DGGS_STREAM_PG_MAJOR)
-```
-
-| Crate | Path |
-| :--- | :--- |
-| `dggs-stream-core` | [`crates/dggs-stream-core`](crates/dggs-stream-core) |
-| `dggs-stream-duckdb` | [`crates/dggs-stream-duckdb`](crates/dggs-stream-duckdb) |
-| `dggs-stream-sedona` | [`crates/dggs-stream-sedona`](crates/dggs-stream-sedona) (standalone workspace; Python bindings in `python/`) |
-| `dggs-stream-python` | [`crates/dggs-stream-python`](crates/dggs-stream-python) |
-| `dggs-stream-pg` | [`crates/dggs-stream-pg`](crates/dggs-stream-pg) |
-| `dggs-stream-cli` | [`crates/dggs-stream-cli`](crates/dggs-stream-cli) |
-
-### Test
-
-See [Test Coverage](docs/testing.md) for what each suite checks and which tests are gated.
-
-```bash
-cargo test --release --workspace
-
-# Cross-engine parity (core, CLI, DataFusion, Python, PostgreSQL in-process, DuckDB if on PATH)
-cargo test -p dggs_stream --test it multi_engine_e2e
-
-# Real PostgreSQL servers in Docker (DGGS_STREAM_PG_VERSIONS=14,16,18 to pick majors)
-cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture
-
-# Python package against the locally built library
-cargo build -p dggs-stream-python --lib && python -m pytest crates/dggs-stream-python/tests/pytest
-
-# Or in Docker
-docker run --rm -v "$(pwd)":/build -w /build rust:bookworm cargo test --release --workspace
-```
-
-### Profilers & Examples
-```bash
-cargo run --release --example benchmark_scaling
-cargo run --release -p dggs-stream-core --example worker_scaling -- --quick  # kernel vs. serial-merge time per worker count
-cargo run --release --example raster_to_pmtiles -- --input data/sample_sf.tif --output data/sample_sf.pmtiles
-cargo run --release --example benchmark_grids -- --h3-res 8,10 --runs 3  # time and peak RSS per grid (Hawaii rasters in data/)
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the other engines, packaging and signing the DuckDB
+extension, the test suites and the benchmarks.
 
 ---
 
 ## 📖 Deep Dives
 
-Topic guides that apply to every engine. Engine-specific documentation is listed under
-[Engines](#engines).
+Guides that apply to every engine, grouped by what you're doing. Each engine's own page is
+listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/glossary.md).
+
+### Start here
+
+| Document | What It Covers |
+| :--- | :--- |
+| [Getting Started](docs/getting-started.md) | A first session from start to finish: the sample raster, choosing a cell size, SQL, joining cells to a table and a web map |
+| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, COPC LiDAR canopy height, Sentinel-5P/MODIS satellite swaths |
+| [Glossary](docs/glossary.md) | The terms the docs use, from cells and resolutions to transfer modes, partial states and PMTiles |
+
+### Using it
 
 | Document | What It Covers |
 | :--- | :--- |
 | [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
 | [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |
-| [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, and throughput |
-| [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links |
-| [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
-| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes and swaths) and their status, engine parity, distribution and the suggested order |
-| [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
-| [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
-| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, COPC LiDAR canopy height, Sentinel-5P/MODIS satellite swaths |
-| [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
 | [Transfer Modes](docs/transfer-modes.md) | Center assignment, interpolation (cell-center or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
-| [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy |
+| [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy, local datum grids |
+| [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
+| [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
+| [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
+
+### Reference
+
+| Document | What It Covers |
+| :--- | :--- |
+| [SQL API Reference](docs/sql-api-reference.md) | Every DuckDB table function, export, scalar function and option |
+| [Polars API Reference](docs/polars-api-reference.md) | The Python package: `scan_raster`, `read_raster`, Arrow streams, exporters, cell helpers |
+| [Engines Overview](docs/engines/README.md) | The feature table across engines, side-by-side examples and the parity tests |
+
+### How it works inside
+
+| Document | What It Covers |
+| :--- | :--- |
+| [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, throughput and the data-flow diagram |
+| [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links, and the core dependencies |
 | [Architecture Comparison](docs/architecture-comparison.md) | Benchmarks vs Python/PostGIS/GDAL, environment trade-offs |
+| [Worker Scaling](docs/worker-scaling.md) and [Pruning Performance](docs/pruning-performance.md) | Measurements behind the parallel merge and bounding-box pruning |
+| [Ground Area & Local Datum Grids](docs/local-grids-and-ground-area.md) | Design and status of ground-area weighting and NTv2 grid shifts |
+| [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
+| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes, point clouds, swaths) and their status, engine parity, distribution and the suggested order |
 | [Test Coverage](docs/testing.md) | Every test suite grouped by category (geodetic, threading, eviction, codecs, engines…), gated tests, CI coverage |
 
 ---

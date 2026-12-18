@@ -728,3 +728,9 @@ dggs-stream-cli swath orbit_day1.parquet orbit_day2.parquet -r 5 \
     --qa-min 0.75 --composite daily \
     --format ipc -o s5p_daily_h3.dggs
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Getting Started](getting-started.md) · [Back to README](../README.md) · [Glossary →](glossary.md)

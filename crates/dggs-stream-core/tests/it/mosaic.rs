@@ -813,8 +813,8 @@ fn parquet_source_export_honours_the_overlap_rule() {
         let sum_col = schema
             .columns()
             .iter()
-            .position(|c| c.name() == "sum_value")
-            .expect("sum_value column");
+            .position(|c| c.name() == "sum")
+            .expect("sum column");
         let sum: f64 = reader
             .get_row_iter(None)
             .unwrap()

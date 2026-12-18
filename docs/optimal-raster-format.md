@@ -109,3 +109,9 @@ There are two critical reasons why categorical rasters require different GDAL fl
 | **Predictor (Float)**| Floating-point differencing (`-co PREDICTOR=3`) | Byte-plane splitting for IEEE 754 floats |
 | **Predictor (Int)**  | Horizontal differencing (`-co PREDICTOR=2`) | High run-length zero sequences on categorical parcels |
 | **Resampling** | `bilinear` (continuous) / `near` (categorical) | Prevents invalid synthetic class generation |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← CRS & Projections](crs-and-projection.md) · [Back to README](../README.md) · [PMTiles & Multi-Resolution →](pmtiles.md)

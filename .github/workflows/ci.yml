@@ -33,7 +33,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' }}
+      code: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' || steps.filter.outputs.checked_readme == 'true' || steps.filter.outputs.checked_getting_started == 'true' }}
       wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
@@ -57,6 +57,12 @@ jobs:
               - '!LICENSE'
             wheel_readme:
               - 'crates/dggs-stream-python/README.md'
+            # Pages whose <!-- check --> code blocks CI runs (scripts/check_doc_snippets.py).
+            # One filter each, because a file must match every pattern of a filter here.
+            checked_readme:
+              - 'README.md'
+            checked_getting_started:
+              - 'docs/getting-started.md'
 
       # Separate step: the `every` quantifier above requires a file to match all
       # patterns in a filter, so a list of alternative paths can never match there.
@@ -484,6 +490,18 @@ jobs:
         if: matrix.platform == 'linux_amd64_gcc4'
         run: PATH="$PWD/duckdb-1.5:$PATH" cargo test --locked --profile ci-test -p dggs-stream-cli --test it duckdb_prunes_hive_parent_files -- --ignored
 
+      # The SQL and command-line blocks marked <!-- check --> in the README and Getting Started
+      # guide, run against the sample raster with the DuckDB 1.2.0 CLI, the extension packaged
+      # above and the dggs-stream executable. Expected outputs printed in the docs must match.
+      - name: Run the SQL and command-line examples in the docs
+        if: matrix.platform == 'linux_amd64_gcc4'
+        run: |
+          python3 scripts/check_doc_snippets.py \
+            --duckdb ./duckdb \
+            --extension target/${{ matrix.target }}/release/dggs_stream.duckdb_extension \
+            --cli target/${{ matrix.target }}/release/dggs-stream \
+            README.md docs/getting-started.md
+
       - name: Run DuckDB 2.0.0 SQL Smoke Test
         if: matrix.cli_arch != '' && env.FULL_ABI == 'true'
         shell: bash
@@ -678,6 +696,30 @@ jobs:
           .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest) '
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest -ra -p no:cacheprovider
 
+      # The Python blocks marked <!-- check --> in the README and Getting Started guide.
+      # The Build & Package job runs their SQL and command-line blocks.
+      - name: Run the Python examples in the docs
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+          PYTHONPATH: ${{ github.workspace }}/crates/dggs-stream-python/python
+        run: |
+          .venv-latest/bin/python scripts/check_doc_snippets.py --python .venv-latest/bin/python \
+            README.md docs/getting-started.md
+
+      # examples/streaming/duckdb_triggers.py runs on DuckDB 2.x triggers. It needs the extension
+      # built against the v1.5.6 C API, which the suites above skip without.
+      - name: Run DuckDB 2.0 trigger example test
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+          DGGS_STREAM_DUCKDB_EXTENSION: ${{ runner.temp }}/dggs_stream.duckdb_extension
+        run: |
+          cargo build --locked --profile ci-test -p dggs_stream --lib --features duckdb-api-v1_5_6
+          cargo build --locked --profile ci-test --bin package_extension
+          target/ci-test/package_extension --input target/ci-test/libdggs_stream.so \
+            --output "$DGGS_STREAM_DUCKDB_EXTENSION" --platform linux_amd64 --duckdb-version v1.5.6
+          .venv-latest/bin/python -m pip install "duckdb>=2.0,<3" pandas
+          .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest/test_duckdb_triggers_example.py -ra -p no:cacheprovider
+
   # Builds the C11 JNI bridge against the freshly compiled libdggs_stream_python.so
   # and runs the Flink Java operator unit tests on a local mini-cluster so C ABI
   # changes cannot silently break examples/flink-java.
@@ -845,6 +887,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/check_versions.py
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      # Every docs page ends with previous / next links; a new page must be added to the list.
+      - name: Check docs page footers
+        run: python3 scripts/docs_nav.py --check
 
   package-check:
     name: Package core crate

@@ -329,3 +329,9 @@ dggs_stream includes a browser-based visual exploration studio for inspecting co
 *One archive, five resolutions: each zoom band serves the H3 resolution in the [mapping above](#h3-resolution-to-pmtiles-zoom-level-mapping), and the legend's color ramp re-calibrates from the archive's [`resolution_stats`](#embedded-multi-resolution-statistical-metadata-resolution_stats) at each one. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
 
 > 📖 **Full viewer documentation** — See [pmtiles_viewer/README.md](../pmtiles_viewer/README.md) for launch methods, data schemas, studio controls, and features.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Optimal Raster Formats](optimal-raster-format.md) · [Back to README](../README.md) · [Stream Processors →](stream-processors.md)

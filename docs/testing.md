@@ -2,6 +2,13 @@
 
 [← Back to README](../README.md)
 
+> **Start here**
+>
+> - Run the tests: [Running the Tests](#running-the-tests).
+> - What runs on every pull request: [What CI Runs](#what-ci-runs).
+> - Find the suite for an area of the code: [Contents](#contents).
+> - Results checked across engines: [Cross-engine parity](#24-cross-engine-parity).
+
 This page lists every test suite in the workspace, grouped by what it protects, and
 explains how to run each group and what CI runs. The counts below are the number of
 `#[test]` / `#[tokio::test]` (or pytest `test_*`) functions at the time of writing
@@ -756,3 +763,9 @@ cargo test -p dggs-stream-core calibrated_overflow_agrees_between_samples_and_sp
 cargo test -p dggs-stream-core --test it band_calibration
 cargo test -p dggs-stream-core --test it datum_shifts
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Future Directions](future-directions.md) · [Back to README](../README.md)
