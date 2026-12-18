@@ -95,13 +95,12 @@ Joining raster values (elevation, temperature, land cover) with business entitie
 
 ### The Solution: Discrete Global Grid Systems
 
-A **Discrete Global Grid System** divides the whole Earth into cells at a series of resolutions, from continent-sized down to centimetres, and gives every cell a compact integer id. Raster pixels and vector features can both be expressed as cells, so the grid becomes a shared key between them.
+A **Discrete Global Grid System** (DGGS) divides the whole Earth into cells at a series of resolutions, from continent-sized down to centimetres, and gives every cell an integer ID. Pixels, points, lines and polygons can all be turned into cells, so the cell ID becomes a key they share. Turning a raster into cells:
 
-Aggregating rasters into DGGS cells solves four fundamental challenges of working with raw imagery:
-* **Normalizes Disparate Resolutions & Projections**: Rasters arrive with differing pixel sizes (10m Sentinel, 30m Landsat, 1km climate grids) and incompatible local projections. A global grid maps them all onto one standard set of cells without manual resampling.
-* **Drastic 50×–100× Data Reduction**: A cell of about 0.7 km² (H3 resolution 8, for example) aggregates roughly 800 thirty-meter pixels into a single summary row, shrinking a multi-gigabyte raster by orders of magnitude on disk.
-* **Preserves Rich Surface Distributions**: Rather than losing nuance to a simple average, the engine captures the full distribution per cell—including mean, variance/ruggedness, and min/max for continuous terrain, plus class purity and Shannon entropy (landscape fragmentation) for categorical maps.
-* **Unlocks Relational Joins**: Every cell is addressed by a 64-bit integer (`UBIGINT` / `UInt64` / hex string). Once pixels become cells, rigid 2D raster matrices become standard relational tables joinable directly with tabular business data: `JOIN ON r.h3_index = v.h3_index` (or `a5_index`, `s2_index`, `healpix_index`).
+* **Puts every raster on one grid.** A 10 m Sentinel scene, a 30 m Landsat image and a 1 km climate grid, each in its own projection, land on the same cells, with no reprojecting or resampling by hand.
+* **Lets you choose the level of detail.** At a coarse resolution, many pixels become one row: an H3 resolution-8 cell (about 0.74 km²) summarises about 820 thirty-metre pixels. Cells the size of the pixels keep the full detail, and smaller ones follow the edges of small features.
+* **Keeps more than the average.** Each cell records how its values vary: mean, standard deviation, minimum, maximum and optional quantiles, or for a land cover map each class's share and how mixed the cell is.
+* **Turns overlays into joins.** Once both sides are cells, combining a raster with other data is a join on a number: `JOIN ON r.h3_index = v.h3_index`.
 
 ![Three-panel real-data output over Kauai, Hawaii from CFL_HI_wgs84_cog.tif (30 m wildfire flame length in feet). Left: 1.86 million raw 30 m float32 pixels. Middle: 292 exact H3 resolution-7 hexagons from dggs-stream-cli jsonl -r 7 --transfer overlay coloured by area-weighted mean (~6,371 pixels per cell). Right: the same 292 hexagons coloured by intra-cell stddev, highlighting steep ridge and valley variability preserved alongside min, max, and optional quantiles.](assets/real_raster_to_dggs.svg)
 
