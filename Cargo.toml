@@ -63,6 +63,7 @@ zstd = { version = "0.14", default-features = false }
 zarrs = { version = "0.23", default-features = false, features = ["sharding", "blosc", "gzip", "zlib", "zstd", "bz2", "crc32c", "transpose", "bitround", "fletcher32", "adler32"] }
 libc = "0.2"
 crossbeam-deque = "0.8"
+laz = "0.14"
 
 [package]
 name = "dggs_stream"

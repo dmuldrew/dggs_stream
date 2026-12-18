@@ -10,6 +10,7 @@
 //!   [`CliStreamOptions::partition`] scan, and [`merge_partition_files`]
 
 mod args;
+pub mod copc;
 mod export;
 mod ground_area;
 mod merge;
@@ -49,7 +50,7 @@ pub(crate) fn print_profile(profile: &Option<Arc<RunProfile>>) {
 
 /// Report valid samples the coordinate transform could not place, on stderr
 /// so streamed output stays clean.
-pub(crate) fn warn_transform_failures(failures: u64) {
+pub fn warn_transform_failures(failures: u64) {
     if failures > 0 {
         eprintln!(
             "warning: {failures} valid sample(s) were dropped because their coordinate \

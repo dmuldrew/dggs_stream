@@ -23,6 +23,11 @@ if you use dggs_stream.
   folded over time or kept per time step
   ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)). NetCDF and GRIB files
   are not read directly yet.
+- **New: lidar point clouds.** COPC, LAZ and LAS files can be scanned onto cells from Python
+  and the command line, including canopy height and the share of ground, vegetation and
+  buildings in each cell; a COPC file can be previewed at a coarse level of detail without
+  downloading every point
+  ([worked example](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)).
 - **New: one interface for DuckDB and Python.** `raster_to_cells` works for every grid and both
   kinds of raster, `kind := 'auto'` decides whether a raster holds values or classes, and the
   cell helper functions (`cell_to_parent`, `lonlat_to_cell` and others) have the same names and
