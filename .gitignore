@@ -31,6 +31,8 @@ sample_sf.tif
 # ...except the viewer's browser test and its small committed fixture
 !pmtiles_viewer/debug/
 !pmtiles_viewer/debug/fixtures/*.pmtiles
+# ...and the small sample raster used by the Quick Start and Getting Started guide
+!examples/sample-data/*.tif
 # ...and the 2.2 KB synthetic COPC point-cloud test fixture
 !crates/dggs-stream-python/tests/data/
 !crates/dggs-stream-python/tests/data/sample_forest.copc.laz

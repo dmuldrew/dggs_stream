@@ -539,3 +539,9 @@ These reported measurements used the original endpoint-probing implementation (`
 ## Beyond Rasters
 
 The input sources beyond rasters that the same streaming design could take on, and how far each has come, are now kept in [Future Directions](future-directions.md).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Ground Area & Local Datum Grids](local-grids-and-ground-area.md) · [Back to README](../README.md) · [Future Directions →](future-directions.md)

@@ -110,3 +110,9 @@ Done since this list was first written: the point aggregation functions in DuckD
 1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
 3. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Architecture Evolution](architecture-evolution.md) · [Back to README](../README.md) · [Test Coverage →](testing.md)

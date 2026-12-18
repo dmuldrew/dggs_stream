@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Scan a raster in Rust: the [Batch pipeline](#batch-pipeline) and [Batch readers](#batch-readers).
+> - Read cloud files: [Remote COG prefetching](#remote-cog-prefetching) and [Remote credentials](#remote-credentials).
+> - Split a scan across machines: [Partitioned scans](#partitioned-scans).
+> - Points, lines and polygons: [Points, Lines and Polygons](#points-lines-and-polygons).
+> - Pick features to compile: [Cargo Features](#cargo-features).
+
 **Environment migration:** replace `RASTER_H3_AUTH_TOKEN`, `RASTER_H3_AUTH_HOSTS` and `RASTER_H3_MAX_FULL_BODY_BYTES` with `DGGS_STREAM_AUTH_TOKEN`, `DGGS_STREAM_AUTH_HOSTS` and `DGGS_STREAM_MAX_FULL_BODY_BYTES`, respectively. Preserve values and host scoping; update deployment configuration before restarting. The old names are ignored.
 
 
@@ -946,3 +954,9 @@ a secondary panic escape; every adapter uses it at its FFI boundary.
 ### JPEG imagery
 
 For standard full-range, three-sample 8-bit JPEG/YCbCr TIFFs, the chunk reader returns interleaved RGB. Band 1 is red, band 2 is green, and band 3 is blue. Subsampled images require centered chroma positioning. These semantics also apply to statistics and HTTP scans.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Command Line](cli.md) · [Back to README](../../README.md) · [Engineering Architecture →](../engineering.md)

@@ -24,20 +24,22 @@ use crate::aggregator::output_policy::OutputPolicy;
 use crate::encoding::{cell_index_to_wkb, extend_wkb_bounds, fast_hex_u64, WkbBuf, WKB_BUF_LEN};
 use crate::grid::GridKind;
 
-/// The statistics columns of a continuous export, after the cell columns.
+/// The statistics columns of a continuous export, after the cell columns. They carry the
+/// same names as the continuous scan's columns.
 const CONTINUOUS_VALUE_COLUMNS: &[&str] = &[
-    "DOUBLE min_value",
-    "DOUBLE max_value",
-    "DOUBLE sum_value",
-    "DOUBLE avg_value",
-    "DOUBLE pixel_count",
+    "DOUBLE min",
+    "DOUBLE max",
+    "DOUBLE sum",
+    "DOUBLE mean",
+    "DOUBLE count",
 ];
 
-/// The statistics columns of a categorical export, after the cell columns.
+/// The statistics columns of a categorical export, after the cell columns. They carry the
+/// same names as the categorical scan's columns.
 const CATEGORICAL_VALUE_COLUMNS: &[&str] = &[
-    "INT64 majority",
+    "INT64 majority_class",
     "DOUBLE majority_fraction",
-    "DOUBLE pixel_count",
+    "DOUBLE total_count",
     "INT64 distinct_classes",
     "DOUBLE entropy",
 ];

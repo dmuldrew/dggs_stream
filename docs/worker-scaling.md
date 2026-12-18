@@ -165,3 +165,8 @@ Before (previous `main`) and after, on the same setup:
   docs in `engineering.md` now give a sizing estimate (decision 2).
 - **Unchanged:** resolutions 7 and 9 and categorical were unchanged within noise.
 
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Architecture Comparison](architecture-comparison.md) · [Back to README](../README.md) · [Pruning Performance →](pruning-performance.md)

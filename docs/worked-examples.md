@@ -662,3 +662,9 @@ reads 1,555 of 2,220 bytes across 10 range requests (`EPSG:32610`, vertical datu
 single-pass `mode="canopy"` scan emits all 5 H3 resolution-7 cells with `peak_cells=2/5` open at
 once (`evicting=True`). Plain `.las` and standard `.laz` files work through the same API and CLI
 via a sequential fallback (`evicting=False`).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Getting Started](getting-started.md) · [Back to README](../README.md) · [Glossary →](glossary.md)
