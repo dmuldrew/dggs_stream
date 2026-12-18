@@ -637,23 +637,33 @@ has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_sha
 
 ## Troubleshooting & Common Pitfalls
 
-Decoded TIFF chunks with invalid dimensions, overflowed layouts, or truncated source/destination
-buffers return an error before sample unpacking rather than indexing unchecked layouts.
-
-These apply to every engine. Engine-specific issues (DuckDB unsigned extensions, the
-Python native library path, PostgreSQL privileges and version mismatches) are in each
-deep dive's troubleshooting section: [DuckDB](docs/engines/duckdb.md#troubleshooting),
+Find what you're seeing in the first column. These apply to every engine; problems loading a
+particular engine are on its own page: [DuckDB](docs/engines/duckdb.md#troubleshooting),
 [Python](docs/engines/python-polars.md#troubleshooting),
 [PostgreSQL](docs/engines/postgresql.md#troubleshooting).
 
-### Missing or Non-Standard CRS
+| What you see | What it means | Go to |
+| :--- | :--- | :--- |
+| `No CRS detected in raster metadata. A CRS must be specified explicitly` | The file doesn't say which projection it uses | [The file has no CRS](#the-file-has-no-crs) |
+| A warning that valid samples *were dropped because their coordinate transform failed*, or cells in the wrong place | The CRS given doesn't match the file | [Pixels are dropped or cells land in the wrong place](#pixels-are-dropped-or-cells-land-in-the-wrong-place) |
+| `No mosaic tiles intersect the requested bounding box` | The bounding box misses the raster, or crosses 180° longitude | [A bounding box returns an error](#a-bounding-box-returns-an-error) |
+| Values about 100 or 1,000 times too large, or shifted by a constant | The file stores packed integers with a scale and offset | [Values are scaled or offset](#values-are-scaled-or-offset) |
+| `compression method Unknown(…) is unsupported` | The file uses a compression dggs_stream can't read | [The compression is unsupported](#the-compression-is-unsupported) |
+| Cells missing over the ocean or other empty areas | Pixels marked NoData are skipped | [Cells are missing](#cells-are-missing) |
+| `count` has a fraction, such as `104.6` | Pixels on a cell's edge are split between cells | [Counts are fractional](#counts-are-fractional) |
+| Neighboring cells with the same value, or `min`, `max` and `mean` all equal | The cells are smaller than the pixels | [Neighboring cells repeat values](#neighboring-cells-repeat-values) |
+| Local files fail to open inside a container | The container doesn't allow memory-mapped files | [Local files fail in a container](#local-files-fail-in-a-container) |
 
-If a GeoTIFF lacks embedded projection tags, dggs_stream halts with:
+### The file has no CRS
+
+If a GeoTIFF has no projection tags, the scan stops with:
+
 ```
-CRS transformation error: No CRS detected in raster metadata. A CRS must be specified explicitly.
+CRS not detected: Tile 0 ("grid.tif"): No CRS detected in raster metadata. A CRS must be specified explicitly (e.g. crs := 'EPSG:4326', crs := 'EPSG:5070').
 ```
 
-This prevents silent spatial corruption — meter-based coordinates treated as degrees would place hexagons in the wrong location. Specify the CRS explicitly:
+Guessing would be worse: coordinates in meters read as degrees put every cell in the wrong
+place. Give the CRS explicitly:
 
 | Engine | Override |
 | :--- | :--- |
@@ -663,18 +673,43 @@ This prevents silent spatial corruption — meter-based coordinates treated as d
 | CLI | `dggs-stream-cli jsonl grid.tif -r 8 --crs EPSG:32610` |
 | DataFusion | `ContinuousRasterTableProvider::try_new("grid.tif", vec![8])?.with_crs("EPSG:32610")` |
 
-Valid pixels whose transform fails or lands outside the valid latitude/longitude range are dropped rather than aborting the stream; they are counted by `transform_failures()` (core streamers and batch readers) and reported by the engines: a `transform_failures` column in DuckDB's export summaries, a PostgreSQL `WARNING`, a Python `RuntimeWarning` from the exporters and `scan_raster`, and a CLI warning on stderr. DuckDB (`strict_transforms := true`), Python (`strict_transforms=True`) and DataFusion (`with_strict_transforms(true)`) can fail the query instead. See [transform-failure diagnostics](docs/engines/core.md#transform-failure-diagnostics).
+[Supported CRS](docs/crs-and-projection.md) lists the projection families. Helmert datum shifts
+(`+towgs84`, and built-in national grids such as `EPSG:27700` and `EPSG:28992`) are applied;
+grid-based shifts such as NAD27 need a local NTv2 file named with `+nadgrids=<file>` in a CRS
+override, and are rejected without one ([Datum Shifts](docs/crs-and-projection.md#datum-shifts),
+[Grid shifts](docs/crs-and-projection.md#grid-shifts)).
 
-For supported projection families, see [Supported CRS](docs/crs-and-projection.md). Helmert datum shifts (`+towgs84`, and built-in national grids such as `EPSG:27700` and `EPSG:28992`) are applied; grid-based shifts such as NAD27 need a local NTv2 file named with `+nadgrids=<file>` in a CRS override, and are rejected without one (see [Datum Shifts](docs/crs-and-projection.md#datum-shifts) and [Grid shifts](docs/crs-and-projection.md#grid-shifts)). To convert your dataset into zero-trig native WGS84 for maximum throughput, see [Optimal Raster Format & Ingestion Speed](docs/optimal-raster-format.md).
+### Pixels are dropped or cells land in the wrong place
 
-### Scaled Values (GDAL Scale/Offset) and Alpha
+A CRS that doesn't match the file, such as a UTM raster scanned as `EPSG:4326`, puts pixels off
+the Earth. Those pixels are dropped rather than stopping the scan, and the engine says so: the
+CLI prints
 
-Bands that carry GDAL `SCALE`/`OFFSET` metadata (packed reflectance, temperatures) are
-aggregated as physical values, `stored * scale + offset`, including quantiles and spectral
-indices. NoData is matched on the stored value, categorical classes are never scaled, and
-pixels whose TIFF alpha sample is `0` are excluded. Invalid scale/offset metadata (including
-a zero or non-finite scale) is rejected when the file is opened, even in raw-value mode.
-To aggregate stored values from files with valid metadata instead:
+```
+warning: 10000 valid sample(s) were dropped because their coordinate transform failed or fell outside the valid latitude/longitude range; check the source CRS
+```
+
+Python raises a `RuntimeWarning`, PostgreSQL a `WARNING`, and DuckDB's exports report a
+`transform_failures` column. Check the CRS the file's provider documents and pass that one. To
+fail the query instead of dropping pixels, use `strict_transforms := true` (DuckDB),
+`strict_transforms=True` (Python) or `with_strict_transforms(true)` (DataFusion)
+([transform-failure diagnostics](docs/engines/core.md#transform-failure-diagnostics)).
+
+### A bounding box returns an error
+
+`No mosaic tiles intersect the requested bounding box` means no part of the raster lies inside
+the box. Check that it is in longitude and latitude, in the order min longitude, min latitude,
+max longitude, max latitude. A box across 180° longitude, such as 170°E to 170°W, also gives
+this error: split it into two scans, `170,…,180,…` and `-180,…,-170,…`. Rasters that themselves
+span 180° are handled without splitting.
+
+### Values are scaled or offset
+
+Bands with GDAL `SCALE`/`OFFSET` metadata (packed reflectance, temperatures) are aggregated as
+physical values, `stored × scale + offset`, including quantiles and spectral indices. NoData is
+matched on the stored value, categorical classes are never scaled, and pixels whose TIFF alpha
+sample is `0` are excluded. Invalid scale or offset metadata, such as a scale of zero, is
+rejected when the file is opened. To aggregate the stored values instead:
 
 | Engine | Opt-out |
 | :--- | :--- |
@@ -685,25 +720,47 @@ To aggregate stored values from files with valid metadata instead:
 
 PostgreSQL always calibrates. See [Band calibration and validity](docs/sql-api-reference.md#band-calibration-and-validity).
 
-### Antimeridian Crossing
+### The compression is unsupported
 
-For datasets spanning ±180° longitude, dggs_stream automatically wraps coordinates. For ROI bounding box filters across the antimeridian, split into two queries (e.g., `[170.0, 180.0]` and `[-180.0, -170.0]`).
-
-### BigTIFF & Codec Compatibility
-
-For JPEG-compressed GeoTIFFs with three interleaved 8-bit YCbCr samples and standard full-range color parameters, bands 1, 2 and 3 are red, green and blue. Selecting bands `3,1` returns blue and red. The reader supports shared JPEG tables for local and HTTP scans.
-
-Natively decodes TIFF 6.0 and BigTIFF (>4 GB) with: Raw, Deflate (Zlib), LZW, ZSTD, PackBits compression and `Float32/64`, `UInt8/16/32`, `Int8/16/32` pixel types. For unsupported codecs (JPEG2000, WebP, LERC), convert first:
+dggs_stream reads TIFF 6.0 and BigTIFF (over 4 GB) compressed with Deflate (Zlib), LZW, ZSTD,
+PackBits or JPEG, or uncompressed, with `Float32/64`, `UInt8/16/32` and `Int8/16/32` pixels.
+Files compressed with JPEG2000, WebP or LERC give an error such as
+`compression method Unknown(34887) is unsupported`. Convert them first:
 
 ```bash
 gdal_translate -co COMPRESS=DEFLATE input.tif output.tif
 ```
 
-For maximum ingestion throughput (up to 6× faster) and optimal L2 cache residency, see the recommended GDAL conversion recipes in the [Optimal Raster Format Deep Dive](docs/optimal-raster-format.md).
+For JPEG-compressed files with three 8-bit YCbCr samples, bands 1, 2 and 3 are red, green and
+blue. [Optimal Raster Formats](docs/optimal-raster-format.md) has GDAL recipes for files that
+scan up to 6× faster. Corrupt or truncated files give an error rather than wrong values.
 
-### Container Memory Mapping
+### Cells are missing
 
-dggs_stream uses `memmap2` for virtual memory mapping. Ensure container runtimes allow `mmap` system calls.
+Pixels marked NoData, such as the ocean in an elevation map, are skipped, and a cell with no
+valid pixel isn't output. To output every cell the raster touches, with `count` 0 for the
+empty ones, use `nodata_policy := 'emit'` (DuckDB), `nodata_policy="emit"` (Python) or
+`--nodata-policy emit` (CLI); to change which value counts as NoData, `nodata` or `--nodata`
+([NoData policy](docs/scan-options.md#nodata-policy-and-rounding)).
+
+### Counts are fractional
+
+By default (`transfer` `auto`), cells at least as large as the pixels use weighted overlay:
+each pixel on a cell's edge is split between the cells it overlaps, by area, so `count` is the
+number of pixels' worth of area in the cell. Use `transfer := 'assign_centers'` for whole-pixel
+counts ([`transfer = "auto"`](docs/transfer-modes.md#transfer--auto)).
+
+### Neighboring cells repeat values
+
+Cells much smaller than the pixels each take a value interpolated from the same few pixels, so
+neighbors look alike and a cell's `min`, `max` and `mean` can be equal. Finer cells add no
+detail beyond the raster's own. Use `auto` for cells about the size of a pixel, or a coarser
+resolution ([Automatic resolution](docs/grids.md#automatic-resolution)).
+
+### Local files fail in a container
+
+Local files are read through memory mapping (`memmap2`). Container runtimes or security
+profiles that block `mmap` stop local scans; allow it in the runtime's settings.
 
 ---
 
