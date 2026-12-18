@@ -404,6 +404,7 @@ to a web map.
 
 **DuckDB**
 
+<!-- check -->
 ```sql
 -- Start DuckDB with `duckdb -unsigned`; the DuckDB page covers INSTALL from a release
 LOAD '/path/to/dggs_stream.duckdb_extension';
@@ -413,12 +414,16 @@ SELECT h3_hex, mean, count
 FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 8)
 LIMIT 5;
 
--- A land cover map on S2 cells: each cell's main class and the share of every class
-SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
-
 -- Let it pick the resolution: 'auto' is about pixel-sized cells, 'auto-3' three levels bigger
 SELECT h3_hex, mean, count
 FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolutions := 'auto-3');
+```
+
+With your own data:
+
+```sql
+-- A land cover map on S2 cells: each cell's main class and the share of every class
+SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
 
 -- The cells that cover each polygon
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
@@ -433,6 +438,7 @@ several. The [SQL API Reference](docs/sql-api-reference.md) lists every function
 
 **Python / Polars**
 
+<!-- check -->
 ```python
 import polars as pl
 import dggs_stream
@@ -442,6 +448,14 @@ df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
+print(df)
+```
+
+With your own data:
+
+```python
+import polars as pl
+import dggs_stream
 
 # Land cover on S2, with the same options as DuckDB's raster_to_cells
 classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
@@ -461,15 +475,21 @@ SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/path/to/kauai_d
 
 **Command line**
 
+<!-- check -->
 ```bash
 # The first 5 cells, as JSON lines
 dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif -r 8 --columns h3_hex,mean,count --limit 5
 # Two resolutions, saved as Parquet
 dggs-stream-cli parquet examples/sample-data/kauai_dem.tif -r 7,8 -o kauai_h3.parquet
+# HEALPix cells at a resolution picked for you (the choice is printed)
+dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto --limit 5
+```
+
+With your own data:
+
+```bash
 # Polygons from a GeoJSON file, as S2 cells
 dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
-# HEALPix cells at a resolution picked for you (the choice is printed)
-dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto
 ```
 
 **Apache DataFusion / SedonaDB**

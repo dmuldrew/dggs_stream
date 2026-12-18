@@ -56,11 +56,13 @@ files.
 
 ## 3. Your first cells
 
+<!-- check -->
 ```bash
 ./target/release/dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif \
     -r 8 --columns h3_hex,mean,min,max,count --decimals 1 --limit 3
 ```
 
+<!-- check-output -->
 ```json
 {"count":104.59377830875101,"h3_hex":"88464e0001fffff","max":953.0,"mean":526.7,"min":277.0}
 {"count":104.600092197218,"h3_hex":"88464e0003fffff","max":500.0,"mean":285.5,"min":128.0}
@@ -96,6 +98,7 @@ Cells much smaller than the pixels don't add detail, because neighboring cells s
 pixels. `-r auto` picks the resolution whose cells are about one pixel in size and prints its
 choice; `auto-1`, `auto-2` and so on give bigger cells:
 
+<!-- check -->
 ```bash
 ./target/release/dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif -r auto --limit 1
 # dggs-stream: -r auto selected H3 resolution 10
@@ -112,6 +115,7 @@ Start DuckDB with `-unsigned`, so it can load an extension you built yourself, t
 duckdb -unsigned
 ```
 
+<!-- check -->
 ```sql
 LOAD 'target/release/dggs_stream.duckdb_extension';
 
@@ -122,6 +126,7 @@ ORDER BY mean DESC
 LIMIT 5;
 ```
 
+<!-- check-output -->
 ```text
 ┌─────────────────┬────────┬────────┐
 │     h3_hex      │ mean_m │ max_m  │
@@ -137,6 +142,7 @@ LIMIT 5;
 `raster_to_cells` behaves like a table, so the rest of SQL works on it. To keep the cells, save
 them once and query the file from then on:
 
+<!-- check -->
 ```sql
 COPY (SELECT * FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 8))
 TO 'kauai_cells.parquet';
@@ -149,6 +155,7 @@ Of the 1,860 cells, 170 average more than 1,000 m.
 
 The same in Python, with Polars:
 
+<!-- check -->
 ```python
 import polars as pl
 import dggs_stream
@@ -162,6 +169,7 @@ cells.sort("mean", descending=True).select("h3_hex", "mean", "max").head(5)
 Cells are useful because anything with a location can be put on the same grid. Here a small
 table of places is matched to the elevation cells by H3 ID:
 
+<!-- check -->
 ```sql
 CREATE TABLE places AS
 SELECT * FROM (VALUES
@@ -178,6 +186,7 @@ JOIN 'kauai_cells.parquet' c ON c.h3_index = h3_lonlat_to_cell(p.lon, p.lat, 8)
 ORDER BY cell_mean_m DESC;
 ```
 
+<!-- check-output -->
 ```text
 ┌───────────────────────┬─────────────┐
 │         name          │ cell_mean_m │
@@ -201,6 +210,7 @@ census tracts, sensor readings or GPS tracks ([Beyond Rasters](../README.md#beyo
 Write a PMTiles archive with four resolutions, so the map shows big cells when zoomed out and
 small ones when zoomed in:
 
+<!-- check -->
 ```bash
 ./target/release/dggs-stream-cli pmtiles examples/sample-data/kauai_dem.tif \
     -r 6,7,8,9 -o kauai.pmtiles

@@ -327,6 +327,25 @@ Open a GitHub Issue describing:
 7. Update `README.md`, `CHANGELOG.md` and the affected [engine deep dive](docs/engines/README.md) if your change affects a public API
 8. Open a pull request with a clear description of what changed and why
 
+### Examples in the docs
+
+CI runs the code blocks of `README.md` and `docs/getting-started.md` that have `<!-- check -->`
+on the line before them, against the sample raster in `examples/sample-data/`. A block with
+`<!-- check-output -->` before it holds the output the block above must print: JSON lines, or a
+DuckDB table compared row by row. If your change alters that output, update the docs in the same
+pull request. Mark a new example the same way when it runs on the sample; examples that need
+files of your own stay unmarked. To run the check locally:
+
+```bash
+python3 scripts/check_doc_snippets.py --cli target/release/dggs-stream \
+    --duckdb duckdb --extension target/release/dggs_stream.duckdb_extension \
+    README.md docs/getting-started.md
+# The Python blocks
+DGGS_STREAM_PYTHON_LIB=target/release/libdggs_stream_python.so \
+PYTHONPATH=crates/dggs-stream-python/python \
+python3 scripts/check_doc_snippets.py --python python3 README.md docs/getting-started.md
+```
+
 ### Code Style
 - Follow standard Rust formatting: run `cargo fmt` before committing
 - Use `thiserror` for error types — no panics across FFI boundaries
