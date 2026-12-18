@@ -1296,6 +1296,9 @@ scan_zarr(
 Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
 
 * **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
+* Use `variable` to open one array directly. Unsupported sibling arrays are omitted from the inspection listing. Errors in the selected array or its required coordinates still stop the scan.
+* `scale_offset=False` returns raw measurement values. Spatial and time coordinates always use their CF scale and offset.
+* For geographic WKT2 (`GEOGCRS`), the reader can use compatible CF latitude/longitude or rotated-pole parameters. Supply `crs` explicitly for a datum or unit conversion the reader cannot represent.
 * The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
 * **Time axis (`time_agg`, `traversal`):**
   * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.

@@ -632,7 +632,15 @@ fn read_1d_f64_array(meta: &ZarrArrayMeta) -> Result<Vec<f64>> {
             meta.path
         ))
     })?;
-    unpack_native_to_f64(&raw, meta.scalar, len)
+    let mut values = unpack_native_to_f64(&raw, meta.scalar, len)?;
+    // Coordinates always locate physical samples, even for raw measurement scans.
+    let packing = cf_packing(meta)?;
+    if !packing.is_identity() {
+        for value in &mut values {
+            *value = packing.apply(*value);
+        }
+    }
+    Ok(values)
 }
 
 fn is_coordinate_name(name: &str, array: &ZarrArrayMeta) -> bool {
@@ -646,44 +654,47 @@ fn resolve_target_variable(
     cache: &MetadataCache,
     requested: Option<&str>,
 ) -> Result<(String, ZarrArrayMeta)> {
-    let mut arrays = Vec::new();
-    for name in &cache.root_children {
-        if let Some(arr) = cache.read_array(store, name)? {
-            arrays.push((name.clone(), arr));
-        }
-    }
-    // Check standalone array at root when no children matched.
-    if arrays.is_empty() {
-        if let Some(root_arr) = cache.read_array(store, "")? {
-            let var_name = requested.unwrap_or("value").to_string();
-            return Ok((var_name, root_arr));
-        }
-    }
-
     if let Some(req) = requested {
-        if let Some((_, meta)) = arrays.iter().find(|(n, _)| n == req) {
-            return Ok((req.to_string(), meta.clone()));
-        }
-        // Store might not be listable (e.g. unconsolidated HttpStore): try fetching directly.
+        // A named scan only needs the selected array and its dependencies.
         if let Some(meta) = cache.read_array(store, req)? {
             return Ok((req.to_string(), meta));
         }
-        let available: Vec<&str> = arrays.iter().map(|(n, _)| n.as_str()).collect();
+        if let Some(root) = cache.read_array(store, "")? {
+            return Ok((req.to_string(), root));
+        }
         return Err(DggsStreamError::InvalidParameter(format!(
-            "Zarr variable '{req}' not found; available variables: {available:?}"
+            "Zarr variable '{req}' not found; available variables: {:?}",
+            cache.root_children
         )));
     }
 
-    let candidates: Vec<&(String, ZarrArrayMeta)> = arrays
-        .iter()
-        .filter(|(name, arr)| arr.shape.len() >= 2 && !is_coordinate_name(name, arr))
-        .collect();
-    if candidates.len() == 1 {
-        let (name, meta) = candidates[0];
-        return Ok((name.clone(), meta.clone()));
+    // Discover candidates by rank without constructing sibling decoders.
+    let mut names = Vec::new();
+    for name in &cache.root_children {
+        let key = match cache.format {
+            ZarrFormat::V2 => format!("{name}/.zarray"),
+            ZarrFormat::V3 => format!("{name}/zarr.json"),
+        };
+        if let Some(doc) = cache.get_json(store, &key)? {
+            if doc
+                .get("shape")
+                .and_then(Value::as_array)
+                .is_some_and(|shape| shape.len() >= 2)
+            {
+                names.push(name);
+            }
+        }
     }
-    let names: Vec<&str> = candidates.iter().map(|(n, _)| n.as_str()).collect();
+    if let [name] = names.as_slice() {
+        let meta = cache.read_array(store, name)?.ok_or_else(|| {
+            DggsStreamError::InvalidMetadata(format!("Missing Zarr array '{name}'"))
+        })?;
+        return Ok((name.to_string(), meta));
+    }
     if names.is_empty() {
+        if let Some(root) = cache.read_array(store, "")? {
+            return Ok(("value".into(), root));
+        }
         return Err(DggsStreamError::InvalidMetadata(format!(
             "No >=2D data variable found in Zarr store '{}'; pass `variable=...` explicitly",
             store.label()
@@ -841,6 +852,28 @@ fn attr_f64(attrs: &Map<String, Value>, key: &str) -> Option<f64> {
     })
 }
 
+fn cf_packing(array: &ZarrArrayMeta) -> Result<BandScaling> {
+    let number = |key, default| {
+        if !array.attrs.contains_key(key) {
+            return Ok(default);
+        }
+        attr_f64(&array.attrs, key)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| {
+                DggsStreamError::InvalidMetadata(format!("Invalid {key} on '{}'", array.path))
+            })
+    };
+    let scale = number("scale_factor", 1.0)?;
+    let offset = number("add_offset", 0.0)?;
+    if scale == 0.0 {
+        return Err(DggsStreamError::InvalidMetadata(format!(
+            "Zero scale_factor on '{}'",
+            array.path
+        )));
+    }
+    Ok(BandScaling { scale, offset })
+}
+
 fn attr_f64_pair(attrs: &Map<String, Value>, key: &str) -> Option<(f64, f64)> {
     let v = attrs.get(key)?;
     if let Some(arr) = v.as_array() {
@@ -849,6 +882,84 @@ fn attr_f64_pair(attrs: &Map<String, Value>, key: &str) -> Option<(f64, f64)> {
         return Some((a, b));
     }
     v.as_f64().map(|a| (a, a))
+}
+
+// The CF geographic transforms operate on Greenwich-relative degrees. Only
+// fall back from geographic WKT2 when no extra datum or unit conversion is needed.
+// Projected CRSs still require a supported WKT parser or an explicit override.
+fn supports_geographic_fallback(attrs: &Map<String, Value>, wkt: &str) -> bool {
+    let name = attrs.get("grid_mapping_name").and_then(Value::as_str);
+    if !matches!(
+        name,
+        Some("rotated_latitude_longitude" | "latitude_longitude")
+    ) {
+        return false;
+    }
+    let wkt: String = wkt
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if !wkt.starts_with("GEOGCRS[")
+        || !wkt.ends_with(']')
+        || wkt.contains("TOWGS84[")
+        || wkt.contains("DYNAMIC[")
+    {
+        return false;
+    }
+    let is_wgs84 = |name: &str| {
+        matches!(
+            name.to_ascii_uppercase().replace([' ', '_'], "").as_str(),
+            "WGS84" | "WGS1984" | "WORLDGEODETICSYSTEM1984" | "WORLDGEODETICSYSTEM1984ENSEMBLE"
+        )
+    };
+    for token in ["DATUM[", "ENSEMBLE["] {
+        for tail in wkt.split(token).skip(1) {
+            if !tail.split('"').nth(1).is_some_and(is_wgs84) {
+                return false;
+            }
+        }
+    }
+    if attrs
+        .get("horizontal_datum_name")
+        .is_some_and(|v| !v.as_str().is_some_and(is_wgs84))
+    {
+        return false;
+    }
+    for (key, expected) in [
+        ("longitude_of_prime_meridian", 0.),
+        ("semi_major_axis", 6378137.),
+        ("semi_minor_axis", 6356752.314245179),
+        ("inverse_flattening", 298.257223563),
+    ] {
+        if attrs.contains_key(key)
+            && !attr_f64(attrs, key).is_some_and(|v| (v - expected).abs() <= 1e-10 * expected.abs())
+        {
+            return false;
+        }
+    }
+    for tail in wkt.split("ELLIPSOID[").skip(1) {
+        let mut parts = tail.split([',', ']']).skip(1);
+        if parts.next().and_then(|v| v.parse::<f64>().ok()) != Some(6378137.)
+            || parts.next().and_then(|v| v.parse::<f64>().ok()) != Some(298.257223563)
+        {
+            return false;
+        }
+    }
+    for (token, expected) in [("PRIMEM[", 0.), ("ANGLEUNIT[", std::f64::consts::PI / 180.)] {
+        for tail in wkt.split(token).skip(1) {
+            let value = tail
+                .split([',', ']'])
+                .nth(1)
+                .and_then(|v| v.parse::<f64>().ok());
+            if !value.is_some_and(|v| (v - expected).abs() < 1e-12) {
+                return false;
+            }
+        }
+    }
+    !attrs.contains_key("earth_radius")
+        && (!attrs.contains_key("north_pole_grid_longitude")
+            || attr_f64(attrs, "north_pole_grid_longitude").is_some())
 }
 
 fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<String>> {
@@ -863,10 +974,14 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
         .or_else(|| gm_attrs.get("spatial_ref"))
         .and_then(|v| v.as_str())
     {
-        let parsed = parse_wkt_or_ascii_to_proj(wkt).ok_or_else(|| {
-            DggsStreamError::CrsError(format!("Could not parse CF crs_wkt/spatial_ref: '{wkt}'"))
-        })?;
-        return Ok(Some(parsed));
+        if let Some(parsed) = parse_wkt_or_ascii_to_proj(wkt) {
+            return Ok(Some(parsed));
+        }
+        if !supports_geographic_fallback(gm_attrs, wkt) {
+            return Err(DggsStreamError::CrsError(format!(
+                "Cannot represent CF crs_wkt/spatial_ref: '{wkt}'; pass explicit crs"
+            )));
+        }
     }
     let Some(name) = gm_attrs.get("grid_mapping_name").and_then(|v| v.as_str()) else {
         return Ok(None);
@@ -1146,26 +1261,38 @@ pub fn inspect_zarr_cube(
     let store_ref = cube.store.as_ref();
     let mut variables = Vec::new();
     for name in &cache.root_children {
-        if let Some(arr) = cache.read_array(store_ref, name)? {
-            variables.push(ZarrVariableInfo {
-                name: name.clone(),
-                shape: arr.shape.clone(),
-                chunks: arr.chunks.clone(),
-                dtype: format!("{:?}", arr.scalar),
-                dims: arr.dims.clone(),
-                units: arr
-                    .attrs
-                    .get("units")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                long_name: arr
-                    .attrs
-                    .get("long_name")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                is_coordinate: is_coordinate_name(name, &arr),
-            });
-        }
+        // The selected array and all required coordinates were validated above.
+        // Report readable arrays without making unrelated codecs mandatory.
+        let arr = if name == &cube.variable_name {
+            cube.array.clone()
+        } else {
+            match cache.read_array(store_ref, name) {
+                Ok(Some(arr)) => arr,
+                Ok(None)
+                | Err(DggsStreamError::InvalidMetadata(_) | DggsStreamError::InvalidParameter(_)) => {
+                    continue
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        variables.push(ZarrVariableInfo {
+            name: name.clone(),
+            shape: arr.shape.clone(),
+            chunks: arr.chunks.clone(),
+            dtype: format!("{:?}", arr.scalar),
+            dims: arr.dims.clone(),
+            units: arr
+                .attrs
+                .get("units")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            long_name: arr
+                .attrs
+                .get("long_name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            is_coordinate: is_coordinate_name(name, &arr),
+        });
     }
     let transformer = CrsTransformer::from_crs_or_epsg(cube.epsg, cube.proj_string.as_deref())?;
     let bounds_wgs84 = transformer.transform_rect_bounds(
@@ -1336,14 +1463,7 @@ impl ZarrCubeMetadata {
 
         let nodata = opts.nodata.or(array.nodata);
         let scaling = if opts.scale_offset {
-            let scale = attr_f64(&array.attrs, "scale_factor").unwrap_or(1.0);
-            let offset = attr_f64(&array.attrs, "add_offset").unwrap_or(0.0);
-            if scale == 0.0 || !scale.is_finite() || !offset.is_finite() {
-                return Err(DggsStreamError::InvalidMetadata(format!(
-                    "Invalid scale_factor ({scale}) or add_offset ({offset}) on '{variable_name}'"
-                )));
-            }
-            BandScaling { scale, offset }
+            cf_packing(&array)?
         } else {
             BandScaling::IDENTITY
         };
@@ -1435,7 +1555,38 @@ mod tests {
     }
 
     #[test]
-    fn opens_v2_and_v3_cubes_with_rotated_pole_and_south_up_coords() {
+    fn wkt2_requires_a_compatible_and_complete_mapping() {
+        let mut gm = serde_json::json!({
+            "grid_mapping_name":"rotated_latitude_longitude",
+            "grid_north_pole_latitude":39.25,
+            "grid_north_pole_longitude":-162.0
+        });
+        let expected = crs_from_cf_grid_mapping(gm.as_object().unwrap()).unwrap();
+        gm["crs_wkt"] = serde_json::json!(
+            r#"GEOGCRS["Rotated",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0]],CS[ellipsoidal,2],ANGLEUNIT["degree",0.0174532925199433]]"#
+        );
+        assert_eq!(
+            crs_from_cf_grid_mapping(gm.as_object().unwrap()).unwrap(),
+            expected
+        );
+        let mut incomplete = gm.clone();
+        incomplete
+            .as_object_mut()
+            .unwrap()
+            .remove("grid_north_pole_longitude");
+        assert!(crs_from_cf_grid_mapping(incomplete.as_object().unwrap()).is_err());
+        for wkt in [
+            r#"GEOGCRS["x",DATUM["NAD27"]]"#,
+            r#"GEOGCRS["x",PRIMEM["Paris",2.337]]"#,
+            r#"GEOGCRS["x",ANGLEUNIT["radian",1]]"#,
+            "garbage",
+        ] {
+            gm["crs_wkt"] = serde_json::json!(wkt);
+            assert!(crs_from_cf_grid_mapping(gm.as_object().unwrap()).is_err());
+        }
+    }
+
+    fn rotated_cube() -> TempDir {
         // Zarr v2 south-up CORDEX-style rotated-pole store
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -1501,6 +1652,13 @@ mod tests {
         )
         .unwrap();
 
+        dir
+    }
+
+    #[test]
+    fn opens_rotated_pole_cube_with_south_up_coords() {
+        let dir = rotated_cube();
+        let root = dir.path();
         let (meta, info) =
             inspect_zarr_cube(root.to_str().unwrap(), &ZarrOpenOptions::new()).unwrap();
         assert_eq!(meta.format, ZarrFormat::V2);
@@ -1514,5 +1672,58 @@ mod tests {
         assert_eq!(meta.nodata, Some(-9999.0));
         assert!((meta.geotransform.f0 - 1.5).abs() < 1e-12);
         assert!((meta.geotransform.e - (-1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn selected_variable_ignores_unsupported_siblings() {
+        let dir = rotated_cube();
+        let root = dir.path();
+        // An unrelated string array must not require a numeric decoder.
+        fs::create_dir(root.join("station_name")).unwrap();
+        fs::write(root.join("station_name/.zarray"),br#"{"zarr_format":2,"shape":[2],"chunks":[2],"dtype":"|S8","compressor":null,"fill_value":null,"filters":null,"order":"C"}"#).unwrap();
+        let path = root.to_str().unwrap();
+        let mut opts = ZarrOpenOptions::new();
+        assert_eq!(
+            ZarrCubeMetadata::open(path, &opts).unwrap().variable_name,
+            "tas"
+        );
+        opts.variable = Some("station_name".into());
+        assert!(ZarrCubeMetadata::open(path, &opts).is_err());
+        opts.variable = Some("tas".into());
+        let (_, info) = inspect_zarr_cube(path, &opts).unwrap();
+        assert_eq!(info.selected_variable, "tas");
+    }
+
+    #[test]
+    fn raw_measurements_still_use_unpacked_coordinates() {
+        let dir = rotated_cube();
+        let root = dir.path();
+        let path = root.to_str().unwrap();
+        let mut opts = ZarrOpenOptions::new();
+        opts.scale_offset = false;
+        for (name, scale, offset) in [
+            ("rlat", 0.01, 0.0),
+            ("rlon", -0.5, 10.0),
+            ("time", 0.25, 1.0),
+        ] {
+            let file = root.join(name).join(".zattrs");
+            let mut attrs: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            attrs["scale_factor"] = serde_json::json!(scale);
+            attrs["add_offset"] = serde_json::json!(offset);
+            fs::write(file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+        }
+        write_f64_raw_chunk(&root.join("rlat/0"), &[5000., 5001., 5002., 5003.]);
+        write_f64_raw_chunk(&root.join("rlon/0"), &[4., 2., 0., -2., -4.]);
+        let (packed, info) = inspect_zarr_cube(path, &opts).unwrap();
+        assert_eq!(info.selected_variable, "tas");
+        assert_eq!(packed.scaling, BandScaling::IDENTITY);
+        assert!((packed.geotransform.f0 - 50.035).abs() < 1e-10);
+        assert!((packed.geotransform.e + 0.01).abs() < 1e-10);
+        assert_eq!(packed.geotransform.c0, 7.5);
+        assert_eq!(packed.geotransform.a, 1.);
+        let time = packed.time.unwrap();
+        assert_eq!(time.raw_values, [1., 1.25]);
+        let timestamps = time.values.unwrap();
+        assert_eq!(timestamps[1] - timestamps[0], 21_600_000_000);
     }
 }

@@ -252,3 +252,45 @@ def test_multichunk_folds_and_numeric_time(tmp_path: Path) -> None:
             assert folded.num_rows == 4
             column = "mean" if agg == "pool" else "value"
             assert folded[column].to_pylist() == [expected] * 4
+
+
+def test_packed_axes_match_physical_coordinates_with_string_sibling(tmp_path: Path) -> None:
+    packed = tmp_path / "packed"
+    physical = tmp_path / "physical"
+    for path, times, lats in [(packed, [0, 1], [5000, 5001]), (physical, [1, 7], [50, 50.01])]:
+        _write_v2_cube(
+            path,
+            times=times,
+            lats=lats,
+            lons=[1, 1.01],
+            chunks=(2, 2, 2),
+            values=list(range(1, 9)),
+        )
+
+    for axis, scale, offset in [("lat", 0.01, 0), ("time", 6, 1), ("temp", 2, 10)]:
+        attrs = packed / axis / ".zattrs"
+        doc = json.loads(attrs.read_text())
+        doc.update(scale_factor=scale, add_offset=offset)
+        attrs.write_text(json.dumps(doc))
+
+    sibling = packed / "station_name"
+    sibling.mkdir()
+    metadata = json.loads((packed / "lat/.zarray").read_text())
+    metadata.update(dtype="|S8", fill_value=None)
+    (sibling / ".zarray").write_text(json.dumps(metadata))
+    assert dggs_stream.zarr_info(packed, variable="temp")["selected_variable"] == "temp"
+
+    def scan(path: Path) -> pa.Table:
+        table = dggs_stream.scan_zarr(
+            path,
+            9,
+            variable="temp",
+            kind="continuous",
+            transfer="assign_centers",
+            scale_offset=False,
+        )
+        return table.sort_by([("time", "ascending"), ("h3_index", "ascending")])
+
+    expected = scan(physical)
+    assert expected.num_rows > 0
+    assert scan(packed).equals(expected)
