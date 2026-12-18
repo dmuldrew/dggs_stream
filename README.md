@@ -145,7 +145,7 @@ A city planning department has two datasets:
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
-<img src="assets/readme_example.svg" width="360" alt="A made-up city: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff.">
+<img src="assets/readme_example.svg" width="700" alt="A made-up city: an irregular census tract's 28 resolution-9 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff.">
 
 Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the polygons and juggling large temporary files. With dggs_stream, both datasets become the same H3 hexagons, and the question turns into an ordinary SQL join. In DuckDB:
 
@@ -153,7 +153,7 @@ Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the
 -- Reading and polyfilling the tracts uses DuckDB's spatial extension alongside dggs_stream:
 -- INSTALL spatial; LOAD spatial;
 
--- 1. Forest share of every H3 resolution-8 hexagon (about 0.74 km², ~820 NLCD pixels). In the
+-- 1. Forest share of every H3 resolution-9 hexagon (about 0.11 km², ~117 NLCD pixels). In the
 --    long layout each class in a hexagon is its own row; summing over all of them keeps
 --    hexagons with no forest (0).
 CREATE TABLE canopy_h3 AS
@@ -161,7 +161,7 @@ SELECT h3_index,
        sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
                 THEN fraction ELSE 0 END) AS forest_share
 FROM raster_to_cells(
-    'nlcd_landcover_2021.tif', resolution := 8, kind := 'categorical', format := 'long'
+    'nlcd_landcover_2021.tif', resolution := 9, kind := 'categorical', format := 'long'
 )
 GROUP BY h3_index;
 
@@ -175,7 +175,7 @@ SELECT
     median_income,
     round(total_population / (ST_Area_Spheroid(ST_FlipCoordinates(geom)) / 1000000.0), 0) 
         AS pop_density_per_sqkm,
-    unnest(h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers'))
+    unnest(h3_polygon_to_cells(ST_AsWKB(geom), 9, 'covers'))
         AS h3_index
 FROM ST_Read('census_tracts.geojson');
 

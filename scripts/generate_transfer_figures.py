@@ -4501,7 +4501,7 @@ def example_a5_wetland():
 def readme_example():
     """Two figures: steps 1-3 for the README, steps 4-7 for worked example 1."""
     H = 540
-    svg = Svg(360, H, "README worked example: land cover meets census tracts on H3")
+    svg = Svg(700, 420, "README worked example: land cover meets census tracts on H3")
     cw, ch, top = 320, 500, 20
     gw, gh = 284, 214
     pix = 30.0
@@ -4548,20 +4548,21 @@ def readme_example():
     def lc_ij(i, j):
         return landcover((i + 0.5) * pix, (j + 0.5) * pix)
 
-    def frame(x0, k):
-        ox, oy = x0 + (cw - gw) / 2, top + 100
+    def frame(x0, k, w=None, h=None, at=None):
+        w, h = w or gw, h or gh
+        ox, oy = at or (x0 + (cw - gw) / 2, top + 100)
         svg.add(
-            f'<clipPath id="rm{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+            f'<clipPath id="rm{k}"><rect x="{ox}" y="{oy}" width="{w}" height="{h}" rx="6"/></clipPath>'
         )
         svg.add(
-            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+            f'<rect x="{ox}" y="{oy}" width="{w}" height="{h}" rx="6" fill="{BG}"/>'
         )
         svg.add(f'<g clip-path="url(#rm{k})">')
         return ox, oy
 
-    def draw_landcover(ox, oy, S, x_lo, y_lo, opacity, grid=True):
+    def draw_landcover(ox, oy, S, x_lo, y_lo, opacity, grid=True, w=None, h=None):
         i0, j0 = int(x_lo // pix), int(y_lo // pix)
-        ni, nj = int(gw / S / pix) + 2, int(gh / S / pix) + 2
+        ni, nj = int((w or gw) / S / pix) + 2, int((h or gh) / S / pix) + 2
         for j in range(j0, j0 + nj):
             for i in range(i0, i0 + ni):
                 x, y = ox + (i * pix - x_lo) * S, oy + (j * pix - y_lo) * S
@@ -4575,32 +4576,42 @@ def readme_example():
                 svg, gx, gy, ni, nj, pix * S, stroke=BG, width=0.6, checker=False
             )
 
-    # ---- (a) steps 1-3: tracts meet land cover on resolution-8 hexagons
-    x0 = 20
+    # ---- (a) steps 1-3: tracts meet land cover on resolution-9 hexagons, as a wide card:
+    # a square map on the left and the explanation beside it
+    x0, top1, cw1, ch1 = 10, 10, 680, 400
     svg.card(
         x0,
-        top,
-        cw,
-        ch,
+        top1,
+        cw1,
+        ch1,
         "STEPS 1–3",
         CYAN,
         "Tracts meet land cover",
-        "both indexed on H3 resolution 8, then joined",
+        "both indexed on H3 resolution 9, then joined",
     )
-    S = 0.115  # px per meter: the panel spans about 2.5 x 1.9 km
-    ox, oy = frame(x0, 0)
-    draw_landcover(ox, oy, S, 0, 0, 0.55, grid=False)
-    R8 = math.sqrt(737_000 / 2.598)  # a resolution-8 hexagon is about 0.74 km²
+    MW = 292  # the square map, in px
+    S = MW / 2000  # px per meter: the map spans 2 x 2 km
+    x_lo, y_lo = 80, -95  # the map's corner in meters, so the tract sits in the middle
+    mx, my = x0 + 14, top1 + 94
+    ox, oy = frame(x0, 0, MW, MW, (mx, my))
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.55, grid=False, w=MW, h=MW)
+
+    def M(x, y):
+        return ox + (x - x_lo) * S, oy + (y - y_lo) * S
+
+    R9 = math.sqrt(105_332 / 2.598)  # a resolution-9 hexagon is about 0.105 km²
+    HEX_DX, HEX_DY = 100, 150  # grid offset in meters, so the hexagons fit the map
     hx = []
-    for row in range(-1, int(gh / S / (1.5 * R8)) + 2):
-        for col in range(-1, int(gw / S / (math.sqrt(3) * R8)) + 2):
+    for row in range(-2, 12):
+        for col in range(-2, 10):
             cx = (
-                120
-                + col * math.sqrt(3) * R8
-                + (math.sqrt(3) * R8 / 2 if row % 2 else 0)
+                HEX_DX
+                + col * math.sqrt(3) * R9
+                + (math.sqrt(3) * R9 / 2 if row % 2 else 0)
             )
-            cy = 60 + row * 1.5 * R8
-            hx.append(hexagon(cx, cy, R8))
+            cy = HEX_DY + row * 1.5 * R9
+            hx.append(hexagon(cx, cy, R9))
+
     # A tract outline as a census map draws one: streets with jogs on the west and north,
     # a winding creek on the east and the river's north bank on the south.
     def bank(x):
@@ -4613,41 +4624,58 @@ def readme_example():
         for y in range(int(bank(1540)) - 20, 239, -50)
     ]
     tract += [(1180, 200), (1180, 255), (800, 270), (790, 300)]
-    joined = []
+    joined, labels = [], []
     for h in hx:
         if overlap_area(tract, h) > 1e-6:
             f = shares(h, lc_ij, pix).get(FOREST, 0.0)
             joined.append(f)
             svg.add(
-                f'<polygon class="cell" points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.6" stroke="{TEXT}"/>'
+                f'<polygon class="cell" points="{pts([M(x, y) for x, y in h])}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.6" stroke="{TEXT}" stroke-width="1.5"/>'
             )
-            cxh = sum(q[0] for q in h) / 6
-            cyh = sum(q[1] for q in h) / 6
-            tag(svg, ox + cxh * S, oy + cyh * S + 4, f"{f * 100:.0f}%", 9.5, TEXT)
+            labels.append((sum(q[0] for q in h) / 6, sum(q[1] for q in h) / 6, f))
         else:
             svg.add(
-                f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="1" stroke-opacity="0.7"/>'
+                f'<polygon points="{pts([M(x, y) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="0.8" stroke-opacity="0.6"/>'
             )
     svg.add(
-        f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in tract])}" fill="none" stroke="{AMBER}" stroke-width="2.4" stroke-dasharray="6,3"/>'
+        f'<polygon points="{pts([M(x, y) for x, y in tract])}" fill="none" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="5,3"/>'
     )
+    for cxh, cyh, f in labels:
+        lx, ly = M(cxh, cyh)
+        tag(svg, lx, ly + 3, f"{f * 100:.0f}", 8, TEXT)
     svg.add("</g>")
+    tx = mx + MW + 22
     svg.lines(
-        x0 + 16,
-        top + 336,
+        tx,
+        my + 12,
         [
-            f'<tspan fill="{AMBER}">╌</tspan> a census tract (median income, density)',
-            f"Its hexagons ({code('covers')}: any overlap) join the",
-            "land-cover hexagons on h3_index; each has a",
-            "forest share (shade and number), from about",
-            "820 pixels per 0.74 km² hexagon.",
+            f'<tspan fill="{AMBER}">╌</tspan> a census tract, with its median income and',
+            "population density.",
             "",
-            f'<tspan fill="{TEXT}" font-weight="700">canopy_share = {sum(joined) / len(joined):.2f}</tspan>: the mean over its',
-            f"{len(joined)} hexagons; kept if under 0.30.",
+            f'<tspan fill="{TEXT}" font-weight="700">1.</tspan> The land cover becomes resolution-9 hexagons,',
+            "each with its forest share (shade and number,",
+            "in %), from about 117 pixels per 0.11 km².",
+            f'<tspan fill="{TEXT}" font-weight="700">2.</tspan> The tract becomes the hexagons it touches',
+            f"({code('covers')}: any overlap).",
+            f'<tspan fill="{TEXT}" font-weight="700">3.</tspan> The two join on h3_index, and the tract\'s',
+            "canopy share is the mean over its hexagons.",
+            "",
+            f'<tspan fill="{TEXT}" font-weight="700">canopy_share = {sum(joined) / len(joined):.2f}</tspan> over {len(joined)} hexagons:',
+            "under 0.30, so this tract is on the list.",
         ],
-        12,
-        17,
+        12.5,
+        18,
     )
+    y = top1 + ch1 - 20
+    lx = tx
+    for k in (FOREST, DEVELOPED, GRASS, WATER):
+        svg.add(
+            f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
+        )
+        svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
+        lx += 22 + 6.5 * len(cname[k]) + 8
+    svg.save("readme_example.svg")
+
     def legend(x0):
         y = top + 476
         lx = x0 + 16
@@ -4657,9 +4685,6 @@ def readme_example():
             )
             svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
             lx += 22 + 6.5 * len(cname[k]) + 8
-
-    legend(x0)
-    svg.save("readme_example.svg")
 
     # The closures above draw into whichever figure ``svg`` names when they run.
     svg = Svg(
