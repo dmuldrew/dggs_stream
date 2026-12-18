@@ -32,6 +32,11 @@ name = "libfuzzer-sys"
 # LLVM's libFuzzer is NCSA-licensed; this permissive license is used only by the fuzz harness.
 allow = ["NCSA"]
 
+[[licenses.exceptions]]
+name = "libbz2-rs-sys"
+# Pure-Rust libbzip2 port pulled in by zarrs' `bz2` codec; the bzip2 license is BSD-style.
+allow = ["bzip2-1.0.6"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

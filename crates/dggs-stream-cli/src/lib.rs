@@ -18,6 +18,7 @@ pub mod points;
 pub mod polyfill;
 mod stream;
 pub mod swath;
+pub mod zarr;
 
 use std::sync::Arc;
 

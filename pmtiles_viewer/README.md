@@ -173,7 +173,6 @@ node capture.js --file /data/CFL_HI_pyramid.pmtiles --bbox -159.825,21.835,-159.
 | `--name` | `viewer_<archive name>` | Output file prefix |
 | `--out` | `assets/` | Output directory |
 | `--fps` | 12 | Frames per second |
-| `--gif` | off | Also write a GIF, about three times the WebP's size |
 | `--frames` | a temporary directory | Keep the PNG frames here |
 
 `compare.js` takes `--prefix` (archive path before `<grid>.pmtiles`), `--bbox`, `--focus`, `--deep` (the deepest zoom, shared by all four), `--name`, `--out`, `--fps` and `--frames`; its defaults film west Kauai.

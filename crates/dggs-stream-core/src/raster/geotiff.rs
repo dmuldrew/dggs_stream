@@ -83,6 +83,34 @@ impl GeoTiffMetadata {
     pub fn has_internal_mask(&self) -> bool {
         self.internal_mask.is_some()
     }
+
+    /// Construct metadata for an external (non-TIFF) chunked raster source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_external(
+        width: u32,
+        height: u32,
+        geotransform: GeoTransform,
+        nodata: Option<f64>,
+        epsg: Option<u32>,
+        proj_string: Option<String>,
+        samples_per_pixel: u16,
+        band_scaling: Vec<BandScaling>,
+        alpha_sample: Option<u16>,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            geotransform,
+            nodata,
+            epsg,
+            proj_string,
+            samples_per_pixel,
+            band_scaling,
+            alpha_sample,
+            internal_mask: None,
+            planes: None,
+        }
+    }
 }
 
 /// Chunk layout information (tiled vs striped)
@@ -166,13 +194,38 @@ impl ChunkLayout {
     }
 }
 
-/// Backing storage for a GeoTIFF: local memory-mapped file or remote HTTP/S3 stream
+/// External (non-TIFF) decoded raster chunk source, such as a Zarr array slice or time chunk.
+pub trait ExternalChunkSource: Send + Sync {
+    /// Decode chunk `chunk_index` covering `bounds` into a tightly packed [`DecodingResult`].
+    /// Implementations may reuse `target_buffer` when non-`None`.
+    fn read_chunk(
+        &self,
+        chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult>;
+
+    /// Underlying physical sample format.
+    fn sample_format(&self) -> SampleFormat;
+
+    /// Underlying physical bits per sample.
+    fn bits_per_sample(&self) -> u8;
+
+    /// Whether reads hit a remote object store / URL rather than local storage.
+    fn is_remote(&self) -> bool {
+        false
+    }
+}
+
+/// Backing storage for a GeoTIFF: local memory-mapped file, remote HTTP/S3 stream, or external store
 #[derive(Clone)]
 pub enum RasterSource {
     /// Local file backing accessed via memory mapping.
     Local(Arc<Mmap>),
     /// Remote file backing accessed via HTTP range requests.
     Remote(Arc<RemoteHttpSource>),
+    /// External array/store backing (e.g. Zarr / Kerchunk) producing chunks on demand.
+    External(Arc<dyn ExternalChunkSource>),
 }
 
 /// Chunk byte payload: zero-copy borrowed slice (local mmap) or owned byte vector (remote HTTP / cache)
@@ -197,11 +250,12 @@ impl<'a> AsRef<[u8]> for ChunkPayload<'a> {
     }
 }
 
-/// Unified chunk byte provider for ChunkDecoder: local slice or remote source with lifetime 'a
+/// Unified chunk byte provider for ChunkDecoder: local slice, remote source, or external backend
 #[derive(Clone)]
 pub enum DecoderSource<'a> {
     Local(&'a [u8]),
     Remote(Arc<RemoteHttpSource>),
+    External,
 }
 
 impl<'a> DecoderSource<'a> {
@@ -242,6 +296,9 @@ impl<'a> DecoderSource<'a> {
                 let bytes = remote.read_exact_range(offset, len)?;
                 Ok(ChunkPayload::Owned(bytes))
             }
+            DecoderSource::External => Err(DggsStreamError::InvalidMetadata(
+                "external chunk sources do not expose raw TIFF byte ranges".into(),
+            )),
         }
     }
 }
@@ -253,6 +310,7 @@ impl RasterSource {
             Self::Remote(remote) => {
                 DecoderSource::Remote(Arc::clone(remote)).byte_range(offset, len)
             }
+            Self::External(_) => DecoderSource::External.byte_range(offset, len),
         }
     }
 
@@ -265,6 +323,7 @@ impl RasterSource {
         let ds = match self {
             RasterSource::Local(mmap) => DecoderSource::Local(&mmap[..]),
             RasterSource::Remote(remote) => DecoderSource::Remote(Arc::clone(remote)),
+            RasterSource::External(_) => DecoderSource::External,
         };
         ds.get_chunk_payload(chunk_index, info)
     }
@@ -318,10 +377,11 @@ pub struct GeoTiffStreamReader {
     pub chunk_info: Option<Arc<TiffChunkInfo>>,
 }
 
-/// Internal decoder variant: Cursor over memory-mapped slice or streaming HttpRangeReader
+/// Internal decoder variant: Cursor over memory-mapped slice, streaming HttpRangeReader, or external backend
 pub enum InnerDecoder<'a> {
     Local(Decoder<Cursor<&'a [u8]>>),
     Remote(Decoder<HttpRangeReader>),
+    External(Arc<dyn ExternalChunkSource>),
 }
 
 impl<'a> InnerDecoder<'a> {
@@ -330,6 +390,7 @@ impl<'a> InnerDecoder<'a> {
         match self {
             InnerDecoder::Local(d) => d.chunk_data_dimensions(chunk),
             InnerDecoder::Remote(d) => d.chunk_data_dimensions(chunk),
+            InnerDecoder::External(_) => (0, 0),
         }
     }
 
@@ -338,6 +399,11 @@ impl<'a> InnerDecoder<'a> {
         let data = match self {
             InnerDecoder::Local(d) => d.read_chunk(chunk)?,
             InnerDecoder::Remote(d) => d.read_chunk(chunk)?,
+            InnerDecoder::External(_) => {
+                return Err(DggsStreamError::InvalidMetadata(
+                    "external chunk read requires chunk bounds".into(),
+                ));
+            }
         };
         Ok(widen_f16(data))
     }
@@ -353,6 +419,11 @@ impl<'a> InnerDecoder<'a> {
         match self {
             InnerDecoder::Local(d) => d.read_chunk_to_buffer(buffer, chunk, width)?,
             InnerDecoder::Remote(d) => d.read_chunk_to_buffer(buffer, chunk, width)?,
+            InnerDecoder::External(_) => {
+                return Err(tiff::TiffError::UsageError(
+                    tiff::UsageError::InvalidChunkIndex(chunk),
+                ));
+            }
         }
         if matches!(buffer, DecodingResult::F16(_)) {
             *buffer = widen_f16(std::mem::replace(buffer, DecodingResult::U8(Vec::new())));
@@ -570,6 +641,10 @@ impl<'a> ChunkDecoder<'a> {
             self.width,
             self.height,
         );
+        if let InnerDecoder::External(ref ext) = self.inner {
+            let data = ext.read_chunk(chunk_index, chunk_bounds, target_buffer)?;
+            return Ok((chunk_bounds, data));
+        }
 
         // Check for sparse / unallocated chunk (e.g. in Cloud-Optimized GeoTIFFs where ocean/empty tiles have offset 0 or bytes 0)
         let is_sparse = if let Some(bytes) = provided_bytes {
@@ -1209,17 +1284,30 @@ std::thread_local! {
 }
 
 impl GeoTiffStreamReader {
+    /// Sample format and bits per sample, if known from TIFF tags or an external source.
+    pub fn sample_format_and_bits(&self) -> Option<(SampleFormat, u8)> {
+        if let Some(info) = self.chunk_info.as_deref() {
+            return Some((info.sample_format, info.bits_per_sample));
+        }
+        if let RasterSource::External(ref ext) = self.source {
+            return Some((ext.sample_format(), ext.bits_per_sample()));
+        }
+        None
+    }
+
     /// Expected decoded size of one full chunk. Without parsed chunk info the
     /// sample width is unknown, so assume the widest (8 bytes).
     pub fn decoded_chunk_bytes(&self) -> usize {
-        let bytes_per_sample = self.chunk_info.as_ref().map_or(8, |info| {
-            // Workers queue half-precision samples as f32 after widening.
-            if (info.sample_format, info.bits_per_sample) == (SampleFormat::IEEEFP, 16) {
-                size_of::<f32>()
-            } else {
-                usize::from(info.bits_per_sample).div_ceil(8).max(1)
-            }
-        });
+        let bytes_per_sample =
+            self.sample_format_and_bits()
+                .map_or(8, |(sample_format, bits_per_sample)| {
+                    // Workers queue half-precision samples as f32 after widening.
+                    if (sample_format, bits_per_sample) == (SampleFormat::IEEEFP, 16) {
+                        size_of::<f32>()
+                    } else {
+                        usize::from(bits_per_sample).div_ceil(8).max(1)
+                    }
+                });
         let bands = usize::from(self.metadata.samples_per_pixel.max(1));
         // A planar worker holds one decoded plane alongside the interleaved result.
         let buffers = bands + usize::from(self.is_planar() && bands > 1);
@@ -1238,20 +1326,24 @@ impl GeoTiffStreamReader {
     pub fn mmap(&self) -> Option<&Arc<Mmap>> {
         match &self.source {
             RasterSource::Local(mmap) => Some(mmap),
-            RasterSource::Remote(_) => None,
+            RasterSource::Remote(_) | RasterSource::External(_) => None,
         }
     }
 
     /// Check if this reader streams from a remote HTTP / HTTPS / S3 source
     pub fn is_remote(&self) -> bool {
-        matches!(self.source, RasterSource::Remote(_))
+        match &self.source {
+            RasterSource::Remote(_) => true,
+            RasterSource::External(ext) => ext.is_remote(),
+            RasterSource::Local(_) => false,
+        }
     }
 
     /// Return reference to remote source if remote
     pub fn remote_source(&self) -> Option<&Arc<RemoteHttpSource>> {
         match &self.source {
             RasterSource::Remote(r) => Some(r),
-            RasterSource::Local(_) => None,
+            RasterSource::Local(_) | RasterSource::External(_) => None,
         }
     }
 
@@ -1581,6 +1673,25 @@ impl GeoTiffStreamReader {
         })
     }
 
+    /// Construct a streaming reader backed by an external chunk source (e.g. a Zarr array).
+    pub fn from_external(
+        label: PathBuf,
+        metadata: GeoTiffMetadata,
+        chunk_layout: ChunkLayout,
+        backend: Arc<dyn ExternalChunkSource>,
+    ) -> Self {
+        Self {
+            file_path: label,
+            source: RasterSource::External(backend),
+            local_identity: None,
+            remote_source_factory: None,
+            image_index: 0,
+            metadata,
+            chunk_layout,
+            chunk_info: None,
+        }
+    }
+
     /// Create a persistent ChunkDecoder that reuses the TIFF decoder for multiple chunk reads.
     /// The decoder parses the IFD once and then seeks directly to tile data on each read_chunk call.
     pub fn open_decoder(&self) -> Result<ChunkDecoder<'_>> {
@@ -1605,6 +1716,7 @@ impl GeoTiffStreamReader {
                 }
                 InnerDecoder::Remote(decoder)
             }
+            RasterSource::External(ext) => InnerDecoder::External(Arc::clone(ext)),
         };
         let remote_overlay =
             matches!(self.source, RasterSource::Remote(_)).then_some(remote_overlay);
@@ -1648,6 +1760,7 @@ impl GeoTiffStreamReader {
         let source = match &self.source {
             RasterSource::Local(mmap) => DecoderSource::Local(&mmap[..]),
             RasterSource::Remote(remote) => DecoderSource::Remote(Arc::clone(remote)),
+            RasterSource::External(_) => DecoderSource::External,
         };
         Ok(ChunkDecoder {
             inner,

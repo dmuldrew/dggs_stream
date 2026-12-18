@@ -59,6 +59,8 @@ pub mod swath;
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).
 pub mod transfer;
+/// Pure-Rust Zarr (v2, v3, Kerchunk v1) climate & weather cubes with a time axis.
+pub mod zarr;
 
 pub use a5;
 pub use grid::{GridBackend, GridKind, GridSpec, MAX_GRID_RESOLUTIONS};

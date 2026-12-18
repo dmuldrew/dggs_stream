@@ -3,15 +3,18 @@
 
 Each panel follows the same camera. It starts on the whole globe, with North America in
 view and every grid at its coarsest level, then pans and zooms to Hawaii while each grid
-steps one level at a time to finer cells, and ends tilted over Kauai. Cells are drawn as
+steps one level at a time to finer cells, then tilts over Kauai. Cells are drawn as
 wireframes, like the README's world map, from this repository's own grid code
-(``cargo run --example cell_boundaries``).
+(``cargo run --example cell_boundaries``). At the end the wireframes fill in and rise into
+columns of Kauai's mean elevation per cell, as in the README's four-grid view of the
+island, with the elevations aggregated by this repository's own command line from the
+Copernicus GLO-30 DEM.
 
-    cargo build --release -p dggs-stream-core --example cell_boundaries
+    cargo build --release -p dggs-stream-core --example cell_boundaries -p dggs-stream-cli
     python3 scripts/generate_grid_zoom.py
 
-writes ``assets/grid_zoom_kauai.webp``. Natural Earth land is downloaded once into
-``target/grid_zoom_cache``.
+writes ``assets/grid_zoom_kauai.webp``. Natural Earth land and the two DEM tiles are
+downloaded once into ``target/grid_zoom_cache``.
 """
 
 from __future__ import annotations
@@ -30,8 +33,14 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 CACHE = ROOT / "target" / "grid_zoom_cache"
 HELPER = ROOT / "target" / "release" / "examples" / "cell_boundaries"
+CLI = ROOT / "target" / "release" / "dggs-stream-cli"
 
 NE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/{}.geojson"
+# Kauai straddles 22°N, so it spans two Copernicus GLO-30 tiles.
+DEM = (
+    "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_{0}_00_W160_00_DEM/"
+    "Copernicus_DSM_COG_10_{0}_00_W160_00_DEM.tif"
+)
 # Output: a 2 x 2 grid of panels, drawn at SS x and scaled down for smooth edges.
 PW, PH, SS = 400, 280, 2
 FPS = 12
@@ -51,11 +60,31 @@ FOV = math.radians(40)
 EARTH_KM = 6371.0088
 
 START = (32.0, -118.0)  # the globe, with North America and Hawaii in view
-END = (22.03, -159.56)  # Kauai
+END = (
+    21.98,
+    -159.6,
+)  # just south of Kauai's middle, so the tilted view holds the island
 A_START = 4.2  # camera altitude in Earth radii: the whole globe fits a panel
-A_END = 105 / EARTH_KM
-PITCH_END = math.radians(48)
-TARGET_PX = 26  # cell edge on screen at the final level
+A_END = 80 / EARTH_KM
+PITCH_WIRE = math.radians(45)  # the tilt over the wireframes
+PITCH_END = math.radians(52)  # and over the elevation columns
+TARGET_PX = 22  # cell edge on screen at the final level
+EXAGGERATE = 8.0  # vertical exaggeration of the columns
+FOCUS = (22.1, -159.55)  # as the columns rise the camera closes in on western Kauai
+CLOSE_IN = 0.8  # to this fraction of its altitude
+# Viridis, low to high, for the columns.
+VIRIDIS = [
+    (68, 1, 84),
+    (72, 40, 120),
+    (62, 74, 137),
+    (49, 104, 142),
+    (38, 130, 142),
+    (31, 158, 137),
+    (53, 183, 121),
+    (110, 206, 88),
+    (181, 222, 43),
+    (253, 231, 37),
+]
 
 
 def fetch(url: str, name: str) -> Path:
@@ -194,31 +223,36 @@ def slerp_latlng(a, b, t):
 
 
 def timeline():
-    """The camera per frame: hold on the globe, fly to Kauai, then tilt."""
-    hold, fly, tilt, turn = 12, 66, 22, 0
+    """The camera per frame: hold on the globe, fly to Kauai, tilt, then the columns rise."""
+    hold, fly, tilt, rise = 12, 66, 18, 26
     frames = []
-    for i in range(hold + fly + tilt + turn):
+    for i in range(hold + fly + tilt + rise):
         if i < hold:
-            t_fly, t_tilt, t_turn = 0.0, 0.0, 0.0
+            t_fly, t_tilt, t_rise = 0.0, 0.0, 0.0
         elif i < hold + fly:
-            t_fly, t_tilt, t_turn = (i - hold) / (fly - 1), 0.0, 0.0
+            t_fly, t_tilt, t_rise = (i - hold) / (fly - 1), 0.0, 0.0
         elif i < hold + fly + tilt:
-            t_fly, t_tilt, t_turn = 1.0, (i - hold - fly) / (tilt - 1), 0.0
+            t_fly, t_tilt, t_rise = 1.0, (i - hold - fly) / (tilt - 1), 0.0
         else:
-            t_fly, t_tilt, t_turn = 1.0, 1.0, (i - hold - fly - tilt) / max(1, turn - 1)
+            t_fly, t_tilt, t_rise = 1.0, 1.0, (i - hold - fly - tilt) / (rise - 1)
         pan = ease(t_fly / 0.62)
         lat, lng = slerp_latlng(START, END, pan)
         alt = math.exp(
             math.log(A_START) + (math.log(A_END) - math.log(A_START)) * ease(t_fly)
         )
+        if t_rise > 0:
+            lat, lng = slerp_latlng(END, FOCUS, ease(t_rise))
+            alt *= 1 - (1 - CLOSE_IN) * ease(t_rise)
         frames.append(
             dict(
                 lat=lat,
                 lng=lng,
                 alt=alt,
-                pitch=PITCH_END * ease(t_tilt),
-                heading=math.radians(-14) * ease(t_turn),
+                pitch=PITCH_WIRE * ease(t_tilt)
+                + (PITCH_END - PITCH_WIRE) * ease(t_rise),
+                heading=0.0,
                 zoom=ease(t_fly),
+                rise=t_rise,
             )
         )
     return frames
@@ -258,9 +292,89 @@ def load_land():
     return coarse, fine
 
 
+def elevations(grid: str, res: int) -> dict[str, float]:
+    """Mean elevation per cell from the CLI, keyed like the helper's cell ids.
+
+    Each DEM tile is scanned on its own; a cell on the tiles' shared edge combines its
+    two partial means by their pixel counts.
+    """
+    total: dict[str, list[float]] = {}
+    for tile in ("N21", "N22"):
+        dem = fetch(DEM.format(tile), f"kauai_dem_{tile}.tif")
+        rows = subprocess.run(
+            [str(CLI), "jsonl", str(dem), "--grid", grid, "-r", str(res)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        for line in rows:
+            row = json.loads(line)
+            if row.get("mean") is None:
+                continue
+            key = row[f"{grid}_hex"].lower()
+            acc = total.setdefault(key, [0.0, 0.0])
+            acc[0] += row["mean"] * row["count"]
+            acc[1] += row["count"]
+    return {k: s / c for k, (s, c) in total.items() if c > 0}
+
+
+def viridis(v: float) -> tuple[int, int, int]:
+    x = min(1.0, max(0.0, v)) * (len(VIRIDIS) - 1)
+    k = min(int(x), len(VIRIDIS) - 2)
+    t = x - k
+    a, b = VIRIDIS[k], VIRIDIS[k + 1]
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def draw_columns(d, cam, ids, grid, cells, elev, top_m, fill, grow):
+    """Cells as columns of their mean elevation, drawn back to front."""
+    prisms = []
+    for cid in ids:
+        ring = cells.outlines[(grid, cid)]
+        if not (cam.facing(ring).all() and cam.in_front(ring).all()):
+            continue
+        h = max(0.0, elev.get(cid, 0.0))
+        lift = 1 + h * EXAGGERATE * grow / (EARTH_KM * 1000)
+        c = ring.mean(axis=0)
+        prisms.append((np.linalg.norm(c * lift - cam.pos), ring, ring * lift, c, h))
+    prisms.sort(key=lambda x: -x[0])
+    a = int(255 * fill)
+    for _, ring, top, c, h in prisms:
+        col = viridis(h / top_m)
+        pt, _ = cam.project(top)
+        if h > 0 and grow > 0:
+            pb, _ = cam.project(ring)
+            m = len(ring)
+            for k in range(m):
+                j = (k + 1) % m
+                mid = (ring[k] + ring[j]) / 2
+                out = mid - c
+                if out @ (cam.pos - mid) <= 0:
+                    continue  # this wall faces away from the camera
+                # Light from the north-west: walls facing it are brighter.
+                light = 0.5 + 0.25 * (out @ cam.right < 0) + 0.1 * (out @ cam.up > 0)
+                wall = tuple(int(v * light) for v in col)
+                d.polygon(
+                    [tuple(pb[k]), tuple(pb[j]), tuple(pt[j]), tuple(pt[k])],
+                    fill=wall + (a,),
+                )
+        d.polygon([tuple(p) for p in pt], fill=col + (a,), outline=(0, 0, 0, a // 3))
+
+
 # ---------------------------------------------------------------- drawing
 def draw_panel(
-    cam: Camera, fr, grid, label, color, word, cells: Cells, land, levels, font, small
+    cam: Camera,
+    fr,
+    grid,
+    label,
+    color,
+    word,
+    cells: Cells,
+    land,
+    levels,
+    font,
+    small,
+    elev=None,
 ):
     W, H = cam.w, cam.h
     img = Image.new("RGB", (W, H), SPACE)
@@ -320,7 +434,12 @@ def draw_panel(
             keep = tdist < cam.alt * 7
             pts = pts[keep]
         ids = cells.at(grid, res, pts) if len(pts) else []
-        a = int(235 * alpha)
+        # At the end the wireframes fill in, then rise into elevation columns.
+        fill = ease(fr["rise"] / 0.35)
+        grow = ease((fr["rise"] - 0.2) / 0.8)
+        if elev is not None and fill > 0:
+            draw_columns(d, cam, ids, grid, cells, elev, 1300.0, fill, grow)
+        a = int(235 * alpha * (1 - fill))
         for cid in ids:
             ring = cells.outlines[(grid, cid)]
             vis = cam.facing(ring) & cam.in_front(ring)
@@ -371,6 +490,9 @@ def main():
         for g, *_ in GRIDS
     }
 
+    elev = {g: elevations(g, final[g]) for g, *_ in GRIDS}
+    print({g: final[g] for g in final})
+
     # `--preview 0,40,90` renders just those frames, as PNGs in the cache directory.
     pick = None
     if "--preview" in sys.argv:
@@ -405,6 +527,7 @@ def main():
                 (r, r + 1, mix),
                 font,
                 small,
+                elev[g],
             )
             canvas.paste(panel, ((n % 2) * PW * SS, (n // 2) * PH * SS))
         dd = ImageDraw.Draw(canvas)
@@ -422,7 +545,7 @@ def main():
             im.save(CACHE / f"frame_{k:03d}.png")
     durations = [1000 // FPS] * len(out)
     durations[0] = 900  # a moment on the whole globe
-    durations[-1] = 2200  # and on the tilted view of Kauai
+    durations[-1] = 2600  # and on Kauai's elevation
     path = ASSETS / "grid_zoom_kauai.webp"
     out[0].save(
         path,
