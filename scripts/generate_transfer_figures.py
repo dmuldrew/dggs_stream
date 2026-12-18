@@ -4601,7 +4601,18 @@ def readme_example():
             )
             cy = 60 + row * 1.5 * R8
             hx.append(hexagon(cx, cy, R8))
-    tract = [(420, 260), (1560, 140), (1880, 900), (1320, 1650), (520, 1480)]
+    # A tract outline as a census map draws one: streets with jogs on the west and north,
+    # a winding creek on the east and the river's north bank on the south.
+    def bank(x):
+        return 0.25 * x + 1500 + 120 * math.sin(x / 300) - 150
+
+    tract = [(470, 290), (470, 690), (360, 690), (360, 1160), (520, 1160)]
+    tract += [(x, bank(x)) for x in range(520, 1541, 60)]
+    tract += [
+        (1720 + 60 * math.sin(y / 150) + 20 * math.sin(y / 47), y)
+        for y in range(int(bank(1540)) - 20, 239, -50)
+    ]
+    tract += [(1180, 200), (1180, 255), (800, 270), (790, 300)]
     joined = []
     for h in hx:
         if overlap_area(tract, h) > 1e-6:
