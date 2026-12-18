@@ -867,24 +867,6 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 | [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes, point clouds, swaths) and their status, engine parity, distribution and the suggested order |
 | [Test Coverage](docs/testing.md) | Every test suite grouped by category (geodetic, threading, eviction, codecs, engines…), gated tests, CI coverage |
 
---- | :--- |
-| [Getting Started](docs/getting-started.md) | A first session from start to finish: the sample raster, choosing a cell size, SQL, joining cells to a table and a web map |
-| [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
-| [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |
-| [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, and throughput |
-| [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links |
-| [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
-| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes, point clouds, swaths) and their status, engine parity, distribution and the suggested order |
-| [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
-| [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
-| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
-| [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
-| [Transfer Modes](docs/transfer-modes.md) | Center assignment, interpolation (cell-center or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
-| [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
-| [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy |
-| [Architecture Comparison](docs/architecture-comparison.md) | Benchmarks vs Python/PostGIS/GDAL, environment trade-offs |
-| [Test Coverage](docs/testing.md) | Every test suite grouped by category (geodetic, threading, eviction, codecs, engines…), gated tests, CI coverage |
-
 ---
 
 ## Future Directions
