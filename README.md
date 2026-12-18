@@ -18,9 +18,11 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-### What goes in
+### What data goes in
 
-Raster files, such as GeoTIFFs, where each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Rasters in most map projections are converted to latitude and longitude for you.
+- **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
+- **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+- **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and Polygons](#lines-and-polygons)).
 
 ### How pixels become cells
 
@@ -60,18 +62,13 @@ Use it from tools you may already know. Each one runs the same engine, so the re
 
 See [Engines](#engines) for what each one supports.
 
-### Beyond rasters
-
-Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
-
-Roads and boundaries such as census tracts work on the same cells too. Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
-
 ## 📖 Table of Contents
 
 - [Motivation & Project Goals](#motivation--project-goals)
   - [Choosing a grid](#choosing-a-grid)
 - [How It Works](#how-it-works)
 - [Engines](#engines)
+- [Beyond Rasters](#beyond-rasters)
 - [Core Engineering Architecture](#core-engineering-architecture)
 - [Architecture Diagram](#architecture-diagram)
 - [Core Dependencies](#core-dependencies--architectural-contributions)
@@ -538,6 +535,14 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 [DuckDB](docs/engines/duckdb.md#partitioned-scans),
 [DataFusion / SedonaDB](docs/engines/datafusion.md#partitioned-scans) and
 [Rust](docs/engines/core.md#partitioned-scans).
+
+---
+
+## Beyond Rasters
+
+Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+
+Roads and boundaries such as census tracts work on the same cells too ([Lines and Polygons](#lines-and-polygons)). Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
