@@ -15,6 +15,7 @@ mod points;
 mod scalars;
 mod stays;
 mod v2;
+mod zarr;
 
 pub use anonymize::*;
 pub use arrow::*;
@@ -28,6 +29,7 @@ pub use points::*;
 pub use scalars::*;
 pub use stays::*;
 pub use v2::*;
+pub use zarr::*;
 
 use std::ffi::{c_char, CStr, CString};
 

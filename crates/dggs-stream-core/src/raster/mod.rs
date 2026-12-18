@@ -14,7 +14,8 @@ pub use crate::io::{
     RemoteHttpSource,
 };
 pub use geotiff::{
-    ChunkDecoder, ChunkLayout, ChunkPayload, GeoTiffMetadata, GeoTiffStreamReader, RasterSource,
+    ChunkDecoder, ChunkLayout, ChunkPayload, ExternalChunkSource, GeoTiffMetadata,
+    GeoTiffStreamReader, RasterSource,
 };
 pub use geotransform::GeoTransform;
 pub use metadata::{

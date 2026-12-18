@@ -547,7 +547,7 @@ A raster rarely answers a question on its own. It has to meet other data: where 
 - **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
 
-Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
+Climate cubes in Zarr work too ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)); lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
@@ -928,9 +928,9 @@ dggs_stream started with rasters, but the idea behind it is broader. It reads da
 **Already working beyond rasters:**
 * **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark).
 * **Lines and polygons**, such as roads or census tracts, split across the cells they cross (Python and the CLI). A tract's population can be spread by area, or only onto the built-up cells a land cover raster finds.
+* **Weather and climate data** in Zarr v2/v3 or Kerchunk references: grids that change over time, folded over time or kept per step (Python and the CLI). NetCDF and GRIB files are not read directly yet.
 
 **Possible new kinds of data:**
-* **Weather and climate data** (Zarr, NetCDF): grids that change over time.
 * **Lidar point clouds** (COPC): for example, tree height in every cell.
 * **Satellite swaths**: images taken along a satellite's path instead of on a regular map grid.
 

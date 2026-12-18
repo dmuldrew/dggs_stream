@@ -213,6 +213,14 @@ pub fn eviction_north_bound(chunk: &RasterChunk, gt: &GeoTransform, crs: &CrsTra
             }
             upper.next_up()
         }
+        CrsTransformer::RotatedPole(rp) => rp.rect_bounds(
+            gt,
+            chunk.col_offset as f64,
+            chunk.row_offset as f64,
+            chunk.width as f64,
+            chunk.height as f64,
+        )[3]
+        .next_up(),
         // Arbitrary PROJ definitions have no certified scale or domain bound.
         // Boundary samples cannot rule out an interior pole, and a constant
         // degrees-per-meter margin is invalid for arbitrary scales and units.

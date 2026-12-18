@@ -68,10 +68,13 @@ pub fn row_json_object(batch: &RecordBatch, row: usize) -> serde_json::Value {
             column_json_value(&batch.columns[col_idx], row),
         );
     }
+    // zarrs enables serde_json's preserve_order feature. Keep the original
+    // sorted output identical to the streaming JSON Lines writer.
+    map.sort_keys();
     serde_json::Value::Object(map)
 }
 
-/// The columns of `batch` in the order `serde_json` writes an object's keys (sorted; a name
+/// The columns of `batch` in sorted key order (a name
 /// given twice keeps its last column, as [`row_json_object`] does), each with its key
 /// already written out as `"name":`.
 fn json_keys(batch: &RecordBatch) -> Result<Vec<(usize, Vec<u8>)>> {
@@ -252,6 +255,7 @@ pub fn batches_to_columnar_json(schema: &ColumnSchema, batches: &[RecordBatch]) 
         map.insert(field.name.clone(), serde_json::Value::Array(values));
     }
 
+    map.sort_keys();
     serde_json::to_string(&serde_json::Value::Object(map))
         .map_err(|error| DggsStreamError::StreamFailed(error.to_string()))
 }
@@ -348,11 +352,41 @@ mod tests {
         );
     }
 
-    /// Every line exactly as `serde_json` writes `row_json_object`.
+    /// Serializes a `serde_json::Value` with object keys in sorted order, whether or not
+    /// another crate in the build (e.g. zarrs) turns on serde_json's `preserve_order`.
+    struct SortedKeys<'a>(&'a serde_json::Value);
+
+    impl serde::Serialize for SortedKeys<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            use serde::ser::{SerializeMap, SerializeSeq};
+            match self.0 {
+                serde_json::Value::Object(map) => {
+                    let mut entries: Vec<_> = map.iter().collect();
+                    entries.sort_by(|a, b| a.0.cmp(b.0));
+                    let mut m = s.serialize_map(Some(entries.len()))?;
+                    for (k, v) in entries {
+                        m.serialize_entry(k, &SortedKeys(v))?;
+                    }
+                    m.end()
+                }
+                serde_json::Value::Array(items) => {
+                    let mut seq = s.serialize_seq(Some(items.len()))?;
+                    for v in items {
+                        seq.serialize_element(&SortedKeys(v))?;
+                    }
+                    seq.end()
+                }
+                other => other.serialize(s),
+            }
+        }
+    }
+
+    /// Every line as `serde_json` writes `row_json_object` with sorted keys.
     fn reference_lines(batch: &RecordBatch) -> Vec<u8> {
         let mut out = Vec::new();
         for row in 0..batch.num_rows {
-            serde_json::to_writer(&mut out, &row_json_object(batch, row)).unwrap();
+            let obj = row_json_object(batch, row);
+            serde_json::to_writer(&mut out, &SortedKeys(&obj)).unwrap();
             out.push(b'\n');
         }
         out

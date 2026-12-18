@@ -160,6 +160,7 @@ fn main() {
     let source_type_str = match reader.source {
         RasterSource::Local(_) => "Local File",
         RasterSource::Remote(_) => "Remote HTTP(S) COG",
+        RasterSource::External(_) => "External chunk source",
     };
 
     let file_size_mb = if Path::new(&target).exists() {

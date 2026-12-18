@@ -146,6 +146,9 @@ impl CrsTransformer {
         if let Self::Proj4 { polar: Some(_), .. } = self {
             return self.polar_rect_bounds(gt, col, row, width, height);
         }
+        if let Self::RotatedPole(rp) = self {
+            return rp.rect_bounds(gt, col, row, width, height);
+        }
         let p0 = gt.pixel_to_coord(col, row);
         let p1 = gt.pixel_to_coord(col + width, row);
         let p2 = gt.pixel_to_coord(col + width, row + height);
@@ -255,6 +258,7 @@ impl CrsTransformer {
                     }
                 }
             }
+            Self::RotatedPole(_) => unreachable!("handled above"),
             Self::Proj4 { .. } => {
                 // Densify boundary edges: 32 samples on horizontal edges, 16 on vertical edges
                 let edges = [
