@@ -26,7 +26,7 @@ for. Those functions stay as shorthands with the grid and kind preset.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `kind` | `VARCHAR` | `'continuous'` | What the pixel values hold. `'continuous'`: measurements, aggregated to `mean`, `stddev`, `count`, `min`, `max`, `sum` ([continuous schema](#output-schema)). `'categorical'`: class codes, aggregated to the majority class, class fractions and diversity ([categorical schemas](#wide-format-output-schema-format--wide-default)). `'auto'`: decided from the raster header when the query is bound: float values or a GDAL `SCALE`/`OFFSET` on the band are continuous, a colour palette (TIFF palette photometric) is categorical, and any other integer raster is an error asking for one of the two. Case-insensitive. |
+| `kind` | `VARCHAR` | `'continuous'` | What the pixel values hold. `'continuous'`: measurements, aggregated to `mean`, `stddev`, `count`, `min`, `max`, `sum` ([continuous schema](#output-schema)). `'categorical'`: class codes, aggregated to the majority class, class fractions and diversity ([categorical schemas](#wide-format-output-schema-format--wide-default)). `'auto'`: decided from the raster header when the query is bound: float values or a GDAL `SCALE`/`OFFSET` on the band are continuous, a color palette (TIFF palette photometric) is categorical, and any other integer raster is an error asking for one of the two. Case-insensitive. |
 | `grid` | `VARCHAR` | `'h3'` | `'h3'`, `'a5'`, `'s2'` or `'healpix'`. |
 
 An option that only the other kind reads is an error rather than ignored, e.g. `remap applies
@@ -64,16 +64,16 @@ table functions registered through its C API cannot take an optional positional 
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell index for predicate pushdown (only process chunks intersecting this cell). |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string for predicate pushdown (alternative to `h3_cell`). |
 | `compact` | `VARCHAR` | `false` | `true`: compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. `'identical'`: the same, but only for groups whose children all hold one identical value (every sample of every child; a single shared class for categorical scans), so no child's value is lost; other groups stay as children. Works with every `transfer` mode. Cannot be combined with adjacent requested resolutions, which would duplicate parent cells. |
-| `overlap_rule` | `VARCHAR` | `'cutline'` | Mosaic tile overlap resolution: `'cutline'` (among tiles whose footprint contains the point, the one with the nearest centre pixel by great-circle distance), `'first'` (first tile in input order whose footprint contains the point; its nodata is not filled from later tiles), `'average'` (accumulate every observation, so denser or finer overlapping grids carry more weight). |
+| `overlap_rule` | `VARCHAR` | `'cutline'` | Mosaic tile overlap resolution: `'cutline'` (among tiles whose footprint contains the point, the one with the nearest center pixel by great-circle distance), `'first'` (first tile in input order whose footprint contains the point; its nodata is not filled from later tiles), `'average'` (accumulate every observation, so denser or finer overlapping grids carry more weight). |
 | `workers` / `threads` | `BIGINT` | ambient | Aggregation (kernel) threads. When set, the query runs kernel windows on a dedicated pool of this size, shared by concurrent queries that request the same size. When unset, windows use the caller's Rayon pool, capped at 8 per wave. Ground-area overlay clips each window's cells on the same pool. |
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
-| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires centre assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires center assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `compaction_tolerance` | `DOUBLE` | `0` | With `compact := 'identical'`: how far apart, in the raster's units, a group's values may be and still compact. A group compacts when all its values (every sample of every child, per band) lie within this distance of each other, so each child's `mean`, `min` and `max` are within it of the parent's. `0` asks for one identical value. Refused without `compact := 'identical'`. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
-| `ground_area` | `BOOLEAN` | false | Continuous scans on one north-up, single-band EPSG:4326 raster. Returns pixel count, retained square metres, weighted sum and weighted mean. Supports center assignment and weighted `transfer := 'overlay'` with omitted NoData. For overlay, count is the sum of valid pixel fractions and coverage uses square metres. |
+| `ground_area` | `BOOLEAN` | false | Continuous scans on one north-up, single-band EPSG:4326 raster. Returns pixel count, retained square meters, weighted sum and weighted mean. Supports center assignment and weighted `transfer := 'overlay'` with omitted NoData. For overlay, count is the sum of valid pixel fractions and coverage uses square meters. |
 | `bands` | `VARCHAR` | omitted | Ordered band numbers (e.g. '3,1') or 'all' for wide continuous statistics on one interleaved or band-separated raster with center assignment or overlay. |
 | `formula` | `VARCHAR` | `None` | Spectral index formula: `'ndvi'`, `'ndwi'`, `'nbr'`, `'evi'`. Requires multi-band raster. |
 | `nir_band`, `red_band`, `green_band`, `blue_band`, `swir_band` | `BIGINT` | `auto` | 1-indexed band assignments for spectral index formulas. |
@@ -88,10 +88,10 @@ table functions registered through its C API cannot take an optional positional 
 | `nodata_policy` | `VARCHAR` | `'omit'` | `'emit'` returns every cell a pixel falls in; cells without a valid sample have `count` 0 and NULL statistics. Refused with `min_count` or `compact`. |
 | `emit_nodata_value` | `DOUBLE` | `None` | Under `'emit'`, the value of those statistics instead of NULL. |
 | `decimals` | `BIGINT` | `None` | Round floating-point statistics to 0–15 decimals (counts and class codes are left alone). |
-| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
+| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell center, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
 | `interpolation` | `VARCHAR` | `'bilinear'` | With `transfer := 'interpolate'`: `'nearest'`, `'bilinear'`, `'bicubic'` or `'lanczos'`. |
 | `overlay_weighted` | `BOOLEAN` | `true` | With `transfer := 'overlay'`: `false` counts every touched pixel once. |
-| `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalise each pixel's weights so `sum` adds up to the raster's total. |
+| `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalize each pixel's weights so `sum` adds up to the raster's total. |
 | `valid_coverage_threshold` | `DOUBLE` | unset | Minimum valid fraction (0–1) of selected raster overlap. Applies to overlay. Mass-preserving scans retain all contributions. |
 | `profile` | `BOOLEAN` | `false` | Print a runtime profile of the scan on stderr ([Scan Options](scan-options.md#runtime-profile)). |
 
@@ -214,7 +214,7 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `decode_workers` | `BIGINT` | `4` | Chunk decompression threads. |
 | `fetch_workers` | `BIGINT` | `8` | Concurrent HTTP range requests for remote tiles. |
 | `decode_budget_mb` | `BIGINT` | `256` | Memory for decoded chunks held at once (decoding, queued, being aggregated, idle for reuse), in MiB. Decoding waits for room; a single chunk larger than the budget is decoded only when no other is held. |
-| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires centre assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
+| `aggregation_budget_mb` | `BIGINT` | `64` | Center-assignment aggregation budget in MiB; partial cell states spill to disk beyond it. Requires center assignment, including when `'auto'` selects the mode. Same option as Python's `aggregation_budget_mb`. |
 | `compaction_budget_mb` | `BIGINT` | `None` | Opt-in limit on pending `compact` sibling groups, in MiB. Past it, the groups nearest completion are emitted as individual children. Samples and totals are unchanged, but which groups compact can vary between runs. Unset keeps compaction deterministic and its memory unbounded. |
 | `strict_transforms` | `BOOLEAN` | `false` | Fail the query when a valid sample point cannot be transformed to WGS84 (wrong or out-of-domain CRS) instead of skipping it. See [transform-failure diagnostics](engines/core.md#transform-failure-diagnostics). |
 | `min_count` | `DOUBLE` | `None` | Minimum weighted pixel count threshold for output. |
@@ -229,10 +229,10 @@ On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can a
 | `nodata_policy` | `VARCHAR` | `'omit'` | `'emit'` returns every cell a pixel falls in; cells without a valid sample have `count` 0 and NULL statistics. Refused with `min_count` or `compact`; the long format does not return the empty cells. |
 | `emit_nodata_value` | `DOUBLE` | `None` | Under `'emit'`, the value of those statistics (and class) instead of NULL. |
 | `decimals` | `BIGINT` | `None` | Round floating-point statistics to 0–15 decimals (counts and class codes are left alone). |
-| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell centre, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
+| `transfer` | `VARCHAR` | `'auto'` | How pixels map onto cells: `'auto'` (picks from the cell-to-pixel area ratio and options), `'assign_centers'`, `'interpolate'` (value interpolated at each cell center, for cells finer than the pixels) or `'overlay'` (pixels weighted by the fraction each cell overlaps). See [Transfer Modes](transfer-modes.md). |
 | `interpolation` | `VARCHAR` | `'bilinear'` | With `transfer := 'interpolate'`: `'nearest'`, `'bilinear'`, `'bicubic'` or `'lanczos'`. |
 | `overlay_weighted` | `BOOLEAN` | `true` | With `transfer := 'overlay'`: `false` counts every touched pixel once. |
-| `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalise each pixel's weights so `sum` adds up to the raster's total. |
+| `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalize each pixel's weights so `sum` adds up to the raster's total. |
 | `valid_coverage_threshold` | `DOUBLE` | unset | Minimum valid fraction (0–1) of selected raster overlap. Applies to overlay. Mass-preserving scans retain all contributions. |
 | `profile` | `BOOLEAN` | `false` | Print a runtime profile of the scan on stderr ([Scan Options](scan-options.md#runtime-profile)). |
 | `histogram` | `VARCHAR` | `None` | Per-cell histogram: `'values'`, `'N:min:max'` (N equal bins) or `'e0,e1,...'` (bin edges). The `histogram` column then holds it as JSON: `{"class": weight}` or `[[lower, upper, weight], ...]`. |
@@ -432,7 +432,7 @@ Every feature also gets `h3_index`, `h3_hex` and `resolution` properties, like t
 
 Option names are case-insensitive. Any other option is rejected with an error naming the supported ones.
 
-### Behaviour
+### Behavior
 - Rows can arrive in any order. The export sorts them by latitude (north first) and writes each tile as soon as no later row can reach it, so peak memory is about `memory_budget_mb` plus the tiles of one latitude band.
 - Temporary files go to DuckDB's `temp_directory` (created only when the budget is exceeded, as DuckDB does) and fall back to the system temp directory if it is unset or can't be created.
 - The destination is opened through DuckDB's file system when the `COPY` starts and replaced if it exists. The archive streams straight to it, with no local copy first.
@@ -489,7 +489,7 @@ coordinate, or one per cell its accuracy disk reaches, with fractions summing to
 | :--- | :--- | :--- |
 | `lon`, `lat` | `DOUBLE` | WGS84 degrees |
 | `resolution` | `BIGINT` | One resolution of `grid` (H3 0–15, A5 and S2 0–30, HEALPix 0–29) |
-| `accuracy` | `DOUBLE` | Accuracy radius in metres. The point is split into `samples` equal samples over the radius. A NULL, non-finite or non-positive radius places the point at its coordinate |
+| `accuracy` | `DOUBLE` | Accuracy radius in meters. The point is split into `samples` equal samples over the radius. A NULL, non-finite or non-positive radius places the point at its coordinate |
 | `grid` | `VARCHAR` | `'h3'` (default), `'a5'`, `'s2'` or `'healpix'` |
 | `model` | `VARCHAR` | `'disk'` (default: uniform over the disk) or `'gaussian'` (68% within the radius, as phones report horizontal accuracy) |
 | `samples` | `BIGINT` | Samples per spread point, 1–1024 (default 32) |
@@ -623,7 +623,7 @@ handling and limits below are the same, except that an out-of-range `resolution`
 | `intersects_boundary` | — | any part of it overlaps the polygon | Covers the polygon completely and overshoots the edge | Possible |
 | `covers` | `overlapping` | same as `intersects_boundary` | Complete, even for polygons smaller than a cell | Possible |
 
-![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centres are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
+![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centers are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
 
 The result sets are nested: `contains_boundary` ⊆ `contains_centroid` ⊆ `intersects_boundary` ⊆
 `covers`. Since h3o 0.11, `intersects_boundary` tests overlap with the whole cell rather than with

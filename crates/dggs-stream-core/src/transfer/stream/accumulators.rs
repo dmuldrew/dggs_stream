@@ -117,7 +117,7 @@ pub trait TransferAccumulator: Send + 'static {
     /// weighed in m². Only the crate's area accumulators set this.
     #[doc(hidden)]
     const GROUND_AREA: bool = false;
-    /// Refuse a raster or options ground-area overlay cannot honour.
+    /// Refuse a raster or options ground-area overlay cannot honor.
     #[doc(hidden)]
     fn validate_ground_area(_mosaic: &MosaicReader, _config: &MultiResolutionConfig) -> Result<()> {
         Ok(())

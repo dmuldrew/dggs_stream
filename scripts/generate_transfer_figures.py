@@ -3,7 +3,7 @@
 
 The figures are drawn from real geometry rather than by hand: overlap fractions come from
 clipping each cell polygon against the pixel squares, interpolated values and stencil
-weights use the same Catmull-Rom and normalised Lanczos (a = 3) kernels as
+weights use the same Catmull-Rom and normalized Lanczos (a = 3) kernels as
 ``crates/dggs-stream-core/src/transfer/interp.rs``, and the numbers printed in the figures
 are computed here. Run from the repository root::
 
@@ -16,6 +16,7 @@ It writes ``assets/transfer_modes_overview.svg``, ``assets/subpixel_vs_subcell.s
 ``assets/polygon_fill_modes.svg``, ``assets/bbox_pruning.svg``,
 ``assets/example_s2_snowpack.svg``, ``assets/example_healpix_temperature.svg``,
 ``assets/example_h3_flood.svg``, ``assets/example_a5_wetland.svg``, ``assets/readme_example.svg``,
+``assets/example_h3_canopy.svg``,
 ``assets/example_stream_wildfire.svg``,
 ``assets/mode_speed_ratio.svg`` and
 ``assets/accuracy_vs_overlay.svg`` (whose data it reads
@@ -170,7 +171,7 @@ def lanczos_weights(t):
 
 
 def taps_1d(method: str, x: float):
-    """``(first index, weights)`` for a point ``x`` in pixel-centre units (centres at integers)."""
+    """``(first index, weights)`` for a point ``x`` in pixel-center units (centers at integers)."""
     if method == "nearest":
         return round(x), [1.0]
     base = math.floor(x)
@@ -316,7 +317,7 @@ class Svg:
             self.text(
                 hx + 20,
                 y + 15,
-                "cells: thick outlines (colour marks the cell or its role)",
+                "cells: thick outlines (color marks the cell or its role)",
                 12,
                 MUTED,
                 600,
@@ -416,7 +417,7 @@ def overview():
         "DEFAULT",
         CYAN,
         "assign_centers",
-        "each pixel goes to the cell holding its centre",
+        "each pixel goes to the cell holding its center",
     )
     ox, oy = x0 + g, gy
     for (i, j), _ in fracs.items():
@@ -449,9 +450,9 @@ def overview():
         x0 + 16,
         oy + n * p + 30,
         [
-            f'<tspan fill="{CYAN}">■</tspan> centre inside: counted whole',
-            f'<tspan fill="{AMBER}">□</tspan> {fracs[lost] * 100:.0f}% inside, centre outside: counted 0',
-            f'<tspan fill="{ROSE}">□</tspan> {fracs[gained] * 100:.0f}% inside, centre inside: counted 100%',
+            f'<tspan fill="{CYAN}">■</tspan> center inside: counted whole',
+            f'<tspan fill="{AMBER}">□</tspan> {fracs[lost] * 100:.0f}% inside, center outside: counted 0',
+            f'<tspan fill="{ROSE}">□</tspan> {fracs[gained] * 100:.0f}% inside, center inside: counted 100%',
             "Fastest; edges are stair-stepped.",
         ],
     )
@@ -466,7 +467,7 @@ def overview():
         "CELLS < PIXELS",
         VIOLET,
         "interpolate",
-        "each cell reads the field at its centre",
+        "each cell reads the field at its center",
     )
     P = 72  # 3 x 3 large pixels
     vals = [[20, 45, 70], [35, 60, 95], [55, 85, 100]]
@@ -511,7 +512,7 @@ def overview():
         oy + 3 * P + 30,
         [
             f"Cells are about {1 / (2.598 * r * r / (P * P)):.0f}× smaller than a pixel here.",
-            f'<tspan fill="{AMBER}">◇</tspan> one cell: the 4 nearest pixel centres,',
+            f'<tspan fill="{AMBER}">◇</tspan> one cell: the 4 nearest pixel centers,',
             f"   blended ({code('bilinear')}), give it {pv:.1f}.",
             "Every cell gets a value; no new detail.",
         ],
@@ -714,7 +715,7 @@ def subpixel_vs_subcell():
             cx, cy = ox + (i + 0.5) * P, oy + (j + 0.5) * P
             dot(svg, cx, cy, 3.5, TEXT)
             svg.text(cx, cy - 9, str(vals[j][i]), 12, TEXT, 700, "middle")
-    # A cell well under a pixel in size, between the four pixel centres.
+    # A cell well under a pixel in size, between the four pixel centers.
     hcx, hcy, hr = P * 0.95, P * 1.08, 44
     cell = hexagon(hcx, hcy, hr)
     svg.add(
@@ -732,7 +733,7 @@ def subpixel_vs_subcell():
             )
     for (sx, sy), v in zip(samples, sv):
         dot(svg, ox + sx, oy + sy, 6, EMERALD, BG)
-        # Label each sample outward from the cell's centre, on a dark tab.
+        # Label each sample outward from the cell's center, on a dark tab.
         ang = math.atan2(sy - hcy, sx - hcx)
         lx, ly = ox + sx + 20 * math.cos(ang), oy + sy + 20 * math.sin(ang)
         svg.add(
@@ -763,7 +764,7 @@ def subpixel_vs_subcell():
         x0 + 18,
         ty + 48,
         [
-            "One cell, smaller than the pixels (values shown at their centres).",
+            "One cell, smaller than the pixels (values shown at their centers).",
             "Each sample is a position in the cell; its value is interpolated",
             f'from the pixels around it (<tspan fill="{AMBER}">dashed</tspan>: bilinear taps of one point).',
             "Weights still sum to 1, so the cell's count stays 1, but now it has",
@@ -795,7 +796,7 @@ def kernels():
             "2 × 2 pixels",
             EMERALD,
             "Default. Smooth; never overshoots",
-            "its neighbours.",
+            "its neighbors.",
         ),
         (
             "bicubic",
@@ -814,7 +815,7 @@ def kernels():
     ]
     cw, ch, top = 235, 480, 20
     p, n = 26, 6
-    sx, sy = 2.8, 2.1  # sample point, in pixel-centre units (centres at integers)
+    sx, sy = 2.8, 2.1  # sample point, in pixel-center units (centers at integers)
     step = [10, 10, 10, 10, 10, 30, 30, 30, 30, 30]
     for k, (name, footprint, color, line1, line2) in enumerate(methods):
         x0 = 20 + k * (cw + 20)
@@ -1006,7 +1007,7 @@ def subcell_benefit():
             dot(svg, X(x), Y(v), 3.5, TEXT)
     for _name, val, color in (
         ("overlay", overlay, VIOLET),
-        ("centre", centre, AMBER),
+        ("center", centre, AMBER),
         ("sampled", sampled, EMERALD),
     ):
         svg.add(
@@ -1031,7 +1032,7 @@ def subcell_benefit():
     )
     rows = [
         ("true cell mean", true_mean, TEXT),
-        (f"{code('bicubic', AMBER)}, centre only", centre, AMBER),
+        (f"{code('bicubic', AMBER)}, center only", centre, AMBER),
         (f"{code('overlay', VIOLET)} (pixels as areas)", overlay, VIOLET),
         (f"{code('bicubic', EMERALD)} + 4 sub-cell samples", sampled, EMERALD),
     ]
@@ -1137,7 +1138,7 @@ def subcell_benefit():
         x0 + 18,
         oy + 2 * P * 0.62 + 84,
         [
-            "Centre-only interpolation labels the whole cell with one class.",
+            "Center-only interpolation labels the whole cell with one class.",
             "Sub-cell samples estimate each class's share of the cell, and",
             "approach overlay's exact shares as the preset gets denser.",
             "",
@@ -1167,7 +1168,7 @@ def overlay_modes():
     )
     cw, ch = 320, 365
     p, ncol, nrow = 42, 6, 3
-    # Two neighbouring cells, A and B. Their shared edge runs through pixel (2, 1) so that
+    # Two neighboring cells, A and B. Their shared edge runs through pixel (2, 1) so that
     # 30% of that pixel lies in A and 70% in B, with the whole pixel inside the two cells.
     r = 38 / 32 * p
     x_edge = 2.3 * p
@@ -1580,7 +1581,7 @@ def overlay_modes():
 
 
 def polar_xy(cx, cy, rv, lon, lat, lat_edge=30.0):
-    """North-polar azimuthal equidistant view: the pole at the centre, ``lat_edge`` on the rim."""
+    """North-polar azimuthal equidistant view: the pole at the center, ``lat_edge`` on the rim."""
     r = rv * (90.0 - lat) / (90.0 - lat_edge)
     a = math.radians(lon)
     return cx + r * math.sin(a), cy + r * math.cos(a)
@@ -1636,7 +1637,7 @@ def poles_antimeridian():
 
         return draw
 
-    # ---- A5 (schematic): a pentagon centred on the pole at resolution 0, then a vertex.
+    # ---- A5 (schematic): a pentagon centered on the pole at resolution 0, then a vertex.
     def a5_view(split):
         def draw(cx, cy):
             verts = [polar_xy(cx, cy, rv, 36 + 72 * k, 90 - 37.38) for k in range(5)]
@@ -1752,7 +1753,7 @@ def poles_antimeridian():
             [("res 0", a5_view(False), True), ("res 1", a5_view(True), False)],
             [
                 f'<tspan fill="{ROSE}">Inside</tspan> at resolution 0 (a face',
-                f'centred on the pole); <tspan fill="{EMERALD}">a vertex</tspan>',
+                f'centered on the pole); <tspan fill="{EMERALD}">a vertex</tspan>',
                 "from resolution 1 (5 cells there).",
             ],
         ),
@@ -1877,8 +1878,8 @@ def poles_antimeridian():
             "Geometry: the ring unrolled from −180° to",
             "180°, closed along ±180° and the pole.",
             "Bounding box spans every longitude.",
-            "Overlay takes the pixels whose centres it",
-            "holds; sub-cell sampling uses the centre;",
+            "Overlay takes the pixels whose centers it",
+            "holds; sub-cell sampling uses the center;",
             f"{code('ground_area', ROSE)} rejects the cell.",
         ],
     )
@@ -1936,10 +1937,10 @@ def poles_antimeridian():
         y0 + 236,
         [
             "The pole vertex becomes two, on the",
-            "neighbouring vertices' meridians, so the",
+            "neighboring vertices' meridians, so the",
             "lon/lat ring covers the cell (S2 level 1 shown).",
             "Overlay clips it like any cell, keeping the",
-            "sides at the pole straight so neighbours",
+            "sides at the pole straight so neighbors",
             "share edges. Its box spans every longitude.",
         ],
     )
@@ -2383,7 +2384,7 @@ def edge_tracing():
             "a north-up lon/lat raster, when a bound on",
             "their bend is under 1/64 px, skip tracing.",
             f'<tspan fill="{TEXT}" font-weight="700">Cells over 500 km</tspan> (shown) and cells',
-            "holding a pole take whole pixels by centre.",
+            "holding a pole take whole pixels by center.",
             f'<tspan fill="{TEXT}" font-weight="700">Overlaps under 1e-12 px</tspan> are rounding',
             "noise and are skipped.",
         ],
@@ -2494,8 +2495,8 @@ def polygon_fill_modes():
             "contains_centroid",
             "DEFAULT · center",
             CYAN,
-            "Centre inside",
-            "the cell's centre lies in the polygon",
+            "Center inside",
+            "the cell's center lies in the polygon",
         ),
         (
             "contains_boundary",
@@ -2946,7 +2947,7 @@ def bbox_pruning():
     svg.save("bbox_pruning.svg")
 
 
-# --------------------------------------------- figure 11: worked example 3, snowpack on S2
+# --------------------------------------------- figure 11: worked example 4, snowpack on S2
 
 
 SERIES = [
@@ -2962,7 +2963,7 @@ def example_s2_snowpack():
     svg = Svg(
         W,
         H,
-        "Worked example 3: snowpack on S2, roll-up, one sub-basin per cell, and snow-cover bounds",
+        "Worked example 4: snowpack on S2, roll-up, one sub-basin per cell, and snow-cover bounds",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -3065,7 +3066,7 @@ def example_s2_snowpack():
         "STEP 3",
         AMBER,
         "One sub-basin per cell",
-        "by the cell's centre, then GROUPING SETS",
+        "by the cell's center, then GROUPING SETS",
     )
     ox, oy = panel(x0, 1)
     c = 17
@@ -3104,8 +3105,8 @@ def example_s2_snowpack():
         x0 + 16,
         top + 340,
         [
-            "Each level-13 cell (dot: its centre) joins the",
-            "one sub-basin holding its centre, so no cell",
+            "Each level-13 cell (dot: its center) joins the",
+            "one sub-basin holding its center, so no cell",
             "counts twice. GROUPING SETS then returns:",
         ],
         12,
@@ -3195,7 +3196,7 @@ def example_s2_snowpack():
     svg.save("example_s2_snowpack.svg")
 
 
-# --------------------------------------- figure 12: worked example 4, temperature on HEALPix
+# --------------------------------------- figure 12: worked example 5, temperature on HEALPix
 
 
 def bicubic_2d(values, x, y):
@@ -3219,7 +3220,7 @@ def example_healpix_temperature():
     svg = Svg(
         W,
         H,
-        "Worked example 4: land temperature on HEALPix, rings, coastal cells and city-scale interpolation",
+        "Worked example 5: land temperature on HEALPix, rings, coastal cells and city-scale interpolation",
         key=True,
     )
     cw, ch, top = 320, 480, 20
@@ -3308,7 +3309,7 @@ def example_healpix_temperature():
             "HEALPix at depth 2 (192 cells), drawn exactly;",
             "the example runs depth 8 (786,432 cells of",
             "about 649 km²). Shading groups cells by the",
-            "latitude of their centre, 30° bands here,",
+            "latitude of their center, 30° bands here,",
             "10° in the example.",
             "",
             "Equal areas and constant-latitude rings make",
@@ -3439,7 +3440,7 @@ def example_healpix_temperature():
             f"{code('nearest', AMBER)}: the cells in a pixel share one value,",
             "and a city takes whichever side it falls on.",
             f"{code('bicubic', AMBER)}: smooth from cell to cell (it can",
-            "overshoot at sharp ridges). Centre assignment",
+            "overshoot at sharp ridges). Center assignment",
             "would leave 23 of 24 cells, cities included,",
             "empty.",
         ],
@@ -3599,12 +3600,12 @@ def mode_speed_chart():
     svg.text(
         24,
         56,
-        "Centre assignment's scan time ÷ overlay's, about 60,000 cells per grid (medians of five runs). Above 1, overlay is faster.",
+        "Center assignment's scan time ÷ overlay's, about 60,000 cells per grid (medians of five runs). Above 1, overlay is faster.",
         12,
         MUTED,
         500,
     )
-    # Legend (identity is never colour alone: lines are also labelled at their right ends).
+    # Legend (identity is never color alone: lines are also labeled at their right ends).
     lx = 24
     for n, g in enumerate(grids):
         svg.add(
@@ -3817,7 +3818,7 @@ def accuracy_chart():
         ),
     ]
     colors = {k: c for k, _, c in modes}
-    names = {"center": "centre", "16point": "16point", "interp": "interp."}
+    names = {"center": "center", "16point": "16point", "interp": "interp."}
     for n, (title, kind, cols, (ylo, yhi), logy, unit, sub) in enumerate(panels):
         px0 = 74 + (n % 2) * (pw + 120)
         py0 = 144 + (n // 2) * (ph + 96)
@@ -3893,7 +3894,7 @@ def accuracy_chart():
         24,
         H - 62,
         [
-            "Errors are measured over the cells a mode returns, so centre assignment's small error below 1 pixel per cell hides that it",
+            "Errors are measured over the cells a mode returns, so center assignment's small error below 1 pixel per cell hides that it",
             "returns only about half to a quarter of the cells. Interpolation is shown at every ratio for comparison; transfer = auto uses it",
             "only below 1 pixel per cell. Values of 0 are drawn at the axis floor. Data: Transfer Modes → Comparing the modes.",
         ],
@@ -3903,7 +3904,7 @@ def accuracy_chart():
     svg.save("accuracy_vs_overlay.svg")
 
 
-# ---------------------------------------------- figure 15: worked example 2, flooding on H3
+# ---------------------------------------------- figure 15: worked example 3, flooding on H3
 
 
 def clip_segment(a, b, poly):
@@ -3940,16 +3941,16 @@ def example_h3_flood():
     svg = Svg(
         W,
         H,
-        "Worked example 2: flood depth on H3, parcels joined on the cell id and roads joined on shape",
+        "Worked example 3: flood depth on H3, parcels joined on the cell id and roads joined on shape",
         key=True,
     )
     cw, ch, top = 320, 480, 20
     gw, gh = 284, 214
-    S = 2.0  # screen px per metre
-    pix = 3.0  # flood-model pixel, metres
+    S = 2.0  # screen px per meter
+    pix = 3.0  # flood-model pixel, meters
     R = math.sqrt(
         2150 / 2.598
-    )  # resolution-11 hexagon circumradius, metres (~2,150 m²)
+    )  # resolution-11 hexagon circumradius, meters (~2,150 m²)
     ncol, nrow = int(gw / S / pix), int(gh / S / pix)
 
     def depth(x, y, level):
@@ -3971,7 +3972,7 @@ def example_h3_flood():
             hexes.append(hexagon(cx, cy, R))
 
     def stats(poly):
-        """Weighted-overlay statistics of a hexagon: wet area in pixels, max, p90, and max by centres only."""
+        """Weighted-overlay statistics of a hexagon: wet area in pixels, max, p90, and max by centers only."""
         cells = []
         best_centre = None
         for j in range(nrow):
@@ -4003,7 +4004,7 @@ def example_h3_flood():
         }
 
     # The overlay-only case lives in a sliver under 1.5 m wide, so pick the flood's level (to the
-    # nearest 5 mm) at which one hexagon's deepest water lies only in pixels centred next door.
+    # nearest 5 mm) at which one hexagon's deepest water lies only in pixels centered next door.
     for k in range(60):
         level = 0.62 + 0.005 * (k // 2 + 1) * (1 if k % 2 else -1)
         values[:] = [
@@ -4089,8 +4090,8 @@ def example_h3_flood():
         st = saved[1]
         lines_a += [
             f'<tspan fill="{AMBER}">━</tspan> kept only by overlay: its deepest water,',
-            f"   {st['max']:.3f} m, sits in pixels centred next door",
-            f"   (by centres alone its max is {(st['max_centres'] or 0):.3f} m)",
+            f"   {st['max']:.3f} m, sits in pixels centered next door",
+            f"   (by centers alone its max is {(st['max_centres'] or 0):.3f} m)",
         ]
     st0 = max((st for _, st in kept), key=lambda q: q["count"])
     lines_a += [f"count × 9 m² is wet area: up to {st0['count'] * 9:,.0f} m² here"]
@@ -4218,7 +4219,7 @@ def example_h3_flood():
             ],
             "",
             "Hexagons don't overlap, so summing each road's",
-            "piece inside each hexagon counts no metre twice.",
+            "piece inside each hexagon counts no meter twice.",
             "A kept hexagon counts all its road, even over",
             "its dry pixels.",
         ],
@@ -4228,15 +4229,15 @@ def example_h3_flood():
     svg.save("example_h3_flood.svg")
 
 
-# ------------------------------------------- figure 16: worked example 1, wetland loss on A5
+# ------------------------------------------- figure 16: worked example 2, wetland loss on A5
 
 
 def cairo_pentagons(s, ncols, nrows, seg=0.36):
     """Equal-area pentagons of a Cairo tiling over squares of side ``s``: a stand-in for A5 cells.
 
-    Each square carries a short centre segment, horizontal and vertical in a checkerboard. A
+    Each square carries a short center segment, horizontal and vertical in a checkerboard. A
     pentagon joins a half-square quadrilateral cut off by one segment with the triangle beside it
-    in the neighbouring square, so every pentagon covers exactly s² / 2.
+    in the neighboring square, so every pentagon covers exactly s² / 2.
     """
     L = seg * s
     out = []
@@ -4267,13 +4268,13 @@ def example_a5_wetland():
     svg = Svg(
         W,
         H,
-        "Worked example 1: wetland loss on A5, exact class areas per cell, change, and protected land by centre",
+        "Worked example 2: wetland loss on A5, exact class areas per cell, change, and protected land by center",
         key=True,
     )
     cw, ch, top = 320, 480, 20
     gw, gh = 284, 214
-    S = 0.2  # screen px per metre
-    pix = 30.0  # NLCD pixel, metres
+    S = 0.2  # screen px per meter
+    pix = 30.0  # NLCD pixel, meters
     ncol, nrow = int(gw / S / pix) + 1, int(gh / S / pix) + 1
     side = math.sqrt(2 * 127_000)  # a resolution-14 A5 cell is about 0.127 km²
     cells = cairo_pentagons(side, int(gw / S / side) + 1, int(gh / S / side) + 1)
@@ -4435,7 +4436,7 @@ def example_a5_wetland():
         17,
     )
 
-    # ---- (c) steps 2 + 3: protected by centre, then group_by
+    # ---- (c) steps 2 + 3: protected by center, then group_by
     x0 = 20 + 2 * (cw + 20)
     svg.card(
         x0,
@@ -4445,7 +4446,7 @@ def example_a5_wetland():
         "STEP 2 + STEP 3",
         CYAN,
         "Inside vs. outside protection",
-        "a cell is protected if its centre is",
+        "a cell is protected if its center is",
     )
     ox, oy = panel(x0, 2)
     draw_pixels(ox, oy, 2021)
@@ -4480,13 +4481,13 @@ def example_a5_wetland():
         top + 340,
         [
             f'<tspan fill="{TEXT}">╌</tspan> a protected area (GAP 1 or 2)',
-            f'<tspan fill="{CYAN}">⬠</tspan> cells whose centre (dot) lies inside it',
+            f'<tspan fill="{CYAN}">⬠</tspan> cells whose center (dot) lies inside it',
             "",
             "group_by(protected), cells shown (made-up data):",
             *rows,
             "",
             "A boundary cell goes wholly to one side; equal",
-            "areas mean neither side is favoured.",
+            "areas mean neither side is favored.",
         ],
         12,
         17,
@@ -4498,14 +4499,9 @@ def example_a5_wetland():
 
 
 def readme_example():
-    W, H = 1040, 540
-    svg = Svg(
-        W,
-        H,
-        "README worked example: land cover meets census tracts on H3, then canopy near each home",
-        key=True,
-    )
-    cw, ch, top = 320, 500, 20
+    """Two figures: steps 1-3 for the README, steps 4-7 for worked example 1."""
+    svg = Svg(700, 420, "README worked example: land cover meets census tracts on H3")
+    cw, top = 320, 20
     gw, gh = 284, 214
     pix = 30.0
     FOREST, DEVELOPED, GRASS, WATER = 41, 22, 71, 11
@@ -4551,20 +4547,21 @@ def readme_example():
     def lc_ij(i, j):
         return landcover((i + 0.5) * pix, (j + 0.5) * pix)
 
-    def frame(x0, k):
-        ox, oy = x0 + (cw - gw) / 2, top + 100
+    def frame(x0, k, w=None, h=None, at=None):
+        w, h = w or gw, h or gh
+        ox, oy = at or (x0 + (cw - gw) / 2, top + 100)
         svg.add(
-            f'<clipPath id="rm{k}"><rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6"/></clipPath>'
+            f'<clipPath id="rm{k}"><rect x="{ox}" y="{oy}" width="{w}" height="{h}" rx="6"/></clipPath>'
         )
         svg.add(
-            f'<rect x="{ox}" y="{oy}" width="{gw}" height="{gh}" rx="6" fill="{BG}"/>'
+            f'<rect x="{ox}" y="{oy}" width="{w}" height="{h}" rx="6" fill="{BG}"/>'
         )
         svg.add(f'<g clip-path="url(#rm{k})">')
         return ox, oy
 
-    def draw_landcover(ox, oy, S, x_lo, y_lo, opacity, grid=True):
+    def draw_landcover(ox, oy, S, x_lo, y_lo, opacity, grid=True, w=None, h=None):
         i0, j0 = int(x_lo // pix), int(y_lo // pix)
-        ni, nj = int(gw / S / pix) + 2, int(gh / S / pix) + 2
+        ni, nj = int((w or gw) / S / pix) + 2, int((h or gh) / S / pix) + 2
         for j in range(j0, j0 + nj):
             for i in range(i0, i0 + ni):
                 x, y = ox + (i * pix - x_lo) * S, oy + (j * pix - y_lo) * S
@@ -4578,90 +4575,149 @@ def readme_example():
                 svg, gx, gy, ni, nj, pix * S, stroke=BG, width=0.6, checker=False
             )
 
-    # ---- (a) steps 1-3: tracts meet land cover on resolution-8 hexagons
-    x0 = 20
+    # ---- (a) steps 1-3: tracts meet land cover on resolution-9 hexagons, as a wide card:
+    # a square map on the left and the explanation beside it
+    x0, top1, cw1, ch1 = 10, 10, 680, 400
     svg.card(
         x0,
-        top,
-        cw,
-        ch,
+        top1,
+        cw1,
+        ch1,
         "STEPS 1–3",
         CYAN,
         "Tracts meet land cover",
-        "both indexed on H3 resolution 8, then joined",
+        "both indexed on H3 resolution 9, then joined",
     )
-    S = 0.115  # px per metre: the panel spans about 2.5 x 1.9 km
-    ox, oy = frame(x0, 0)
-    draw_landcover(ox, oy, S, 0, 0, 0.55, grid=False)
-    R8 = math.sqrt(737_000 / 2.598)  # a resolution-8 hexagon is about 0.74 km²
+    MW = 292  # the square map, in px
+    S = MW / 2000  # px per meter: the map spans 2 x 2 km
+    x_lo, y_lo = 80, -95  # the map's corner in meters, so the tract sits in the middle
+    mx, my = x0 + 14, top1 + 94
+    ox, oy = frame(x0, 0, MW, MW, (mx, my))
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.55, grid=False, w=MW, h=MW)
+
+    def M(x, y):
+        return ox + (x - x_lo) * S, oy + (y - y_lo) * S
+
+    R9 = math.sqrt(105_332 / 2.598)  # a resolution-9 hexagon is about 0.105 km²
+    HEX_DX, HEX_DY = 100, 150  # grid offset in meters, so the hexagons fit the map
     hx = []
-    for row in range(-1, int(gh / S / (1.5 * R8)) + 2):
-        for col in range(-1, int(gw / S / (math.sqrt(3) * R8)) + 2):
+    for row in range(-2, 12):
+        for col in range(-2, 10):
             cx = (
-                120
-                + col * math.sqrt(3) * R8
-                + (math.sqrt(3) * R8 / 2 if row % 2 else 0)
+                HEX_DX
+                + col * math.sqrt(3) * R9
+                + (math.sqrt(3) * R9 / 2 if row % 2 else 0)
             )
-            cy = 60 + row * 1.5 * R8
-            hx.append(hexagon(cx, cy, R8))
-    tract = [(420, 260), (1560, 140), (1880, 900), (1320, 1650), (520, 1480)]
-    joined = []
+            cy = HEX_DY + row * 1.5 * R9
+            hx.append(hexagon(cx, cy, R9))
+
+    # A tract outline as a census map draws one: streets with jogs on the west and north,
+    # a winding creek on the east and the river's north bank on the south.
+    def bank(x):
+        return 0.25 * x + 1500 + 120 * math.sin(x / 300) - 150
+
+    tract = [(470, 290), (470, 690), (360, 690), (360, 1160), (520, 1160)]
+    tract += [(x, bank(x)) for x in range(520, 1541, 60)]
+    tract += [
+        (1720 + 60 * math.sin(y / 150) + 20 * math.sin(y / 47), y)
+        for y in range(int(bank(1540)) - 20, 239, -50)
+    ]
+    tract += [(1180, 200), (1180, 255), (800, 270), (790, 300)]
+    joined, labels = [], []
     for h in hx:
         if overlap_area(tract, h) > 1e-6:
             f = shares(h, lc_ij, pix).get(FOREST, 0.0)
             joined.append(f)
             svg.add(
-                f'<polygon class="cell" points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.6" stroke="{TEXT}"/>'
+                f'<polygon class="cell" points="{pts([M(x, y) for x, y in h])}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.6" stroke="{TEXT}" stroke-width="1.5"/>'
             )
-            cxh = sum(q[0] for q in h) / 6
-            cyh = sum(q[1] for q in h) / 6
-            tag(svg, ox + cxh * S, oy + cyh * S + 4, f"{f * 100:.0f}%", 9.5, TEXT)
+            labels.append((sum(q[0] for q in h) / 6, sum(q[1] for q in h) / 6, f))
         else:
             svg.add(
-                f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="1" stroke-opacity="0.7"/>'
+                f'<polygon points="{pts([M(x, y) for x, y in h])}" fill="none" stroke="{MUTED}" stroke-width="0.8" stroke-opacity="0.6"/>'
             )
     svg.add(
-        f'<polygon points="{pts([(ox + x * S, oy + y * S) for x, y in tract])}" fill="none" stroke="{AMBER}" stroke-width="2.4" stroke-dasharray="6,3"/>'
+        f'<polygon points="{pts([M(x, y) for x, y in tract])}" fill="none" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="5,3"/>'
     )
+    for cxh, cyh, f in labels:
+        lx, ly = M(cxh, cyh)
+        tag(svg, lx, ly + 3, f"{f * 100:.0f}", 8, TEXT)
     svg.add("</g>")
+    tx = mx + MW + 22
     svg.lines(
-        x0 + 16,
-        top + 336,
+        tx,
+        my + 12,
         [
-            f'<tspan fill="{AMBER}">╌</tspan> a census tract (median income, density)',
-            f"Its hexagons ({code('covers')}: any overlap) join the",
-            "land-cover hexagons on h3_index; each has a",
-            "forest share (shade and number), from about",
-            "820 pixels per 0.74 km² hexagon.",
+            f'<tspan fill="{TEXT}" font-weight="700">1.</tspan> The land cover becomes resolution-9 hexagons,',
+            "each with its forest share (shade and number,",
+            "in %), from about 117 pixels per 0.11 km².",
             "",
-            f'<tspan fill="{TEXT}" font-weight="700">canopy_share = {sum(joined) / len(joined):.2f}</tspan>: the mean over its',
-            f"{len(joined)} hexagons; kept if under 0.30.",
+            f'<tspan fill="{TEXT}" font-weight="700">2.</tspan> The tract becomes the hexagons it touches',
+            f"({code('covers')}: any overlap).",
+            "",
+            f'<tspan fill="{TEXT}" font-weight="700">3.</tspan> The two join on h3_index, and the tract\'s',
+            "canopy share is the mean over its hexagons.",
+            "",
+            f'<tspan fill="{TEXT}" font-weight="700">canopy_share = {sum(joined) / len(joined):.2f}</tspan> over {len(joined)} hexagons:',
+            "under 0.30, so this tract is on the list.",
         ],
-        12,
-        17,
+        12.5,
+        18,
     )
-    y = top + 476
-    lx = x0 + 16
+    y = top1 + ch1 - 20
+    svg.add(
+        f'<line x1="{tx}" y1="{y - 22}" x2="{tx + 18}" y2="{y - 22}" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="5,3"/>'
+    )
+    svg.text(tx + 24, y - 18, "census tract (median income, population density)", 11, MUTED, 600)
+    lx = tx
     for k in (FOREST, DEVELOPED, GRASS, WATER):
         svg.add(
             f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
         )
         svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
         lx += 22 + 6.5 * len(cname[k]) + 8
+    svg.save("readme_example.svg")
+
+    def legend(tx, y, keys=()):
+        """The land cover classes on the card's last line, with keys above them."""
+        for n, (mark, label) in enumerate(reversed(keys)):
+            yy = y - 22 * (n + 1)
+            svg.add(mark(tx, yy))
+            svg.text(tx + 24, yy + 4, label, 11, MUTED, 600)
+        lx = tx
+        for k in (FOREST, DEVELOPED, GRASS, WATER):
+            svg.add(
+                f'<rect x="{lx}" y="{y - 9}" width="10" height="10" rx="2" fill="{ccol[k]}"/>'
+            )
+            svg.text(lx + 14, y, cname[k], 11, MUTED, 600)
+            lx += 22 + 6.5 * len(cname[k]) + 8
+
+    def wide_card(y0, badge, color, title, subtitle):
+        """A wide card like the README's: a square map on the left, text on the right."""
+        svg.card(x0, y0, cw1, ch1, badge, color, title, subtitle)
+        return x0 + 14, y0 + 94, x0 + 14 + MW + 22
+
+    def bold(s):
+        return f'<tspan fill="{TEXT}" font-weight="700">{s}</tspan>'
+
+    # The closures above draw into whichever figure ``svg`` names when they run.
+    svg = Svg(
+        700,
+        2 * ch1 + 3 * top1,
+        "Worked example 1: forest share on fine H3 cells, then canopy near each home",
+    )
 
     # ---- (b) step 4: forest share on resolution-12 hexagons by overlay
-    x0 = 20 + cw + 20
-    svg.card(
-        x0,
-        top,
-        cw,
-        ch,
+    y0 = top1
+    mx, my, tx = wide_card(
+        y0,
         "STEP 4",
         EMERALD,
         "Forest share, a third of a pixel",
         "resolution-12 hexagons of 307 m², by overlay",
     )
-    S = 2.3  # px per metre: about 123 x 93 m
+    S = 2.3  # px per meter: about 127 x 127 m
+    span = MW / S
 
     def forest_frac(x_lo, y_lo, w, h):
         cells = [
@@ -4674,14 +4730,14 @@ def readme_example():
     # A window on a forest edge, so the shares span 0 to 1.
     x_lo, y_lo = min(
         ((x, y) for x in range(0, 2400, 30) for y in range(0, 1800, 30)),
-        key=lambda q: abs(forest_frac(q[0], q[1], gw / S, gh / S) - 0.5),
+        key=lambda q: abs(forest_frac(q[0], q[1], span, span) - 0.5),
     )
-    ox, oy = frame(x0, 1)
-    draw_landcover(ox, oy, S, x_lo, y_lo, 0.55)
+    ox, oy = frame(x0, 1, MW, MW, (mx, my))
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.55, w=MW, h=MW)
     R12 = math.sqrt(307 / 2.598)
     with_centre = total = 0
-    for row in range(-1, int(gh / S / (1.5 * R12)) + 2):
-        for col in range(-1, int(gw / S / (math.sqrt(3) * R12)) + 2):
+    for row in range(-1, int(span / (1.5 * R12)) + 2):
+        for col in range(-1, int(span / (math.sqrt(3) * R12)) + 2):
             cx = (
                 x_lo
                 + col * math.sqrt(3) * R12
@@ -4695,7 +4751,7 @@ def readme_example():
             svg.add(
                 f'<polygon points="{pts(pp)}" fill="{mix("#3f3a32", "#34d399", f)}" fill-opacity="0.85" stroke="{BG}" stroke-width="1.2"/>'
             )
-            if 0 <= (cx - x_lo) * S <= gw and 0 <= (cy - y_lo) * S <= gh:
+            if 0 <= (cx - x_lo) * S <= MW and 0 <= (cy - y_lo) * S <= MW:
                 total += 1
                 has_centre = any(
                     inside(h, (i + 0.5) * pix, (j + 0.5) * pix)
@@ -4704,19 +4760,20 @@ def readme_example():
                 )
                 with_centre += has_centre
     i0, j0 = int(x_lo // pix), int(y_lo // pix)
+    npx = int(span / pix) + 2
     pixel_grid(
         svg,
         ox + (i0 * pix - x_lo) * S,
         oy + (j0 * pix - y_lo) * S,
-        7,
-        6,
+        npx,
+        npx,
         pix * S,
         stroke=TEXT,
         width=1.4,
         checker=False,
     )
-    for j in range(j0, j0 + 6):
-        for i in range(i0, i0 + 7):
+    for j in range(j0, j0 + npx):
+        for i in range(i0, i0 + npx):
             dot(
                 svg,
                 ox + ((i + 0.5) * pix - x_lo) * S,
@@ -4727,35 +4784,47 @@ def readme_example():
             )
     svg.add("</g>")
     svg.lines(
-        x0 + 16,
-        top + 336,
+        tx,
+        my + 12,
         [
-            "30 m pixels (white lines, centres dotted) under",
-            "hexagons a third of their size, shaded by forest",
-            "share: dark none, green all.",
+            "30 m pixels under hexagons a third of their size,",
+            "each hexagon shaded by its forest share: dark",
+            "none, green all.",
             "",
-            "Overlay gives every hexagon its exact class",
-            f"areas. By pixel centres, only {with_centre} of these {total}",
-            "hexagons would hold one; the rest would drop",
-            "out of the join, and every share would be 0 or 1.",
+            f"{bold('Overlay')} splits every pixel across the hexagons it",
+            "overlaps, so each hexagon gets its exact share of",
+            "every class.",
+            "",
+            f"{bold('By pixel centers')}, only {with_centre} of these {total} hexagons would",
+            "hold one; the rest would drop out of the join, and",
+            "every share would be 0 or 1.",
         ],
-        12,
-        17,
+        12.5,
+        18,
+    )
+    legend(
+        tx,
+        y0 + ch1 - 20,
+        [
+            (
+                lambda x, y: f'<rect x="{x}" y="{y - 6}" width="16" height="12" fill="none" stroke="{TEXT}" stroke-width="1.4"/>'
+                f'<circle cx="{x + 8}" cy="{y}" r="2.4" fill="{TEXT}" stroke="{BG}"/>',
+                "30 m pixel, dot at its center",
+            )
+        ],
     )
 
     # ---- (c) steps 5-7: canopy within 100 m of a home
-    x0 = 20 + 2 * (cw + 20)
-    svg.card(
-        x0,
-        top,
-        cw,
-        ch,
+    y0 = 2 * top1 + ch1
+    mx, my, tx = wide_card(
+        y0,
         "STEPS 5–7",
         AMBER,
         "Canopy within 100 m of a home",
-        "buffer, polyfill by centre, average",
+        "buffer, polyfill by center, average",
     )
-    S = 0.95
+    S = 0.95  # px per meter: about 307 x 307 m
+    span = MW / S
 
     def near_forest(c):
         ring = [
@@ -4776,9 +4845,9 @@ def readme_example():
         ),
         key=lambda c: abs(near_forest(c) - 0.2),
     )
-    x_lo, y_lo = home_c[0] - gw / S / 2, home_c[1] - gh / S / 2
-    ox, oy = frame(x0, 2)
-    draw_landcover(ox, oy, S, x_lo, y_lo, 0.3)
+    x_lo, y_lo = home_c[0] - span / 2, home_c[1] - span / 2
+    ox, oy = frame(x0, 2, MW, MW, (mx, my))
+    draw_landcover(ox, oy, S, x_lo, y_lo, 0.3, w=MW, h=MW)
     buf = [
         (
             home_c[0] + 100 * math.cos(math.radians(a)),
@@ -4787,8 +4856,8 @@ def readme_example():
         for a in range(0, 360, 4)
     ]
     forest_vals = []
-    for row in range(-1, int(gh / S / (1.5 * R12)) + 2):
-        for col in range(-1, int(gw / S / (math.sqrt(3) * R12)) + 2):
+    for row in range(-1, int(span / (1.5 * R12)) + 2):
+        for col in range(-1, int(span / (math.sqrt(3) * R12)) + 2):
             cx = (
                 x_lo
                 + col * math.sqrt(3) * R12
@@ -4818,23 +4887,38 @@ def readme_example():
     svg.add("</g>")
     mean_f = sum(forest_vals) / len(forest_vals)
     svg.lines(
-        x0 + 16,
-        top + 336,
+        tx,
+        my + 12,
         [
-            f'<tspan fill="{TEXT}">■</tspan> a home  <tspan fill="{AMBER}">╌</tspan> its 100 m buffer (made in EPSG:5070)',
-            f"The {len(forest_vals)} resolution-12 hexagons whose centre lies",
-            "in the buffer ('contains_centroid'), shaded by",
+            f"{bold('5.')} Homes in the chosen tracts come from",
+            "Overture's building footprints.",
+            "",
+            f"{bold('6.')} Each home gets a 100 m buffer (made in",
+            f"EPSG:5070) and the {len(forest_vals)} resolution-12 hexagons whose",
+            "center lies in it ('contains_centroid'), shaded by",
             "the forest share from step 4.",
             "",
-            f'<tspan fill="{TEXT}" font-weight="700">canopy_near_home = {mean_f:.2f}</tspan>, the mean of their',
-            f"shares{' (under 10%: flagged)' if mean_f < 0.10 else ''}; step 7 then averages homes",
-            "per tract. Equal-sized cells make the plain",
-            "mean effectively area-weighted.",
+            f"{bold(f'canopy_near_home = {mean_f:.2f}')}: the mean of their shares.",
+            "",
+            f"{bold('7.')} Homes are averaged per tract. Equal-sized",
+            "cells make the plain mean effectively area-weighted.",
         ],
-        12,
-        17,
+        12.5,
+        18,
     )
-    svg.save("readme_example.svg")
+    legend(
+        tx,
+        y0 + ch1 - 20,
+        [
+            (
+                lambda x, y: f'<rect x="{x + 2}" y="{y - 5}" width="14" height="10" fill="{TEXT}" stroke="{BG}" stroke-width="1.5"/>'
+                f'<line x1="{x + 88}" y1="{y}" x2="{x + 106}" y2="{y}" stroke="{AMBER}" stroke-width="2.2" stroke-dasharray="5,3"/>'
+                f'<text x="{x + 112}" y="{y + 4}" font-size="11" font-weight="600" fill="{MUTED}">its 100 m buffer</text>',
+                "a home",
+            ),
+        ],
+    )
+    svg.save("example_h3_canopy.svg")
 
 # ------------------------------------- streaming enrichment: wildfire hazard for live pings
 
@@ -4850,9 +4934,9 @@ def example_stream_wildfire():
     )
     cw, ch, top = 320, 500, 20
     gw, gh = 284, 214
-    S = 0.11  # screen px per metre
-    PIX = 270.0  # hazard pixel, metres
-    R = math.sqrt(105_332 / 2.598)  # resolution-9 hexagon circumradius, metres (~0.105 km²)
+    S = 0.11  # screen px per meter
+    PIX = 270.0  # hazard pixel, meters
+    R = math.sqrt(105_332 / 2.598)  # resolution-9 hexagon circumradius, meters (~0.105 km²)
     ncol, nrow = int(gw / S / PIX) + 1, int(gh / S / PIX) + 1
     names = {2: "low", 3: "moderate", 4: "high", 5: "very high", 6: "non-burnable"}
     colors = {2: EMERALD, 3: AMBER, 4: "#f97316", 5: ROSE, 6: MUTED}
@@ -4867,7 +4951,7 @@ def example_stream_wildfire():
 
     classes = [[hazard(i, j) for i in range(ncol)] for j in range(nrow)]
     dx, dy = math.sqrt(3) * R, 1.5 * R
-    hexes = []  # (centre, polygon, class shares, pixel centres inside)
+    hexes = []  # (center, polygon, class shares, pixel centers inside)
     for row in range(-1, int(gh / S / dy) + 2):
         for col in range(-1, int(gw / S / dx) + 2):
             cx, cy = col * dx + (dx / 2 if row % 2 else 0), row * dy
@@ -4892,7 +4976,7 @@ def example_stream_wildfire():
     empty = [e for e in visible if e[3] == 0]
 
     def by_centres(h):
-        """The high-hazard share of a hexagon counting whole pixels by their centres."""
+        """The high-hazard share of a hexagon counting whole pixels by their centers."""
         hits = [
             classes[j][i] in (4, 5)
             for j in range(nrow)
@@ -4974,7 +5058,7 @@ def example_stream_wildfire():
             "270 m hazard pixels under resolution-9 hexagons",
             "of 0.105 km² (about 1.4 pixels each), to scale.",
             f'<tspan fill="{CYAN}">━</tspan> {len(empty) + len(off)} of {len(visible)} hexagons where whole pixels',
-            f"   counted by centre miss: {len(empty)} get no pixel,",
+            f"   counted by center miss: {len(empty)} get no pixel,",
             f"   {len(off)} a high-hazard share off by over 0.25.",
             "Overlay gives each hexagon every class's exact",
             "area share; high_hazard (high + very high) is",
@@ -4997,7 +5081,7 @@ def example_stream_wildfire():
             f'fill-opacity="{0.08 + 0.62 * high(e[2]):.2f}" stroke="{GRID}" stroke-width="1"/>'
         )
     # A: an exact fix in a hexagon split by the front; B: a fix 30 m wide deep in high
-    # hazard; C: a 400 m cell-tower fix centred on the front.
+    # hazard; C: a 400 m cell-tower fix centered on the front.
     a_hex = min(
         (e for e in visible if 0.35 < high(e[2]) < 0.65 and 40 < e[0][1] * S < gh - 60),
         key=lambda e: abs(high(e[2]) - 0.5),

@@ -82,11 +82,11 @@ pub(super) fn window_corners_suffice(
         }
         GridKind::A5 => {
             // A5 edges are straight in the planar dodecahedron face. Away from a face
-            // centre the inverse projection is smooth, so an edge of ground length `L`
+            // center the inverse projection is smooth, so an edge of ground length `L`
             // (degrees) leaves its chord by at most `L^2 * (C1 + C2 / d)`, where `d` is
-            // the edge's distance from the nearest face centre: towards a centre the map
+            // the edge's distance from the nearest face center: towards a center the map
             // turns polar and its azimuthal warp curves edges like `1 / d`. Through a
-            // centre the error is only linear, `C_LIN * L`. Dense sampling of every
+            // center the error is only linear, `C_LIN * L`. Dense sampling of every
             // face at resolutions 12..=18 measured `C1 = 0.047`, `C2 = 0.048`,
             // `C_LIN = 0.017` and edges of at most `0.93 r`; the constants below double
             // the curvature terms and use `L <= r`.
@@ -136,8 +136,8 @@ pub(super) fn window_corners_suffice(
     }
 }
 
-/// The centres of the twelve A5 dodecahedron faces as `(lat, lon)` degrees (the
-/// centres of the resolution-0 cells).
+/// The centers of the twelve A5 dodecahedron faces as `(lat, lon)` degrees (the
+/// centers of the resolution-0 cells).
 const A5_FACE_CENTRES: [(f64, f64); 12] = {
     const L: f64 = 26.667847646556126;
     [
@@ -165,7 +165,7 @@ fn great_circle_deg(a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// Lower bound on the great-circle distance (degrees) from any point of the
-/// longitude/latitude box `[west, south, east, north]` to the nearest A5 face centre.
+/// longitude/latitude box `[west, south, east, north]` to the nearest A5 face center.
 fn a5_face_centre_distance([west, south, east, north]: [f64; 4]) -> f64 {
     let full_circle =
         !(west.is_finite() && east.is_finite()) || west > east || east - west >= 360.0;
@@ -173,7 +173,7 @@ fn a5_face_centre_distance([west, south, east, north]: [f64; 4]) -> f64 {
         .iter()
         .map(|&(lat, lon)| {
             if full_circle || (lon - west).rem_euclid(360.0) <= east - west {
-                // Within the longitude range the nearest point is on the centre's meridian.
+                // Within the longitude range the nearest point is on the center's meridian.
                 return (lat - lat.clamp(south, north)).abs();
             }
             // Otherwise it lies on a bounding meridian. Distance along a meridian is
@@ -207,7 +207,7 @@ pub(super) enum Traced {
 }
 
 /// A ring vertex on a pole. `write_lng_lat_ring` expands a pole vertex into two
-/// ring points on the pole at the neighbouring vertices' meridians.
+/// ring points on the pole at the neighboring vertices' meridians.
 fn at_pole(p: Point) -> bool {
     p.1.abs() >= 90.0 - 1e-9
 }
@@ -234,9 +234,9 @@ fn native_indices(ring: &[Point]) -> ([usize; 10], usize) {
 ///
 /// Sides that touch a pole stay straight: a side from a vertex to the pole is a
 /// meridian and the cap between the two pole points runs along the pole, so both
-/// are straight in a north-up raster, and a neighbour across them is polar too and
+/// are straight in a north-up raster, and a neighbor across them is polar too and
 /// keeps the same line. Every other side is traced, so a polar cell and its
-/// non-polar neighbour follow the same curve along their shared side.
+/// non-polar neighbor follow the same curve along their shared side.
 pub(super) fn trace(
     grid: GridKind,
     cell: u64,
@@ -511,10 +511,10 @@ mod tests {
     #[test]
     fn window_corners_suffice_matches_sampled_trace_for_a5_and_healpix() {
         // Pixel scale ~30 m; resolutions 2..=15; latitudes from the equator to 85 deg
-        // across longitudes, including A5 face-centre latitudes.
+        // across longitudes, including A5 face-center latitudes.
         let (_f, tile) = wgs84_tile(0.00027);
         for grid in [GridKind::A5, GridKind::Healpix] {
-            // Triggers on a res-14 window over the US East Coast, far from A5 face centres.
+            // Triggers on a res-14 window over the US East Coast, far from A5 face centers.
             assert!(
                 window_corners_suffice(grid, 14, &tile, [-80.0, 35.0, -79.0, 36.0]),
                 "{grid:?} res 14"
@@ -547,8 +547,8 @@ mod tests {
         }
     }
 
-    /// The A5 bound tightens towards face centres, where edges curve like `1 / d`:
-    /// sweep every centre at geometrically shrinking distances.
+    /// The A5 bound tightens towards face centers, where edges curve like `1 / d`:
+    /// sweep every center at geometrically shrinking distances.
     #[test]
     fn a5_window_bound_holds_around_face_centres() {
         let mut accepted = 0;
@@ -587,8 +587,8 @@ mod tests {
                 "{lat} {lon}"
             );
         }
-        // A box containing a centre is at distance zero; one across the antimeridian
-        // from a centre measures the short way round, to the box corner nearest the pole
+        // A box containing a center is at distance zero; one across the antimeridian
+        // from a center measures the short way round, to the box corner nearest the pole
         // (the great circle bulges poleward).
         assert_eq!(a5_face_centre_distance([-94.0, 26.0, -92.0, 27.0]), 0.0);
         let d = a5_face_centre_distance([166.0, 26.667847646556126, 170.0, 27.0]);
@@ -598,7 +598,7 @@ mod tests {
         );
     }
 
-    /// Near an A5 face centre an edge can miss its corner chord by more than a pixel
+    /// Near an A5 face center an edge can miss its corner chord by more than a pixel
     /// (it bends linearly, not quadratically), so the window bound must refuse there.
     #[test]
     fn a5_face_centre_edges_need_tracing() {

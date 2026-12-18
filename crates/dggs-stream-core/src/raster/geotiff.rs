@@ -1354,16 +1354,16 @@ impl GeoTiffStreamReader {
         };
 
         let compression = match decoder.get_tag_u32(Tag::Compression) {
-            // Keep unrecognised codes as `Unknown` so they are never read as raw samples.
+            // Keep unrecognized codes as `Unknown` so they are never read as raw samples.
             Ok(v) => CompressionMethod::from_u16_exhaustive(v as u16),
             Err(_) => CompressionMethod::None,
         };
 
         let predictor = match decoder.get_tag_u32(Tag::Predictor) {
-            // An unrecognised predictor means the decoder would silently
+            // An unrecognized predictor means the decoder would silently
             // interpret delta-encoded samples as literal values.
             Ok(v) => Predictor::from_u16(v as u16).ok_or_else(|| {
-                DggsStreamError::InvalidMetadata(format!("unrecognised Predictor tag value {v}"))
+                DggsStreamError::InvalidMetadata(format!("unrecognized Predictor tag value {v}"))
             })?,
             Err(_) => Predictor::None,
         };
@@ -1385,18 +1385,18 @@ impl GeoTiffStreamReader {
                 .map(|v| v.first().copied().unwrap_or(1) as u32)
         }) {
             Ok(v) => SampleFormat::from_u16(v as u16).ok_or_else(|| {
-                DggsStreamError::InvalidMetadata(format!("unrecognised SampleFormat tag value {v}"))
+                DggsStreamError::InvalidMetadata(format!("unrecognized SampleFormat tag value {v}"))
             })?,
             Err(_) => SampleFormat::Uint,
         };
 
         let photometric = match decoder.get_tag_u32(Tag::PhotometricInterpretation) {
-            // Coercing an unrecognised photometric to BlackIsZero inverts the
-            // WhiteIsZero/BlackIsZero decision and reads colour-modelled data
+            // Coercing an unrecognized photometric to BlackIsZero inverts the
+            // WhiteIsZero/BlackIsZero decision and reads color-modeled data
             // (YCbCr, palette indices) as literal samples.
             Ok(v) => PhotometricInterpretation::from_u16(v as u16).ok_or_else(|| {
                 DggsStreamError::InvalidMetadata(format!(
-                    "unrecognised PhotometricInterpretation tag value {v}"
+                    "unrecognized PhotometricInterpretation tag value {v}"
                 ))
             })?,
             Err(_) => PhotometricInterpretation::BlackIsZero,

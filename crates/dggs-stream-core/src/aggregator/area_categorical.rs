@@ -13,7 +13,7 @@ use crate::error::{DggsStreamError, Result};
 /// `pixel_count` is the sum of retained pixel fractions, as in
 /// [`AreaAccumulator`](crate::aggregator::area_accumulator::AreaAccumulator). Each class
 /// weight in [`class_areas`](Self::class_areas) is that class's retained area in square
-/// metres, so class fractions are retained class area over retained total area.
+/// meters, so class fractions are retained class area over retained total area.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CategoricalAreaAccumulator {
     pixel_count: f64,
@@ -61,12 +61,12 @@ impl CategoricalAreaAccumulator {
         self.pixel_count
     }
 
-    /// Retained ground area in square metres, over all classes.
+    /// Retained ground area in square meters, over all classes.
     pub fn retained_area_m2(&self) -> f64 {
         self.class_areas.total_count
     }
 
-    /// Retained area per class in square metres (`total_count` is the retained area).
+    /// Retained area per class in square meters (`total_count` is the retained area).
     pub fn class_areas(&self) -> &CategoricalAccumulator {
         &self.class_areas
     }

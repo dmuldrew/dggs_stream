@@ -437,7 +437,7 @@ def horizon_eviction() -> None:
         "ALBERS EQUAL AREA (EPSG:5070)",
         AMBER,
         "Why curved parallels need row-space eviction",
-        "a CONUS raster row sits ~3° further south at its ends than its centre",
+        "a CONUS raster row sits ~3° further south at its ends than its center",
     )
 
     bx2, by2, bw2, bh2 = x1 + 24, top + 98, cw - 48, 290
@@ -592,7 +592,7 @@ def horizon_eviction() -> None:
 
     # Annotations (clean, non-overlapping)
     cx_mid = bx2 + bw2 / 2
-    svg.tag(cx_mid, scan_py - 8, f"row horizon (centre {lat_center:.1f}°N)", 10, EMERALD, 700, "middle", border=EMERALD)
+    svg.tag(cx_mid, scan_py - 8, f"row horizon (center {lat_center:.1f}°N)", 10, EMERALD, 700, "middle", border=EMERALD)
     svg.tag(bx2 + 70, scan_py - 34, f"ends {lat_edge:.1f}°N (−{lat_drop:.1f}°)", 9.5, ROSE, 700, "middle", border=ROSE)
     svg.tag(bx2 + bw2 - 74, scan_py - 34, "trapped by lat rule", 9.5, ROSE, 700, "middle", border=ROSE)
     svg.tag(
@@ -612,7 +612,7 @@ def horizon_eviction() -> None:
         x1 + 24,
         by2 + bh2 + 26,
         [
-            f"Under a latitude rule, {code('east/west cells', ROSE)} wait ~{rows_waited_30m:,} rows for the centre.",
+            f"Under a latitude rule, {code('east/west cells', ROSE)} wait ~{rows_waited_30m:,} rows for the center.",
             f"Single-CRS Albers uses {code('eviction_space', EMERALD)} to key cells by certified max row.",
             "Every cell above the horizontal row horizon seals on time — no budget spill.",
         ],
@@ -704,7 +704,7 @@ def mosaic_overlap_rules() -> None:
             "DEFAULT",
             CYAN,
             "cutline (Voronoi bisector)",
-            "each overlap pixel goes to its nearest tile centre",
+            "each overlap pixel goes to its nearest tile center",
             [
                 f"{overlap_n} overlap px split evenly: {code(f'{cut_a} → A', CYAN)}, {code(f'{cut_b} → B', AMBER)}.",
                 "Zero double-counting; seam stays away from",

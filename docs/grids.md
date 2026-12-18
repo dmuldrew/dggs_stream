@@ -16,7 +16,7 @@ every grid.
 The resolution scales don't line up across grids: "resolution 9" is a different cell size on
 each one. To ask for the same cell size on any grid, use [`auto`](#automatic-resolution).
 
-![Four-panel local comparison of H3, A5, S2 and HEALPix. Top of each panel shows parent-to-child nesting: H3 has 7 rotated hexagons that extend slightly past the parent boundary (approximate), A5 has 4 equal-area pentagons overlapping the parent boundary (approximate), S2 divides into 4 exact cube-face quads linked by a Hilbert curve, and HEALPix divides into 4 exact equal-area diamonds along an iso-latitude ring. Bottom of each panel shows neighbours: H3 has 6 equidistant edge neighbours, A5 has 5 edge-sharing neighbours in an equal-area pentagonal tiling, and S2 and HEALPix each have 4 edge neighbours plus 4 corner-only neighbours.](../assets/grid_nesting_neighbors.svg)
+![Four-panel local comparison of H3, A5, S2 and HEALPix. Top of each panel shows parent-to-child nesting: H3 has 7 rotated hexagons that extend slightly past the parent boundary (approximate), A5 has 4 equal-area pentagons overlapping the parent boundary (approximate), S2 divides into 4 exact cube-face quads linked by a Hilbert curve, and HEALPix divides into 4 exact equal-area diamonds along an iso-latitude ring. Bottom of each panel shows neighbors: H3 has 6 equidistant edge neighbors, A5 has 5 edge-sharing neighbors in an equal-area pentagonal tiling, and S2 and HEALPix each have 4 edge neighbors plus 4 corner-only neighbors.](../assets/grid_nesting_neighbors.svg)
 
 ## A5 index version
 
@@ -73,7 +73,7 @@ the spec instead of matching on the grid:
 
 The spec also holds each grid's names, resolution range, base-cell count, aperture,
 equal-area flag, the Parquet index annotation, and a bound on how far a cell reaches north or
-south of its centre (`max_cell_radius_deg`). From that bound it derives
+south of its center (`max_cell_radius_deg`). From that bound it derives
 `max_cell_diameter_km`. Per-cell operations are methods of `GridKind`: `cell_at`,
 `center_lat_lng`, `boundary_lng_lat`, `parent`, `children_into`, `wgs84_bbox`,
 `base_cells_into` and `interior_pole`.
@@ -87,7 +87,7 @@ passed the cell's southernmost possible point. That bound comes from the edge mo
 ## Automatic resolution
 
 `auto` picks the resolution whose mean cell area is closest, in ratio, to the raster's ground
-pixel area, measured at the raster's centre through its geotransform and CRS. Because it
+pixel area, measured at the raster's center through its geotransform and CRS. Because it
 targets a size rather than an index, `auto` gives comparable cells on every grid.
 
 ![Two ladders of resolutions around one pixel. On S2, A5 and HEALPix, cells grow ×4 per step: for an example raster the rungs are 0.075, 0.3, 1.2 and 4.8 pixels, and auto picks 1.2, which is auto-1. On H3, cells grow ×7 per step: the rungs are 0.086, 0.6, 4.2 and 29 pixels, and auto picks 0.6, which is auto+1. Rungs smaller than a pixel interpolate under transfer = auto; rungs at least a pixel overlay.](../assets/auto_resolution.svg)
@@ -122,7 +122,7 @@ Pair `auto` with `transfer = "auto"` to have the mode follow the resolution: con
 interpolate at every `auto+N` (cells under a pixel) and overlay at every `auto-N` (cells at
 least a pixel); at `auto` it depends on which side the cells landed. Categorical scans overlay
 at every offset. Both use the same ratio, but `transfer = "auto"` measures the pixel inside a
-`bbox` when there is one, so with a `bbox` far from the raster's centre the two can disagree. See
+`bbox` when there is one, so with a `bbox` far from the raster's center the two can disagree. See
 [Transfer Modes](transfer-modes.md#let-the-engine-choose-auto). The CLI reports the chosen
 resolution and mode on stderr.
 
@@ -132,12 +132,12 @@ Whether a pole falls inside a cell or on a cell's corner depends on the grid and
 on the resolution. The two cases are handled differently, and every grid has cells crossing the
 antimeridian:
 
-![Top: north-polar views of each grid. H3 has a hexagon holding the pole at every resolution. A5 has a pentagon centred on the pole at resolution 0 and five cells meeting there from resolution 1. S2 has face 2 holding the pole at level 0 and four cells meeting there from level 1. HEALPix has four cells meeting at the pole at every depth. Bottom: a cell holding a pole is written as a polar cap spanning −180° to 180°; a pole vertex becomes two vertices joined along 90°; a cell crossing ±180° is split into two pieces and its bounding box has min_lon greater than max_lon.](../assets/poles_antimeridian.svg)
+![Top: north-polar views of each grid. H3 has a hexagon holding the pole at every resolution. A5 has a pentagon centered on the pole at resolution 0 and five cells meeting there from resolution 1. S2 has face 2 holding the pole at level 0 and four cells meeting there from level 1. HEALPix has four cells meeting at the pole at every depth. Bottom: a cell holding a pole is written as a polar cap spanning −180° to 180°; a pole vertex becomes two vertices joined along 90°; a cell crossing ±180° is split into two pieces and its bounding box has min_lon greater than max_lon.](../assets/poles_antimeridian.svg)
 
 - **Pole cells.** A pole can sit inside a cell (`GridKind::interior_pole`). That cell's
   bounding box spans every longitude, and its geometry is written as a polar cap.
 - **Pole vertices.** A vertex on a pole has no longitude of its own. `boundary_lng_lat` turns
-  it into two vertices that run along the pole between the neighbouring vertices' meridians,
+  it into two vertices that run along the pole between the neighboring vertices' meridians,
   so the lon/lat ring still covers the cell. Polygon fills close the ring of a pole-holding
   cell over the full turn before closing it over the pole.
 - **A5 near the poles.** Within 0.001° of a pole, A5 points are indexed without the `a5`
@@ -155,12 +155,12 @@ grid:
 
 | Mode (aliases) | Keeps a cell when |
 | :--- | :--- |
-| `contains_centroid` (`center`) | the cell's centre is inside the polygon |
+| `contains_centroid` (`center`) | the cell's center is inside the polygon |
 | `contains_boundary` (`full`) | the whole cell is inside |
 | `intersects_boundary` | the cell overlaps the polygon |
 | `covers` (`overlapping`) | the cell overlaps the polygon, plus the enclosing cell of a polygon smaller than one cell |
 
-![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centres are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
+![The same lake-shaped polygon and a tiny islet over a hexagonal grid under each mode. contains_centroid keeps the 25 cells whose centers are inside, missing 17% of the polygon and reaching 5% beyond it. contains_boundary keeps the 17 cells wholly inside, missing 40% and never reaching beyond. intersects_boundary and covers keep all 43 overlapping cells, missing nothing but reaching 53% beyond the edge; only they keep the islet's cell. Below, two polygons sharing an edge: contains_centroid gives each cell to exactly one, while intersects_boundary and covers give 7 edge cells to both.](../assets/polygon_fill_modes.svg)
 
 The modes trade coverage against overshoot, and the sets nest: `contains_boundary` ⊆
 `contains_centroid` ⊆ `intersects_boundary` = `covers`. Only the centroid test gives each cell to
@@ -181,6 +181,8 @@ so cells straddling the shared edge are included.
 Polygon fills enforce `POLYGON_TO_CELLS_MAX_CELLS` (10,000,000) and reject oversized
 requests using grid-specific estimates. S2 and HEALPix use the original part bounds to
 estimate work and prune the descent when filling a rejoined feature.
+`H3_POLYGON_TO_CELLS_MAX_CELLS` remains a compatibility alias. Rust APIs are grid-neutral where
+behavior spans grids; H3-specific convenience APIs use explicit `h3` names.
 
 ## PMTiles zoom levels
 

@@ -317,10 +317,10 @@ impl Scan {
 ///
 /// `input` is an `ArrowArrayStream` of Float64 columns `lon` and `lat` (degrees, WGS84) and
 /// optionally `value` (Float64, or Int64 class codes), `weight` and `accuracy` (radius in
-/// metres). It is moved: on return the caller's struct is marked released, whatever the
+/// meters). It is moved: on return the caller's struct is marked released, whatever the
 /// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
 /// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
-/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (metres), `order` (`none`
+/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (meters), `order` (`none`
 /// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window`, `slide`,
 /// `session_gap` and `allowed_lateness` (integer time units): with `window` or
 /// `session_gap`, `input` also has an Int64 `time` column, read in arrival order, and cells
@@ -571,7 +571,7 @@ pub unsafe extern "C" fn dggs_stream_py_points_free(reader: *mut PyPointsReader)
 /// fraction of the point in the cell, before any aggregation (`point_shares`).
 ///
 /// `input` is an `ArrowArrayStream` of Float64 columns `lon` and `lat` and optionally
-/// `accuracy` (metres). It is moved: on return the caller's struct is marked released,
+/// `accuracy` (meters). It is moved: on return the caller's struct is marked released,
 /// whatever the outcome. `options` is a JSON object with `resolutions` (required), `grid`,
 /// `accuracy_model`, `accuracy_samples` and `max_accuracy`. Returns a stream (free with
 /// `dggs_stream_py_free_arrow_stream`) of one batch per input batch, with columns `point`

@@ -115,11 +115,11 @@ docker run -it dggs_stream:latest   # runs sql/demo.sql, then opens a DuckDB she
 ```bash
 # Continuous raster aggregation
 docker run --rm -v $(pwd):/data dggs_stream:latest \
-  "SELECT h3_hex, round(mean, 2) AS avg_elevation, count FROM h3_raster_continuous_aggregate('/data/sample_sf.tif', resolution := 8) LIMIT 5;"
+  "SELECT h3_hex, round(mean, 2) AS avg_elevation, count FROM raster_to_cells('/data/sample_sf.tif', resolution := 8) LIMIT 5;"
 
 # Categorical aggregation
 docker run --rm -v $(pwd):/data dggs_stream:latest \
-  "SELECT h3_hex, majority_class, round(majority_fraction * 100, 1) AS dominance_pct, total_count FROM h3_raster_categorical_aggregate('/data/sample_sf.tif', resolution := 8) LIMIT 5;"
+  "SELECT h3_hex, majority_class, round(majority_fraction * 100, 1) AS dominance_pct, total_count FROM raster_to_cells('/data/sample_sf.tif', resolution := 8, kind := 'categorical') LIMIT 5;"
 
 # PMTiles v3 export
 docker run --rm -v $(pwd):/data dggs_stream:latest \
@@ -182,7 +182,7 @@ LOAD 'target/release/libdggs_stream.dylib'; -- macOS (.so on Linux, .dll on Wind
 
 ```sql
 SELECT h3_index, h3_hex, mean, count, min, max, sum
-FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8);
+FROM raster_to_cells('elevation.tif', resolution := 8);
 ```
 
 ### Advanced parameters
@@ -192,7 +192,7 @@ SELECT
     h3_hex,
     round(mean, 2) AS avg_temp_c,
     round(count, 2) AS weighted_pixel_count
-FROM h3_raster_continuous_aggregate(
+FROM raster_to_cells(
     'temperature_global.tif',
     resolution := 9,
     source_crs := 'EPSG:4326',
@@ -210,7 +210,7 @@ Use one-based band numbers to aggregate several bands of an interleaved or band-
 
 ```sql
 SELECT h3_hex, band_3_mean, band_1_count
-FROM h3_raster_continuous_aggregate('imagery.tif', resolution := 8, bands := '3,1');
+FROM raster_to_cells('imagery.tif', resolution := 8, bands := '3,1');
 ```
 
 With the default NoData policy, a cell appears if any selected band has a valid sample. A band with no valid samples in that cell has a count and sum of zero and a NULL mean.
@@ -219,24 +219,25 @@ With the default NoData policy, a cell appears if any selected band has a valid 
 
 ```sql
 SELECT resolution, h3_hex, mean, p50, p95, iqr
-FROM h3_raster_continuous_aggregate(
+FROM raster_to_cells(
     'elevation.tif', resolutions := '7,8,9', quantiles := 'p50,p95,iqr'
 );
 ```
 
 ### Other grids and pixel-sized cells
 
-Each grid has its own functions, named like the H3 ones, and the H3 table functions also
-take `grid :=`. `resolutions := 'auto'` picks the resolution whose cells match the pixel
-size on whichever grid; `'auto-finer'` takes the largest cells at most a pixel and
-`'auto-coarser'` the smallest at least a pixel ([Grids](../grids.md#automatic-resolution)).
+`raster_to_cells` takes the grid as `grid :=` (H3 when left out). Each grid also has its own
+shorthand functions, named like the H3 ones (`s2_raster_continuous_aggregate`, ...).
+`resolutions := 'auto'` picks the resolution whose cells match the pixel size on whichever
+grid; `'auto-finer'` takes the largest cells at most a pixel and `'auto-coarser'` the smallest
+at least a pixel ([Grids](../grids.md#automatic-resolution)).
 
 ```sql
 SELECT s2_index, s2_hex, mean
-FROM s2_raster_continuous_aggregate('elevation.tif', resolutions := 'auto');
+FROM raster_to_cells('elevation.tif', resolutions := 'auto', grid := 's2');
 
 SELECT healpix_index, majority_class
-FROM h3_raster_categorical_aggregate('landcover.tif', resolution := 14, grid := 'healpix');
+FROM raster_to_cells('landcover.tif', resolution := 14, kind := 'categorical', grid := 'healpix');
 
 SELECT a5_lonlat_to_cell(-122.4, 37.8, 10) AS cell,
        a5_to_string(a5_lonlat_to_cell(-122.4, 37.8, 10)) AS hex;
@@ -249,38 +250,38 @@ See [Transfer Modes](../transfer-modes.md) and [Scan Options](../scan-options.md
 ```sql
 -- Let the engine pick cells about one pixel in size and the mode that suits them
 SELECT h3_index, mean
-FROM h3_raster_continuous_aggregate('elevation.tif', resolutions := 'auto', transfer := 'auto');
+FROM raster_to_cells('elevation.tif', resolutions := 'auto', transfer := 'auto');
 
--- Cells finer than the pixels: a bicubic value at each cell centre
+-- Cells finer than the pixels: a bicubic value at each cell center
 SELECT h3_index, mean
-FROM h3_raster_continuous_aggregate('elevation.tif', resolutions := 'auto+2',
-                                    transfer := 'interpolate', interpolation := 'bicubic');
+FROM raster_to_cells('elevation.tif', resolutions := 'auto+2',
+                     transfer := 'interpolate', interpolation := 'bicubic');
 
 -- Cells about the size of pixels: 16 bicubic samples across each cell polygon, so stddev,
 -- min and max describe the field inside the cell (see Super-Sampling)
 SELECT h3_index, mean, stddev
-FROM h3_raster_continuous_aggregate('elevation.tif', resolutions := 'auto',
-                                    transfer := 'interpolate', interpolation := 'bicubic',
-                                    sampling := '16point');
+FROM raster_to_cells('elevation.tif', resolutions := 'auto',
+                     transfer := 'interpolate', interpolation := 'bicubic',
+                     sampling := '16point');
 
 -- Population: each pixel split across the cells it overlaps; sum adds up to the raster total
 SELECT h3_index, sum AS population
-FROM h3_raster_continuous_aggregate('population.tif', resolution := 7,
-                                    transfer := 'overlay', mass_preserve := true);
+FROM raster_to_cells('population.tif', resolution := 7,
+                     transfer := 'overlay', mass_preserve := true);
 
 -- Keep cells with valid values across at least half of their selected raster overlap
-SELECT h3_index, mean FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 10,
+SELECT h3_index, mean FROM raster_to_cells('elevation.tif', resolution := 10,
     transfer := 'overlay', valid_coverage_threshold := 0.5);
 
 -- A binned histogram per cell (the histogram column holds it as JSON text)
 SELECT h3_index, histogram
-FROM h3_raster_categorical_aggregate('elevation.tif', resolution := 8,
-                                     histogram := '4:0:2000', histogram_normalize := 'fraction');
+FROM raster_to_cells('elevation.tif', resolution := 8, kind := 'categorical',
+                     histogram := '4:0:2000', histogram_normalize := 'fraction');
 
 -- Keep all-NoData cells (count 0, NULL statistics), round, and print a runtime profile
 SELECT h3_index, count, mean
-FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8,
-                                    nodata_policy := 'emit', decimals := 2, profile := true);
+FROM raster_to_cells('elevation.tif', resolution := 8,
+                     nodata_policy := 'emit', decimals := 2, profile := true);
 ```
 
 ### Helper scalar functions
@@ -294,7 +295,7 @@ SELECT
     h3_get_resolution(h3_index) AS res,
     h3_cell_to_parent(h3_index, 6) AS parent,
     mean
-FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8);
+FROM raster_to_cells('elevation.tif', resolution := 8);
 ```
 
 ### Points and windows
@@ -323,7 +324,7 @@ SELECT
     r.mean AS avg_elevation,
     p.total_population,
     p.median_income
-FROM h3_raster_continuous_aggregate('california_elevation.tif', resolution := 8) r
+FROM raster_to_cells('california_elevation.tif', resolution := 8) r
 JOIN population_h3_table p ON r.h3_index = p.h3_index
 WHERE r.mean > 500.0;
 ```
@@ -337,7 +338,7 @@ COPY (
     SELECT h3_index, h3_hex, mean, count, min, max,
            h3_to_lat(h3_index) AS centroid_lat,
            h3_to_lng(h3_index) AS centroid_lng
-    FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8, sampling := 'rgss')
+    FROM raster_to_cells('elevation.tif', resolution := 8, sampling := 'rgss')
 ) TO 'elevation_h3.parquet' (FORMAT PARQUET, COMPRESSION ZSTD);
 ```
 
@@ -368,13 +369,13 @@ The primary GeoParquet geometry is `wkb`.
 
 ```sql
 -- HTTPS
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'https://example.com/rasters/cog_elevation.tif',
     resolution := 8, sampling := 'rgss'
 );
 
 -- AWS S3
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     's3://my-geospatial-bucket/landsat/scene_01.tif',
     resolution := 9
 );
@@ -400,7 +401,7 @@ INSTALL httpfs; LOAD httpfs;
 CREATE SECRET (TYPE gcs, KEY_ID '...', SECRET '...');
 SET dggs_stream_use_duckdb_fs = true;
 
-SELECT * FROM h3_raster_continuous_aggregate('gs://my-bucket/dem.tif', resolution := 8);
+SELECT * FROM raster_to_cells('gs://my-bucket/dem.tif', resolution := 8);
 ```
 
 Byte ranges are still coalesced and prefetched by the extension (`fetch_workers` reads in
@@ -417,20 +418,20 @@ a `+nadgrids` grid file named in a `crs` override is read through DuckDB as well
 
 ```sql
 -- Voronoi cutline partitioning (zero double-counting)
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'tiles/tile_*.tif', resolution := 8, overlap_rule := 'cutline'
 );
 
 -- Painter's Algorithm (first tile takes precedence)
-SELECT * FROM h3_raster_categorical_aggregate(
-    'tile_west.tif,tile_east.tif', resolution := 8, overlap_rule := 'first'
+SELECT * FROM raster_to_cells(
+    'tile_west.tif,tile_east.tif', resolution := 8, kind := 'categorical', overlap_rule := 'first'
 );
 ```
 
 ### Spectral indices (NDVI, NBR, NDWI, EVI)
 
 ```sql
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'sentinel2_l2a.tif', resolution := 9, formula := 'ndvi'
 );
 ```
@@ -443,7 +444,7 @@ SELECT * FROM h3_raster_continuous_aggregate(
 SELECT h3_hex, majority_class,
        round(majority_fraction * 100, 1) AS dominance_pct,
        unique_classes, total_count, histogram
-FROM h3_raster_categorical_aggregate('worldcover_2021.tif', resolution := 8);
+FROM raster_to_cells('worldcover_2021.tif', resolution := 8, kind := 'categorical');
 ```
 
 #### JSON histogram queries
@@ -452,7 +453,7 @@ FROM h3_raster_categorical_aggregate('worldcover_2021.tif', resolution := 8);
 SELECT h3_hex, majority_class,
        json_extract(histogram, '$."10"') AS forest_fraction,
        json_extract(histogram, '$."50"') AS urban_fraction
-FROM h3_raster_categorical_aggregate('worldcover_2021.tif', resolution := 8)
+FROM raster_to_cells('worldcover_2021.tif', resolution := 8, kind := 'categorical')
 WHERE json_extract(histogram, '$."50"') IS NOT NULL;
 ```
 
@@ -461,7 +462,7 @@ WHERE json_extract(histogram, '$."50"') IS NOT NULL;
 ```sql
 SELECT h3_hex, category AS urban_class, count AS urban_pixel_count,
        round(fraction * 100, 2) AS urban_coverage_pct
-FROM h3_raster_categorical_aggregate('worldcover_2021.tif', resolution := 8, format := 'long')
+FROM raster_to_cells('worldcover_2021.tif', resolution := 8, kind := 'categorical', format := 'long')
 WHERE category = 50 AND fraction >= 0.25
 ORDER BY fraction DESC;
 ```
@@ -493,7 +494,7 @@ columns become feature properties named `column_2`, `column_3`, …:
 ```sql
 COPY (
     SELECT h3_index, mean, count
-    FROM h3_raster_continuous_aggregate('dem.tif', resolution := 8)
+    FROM raster_to_cells('dem.tif', resolution := 8)
     WHERE count > 4
 ) TO 'dem_filtered.pmtiles' (FORMAT pmtiles);
 
@@ -520,7 +521,7 @@ SELECT partition_index, spec
 FROM h3_raster_plan_partitions('dem.tif', target_chunks := 256);
 
 -- 2. Scan one partition per worker; a `partial_state` BLOB column is appended.
-COPY (SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolution := 8,
+COPY (SELECT * FROM raster_to_cells('dem.tif', resolution := 8,
                                                     partition := '<spec>'))
   TO 'out/part_042.parquet';
 
@@ -563,7 +564,7 @@ FROM (SELECT h3_index, resolution, h3_merge_ground_area_partials(partial_state) 
 -- Scans run with decimals := 0? Merge with h3_merge_ground_area_partials(partial_state, 0).
 ```
 
-Categorical ground-area scans (`h3_raster_categorical(..., ground_area := true)`) weigh each
+Categorical ground-area scans (`raster_to_cells(..., kind := 'categorical', ground_area := true)`) weigh each
 class by the ground its pixels cover. Merge their partial rows with
 `h3_merge_categorical_ground_area_partials(partial_state [, decimals])`, which returns
 `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction`,
@@ -586,7 +587,7 @@ con.load_extension('target/release/libdggs_stream.dylib')
 
 df = con.execute("""
     SELECT h3_hex, round(mean, 2) AS mean_elevation, count AS pixel_count
-    FROM h3_raster_continuous_aggregate('california_elevation.tif', resolution := 8, sampling := 'rgss')
+    FROM raster_to_cells('california_elevation.tif', resolution := 8, sampling := 'rgss')
     ORDER BY pixel_count DESC LIMIT 10;
 """).df()
 
@@ -602,7 +603,7 @@ const db = new duckdb.Database(':memory:', { allow_unsigned_extensions: 'true' }
 db.all("LOAD 'target/release/libdggs_stream.dylib';", (err) => {
   if (err) throw err;
   db.all(`SELECT h3_hex, round(mean, 2) AS avg_elevation, count
-    FROM h3_raster_continuous_aggregate('california_elevation.tif', resolution := 8) LIMIT 5;`,
+    FROM raster_to_cells('california_elevation.tif', resolution := 8) LIMIT 5;`,
     (err, rows) => { if (err) throw err; console.table(rows); });
 });
 ```
@@ -614,7 +615,7 @@ library(DBI); library(duckdb)
 con <- dbConnect(duckdb::duckdb(), config = list("allow_unsigned_extensions" = "true"))
 dbExecute(con, "LOAD 'target/release/libdggs_stream.dylib';")
 res <- dbGetQuery(con, "SELECT h3_hex, majority_class, majority_fraction, total_count
-    FROM h3_raster_categorical_aggregate('worldcover_2021.tif', resolution := 8) LIMIT 10;")
+    FROM raster_to_cells('worldcover_2021.tif', resolution := 8, kind := 'categorical') LIMIT 10;")
 print(res)
 ```
 
@@ -651,7 +652,7 @@ fingerprint to match DuckDB 2.0's `CREATE EXTENSION REPOSITORY` output.
 ```sql
 -- Unsigned local builds need allow_unsigned_extensions (or `duckdb -unsigned`)
 LOAD 'target/release/libdggs_stream.dylib';
-SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolution := 8) LIMIT 5;
+SELECT * FROM raster_to_cells('dem.tif', resolution := 8) LIMIT 5;
 ```
 
 ### Community Extension Build
@@ -704,7 +705,7 @@ CI builds it into a separate `target-v156/` directory so both builds come from o
 
 ## Entry Points
 
-| Symbol | Called by | Behaviour |
+| Symbol | Called by | Behavior |
 | :--- | :--- | :--- |
 | `dggs_stream_init_c_api(info, access)` | DuckDB ≥ 1.2 (C-API extensions) | Fetches the database handle from the access table and calls `dggs_stream_init`. A panic is reported through `access->set_error`. |
 | `dggs_stream_init(db)` | Older loaders, and `dggs_stream_init_c_api` | Opens a connection (closed by an RAII guard on every path) and registers all functions; the DuckDB 2.0 build also registers its session options and the `pmtiles` COPY format there. Returns `false` if any function registration fails. A session option that DuckDB refuses (because an option of that name already exists) is reported on stderr and does not stop loading. |
@@ -820,7 +821,7 @@ con.load_extension('target/release/libdggs_stream.dylib')
 Pass `source_crs` (alias `crs`) when a GeoTIFF has no embedded projection tags:
 
 ```sql
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'unprojected_grid.tif', resolution := 8, source_crs := 'EPSG:32610'
 );
 ```
@@ -844,18 +845,18 @@ For one north-up, single-band EPSG:4326 raster, `ground_area := true` assigns ea
 
 ```sql
 SELECT h3_hex, pixel_count, retained_area_m2, area_weighted_mean
-FROM h3_raster_continuous_aggregate('temperature.tif', resolution := 8, ground_area := true);
+FROM raster_to_cells('temperature.tif', resolution := 8, ground_area := true);
 ```
 
 Add `transfer := 'overlay'` to integrate partial pixels. The overlay reports the
 sum of valid pixel fractions in `pixel_count` and the ellipsoidal intersection
-area in `retained_area_m2`. A coverage threshold compares valid square metres
-with the cell's selected raster-overlap square metres. For population density
+area in `retained_area_m2`. A coverage threshold compares valid square meters
+with the cell's selected raster-overlap square meters. For population density
 per km², divide the area-weighted sum by one million to obtain population:
 
 ```sql
 SELECT h3_index, area_weighted_sum / 1000000 AS population
-FROM h3_raster_continuous_aggregate('population_per_km2.tif', resolution := 8,
+FROM raster_to_cells('population_per_km2.tif', resolution := 8,
                ground_area := true, transfer := 'overlay');
 ```
 

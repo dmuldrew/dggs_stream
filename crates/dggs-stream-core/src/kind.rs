@@ -167,8 +167,8 @@ pub fn check_options_for<'a>(
 /// - Floating-point samples are measurements.
 /// - A GDAL `SCALE`/`OFFSET` on the band converts stored integers to physical units, so
 ///   they are measurements.
-/// - A colour palette (TIFF `PhotometricInterpretation` = palette) maps class codes to
-///   colours, so the samples are classes.
+/// - A color palette (TIFF `PhotometricInterpretation` = palette) maps class codes to
+///   colors, so the samples are classes.
 ///
 /// Any other integer band (a DEM stored as `Int16`, land cover stored as `UInt8` without a
 /// palette) cannot be told apart and is refused, naming both explicit choices.
@@ -185,7 +185,7 @@ pub fn infer_kind(reader: &GeoTiffStreamReader, band: usize) -> Result<RasterKin
     }
     Err(DggsStreamError::InvalidParameter(format!(
         "kind = 'auto' cannot tell whether {} holds measurements or class codes: \
-         its integer band {band} has no colour palette and no scale/offset. \
+         its integer band {band} has no color palette and no scale/offset. \
          Pass kind = 'continuous' or kind = 'categorical'",
         reader.file_path.display()
     )))

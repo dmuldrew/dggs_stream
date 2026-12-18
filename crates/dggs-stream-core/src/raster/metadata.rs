@@ -277,7 +277,7 @@ enum LinearUnit {
     Metre,
     Foot,
     UsSurveyFoot,
-    /// Metres per unit.
+    /// Meters per unit.
     Custom(f64),
 }
 
@@ -317,7 +317,7 @@ impl LinearUnit {
 }
 
 /// Build a projected PROJ string. `false_en` is in `unit`s, as GeoTIFF and
-/// WKT store it; PROJ expects `+x_0`/`+y_0` in metres.
+/// WKT store it; PROJ expects `+x_0`/`+y_0` in meters.
 fn projected_proj_string(
     proj: &str,
     params: &[(&str, f64)],

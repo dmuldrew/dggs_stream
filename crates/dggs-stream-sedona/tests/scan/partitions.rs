@@ -117,7 +117,7 @@ fn continuous_partitions_match_the_unpartitioned_provider() {
     let provider =
         ContinuousRasterTableProvider::try_new(gradient(dir.path()).to_str().unwrap(), vec![8, 9])
             .unwrap()
-            // Partitioned scans assign pixel centres; the default is `auto`.
+            // Partitioned scans assign pixel centers; the default is `auto`.
             .with_transfer(TransferMode::AssignCenters);
     let single = plan_table(provider.scan(None, &[], None).unwrap());
     for target in [1, 4, 100] {
@@ -139,7 +139,7 @@ fn categorical_partitions_match_the_unpartitioned_provider() {
     let provider =
         CategoricalRasterTableProvider::try_new(classes(dir.path()).to_str().unwrap(), vec![9])
             .unwrap()
-            // Partitioned scans assign pixel centres; the default is `auto`.
+            // Partitioned scans assign pixel centers; the default is `auto`.
             .with_transfer(TransferMode::AssignCenters);
     let single = plan_table(provider.scan(None, &[], None).unwrap());
     let plan = provider.plan_partitions(3).unwrap();

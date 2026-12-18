@@ -514,7 +514,7 @@ impl BindHelper {
             compaction_budget_mb: positive(&["compaction_budget_mb"]).ok()?,
             strict_transforms: self.get_named_bool("strict_transforms").unwrap_or(false),
         };
-        // The aggregation budget sizes the centre-assignment kernel's accumulator map
+        // The aggregation budget sizes the center-assignment kernel's accumulator map
         // alone; any other transfer would ignore it, so refuse it as Python does.
         if execution.aggregation_budget_mb.is_some()
             && !(execution.transfer.is_assign_centers() || execution.transfer.is_auto())
@@ -747,7 +747,7 @@ pub struct ExecutionParams {
     pub fetch_workers: Option<usize>,
     /// `decode_budget_mb`: decoded chunk memory budget in MiB.
     pub decode_budget_mb: Option<usize>,
-    /// `aggregation_budget_mb`: centre-assignment accumulator budget in MiB.
+    /// `aggregation_budget_mb`: center-assignment accumulator budget in MiB.
     pub aggregation_budget_mb: Option<usize>,
     /// `compaction_budget_mb`: opt-in limit on pending compaction groups in MiB.
     pub compaction_budget_mb: Option<usize>,
@@ -865,7 +865,7 @@ fn tile_pixel_span_deg(
 }
 
 /// Widen a cell-derived `config.bbox` by 1.5 pixel spans under `Overlay` so pixels
-/// straddling the cell bbox whose centres lie just outside are not pruned away.
+/// straddling the cell bbox whose centers lie just outside are not pruned away.
 pub fn pad_cell_bbox_for_overlay(
     mosaic: &dggs_stream_core::raster::mosaic::MosaicReader,
     config: &mut MultiResolutionConfig,

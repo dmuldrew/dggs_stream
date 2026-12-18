@@ -6,7 +6,7 @@
 grid (H3, A5, S2, HEALPix) and in every engine except PostgreSQL. This page covers, in order:
 
 1. [Choosing a mode](#choosing-a-mode), or [letting the engine choose (`auto`, the default)](#let-the-engine-choose-auto)
-2. [`assign_centers`](#assign_centers-pixel-centre-assignment), for explicit pixel-centre aggregation
+2. [`assign_centers`](#assign_centers-pixel-center-assignment), for explicit pixel-center aggregation
 3. [`interpolate`](#interpolate-the-value-at-or-across-each-cell), for cells finer than the pixels, optionally with sub-cell `sampling`
 4. [The overlay modes](#the-overlay-modes), for exact cell edges, conserved totals and true ground areas
 5. [What can't be combined](#what-cant-be-combined) and [usage by engine](#usage-by-engine)
@@ -19,8 +19,8 @@ mean.
 | `transfer` | What each cell gets | Use it when |
 | :--- | :--- | :--- |
 | `auto` (default) | `interpolate`, `overlay`, or `assign_centers`, whichever suits the raster, resolutions and options | You want the engine to pick the right mode automatically |
-| `assign_centers` | Every pixel whose centre falls inside the cell | Speed matters more than edge accuracy at ~1:1 to ~16:1 pixels per cell, or when an option requires the horizon engine |
-| `interpolate` | One value, interpolated at the cell's centre | Cells are **smaller** than the pixels |
+| `assign_centers` | Every pixel whose center falls inside the cell | Speed matters more than edge accuracy at ~1:1 to ~16:1 pixels per cell, or when an option requires the horizon engine |
+| `interpolate` | One value, interpolated at the cell's center | Cells are **smaller** than the pixels |
 | `overlay` | Every pixel the cell overlaps, weighted by the part of the pixel inside the cell | Cells are larger than pixels, edges should cut pixels exactly, or totals or ground areas must come out right; from ~20 pixels per cell upward it is also the fastest mode |
 
 ```text
@@ -32,11 +32,11 @@ mean.
   │              │  cost of 4–38% per-cell area errors and some empty cells
 ```
 
-![The same pixels and hexagonal cell under each mode. assign_centers counts the pixels whose centres fall inside the cell, so a pixel 46% inside is dropped and one 58% inside is counted whole. interpolate gives each of many small cells a value blended from the four nearest pixel centres. overlay weights each edge pixel by the share of it inside the cell. A bar below shows interpolate below one pixel per cell and overlay above it.](../assets/transfer_modes_overview.svg)
+![The same pixels and hexagonal cell under each mode. assign_centers counts the pixels whose centers fall inside the cell, so a pixel 46% inside is dropped and one 58% inside is counted whole. interpolate gives each of many small cells a value blended from the four nearest pixel centers. overlay weights each edge pixel by the share of it inside the cell. A bar below shows interpolate below one pixel per cell and overlay above it.](../assets/transfer_modes_overview.svg)
 
-The three panels use the same pixels: centre assignment counts a pixel whole or not at all,
+The three panels use the same pixels: center assignment counts a pixel whole or not at all,
 overlay weights it by the part inside the cell, and interpolation serves cells too small to hold
-a pixel centre. The percentages are exact overlaps, computed by
+a pixel center. The percentages are exact overlaps, computed by
 [`scripts/generate_transfer_figures.py`](../scripts/generate_transfer_figures.py).
 
 Within a mode, [choosing a kernel](#choosing-a-kernel) and
@@ -57,9 +57,9 @@ given), compares it with the mean cell area at each requested resolution, and pi
 | :--- | :--- | :--- |
 | Continuous | below 1 at every requested resolution (cells smaller than pixels) | `interpolate` with `bilinear` |
 | Continuous | 1 or more at any requested resolution | weighted `overlay` |
-| Categorical | any | weighted `overlay`: class codes can't be blended, and `nearest` is only a lookup at the cell's centre, while overlay gives every class its share of the cell |
+| Categorical | any | weighted `overlay`: class codes can't be blended, and `nearest` is only a lookup at the cell's center, while overlay gives every class its share of the cell |
 
-Centre assignment is never chosen purely by pixel-to-cell ratio: from ~20 pixels per cell upward,
+Center assignment is never chosen purely by pixel-to-cell ratio: from ~20 pixels per cell upward,
 weighted `overlay` is now both more accurate and faster across all four grids (e.g., on 30 m
 CONUS at ~100 px/cell, `overlay` runs 1.29× faster on H3 r9, 2.23× on A5 r14, 1.07× on S2 r15,
 and is tied on HEALPix r14; at ~785–5,500 px/cell on H3 r8/r7 it is 1.38–1.49× faster). In the
@@ -70,7 +70,7 @@ that ~1:1–16:1 band matters more than edge accuracy.
 Scan options take precedence over the ratio:
 
 - `spectral_formula`, `strict_transforms`, and count-weighted histograms
-  (`histogram_weight = "count"`) work only with centre assignment (or require projecting
+  (`histogram_weight = "count"`) work only with center assignment (or require projecting
   out-of-domain pixels), so `auto` runs `assign_centers`. `compact` does not steer `auto`:
   every mode [compacts](#compaction) (except `ground_area` overlay, a mosaic under
   `overlap_rule = 'average'`, or a scan with `aggregation_budget_mb`, where `auto` runs
@@ -98,7 +98,7 @@ Scan options take precedence over the ratio:
   `assign_centers` so class IDs remain exact rather than rounding through `f64`. Combining
   those scans with `valid_coverage_threshold` raises an error because coverage requires overlay.
 - Resolutions whose cells are over 500 km across (the coarsest two or three of each grid) run
-  `assign_centers`: overlay would take whole pixels by centre there anyway. A continuous scan
+  `assign_centers`: overlay would take whole pixels by center there anyway. A continuous scan
   whose cells are all smaller than its pixels still interpolates, however large both are.
 - If the pixel size can't be measured, `auto` runs `assign_centers`.
 - Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
@@ -115,7 +115,7 @@ When `--transfer auto` is passed explicitly, the CLI prints its choice on stderr
 ### `resolutions = "auto"`
 
 `auto` as a resolution picks the one whose mean cell area is closest, in ratio, to the raster's
-ground pixel area, measured at the raster's centre. `auto+N` is the N-th resolution with cells
+ground pixel area, measured at the raster's center. `auto+N` is the N-th resolution with cells
 smaller than a pixel and `auto-N` the N-th with cells at least pixel-sized, clamped to the
 grid's range. Because it targets a size rather than an index, it gives comparable cells on
 every grid ([Grids](grids.md#automatic-resolution)).
@@ -145,28 +145,28 @@ dggs-stream-cli jsonl dem.tif --grid s2 -r auto-1 --transfer auto      # overlay
 lf = ds.scan_raster("dem.tif", "auto-1", transfer="auto")              # overlay
 ```
 
-## `assign_centers`: pixel-centre assignment
+## `assign_centers`: pixel-center assignment
 
 Each pixel (or each sub-pixel sample, see [Super-Sampling](super-sampling.md)) is indexed to the
-cell that holds its centre and aggregated there. This is the single-pass streaming kernel the rest
+cell that holds its center and aggregated there. This is the single-pass streaming kernel the rest
 of the documentation describes, with the lowest memory use. It indexes every pixel, so its time
 scales with the raster's size (`O(pixels)`) rather than cell count: it is faster than `overlay`
 in the ~1:1 to ~16:1 pixels-per-cell band (below ~20 px/cell, weighted `overlay` overtakes it across
-all four grids because cell-list enumeration and DDA interior slicing amortise over dozens of pixels
+all four grids because cell-list enumeration and DDA interior slicing amortize over dozens of pixels
 per cell). It also remains the required engine for `spectral_formula`, count-weighted
 histograms, partitioned `ipc` scans, sub-pixel `sampling`, and cells > 500 km across.
 
 A pixel straddling a cell edge goes wholly to one side. With many pixels per cell this evens out;
-with a few it doesn't, and with cells finer than the pixels most cells contain no pixel centre
+with a few it doesn't, and with cells finer than the pixels most cells contain no pixel center
 and are missing from the output. Use `overlay` or `interpolate` for those cases.
 
 `assign`, `centers` and `centres` are accepted as names too.
 
 ## `interpolate`: the value at (or across) each cell
 
-Every cell whose centre lies on the raster gets the raster's value at that centre, interpolated
+Every cell whose center lies on the raster gets the raster's value at that center, interpolated
 from the surrounding pixels. By default (`sampling = 'center'`), each cell is evaluated once at its
-centre, so `count` is 1, `mean`, `min`, `max` and `sum` all hold that interpolated value, and
+center, so `count` is 1, `mean`, `min`, `max` and `sum` all hold that interpolated value, and
 `stddev` is `0`.
 
 With a non-default [`sampling`](super-sampling.md) pattern (`'rgss'`, `'8rooks'`, `'16point'`, etc.),
@@ -181,9 +181,9 @@ overlay from 1 to 8 pixels per cell. It does not help against overlay's pixel-ar
 fields with sharp edges, where overlay and sub-pixel sampling stay closer; see
 [sub-cell sampling](#sub-cell-sampling-and-the-two-references).
 
-![Left: a smooth peak sampled by pixels, with one cell two pixels wide. The true cell mean is 635.05. Bicubic at the centre gives 650.00 (+15.0), overlay, treating pixels as flat squares, gives 628.03 (−7.0), and bicubic averaged over four sub-cell samples gives 635.06 (+0.02). Right: a fine cell over forest and water pixels. Centre-only nearest labels it 100% forest; 16 sub-cell samples give 75% forest and 25% water, against overlay's exact 66% and 34%.](../assets/subcell_sampling_benefit.svg)
+![Left: a smooth peak sampled by pixels, with one cell two pixels wide. The true cell mean is 635.05. Bicubic at the center gives 650.00 (+15.0), overlay, treating pixels as flat squares, gives 628.03 (−7.0), and bicubic averaged over four sub-cell samples gives 635.06 (+0.02). Right: a fine cell over forest and water pixels. Center-only nearest labels it 100% forest; 16 sub-cell samples give 75% forest and 25% water, against overlay's exact 66% and 34%.](../assets/subcell_sampling_benefit.svg)
 
-On the left, the cell's centre sits on the peak, so a single centre value overstates the cell,
+On the left, the cell's center sits on the peak, so a single center value overstates the cell,
 while overlay's flat pixel squares understate it; averaging the bicubic surface at sub-cell
 points recovers the true mean. On the right, `nearest` with sub-cell samples turns a one-class
 answer into class shares. [Super-Sampling](super-sampling.md#where-each-mode-applies) contrasts
@@ -193,10 +193,10 @@ these sub-cell samples with sub-pixel ones.
 
 | `interpolation` | Kernel | Pixels read | Notes |
 | :--- | :--- | :--- | :--- |
-| `nearest` | Value of the pixel holding the centre | 1 | No new values; the only method for categorical data |
-| `bilinear` (default) | Linear in each direction | 2 × 2 | Smooth, never overshoots the neighbouring values |
+| `nearest` | Value of the pixel holding the center | 1 | No new values; the only method for categorical data |
+| `bilinear` (default) | Linear in each direction | 2 × 2 | Smooth, never overshoots the neighboring values |
 | `bicubic` | Catmull-Rom cubic convolution | 4 × 4 | Sharper; exact for values varying linearly or quadratically; can overshoot near steps |
-| `lanczos` | Lanczos windowed sinc, a = 3, normalised | 6 × 6 | Sharpest; most prone to ringing next to abrupt changes |
+| `lanczos` | Lanczos windowed sinc, a = 3, normalized | 6 × 6 | Sharpest; most prone to ringing next to abrupt changes |
 
 ![Four kernels. Top: the pixels each one reads around a sample point, shaded by weight, with negative weights in red for bicubic and lanczos. Bottom: each kernel reconstructing a step from 10 to 30. nearest is a staircase, bilinear a straight ramp, bicubic overshoots by 7% and lanczos rings with a 12% overshoot.](../assets/interpolation_kernels.svg)
 
@@ -210,7 +210,7 @@ Start from what the raster holds:
 | Your raster | Use | Why |
 | :--- | :--- | :--- |
 | Class codes (land cover, soil, zoning) | `nearest` | Codes can't be blended; a categorical scan rejects every other kernel, including the `bilinear` default, so name it |
-| Values that must stay within their neighbours' range (percentages, probabilities, counts, depths that can't go negative) | `bilinear` | It never overshoots, so you won't get 102% cover or a negative depth |
+| Values that must stay within their neighbors' range (percentages, probabilities, counts, depths that can't go negative) | `bilinear` | It never overshoots, so you won't get 102% cover or a negative depth |
 | Smooth fields (temperature, pressure, elevation in rolling terrain) | `bicubic` | Sharper than `bilinear`, and exact where values vary linearly or quadratically |
 | Very smooth fields where sharpness matters, without NoData nearby | `lanczos` | The sharpest kernel, but it rings next to abrupt changes |
 | Sharp steps (cliffs, coastlines, flood edges, burn scars) | `bilinear`, or `nearest` to keep the step | `bicubic` and `lanczos` overshoot on both sides of a step |
@@ -219,7 +219,7 @@ Start from what the raster holds:
 Things that decide close calls:
 
 - **Overshoot is not clamped.** `bicubic` and `lanczos` can return values slightly above the
-  highest or below the lowest neighbouring pixel; the engine does not clip them. If a bound
+  highest or below the lowest neighboring pixel; the engine does not clip them. If a bound
   matters (0–100%, depth ≥ 0), use `bilinear` or clip the result yourself.
 - **NoData narrows the choice.** Whenever any of their taps is NoData, `bicubic` and `lanczos`
   fall back to `bilinear`, so on a patchy raster (clouds, coasts) most edge cells are bilinear
@@ -240,14 +240,14 @@ be passed directly as the transfer (`transfer := 'bicubic'` is `interpolate` wit
 Edges and NoData:
 
 - Taps past the raster's edge repeat the edge pixel, except across the west/east seam of a north-up raster in a cylindrical CRS (lon/lat, Web Mercator, EPSG:6933 and other cylindrical projections) spanning exactly 360° of longitude, where they wrap to the other edge.
-- `bilinear` leaves out NoData taps and renormalises the remaining weights. It returns no value
-  when valid taps have zero total weight, including at the exact centre of a NoData pixel.
+- `bilinear` leaves out NoData taps and renormalizes the remaining weights. It returns no value
+  when valid taps have zero total weight, including at the exact center of a NoData pixel.
 - `bicubic` and `lanczos` fall back to `bilinear` when any of their taps is NoData, so NoData never
   leaks into a result.
 - Zero-alpha pixels and pixels marked invalid by an internal TIFF mask count as NoData, as in the
   default mode.
 
-[Worked example 4](worked-examples.md#4-land-temperature-by-latitude-band-and-by-city--cli-on-healpix)
+[Worked example 5](worked-examples.md#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix)
 interpolates a 10′ climate raster onto city-scale cells and compares `nearest` with `bicubic`.
 
 ## The overlay modes
@@ -268,7 +268,7 @@ that one computation:
 Three modifiers apply on top: a [valid-coverage filter](#valid-coverage-valid_coverage_threshold),
 [several bands at once](#several-bands-at-once), and [partitioned scans](#partitioned-overlay).
 
-![Six panels on two neighbouring cells, A and B, whose shared edge splits one pixel 30/70. Weighted: the pixel weighs 0.3 in A and 0.7 in B, and each cell reports an area-weighted mean. Touch count: the pixel counts 1 in both cells, so 3 pixels count twice. Mass-preserving: a pixel of 100 people sends 30 to A and 70 to B. Ground area: a 0.1° lon/lat pixel covers 123 km² at the equator but 62 km² at 60°, so 50 people/km² means 6,150 or 3,100 people. Class areas: A is 76% forest and 24% water by overlapped area. Valid coverage: at threshold 0.5, A (94% valid) is kept and B (45% valid) is dropped.](../assets/overlay_modes.svg)
+![Six panels on two neighboring cells, A and B, whose shared edge splits one pixel 30/70. Weighted: the pixel weighs 0.3 in A and 0.7 in B, and each cell reports an area-weighted mean. Touch count: the pixel counts 1 in both cells, so 3 pixels count twice. Mass-preserving: a pixel of 100 people sends 30 to A and 70 to B. Ground area: a 0.1° lon/lat pixel covers 123 km² at the equator but 62 km² at 60°, so 50 people/km² means 6,150 or 3,100 people. Class areas: A is 76% forest and 24% water by overlapped area. Valid coverage: at threshold 0.5, A (94% valid) is kept and B (45% valid) is dropped.](../assets/overlay_modes.svg)
 
 All six panels clip the same two cells against the same pixels; only what a pixel's share is
 used for changes.
@@ -290,7 +290,7 @@ Then check the questions that change the answer:
 
 - **Is the total the answer?** Weighted overlay splits each pixel across cells by area, so its
   `sum` comes close to the raster's total, but only `mass_preserve` guarantees it, by
-  normalising every pixel's shares to exactly one. Use `mass_preserve` whenever you will add cells
+  normalizing every pixel's shares to exactly one. Use `mass_preserve` whenever you will add cells
   up or compare the result with a published total.
 - **Do pixels differ in area?** Pixel-weighted statistics treat every pixel the same. That is
   exact on an equal-area projection, close on a small region of any projection, and wrong for
@@ -310,14 +310,14 @@ Then check the questions that change the answer:
 - **Will you add counts across cells?** Not with `overlay_weighted = false`: a pixel on an edge
   counts in every cell it touches. Use it to flag cells, not to total them.
 - **Are the cells near pixel size?** Overlay is right at any size. From about 1 to 16 pixels per
-  cell, centre assignment is up to 2.2–3.9× faster, but each cell's area comes out 4–38% off on
+  cell, center assignment is up to 2.2–3.9× faster, but each cell's area comes out 4–38% off on
   average and up to a quarter of the cells can be empty at about one pixel per cell (see
   [comparing the modes](#comparing-the-modes)); means are close only where values vary smoothly.
   That is why `transfer = "auto"` runs overlay there. With more pixels per cell overlay is both
-  exact and, on H3 and A5, faster; on S2 and HEALPix centre assignment stayed faster through 64
+  exact and, on H3 and A5, faster; on S2 and HEALPix center assignment stayed faster through 64
   pixels per cell.
-- **Very coarse cells.** Above 500 km across, overlay takes whole pixels by centre (and
-  ground-area overlay refuses), so the choice between overlay and centre assignment stops
+- **Very coarse cells.** Above 500 km across, overlay takes whole pixels by center (and
+  ground-area overlay refuses), so the choice between overlay and center assignment stops
   mattering.
 
 ### What the output columns mean
@@ -334,7 +334,7 @@ Then check the questions that change the answer:
 
 ```sql
 SELECT h3_index, mean, count
-FROM h3_raster_continuous_aggregate('sst.tif', resolution := 5, transfer := 'overlay');
+FROM raster_to_cells('sst.tif', resolution := 5, transfer := 'overlay');
 ```
 
 `mean` is an area-weighted mean and `count` the overlapped area in pixels, so `count` times the
@@ -343,9 +343,9 @@ pixels all have the same area. A cell partly covered by NoData still reports the
 part, and its `count` says how much of it that was (see also
 [valid coverage](#valid-coverage-valid_coverage_threshold)).
 
-Use it whenever the values are intensive, i.e. they don't scale with area. It also beats centre
-assignment at about one pixel per cell, where centre assignment's fractions are coarse (a cell
-holding two pixel centres can only be 0, ½ or 1 forest), and it is never empty for cells finer
+Use it whenever the values are intensive, i.e. they don't scale with area. It also beats center
+assignment at about one pixel per cell, where center assignment's fractions are coarse (a cell
+holding two pixel centers can only be 0, ½ or 1 forest), and it is never empty for cells finer
 than the pixels.
 
 ### Touch count: `overlay_weighted = false`
@@ -387,7 +387,7 @@ lf.select("h3_index", (pl.col("area_weighted_sum") / 1e6).alias("population"))
 | `area_weighted_sum` | Σ value × m²: the integral of the value over the cell. A density per m² gives the amount itself; per km², divide by 10⁶ |
 | `area_weighted_mean` | `area_weighted_sum / retained_area_m2`, in the raster's units |
 
-Without `transfer = "overlay"`, `ground_area` assigns whole pixels by centre, each weighted by its
+Without `transfer = "overlay"`, `ground_area` assigns whole pixels by center, each weighted by its
 full ellipsoidal area; `transfer = "auto"` runs the overlay at every ratio, as ground area can't interpolate.
 
 Requirements: one north-up, single-band EPSG:4326 GeoTIFF; a continuous scan; weighted overlay
@@ -447,9 +447,9 @@ filters apply. See [Spark partitioned weighted overlay](engines/spark.md#partiti
 
 ### Overlay geometry
 
-![Left: a cell side projected into the raster bends away from the straight chord between its corners, and the sliver between them would go to the wrong cell. Middle: the side is split at its midpoint whenever the point a quarter, half or three quarters along it misses the chord by more than 1/64 of a pixel; this S-shaped side, whose midpoint lies on the chord, ends as 12 pieces at most 4 splits deep. Right: short great-circle sides on a north-up lon/lat raster skip tracing when a bound shows they bend less than 1/64 px; cells over 500 km and cells holding a pole take whole pixels by centre.](../assets/edge_tracing.svg)
+![Left: a cell side projected into the raster bends away from the straight chord between its corners, and the sliver between them would go to the wrong cell. Middle: the side is split at its midpoint whenever the point a quarter, half or three quarters along it misses the chord by more than 1/64 of a pixel; this S-shaped side, whose midpoint lies on the chord, ends as 12 pieces at most 4 splits deep. Right: short great-circle sides on a north-up lon/lat raster skip tracing when a bound shows they bend less than 1/64 px; cells over 500 km and cells holding a pole take whole pixels by center.](../assets/edge_tracing.svg)
 
-- A `bbox` selects pixels by their centres, as in the default mode, so cells reaching outside the
+- A `bbox` selects pixels by their centers, as in the default mode, so cells reaching outside the
   box are kept with the pixels inside it.
 - On a full-width WGS84 or Web Mercator raster, a cell crossing the longitude seam receives pixel
   contributions from both edges, including when the raster uses 0–360° longitudes. How each grid
@@ -458,10 +458,10 @@ filters apply. See [Spark partitioned weighted overlay](engines/spark.md#partiti
   and the native A5 and HEALPix face edges. A segment is subdivided when a quarter-, half- or
   three-quarter-point sample lies more than 1/64 of a pixel from the projected chord, to at most
   12 bisections (4,096 segments per side). Cells touching a pole keep their straight sides at the
-  pole and trace the rest, so a polar cell and its neighbour follow the same curve along a shared
+  pole and trace the rest, so a polar cell and its neighbor follow the same curve along a shared
   side.
 - Cells whose diameter bound is above 500 km (the coarsest two or three resolutions of each grid)
-  take whole pixels by centre: their edges bend too far from straight lines for exact clipping,
+  take whole pixels by center: their edges bend too far from straight lines for exact clipping,
   and a single pixel is negligible next to such a cell. Ground-area overlay rejects them instead.
 - Zero-alpha pixels and pixels marked invalid by an internal TIFF mask count as NoData.
 - Cell polygons are clipped with an edge-walking sweep (Edge-DDA with Green's-theorem prefix
@@ -478,7 +478,7 @@ Class codes can't be interpolated or averaged, so categorical scans accept:
 - `overlay` (with any options): class counts become overlapped areas in pixels
   ([above](#categorical-overlay-class-areas)).
 - `interpolate` with `interpolation = 'nearest'` only. Other methods are rejected.
-- `auto`, which runs `overlay` at every ratio (unless an option forces centre assignment).
+- `auto`, which runs `overlay` at every ratio (unless an option forces center assignment).
 
 ## What can't be combined
 
@@ -541,7 +541,7 @@ rejected, with a message asking for a coarser resolution.
 
 `sampling` (`'rgss'`, `'8rooks'`, `'16point'`, ...) works as a quadrature pattern in `[0, 1]^2` and pairs with **two** transfer modes in opposite directions:
 
-![Left: sub-pixel sampling. One enlarged pixel with a cell edge through it; center sends it 100% to cell A, rgss sends 75% to A and 25% to B, against an exact 76/24 split. Right: sub-cell sampling. A cell smaller than the pixels gets four sample points, each interpolated from the surrounding pixel centres, giving the cell a spread (min 54, max 71) while its count stays 1.](../assets/subpixel_vs_subcell.svg)
+![Left: sub-pixel sampling. One enlarged pixel with a cell edge through it; center sends it 100% to cell A, rgss sends 75% to A and 25% to B, against an exact 76/24 split. Right: sub-cell sampling. A cell smaller than the pixels gets four sample points, each interpolated from the surrounding pixel centers, giving the cell a spread (min 54, max 71) while its count stays 1.](../assets/subpixel_vs_subcell.svg)
 
 - **With `assign_centers` (sub-pixel sampling):** evaluates multiple points inside each **pixel** and assigns each sample's weight to the cell containing it. Useful when `assign_centers` features are required (`spectral_formula`, partitions, `> 500 km` cells); otherwise `overlay` computes pixel splitting analytically.
 - **With `interpolate` (sub-cell sampling):** maps the pattern inside each **cell** polygon and interpolates the raster at each sample point. Useful with `bicubic` from about one pixel per cell up when pixels sample a smooth field, for classes with `nearest` below one pixel per cell, and whenever intra-cell `stddev`/`min`/`max`/`quantiles` are needed ([sub-cell sampling](#sub-cell-sampling-and-the-two-references)).
@@ -565,16 +565,16 @@ dggs-stream-cli jsonl density_per_km2.tif -r 8 --ground-area --transfer overlay
 **DuckDB** (named parameters of the raster scan and export functions)
 
 ```sql
-SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolutions := 'auto', transfer := 'auto');
+SELECT * FROM raster_to_cells('dem.tif', resolutions := 'auto', transfer := 'auto');
 
-SELECT * FROM h3_raster_continuous_aggregate('dem.tif', resolution := 12,
+SELECT * FROM raster_to_cells('dem.tif', resolution := 12,
     transfer := 'interpolate', interpolation := 'bicubic');
 
-SELECT sum(sum) FROM h3_raster_continuous_aggregate('population.tif', resolution := 7,
+SELECT sum(sum) FROM raster_to_cells('population.tif', resolution := 7,
     transfer := 'overlay', mass_preserve := true);
 
 SELECT sum(area_weighted_sum) / 1e6 AS population
-FROM h3_raster_continuous_aggregate('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
+FROM raster_to_cells('density_per_km2.tif', resolution := 8, ground_area := true, transfer := 'overlay');
 ```
 
 **Python / Polars** (keyword arguments of `scan_raster` and the exporters)
@@ -619,7 +619,7 @@ directly (`TransferMode::Auto`, `TransferMode::Interpolate(Interpolation::Biline
 `interpolate` and `overlay` keep memory flat in the raster's height (see
 [What can't be combined](#what-cant-be-combined)). Ordinary overlay buffers overlaps one cell at a
 time, and runs of whole pixels inside a cell are accumulated as slices without indexing each
-pixel, so cells spanning many pixels cost less than centre assignment.
+pixel, so cells spanning many pixels cost less than center assignment.
 
 ### Comparing the modes
 
@@ -628,7 +628,7 @@ weighted overlay, which clips every cell against every pixel exactly. It needs o
 standard library and one release example, and writes its own tiled, Deflate-compressed Float32
 GeoTIFFs in EPSG:4326 near 37.5° N. Continuous rasters hold a 0–100 west–east gradient plus a
 50-unit checkerboard, so cells see both smooth variation and sharp edges; categorical rasters
-hold eight classes, the checkerboard's two colours in four west–east bands.
+hold eight classes, the checkerboard's two colors in four west–east bands.
 
 ```sh
 cargo build --release -p dggs-stream-core --example transfer_compare
@@ -706,8 +706,8 @@ resolutions. The fixed-cell-count sweeps below scale the field with the cell. `a
 
 
 On H3, with 45 to 2,200 pixels per cell (resolutions 7–9), overlay ran 2.5–20× faster than
-centre assignment. Whole-pixel runs inside a cell are summed without indexing each pixel, while
-centre assignment indexes all 4.2 million pixels whatever the resolution (about 475 ms here).
+center assignment. Whole-pixel runs inside a cell are summed without indexing each pixel, while
+center assignment indexes all 4.2 million pixels whatever the resolution (about 475 ms here).
 Overlay used two to three times the memory (24–47 MiB against 13–15). Whether it wins at a given
 ratio depends on the grid, as the next section shows.
 
@@ -720,7 +720,7 @@ A5 resolution 12, HEALPix depth 12), with only the pixel size changing between r
 value errors can be compared across grids; area errors never depend on the field. Rows are target
 ratios; the actual ratio is within 2%. Continuous and categorical scans run on all four grids.
 
-**Centre assignment's scan time divided by overlay's.** Below 1, centre assignment is faster; bold
+**Center assignment's scan time divided by overlay's.** Below 1, center assignment is faster; bold
 marks overlay faster.
 
 | Pixels per cell | H3 cont. | S2 cont. | A5 cont. | HEALPix cont. | H3 cat. | S2 cat. | A5 cat. | HEALPix cat. |
@@ -741,9 +741,9 @@ marks overlay faster.
 | 64 | **2.90** | 0.92 | **5.58** | 0.64 | **2.73** | 0.80 | **5.63** | 0.65 |
 
 
-![Line charts, continuous and categorical, of centre assignment's scan time divided by overlay's against pixels per cell on a log scale, one line per grid. All lines start near 0.1 to 0.2 at a quarter of a pixel per cell. H3 and A5 cross 1, where overlay becomes faster, for good from about 12 pixels per cell (A5 briefly earlier) and reach 2.7 to 5.6 at 64; S2 and HEALPix stay below 1 throughout, ending at 0.64 to 0.92.](../assets/mode_speed_ratio.svg)
+![Line charts, continuous and categorical, of center assignment's scan time divided by overlay's against pixels per cell on a log scale, one line per grid. All lines start near 0.1 to 0.2 at a quarter of a pixel per cell. H3 and A5 cross 1, where overlay becomes faster, for good from about 12 pixels per cell (A5 briefly earlier) and reach 2.7 to 5.6 at 64; S2 and HEALPix stay below 1 throughout, ending at 0.64 to 0.92.](../assets/mode_speed_ratio.svg)
 
-**Centre assignment's accuracy against overlay**, as the range over the four grids and both kinds
+**Center assignment's accuracy against overlay**, as the range over the four grids and both kinds
 (class-fraction error over the four categorical sweeps, mean absolute error over the four
 continuous ones):
 
@@ -765,7 +765,7 @@ continuous ones):
 | 64 | 0.0–0.1% | 1.9–2.8% | 0.011–0.017 | 0.6–0.8 |
 
 
-![Four line charts against pixels per cell on a log scale, each line the median over the four grids with a band for their range. Continuous mean absolute error against overlay: centre assignment peaks near 15 at one pixel per cell and falls to 0.6 at 64; 16point stays about ten times lower, down to 0.07; bilinear interpolation is lowest below one pixel per cell but rises to 16 at 64. Categorical class-fraction error follows the same pattern, ending at 0.0125 for centre assignment, 0.0015 for 16point and 0.39 for nearest. Centre assignment leaves out about 75% of cells at a quarter of a pixel per cell and almost none from 3 pixels per cell, and its cell areas are off by about 300% falling to 2%.](../assets/accuracy_vs_overlay.svg)
+![Four line charts against pixels per cell on a log scale, each line the median over the four grids with a band for their range. Continuous mean absolute error against overlay: center assignment peaks near 15 at one pixel per cell and falls to 0.6 at 64; 16point stays about ten times lower, down to 0.07; bilinear interpolation is lowest below one pixel per cell but rises to 16 at 64. Categorical class-fraction error follows the same pattern, ending at 0.0125 for center assignment, 0.0015 for 16point and 0.39 for nearest. Center assignment leaves out about 75% of cells at a quarter of a pixel per cell and almost none from 3 pixels per cell, and its cell areas are off by about 300% falling to 2%.](../assets/accuracy_vs_overlay.svg)
 
 The full tables follow. Each compares `center`, `16point` (the densest sampling preset),
 `overlay` and the interpolation `auto` would use, and names the mode `auto` ran.
@@ -948,46 +948,46 @@ The full tables follow. Each compares `center`, `16point` (the densest sampling 
 
 #### What the numbers show
 
-- **Centre assignment is fastest from about one to a few pixels per cell, by 2.2–3.9×, and
+- **Center assignment is fastest from about one to a few pixels per cell, by 2.2–3.9×, and
   coarse.** At about one pixel per cell it ran in 26–45% of overlay's time. At that size it left
   9–26% of the cells empty (H3 9%, S2 14%, HEALPix 19%, A5 26%) and put cell areas 16–35% off.
   At every ratio from 1 to 16 pixels per cell the mean area error was 4–38%, while the
   class-fraction error fell from 0.27–0.33 to 0.03–0.04 and the continuous mean error from 13–16
   to about 2 on a 0–150 field.
 - **Where overlay becomes faster depends on the grid.** From about 12 pixels per cell on H3 and
-  A5, overlay was faster than centre assignment, 1.1–5.6× at 12–64 pixels per cell. On S2 and
-  HEALPix, centre assignment stayed faster through the largest ratio tested: overlay cost 1.1–1.3×
-  as much at 64 pixels per cell on S2 and 1.5–1.6× on HEALPix. Centre assignment indexes every
+  A5, overlay was faster than center assignment, 1.1–5.6× at 12–64 pixels per cell. On S2 and
+  HEALPix, center assignment stayed faster through the largest ratio tested: overlay cost 1.1–1.3×
+  as much at 64 pixels per cell on S2 and 1.5–1.6× on HEALPix. Center assignment indexes every
   pixel, so how its cost grows depends on how expensive a grid is to index. A5's timings were also
   the noisiest, so its crossover, between 6 and 12, is approximate.
 - **Overlay's cost is steady.** It took 0.9–3.8 µs per cell on the four grids (S2 cheapest, A5
   dearest), rising at most 1.8× across a 256× range of ratios. It used about 1.5–3× the memory of
-  centre assignment (26–52 MiB against 12–35 on these scans).
+  center assignment (26–52 MiB against 12–35 on these scans).
 - **Below one pixel per cell, interpolation fills every cell for an eighth to a third of overlay's
-  time.** `bilinear` and `nearest` left about 1% of the cells empty (those whose centre lies off
-  the raster), against 48–57% for centre assignment at 0.5 pixels per cell and 74–79% at 0.25. They answer a
+  time.** `bilinear` and `nearest` left about 1% of the cells empty (those whose center lies off
+  the raster), against 48–57% for center assignment at 0.5 pixels per cell and 74–79% at 0.25. They answer a
   different question from overlay: overlay gives each tiny cell the pixels under it, a step
   function, while `bilinear` gives a smooth surface, so their difference is not an error of
   either.
-- **`nearest` is fast but blunt for classes.** It looks up one class at the cell centre, so its
+- **`nearest` is fast but blunt for classes.** It looks up one class at the cell center, so its
   class fractions were 0.17–0.20 from overlay's at half a pixel per cell and 0.35–0.41 from about
   one pixel up, on all four grids, however many pixels the cell held.
 - **Sub-pixel sampling rarely comes out ahead.** From about 4 pixels per cell up, `rgss` cost
-  1.2–5.7× centre assignment and `16point` 2.7–18.5×, and overlay was exact for 1–4 µs per cell.
+  1.2–5.7× center assignment and `16point` 2.7–18.5×, and overlay was exact for 1–4 µs per cell.
   Its one niche is a quarter to half a pixel per cell, where `16point` ran in 40–85% of overlay's
   time and stayed closer to it than interpolation did (class-fraction error 0.04 against 0.17–0.20
   for `nearest` at half a pixel per cell), while missing 0–0.6% of the cells.
 
 These results set [`transfer = "auto"`](#transfer--auto) as the default (`bilinear` below 1:1 for
 continuous scans; weighted `overlay` from 1:1 up and for categorical scans at every ratio), returning
-no empty cells and exact areas and class shares. After subsequent vectorisation and column-band
-optimisations across both kernels, `overlay` is also faster than `assign_centers` across all four
+no empty cells and exact areas and class shares. After subsequent vectorization and column-band
+optimizations across both kernels, `overlay` is also faster than `assign_centers` across all four
 grids from ~20 pixels per cell upward; ask for `assign_centers` explicitly only if you are in the
 ~1:1–16:1 band and speed matters more than edges (or need `assign_centers`-only options).
 
 Caveats: one machine, synthetic fields, single-band scans of local files, and default worker pools
 (overlay clips cells on the ambient Rayon pool). Value errors depend on how fast the field varies
-within a cell: the squares here are one cell wide, the hardest case for centre assignment, while
+within a cell: the squares here are one cell wide, the hardest case for center assignment, while
 a smooth field would make it look better; area and empty-cell errors do not depend on the field.
 Pixel-dense real rasters and remote COGs may shift the crossovers.
 
@@ -1043,7 +1043,7 @@ The same modes against overlay:
 | 8 | checker | 3.44–3.67 | 4.46–4.64 | 0.17–0.23 | 0.40–0.44 | 0.12–0.25 |
 
 Categorical scans with cells finer than the pixels, where a sampling preset decides between
-sub-pixel samples (`rgss`, `16point` under centre assignment) and sub-cell samples (`nearest+…`).
+sub-pixel samples (`rgss`, `16point` under center assignment) and sub-cell samples (`nearest+…`).
 Errors are class-fraction distances. At a quarter of a pixel per cell every mode, overlay
 included, is about as far from the field, because the raster cannot resolve it:
 
@@ -1077,12 +1077,12 @@ Categorical scans from one pixel per cell up:
 
 What this shows:
 
-- **Smooth fields sampled at points favour bicubic.** Against the field, `bicubic+16point` was
+- **Smooth fields sampled at points favor bicubic.** Against the field, `bicubic+16point` was
   the closest mode from one pixel per cell up, 2–13× closer than overlay, and below one pixel per
   cell `bicubic`, with or without sub-cell samples, was 2.4–3.9× closer than `bilinear`. Sub-cell
   samples made `bilinear` worse below about 4 pixels per cell, since it already flattens the field
   and averaging flattens it more, and better from there up.
-- **Sharp edges favour overlay.** On the checker field overlay was as close to the field as any
+- **Sharp edges favor overlay.** On the checker field overlay was as close to the field as any
   mode, or closer, at every ratio. `bicubic+16point` was 9–60% further away and `bicubic` alone
   further still (ringing at the edges). Sub-pixel `16point` and `bilinear+16point` came within a
   few percent of overlay from 2 pixels per cell up.
@@ -1094,7 +1094,7 @@ What this shows:
 - **For classes below one pixel per cell, sub-cell samples are the better use of a preset.**
   `nearest+16point` came 1.5–3× closer to overlay than sub-pixel `16point`, and `nearest+rgss`
   about 2–3× closer than `rgss`. Both matched overlay against the field and left only edge cells
-  (whose centre lies off the raster) without a value. From one pixel per cell up, sub-pixel
+  (whose center lies off the raster) without a value. From one pixel per cell up, sub-pixel
   `16point` was as close or closer to both references.
 - **Cost.** `bicubic+16point` took 25–44 ms and `nearest+16point` 14–29 ms on these 20,000-cell
   scans, against 17–52 ms for overlay. Sub-pixel `16point` grew with the ratio, to 78–215 ms at
@@ -1120,7 +1120,7 @@ Eligible overlay blocks project and clip cells in parallel. The pool is set by
 `workers` in DuckDB: unset uses the caller's ambient Rayon pool, `n` a dedicated `n`-thread pool
 and `1` runs serially. Ordinary overlay without `mass_preserve` clips and accumulates each cell on
 a worker; mass-preserving overlay has workers prepare intersections that the caller applies in the
-original cell and pixel order, including normalisation and per-band coverage filtering. Results
+original cell and pixel order, including normalization and per-band coverage filtering. Results
 are identical either way. Ground-area overlay is ordinary overlay whose clipped spans also carry
 their ellipsoidal area, so it clips and accumulates cells on the same workers.
 

@@ -85,7 +85,7 @@ fn spatial_pushdown_survives_the_extension_abi() {
     let count = col("count").gt_eq(lit(2.0));
     let filters = [&spatial, &count];
 
-    // Direct: the tagged literal is recognised.
+    // Direct: the tagged literal is recognized.
     assert_eq!(
         table(&src).supports_filters_pushdown(&filters).unwrap(),
         vec![Inexact, Exact]

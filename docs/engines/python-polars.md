@@ -39,12 +39,15 @@ exists), the package directory, then the workspace `target/release` and `target/
 import polars as pl
 import dggs_stream
 
+# One entry point for every grid and kind, named like DuckDB's raster_to_cells
+table = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
+
 # Lazy Polars scan
 lf = dggs_stream.scan_raster("dem.tif", resolutions=[7, 8], crs="EPSG:4326")
 df = lf.filter(pl.col("count") > 10).select("h3_index", "mean").collect()
 
 # Eager
-df = dggs_stream.read_raster("landcover.tif", 8, categorical=True, format="long")
+df = dggs_stream.read_raster("landcover.tif", 8, kind="categorical", format="long")
 
 # Arrow PyCapsule producer
 stream = dggs_stream.RasterArrowStream("dem.tif", 8, columns=["h3_index", "mean"])
@@ -111,14 +114,14 @@ or a `band` the raster does not have, raises `RuntimeError` (as does an invalid
 
 Columns are the canonical core schemas (see the [overview](README.md#output-schemas)).
 Compaction, single-cell pushdown (`h3_cell`) and the `geom` column are
-DuckDB-only; see the [fixed behaviour](../polars-api-reference.md#fixed-behaviour) table.
+DuckDB-only; see the [fixed behavior](../polars-api-reference.md#fixed-behavior) table.
 
 ### `RasterArrowStream`
 
 A lazy description of a scan. Nothing runs until a method is called, and each call starts
 a new scan.
 
-| Method | Behaviour |
+| Method | Behavior |
 | :--- | :--- |
 | `__arrow_c_schema__()` | `"arrow_schema"` PyCapsule for the (projected) output schema |
 | `__arrow_c_stream__(requested_schema=None)` | `"arrow_array_stream"` PyCapsule; batches are produced as the consumer pulls them |
@@ -141,12 +144,12 @@ returns a `LazyFrame` backed by an IO source; otherwise it returns the
 | :--- | :--- |
 | `with_columns` (projection) | Pushed into the engine as `columns` |
 | `n_rows` (slice) | Pushed into the engine as `limit` when there is no predicate; with a predicate it caps the rows that survive the filter instead |
-| `predicate` | Comparisons on `count` / `total_count`, `mean`, `majority_fraction` and `resolution` joined by `&` are pushed into the engine as `min_count`, `min_mean`, `max_mean`, `min_majority_fraction` and a narrower set of resolutions; Polars then applies the full predicate to each batch. See [Query optimisation](../polars-api-reference.md#query-optimisation) |
+| `predicate` | Comparisons on `count` / `total_count`, `mean`, `majority_fraction` and `resolution` joined by `&` are pushed into the engine as `min_count`, `min_mean`, `max_mean`, `min_majority_fraction` and a narrower set of resolutions; Polars then applies the full predicate to each batch. See [Query optimization](../polars-api-reference.md#query-optimization) |
 | `batch_size` | Passed to `iter_batches` |
 
 Before Polars 1.22 neither `predicate` nor `n_rows` reaches the engine: those versions drop
 some filters they hand to IO sources, so `scan_raster` keeps all filters in Polars. See
-[Query optimisation](../polars-api-reference.md#query-optimisation).
+[Query optimization](../polars-api-reference.md#query-optimization).
 
 The declared `LazyFrame` schema has no quantile columns, which matches the Python API
 (quantiles cannot be requested from Python).
@@ -163,7 +166,7 @@ falling back to the stream object if Polars is missing.
 call the shared core helpers. The grid-neutral forms take `grid="h3"` by default:
 `lonlat_to_cell(lon, lat, resolution, grid)`, `cell_to_string`, `string_to_cell`,
 `cell_is_valid`, `cell_to_lat`, `cell_to_lng`, `cell_resolution`, `cell_to_parent`,
-`cell_to_wkb` and `polygon_to_cells(wkb, resolution, containment, grid)` (behaviour on invalid input is listed in the
+`cell_to_wkb` and `polygon_to_cells(wkb, resolution, containment, grid)` (behavior on invalid input is listed in the
 [overview](README.md#scalar-helpers); containment modes are described in the
 [Polars API reference](../polars-api-reference.md#h3_polygon_to_cells)). `h3_to_wkb` returns a
 `MULTIPOLYGON` for cells crossing the antimeridian and a polar-cap polygon for the pole
@@ -177,15 +180,41 @@ values; for whole columns use the Arrow stream or a Polars expression such as
 
 | Function | Arguments | Returns |
 | :--- | :--- | :--- |
-| `raster_to_parquet(input, output, resolutions=8, *, categorical=False, crs=None, geoparquet=True, bands=None, grid=None, ...)` | Parquet or GeoParquet 1.1 | Number of cells written |
-| `raster_to_pmtiles(input, output, resolutions=8, *, categorical=False, crs=None, grid=None, ...)` | PMTiles v3 archive | Count reported by the tiler |
+| `raster_to_parquet(input, output, resolutions=8, *, kind=None, crs=None, geoparquet=True, bands=None, grid=None, ...)` | Parquet or GeoParquet 1.1 | Number of cells written |
+| `raster_to_pmtiles(input, output, resolutions=8, *, kind=None, crs=None, grid=None, ...)` | PMTiles v3 archive | Count reported by the tiler |
 | `parquet_to_pmtiles(parquet, output, *, cell_column=None, grid=None, h3_column=None)` | PMTiles v3 archive from any cell-indexed Parquet file; the grid comes from `grid` or the column's name (`s2_index`, ...) | Number of cell features written |
 
 The raster exporters also take `nodata_policy`, `emit_nodata_value`, `decimals`, `transfer`,
 `interpolation`, `overlay_weighted`, `mass_preserve` and `valid_coverage_threshold`. Histograms are not available in the
-exports.
+exports. `kind` takes `'continuous'`, `'categorical'` or `'auto'`, as in `scan_raster`;
+`categorical=True` is still accepted as the older spelling.
 
 Errors raise `RuntimeError` with the engine's message.
+
+### Points, lines and polygons
+
+The same cells for data that is not a raster. Each function's options are in the
+[Polars API reference](../polars-api-reference.md#function-summary).
+
+| Function | What it does |
+| :--- | :--- |
+| [`points_to_cells`](../polars-api-reference.md#points_to_cells) | Counts and averages points per cell at one or more resolutions, with values, weights, classes, accuracy radii and quantiles, within a memory budget; `time=` and `window=` / `slide=` / `session_gap=` group a live feed into event-time windows |
+| [`point_shares`](../polars-api-reference.md#point_shares) | Each point's cells and fractions, for stream processors that keep their own state |
+| [`sort_points`](../polars-api-reference.md#sort_points), [`parquet_point_order`](../polars-api-reference.md#parquet_point_order) | Sort a point Parquet file north to south out of core, and read a file's order, so scans finish cells as they go |
+| [`enrich_points`](../polars-api-reference.md#enrich_points) | Adds the statistics of each point's cell from a raster scan |
+| [`track_cells`](../polars-api-reference.md#track_cells) | The cells a track crosses between sparse fixes, with entry and exit times |
+| [`stay_points`](../polars-api-reference.md#stay_points) | Where a track stopped, with pending runs for live batches |
+| [`geometries_to_cells`](../polars-api-reference.md#geometries_to_cells), [`geometry_shares`](../polars-api-reference.md#geometry_shares) | Lines and polygons split over cells by length or area (or by dasymetric weights from a raster), and each shape's cells and fractions |
+| [`sort_geometries`](../polars-api-reference.md#sort_geometries), [`parquet_geometry_order`](../polars-api-reference.md#parquet_geometry_order) | Sort GeoParquet shapes north to south, and read a file's order |
+| [`rollup_k_anonymous`](../polars-api-reference.md#rollup_k_anonymous) | Rolls cells with fewer than `k` distinct entities up to coarser parents |
+
+```python
+footfall = dggs_stream.points_to_cells("pings.parquet", [7, 9], value="speed")
+population = dggs_stream.geometries_to_cells("tracts.parquet", 8, value="population")
+```
+
+[Stream Processors](../stream-processors.md) shows them inside Kafka consumers, Flink and
+Spark Structured Streaming.
 
 ## Recipes
 
@@ -246,7 +275,7 @@ pop = dggs_stream.scan_raster("population.tif", 7, transfer="overlay", mass_pres
 
 # Per-cell histograms as a List(Struct) column
 hist = dggs_stream.scan_raster(
-    "dem.tif", 8, categorical=True, histogram="4:0:2000", histogram_normalize="fraction"
+    "dem.tif", 8, kind="categorical", histogram="4:0:2000", histogram_normalize="fraction"
 ).collect()
 hist.explode("histogram").unnest("histogram")                            # lower, upper, weight
 
@@ -285,7 +314,7 @@ joined = (
 )
 ```
 
-See [Worked Examples](../worked-examples.md#1-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5)
+See [Worked Examples](../worked-examples.md#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5)
 for a full two-year raster × protected-area join in Polars on the A5 grid.
 
 ### Export to Parquet / GeoParquet
@@ -316,7 +345,7 @@ Globs, comma-separated lists and VRTs are accepted; overlaps use the `cutline` r
 
 ```python
 lf = dggs_stream.scan_raster("tiles/tile_*.tif", 8)
-lf = dggs_stream.scan_raster("tile_west.tif,tile_east.tif", 8, categorical=True)
+lf = dggs_stream.scan_raster("tile_west.tif,tile_east.tif", 8, kind="categorical")
 ```
 
 ### Bands, sub-pixel sampling and spectral indices
@@ -355,7 +384,7 @@ lf = dggs_stream.scan_raster(
 
 # Mosaic where earlier files win in overlaps; categorical cells with a clear majority
 lf = dggs_stream.scan_raster(
-    "newest.tif,older.tif", 8, categorical=True,
+    "newest.tif,older.tif", 8, kind="categorical",
     overlap_rule="first", min_majority_fraction=0.5,
 )
 ```
@@ -432,7 +461,7 @@ of the output and shrink as partitions grow; partitioning adds no measurable CPU
 
 ```python
 # Wide: majority class and dominance
-wide = dggs_stream.read_raster("worldcover_2021.tif", 8, categorical=True)
+wide = dggs_stream.read_raster("worldcover_2021.tif", 8, kind="categorical")
 wide.select(
     "h3_hex", "majority_class",
     (pl.col("majority_fraction") * 100).round(1).alias("dominance_pct"),
@@ -447,7 +476,7 @@ wide.with_columns(
 
 # Long: one row per (cell, class)
 urban = (
-    dggs_stream.scan_raster("worldcover_2021.tif", 8, categorical=True, format="long")
+    dggs_stream.scan_raster("worldcover_2021.tif", 8, kind="categorical", format="long")
     .filter((pl.col("category") == 50) & (pl.col("fraction") >= 0.25))
     .sort("fraction", descending=True)
     .collect()
@@ -458,7 +487,7 @@ urban = (
 
 ```python
 dggs_stream.raster_to_pmtiles("california_elevation.tif", "california_elevation.pmtiles", [6, 7, 8])
-dggs_stream.raster_to_pmtiles("worldcover_2021.tif", "worldcover.pmtiles", [5, 6, 7, 8], categorical=True)
+dggs_stream.raster_to_pmtiles("worldcover_2021.tif", "worldcover.pmtiles", [5, 6, 7, 8], kind="categorical")
 
 # Any H3-indexed Parquet file, e.g. a filtered scan written by Polars
 dggs_stream.parquet_to_pmtiles("elevation_h3.parquet", "elevation.pmtiles", h3_column="h3_index")
@@ -531,7 +560,7 @@ capsule does not leak the scan.
 custom hook ([`hatch_build.py`](../../crates/dggs-stream-python/hatch_build.py)) that:
 
 1. Runs `cargo build --release --locked -p dggs-stream-python -p dggs-stream-cli` against the
-   workspace two directories up (override with `DGGS_STREAM_WORKSPACE`), honouring
+   workspace two directories up (override with `DGGS_STREAM_WORKSPACE`), honoring
    `CARGO_BUILD_TARGET` or a single-arch macOS `ARCHFLAGS`.
 2. Places `libdggs_stream_python.{so,dylib}` / `dggs_stream_python.dll` inside the `dggs_stream`
    package and `dggs-stream-cli` in the wheel's scripts directory (so it lands on `PATH`).

@@ -177,7 +177,7 @@ def verify(cells, paths: List[str], resolutions: List[int]) -> None:
 
     for path in paths:
         mine = got.filter(pc.equal(got.column("path"), path))
-        # Partitioned scans assign pixel centres; the single scan's default is `auto`.
+        # Partitioned scans assign pixel centers; the single scan's default is `auto`.
         want = pa.table(
             dggs_stream.RasterArrowStream(path, resolutions, columns=COLUMNS, transfer="assign_centers")
         )
@@ -292,7 +292,7 @@ def main() -> None:
     # dggs_stream and Sedona (h3-java) share 64-bit cell ids, so Sedona's own H3 functions join
     # straight onto the aggregated cells.
     finest = max(resolutions)
-    print(f"Resolution-{finest} cells within ~2 km of the centre, via Sedona's ST_H3CellIDs:")
+    print(f"Resolution-{finest} cells within ~2 km of the center, via Sedona's ST_H3CellIDs:")
     sedona.sql(
         f"""
         WITH area AS (

@@ -177,7 +177,7 @@ pub fn export_raster_to_parquet_with_policy(
 }
 
 /// [`export_raster_to_parquet_with_policy`] with a [`TransferMode`] (`interpolate` or
-/// `overlay` instead of pixel-centre assignment) and an optional runtime profile.
+/// `overlay` instead of pixel-center assignment) and an optional runtime profile.
 ///
 /// Compatibility wrapper; new code should use [`export_raster_to_parquet_with_options`].
 #[allow(clippy::too_many_arguments)]

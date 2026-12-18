@@ -8,7 +8,7 @@ hour at berth. Two questions need more than counting those fixes per cell:
 
 - **Port calls** (`port_calls`): when did each vessel arrive at and leave which port, and
   where did it wait at anchor first? `stay_points` finds the runs of fixes that stay
-  within a radius for a minimum time. Each stay's centre cell is looked up in a table of
+  within a radius for a minimum time. Each stay's center cell is looked up in a table of
   port cells, filled once from the port polygons with `polygon_to_cells`. A stay in no
   port is an anchorage or a drift.
 - **Lane traffic** (`lane_traffic`): how many vessel-hours and transits does each cell of
@@ -65,7 +65,7 @@ def box_wkb(west: float, south: float, east: float, north: float) -> bytes:
 
 def port_cells(ports: Dict[str, bytes], resolution: int = PORT_RESOLUTION) -> pa.Table:
     """
-    `(h3_index, port)` for every cell whose centre lies in a port polygon (WKB). Ports
+    `(h3_index, port)` for every cell whose center lies in a port polygon (WKB). Ports
     should not overlap: a cell in two of them would match both.
     """
     names: List[str] = []
@@ -92,7 +92,7 @@ def port_calls(
     """
     One row per stay of each vessel: `mmsi`, `port` (null for a stay outside every port,
     such as at anchor), `arrive`, `depart`, `hours`, `fixes`, `lon`, `lat` and the
-    centre's `h3_index`. `ports` is a `port_cells` table at the resolution to look up.
+    center's `h3_index`. `ports` is a `port_cells` table at the resolution to look up.
     """
     resolution = _resolution_of(ports)
     stays = dggs_stream.stay_points(
@@ -314,7 +314,7 @@ def synthetic_ais(vessels: int = 6, hours: float = 30.0, seed: int = 7) -> pa.Ta
     """
     A day and a bit of AIS fixes for `vessels` ships shuttling between two harbours 53 km
     apart: a fix every 15 minutes at berth or at anchor (within 60 m of where the ship
-    lies), every 10 minutes underway at 10 to 14 knots, with a few hundred metres of
+    lies), every 10 minutes underway at 10 to 14 knots, with a few hundred meters of
     drift across the lane. Ships bound for South Harbour wait at the anchorage for a
     berth for one to three hours. The last vessel goes silent for three hours on one
     crossing, past `MAX_GAP_S`. Times are jittered by up to 30 s.

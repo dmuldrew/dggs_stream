@@ -47,7 +47,7 @@ Options (all optional except the path), with the names and meanings of
 
 Pass the same `categorical`, `ground_area`, `columns`, `quantiles` and filters to
 `merge_partials` (`read` does this), so merged rows have the scan's columns and pass the
-same filters. The `dggs_stream_merge` SQL function recognises categorical and ground-area
+same filters. The `dggs_stream_merge` SQL function recognizes categorical and ground-area
 scans from their columns, and the merges read the kind from the partial states when
 neither option is given. A flag given, `false` included, is authoritative.
 
@@ -514,7 +514,7 @@ class RasterMerge:
     are merged per cell. The options are those of `merge_partials` (`quantiles`,
     `min_count`, `min_mean`, `max_mean`, `min_majority_fraction`, `categorical`,
     `ground_area`), plus `buckets` (default 64), the number of groups the rows are hashed
-    into by cell index. Categorical and ground-area input is recognised from its columns,
+    into by cell index. Categorical and ground-area input is recognized from its columns,
     or, for a key-only projection, from its partial states.
     """
 

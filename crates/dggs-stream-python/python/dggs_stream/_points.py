@@ -314,13 +314,13 @@ def points_to_cells(
     exact up to the Int64 range; floats are rounded) and each cell gets the categorical columns of `read_raster`
     (`majority_class`, `total_count`, `histogram`, ...).
 
-    `accuracy` names a column of position error radii in metres. Each such point is
+    `accuracy` names a column of position error radii in meters. Each such point is
     split into `accuracy_samples` equal shares placed within its radius, so a cell gets
     the share of the point that falls inside it and `count` holds expected numbers of
     points. `accuracy_model="disk"` spreads a point uniformly over its radius;
     `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
     and iOS report), so about a third of the point lies beyond it. A null, zero or
-    negative accuracy places the point at its coordinate. `max_accuracy` (metres) skips
+    negative accuracy places the point at its coordinate. `max_accuracy` (meters) skips
     points whose radius is larger.
 
     `order="north_to_south"` declares the points sorted by latitude, descending, across

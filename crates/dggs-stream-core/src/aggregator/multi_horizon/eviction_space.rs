@@ -34,12 +34,12 @@ use super::coordinates::eviction_north_bound;
 
 /// Largest radius of curvature of the GRS80 ellipsoid used by
 /// [`AlbersConicFast`] (`a / sqrt(1 - e²)`, at the poles), rounded up. A
-/// curve of angular length θ on the unit sphere is at most this many metres
+/// curve of angular length θ on the unit sphere is at most this many meters
 /// long when its latitudes and longitudes are read on the ellipsoid.
 const MAX_RADIUS_OF_CURVATURE_M: f64 = 6_399_594.0;
 
 /// Cells whose bounding cap reaches beyond this latitude keep the latitude
-/// rule's behaviour of staying in memory, because the projection's scale
+/// rule's behavior of staying in memory, because the projection's scale
 /// grows without bound towards the poles.
 const MAX_CERTIFIED_LAT_DEG: f64 = 85.0;
 
@@ -89,7 +89,7 @@ pub struct RowSpace {
     row_x: f64,
     row_y: f64,
     row_0: f64,
-    /// Rows per projected metre in the steepest direction.
+    /// Rows per projected meter in the steepest direction.
     rows_per_metre: f64,
     /// Rows added to every cell bound for floating-point error between the
     /// forward projection, its inverse and H3's point assignment.
@@ -225,7 +225,7 @@ fn same_albers(a: &AlbersConicFast, b: &AlbersConicFast) -> bool {
 /// The grid is a parallelogram, hence convex. If it does not contain the
 /// apex, it subtends less than a half turn from it, and its angular range
 /// is spanned by its corners, read continuously around the angle of its
-/// centre.
+/// center.
 fn on_canonical_branch(
     albers: &AlbersConicFast,
     gt: &GeoTransform,
@@ -271,7 +271,7 @@ fn on_canonical_branch(
     let limit = albers.n.abs() * PI;
     corners.iter().all(|&(x, y)| {
         let delta = angle(x, y) - centre;
-        // Continuous around the centre's angle: |delta| < pi after wrapping.
+        // Continuous around the center's angle: |delta| < pi after wrapping.
         let delta = delta - (2.0 * PI) * (delta / (2.0 * PI)).round();
         let theta = centre + delta;
         theta.is_finite() && theta.abs() < limit
@@ -352,7 +352,7 @@ impl RowSpace {
         if boundary.is_empty() {
             return never;
         }
-        // The cell lies in the spherical cap around its centre through its
+        // The cell lies in the spherical cap around its center through its
         // farthest vertex: its edges are geodesics, so it is inside the
         // vertices' convex hull. The relative and absolute slack covers H3
         // assigning points within rounding distance of the boundary.
@@ -374,7 +374,7 @@ impl RowSpace {
         }
         // Stay clear of the projection's cut at the antimeridian of lon_0,
         // where it is discontinuous. Within the cap, longitude differs from
-        // the centre's by at most asin(sin r / cos lat_max) < 2 r / cos lat_max.
+        // the center's by at most asin(sin r / cos lat_max) < 2 r / cos lat_max.
         let cos_max = lat_lo.abs().max(lat_hi.abs()).cos();
         let lng_reach = (2.0 * radius / cos_max).to_degrees();
         let from_cut = 180.0 - wrap_lon(lng_c - self.albers.lon_origin_rad.to_degrees()).abs();
@@ -384,9 +384,9 @@ impl RowSpace {
                 south_lat_upper,
             };
         }
-        // Any point of the cell joins the centre by a geodesic of angular
+        // Any point of the cell joins the center by a geodesic of angular
         // length <= radius inside the cap. Read on the ellipsoid that path is
-        // at most radius * R_max metres long, and the projection stretches
+        // at most radius * R_max meters long, and the projection stretches
         // lengths by at most the largest principal scale on the cap.
         let scale = self.max_scale(lat_lo, lat_hi);
         let (x, y) = self.albers.project_point(lng_c, lat_c);
@@ -761,15 +761,15 @@ mod tests {
         }
     }
 
-    /// Points of a cell to test against its key: centre, vertices, points
-    /// along each geodesic edge and the centres of descendants.
+    /// Points of a cell to test against its key: center, vertices, points
+    /// along each geodesic edge and the centers of descendants.
     fn points_in_cell(cell: CellIndex) -> Vec<LatLng> {
         let mut points = vec![LatLng::from(cell)];
         let boundary: Vec<LatLng> = cell.boundary().iter().copied().collect();
         for (i, &p) in boundary.iter().enumerate() {
             let q = boundary[(i + 1) % boundary.len()];
             points.push(p);
-            // Normalised linear interpolation of unit vectors stays on the
+            // Normalized linear interpolation of unit vectors stays on the
             // geodesic between p and q.
             let v = |ll: LatLng| {
                 let (lat, lng) = (ll.lat_radians(), ll.lng_radians());
@@ -863,7 +863,7 @@ mod tests {
                     for res in 0..=15u8 {
                         let r = h3o::Resolution::try_from(res).unwrap();
                         let origin = LatLng::new(lat, lng).unwrap().to_cell(r);
-                        // The cell and its neighbours.
+                        // The cell and its neighbors.
                         for cell in origin.grid_disk::<Vec<_>>(1) {
                             cells += 1;
                             let keys = space.cell_keys(u64::from(cell));

@@ -11,14 +11,14 @@ use proj4rs::proj::Proj;
 /// both above 6.33e6 m.
 ///
 /// With a datum shift, latitude and longitude are read on WGS84 (M >= 6.335e6 m)
-/// for a point lifted off it by at most a few tens of kilometres: the
+/// for a point lifted off it by at most a few tens of kilometers: the
 /// [`TM_MAX_HELMERT_*`](TM_MAX_HELMERT_TRANSLATION_M) limits, plus the gap
 /// between the source ellipsoid and WGS84 (under 35 km for the extreme
 /// named ellipsoids). Lengths grow by at most the Helmert scale. Both effects
 /// stay inside this margin and the 0.1% reduction of `k0`.
 const TM_MIN_RADIUS_M: f64 = 6.3e6;
 
-/// Largest Helmert translation (metres, vector norm) a certified transverse
+/// Largest Helmert translation (meters, vector norm) a certified transverse
 /// Mercator source may carry. Every named datum in proj4rs is under 800 m.
 const TM_MAX_HELMERT_TRANSLATION_M: f64 = 1500.0;
 /// Largest Helmert rotation (arc-seconds, per axis); named datums reach 5.3".
@@ -50,8 +50,8 @@ fn helmert_within_tm_limits(towgs84: &str) -> bool {
         && scale.abs() <= TM_MAX_HELMERT_SCALE_PPM
 }
 
-/// Certified transverse Mercator bounds hold within this many metres of
-/// the central meridian, measured in projection-plane metres divided by
+/// Certified transverse Mercator bounds hold within this many meters of
+/// the central meridian, measured in projection-plane meters divided by
 /// `k0` (about 22 degrees of arc). There the Poder/Engsager series used by
 /// proj4rs agrees with the exact conformal map to well below a millimetre,
 /// and the point scale is at least `k0`.
@@ -72,12 +72,12 @@ const TM_GRID: usize = 10;
 /// exactly, not just approximately.
 #[derive(Debug, Clone, Copy)]
 pub struct TmCertificate {
-    /// Upper bound on ground metres per source unit: `to_meter / k0`, with
+    /// Upper bound on ground meters per source unit: `to_meter / k0`, with
     /// `k0` reduced by 0.1% as a safety margin.
     ground_per_unit: f64,
-    /// Source units to projection-plane metres.
+    /// Source units to projection-plane meters.
     to_meter: f64,
-    /// False easting in metres.
+    /// False easting in meters.
     x0: f64,
     /// Central scale factor.
     k0: f64,
@@ -227,7 +227,7 @@ impl CrsTransformer {
         }
 
         // Lift sampled longitudes onto one continuous branch: each sample is
-        // unwrapped against an already-lifted neighbour, then every adjacent
+        // unwrapped against an already-lifted neighbor, then every adjacent
         // pair is checked against the Lipschitz bound, which proves the lift
         // follows the continuous image rather than a wrapped copy.
         let unwrap = |d: f64| d - 360.0 * (d / 360.0).round();

@@ -21,7 +21,7 @@ use crate::raster::geotransform::GeoTransform;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverlapRule {
     /// Each point belongs to the tile, among those whose footprint contains
-    /// it, with the nearest centre pixel by great-circle distance (Default)
+    /// it, with the nearest center pixel by great-circle distance (Default)
     #[default]
     Cutline,
     /// Priority ordering: the first file in the input list whose footprint
@@ -240,7 +240,7 @@ pub struct TileDescriptor {
     pub reader: GeoTiffStreamReader,
     /// Spatial bounding box in WGS 84 coordinates: `[min_lon, min_lat, max_lon, max_lat]`.
     pub bounds_wgs84: [f64; 4],
-    /// WGS 84 position of the raster's centre pixel: `(lon, lat)`.
+    /// WGS 84 position of the raster's center pixel: `(lon, lat)`.
     ///
     /// `Cutline` ownership uses a unit vector derived from this value when the
     /// descriptor is created; changing it afterwards does not affect ownership.
@@ -348,7 +348,7 @@ impl TileDescriptor {
     }
 
     pub(crate) fn select_overview(&mut self, config: &MultiResolutionConfig) -> Result<bool> {
-        // The probe projects the tile's centre pixel, which can lie outside the
+        // The probe projects the tile's center pixel, which can lie outside the
         // projection's domain while other pixels are valid. Keep the native image
         // for such a tile, as a native scan would still assign its in-domain pixels.
         let Ok(native_area) =
@@ -1190,7 +1190,7 @@ impl MosaicReader {
     }
 
     /// Among `candidates`, files that all contain `(lon, lat)`, the one the overlap rule
-    /// gives the point to: the earliest input under `First`, the nearest centre under
+    /// gives the point to: the earliest input under `First`, the nearest center under
     /// `Cutline` (ties to the earlier input), the earliest under `Average`. Works across
     /// [`Self::tiles`] and [`Self::context_tile`]s, by input order.
     pub(crate) fn pick_owner(
@@ -1237,7 +1237,7 @@ impl MosaicReader {
             OverlapRule::Cutline => {
                 // The point's vector is computed once and centroid vectors are
                 // cached, so each other tile costs a few multiplies; the exact
-                // containment test still runs only for tiles whose centre is nearer.
+                // containment test still runs only for tiles whose center is nearer.
                 // Inverse projection is shared when those tiles use the same CRS.
                 let p = unit_vector((lon, lat));
                 let own = chord_sq(p, self.tiles[tile_idx].centroid_unit);

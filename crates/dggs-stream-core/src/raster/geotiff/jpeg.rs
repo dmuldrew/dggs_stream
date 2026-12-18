@@ -5,7 +5,7 @@ use tiff::decoder::{ifd::Value, Decoder, DecodingResult};
 use tiff::tags::Tag;
 
 // TIFF's generic JPEG decoder upsamples chroma but deliberately retains the
-// JPEG colour space. IJG's full-range BT.601 transform uses 16 fractional bits.
+// JPEG color space. IJG's full-range BT.601 transform uses 16 fractional bits.
 pub(super) fn to_rgb(samples: &mut DecodingResult) -> Result<()> {
     let DecodingResult::U8(bytes) = samples else {
         return Err(DggsStreamError::InvalidMetadata(

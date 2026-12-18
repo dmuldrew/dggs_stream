@@ -89,7 +89,7 @@ pub fn pg_categorical(r: &PgCategoricalRow) -> (i64, CatRow) {
     )
 }
 
-/// `cfg` with pixel-centre assignment: the PostgreSQL scans always use it, while the
+/// `cfg` with pixel-center assignment: the PostgreSQL scans always use it, while the
 /// core default is `auto`.
 fn centres(cfg: &MultiResolutionConfig) -> MultiResolutionConfig {
     cfg.clone()

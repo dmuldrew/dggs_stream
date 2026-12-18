@@ -35,10 +35,10 @@ below for which datum shifts are applied.
 ### Fast paths and fallback
 
 EPSG:4326, Web Mercator and Albers use analytical fast paths only when every
-PROJ parameter is understood: linear units in metres, a Greenwich prime
+PROJ parameter is understood: linear units in meters, a Greenwich prime
 meridian, a zero datum shift, and no `+axis`, `+geoc`, `+lon_wrap` or similar
 modifiers. Anything
-else is handed to `proj4rs`, which honours units (`+units=us-ft`,
+else is handed to `proj4rs`, which honors units (`+units=us-ft`,
 `+to_meter`), axis order and geographic prime meridians. A non-Greenwich prime
 meridian on a projected CRS is rejected.
 
@@ -47,7 +47,7 @@ meridian on a projected CRS is rejected.
 Registered EPSG codes in the GeoKeys are used directly. User-defined
 (`32767`) projections are reconstructed only for Transverse Mercator, Lambert
 Conformal Conic (2SP) and Albers on a WGS84 or NAD83 geodetic CRS with a
-Greenwich meridian, degree angular units and a metre, foot, US survey foot or
+Greenwich meridian, degree angular units and a meter, foot, US survey foot or
 explicit linear unit. A WKT1/ESRI `PROJCS` string in `GeoAsciiParamsTag` is
 accepted under the same restrictions. Incomplete or other definitions are not
 guessed: the file reports no CRS and `crs := ...` is required.
@@ -123,9 +123,9 @@ Coordinates end up on WGS84 in one of three ways:
 | Treatment | Applies to | Accuracy relative to WGS84 |
 | :--- | :--- | :--- |
 | **Helmert shift** (`+towgs84`, 3 or 7 parameters) | Any PROJ string with `+towgs84=...`, named datums that imply one (`+datum=OSGB36`, `potsdam`, `ire65`, ...), and the built-in codes below | The accuracy of the chosen parameters, typically 1–10 m |
-| **Treated as WGS84** (no shift) | WGS84, NAD83 (`EPSG:4269`, `5070`, `3338`), ETRS89 (`2154`, `3035`, `25828`–`25838`), GDA2020 (`7846`–`7859`), and `+towgs84=0,0,0` | Metre-level for NAD83; sub-metre and growing with time for ETRS89 and GDA2020. This matches PROJ's default for these datums. |
-| **NTv2 grid shift** | A PROJ string with `+nadgrids=<file>` naming one local NTv2 (`.gsb`) file; see [Grid shifts](#grid-shifts) | The grid's accuracy, plus the metre-level WGS84 approximation of its target datum (NAD83, ETRS89, GDA94, ...) |
-| **Rejected** | `+datum=NAD27` without a grid file, optional or listed grids (`+nadgrids=@name`, `a.gsb,b.gsb`), grids other than NTv2, and unrecognised `+datum` names | Grid files are not bundled or downloaded; name a local NTv2 file, or supply a `+towgs84` approximation explicitly if one is acceptable |
+| **Treated as WGS84** (no shift) | WGS84, NAD83 (`EPSG:4269`, `5070`, `3338`), ETRS89 (`2154`, `3035`, `25828`–`25838`), GDA2020 (`7846`–`7859`), and `+towgs84=0,0,0` | Meter-level for NAD83; sub-meter and growing with time for ETRS89 and GDA2020. This matches PROJ's default for these datums. |
+| **NTv2 grid shift** | A PROJ string with `+nadgrids=<file>` naming one local NTv2 (`.gsb`) file; see [Grid shifts](#grid-shifts) | The grid's accuracy, plus the meter-level WGS84 approximation of its target datum (NAD83, ETRS89, GDA94, ...) |
+| **Rejected** | `+datum=NAD27` without a grid file, optional or listed grids (`+nadgrids=@name`, `a.gsb,b.gsb`), grids other than NTv2, and unrecognized `+datum` names | Grid files are not bundled or downloaded; name a local NTv2 file, or supply a `+towgs84` approximation explicitly if one is acceptable |
 
 Built-in codes with a Helmert shift, chosen from the EPSG registry:
 
@@ -161,8 +161,8 @@ legacy syntax:
 
 The source coordinates are inverse-projected on the definition's own
 ellipsoid, shifted by the grid, and the grid's target datum is taken as
-WGS84. That is PROJ's behaviour for `+nadgrids`, and it puts the target
-datum under the same metre-level approximation as NAD83 and ETRS89 above.
+WGS84. That is PROJ's behavior for `+nadgrids`, and it puts the target
+datum under the same meter-level approximation as NAD83 and ETRS89 above.
 
 - **One required local file.** The value is one path, absolute or relative to
   the working directory, without spaces. Grids are never searched for in PROJ
@@ -225,7 +225,7 @@ merges and spills.
 proj4rs 0.1.10 derives the flattening of an ellipsoid defined by its minor
 axis as `(a - b) / b` instead of `(a - b) / a`. Its eccentricity is right, but
 projections that use the flattening, transverse Mercator among them, were off
-by metres (2.6 m at 1 degree north for Clarke 1866). Definitions with `+b=`,
+by meters (2.6 m at 1 degree north for Clarke 1866). Definitions with `+b=`,
 or a named ellipsoid that proj4rs defines by its minor axis (`clrk66`,
 `mod_airy`, `new_intl`, `plessis`, `SEasia`, `walbeck`), are therefore
 restated with the exactly equivalent `+rf=a/(a-b)` before proj4rs sees them.
@@ -267,13 +267,13 @@ restated with the exactly equivalent `+rf=a/(a-b)` before proj4rs sees them.
 
 ```sql
 -- Auto-detect from GeoTIFF metadata (most common)
-SELECT * FROM h3_raster_continuous_aggregate('sentinel2_utm32n.tif', resolution := 8);
+SELECT * FROM raster_to_cells('sentinel2_utm32n.tif', resolution := 8);
 
 -- Explicitly supply CRS for unreferenced GeoTIFFs (or override existing CRS)
-SELECT * FROM h3_raster_continuous_aggregate('legacy_raster.tif', resolution := 8, crs := 'EPSG:32632');
+SELECT * FROM raster_to_cells('legacy_raster.tif', resolution := 8, crs := 'EPSG:32632');
 
 -- Supply full PROJ string (Lambert Conformal Conic)
-SELECT * FROM h3_raster_continuous_aggregate(
+SELECT * FROM raster_to_cells(
     'conus_climate.tif',
     resolution := 7,
     crs := '+proj=lcc +lat_1=25 +lat_2=60 +lat_0=42.5 +lon_0=-100 +datum=NAD83 +units=m'

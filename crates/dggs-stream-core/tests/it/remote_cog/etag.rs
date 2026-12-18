@@ -14,7 +14,7 @@ fn versioned_source(mode: &str) -> (MockHttpServer, Arc<RemoteHttpSource>) {
     (server, source)
 }
 
-/// The `If-Match` request header lines, with the header name normalised to
+/// The `If-Match` request header lines, with the header name normalized to
 /// `If-Match` (header names are case-insensitive; the client may send any case).
 fn conditional_requests(server: &MockHttpServer) -> Vec<String> {
     server

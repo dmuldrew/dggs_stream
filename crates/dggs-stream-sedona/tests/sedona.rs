@@ -116,7 +116,7 @@ async fn bbox_pushdown_keeps_edge_cells_whole() {
     let src = source(&tif);
     let scan = format!("h3_raster_continuous_aggregate('{src}', 8)");
 
-    // A materialised copy cannot push anything down: the reference answer.
+    // A materialized copy cannot push anything down: the reference answer.
     query(
         &ctx,
         &format!("CREATE TABLE full_scan AS SELECT * FROM {scan}"),

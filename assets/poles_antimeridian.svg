@@ -409,7 +409,7 @@
 <rect x="399.6" y="234" width="96.8" height="18" rx="5" fill="#34d399" fill-opacity="0.16" stroke="#34d399"/>
 <text x="448.0" y="247.0" font-size="10.5" font-weight="700" fill="#34d399" text-anchor="middle">pole on vertex</text>
 <text x="289.0" y="288.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#fb7185">Inside</tspan> at resolution 0 (a face</text>
-<text x="289.0" y="305.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">centred on the pole); <tspan fill="#34d399">a vertex</tspan></text>
+<text x="289.0" y="305.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">centered on the pole); <tspan fill="#34d399">a vertex</tspan></text>
 <text x="289.0" y="322.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">from resolution 1 (5 cells there).</text>
 <rect x="530" y="20" width="235" height="345" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="544" y="34" width="32" height="22" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
@@ -530,9 +530,9 @@
 <text x="36.0" y="667.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="48.0" y="667.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Bounding box spans every longitude.</text>
 <text x="36.0" y="685.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
-<text x="48.0" y="685.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Overlay takes the pixels whose centres it</text>
+<text x="48.0" y="685.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Overlay takes the pixels whose centers it</text>
 <text x="36.0" y="703.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
-<text x="48.0" y="703.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">holds; sub-cell sampling uses the centre;</text>
+<text x="48.0" y="703.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">holds; sub-cell sampling uses the center;</text>
 <text x="36.0" y="721.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="48.0" y="721.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fb7185">ground_area</tspan> rejects the cell.</text>
 <rect x="360" y="395" width="320" height="370" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
@@ -561,13 +561,13 @@
 <text x="376.0" y="631.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="388.0" y="631.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">The pole vertex becomes two, on the</text>
 <text x="376.0" y="649.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
-<text x="388.0" y="649.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">neighbouring vertices' meridians, so the</text>
+<text x="388.0" y="649.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">neighboring vertices' meridians, so the</text>
 <text x="376.0" y="667.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="388.0" y="667.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">lon/lat ring covers the cell (S2 level 1 shown).</text>
 <text x="376.0" y="685.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="388.0" y="685.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Overlay clips it like any cell, keeping the</text>
 <text x="376.0" y="703.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
-<text x="388.0" y="703.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">sides at the pole straight so neighbours</text>
+<text x="388.0" y="703.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">sides at the pole straight so neighbors</text>
 <text x="376.0" y="721.0" font-size="12" font-weight="700" fill="#94a3b8" text-anchor="start">•</text>
 <text x="388.0" y="721.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">share edges. Its box spans every longitude.</text>
 <rect x="700" y="395" width="320" height="370" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>

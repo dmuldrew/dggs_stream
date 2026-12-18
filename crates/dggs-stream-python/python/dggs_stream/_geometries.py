@@ -552,7 +552,7 @@ def geometries_to_cells(
 
     - `weight_by`: `"fraction"` (default; splits totals conservatively over cells by area
       or geodesic length fraction), `"area"` (polygons only; area in m²), or `"length"`
-      (lines only; length in spherical metres).
+      (lines only; length in spherical meters).
     - `dasymetric_weights`: optional cell table (`<grid>_index` + weight column) to
       reweight `"fraction"` splits proportionally to ancillary weights (e.g. built-up
       fraction from a raster), preventing population/totals from landing in zero-weight cells.
