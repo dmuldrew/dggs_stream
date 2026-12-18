@@ -249,6 +249,17 @@ def _load_lib_locked() -> ctypes.CDLL:
         lib.dggs_stream_py_points_stats.restype = None
         lib.dggs_stream_py_points_free.argtypes = [ctypes.c_void_p]
         lib.dggs_stream_py_points_free.restype = None
+    if hasattr(lib, "dggs_stream_py_swath_open"):
+        lib.dggs_stream_py_swath_open.argtypes = [ctypes.c_void_p, ctypes.c_char_p] + err_ptr
+        lib.dggs_stream_py_swath_open.restype = ctypes.c_void_p
+        lib.dggs_stream_py_swath_schema.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_swath_schema.restype = ctypes.c_void_p
+        lib.dggs_stream_py_swath_next.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_swath_next.restype = ctypes.c_void_p
+        lib.dggs_stream_py_swath_stats.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_swath_stats.restype = ctypes.c_void_p
+        lib.dggs_stream_py_swath_free.argtypes = [ctypes.c_void_p]
+        lib.dggs_stream_py_swath_free.restype = None
     if hasattr(lib, "dggs_stream_py_copc_open"):
         lib.dggs_stream_py_copc_info.argtypes = [
             ctypes.c_char_p,

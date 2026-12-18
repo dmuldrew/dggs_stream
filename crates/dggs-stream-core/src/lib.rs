@@ -55,6 +55,8 @@ pub mod scan_options;
 pub mod source;
 /// Stay-point detection: where tracks of fixes stopped.
 pub mod stays;
+/// Satellite swath ingestion (Sentinel-5P, MODIS, VIIRS) with scanline eviction and pixel footprints.
+pub mod swath;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

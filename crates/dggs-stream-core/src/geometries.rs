@@ -734,7 +734,7 @@ fn bbox(points: &[Pt]) -> [f64; 4] {
 /// A cell's boundary (`(lng, lat)` degrees) as a counter-clockwise ring in the equal-area
 /// plane, with longitudes unwrapped to be continuous; a ring encircling a pole is closed
 /// along it. `None` for a degenerate boundary.
-fn cell_ring(boundary: &[(f64, f64)]) -> Option<Vec<Pt>> {
+pub(crate) fn cell_ring(boundary: &[(f64, f64)]) -> Option<Vec<Pt>> {
     if boundary.len() < 3 {
         return None;
     }

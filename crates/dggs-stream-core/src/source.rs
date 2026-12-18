@@ -61,6 +61,11 @@ pub enum EvictionKey {
     /// ([`EventTimeWindows::key_of`]), so a window completes once the watermark reaches its
     /// end. Only [`EventTimeBatches`] supplies it.
     EventTime,
+    /// Negated scanline block index for satellite swath granules whose orbits turn across
+    /// poles and cannot be evicted monotonically by latitude. A cell's key is
+    /// `-(last_possible_block as f64)` and the source's unread bound is
+    /// `-(next_unread_block as f64)`. Only `SwathBatchReader` consumes it.
+    Scanline,
 }
 
 /// An input read as ordered chunks with certified bounds.

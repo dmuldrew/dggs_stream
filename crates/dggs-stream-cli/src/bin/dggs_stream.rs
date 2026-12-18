@@ -90,6 +90,7 @@ fn print_help() {
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
+          dggs-stream-cli swath <in.parquet>... -r <LIST> [options]  Satellite swaths (Sentinel-5P/MODIS/VIIRS) to cells\n  \
           dggs-stream-cli copc <in.copc.laz|in.laz|in.las|URL> [--info | -r <LIST>] [options]  Point clouds to DGGS cells / canopy height\n  \
           dggs-stream-cli zarr <store|kerchunk.json> [options]  Aggregate Zarr climate/weather cubes\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
@@ -192,6 +193,16 @@ fn print_help() {
           --value, --weight, --kind, --quantiles, --min-count, --partial,\n  \
           --aggregation-budget-mb, --format, --grid, -o  As for points\n\n  \
           dggs-stream-cli geometries tracts.parquet -r 8 --value population\n\n\
+        Satellite swaths (`swath`; Parquet columns scanline, pixel, lon, lat, value, ...):\n  \
+          --footprint <M>            auto (default), polygon (4-corner shares), or center\n  \
+          --footprint-weight <W>     area (m², default) or fraction (mass-preserving sum)\n  \
+          --overlap-rule <R>         average (default), first (sweep order), or cutline (nadir)\n  \
+          --qa-min, --qa-max <F>     Continuous quality bounds (e.g. Sentinel-5P qa_value)\n  \
+          --qa-mask-zero, --qa-mask-one <MASK>  Integer quality flag bitmasks (dec or 0x..)\n  \
+          --composite <P>            none (default), hourly, daily, monthly, or e.g. 6h/3d\n  \
+          --detector-rows <N>        Scan-mirror detector lines per sweep (bow-tie handling)\n  \
+          --block-scanlines <N>      Scanlines per eviction block (default: 64)\n  \
+          --bbox, --nodata, --grid, -r, --kind, --quantiles, --min-count, --columns, --format, -o\n\n\
         Point clouds (`copc`; local `.copc.laz`/`.laz`/`.las` or `http(s)://`/`s3://` URL):\n  \
           --info                     Print header, octree, and CRS metadata as JSON\n  \
           --mode <M>                 z (default), intensity, classification, return-number,\n                                     \
@@ -319,6 +330,10 @@ fn main() {
                 Ok(summary.rows)
             })
         }
+        "swath" => dggs_stream_cli::swath::parse_args(rest).and_then(|(opts, out)| {
+            let summary = with_output(out, |w| dggs_stream_cli::swath::run(&opts, w))?;
+            Ok(summary.rows)
+        }),
         "copc" => dggs_stream_cli::copc::parse_args(rest).and_then(|(opts, out)| {
             let summary = with_output(out, |w| dggs_stream_cli::copc::run(&opts, w))?;
             dggs_stream_cli::warn_transform_failures(summary.stats.transform_failures);

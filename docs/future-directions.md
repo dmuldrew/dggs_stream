@@ -24,7 +24,7 @@ Most of what a new input needs is already independent of the input. After the sa
 
 * `BoundedBatches` reads GeoParquet lines and polygons in descending order of the row groups' north bounds (from the GeoParquet 1.1 bbox covering), checks that order as it reads, and bounds the unread batches by the northernmost latitude still to come, so `geometries_to_cells(..., stream=True)` completes cells as it goes.
 
-Still to do: compaction and partitioned output for points, and the **scanline** key, which will arrive with the first swath reader.
+Still to do: compaction and partitioned output for points. Swath scans use `EvictionKey::Scanline` through `SwathBatchReader`.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -33,7 +33,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Zarr & Kerchunk implemented; NetCDF/GRIB not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Available in core, Python and the CLI |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI `geometries`): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights`; not yet in DuckDB or SedonaDB |
-| Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
+| Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | 3D unit-sphere block bounds | Scanline index | Pixel-footprint `polygon` or `center` | **Implemented** (core, CLI, Python): scanline eviction, 4-corner antimeridian footprints, `qa_min`/bitmasks, `OverlapRule`, UTC composites |
 
 ### 1. Real-Time Feeds (AIS, GPS, IoT)
 
@@ -81,14 +81,12 @@ Canopy mode tracks ground elevation and canopy top in one pass. The reader repor
 
 ### 5. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
 
-**Why it fits:** the data still arrives in scanlines, and per-pixel latitude/longitude arrays give exact geolocation, so chunk bounds come from the coordinates themselves.
+**Why it fits:** the data arrives in scanlines with per-pixel latitude/longitude arrays and optional pixel corner bounds, so each scanline block's 3D footprint can be bounded before pixels are gridded.
 
-**New work:**
-* **Eviction by scanline, not latitude.** An orbit runs north, crosses near a pole and comes back south, so latitude is not monotone across a granule. Either split each granule into monotone segments at the turning latitude, or key cells by scanline block, the way Lesson 29 keys Albers cells by row.
-* **Footprints.** Sentinel-5P pixels are several kilometers across and come with corner coordinates; each pixel should be assigned by its footprint polygon, as `overlay` already does for regular pixels.
-* **Overlap.** MODIS/VIIRS bow-tie overlap and the overlap between orbits go through the existing `OverlapRule`.
-* **Quality masks.** A quality filter, such as Sentinel-5P's `qa_value` threshold, must be a first-class parameter.
-* **Composites.** Daily or monthly means per cell across orbits depend on the time-binned accumulators from the climate cubes.
+**Status (unreleased).** Implemented in `dggs-stream-core::swath`, `dggs-stream-cli swath`, and Python (`swath_to_cells`, `SwathCellsReader`):
+* **`EvictionKey::Scanline` & `SwathScanlineSource`:** Keys each `(bin, res, cell)` by the negated index of the last scanline block whose 3D unit-sphere AABB intersects the cell's bounding sphere. Polar-turning orbits (`60°N -> 88°N -> 60°N`) evict finished cells mid-orbit without assuming monotonic latitude.
+* **Footprints:** `footprint="polygon"` clips explicit 4-corner pixel bounds (or neighbor-synthesized quads respecting `detector_rows` scan breaks) against DGGS cells via `polygon_shares`, unwrapping longitudes continuously across ±180°, with `footprint_weight="area"` (area-weighted mean) or `"fraction"` (mass conservation).
+* **Overlap, quality & composites:** Enforces `OverlapRule::{Average, First, Cutline}` (with `view_zenith` / across-track nadir cutlines for MODIS/VIIRS bow-tie overlap), `QualityFilter` (`qa_min`, `qa_max`, `qa_mask_zero`, `qa_mask_one`, `nodata`), and UTC `CompositePeriod` (`hourly`, `daily`, `monthly`, fixed durations). See [worked example 7](worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) and [`examples/streaming/swath_sentinel5p_no2.py`](../examples/streaming/swath_sentinel5p_no2.py).
 
 ## Beyond New Inputs
 
@@ -109,7 +107,7 @@ Done since this list was first written: the point aggregation functions in DuckD
 
 1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
-3. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
+3. **Swaths.** Implemented in core, CLI and Python (unreleased) with `EvictionKey::Scanline`, 4-corner footprint clipping, quality masks, overlap rules, and UTC composites (`swath_to_cells`).
 
 ---
 

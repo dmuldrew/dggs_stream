@@ -15,6 +15,7 @@ mod partitions;
 mod points;
 mod scalars;
 mod stays;
+mod swath;
 mod v2;
 mod zarr;
 
@@ -30,6 +31,7 @@ pub use partitions::*;
 pub use points::*;
 pub use scalars::*;
 pub use stays::*;
+pub use swath::*;
 pub use v2::*;
 pub use zarr::*;
 
