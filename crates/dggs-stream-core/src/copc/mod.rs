@@ -307,6 +307,16 @@ fn scan_copc_with_transformer(
         }
     }
 
+    let (min_z, max_z) = (config.filter.min_z, config.filter.max_z);
+    if min_z.is_some_and(|z| !z.is_finite())
+        || max_z.is_some_and(|z| !z.is_finite())
+        || matches!((min_z, max_z), (Some(lo), Some(hi)) if lo > hi)
+    {
+        return Err(DggsStreamError::InvalidParameter(
+            "elevation bounds must be finite with min_z <= max_z".into(),
+        ));
+    }
+
     let cap = effective_max_depth(
         meta.copc_info.as_ref(),
         config.max_depth,

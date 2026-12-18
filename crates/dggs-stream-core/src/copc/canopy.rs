@@ -458,10 +458,17 @@ impl CanopyAggregator {
 
     fn emit_completed(&mut self, projection: Option<&[usize]>) -> Result<Option<RecordBatch>> {
         let mut done = std::mem::take(&mut self.cells.done);
-        done.sort_unstable_by_key(|&(bin, slot, cell, _)| (bin, slot, cell));
         let schema = Arc::new(self.output_schema(projection)?);
-
         let n = done.len();
+        // With no columns the row count cannot be inferred from an array.
+        if schema.fields.is_empty() {
+            return Ok(Some(RecordBatch {
+                schema,
+                columns: Vec::new(),
+                num_rows: n,
+            }));
+        }
+        done.sort_unstable_by_key(|&(bin, slot, cell, _)| (bin, slot, cell));
         let mut cell_ids = Vec::with_capacity(n);
         let mut res_col = Vec::with_capacity(n);
         let mut pt_cnt = Vec::with_capacity(n);
@@ -599,17 +606,24 @@ impl CanopyAggregator {
         let cols = match projection {
             None => all_cols.into_iter().collect(),
             Some(indices) => {
-                let mut opts: Vec<Option<ColumnArray>> = all_cols.into_iter().map(Some).collect();
+                // output_schema validated the indices. Move each array on its
+                // last use and only clone columns requested more than once.
+                let mut remaining = all_cols.each_ref().map(|_| 0usize);
+                for &i in indices {
+                    remaining[i] += 1;
+                }
+                let mut arrays = all_cols.map(Some);
                 indices
                     .iter()
                     .map(|&i| {
-                        opts.get_mut(i).and_then(Option::take).ok_or_else(|| {
-                            DggsStreamError::InvalidParameter(format!(
-                                "duplicate or out-of-bounds projected column index {i}"
-                            ))
-                        })
+                        remaining[i] -= 1;
+                        if remaining[i] == 0 {
+                            arrays[i].take().unwrap()
+                        } else {
+                            arrays[i].as_ref().unwrap().clone()
+                        }
                     })
-                    .collect::<Result<Vec<_>>>()?
+                    .collect()
             }
         };
 

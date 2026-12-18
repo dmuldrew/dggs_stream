@@ -267,6 +267,11 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Option<String>)> {
                 kind.unwrap_or(PointKind::Continuous),
             )
         } else {
+            if ground_classes.is_some() || canopy_classes.is_some() || canopy_quantile.is_some() {
+                return Err(invalid(
+                    "--ground-classes, --canopy-classes and --canopy-quantile require --mode canopy",
+                ));
+            }
             let attr = CopcAttribute::parse(&mode_name).ok_or_else(|| {
                 invalid(format!(
                     "--mode expects z, intensity, classification, return-number, number-of-returns, \
@@ -331,7 +336,13 @@ pub fn run(opts: &Options, writer: &mut dyn Write) -> Result<Summary> {
     cfg.bbox = opts.bbox;
     cfg.max_depth = opts.max_depth;
     cfg.target_spacing = opts.target_spacing;
-    cfg.aggregation_budget_bytes = opts.budget_mb.and_then(|mb| mb.checked_mul(1024 * 1024));
+    cfg.aggregation_budget_bytes = opts
+        .budget_mb
+        .map(|mb| {
+            mb.checked_mul(1024 * 1024)
+                .ok_or_else(|| invalid("aggregation budget exceeds addressable memory"))
+        })
+        .transpose()?;
     cfg.columns = opts.columns.clone();
 
     let mut reader = scan_copc(&opts.input, cfg, None)?;
@@ -476,6 +487,45 @@ mod tests {
         tmp.write_all(&buf).unwrap();
         tmp.flush().unwrap();
         tmp
+    }
+
+    #[test]
+    fn reject_ignored_or_invalid_scan_options() {
+        for (flag, value) in [
+            ("--ground-classes", "2"),
+            ("--canopy-classes", "5"),
+            ("--canopy-quantile", "0.95"),
+        ] {
+            let err = parse_args(&[
+                "file.laz".into(),
+                "-r".into(),
+                "7".into(),
+                flag.into(),
+                value.into(),
+            ])
+            .unwrap_err();
+            assert!(err.to_string().contains("--mode canopy"));
+        }
+        let tmp = write_sample_copc();
+        let (mut opts, _) =
+            parse_args(&[tmp.path().display().to_string(), "-r".into(), "7".into()]).unwrap();
+        opts.budget_mb = Some(usize::MAX);
+        assert!(run(&opts, &mut Vec::new())
+            .unwrap_err()
+            .to_string()
+            .contains("budget"));
+        opts.budget_mb = None;
+        for bounds in [
+            (Some(f64::NAN), None),
+            (Some(10.), Some(5.)),
+            (None, Some(f64::INFINITY)),
+        ] {
+            (opts.filter.min_z, opts.filter.max_z) = bounds;
+            assert!(run(&opts, &mut Vec::new())
+                .unwrap_err()
+                .to_string()
+                .contains("min_z"));
+        }
     }
 
     #[test]

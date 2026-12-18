@@ -171,11 +171,13 @@ class CopcCellsReader:
         `schema.metadata`."""
         import pyarrow as pa  # type: ignore
 
-        table = pa.Table.from_batches(list(self), schema=self._schema)
-        metadata = dict(table.schema.metadata or {})
+        # Final telemetry is available after consuming the stream. Apply it
+        # at construction because replace_schema_metadata loses zero-column rows.
+        batches = list(self)
+        metadata = dict(self._schema.metadata or {})
         for k, v in self.stats.items():
             metadata[str(k).encode("utf-8")] = str(v).encode("utf-8")
-        return table.replace_schema_metadata(metadata)
+        return pa.Table.from_batches(batches, schema=self._schema.with_metadata(metadata))
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         import pyarrow as pa  # type: ignore

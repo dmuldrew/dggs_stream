@@ -170,3 +170,23 @@ def test_plain_las_fallback_and_errors(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="unknown grid"):
         dggs_stream.scan_copc(str(las_path), 7, grid="bad_grid")
+
+
+@pytest.mark.parametrize("mode", ["z", "classification", "canopy"])
+def test_empty_projection_retains_cell_count(mode: str) -> None:
+    path = str(SAMPLE_COPC)
+    expected = dggs_stream.scan_copc(path, 7, mode=mode).num_rows
+    assert expected > 0
+    table = dggs_stream.scan_copc(path, 7, mode=mode, columns=[])
+    assert table.num_columns == 0
+    assert table.num_rows == expected
+    assert table.schema.metadata[b"nodes_read"] == b"5"
+    with dggs_stream.scan_copc(path, 7, mode=mode, columns=[], stream=True) as reader:
+        assert sum(batch.num_rows for batch in reader) == expected
+
+
+def test_canopy_repeated_projection() -> None:
+    columns = ["canopy_top", "point_count", "canopy_top"]
+    table = dggs_stream.scan_copc(str(SAMPLE_COPC), 7, mode="canopy", columns=columns)
+    assert table.column_names == columns
+    assert table.column(0).equals(table.column(2))
