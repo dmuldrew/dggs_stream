@@ -75,16 +75,16 @@ See [Engines](#engines) for what each one supports.
 
 ## 📖 Table of Contents
 
+**New here?** [Getting Started](docs/getting-started.md) takes you from the sample raster in
+this repository to cells, a SQL join and a web map in about fifteen minutes.
+
 - [Motivation & Project Goals](#motivation--project-goals)
   - [Choosing a grid](#choosing-a-grid)
 - [How It Works](#how-it-works)
 - [Engines](#engines)
 - [Beyond Rasters](#beyond-rasters)
-- [Core Engineering Architecture](#core-engineering-architecture)
-- [Architecture Diagram](#architecture-diagram)
-- [Core Dependencies](#core-dependencies--architectural-contributions)
 - [Troubleshooting & Common Pitfalls](#troubleshooting--common-pitfalls)
-- [Building & Testing Locally](#building--testing-locally)
+- [Building from Source](#building-from-source)
 - [Deep Dives](#-deep-dives)
 - [Future Directions](#future-directions)
 - [License](#license)
@@ -345,8 +345,8 @@ dggs_stream reads a raster like a document scanner: one strip at a time, from no
   ground area and counting class areas. Every option is listed in
   [Scan Options](docs/scan-options.md).
 
-See [Core Engineering Architecture](#core-engineering-architecture) for how each step is
-implemented.
+[Core Engineering Architecture](docs/engineering.md) explains how each step is implemented,
+with a [diagram of the data flow](docs/engineering.md#how-data-flows).
 
 ---
 
@@ -392,18 +392,24 @@ engine. Each engine's own page covers installing, recipes and troubleshooting.
 
 ### Quick Start
 
-Each tool below turns an elevation file, `dem.tif`, into H3 resolution-8 cells with the mean
-elevation and pixel count of each. Pick the tool you already use; [Engines](#engines) says how to
-install it.
+Every snippet below runs on a sample that comes with the repository:
+[`examples/sample-data/kauai_dem.tif`](examples/sample-data/kauai_dem.tif), a 190 KB elevation
+map of Kauai with 90 m pixels. Each one turns it into H3 resolution-8 cells (about 0.7 km² each)
+with the mean elevation and pixel count of each. Run them from the repository's top folder, or
+[download the file](https://github.com/dmuldrew/dggs_stream/raw/main/examples/sample-data/kauai_dem.tif)
+first. Pick the tool you already use; [Engines](#engines) says how to install it, and
+[Getting Started](docs/getting-started.md) walks through a whole first session, from the sample
+to a web map.
 
 **DuckDB**
 
 ```sql
-LOAD 'target/release/libdggs_stream.dylib'; -- or INSTALL from a release, see the DuckDB deep dive
+-- Start DuckDB with `duckdb -unsigned`; the DuckDB page covers INSTALL from a release
+LOAD '/path/to/dggs_stream.duckdb_extension';
 
 -- Mean elevation of each cell
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolution := 8)
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 8)
 LIMIT 5;
 
 -- A land cover map on S2 cells: each cell's main class and the share of every class
@@ -411,7 +417,7 @@ SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', k
 
 -- Let it pick the resolution: 'auto' is about pixel-sized cells, 'auto-3' three levels bigger
 SELECT h3_hex, mean, count
-FROM raster_to_cells('dem.tif', resolutions := 'auto-3');
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolutions := 'auto-3');
 
 -- The cells that cover each polygon
 SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
@@ -431,7 +437,7 @@ import polars as pl
 import dggs_stream
 
 # Mean elevation of each cell with more than 10 pixels
-df = (dggs_stream.scan_raster("dem.tif", 8)
+df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
         .filter(pl.col("count") > 10)
         .select("h3_hex", "mean", "count")
         .collect())
@@ -449,20 +455,20 @@ pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, trans
 
 ```sql
 CREATE EXTENSION dggs_stream;
-SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/data/dem.tif', 8) LIMIT 5;
+SELECT h3_hex, mean, count FROM h3_raster_continuous_aggregate('/path/to/kauai_dem.tif', 8) LIMIT 5;
 ```
 
 **Command line**
 
 ```bash
 # The first 5 cells, as JSON lines
-dggs-stream-cli jsonl dem.tif -r 8 --columns h3_hex,mean,count --limit 5
+dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif -r 8 --columns h3_hex,mean,count --limit 5
 # Two resolutions, saved as Parquet
-dggs-stream-cli parquet dem.tif -r 7,8 -o dem_h3.parquet
+dggs-stream-cli parquet examples/sample-data/kauai_dem.tif -r 7,8 -o kauai_h3.parquet
 # Polygons from a GeoJSON file, as S2 cells
 dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
 # HEALPix cells at a resolution picked for you (the choice is printed)
-dggs-stream-cli jsonl dem.tif --grid healpix -r auto
+dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto
 ```
 
 **Apache DataFusion / SedonaDB**
@@ -470,7 +476,7 @@ dggs-stream-cli jsonl dem.tif --grid healpix -r auto
 ```rust
 let ctx = sedona::context::SedonaContext::new_local_interactive().await?;
 dggs_stream_sedona::register_all(&ctx.ctx); // or a plain datafusion SessionContext
-ctx.sql("SELECT h3_index, mean FROM h3_raster_continuous_aggregate('dem.tif', 8) WHERE count >= 10")
+ctx.sql("SELECT h3_index, mean FROM h3_raster_continuous_aggregate('examples/sample-data/kauai_dem.tif', 8) WHERE count >= 10")
     .await?
     .show()
     .await?;
@@ -483,7 +489,7 @@ use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
 use dggs_stream_core::columnar::ContinuousBatchReader;
 use dggs_stream_core::raster::mosaic::resolve_raster_sources;
 
-let paths = resolve_raster_sources("dem.tif")?;
+let paths = resolve_raster_sources("examples/sample-data/kauai_dem.tif")?;
 let reader = ContinuousBatchReader::open(&paths, &MultiResolutionConfig::new(vec![8]), None, 2048, None)?;
 ```
 
@@ -633,119 +639,6 @@ has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_sha
 
 ---
 
-## Core Engineering Architecture
-
-Every engine runs the same core, and seven design choices keep it fast and its memory small.
-[Engineering](docs/engineering.md) explains each one in full.
-
-| # | Idea | What it does |
-| :---: | :--- | :--- |
-| 1 | **Finish cells as the scan passes them** (scan-line horizon eviction) | The file is read from north to south. Once no unread part can reach a cell, the cell is sent on and its memory freed; past the budget, open cells spill to disk |
-| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighboring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
-| 3 | **Skip what is outside the area** (bounding-box pruning) | Parts of the file outside a requested bounding box are never read or decompressed, for projections with certified bounds ([which ones](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
-| 4 | **Use every core** (work-stealing parallelism) | Chunks are spread over all CPU cores in every engine and merged back in order ([measurements](docs/worker-scaling.md)); DuckDB also sends rows from every thread |
-| 5 | **Read ahead within a budget** (bounded prefetch and decode) | Local files are memory-mapped, and chunks are decompressed in parallel ahead of the scan into recycled buffers, within `decode_budget_bytes` |
-| 6 | **Fewer cloud requests** (coalesced range reads) | Neighboring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
-| 7 | **Exact projections, fast** (CRS fast paths) | Every pixel is converted at its true position; common projections (none, Web Mercator, Albers) use exact formulas that skip PROJ and give the bounds that ideas 1 and 3 rely on |
-
-The same ideas now cover points, lines and polygons. Every input is read through one
-`ChunkSource` interface, which hands out chunks along with a bound on everything still unread:
-a latitude for raster tiles, sorted point files and GeoParquet shapes, or an event time for live
-feeds. That bound is what tells the core a cell is finished.
-
-> 📖 **Each idea in depth:** [docs/engineering.md](docs/engineering.md)  
-> 🗺️ **Where each lives in the code:** [docs/module-architecture.md](docs/module-architecture.md)
-
----
-
-## Architecture Diagram
-
-How data flows from the inputs, through the core, to each engine:
-
-```mermaid
-flowchart TD
-    subgraph INPUTS ["Inputs"]
-        RASTER[("Rasters: GeoTIFF / COG<br/>local file, HTTP(S) or S3")]
-        POINTS[("Points: Parquet, NDJSON<br/>or a live feed")]
-        SHAPES[("Lines and polygons<br/>GeoParquet / WKB")]
-    end
-
-    subgraph READ ["Raster reading"]
-        PREFETCH["Memory-mapped files and coalesced cloud reads,<br/>decoded in parallel ahead of the scan<br/>(recycled buffers, decode_budget_bytes)"]
-    end
-
-    subgraph SOURCES ["ChunkSource: chunks plus a bound on what is still unread"]
-        RC["RasterChunks<br/>assign_centers"]
-        TB["TransferBlocks<br/>interpolate / overlay"]
-        PB["PointBatches<br/>sorted north to south"]
-        ET["EventTimeBatches<br/>live feed, watermark"]
-        BB["BoundedBatches<br/>GeoParquet bbox order"]
-    end
-
-    RASTER --> PREFETCH
-    PREFETCH --> RC
-    PREFETCH --> TB
-    POINTS --> PB
-    POINTS --> ET
-    SHAPES --> BB
-
-    subgraph CORE ["dggs-stream-core"]
-        KERNEL["Pixel kernel: exact CRS transform,<br/>cell lookup on H3 / A5 / S2 / HEALPix,<br/>runs of equal cells added in registers"]
-        TRANSFER["TransferStream: interpolation or<br/>area-weighted pixel overlap,<br/>cells open across block edges"]
-        SHARES["Shares: each point, line or polygon<br/>split over its cells"]
-        STORE["Open cells in hash maps,<br/>within the aggregation budget"]
-        SPILL[("Spill runs on disk,<br/>merged at the end")]
-        HORIZON{"Has the unread bound<br/>passed the cell?"}
-        RC --> KERNEL --> STORE
-        PB --> SHARES
-        ET --> SHARES
-        BB --> SHARES
-        SHARES --> STORE
-        STORE <-->|"over budget"| SPILL
-        STORE --> HORIZON
-        TB --> TRANSFER --> HORIZON
-        HORIZON -- "not yet" --> KEEP["Stays open"]
-    end
-
-    subgraph OUTPUT ["Outputs"]
-        DONE["Finished cells"]
-        BATCH["Rows and batches: DuckDB DataChunk, Arrow RecordBatch,<br/>PostgreSQL rows, NDJSON, Arrow IPC"]
-        FILES["Files: GeoParquet 1.1, PMTiles v3"]
-        DONE --> BATCH
-        DONE --> FILES
-    end
-    HORIZON -- "yes" --> DONE
-
-    ENGINES["Engines: DuckDB · Python, Polars and Spark ·<br/>DataFusion and SedonaDB · PostgreSQL · command line"]
-    BATCH --> ENGINES
-```
-
-> 🗺️ **Looking for a specific file?** [Source Module Architecture](docs/module-architecture.md)
-> describes every file in the workspace.
-
----
-
-## Core Dependencies & Architectural Contributions
-
-Version requirements live in [Cargo.toml](Cargo.toml); resolved versions live in [Cargo.lock](Cargo.lock).
-
-| Dependency | Purpose | Contribution |
-| :--- | :--- | :--- |
-| [`h3o`](https://crates.io/crates/h3o) | Pure-Rust H3 Engine | 100% Rust H3 DGGS — no C/C++ FFI overhead |
-| [`memmap2`](https://crates.io/crates/memmap2) | Virtual Memory I/O | Zero-copy GeoTIFF mapping with sequential readahead |
-| [`crossbeam-deque`](https://crates.io/crates/crossbeam-deque) | Lock-Free Buffer Pool | Concurrent work-stealing buffer recycling |
-| [`libdeflater`](https://crates.io/crates/libdeflater) | SIMD Deflate | Hardware-accelerated decompression (AVX-512, NEON) |
-| [`weezl`](https://crates.io/crates/weezl) | LZW Decoder | Fast streaming LZW for legacy GeoTIFFs |
-| [`parquet`](https://crates.io/crates/parquet) | GeoParquet Engine | Streaming row-group writer with OGC GeoParquet 1.1 |
-| [`tiff`](https://crates.io/crates/tiff) | GeoTIFF Decoder | Baseline TIFF, tiled TIFF, and BigTIFF support |
-| [`proj4rs`](https://crates.io/crates/proj4rs) | Geodetic Reprojection | Pure-Rust PROJ.4 (UTM, Lambert, Albers → WGS84) |
-| [`rustc-hash`](https://crates.io/crates/rustc-hash) | Fast Hasher | Maintained Fx hashing for numeric H3 cell keys (not a cryptographic hasher) |
-| [`rayon`](https://crates.io/crates/rayon) | Work-Stealing Parallelism | Lock-free data parallelism across CPU cores |
-| [`flate2`](https://crates.io/crates/flate2) | Tile Compression | Gzip for MVT payloads and PMTiles directories |
-| [`thiserror`](https://crates.io/crates/thiserror) & [`serde`](https://crates.io/crates/serde) | Error & Serialization | Typed error propagation and JSON formatting |
-
----
-
 ## Troubleshooting & Common Pitfalls
 
 Decoded TIFF chunks with invalid dimensions, overflowed layouts, or truncated source/destination
@@ -818,81 +711,15 @@ dggs_stream uses `memmap2` for virtual memory mapping. Ensure container runtimes
 
 ---
 
-## Building & Testing Locally
-
-### Prerequisites
-- [Rust](https://rustup.rs/) (Edition 2021+, stable toolchain)
-- Optional, for the engine tests that use them: [DuckDB CLI](https://duckdb.org/) 1.2.0+ on `PATH`, `python3` (with Polars/PyArrow for the Python tests), Docker (real PostgreSQL servers)
-
-### Build
-```bash
-cargo build --release
-```
-Outputs: `target/release/libdggs_stream.dylib` (macOS) / `.so` (Linux) / `.dll` (Windows) — the DuckDB extension — and the `dggs-stream` CLI (`dggs-stream-cli` when built from its own crate).
-
-To build the packaged `build/release/dggs_stream.duckdb_extension` the way the DuckDB community-extensions CI does, run `git submodule update --init && make configure && make release` ([Community Extension Build](docs/engines/duckdb.md#community-extension-build)).
-
-To package, sign and verify the extension yourself, use the `package_extension` binary:
+## Building from Source
 
 ```bash
-# Append the 534-byte DuckDB metadata footer (unsigned; load with allow_unsigned_extensions)
-cargo run --release --bin package_extension -- \
-    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension
-
-# Sign with an RSA-2048 key (-k, or DUCKDB_EXTENSION_SIGNING_KEY), write DuckDB 2.0's
-# .well-known/duckdb-extension-repo.json (-m) for CREATE EXTENSION REPOSITORY, and verify
-cargo run --release --bin package_extension -- \
-    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension \
-    -k signing_key.pem -m dist/.well-known/duckdb-extension-repo.json \
-    --verify target/release/dggs_stream.duckdb_extension
+cargo build --release                      # the DuckDB extension and the command line
+cargo build --release -p dggs-stream-cli   # the command line on its own
 ```
 
-`--help` lists every flag (`--gzip`, `--public-key`, `--platform`, `--print-platform`, …); the DuckDB deep dive covers the [signing scheme](docs/engines/duckdb.md#build-package-load) and the [trusted-repository workflow](docs/engines/duckdb.md#option-b-install-via-custom-repository).
-
-Other workspace members build individually:
-
-```bash
-cargo build --release -p dggs-stream-cli                         # dggs-stream-cli executable
-cargo build --release -p dggs-stream-python                      # libdggs_stream_python (Python ctypes library)
-cargo build --release -p dggs-stream-pg --features pg-extension  # PostgreSQL module (needs pg_config or DGGS_STREAM_PG_MAJOR)
-```
-
-| Crate | Path |
-| :--- | :--- |
-| `dggs-stream-core` | [`crates/dggs-stream-core`](crates/dggs-stream-core) |
-| `dggs-stream-duckdb` | [`crates/dggs-stream-duckdb`](crates/dggs-stream-duckdb) |
-| `dggs-stream-sedona` | [`crates/dggs-stream-sedona`](crates/dggs-stream-sedona) (standalone workspace; Python bindings in `python/`) |
-| `dggs-stream-python` | [`crates/dggs-stream-python`](crates/dggs-stream-python) |
-| `dggs-stream-pg` | [`crates/dggs-stream-pg`](crates/dggs-stream-pg) |
-| `dggs-stream-cli` | [`crates/dggs-stream-cli`](crates/dggs-stream-cli) |
-
-### Test
-
-See [Test Coverage](docs/testing.md) for what each suite checks and which tests are gated.
-
-```bash
-cargo test --release --workspace
-
-# Cross-engine parity (core, CLI, DataFusion, Python, PostgreSQL in-process, DuckDB if on PATH)
-cargo test -p dggs_stream --test it multi_engine_e2e
-
-# Real PostgreSQL servers in Docker (DGGS_STREAM_PG_VERSIONS=14,16,18 to pick majors)
-cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture
-
-# Python package against the locally built library
-cargo build -p dggs-stream-python --lib && python -m pytest crates/dggs-stream-python/tests/pytest
-
-# Or in Docker
-docker run --rm -v "$(pwd)":/build -w /build rust:bookworm cargo test --release --workspace
-```
-
-### Profilers & Examples
-```bash
-cargo run --release --example benchmark_scaling
-cargo run --release -p dggs-stream-core --example worker_scaling -- --quick  # kernel vs. serial-merge time per worker count
-cargo run --release --example raster_to_pmtiles -- --input data/sample_sf.tif --output data/sample_sf.pmtiles
-cargo run --release --example benchmark_grids -- --h3-res 8,10 --runs 3  # time and peak RSS per grid (Hawaii rasters in data/)
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the other engines, packaging and signing the DuckDB
+extension, the test suites and the benchmarks.
 
 ---
 
@@ -903,6 +730,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 
 | Document | What It Covers |
 | :--- | :--- |
+| [Getting Started](docs/getting-started.md) | A first session from start to finish: the sample raster, choosing a cell size, SQL, joining cells to a table and a web map |
 | [Grids](docs/grids.md) | H3, A5, S2 and HEALPix: resolutions, cell ids per engine, `GridSpec`, `auto` resolution, poles, polygon fill |
 | [Scan Options](docs/scan-options.md) | Transfer modes (`assign_centers`, `interpolate`, `overlay`), histograms, NoData policy, rounding, runtime profile, and each engine's names for them (DuckDB and Python share theirs) |
 | [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, and throughput |

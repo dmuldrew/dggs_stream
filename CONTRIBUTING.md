@@ -6,8 +6,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 
 ### Prerequisites
 - [Rust](https://rustup.rs/) (Edition 2021+, stable toolchain)
-- [DuckDB CLI](https://duckdb.org/) (Version 1.0.0+)
-- [Docker](https://www.docker.com/) (optional, for container testing)
+- Optional, for the engine tests that use them: [DuckDB CLI](https://duckdb.org/) 1.2.0+ on `PATH`, `python3` (with Polars/PyArrow for the Python tests), [Docker](https://www.docker.com/) (real PostgreSQL servers and container testing)
 
 ### Build & Test
 ```bash
@@ -23,7 +22,8 @@ cargo test -p dggs-stream-core
 # One module of a crate's integration binary (tests/it/<module>.rs)
 cargo test -p dggs-stream-core --test it pmtiles
 
-# Cross-engine parity and the Docker-based PostgreSQL test (root crate)
+# Cross-engine parity (core, CLI, DataFusion, Python, PostgreSQL in-process, DuckDB if on PATH)
+# and real PostgreSQL servers in Docker (DGGS_STREAM_PG_VERSIONS=14,16,18 to pick majors)
 cargo test -p dggs_stream --test it multi_engine_e2e
 cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture
 
@@ -32,6 +32,60 @@ cargo test --workspace -- --nocapture
 
 # Lint every Python file (rules in ruff.toml; CI pins the version)
 pipx run ruff==0.17.4 check .
+```
+
+See [Test Coverage](docs/testing.md) for what each suite checks and which tests are gated.
+The Python package's tests run against the locally built library:
+
+```bash
+cargo build -p dggs-stream-python --lib && python -m pytest crates/dggs-stream-python/tests/pytest
+```
+
+### Build outputs and packaging
+`cargo build --release` writes `target/release/libdggs_stream.dylib` (macOS) / `.so` (Linux) / `.dll` (Windows), the DuckDB extension, and the `dggs-stream` CLI (`dggs-stream-cli` when built from its own crate).
+
+To build the packaged `build/release/dggs_stream.duckdb_extension` the way the DuckDB community-extensions CI does, run `git submodule update --init && make configure && make release` ([Community Extension Build](docs/engines/duckdb.md#community-extension-build)).
+
+To package, sign and verify the extension yourself, use the `package_extension` binary:
+
+```bash
+# Append the 534-byte DuckDB metadata footer (unsigned; load with allow_unsigned_extensions)
+cargo run --release --bin package_extension -- \
+    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension
+
+# Sign with an RSA-2048 key (-k, or DUCKDB_EXTENSION_SIGNING_KEY), write DuckDB 2.0's
+# .well-known/duckdb-extension-repo.json (-m) for CREATE EXTENSION REPOSITORY, and verify
+cargo run --release --bin package_extension -- \
+    -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension \
+    -k signing_key.pem -m dist/.well-known/duckdb-extension-repo.json \
+    --verify target/release/dggs_stream.duckdb_extension
+```
+
+`--help` lists every flag (`--gzip`, `--public-key`, `--platform`, `--print-platform`, …); the DuckDB deep dive covers the [signing scheme](docs/engines/duckdb.md#build-package-load) and the [trusted-repository workflow](docs/engines/duckdb.md#option-b-install-via-custom-repository).
+
+Other workspace members build individually:
+
+```bash
+cargo build --release -p dggs-stream-cli                         # dggs-stream-cli executable
+cargo build --release -p dggs-stream-python                      # libdggs_stream_python (Python ctypes library)
+cargo build --release -p dggs-stream-pg --features pg-extension  # PostgreSQL module (needs pg_config or DGGS_STREAM_PG_MAJOR)
+```
+
+| Crate | Path |
+| :--- | :--- |
+| `dggs-stream-core` | [`crates/dggs-stream-core`](crates/dggs-stream-core) |
+| `dggs-stream-duckdb` | [`crates/dggs-stream-duckdb`](crates/dggs-stream-duckdb) |
+| `dggs-stream-sedona` | [`crates/dggs-stream-sedona`](crates/dggs-stream-sedona) (standalone workspace; Python bindings in `python/`) |
+| `dggs-stream-python` | [`crates/dggs-stream-python`](crates/dggs-stream-python) |
+| `dggs-stream-pg` | [`crates/dggs-stream-pg`](crates/dggs-stream-pg) |
+| `dggs-stream-cli` | [`crates/dggs-stream-cli`](crates/dggs-stream-cli) |
+
+### Profilers & Examples
+```bash
+cargo run --release --example benchmark_scaling
+cargo run --release -p dggs-stream-core --example worker_scaling -- --quick  # kernel vs. serial-merge time per worker count
+cargo run --release --example raster_to_pmtiles -- --input data/sample_sf.tif --output data/sample_sf.pmtiles
+cargo run --release --example benchmark_grids -- --h3-res 8,10 --runs 3  # time and peak RSS per grid (Hawaii rasters in data/)
 ```
 
 ### Docker

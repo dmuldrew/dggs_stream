@@ -31,6 +31,8 @@ sample_sf.tif
 # ...except the viewer's browser test and its small committed fixture
 !pmtiles_viewer/debug/
 !pmtiles_viewer/debug/fixtures/*.pmtiles
+# ...and the small sample raster used by the Quick Start and Getting Started guide
+!examples/sample-data/*.tif
 
 # Python & viewer caches
 __pycache__/

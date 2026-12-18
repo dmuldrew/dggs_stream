@@ -21,6 +21,75 @@ dggs_stream's throughput and memory profile come from seven principles:
 
 Pixel coordinate handling, mosaic overlap rules, and the GeoParquet exporter are covered under [Correctness and Output Design](#correctness-and-output-design).
 
+## How data flows
+
+The same ideas now cover points, lines and polygons. Every input is read through one
+`ChunkSource` interface, which hands out chunks along with a bound on everything still unread:
+a latitude for raster tiles, sorted point files and GeoParquet shapes, or an event time for live
+feeds. That bound is what tells the core a cell is finished.
+
+How data flows from the inputs, through the core, to each engine:
+
+```mermaid
+flowchart TD
+    subgraph INPUTS ["Inputs"]
+        RASTER[("Rasters: GeoTIFF / COG<br/>local file, HTTP(S) or S3")]
+        POINTS[("Points: Parquet, NDJSON<br/>or a live feed")]
+        SHAPES[("Lines and polygons<br/>GeoParquet / WKB")]
+    end
+
+    subgraph READ ["Raster reading"]
+        PREFETCH["Memory-mapped files and coalesced cloud reads,<br/>decoded in parallel ahead of the scan<br/>(recycled buffers, decode_budget_bytes)"]
+    end
+
+    subgraph SOURCES ["ChunkSource: chunks plus a bound on what is still unread"]
+        RC["RasterChunks<br/>assign_centers"]
+        TB["TransferBlocks<br/>interpolate / overlay"]
+        PB["PointBatches<br/>sorted north to south"]
+        ET["EventTimeBatches<br/>live feed, watermark"]
+        BB["BoundedBatches<br/>GeoParquet bbox order"]
+    end
+
+    RASTER --> PREFETCH
+    PREFETCH --> RC
+    PREFETCH --> TB
+    POINTS --> PB
+    POINTS --> ET
+    SHAPES --> BB
+
+    subgraph CORE ["dggs-stream-core"]
+        KERNEL["Pixel kernel: exact CRS transform,<br/>cell lookup on H3 / A5 / S2 / HEALPix,<br/>runs of equal cells added in registers"]
+        TRANSFER["TransferStream: interpolation or<br/>area-weighted pixel overlap,<br/>cells open across block edges"]
+        SHARES["Shares: each point, line or polygon<br/>split over its cells"]
+        STORE["Open cells in hash maps,<br/>within the aggregation budget"]
+        SPILL[("Spill runs on disk,<br/>merged at the end")]
+        HORIZON{"Has the unread bound<br/>passed the cell?"}
+        RC --> KERNEL --> STORE
+        PB --> SHARES
+        ET --> SHARES
+        BB --> SHARES
+        SHARES --> STORE
+        STORE <-->|"over budget"| SPILL
+        STORE --> HORIZON
+        TB --> TRANSFER --> HORIZON
+        HORIZON -- "not yet" --> KEEP["Stays open"]
+    end
+
+    subgraph OUTPUT ["Outputs"]
+        DONE["Finished cells"]
+        BATCH["Rows and batches: DuckDB DataChunk, Arrow RecordBatch,<br/>PostgreSQL rows, NDJSON, Arrow IPC"]
+        FILES["Files: GeoParquet 1.1, PMTiles v3"]
+        DONE --> BATCH
+        DONE --> FILES
+    end
+    HORIZON -- "yes" --> DONE
+
+    ENGINES["Engines: DuckDB · Python, Polars and Spark ·<br/>DataFusion and SedonaDB · PostgreSQL · command line"]
+    BATCH --> ENGINES
+```
+
+Where each part lives in the code: [Source Module Architecture](module-architecture.md).
+
 ## 1. Southernmost Scan-Line Horizon Eviction
 
 ![Left: north-up WGS84 scan moving south across chunks 0 to 7, with cells strictly north of the scan horizon (Lat_south > Lat_horizon) evicted in emerald, the one-cell frontier straddling the horizon retained in amber, and unread chunks below. Right: real EPSG:5070 CONUS Albers equal-area conic parallels curving across a horizontal raster row whose ends sit 3.0° further south than its 43.2°N center; under a latitude rule east and west edge cells stay trapped for ~11,255 rows (at 30 m) and spill, whereas row-space eviction (eviction_space) seals every cell above the horizontal row horizon immediately.](../assets/horizon_eviction.svg)
