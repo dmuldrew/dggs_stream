@@ -18,6 +18,7 @@ impl GeoTiffStreamReader {
                 Decoder::new(HttpRangeReader::new(remote.clone()))?,
                 max_area_ratio,
             )?,
+            RasterSource::External(_) => return Ok(self.image_index),
         };
         if let Some((index, metadata, layout, info)) = selected {
             self.image_index = index;

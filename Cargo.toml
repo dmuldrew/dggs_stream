@@ -51,6 +51,7 @@ rustc-hash = "2.1.1"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+bzip2 = "0.6"
 flate2 = "1.0"
 libdeflater = "1.23"
 parquet = { version = "60", default-features = false, features = ["flate2-rust_backend", "snap", "zstd", "lz4", "brotli"] }
@@ -59,6 +60,7 @@ ureq = { version = "3.5.1", default-features = false, features = ["rustls", "gzi
 url = "2.5"
 weezl = "0.2"
 zstd = { version = "0.14", default-features = false }
+zarrs = { version = "0.23", default-features = false, features = ["sharding", "blosc", "gzip", "zlib", "zstd", "bz2", "crc32c", "transpose", "bitround", "fletcher32", "adler32"] }
 libc = "0.2"
 crossbeam-deque = "0.8"
 laz = "0.14"

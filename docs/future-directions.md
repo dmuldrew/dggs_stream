@@ -30,7 +30,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
 | Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python, Spark Structured Streaming; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
-| Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Strong fit, not started |
+| Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Zarr & Kerchunk implemented; NetCDF/GRIB not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Available in core, Python and the CLI |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI `geometries`): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights`; not yet in DuckDB or SedonaDB |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
@@ -54,15 +54,9 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 ### 2. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
 
-**Why it fits:** Zarr and NetCDF metadata give every chunk's extent before any data is read, which is what pruning and eviction need. Regular latitude/longitude grids take the identity fast path. Rotated-pole grids (common in regional climate models such as CORDEX) use PROJ's `ob_tran`; supporting them means confirming the CRS path (`proj4rs`) handles it and adding correctness and eviction tests of their own.
+**Implemented for Zarr & Kerchunk:** `zarrs`-backed Zarr v2/v3 (including `sharding_indexed`, Blosc, Zstd, gzip/zlib, `bz2`, `crc32c`, `bitround`, `fixedscaleoffset`, transpose) and Kerchunk v1 ingestion (`scan_zarr`, `zarr_info`, `ZarrCellsReader`, `dggs-stream-cli zarr`), reusing `GeoTiffStreamReader` via `ExternalChunkSource`, all transfer modes (`auto`, `assign_centers`, `interpolate`, `overlay`, `mass_preserve`), `auto` resolution, ellipsoidal `ground_area`, CF `scale_factor`/`add_offset` and `units since ...` UTC timestamps, plus an analytical rotated-pole fast path (`RotatedPoleFast` for `+proj=ob_tran +o_proj=longlat` / CF `rotated_latitude_longitude`). Both time-major (`traversal="time_major"`) and space-major (`traversal="space_major"` grouping steps within a time chunk) traversals are implemented, along with `time_agg` (`none`, `mean`, `min`, `max`, `sum`, `pool`) and the runnable [`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py) example — with no Python `zarr`, `xarray`, or NetCDF/HDF5 dependencies.
 
-**Already in place:** climate pixels (0.25° ERA5 is about 28 km) are coarser than most useful cells, which the `interpolate` and `overlay` / `mass_preserve` transfer modes now cover, with `auto` resolution picking a starting resolution. Ground-area overlay (`ground_area`) removes the high-latitude bias of global means on lon/lat grids.
-
-**The design question is time.** Two chunk layouts are common, and they need opposite traversal orders:
-* **One time step over a large area**, such as `(time=1, y=720, x=1440)`. Traverse time-major: each step is one raster pass, cells close per step, and memory is one step's horizon.
-* **Many time steps over a small area**, such as `(time=365, y=32, x=32)`. Traverse space-major with one accumulator per (cell, step). Memory grows with the number of steps. Offer `time_agg := 'mean' | 'max' | ...` to fold time away, or a long `({grid}_index, time, ...)` output emitted as each cell closes.
-
-**Dependencies.** Zarr can be read in pure Rust. NetCDF4 and HDF5 normally link the C libraries, so they belong behind a feature flag; kerchunk / VirtualiZarr reference files present NetCDF chunks as a Zarr store and avoid the C dependency. GRIB2 reduced Gaussian grids (native ERA5) are not regular, so they belong with swaths.
+**Remaining for this track:** Native HDF5/NetCDF4 binary decoding (behind a feature flag) and reduced Gaussian / GRIB2 grids (belonging with satellite swaths).
 
 ### 3. Spatially Sorted GeoParquet (Lines and Polygons)
 
@@ -114,5 +108,5 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 Done since this list was first written: the point aggregation functions in DuckDB and the CLI, tumbling, sliding and session windows in core, Python and the CLI, and GeoParquet lines and polygons with dasymetric weighting (formerly step 3). COPC scans and canopy height are also implemented.
 
 1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
-2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
+2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
 3. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.

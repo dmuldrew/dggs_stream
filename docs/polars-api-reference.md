@@ -29,6 +29,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | :--- | :--- | :--- |
 | [`scan_raster(path, resolutions=8, **opts)`](#scan_raster) | `pl.LazyFrame` | Lazy scan with projection, predicate and row-limit pushdown |
 | [`read_raster(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | Eager scan |
+| [`scan_zarr(path, resolutions="auto", **opts)`](#scan_zarr) | `pa.Table` or `ZarrCellsReader` | Stream a Zarr v2/v3 cube or Kerchunk v1 JSON (with optional time axis, `time_agg`, `ground_area`, and rotated-pole CRS) onto DGGS cells |
+| [`zarr_info(path, **opts)`](#scan_zarr) | `dict` | Inspect Zarr / Kerchunk variables, shapes, chunking, CRS, bounds, and CF time units without decoding data chunks |
 | [`raster_to_cells(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | `read_raster` under the name of DuckDB's `raster_to_cells` |
 | [`RasterArrowStream(path, resolutions=8, **opts)`](#rasterarrowstream) | stream object | Arrow PyCapsule producer, batch iterator, PyArrow / dict conversion |
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
@@ -1103,7 +1105,11 @@ sort_geometries(source, destination, *, geometry="geometry", row_group_size=16_3
 
 Compute WGS84 `(xmin, ymin, xmax, ymax)` bounding boxes for WKB features, sort rows north
 to south (`ymax` descending), attach GeoParquet 1.1 `bbox` covering metadata, and write
-`destination`. The sorter requires NumPy and stages the input in a temporary Parquet
+`destination`. Choose an unused `bbox_column` when the default name is already in use.
+Sorting can reuse a four-field bounding box dedicated to the selected geometry.
+It rejects collisions with other columns before writing the destination.
+
+The sorter requires NumPy and stages the input in a temporary Parquet
 file under `temp_dir`. It spills latitude bands to disk when needed. Allow space for
 the staged input and spilled bands. The memory budget is approximate and individual
 input batches can exceed it.
@@ -1296,6 +1302,38 @@ chm = dggs_stream.scan_copc(
 | `CopcCellsReader` | Returned by `scan_copc(..., stream=True)`. Exposes `schema`, `read_next_batch()`, `__iter__()`, `read_all()`, `__arrow_c_stream__()`, `stats`, `nodes_planned`, `nodes_read`, `peak_cells`, `bytes_read`, `range_requests`, and `evicting`. |
 
 With `canopy_quantile`, the percentile sketch uses elevations above the LAS header’s minimum Z across all chunks and spill runs. Its approximation error scales with elevation above that file minimum, so areas with large relief can still have larger errors. Elevation columns retain the source datum. Omit `canopy_quantile` for the exact maximum.
+
+## `scan_zarr`
+
+```python
+zarr_info(
+    path, *, variable=None, x_dim=None, y_dim=None, time_dim=None,
+    sel=None, crs=None, nodata=None, scale_offset=True,
+)
+scan_zarr(
+    path, resolutions="auto", *, variable=None,
+    x_dim=None, y_dim=None, time_dim=None, sel=None,
+    grid="h3", kind=None, transfer=None, interpolation=None,
+    overlay_weighted=None, mass_preserve=None, ground_area=False,
+    crs=None, nodata=None, bbox=None, scale_offset=True,
+    time_agg=None, time_slice=None, traversal="auto",
+    batch_size=65536, min_count=None, min_mean=None, max_mean=None,
+    nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
+)
+```
+
+Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
+
+* **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
+* Use `variable` to open one array directly. Unsupported sibling arrays are omitted from the inspection listing. Errors in the selected array or its required coordinates still stop the scan.
+* `scale_offset=False` returns raw measurement values. Spatial and time coordinates always use their CF scale and offset.
+* For geographic WKT2 (`GEOGCRS`), the reader can use compatible CF latitude/longitude or rotated-pole parameters. Supply `crs` explicitly for a datum or unit conversion the reader cannot represent.
+* The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
+* **Time axis (`time_agg`, `traversal`):**
+  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.
+  * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema. Pooling is unavailable with `ground_area=True`. Multi-pass folds and pooling consume all selected steps before returning the first batch and can spill sorted runs to temporary storage.
+  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1` (processing time bands together), or `"time_major"` (one spatial pass per step). Ground-area and interpolation scans report `"time_major"` and can reuse decoded chunks across steps.
+  * `stream=True` returns a `ZarrCellsReader` implementing `__iter__` and `__arrow_c_stream__`, with `.chunks_read`, `.time_steps`, `.traversal`, and `.transfer`.
 
 ---
 
