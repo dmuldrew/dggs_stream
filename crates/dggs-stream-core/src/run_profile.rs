@@ -221,7 +221,7 @@ impl RunProfile {
         };
         let scaled = |phase: Phase| (self.wall(phase) as f64 * valid) as u64;
         let (mut crs, mut index) = (scaled(Phase::KernelCrs), scaled(Phase::KernelIndex));
-        // Probed costs are upper estimates (the scan shares work between neighbouring
+        // Probed costs are upper estimates (the scan shares work between neighboring
         // pixels). When they exceed the kernel's measured time, keep their ratio and
         // leave out the remainder, which the estimate cannot resolve.
         let saturated = !exact && crs + index >= kernel;

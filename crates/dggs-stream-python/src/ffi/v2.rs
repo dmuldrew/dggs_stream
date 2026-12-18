@@ -380,7 +380,7 @@ pub unsafe extern "C" fn dggs_stream_py_plan_partitions_v2(
     }
 }
 
-/// [`dggs_stream_py_create_arrow_schema`](crate::dggs_stream_py_create_arrow_schema) honouring the `options` JSON object (quantile
+/// [`dggs_stream_py_create_arrow_schema`](crate::dggs_stream_py_create_arrow_schema) honoring the `options` JSON object (quantile
 /// columns change the schema); `partitioned` non-zero adds the `partial_state` column.
 ///
 /// # Safety

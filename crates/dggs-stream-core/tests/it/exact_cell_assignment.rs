@@ -445,7 +445,7 @@ fn boundary_assignments_do_not_depend_on_worker_partitioning() {
 
 /// North-up WGS84 and Web Mercator rows take the row-shared coordinate path for H3.
 /// Straddling H3 cell vertices in one-ULP pixel steps, every pixel must land in the
-/// cell its own centre indexes to, at each requested resolution.
+/// cell its own center indexes to, at each requested resolution.
 #[test]
 fn h3_affine_rows_match_direct_indexing_at_cell_vertices() {
     use dggs_stream_core::crs::transformer::CrsTransformer;

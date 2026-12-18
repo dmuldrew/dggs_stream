@@ -15,9 +15,9 @@
 //! every cell a pixel falls in (zero count and NULL statistics, or the NoData value,
 //! where all its samples are NoData), and `decimals` rounds the statistics.
 //! `'transfer=interpolate'` (with `'interpolation=nearest|bilinear|bicubic|lanczos'`) gives
-//! each cell the value interpolated at its centre, and `'transfer=overlay'` (with
+//! each cell the value interpolated at its center, and `'transfer=overlay'` (with
 //! `'overlay_weighted=false'` or `'mass_preserve=true'`) aggregates the pixels each cell
-//! overlaps by overlap area, instead of assigning each pixel to the cell at its centre.
+//! overlaps by overlap area, instead of assigning each pixel to the cell at its center.
 //! The categorical functions also take `'histogram=values'`, `'histogram=N:min:max'` or
 //! `'histogram=e0,e1,...'` (with `'histogram_weight=count|area'` and
 //! `'histogram_normalize=none|fraction|density'`): their `histogram` column is then a

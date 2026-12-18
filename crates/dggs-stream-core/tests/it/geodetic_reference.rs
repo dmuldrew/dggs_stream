@@ -726,7 +726,7 @@ fn assert_coverage_and_no_duplicates(
 }
 
 /// Reference southern extent of a cell: H3 edges are gnomonic (great-circle) arcs, so sample
-/// each edge by normalised linear interpolation of the unit vectors.
+/// each edge by normalized linear interpolation of the unit vectors.
 fn independent_true_south_lat(cell: CellIndex) -> f64 {
     fn xyz(ll: LatLng) -> [f64; 3] {
         let (la, lo) = (ll.lat_radians(), ll.lng_radians());
@@ -787,7 +787,7 @@ fn coverage_res2_to_4_under_reach_band_wgs84() {
         let band = old_south - true_south;
         assert!(band > 0.0, "res {res}: audit cell no longer under-reaches");
 
-        // Longitude of the southernmost boundary vertex: the raster is centred on it so that
+        // Longitude of the southernmost boundary vertex: the raster is centered on it so that
         // scanlines inside the band actually intersect the cell's southern tip.
         let south_vertex = cell
             .boundary()
@@ -1278,7 +1278,7 @@ fn wkb_buffer_capacity_all_resolutions_pentagons_and_icosahedron_edges() {
 
     for r in 0..=15u8 {
         let res = Resolution::try_from(r).unwrap();
-        // The 12 icosahedron vertices are the pentagon base-cell centres.
+        // The 12 icosahedron vertices are the pentagon base-cell centers.
         for base in CellIndex::base_cells().filter(|b| b.is_pentagon()) {
             let pent = base.center_child(res).expect("pentagon child");
             assert!(pent.is_pentagon());

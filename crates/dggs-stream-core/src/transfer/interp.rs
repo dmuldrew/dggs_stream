@@ -7,13 +7,13 @@ use super::window::RowWindow;
 pub enum Interpolation {
     /// The value of the pixel holding the point.
     Nearest,
-    /// Linear in each direction over the 2 x 2 nearest pixel centres.
+    /// Linear in each direction over the 2 x 2 nearest pixel centers.
     #[default]
     Bilinear,
-    /// Catmull-Rom cubic convolution over 4 x 4 pixel centres. Exact for values that
+    /// Catmull-Rom cubic convolution over 4 x 4 pixel centers. Exact for values that
     /// vary linearly or quadratically.
     Bicubic,
-    /// Lanczos windowed sinc (a = 3) over 6 x 6 pixel centres, normalised.
+    /// Lanczos windowed sinc (a = 3) over 6 x 6 pixel centers, normalized.
     Lanczos,
 }
 
@@ -66,7 +66,7 @@ fn cubic_weights(t: f64) -> [f64; 4] {
 }
 
 /// Lanczos (a = 3) weights of the six taps around a point `t` in `[0, 1)` past the
-/// third, normalised to sum to one.
+/// third, normalized to sum to one.
 fn lanczos_weights(t: f64) -> [f64; 6] {
     let kernel = |x: f64| {
         if x == 0.0 {
@@ -86,11 +86,11 @@ fn lanczos_weights(t: f64) -> [f64; 6] {
 }
 
 /// The band value at pixel position `(col, row)` (pixel `(i, j)` covers
-/// `[i, i + 1) x [j, j + 1)`, its centre at `(i + 0.5, j + 0.5)`), or `None` where the
+/// `[i, i + 1) x [j, j + 1)`, its center at `(i + 0.5, j + 0.5)`), or `None` where the
 /// raster has no value there.
 ///
 /// Taps past the raster's edge repeat the edge pixel. Bilinear interpolation leaves out
-/// NoData taps and renormalises; the wider kernels fall back to bilinear when any of
+/// NoData taps and renormalizes; the wider kernels fall back to bilinear when any of
 /// their taps is NoData, and bilinear to nothing when all four are.
 pub fn interpolate(window: &RowWindow, method: Interpolation, col: f64, row: f64) -> Option<f64> {
     interpolate_wrapping(window, method, col, row, false)
@@ -138,7 +138,7 @@ pub(crate) fn interpolate_wrapping(
     if method == Interpolation::Nearest {
         return tap(col.floor() as i64, row.floor() as i64);
     }
-    // Position relative to pixel centres.
+    // Position relative to pixel centers.
     let (u, v) = (col - 0.5, row - 0.5);
     let (i0, j0) = (u.floor(), v.floor());
     let (fx, fy) = (u - i0, v - j0);
@@ -189,7 +189,7 @@ mod tests {
     fn wrapping_taps_reach_across_the_west_east_edge() {
         // Columns 0..8 hold 10 * c, so the last and first columns differ by 70.
         let w = window(8, 3, |c, _| 10.0 * f64::from(c));
-        // Halfway between the centres of the last and the first column.
+        // Halfway between the centers of the last and the first column.
         for col in [0.0, 8.0, -8.0, 16.0] {
             let wrapped = interpolate_wrapping(&w, Interpolation::Bilinear, col, 1.5, true);
             assert!((wrapped.unwrap() - 35.0).abs() < 1e-12, "{col}");
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn linear_fields_are_reproduced() {
-        // value = 2x - 3y + 7 at pixel centres.
+        // value = 2x - 3y + 7 at pixel centers.
         let field = |x: f64, y: f64| 2.0 * x - 3.0 * y + 7.0;
         let w = window(16, 16, |c, r| field(f64::from(c) + 0.5, f64::from(r) + 0.5));
         let mut y = 3.05;
@@ -331,7 +331,7 @@ mod tests {
             assert!((interpolate(&w, method, 8.9, 8.9).unwrap() - 10.0).abs() < 1e-12);
         }
         assert_eq!(interpolate(&w, Interpolation::Nearest, 4.5, 4.5), None);
-        // Dead centre of the hole, bilinear has only that tap.
+        // Dead center of the hole, bilinear has only that tap.
         assert_eq!(interpolate(&w, Interpolation::Bilinear, 4.5, 4.5), None);
         let all_nodata = window(4, 4, |_, _| f64::NAN);
         assert_eq!(

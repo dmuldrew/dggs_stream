@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 545" width="100%" role="img" aria-label="NoData policies and valid_coverage_threshold alongside histogram normalisation modes none, fraction and density" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
-<title>NoData policies and valid_coverage_threshold alongside histogram normalisation modes none, fraction and density</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 545" width="100%" role="img" aria-label="NoData policies and valid_coverage_threshold alongside histogram normalization modes none, fraction and density" style="background-color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+<title>NoData policies and valid_coverage_threshold alongside histogram normalization modes none, fraction and density</title>
 <style>.cell { stroke-width: 2.2px; stroke-linejoin: round; filter: url(#cellHalo); }</style>
 <rect width="1040" height="545" fill="#0f172a"/>
 <defs>
@@ -74,7 +74,7 @@
 <text x="54.0" y="487.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">by area (or m² with ground_area) once a cell finishes.</text>
 <rect x="530" y="18" width="490" height="508" rx="14" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.5"/>
 <rect x="546" y="32" width="172" height="21" rx="6" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1"/>
-<text x="632.2" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">HISTOGRAM NORMALISATION</text>
+<text x="632.2" y="46.5" font-size="10" font-weight="700" fill="#38bdf8" text-anchor="middle">HISTOGRAM NORMALIZATION</text>
 <text x="546.0" y="74.0" font-size="15.5" font-weight="700" fill="#f8fafc" text-anchor="start">Uneven bins: none vs. fraction vs. density</text>
 <text x="546.0" y="92.0" font-size="11.5" font-weight="500" fill="#94a3b8" text-anchor="start">edges [0, 10, 30, 100] (widths 10, 20, 70) · weights [10, 6, 4] (total 20)</text>
 <rect x="552" y="116" width="446" height="104" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>

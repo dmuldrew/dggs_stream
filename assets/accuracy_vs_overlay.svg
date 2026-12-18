@@ -88,7 +88,7 @@
 <circle cx="406.5" cy="160.3" r="4" fill="#00a888" stroke="#0f172a" stroke-width="2"/>
 <circle cx="454.0" cy="158.6" r="4" fill="#00a888" stroke="#0f172a" stroke-width="2"/>
 <text x="462.0" y="162.6" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">interp. 16.2</text>
-<text x="462.0" y="239.9" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">centre 0.625</text>
+<text x="462.0" y="239.9" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">center 0.625</text>
 <text x="462.0" y="291.8" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">16point 0.07</text>
 <text x="574.0" y="122.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="start">Categorical: class-fraction error</text>
 <text x="574.0" y="137.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">0 identical, 1 disjoint</text>
@@ -159,7 +159,7 @@
 <circle cx="906.5" cy="156.9" r="4" fill="#00a888" stroke="#0f172a" stroke-width="2"/>
 <circle cx="954.0" cy="156.9" r="4" fill="#00a888" stroke="#0f172a" stroke-width="2"/>
 <text x="962.0" y="160.9" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">interp. 0.389</text>
-<text x="962.0" y="263.0" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">centre 0.0125</text>
+<text x="962.0" y="263.0" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">center 0.0125</text>
 <text x="962.0" y="326.0" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">16point 0.0015</text>
 <text x="74.0" y="408.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="start">Cells missing (assign_centers)</text>
 <text x="74.0" y="423.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">overlay's cells it leaves out</text>
@@ -201,7 +201,7 @@
 <circle cx="386.8" cy="619.6" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
 <circle cx="406.5" cy="619.6" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
 <circle cx="454.0" cy="619.8" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
-<text x="462.0" y="623.8" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">centre 0.1%</text>
+<text x="462.0" y="623.8" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">center 0.1%</text>
 <text x="574.0" y="408.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="start">Cell area error (assign_centers)</text>
 <text x="574.0" y="423.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">relative to overlay's area</text>
 <line x1="574" y1="620.0" x2="954" y2="620.0" stroke="#334155" stroke-width="0.8"/>
@@ -244,8 +244,8 @@
 <circle cx="886.8" cy="572.7" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
 <circle cx="906.5" cy="574.9" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
 <circle cx="954.0" cy="596.5" r="4" fill="#338ced" stroke="#0f172a" stroke-width="2"/>
-<text x="962.0" y="600.5" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">centre 2.1%</text>
-<text x="24.0" y="688.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Errors are measured over the cells a mode returns, so centre assignment's small error below 1 pixel per cell hides that it</text>
+<text x="962.0" y="600.5" font-size="11" font-weight="600" fill="#f8fafc" text-anchor="start">center 2.1%</text>
+<text x="24.0" y="688.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">Errors are measured over the cells a mode returns, so center assignment's small error below 1 pixel per cell hides that it</text>
 <text x="24.0" y="704.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">returns only about half to a quarter of the cells. Interpolation is shown at every ratio for comparison; transfer = auto uses it</text>
 <text x="24.0" y="720.0" font-size="11" font-weight="500" fill="#94a3b8" text-anchor="start">only below 1 pixel per cell. Values of 0 are drawn at the axis floor. Data: Transfer Modes → Comparing the modes.</text>
 </svg>

@@ -27,7 +27,7 @@ use std::sync::Arc;
 /// Stream (resolution, cell ID, statistics) from the adaptively traced cell
 /// polygons used by weighted overlay. Set `config.transfer = TransferMode::OVERLAY`.
 /// Pixel count is the sum of planar pixel fractions. Retained area and the
-/// coverage threshold use ellipsoidal square metres. For densities per m² the
+/// coverage threshold use ellipsoidal square meters. For densities per m² the
 /// weighted sum is the integrated quantity. A bbox selects whole pixels by center.
 /// Coarse resolutions and pole-containing candidate cells requiring the ordinary
 /// overlay's center fallback are unsupported.
@@ -131,7 +131,7 @@ fn validate(
     Ok(())
 }
 
-/// Trim `blocks` of a ground-area scan to the pixels whose centres lie in `bbox`:
+/// Trim `blocks` of a ground-area scan to the pixels whose centers lie in `bbox`:
 /// its rows, and the one or two runs of columns (two across the seam) of the
 /// north-up WGS84 raster. Chunk pruning keeps whole chunks, so a small bbox on a
 /// wide strip raster would otherwise list cells across every column.
@@ -325,7 +325,7 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
         if value.is_nan() || value.abs() >= EXACT {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "categorical ground-area overlay cannot tell class {value} from its \
-                 neighbours: class IDs must be below 2^53 in magnitude; use center assignment"
+                 neighbors: class IDs must be below 2^53 in magnitude; use center assignment"
             )));
         }
         // As the categorical overlay maps a stored value to its class.
@@ -345,7 +345,7 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
 
 /// [`super::workers::clip_and_accumulate_cell`] for ground-area accumulators: clip
 /// `cell` with its ellipsoidal span areas and accumulate it. Cells overlay would
-/// fall back to centre assignment for (poles, boundaries that cannot be traced)
+/// fall back to center assignment for (poles, boundaries that cannot be traced)
 /// are errors here.
 pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     cell: u64,
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn categorical_overlay_refuses_classes_a_window_cannot_hold_exactly() {
-        // Window samples are f64: exact below 2^53, where neighbouring 64-bit classes
+        // Window samples are f64: exact below 2^53, where neighboring 64-bit classes
         // would otherwise share one class area.
         let limit = 9_007_199_254_740_992.0f64;
         let mut acc = CategoricalAreaAccumulator::default();

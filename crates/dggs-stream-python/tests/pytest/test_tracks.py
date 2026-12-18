@@ -73,7 +73,7 @@ def test_time_in_cell_matches_dense_sampling(grid, resolution):
     enter, leave = visits["enter"].to_pylist(), visits["exit"].to_pylist()
     assert enter[0] == times[0] and leave[-1] == times[-1]
     assert enter[1:] == leave[:-1]
-    # Neighbouring visits are in different cells; a visit spanning a fix is one row.
+    # Neighboring visits are in different cells; a visit spanning a fix is one row.
     cells = visits.column(index).to_pylist()
     assert all(a != b for a, b in zip(cells, cells[1:]))
     assert visits["entered"].to_pylist() == [False] + [True] * (len(cells) - 1)

@@ -571,7 +571,7 @@ pub fn zooms_for_grid_res(grid: GridKind, res: u8, min_res: u8) -> Vec<u8> {
 }
 
 /// Estimate maximum radius (in WGS84 degrees) of a cell on `grid` at resolution `res`:
-/// a bound on how far north or south of its centre the cell reaches.
+/// a bound on how far north or south of its center the cell reaches.
 pub fn max_cell_radius_deg(grid: GridKind, res: u8) -> f64 {
     grid.spec().max_cell_radius_deg(res)
 }

@@ -43,7 +43,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`enrich_points(points, cells, *, columns=None, ...)`](#enrich_points) | `pa.Table` | Tag points with the statistics of their cells from a raster scan, weighting points with an accuracy radius |
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
-| [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's centre and cell |
+| [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's center and cell |
 | [`geometries_to_cells(geometries, resolutions, *, geometry="geometry", ...)`](#geometries_to_cells) | `pa.Table`, or `GeometryCellsReader` with `stream=True` | Aggregate WKB polygons and lines onto cells by area, length, or dasymetric weights |
 | [`geometry_shares(geometries, resolutions, *, geometry="geometry", ...)`](#geometry_shares) | `pa.Table` | Each polygon or line's cells, `fraction` and `measure` (`area_m2` or `length_m`) |
 | [`sort_geometries(source, destination, *, geometry="geometry", ...)`](#sort_geometries) | `dict` | Sort WKB geometries north to south with GeoParquet 1.1 `bbox` covering metadata |
@@ -72,7 +72,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `kind` | `str \| None` | `None` (`"continuous"`) | What the pixel values hold: `"continuous"` measurements (mean, stddev, min, max, sum), `"categorical"` class codes (majority, histogram, entropy), or `"auto"`, decided from the raster header: float values or a GDAL scale/offset are continuous, a colour palette is categorical, and any other integer raster raises `ValueError` asking for one of the two. With `kind` given, an option only the other kind accepts raises `ValueError`. Same name and values as DuckDB's `kind :=`. |
+| `kind` | `str \| None` | `None` (`"continuous"`) | What the pixel values hold: `"continuous"` measurements (mean, stddev, min, max, sum), `"categorical"` class codes (majority, histogram, entropy), or `"auto"`, decided from the raster header: float values or a GDAL scale/offset are continuous, a color palette is categorical, and any other integer raster raises `ValueError` asking for one of the two. With `kind` given, an option only the other kind accepts raises `ValueError`. Same name and values as DuckDB's `kind :=`. |
 | `categorical` | `bool \| None` | `None` (`False`) | Older spelling of `kind="categorical"`. Without `kind`, any `histogram*` option also makes the scan categorical. Contradicting `kind` raises `ValueError`. |
 | `format` | `str` | `"wide"` | Categorical layout: `"wide"` (one row per cell) or `"long"` (one row per cell and class). Case-insensitive; an empty string means `"wide"`. Validated in both modes, so an invalid value raises even for a continuous scan, but only used for categorical scans. |
 | `crs` | `str \| None` | `None` (auto) | Source CRS, e.g. `"EPSG:4326"`, `"EPSG:32610"`. Required if the raster has no embedded CRS; otherwise overrides it. |
@@ -93,11 +93,11 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | `nodata_policy` | `str \| None` | `"omit"` | `"emit"` keeps cells whose samples are all NoData: `count` 0, null statistics. Refused with `min_count`. |
 | `emit_nodata_value` | `float \| None` | `None` | Under `"emit"`, the value of those statistics instead of null. |
 | `decimals` | `int \| None` | `None` | Round floating-point statistics to 0–15 decimals. Polars filters on `mean` and `majority_fraction` are then not pushed into the engine. |
-| `transfer` | `str \| None` | `"auto"` | `"auto"` (picks from cell-to-pixel area ratio and options), `"assign_centers"`, `"interpolate"` (value interpolated at each cell centre, or across sub-cell `sampling` points) or `"overlay"` (pixels weighted by overlap). See [Transfer Modes](transfer-modes.md). |
+| `transfer` | `str \| None` | `"auto"` | `"auto"` (picks from cell-to-pixel area ratio and options), `"assign_centers"`, `"interpolate"` (value interpolated at each cell center, or across sub-cell `sampling` points) or `"overlay"` (pixels weighted by overlap). See [Transfer Modes](transfer-modes.md). |
 | `interpolation` | `str \| None` | `"bilinear"` | With `"interpolate"`: `"nearest"`, `"bilinear"`, `"bicubic"`, `"lanczos"`. |
 | `overlay_weighted` | `bool \| None` | `True` | With `"overlay"`: `False` counts every touched pixel once. |
-| `mass_preserve` | `bool \| None` | `False` | With `"overlay"`: normalise each pixel's weights so `sum` adds up to the raster's total. |
-| `ground_area` | `bool` | Off | For one north-up, single-band EPSG:4326 raster, weight valid values by ellipsoidal area. Center assignment uses whole pixels. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square metres, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `kind="categorical"` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
+| `mass_preserve` | `bool \| None` | `False` | With `"overlay"`: normalize each pixel's weights so `sum` adds up to the raster's total. |
+| `ground_area` | `bool` | Off | For one north-up, single-band EPSG:4326 raster, weight valid values by ellipsoidal area. Center assignment uses whole pixels. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square meters, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `kind="categorical"` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
 | `aggregation_budget_mb` | `int` | `None` (64 MiB) | Center-assignment aggregation budget in MiB. Partial cell states spill to disk under memory pressure. Refused with any other transfer mode, including when `transfer="auto"` resolves to one for the raster and resolution, rather than silently ignored. |
 | `decode_budget_mb` | `int` | `None` (256 MiB) | Decoded buffer budget in MiB, in every transfer mode. A single oversized chunk can proceed alone. |
 | `workers` | `int \| None` | `None` (ambient pool) | Aggregation threads, on a dedicated pool of this size. |
@@ -111,9 +111,9 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 The filters (`min_count`, `min_mean`, `max_mean`, `min_majority_fraction`) run inside the
 engine, so dropped cells never reach Python. A Polars `filter` on the same columns is pushed
-into them automatically; see [Query optimisation](#query-optimisation).
+into them automatically; see [Query optimization](#query-optimization).
 
-### Fixed behaviour
+### Fixed behavior
 
 The scan options share their names with DuckDB's `raster_to_cells`. A test keeps the two in
 step against the list in `dggs_stream_core::scan_options`, which also records the few
@@ -121,7 +121,7 @@ SQL-only options and why. The Python API always uses these settings; use the
 [SQL API](sql-api-reference.md) (for example through the `duckdb` Python package) or the
 Rust APIs when you need to change them.
 
-| Setting | Python behaviour | SQL equivalent |
+| Setting | Python behavior | SQL equivalent |
 | :--- | :--- | :--- |
 | Single-cell pushdown | Use `bbox` or a Polars filter instead | `h3_cell`, `h3_hex` |
 | Compaction | Not available | `compact` |
@@ -143,7 +143,7 @@ when the scan object is created. The one empty value that falls back to a defaul
 | Unknown `sampling`, `overlap_rule` or `formula` name, invalid `quantiles` or `remap` | `Invalid sampling 'bilinear': expected one of center, 5point, ...` |
 | `band` (or a spectral formula band) the raster does not have | `band 3 does not exist: the raster has 2 band(s), numbered from 1` |
 | An option on the wrong kind of scan (`min_majority_fraction` or `remap` on a continuous scan; `formula`, `quantiles`, `min_mean` or `max_mean` on a categorical one) | `min_majority_fraction applies to categorical scans only`; with `kind=` given, a `ValueError`: `remap applies only to kind = 'categorical', but this scan is kind = 'continuous'` |
-| `kind="auto"` on an integer raster with no colour palette and no scale/offset (`ValueError`) | `kind = 'auto' cannot tell whether dem.tif holds measurements or class codes: ...` |
+| `kind="auto"` on an integer raster with no color palette and no scale/offset (`ValueError`) | `kind = 'auto' cannot tell whether dem.tif holds measurements or class codes: ...` |
 | Missing file | `Input file path does not exist: nope.tif` |
 
 `read_raster` and the `RasterArrowStream` methods raise these directly.
@@ -173,7 +173,7 @@ streamed, and each collection runs a new scan.
 If Polars is not installed, or is too old to provide `register_io_source`, it returns the
 [`RasterArrowStream`](#rasterarrowstream) for the same arguments instead.
 
-### Query optimisation
+### Query optimization
 
 | Polars hint | Handling |
 | :--- | :--- |
@@ -267,7 +267,7 @@ object can be consumed several times.
 
 ### Methods
 
-| Method | Returns | Behaviour |
+| Method | Returns | Behavior |
 | :--- | :--- | :--- |
 | `__arrow_c_schema__()` | `PyCapsule` (`"arrow_schema"`) | Output schema after `columns` projection. Does not open the raster. |
 | `__arrow_c_stream__(requested_schema=None)` | `PyCapsule` (`"arrow_array_stream"`) | Streaming record batches, produced as the consumer pulls them. `requested_schema` is ignored. |
@@ -514,10 +514,10 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `lon`, `lat` | Coordinate columns, WGS84 degrees (any numeric type) |
 | `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
 | `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
-| `accuracy` | Position error radii in metres. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
+| `accuracy` | Position error radii in meters. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
 | `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
 | `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
-| `max_accuracy` | Largest radius spread, in metres; points with a larger one are skipped. Needed with `accuracy` and `order` |
+| `max_accuracy` | Largest radius spread, in meters; points with a larger one are skipped. Needed with `accuracy` and `order` |
 | `order` | `None` (any order) or `"north_to_south"`: the points are sorted by latitude, descending, so cells complete while the input is read. Checked as the points are read: a point out of order raises |
 | `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes: integer columns are kept exact up to the Int64 range, floats are rounded and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
 | `quantiles` | Quantile columns, as for raster scans (continuous only) |
@@ -767,7 +767,7 @@ Input larger than `memory_mb` is sorted out of core:
    `memory_mb`, in spill files under `temp_dir` (the system's temporary directory by
    default).
 3. Each band is sorted in memory, from north to south. A band still too large (one bin
-   alone, such as a city centre) is split again over its own range.
+   alone, such as a city center) is split again over its own range.
 
 A level writes at most 128 bands, so it keeps at most 129 spill files open (with one for
 rows without a finite latitude); larger inputs take more levels.
@@ -933,7 +933,7 @@ The cells a track passes through between its fixes, as visits: one row per stay 
 cell. Where pings are sparse (AIS every few minutes, low-rate GPS), a vessel crosses
 cells no fix lands in; aggregating the fixes alone gives those cells no time and no
 transit. `track_cells` joins consecutive fixes of each track by the great circle between
-them, travelled at constant speed, and finds where the path enters and leaves each cell.
+them, traveled at constant speed, and finds where the path enters and leaves each cell.
 
 `fixes` takes the same inputs as `points_to_cells`. Fixes of one track share the `track`
 column(s) (a device or vessel id; `None` makes all fixes one track) and are joined in
@@ -942,7 +942,7 @@ column(s) (a device or vessel id; `None` makes all fixes one track) and are join
 | Argument | Meaning |
 | :--- | :--- |
 | `max_gap` | Fixes further apart in time are not joined: the track restarts at the later one. Seconds for timestamps (converted to exact whole ticks), else the time column's unit |
-| `step` | Sample spacing along each segment, in metres; defaults to 1/16 of the side of a mean-area cell. Cell changes are located by bisection to 1/256 of a step, so only a path clipping a cell corner for less than a step can miss it |
+| `step` | Sample spacing along each segment, in meters; defaults to 1/16 of the side of a mean-area cell. Cell changes are located by bisection to 1/256 of a step, so only a path clipping a cell corner for less than a step can miss it |
 
 Returns a PyArrow Table, ordered by track and time:
 
@@ -952,7 +952,7 @@ Returns a PyArrow Table, ordered by track and time:
 | `h3_index` (`{grid}_index`) | The cell, `uint64` |
 | `enter`, `exit` | When the path entered and left the cell: timestamps keep their type (and unit, to the nearest unit), numbers come out as `float64` |
 | `duration` | `exit - enter`: seconds for timestamps, else the time column's unit |
-| `distance` | Metres travelled in the cell |
+| `distance` | Meters traveled in the cell |
 | `entered` | The visit began by crossing into the cell, not at the track's first fix (or a restart after `max_gap`) |
 | `exited` | The visit ended by crossing out of the cell, not at the track's last fix |
 
@@ -994,7 +994,7 @@ stay_points(
 )
 ```
 
-Where each track stopped: runs of consecutive fixes that all lie within `radius` metres
+Where each track stopped: runs of consecutive fixes that all lie within `radius` meters
 (great-circle) of the run's first fix and span at least `min_duration`, one row per stay.
 This is the stay-point scan of Li et al. (2008): each fix in turn anchors a run, which
 extends while the next fix is within the radius of the anchor. A run long enough is a
@@ -1007,10 +1007,10 @@ columns as [`track_cells`](#track_cells).
 
 | Argument | Meaning |
 | :--- | :--- |
-| `radius` | Metres: every fix of a stay is within this distance of the stay's first fix |
+| `radius` | Meters: every fix of a stay is within this distance of the stay's first fix |
 | `min_duration` | A stay lasts at least this long, from its first fix to its last. Seconds for timestamps, else the time column's unit. For timestamps the bound is a whole number of ticks, taken from the decimal as written: `0.1` is exactly 100,000 µs, and a span of exactly that many ticks qualifies |
 | `max_gap` | Consecutive fixes further apart in time end a run, so a device switched off for hours in one place is not one long stay. Same units and exactness: fixes exactly `max_gap` apart are joined |
-| `resolution`, `grid` | Also return the cell of each stay's centre (H3 by default) |
+| `resolution`, `grid` | Also return the cell of each stay's center (H3 by default) |
 | `pending` | For streams: leave each track's last run undecided (see below) |
 
 Returns a PyArrow Table, ordered by track and time:
@@ -1021,8 +1021,8 @@ Returns a PyArrow Table, ordered by track and time:
 | `arrive`, `depart` | The times of the stay's first and last fixes, in the time column's type |
 | `duration` | `depart - arrive`: seconds for timestamps, else the time column's unit |
 | `fixes` | How many fixes the stay has |
-| `lon`, `lat` | The stay's centre: the normalised mean of its fixes' positions on the sphere |
-| `h3_index` (`{grid}_index`) | With `resolution`: the cell of the centre, `uint64` |
+| `lon`, `lat` | The stay's center: the normalized mean of its fixes' positions on the sphere |
+| `h3_index` (`{grid}_index`) | With `resolution`: the cell of the center, `uint64` |
 
 Fixes with an invalid coordinate or time are skipped. Requires numpy.
 
@@ -1070,7 +1070,7 @@ WGS84 degrees onto `grid` cells, in the same output schema as `points_to_cells`.
 
 - **`weight_by`:** `"fraction"` (default; splits totals conservatively over cells by area
   or geodesic length fraction), `"area"` (polygons only; area in m²), or `"length"`
-  (lines only; great-circle length in metres without double-counting shared boundaries).
+  (lines only; great-circle length in meters without double-counting shared boundaries).
 - **`dasymetric_weights`:** cell table (`<grid>_index` + `dasymetric_column`, defaulting
   to `"weight"`, `"mean"`, `"fraction"`, or `"count"`) used to reweight `"fraction"` splits
   proportionally to ancillary weights (e.g. built-up land cover) so zero population or

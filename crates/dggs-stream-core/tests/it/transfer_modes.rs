@@ -158,7 +158,7 @@ fn sampling_fills_cells_finer_than_pixels_with_interpolated_values() {
             Interpolation::Lanczos,
         ] {
             let sampled = scan(&path, &config(grid, res, TransferMode::Interpolate(method)));
-            // Centre assignment leaves most fine cells empty; sampling fills them.
+            // Center assignment leaves most fine cells empty; sampling fills them.
             assert!(
                 sampled.len() > 3 * centres.len(),
                 "{grid} {method:?}: {} sampled vs {} assigned",
@@ -169,7 +169,7 @@ fn sampling_fills_cells_finer_than_pixels_with_interpolated_values() {
             for (&cell, acc) in &sampled {
                 assert_eq!(acc.count, 1.0);
                 let (lat, lng) = grid.center_lat_lng(cell).unwrap();
-                // Every sampled cell's centre is on the raster.
+                // Every sampled cell's center is on the raster.
                 assert!(lng >= ORIGIN.0 && lng <= ORIGIN.0 + PIXEL * f64::from(W));
                 assert!(lat <= ORIGIN.1 && lat >= ORIGIN.1 - PIXEL * f64::from(H));
                 // Away from the border, where kernels are not clamped.
@@ -190,7 +190,7 @@ fn sampling_fills_cells_finer_than_pixels_with_interpolated_values() {
                 assert!(worst > 0.1, "nearest should show the pixel steps");
             }
         }
-        // Every cell with a pixel centre is also sampled.
+        // Every cell with a pixel center is also sampled.
         let sampled = scan(
             &path,
             &config(
@@ -443,7 +443,7 @@ fn overlay_is_area_weighted_and_conserves_mass() {
                 mass += acc.sum;
             }
             // Cells tile the plane: their overlaps cover every pixel once, to the
-            // precision neighbouring cells agree on their shared edges.
+            // precision neighboring cells agree on their shared edges.
             assert!(
                 (area / pixels - 1.0).abs() < 1e-6,
                 "{grid} res {res}: area {area}"
@@ -453,7 +453,7 @@ fn overlay_is_area_weighted_and_conserves_mass() {
                 "{grid} res {res}: mass {mass}"
             );
 
-            // mass_preserve normalises each pixel's weights: conservation is exact.
+            // mass_preserve normalizes each pixel's weights: conservation is exact.
             let preserve = TransferMode::Overlay {
                 weighted: true,
                 mass_preserve: true,
@@ -468,11 +468,11 @@ fn overlay_is_area_weighted_and_conserves_mass() {
             );
             assert!((area - pixels).abs() < 1e-7 * pixels, "{grid} res {res}");
 
-            // More cells than centre assignment reaches: every cell touching the raster.
+            // More cells than center assignment reaches: every cell touching the raster.
             let centres = scan(&path, &config(grid, res, TransferMode::AssignCenters));
             assert!(overlay.len() >= centres.len(), "{grid}");
             assert!(centres.keys().all(|c| overlay.contains_key(c)), "{grid}");
-            // A cell well inside the raster averages what centre assignment averages,
+            // A cell well inside the raster averages what center assignment averages,
             // roughly: both see the same pixels, weighted differently at the rim.
             let unweighted = TransferMode::Overlay {
                 weighted: false,
@@ -481,7 +481,7 @@ fn overlay_is_area_weighted_and_conserves_mass() {
             let touched = scan(&path, &config(grid, res, unweighted));
             assert_eq!(touched.len(), overlay.len());
             for (cell, acc) in &touched {
-                // Touch weights are whole pixels and at least the centre-assigned ones.
+                // Touch weights are whole pixels and at least the center-assigned ones.
                 assert_eq!(acc.count.fract(), 0.0);
                 assert!(acc.count >= centres.get(cell).map_or(0.0, |c| c.count));
                 assert!(acc.count + 1e-9 >= overlay[cell].count);
@@ -674,7 +674,7 @@ fn categorical_transfers_keep_class_codes() {
         Ok::<_, dggs_stream_core::error::DggsStreamError>(cells)
     };
     for grid in GridKind::ALL {
-        // Nearest sampling: each fine cell takes the class of the pixel under its centre.
+        // Nearest sampling: each fine cell takes the class of the pixel under its center.
         let sample = config(
             grid,
             matched(grid, 2),
@@ -873,7 +873,7 @@ fn transfer_modes_refuse_options_of_the_centre_kernel() {
 }
 
 /// Cells larger than the raster, or than the bbox, still take every pixel: a bbox
-/// selects pixels by centre (as the centre kernel does), not cells by centre.
+/// selects pixels by center (as the center kernel does), not cells by center.
 #[test]
 fn overlay_keeps_cells_larger_than_the_raster_or_the_bbox() {
     let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
@@ -883,7 +883,7 @@ fn overlay_keeps_cells_larger_than_the_raster_or_the_bbox() {
     let total: f64 = (0..H)
         .flat_map(|r| (0..W).map(move |c| f64::from(c + 2 * r)))
         .sum();
-    // Columns 10..30 and rows 8..20, with edges between pixel centres.
+    // Columns 10..30 and rows 8..20, with edges between pixel centers.
     let bbox = [
         ORIGIN.0 + PIXEL * 10.0,
         ORIGIN.1 - PIXEL * 20.0,
@@ -925,7 +925,7 @@ fn overlay_keeps_cells_larger_than_the_raster_or_the_bbox() {
                 (sum / boxed - 1.0).abs() < 1e-6,
                 "{grid} res {res} bbox: {sum}"
             );
-            // The centre kernel sees the same pixels.
+            // The center kernel sees the same pixels.
             config.transfer = TransferMode::AssignCenters;
             assert_eq!(
                 totals(&scan(&path, &config)),
@@ -1712,7 +1712,7 @@ fn adaptive_overlay_per_cell_area_matches_dense_edges() {
     }
 }
 
-/// Near an A5 face centre, cell edges bend about linearly in their length (the inverse
+/// Near an A5 face center, cell edges bend about linearly in their length (the inverse
 /// projection turns polar there), so a fine raster must still trace them: per-cell
 /// overlay area matches the densely sampled edges.
 #[test]
@@ -1845,7 +1845,7 @@ fn polar_cells_follow_the_curve_they_share_with_a_non_polar_neighbour() {
 #[test]
 fn rasters_along_a_pole_are_shared_out_exactly_once_on_grids_with_a_pole_vertex() {
     // A band of rows just south of the north pole crosses the polar cells and
-    // their non-polar neighbours. Pole sides stay straight; every other side is
+    // their non-polar neighbors. Pole sides stay straight; every other side is
     // traced identically from both cells.
     let (width, height, west, north, dx, dy) = (180u32, 100u32, 0.0, 89.5, 0.5, 0.005);
     let (_tmp, path) = TestGeoTiffBuilder::new(width, height)
@@ -2199,7 +2199,7 @@ fn wrapped_bbox_decodes_each_chunk_of_a_tile_row_once() {
 fn bbox_ending_at_180_keeps_the_seam_chunk_for_interpolation() {
     use crate::helpers::{write_geotiff, Crs, Layout};
 
-    // A tiled globe whose first chunk column starts at -180. The S2 face centre at
+    // A tiled globe whose first chunk column starts at -180. The S2 face center at
     // longitude 180, latitude 0 lies in a bbox ending at 180 and reads that chunk.
     let dir = tempfile::tempdir().unwrap();
     let tiled_path = dir.path().join("seam_tiled.tif");
@@ -2781,7 +2781,7 @@ fn nested_overlay_rollup_matches_single_res_categorical_and_multi_tile() {
 
 #[test]
 fn centre_scans_keep_minus_180_centres_in_a_bbox_ending_at_180() {
-    // One-degree pixels whose first centre is longitude -180, which the point filter
+    // One-degree pixels whose first center is longitude -180, which the point filter
     // places in a box reaching 180. Batched S2 and HEALPix rows must keep it too.
     let (_tmp, path) = TestGeoTiffBuilder::new(10, 4)
         .origin(-180.5, 10.0)
@@ -2807,7 +2807,7 @@ fn nested_rollup_emits_each_parent_once_when_children_wait_for_a_later_tile() {
     // Tile A touches 180 degrees just south of the equator: its fine children straddling
     // the antimeridian have bounds that overlap every longitude, so they wait for tile B
     // to end. Tile B lies farther west in the same level-7 parent (the equatorial
-    // HEALPix cell centred on 180 degrees) and reaches south past it. Level-15 cells are
+    // HEALPix cell centered on 180 degrees) and reaches south past it. Level-15 cells are
     // smaller than B's pixels, so B is planned in two row blocks and the parent's end row
     // on B passes in the first, while those children still wait.
     const GRID: GridKind = GridKind::Healpix;
@@ -3109,7 +3109,7 @@ fn interpolate_subcell_sampling_categorical_projected_and_auto() {
 
     // 3. TransferMode::Auto with non-default sampling never resolves to Overlay, which
     // refuses sampling: cells finer than the pixels interpolate with sub-cell samples
-    // (nearest for classes), and from 1:1 up it assigns centres with sub-pixel samples.
+    // (nearest for classes), and from 1:1 up it assigns centers with sub-pixel samples.
     let mosaic = Arc::new(
         MosaicReader::open(
             std::slice::from_ref(&cat_path),
@@ -3153,7 +3153,7 @@ fn interpolate_subcell_sampling_categorical_projected_and_auto() {
         }
 
         // A categorical scan resolves the same way end to end, and gives the same cells as
-        // asking for nearest-neighbour interpolation with the preset explicitly.
+        // asking for nearest-neighbor interpolation with the preset explicitly.
         let scan_classes = |cfg: &MultiResolutionConfig| {
             let reader = GeoTiffStreamReader::open(&cat_path).unwrap();
             let mut streamer = MultiCategoricalHorizonStreamer::new(reader, cfg).unwrap();
@@ -3319,7 +3319,7 @@ fn interpolate_wraps_samples_and_taps_across_a_global_seam() {
     // The same smooth field on two 360° rasters whose seams are half a turn apart.
     // Every cell lies away from the seam of at least one raster, so seam cells must
     // match the other raster's interior result: full counts and the same spread, from
-    // samples and kernel taps that wrap rather than a centre-sample fallback.
+    // samples and kernel taps that wrap rather than a center-sample fallback.
     let field = |west: f64| {
         move |col: u32, row: u32| {
             let lon = (west + (f64::from(col) + 0.5) * 0.5).to_radians();
@@ -3602,7 +3602,7 @@ fn transfer_scans_of_a_global_equal_area_raster_cover_every_longitude() {
         for (band, (&g, &r)) in got.iter().zip(&reference).enumerate() {
             assert!(
                 g * 10 >= r * 9,
-                "{mode:?}: {g} cells at {}°..{}°, centre assignment has {r}",
+                "{mode:?}: {g} cells at {}°..{}°, center assignment has {r}",
                 band as i32 * 10 - 180,
                 band as i32 * 10 - 170
             );
@@ -3668,7 +3668,7 @@ fn interpolate_subcell_samples_cross_the_antimeridian_between_mercator_files() {
     use dggs_stream_core::aggregator::SamplingPattern;
 
     // Two Web Mercator files meeting at the antimeridian, neither spanning 360°. A cell
-    // centred next to it on either side reads its samples across it from the other file
+    // centered next to it on either side reads its samples across it from the other file
     // at the longitude one turn away, so it keeps every sample.
     const HALF: f64 = 20_037_508.342_789_244;
     let file = |x0: f64, value: f32| {
@@ -3757,7 +3757,7 @@ fn interpolate_subcell_bbox_scans_match_the_full_scan_inside_the_bbox() {
                 collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
             let what = format!("{grid} {rule:?}");
             assert!(!clipped.is_empty(), "{what}");
-            // Exactly the full scan's cells whose centre is in the bbox.
+            // Exactly the full scan's cells whose center is in the bbox.
             let inside: Vec<u64> = full
                 .keys()
                 .copied()
@@ -3931,7 +3931,7 @@ fn interpolate_subcell_samples_follow_the_overlap_rule() {
 
     // Two files overlapping by 16 columns with different values. Each sample takes the
     // value of the file that owns its point: the first file under `First`, the file
-    // with the nearer centre under `Cutline`. A single raster composed the same way is
+    // with the nearer center under `Cutline`. A single raster composed the same way is
     // the reference.
     let left = |c: u32, r: u32| (10.0 + f64::from((c + 3 * r) % 11)) as f32;
     let right = |c: u32, r: u32| (50.0 + f64::from((2 * c + r) % 9)) as f32;
@@ -3945,7 +3945,7 @@ fn interpolate_subcell_samples_follow_the_overlap_rule() {
         .pixel_size(PIXEL)
         .create_f32_tempfile(move |c, row| right(c + rs, row));
     // Both files span the same rows, so the cutline is the meridian halfway between
-    // their centres: column W / 2.
+    // their centers: column W / 2.
     for (rule, split) in [(OverlapRule::First, lw), (OverlapRule::Cutline, W / 2)] {
         let (_c, composite) = TestGeoTiffBuilder::new(W, H)
             .origin(ORIGIN.0, ORIGIN.1)

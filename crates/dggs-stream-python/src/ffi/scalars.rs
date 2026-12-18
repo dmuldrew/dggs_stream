@@ -268,7 +268,7 @@ pub unsafe extern "C" fn dggs_stream_py_resolve_kind(
     }
 }
 
-/// The scan option catalogue (`dggs_stream_core::scan_options`) as JSON:
+/// The scan option catalog (`dggs_stream_core::scan_options`) as JSON:
 /// `{"shared": [name, ...], "python_only": {name: reason}, "duckdb_only": {name: reason}}`.
 /// Free the result with `dggs_stream_py_free_string`.
 #[no_mangle]
@@ -342,7 +342,7 @@ pub extern "C" fn dggs_stream_py_grid_is_valid(grid: c_int, cell: u64) -> c_int 
     })
 }
 
-/// C-ABI scalar helper: centre latitude of `cell` in degrees (NaN if invalid).
+/// C-ABI scalar helper: center latitude of `cell` in degrees (NaN if invalid).
 #[no_mangle]
 pub extern "C" fn dggs_stream_py_grid_to_lat(grid: c_int, cell: u64) -> f64 {
     catch_unwind_or(f64::NAN, || {
@@ -350,7 +350,7 @@ pub extern "C" fn dggs_stream_py_grid_to_lat(grid: c_int, cell: u64) -> f64 {
     })
 }
 
-/// C-ABI scalar helper: centre longitude of `cell` in degrees (NaN if invalid).
+/// C-ABI scalar helper: center longitude of `cell` in degrees (NaN if invalid).
 #[no_mangle]
 pub extern "C" fn dggs_stream_py_grid_to_lng(grid: c_int, cell: u64) -> f64 {
     catch_unwind_or(f64::NAN, || {

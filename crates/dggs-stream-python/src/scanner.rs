@@ -66,7 +66,7 @@ impl PyRasterScanner {
         }
     }
 
-    /// Options a partitioned scan cannot honour.
+    /// Options a partitioned scan cannot honor.
     fn check_partitionable(&self) -> Result<()> {
         if self.config.categorical && self.config.format == CategoricalFormat::Long {
             return Err(DggsStreamError::InvalidParameter(
@@ -143,7 +143,7 @@ impl PyRasterScanner {
         let paths = resolve_raster_sources(&self.config.path)?;
         let mut mr_cfg = self.multi_resolution_config()?;
         // `decode_budget_mb` bounds decoded chunks in every transfer mode. The aggregation
-        // budget belongs to the centre-assignment kernel alone, so refuse it with any other
+        // budget belongs to the center-assignment kernel alone, so refuse it with any other
         // mode rather than ignore it, resolving `auto` first: its choice depends on the
         // raster, and since it now overlays from 1:1 a budget would usually go unused.
         // This runs once the grid and `strict_transforms` are set, which `auto` reads.
@@ -261,7 +261,7 @@ impl PyRasterScanner {
 
     /// Resolve `transfer = "auto"` as the streamers would for this scan, so options that
     /// depend on the concrete mode can be checked before reading. A raster that can't be
-    /// opened (or a bbox that misses it) resolves to centre assignment, and the reader
+    /// opened (or a bbox that misses it) resolves to center assignment, and the reader
     /// reports the real error.
     fn resolve_auto_transfer(
         &self,

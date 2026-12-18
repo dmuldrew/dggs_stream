@@ -22,9 +22,9 @@ const NEUTRAL_KEYS: &[&str] = &["proj", "no_defs", "wktext", "type"];
 
 /// True when every token in `tokens` is understood by a fast path that
 /// accepts `keys` in addition to [`NEUTRAL_KEYS`]. Linear units must be
-/// metres, any prime meridian Greenwich and any datum shift zero; everything
+/// meters, any prime meridian Greenwich and any datum shift zero; everything
 /// else (`+axis`, `+pm`, `+geoc`, `+lon_wrap`, `+over`, foot units, Helmert
-/// shifts, ...) routes to proj4rs, which honours those parameters, rather
+/// shifts, ...) routes to proj4rs, which honors those parameters, rather
 /// than being silently dropped.
 pub(super) fn fast_path_accepts(
     tokens: &std::collections::HashMap<String, String>,
@@ -116,7 +116,7 @@ pub(super) fn datum_ellipsoid(datum: &str) -> Option<&'static str> {
 ///
 /// proj4rs 0.1.10 derives the flattening of such ellipsoids as `(a-b)/b`
 /// instead of `(a-b)/a`. Its eccentricity is right, but projections that use
-/// the flattening (transverse Mercator among them) are then off by metres:
+/// the flattening (transverse Mercator among them) are then off by meters:
 /// 2.6 m at 1 degree north in a Clarke 1866 transverse Mercator. The major
 /// axis is resolved as proj4rs does: `+R` overrides everything, then
 /// `+ellps`, then the datum's ellipsoid, each with `+a` and shape tokens

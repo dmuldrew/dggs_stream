@@ -173,7 +173,7 @@ async fn continuous_partitions_merge_in_sql_to_the_single_scan() {
     let src = tiled(dir.path());
     let ctx = context();
     let columns = ["mean", "stddev", "count", "min", "max", "sum"];
-    // Partitioned scans assign pixel centres; the single scan's default is `auto`.
+    // Partitioned scans assign pixel centers; the single scan's default is `auto`.
     let mut single = Rows::new();
     add_rows(
         &mut single,
@@ -214,7 +214,7 @@ async fn categorical_partitions_merge_in_sql_to_the_single_scan() {
         "histogram",
         "shannon_entropy",
     ];
-    // Partitioned scans assign pixel centres; the single scan's default is `auto`.
+    // Partitioned scans assign pixel centers; the single scan's default is `auto`.
     let mut single = Rows::new();
     add_rows(
         &mut single,

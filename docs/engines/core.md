@@ -8,14 +8,16 @@
 `dggs-stream-core` ([`crates/dggs-stream-core`](../../crates/dggs-stream-core)) is the
 engine-neutral library every adapter builds on. It has no dependency on DuckDB,
 PostgreSQL, Python or DataFusion. It holds the modules that used to live in the root
-`src/` (raster I/O, CRS, aggregator, encoding, Parquet, PMTiles, transcode), plus two
-modules added for the multi-engine split:
+`src/` (raster I/O, CRS, aggregator, encoding, Parquet, PMTiles, transcode), the grids
+(`grid`, `resolution`: H3, A5, S2 and HEALPix), the transfer modes (`transfer`), the
+non-raster inputs ([below](#points-lines-and-polygons): `source`, `points`, `geometries`,
+`stays`, `anonymize`), plus two modules added for the multi-engine split:
 
 - [`columnar`](../../crates/dggs-stream-core/src/columnar/mod.rs): an Arrow-shaped
   `RecordBatch` model, streaming batch readers, the Arrow C Data / C Stream interface,
   and the `DGGSIPC1` / NDJSON serializers.
-- [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the H3 scalar helpers
-  and parameter parsers that all adapters share.
+- [`scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs): the cell scalar helpers
+  (every grid) and parameter parsers that all adapters share.
 
 See [Module Architecture](../module-architecture.md) for a file-by-file map of the
 aggregation internals and [Engineering Architecture](../engineering.md) for streaming,
@@ -115,8 +117,8 @@ for row in scan_ground_area_overlay(raster, &config)? {
 Each valid intersection contributes its planar fraction to `pixel_count()` and
 its ellipsoidal area to `retained_area_m2()`. The integral weights the calibrated
 pixel value by that area. Densities per m² need no unit conversion. A bbox selects
-pixels by center. `valid_coverage_threshold` divides valid square metres by all
-selected raster-overlap square metres for the completed cell, including masked
+pixels by center. `valid_coverage_threshold` divides valid square meters by all
+selected raster-overlap square meters for the completed cell, including masked
 and NoData pixels in the denominator.
 
 The geometry adaptively traces grid edges in raster pixel coordinates using a
@@ -346,7 +348,7 @@ let report = profile.report();          // also `report.to_json()`, `report.phas
 eprintln!("{report}");
 ```
 
-On the pixel-centre path the kernel's time is split into `crs_transform`, `grid_index`
+On the pixel-center path the kernel's time is split into `crs_transform`, `grid_index`
 and `accumulate`. Without `stream-profile` the split is an upper estimate from a few
 probed pixels per window, scaled by the share of pixels indexed; when the estimate
 exceeds the kernel's measured time only the `crs_transform` : `grid_index` ratio is
@@ -610,10 +612,10 @@ longitude-periodic cylindrical rasters test integer branch translations. Mixed
 or incomparable CRSs fall back to the conservative WGS84 rejection bounds.
 
 With `OverlapRule::Cutline`, each sample in an overlapping chunk is compared
-against every other tile's centre. Centre unit vectors are cached on each
+against every other tile's center. Center unit vectors are cached on each
 `TileDescriptor`, so a comparison costs a few multiplies (about 1 ns), and the
 exact containment test, which may inverse-project, runs only for tiles whose
-centre is nearer. Consecutive tiles built from the same CRS definition share one inverse
+center is nearer. Consecutive tiles built from the same CRS definition share one inverse
 projection of the sample within an ownership check. `First` checks containment
 against lower-index tiles. Both remain linear in tile count per overlapping
 sample; only chunks flagged `has_overlap` pay it. The `profile_hotspots`
@@ -659,7 +661,7 @@ budget; otherwise it reads serially, holding only the window's chunks. A widened
 window's `f64` copies stay resident after the prefetcher recycles their raw buffers,
 so they come out of the prefetcher's share of the budget. Interpolation samples
 beyond a window's margin (sub-cell sampling, or a stencil reaching into a
-neighbouring file) are read through windows of their own for the rest of the block.
+neighboring file) are read through windows of their own for the rest of the block.
 Those windows reuse chunks the block's window already decoded, span no more chunk
 rows than the budget the block's window leaves, and are charged to the prefetcher's
 budget, holding back its lookahead, until the block ends. Results match
@@ -729,6 +731,29 @@ Child compaction cannot be combined with a partition (sibling groups may span
 partitions), and record-only reads (`drain_completed_into`, `fetch_next_batch`) are
 refused so partials cannot be dropped silently.
 
+## Points, Lines and Polygons
+
+The same cells and output schemas for inputs that are not rasters. Every input, rasters
+included, is read through a [`ChunkSource`](../../crates/dggs-stream-core/src/source.rs):
+ordered chunks plus a bound on everything still unread (an `EvictionKey`: latitude, raster
+rows, column bands or event time), so cells finish before the input ends. See
+[Future Directions](../future-directions.md) for the design.
+
+| API | What it does |
+| :--- | :--- |
+| `source::PointBatches`, `BoundedBatches`, `EventTimeBatches` | Point batches (unordered, or sorted north to south and checked as read), GeoParquet lines and polygons in row-group bbox order, and a live feed with a watermark and tumbling, sliding or session windows (`EventTimeWindows`) |
+| `points::PointsConfig`, `PointAggregator` | Points onto cells at several resolutions, with values, weights, classes, accuracy spreads and quantiles, in a budgeted cell store that spills to disk; `run` or `next_output` over a `ChunkSource`; `partial` states merge across windows or workers |
+| `points::WindowedPointAggregator` | The same per event-time window, emitting each window once the watermark passes it |
+| `points::GeometryAggregator`, `GeometryWeight` | Lines and polygons as weighted shares of the point aggregator: by area or length fraction (`Fraction`, conserving totals), `Area` in m² or `Length` in meters; optional dasymetric weights from a cell table |
+| `geometries::polygon_shares`, `line_shares` (and `_wkb` forms) | One feature's cells with each cell's area or length and fraction, summing to 1 |
+| `stays::find_stays` | Stay-point detection on a track (radius, minimum duration, optional maximum gap) |
+| `anonymize::rollup_k_anonymous_stream` | k-anonymous rollups: cells with fewer than `k` distinct entities roll up to their parents (`RollupConfig`, `RollupMode`, `RollupStats`) |
+
+The Python functions (`points_to_cells`, `geometries_to_cells`, `stay_points`,
+`rollup_k_anonymous`, ...), the CLI's `points` and `geometries` and DuckDB's point functions
+are thin layers over these. The [Module Architecture](../module-architecture.md#chunk-sources--sourcers)
+lists the files.
+
 ## Columnar Model
 
 | Type | Role |
@@ -736,7 +761,7 @@ refused so partials cannot be dropped silently.
 | `ArrowDataType` | `UInt64`, `Int64`, `UInt8`, `Float64`, `Boolean`, `Utf8`, `Binary`, with their Arrow C format strings (`L`, `l`, `C`, `g`, `b`, `u`, `z`). |
 | `ColumnField`, `ColumnSchema` | Named, typed, nullable fields. `ColumnSchema::continuous(&quantiles)`, `categorical_wide()` and `categorical_long()` are the canonical schemas (listed in the [overview](README.md#output-schemas)). `project(&[usize])` and `index_of(name)` support projection. |
 | `ColumnArray` | One typed column (`values` + optional `validity: Vec<bool>`), with `len`, `slice`, `null_count`. |
-| `RecordBatch` | `schema` + `columns` + `num_rows`. `try_new` validates column count, types and lengths. `from_continuous_records` / `from_categorical_wide_records` build batches from streamer records, materialising only the projected columns (so `h3_hex` and `wkb` are not formatted when not selected). |
+| `RecordBatch` | `schema` + `columns` + `num_rows`. `try_new` validates column count, types and lengths. `from_continuous_records` / `from_categorical_wide_records` build batches from streamer records, materializing only the projected columns (so `h3_hex` and `wkb` are not formatted when not selected). |
 
 ### Batch readers
 
@@ -883,7 +908,7 @@ floats become `null`; binary columns (`wkb`) are lowercase hex strings.
 | `try_parse_resolutions_str(s)` | Strict: `None` if any entry is invalid or the list is empty (used by the CLI). |
 | `parse_bbox_str(s)` | `"min_lon,min_lat,max_lon,max_lat"` → `[f64; 4]`; `None` unless exactly four numbers. |
 | `estimate_raster_cardinality(paths, resolutions)` | Planner estimate of emitted cells from the first raster's extent and `H3_AREA_M2`. |
-| `h3_to_string`, `string_to_h3`, `try_string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid_u64`, `h3_is_valid_str`, `h3_to_wkb_u64`, `h3_to_wkb_str`, `h3_cell_to_parent_u64`, `h3_cell_to_parent_str` | The scalar helpers every engine exposes. Invalid-input behaviour is listed in the [overview](README.md#scalar-helpers). |
+| `h3_to_string`, `string_to_h3`, `try_string_to_h3`, `h3_to_lat`, `h3_to_lng`, `h3_get_resolution`, `h3_is_valid_u64`, `h3_is_valid_str`, `h3_to_wkb_u64`, `h3_to_wkb_str`, `h3_cell_to_parent_u64`, `h3_cell_to_parent_str` | The scalar helpers every engine exposes. Invalid-input behavior is listed in the [overview](README.md#scalar-helpers). |
 | `h3_polygon_to_cells_wkb(wkb, res, mode) -> Result<Vec<u64>, PolygonToCellsError>` | Polyfills a WKB `POLYGON`/`MULTIPOLYGON` with h3o (`h3o` `geo` feature) and returns the cells sorted and deduplicated. `PolygonToCellsError` is `InvalidResolution`, `InvalidGeometry` or `TooManyCells` (over `POLYGON_TO_CELLS_MAX_CELLS`). |
 | `GridKind` (`H3`, `A5`, `S2`, `Healpix`), `grid_lonlat_to_cell`, `grid_to_lat`, `grid_to_lng`, `grid_get_resolution`, `grid_is_valid_str`, `grid_to_wkb_u64`, `grid_cell_to_parent_u64`, `grid_polygon_to_cells_wkb_into(grid, wkb, res, mode, out)` | The scalar helpers on any grid. Resolution ranges: H3 0–15, A5 and S2 0–30, HEALPix 0–29. S2 ids are 64-bit S2 cell ids; HEALPix ids are NUNIQ (`grid::healpix_encode(depth, pixel)` = `4 * 4^depth + pixel`, `healpix_decode`). S2 and HEALPix polygon fills test cells against the polygon in lon/lat degrees. A scan picks its grid with `MultiResolutionConfig::with_grid`. |
 | `parse_containment_mode(s)`, `POLYGON_CONTAINMENT_MODES`, `ContainmentMode` | Mode names → h3o `ContainmentMode` (see the [mode table](../sql-api-reference.md#containment-modes)). |
@@ -916,7 +941,7 @@ a secondary panic escape; every adapter uses it at its FFI boundary.
 | Feature | Effect |
 | :--- | :--- |
 | `stream-profile` | Enables per-sample worker instrumentation. Stream-level `StreamProfile` counters (including `waves`, `bridged_waves`, `serial_waves` and memory peaks) are always available. The root crate forwards the feature to core and DuckDB. |
-| `test-hooks` | Exposes test-only synchronisation hooks (for example `OrderedPrefetchQueue::wait_for_blocked_job`) to other workspace crates' tests. Not for release builds. |
+| `test-hooks` | Exposes test-only synchronization hooks (for example `OrderedPrefetchQueue::wait_for_blocked_job`) to other workspace crates' tests. Not for release builds. |
 
 ### JPEG imagery
 

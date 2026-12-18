@@ -293,7 +293,7 @@ In real DataFusion and SedonaDB, `dggs-stream-sedona` adds `COPY ... TO '*.pmtil
 ```sql
 -- S2 cells about one pixel in size
 SELECT s2_index, mean FROM s2_raster_continuous_aggregate('dem.tif', 'auto');
--- The H3 function with a grid argument, interpolated at cell centres, rounded
+-- The H3 function with a grid argument, interpolated at cell centers, rounded
 SELECT healpix_index, mean
 FROM h3_raster_continuous_aggregate('dem.tif', 'auto+2', 'healpix',
                                     'transfer=interpolate', 'interpolation=bicubic', 'decimals=2');

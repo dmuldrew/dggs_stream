@@ -59,7 +59,7 @@ means the raster commands.
 | `--sampling <center\|rgss\|5point\|gaussian\|hex\|8rooks\|9point\|16point>` | `assign_centers`, `--transfer interpolate`, `--transfer auto` | Quadrature sampling pattern ([Super-Sampling](../super-sampling.md)): sub-pixel for `assign_centers`, sub-cell polygon sampling for `interpolate` (`--transfer overlay` rejects non-`'center'`) |
 | `--overlay-weighted <true\|false>` | `--transfer overlay` | `false` counts every touched pixel once |
 | `--valid-coverage-threshold <0..1>` | `--transfer overlay` | Minimum valid fraction of selected overlap, measured by area even for unweighted statistics. Mass-preserving scans are exempt. |
-| `--mass-preserve` | `--transfer overlay` | Normalise each pixel's weights so `sum` adds up to the raster's total |
+| `--mass-preserve` | `--transfer overlay` | Normalize each pixel's weights so `sum` adds up to the raster's total |
 | `--histogram <values\|N:min:max\|e0,e1,...>` | `ipc`, `jsonl` | Structured per-cell histogram (implies `-c`) |
 | `--histogram-weight <count\|area>` | with `--histogram` | `area` weights by overlap and runs `--transfer overlay` |
 | `--histogram-normalize <none\|fraction\|density>` | with `--histogram` | `density` needs bins |
@@ -99,7 +99,7 @@ dggs-stream-cli jsonl imagery.tif --grid h3 -r 8 --overview auto --columns h3_he
 
 For each input tile, `--overview auto` selects the coarsest compatible internal image whose
 estimated ground pixel area fits within the smallest requested mean cell area. It measures
-native pixels near the bbox centre when supplied. Stderr reports the selected TIFF image
+native pixels near the bbox center when supplied. Stderr reports the selected TIFF image
 directory (IFD) and dimensions for each tile. IFD 0 is the native image. Auto transfer and
 auto resolution are determined from native pixels before this selection.
 
@@ -110,7 +110,7 @@ refer to native chunks and cannot be combined with automatic overview selection.
 
 Each overview pixel counts as one observation in `assign_centers`. Cell coverage, sums,
 extrema and class frequencies can change. Interpolation samples the chosen image, so even
-nearest-neighbour values can differ. For categorical previews, use overviews built with a
+nearest-neighbor values can differ. For categorical previews, use overviews built with a
 class-preserving method such as nearest or mode. The CLI uses the samples stored in the COG.
 
 To compare HTTP response bytes, wall time, cell counts, and mean differences on a local
@@ -173,7 +173,7 @@ INT32, INT64, FLOAT or DOUBLE, signed or unsigned (write DECIMAL columns as DOUB
 categorical `--value` keeps integer class codes exact. A point with a null coordinate, value or weight, an invalid
 coordinate, or a non-positive weight is skipped, and the skipped count is printed on stderr.
 
-**Accuracy.** `--accuracy` gives a radius in metres: the point is split into
+**Accuracy.** `--accuracy` gives a radius in meters: the point is split into
 `--accuracy-samples` equal samples (default 32) over a disk (`--accuracy-model disk`, the
 default) or a circular normal with 68% within the radius (`gaussian`). `--max-accuracy`
 skips points with a larger radius.
@@ -220,11 +220,12 @@ GROUP BY ALL;
 `point-shares` writes `point` (the row number in the input), `resolution`, the grid's index
 column and `fraction`, in point order. Points it would skip have no rows.
 
-## Polygons
+## Lines and polygons
 
-`geometries` aggregates polygons onto cells by the share of each polygon's area in each
-cell, with the output columns of `points`. It reads a Parquet or GeoParquet file whose
-`--geometry` column (default `geometry`) holds WKB `POLYGON` or `MULTIPOLYGON` values in
+`geometries` aggregates lines and polygons onto cells, splitting each polygon by the share of
+its area in each cell and each line by the share of its length, with the output columns of
+`points`. It reads a Parquet or GeoParquet file whose `--geometry` column (default
+`geometry`) holds WKB `POLYGON`, `MULTIPOLYGON`, `LINESTRING` or `MULTILINESTRING` values in
 WGS84 longitude/latitude degrees.
 
 ```sh
@@ -232,31 +233,37 @@ WGS84 longitude/latitude degrees.
 # tracts' total (areal interpolation)
 dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
 
-# Area-weighted mean of a density (price per m², a modelled rate) over the covered part of
+# Area-weighted mean of a density (price per m², a modeled rate) over the covered part of
 # each cell; count is the covered area in m²
 dggs-stream-cli geometries zones.parquet -r 9 --value price_m2 --weight-by area
 
 # Land-use class coverage per cell: class areas, majority class and purity
 dggs-stream-cli geometries parcels.parquet --geometry geom -r 10 --value land_use \
     --kind categorical --weight-by area
+
+# Road length per cell: count is the meters of road in each cell
+dggs-stream-cli geometries roads.parquet -r 9 --weight-by length
 ```
 
-**Weights.** `--weight-by fraction` (the default) adds each polygon's value to a cell with the
-fraction of the polygon's area there as its weight: `sum` splits values that are totals and
-conserves them, and `count` is the expected number of polygons. `--weight-by area` uses the
-area in m² instead: `mean` is the area-weighted average of the values over the part of the
-cell the polygons cover, and `count` (or a categorical scan's class counts) is covered area.
-`--weight` multiplies either.
+**Weights.** `--weight-by fraction` (the default) adds each feature's value to a cell with the
+fraction of the polygon's area (or the line's length) there as its weight: `sum` splits values
+that are totals and conserves them, and `count` is the expected number of features.
+`--weight-by area` (polygons) uses the area in m² instead: `mean` is the area-weighted average
+of the values over the part of the cell the polygons cover, and `count` (or a categorical
+scan's class counts) is covered area. `--weight-by length` (lines) uses the length in meters
+along the sphere: `mean` is the length-weighted average and `count` is total line length.
+`--weight` multiplies any of them.
 
 **Areas** are measured on the sphere (radius 6,371,008.8 m) with polygon and cell edges taken
 as straight lines in Lambert's cylindrical equal-area projection, which matches published
 cell geometry to within slivers for anything smaller than a continent. A polygon's fractions
 sum to exactly 1. Cells wholly inside a polygon take their whole area; only the cells along
 its rings are clipped, so the work grows with the polygon's boundary. Split a polygon that
-crosses the antimeridian at ±180°, or give it continuous longitudes beyond ±180°.
+crosses the antimeridian at ±180°, or give it continuous longitudes beyond ±180°. Line lengths
+are great-circle lengths on the same sphere, and a line's fractions also sum to exactly 1.
 
-A row with a null geometry, value or weight, WKB that is not a polygon, or a polygon without
-area is skipped and counted on stderr; a polygon that would cover more than the polygon-fill
+A row with a null geometry, value or weight, WKB that is not a line or polygon, or a feature
+with no area or length is skipped and counted on stderr; a polygon that would cover more than the polygon-fill
 limit at a resolution fails the run. Every cell completes at the end of the input, spilling
 to disk past `--aggregation-budget-mb`. `--value`, `--weight`, `--kind`, `--quantiles`,
 `--min-count`, `--partial`, `--grid` and `--format` work as for `points`; the point-only
@@ -374,7 +381,7 @@ dggs-stream-cli parquet elevation.tif --grid a5 -r auto-1 -o a5.parquet
 ### Fine cells, area weighting, histograms and empty cells
 
 ```bash
-# Cells finer than the pixels: interpolate a value at each cell centre
+# Cells finer than the pixels: interpolate a value at each cell center
 dggs-stream-cli jsonl elevation.tif -r auto+2 --transfer interpolate --interpolation bicubic
 # Crossover cells or intra-cell spread: sub-cell quadrature with bicubic interpolation
 dggs-stream-cli jsonl elevation.tif -r auto --transfer interpolate --interpolation bicubic --sampling rgss
@@ -508,7 +515,7 @@ dggs-stream-cli merge parts/*.dggs -o dem_r8.dggs          # or --jsonl
   `--nodata`, `--raw-values`, `--bbox`, categorical mode and `--columns`. It then streams
   the files one batch at a time, writing every final row, then the merged rows; only
   partial rows are kept in memory.
-  Categorical input is recognised from its columns; pass `-c` when the projection has
+  Categorical input is recognized from its columns; pass `-c` when the projection has
   only shared columns (`h3_index`, `h3_hex`, `resolution`, `wkb`). The output's columns
   are the scan's, without `partial_state`, so it can be used as an unpartitioned `ipc`
   result (rows in a different order).
@@ -562,7 +569,7 @@ dggs-stream-cli jsonl temperature.tif --ground-area --grid h3 -r 8 \
 ```
 
 Each row includes the grid-specific index and hex ID, resolution, valid pixel
-count, retained area in square metres, area-weighted sum (value × m²), and
+count, retained area in square meters, area-weighted sum (value × m²), and
 area-weighted mean (original units). The mean divides the weighted sum by
 the retained area. Ground-area scans require `--nodata-policy omit` (the default). NoData pixels contribute neither count nor area. Use
 `--ground-area` with `ipc` to stream the same columns in binary form.
@@ -578,6 +585,6 @@ dggs-stream-cli jsonl landcover.tif --ground-area -c --grid h3 -r 6 \
 Each row has the index, hex ID and resolution, `pixel_count`, `retained_area_m2`,
 `majority_class` with its area (`majority_area_m2`) and share of the retained area
 (`majority_fraction`), `unique_classes`, and `class_areas_m2`, a JSON object mapping
-each class to its retained area in square metres. `--transfer overlay` measures each
+each class to its retained area in square meters. `--transfer overlay` measures each
 class's area on the exact cell polygons. Class remapping and the pixel-count and
 majority-share filters are available through the [core API](core.md#categorical-ground-area-scans).

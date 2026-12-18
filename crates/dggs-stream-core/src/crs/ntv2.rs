@@ -192,9 +192,9 @@ pub struct Ntv2Grid {
     pub source: String,
     /// Target datum name as stored in the overview header (`SYSTEM_T`).
     pub target: String,
-    /// Source ellipsoid semi-major and semi-minor axes in metres (`MAJOR_F`, `MINOR_F`).
+    /// Source ellipsoid semi-major and semi-minor axes in meters (`MAJOR_F`, `MINOR_F`).
     pub source_axes: (f64, f64),
-    /// Target ellipsoid semi-major and semi-minor axes in metres (`MAJOR_T`, `MINOR_T`).
+    /// Target ellipsoid semi-major and semi-minor axes in meters (`MAJOR_T`, `MINOR_T`).
     pub target_axes: (f64, f64),
     subgrids: Box<[Ntv2Subgrid]>,
     roots: Box<[usize]>,

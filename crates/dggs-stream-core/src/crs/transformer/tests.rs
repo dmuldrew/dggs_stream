@@ -543,7 +543,7 @@ fn test_albers_in_us_feet_is_not_fast_path() {
     // PROJ inverse to NAD83 geographic: (-91.1030319046, 28.2800931283)
     assert!((lon + 91.1030319046).abs() < 1e-6, "lon = {lon}");
     assert!((lat - 28.2800931283).abs() < 1e-6, "lat = {lat}");
-    // Explicit metres keep the analytical path.
+    // Explicit meters keep the analytical path.
     let m = ft.replace("us-ft", "m");
     assert!(matches!(
         CrsTransformer::from_proj_string(&m).unwrap(),

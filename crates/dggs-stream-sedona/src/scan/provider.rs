@@ -117,7 +117,7 @@ fn auto_transfer(config: &MultiResolutionConfig) -> bool {
 }
 
 /// Resolution and bbox predicates that would change what `transfer = 'auto'` resolves to
-/// (see [`pin_auto`]) are not pushed into the scan (a partitioned scan resolves to centres).
+/// (see [`pin_auto`]) are not pushed into the scan (a partitioned scan resolves to centers).
 fn demote_for_auto(
     config: &MultiResolutionConfig,
     filters: &[FilterPredicate],
@@ -167,7 +167,7 @@ fn resolve_auto(
 /// and bbox `filters` the scan would push down leave that mode unchanged. The pushdown
 /// rules for that concrete mode then apply, and the narrowed scan returns the rows the
 /// full scan would. Otherwise `auto` is kept and those predicates stay residual (see
-/// [`demote_for_auto`]). Partitioned scans resolve `auto` to centres on their own.
+/// [`demote_for_auto`]). Partitioned scans resolve `auto` to centers on their own.
 fn pin_auto(
     paths: &[PathBuf],
     config: &MultiResolutionConfig,
@@ -294,9 +294,9 @@ fn apply_shared_filter(config: &mut MultiResolutionConfig, filter: &FilterPredic
     }
 }
 
-/// Kilometres per degree of latitude, rounded down so degree margins come out larger.
+/// Kilometers per degree of latitude, rounded down so degree margins come out larger.
 const KM_PER_DEG_LAT: f64 = 110.0;
-/// Kilometres per degree of longitude at the equator, rounded down likewise.
+/// Kilometers per degree of longitude at the equator, rounded down likewise.
 const KM_PER_DEG_LON_EQUATOR: f64 = 111.0;
 /// Beyond this latitude the widened box spans every longitude.
 const POLAR_LAT: f64 = 89.0;
@@ -479,7 +479,7 @@ mod bbox_tests {
         assert_eq!(expand_bbox([190.0, 0.0, 191.0, 1.0], m), None);
     }
 
-    /// Great-circle distance in kilometres between two `(lng, lat)` points in degrees.
+    /// Great-circle distance in kilometers between two `(lng, lat)` points in degrees.
     fn haversine_km(a: (f64, f64), b: (f64, f64)) -> f64 {
         let (dlat, dlng) = ((b.1 - a.1).to_radians(), (b.0 - a.0).to_radians());
         let h = (dlat / 2.0).sin().powi(2)

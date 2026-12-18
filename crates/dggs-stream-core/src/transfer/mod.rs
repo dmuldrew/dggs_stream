@@ -7,16 +7,16 @@
 //!   `AssignCenters`. Compaction runs in every mode: `Interpolate` and `Overlay` group
 //!   their finished cells by parent like the default kernel does.
 //! - [`TransferMode::AssignCenters`](crate::transfer::TransferMode::AssignCenters): each pixel
-//!   (or sub-pixel sample) is indexed to the cell holding its centre and aggregated there.
+//!   (or sub-pixel sample) is indexed to the cell holding its center and aggregated there.
 //!   This is the single-pass horizon kernel in [`crate::aggregator::multi_horizon`];
 //!   nothing in this module runs for it.
-//! - [`TransferMode::Interpolate`](crate::transfer::TransferMode::Interpolate): each cell whose centre lies on the raster takes the raster
-//!   value interpolated at its centre, or across a sub-cell quadrature [`SamplingPattern`](crate::aggregator::SamplingPattern)
+//! - [`TransferMode::Interpolate`](crate::transfer::TransferMode::Interpolate): each cell whose center lies on the raster takes the raster
+//!   value interpolated at its center, or across a sub-cell quadrature [`SamplingPattern`](crate::aggregator::SamplingPattern)
 //!   inside its projected cell polygon. For cells finer than or comparable to the pixels,
-//!   where centre assignment leaves empty cells or misses intra-cell spread.
+//!   where center assignment leaves empty cells or misses intra-cell spread.
 //! - [`TransferMode::Overlay`](crate::transfer::TransferMode::Overlay): each cell aggregates the pixels it overlaps, weighted by
 //!   the overlapped fraction of each pixel, computed exactly from the cell's polygon in
-//!   pixel space. With `mass_preserve`, every pixel's weights are normalised to sum to
+//!   pixel space. With `mass_preserve`, every pixel's weights are normalized to sum to
 //!   one, so the cells' `sum` column adds up to the raster's total.
 //!
 //! Both non-default modes walk the raster in bands of rows, list the cells of each band
@@ -48,12 +48,12 @@ use crate::raster::mosaic::MosaicReader;
 use tiff::tags::SampleFormat;
 
 /// `cell_area / pixel_area` below which `transfer = "auto"` (the default) interpolates a
-/// continuous scan at cell centres (bilinear): cells smaller than pixels would mostly hold
-/// no pixel centre, and interpolation gives a smooth value per cell at a fraction of
+/// continuous scan at cell centers (bilinear): cells smaller than pixels would mostly hold
+/// no pixel center, and interpolation gives a smooth value per cell at a fraction of
 /// overlay's cost. At and above it, and for categorical scans at every ratio, `auto` runs
 /// weighted `Overlay`.
 ///
-/// Centre assignment is never chosen by ratio (above ~20:1, `overlay` is both more
+/// Center assignment is never chosen by ratio (above ~20:1, `overlay` is both more
 /// accurate and faster across all four grids — e.g., on CONUS 30 m at ~100 px/cell,
 /// `overlay` is 1.29x faster on H3 r9, 2.23x on A5 r14, 1.07x on S2 r15, and tied on
 /// HEALPix r14, and 1.38–1.49x faster on H3 r7/r8 at ~785–5,500 px/cell; in the ~1:1–16:1
@@ -62,24 +62,24 @@ use tiff::tags::SampleFormat;
 pub const AUTO_INTERPOLATE_MAX_RATIO: f64 = 1.0;
 
 /// Above this cell diameter bound (`GridSpec::max_cell_diameter_km`, about four times a
-/// typical edge) `overlay` assigns whole pixels to cells by centre: the edges of such
-/// cells bend by more than a kilometre from the straight lines the polygon clipping
+/// typical edge) `overlay` assigns whole pixels to cells by center: the edges of such
+/// cells bend by more than a kilometer from the straight lines the polygon clipping
 /// assumes, and a pixel is negligible next to the cell.
 pub(crate) const COARSE_CELL_DIAMETER_KM: f64 = 500.0;
 
 /// How pixels are transferred onto cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TransferMode {
-    /// Aggregate each pixel into the cell holding its centre.
+    /// Aggregate each pixel into the cell holding its center.
     AssignCenters,
-    /// Give each cell the raster value interpolated at its centre.
+    /// Give each cell the raster value interpolated at its center.
     Interpolate(Interpolation),
     /// Aggregate, for each cell, the pixels it overlaps.
     Overlay {
         /// Weight each pixel by the fraction of it the cell covers (`true`, the
         /// default), or count every pixel the cell touches once (`false`).
         weighted: bool,
-        /// Normalise each pixel's weights across cells to sum to one, so `sum` is
+        /// Normalize each pixel's weights across cells to sum to one, so `sum` is
         /// conserved exactly.
         mass_preserve: bool,
     },
@@ -176,7 +176,7 @@ impl TransferMode {
         Ok(mode)
     }
 
-    /// Whether this is pixel-centre assignment (`AssignCenters`).
+    /// Whether this is pixel-center assignment (`AssignCenters`).
     pub fn is_assign_centers(&self) -> bool {
         matches!(self, Self::AssignCenters)
     }
@@ -365,9 +365,9 @@ fn cells_finer_than_pixels(grid: GridKind, resolutions: &[u8], pixel_area_m2: f6
 ///
 /// - When every resolution's cells are finer than the pixels and `allow_interpolate`,
 ///   `Interpolate` with sub-cell samples (`Nearest` when `categorical`, `Bilinear`
-///   otherwise). Centre assignment with sub-pixel samples leaves cells empty there
+///   otherwise). Center assignment with sub-pixel samples leaves cells empty there
 ///   (`rgss` left 13–23% of cells empty at a quarter of a pixel per cell), and for
-///   classes, nearest-neighbour sub-cell samples came 1.5–3x closer to overlay's class
+///   classes, nearest-neighbor sub-cell samples came 1.5–3x closer to overlay's class
 ///   shares than sub-pixel samples with the same preset.
 /// - Otherwise `AssignCenters` with sub-pixel samples, which were as close to overlay as
 ///   sub-cell samples or closer for classes at every ratio from 1:1 measured, and closer
@@ -401,10 +401,10 @@ pub fn resolve_auto_transfer_sampled(
 ///   `cell_area / pixel_area` below [`AUTO_INTERPOLATE_MAX_RATIO`] selects bilinear
 ///   `Interpolate` when `allow_interpolate`.
 /// - Any resolution whose cell diameter bound is above `500 km` selects
-///   [`TransferMode::AssignCenters`]: overlay takes whole pixels by centre there anyway.
+///   [`TransferMode::AssignCenters`]: overlay takes whole pixels by center there anyway.
 /// - Everything else selects weighted [`TransferMode::OVERLAY`]: continuous scans at or
 ///   above 1:1 (or spanning it), categorical scans at every ratio (`Nearest` is only a
-///   centre lookup, while overlay gives each class its share of the cell), and scans
+///   center lookup, while overlay gives each class its share of the cell), and scans
 ///   that cannot interpolate (ground area, several bands) below 1:1.
 /// - A missing or invalid pixel area selects [`TransferMode::AssignCenters`].
 pub fn resolve_auto_transfer(
@@ -434,8 +434,8 @@ pub fn resolve_auto_transfer(
 }
 
 /// Whether `ground_area` overlay would hit a coarse resolution (> 500 km) or an
-/// interior-pole cell, both of which `ground_area` overlay rejects in favour of
-/// centre assignment.
+/// interior-pole cell, both of which `ground_area` overlay rejects in favor of
+/// center assignment.
 fn ground_area_needs_center_fallback(
     mosaic: &MosaicReader,
     config: &MultiResolutionConfig,
@@ -671,7 +671,7 @@ mod tests {
         );
 
         // Compaction runs in transfer modes, unless the scan also sets the aggregation
-        // budget of the centre kernel or overlapping files are averaged.
+        // budget of the center kernel or overlapping files are averaged.
         let mut compact_cfg = MultiResolutionConfig::single(8);
         compact_cfg.compact_children = true;
         let compact_mode = compact_cfg
@@ -764,7 +764,7 @@ mod tests {
                 TransferMode::OVERLAY
             );
 
-            // Continuous scans overlay from exactly 1:1 up; centre assignment is never
+            // Continuous scans overlay from exactly 1:1 up; center assignment is never
             // chosen by ratio.
             for pixel in [cell, cell / 1.5, cell / 10.0, cell / 16.0, cell / 1000.0] {
                 assert_eq!(

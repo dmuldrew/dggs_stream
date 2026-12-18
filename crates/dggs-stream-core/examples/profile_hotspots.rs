@@ -79,7 +79,7 @@ fn median_of<T>(reps: usize, mut f: impl FnMut() -> T) -> (T, Sample) {
 const PIXEL_DEG: f64 = 0.001;
 const ORIGIN: (f64, f64) = (-100.0, 40.0);
 
-/// An `n_side × n_side` grid of `tile_px` square f32 tiles whose neighbours
+/// An `n_side × n_side` grid of `tile_px` square f32 tiles whose neighbors
 /// overlap by `overlap_px` pixels, written in row-major tile order.
 struct Grid {
     _dir: tempfile::TempDir,
@@ -119,7 +119,7 @@ impl Grid {
         }
     }
 
-    /// Sample each tile equally at pixel centres across its entire footprint.
+    /// Sample each tile equally at pixel centers across its entire footprint.
     fn ownership_points(&self, count: usize) -> Vec<(usize, f64, f64)> {
         let mut rng = Rng(0x5EED);
         (0..count)
@@ -232,7 +232,7 @@ fn mosaic_scaling(sides: &[usize], reps: usize, report: &mut Report) {
     report.section(
         "Mosaic planning and ownership scaling",
         &format!(
-            "{TILE_PX}×{TILE_PX} px tiles overlapping by {OVERLAP_PX} px. `plan ms (est.)` = mosaic open minus opening the files alone; allocations include both opening and planning. Owner calls are `is_point_owned_by` at {POINTS} pixel centres sampled equally from every tile's full footprint, including non-overlap samples. Overlapping pixels can be sampled from either tile. Peak bytes are approximate, scheduling-dependent allocator accounting, not RSS."
+            "{TILE_PX}×{TILE_PX} px tiles overlapping by {OVERLAP_PX} px. `plan ms (est.)` = mosaic open minus opening the files alone; allocations include both opening and planning. Owner calls are `is_point_owned_by` at {POINTS} pixel centers sampled equally from every tile's full footprint, including non-overlap samples. Overlapping pixels can be sampled from either tile. Peak bytes are approximate, scheduling-dependent allocator accounting, not RSS."
         ),
         table,
         json!(rows),

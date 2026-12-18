@@ -283,7 +283,7 @@ impl CrsTransformer {
                 "+proj=utm +zone={} +ellps=intl +towgs84=-87,-98,-121 +units=m +no_defs",
                 code - 23000
             )),
-            // ETRS89 is treated as WGS84 (sub-metre, time-dependent offset).
+            // ETRS89 is treated as WGS84 (sub-meter, time-dependent offset).
             // RGF93 / Lambert-93.
             2154 => Self::from_proj_string(
                 "+proj=lcc +lat_0=46.5 +lon_0=3 +lat_1=49 +lat_2=44 +x_0=700000 +y_0=6600000 \
@@ -299,7 +299,7 @@ impl CrsTransformer {
                 code - 25800
             )),
             // GDA2020 / MGA zones 46-59. GDA2020 is treated as WGS84 under the
-            // same metre-level datum approximation as EPSG:4269.
+            // same meter-level datum approximation as EPSG:4269.
             7846..=7859 => {
                 let zone = code - 7800;
                 let p_str = format!("+proj=utm +zone={} +south +ellps=GRS80 +units=m +no_defs", zone);
@@ -548,7 +548,7 @@ impl CrsTransformer {
         }
     }
 
-    /// A built-in WGS84 polar stereographic definition centred on the pole
+    /// A built-in WGS84 polar stereographic definition centered on the pole
     /// with no false origin, the geometry [`Self::polar_rect_bounds`] assumes.
     fn polar_stereographic(p_str: &str) -> Result<Self> {
         let mut transformer = Self::from_proj_string(p_str)?;

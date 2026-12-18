@@ -139,13 +139,13 @@ def scan_raster(
     aggregated to `mean`, `stddev`, `count`, `min`, `max` and `sum`; `"categorical"`
     class codes, aggregated to the majority class, class fractions and diversity; or
     `"auto"`, decided from the raster header (float values or a GDAL scale/offset are
-    continuous, a colour palette is categorical, and any other integer raster is an error
+    continuous, a color palette is categorical, and any other integer raster is an error
     asking for one of the two). With `kind` given, an option that only the other kind
     accepts is an error. `categorical=True` is the older spelling of
     `kind="categorical"`.
 
     `resolutions` is an int, a list of ints, or `"auto"`: the resolution whose cells are
-    closest in area to the raster's ground pixels (measured at the raster's centre through
+    closest in area to the raster's ground pixels (measured at the raster's center through
     its geotransform and CRS). `"auto-finer"` and `"auto-coarser"` select the closest
     cell size on the requested side, including equality. `"auto+1"` is the closest resolution whose cells are
     smaller than a pixel, `"auto-1"` the closest whose cells are at least pixel-sized
@@ -214,15 +214,15 @@ def scan_raster(
       cells are at least pixel-sized (or for categorical scans), and `"assign_centers"` for
       features that require it (`spectral_formula`, partitions, sub-pixel `sampling`,
       count-weighted histograms, or `> 500 km` cells). `"assign_centers"`
-      aggregates each pixel into the cell holding its centre. `"interpolate"` gives each
-      cell whose centre lies on the raster the value interpolated there with
+      aggregates each pixel into the cell holding its center. `"interpolate"` gives each
+      cell whose center lies on the raster the value interpolated there with
       `interpolation` (`"nearest"`, `"bilinear"` (default), `"bicubic"`, `"lanczos"`); use
-      it when the cells are finer than the pixels, where centre assignment leaves most
+      it when the cells are finer than the pixels, where center assignment leaves most
       cells empty.
       `"overlay"` aggregates, for each cell, the pixels it overlaps, weighted by the
       overlapped fraction of each pixel (`overlay_weighted=False` counts every touched
       pixel once); `count` is then the overlapped area in pixels. With
-      `mass_preserve=True` each pixel's weights are normalised to sum to one, so the
+      `mass_preserve=True` each pixel's weights are normalized to sum to one, so the
       `sum` column adds up to the raster's total. Categorical scans take `"overlay"`
       and `"interpolate"` with `interpolation="nearest"`. Not combinable with
       `formula` or partitions (`"overlay"` also rejects non-default `sampling`).

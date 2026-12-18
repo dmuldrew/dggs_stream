@@ -131,7 +131,7 @@ POINT = "ST_SetSRID(ST_GeomFromWKT('POINT (-122.35 37.70)'), 4326)"
 )
 def test_spatial_filters_match_an_unpruned_scan(sd, raster, predicate):
     sd.create_data_frame(RasterTable.continuous(raster, 8)).to_view("cells")
-    # A materialised copy cannot push anything down: the reference answer.
+    # A materialized copy cannot push anything down: the reference answer.
     sd.sql("SELECT * FROM cells").to_memtable().to_view("full_scan")
 
     query = "SELECT h3_index, mean, count FROM {} WHERE {} ORDER BY h3_index"
@@ -210,7 +210,7 @@ def test_polygon_to_cells_joins_on_h3_index(sd, raster):
            ORDER BY c.h3_index""",
     )
     assert len(joined) > 1
-    # Every polyfilled cell overlaps the polygon, and every cell whose centre lies inside it
+    # Every polyfilled cell overlaps the polygon, and every cell whose center lies inside it
     # is polyfilled.
     covered = {h for (h,) in joined}
     overlapping = {
@@ -223,7 +223,7 @@ def test_polygon_to_cells_joins_on_h3_index(sd, raster):
         )
     }
     assert centred <= covered <= overlapping
-    # The default containment keeps cells whose centre is inside.
+    # The default containment keeps cells whose center is inside.
     default = {
         h
         for (h,) in rows(

@@ -334,7 +334,7 @@ pub const H3_POLYGON_TO_CELLS_MAX_CELLS: usize = POLYGON_TO_CELLS_MAX_CELLS;
 /// Containment modes accepted by polygon fills, as `(name, mode)` pairs.
 ///
 /// The first group are h3o's names; `center`, `full` and `overlapping` are the H3 C library
-/// (`polygonToCellsExperimental`) names for the same behaviour.
+/// (`polygonToCellsExperimental`) names for the same behavior.
 pub const POLYGON_CONTAINMENT_MODES: [(&str, ContainmentMode); 7] = [
     ("contains_centroid", ContainmentMode::ContainsCentroid),
     ("contains_boundary", ContainmentMode::ContainsBoundary),
@@ -1296,7 +1296,7 @@ mod tests {
             assert_eq!(covers, intersects);
             assert!(centroid.windows(2).all(|pair| pair[0] < pair[1]));
 
-            // Every cell a dense scan of a wider box finds, classified by its centre.
+            // Every cell a dense scan of a wider box finds, classified by its center.
             let mut scanned = std::collections::BTreeSet::new();
             let step = 0.0005;
             let mut lat = s - 0.1;
@@ -1327,7 +1327,7 @@ mod tests {
             let outer = square(lon, lat, 1.0);
             let solid = polygon_with_holes_wkb(std::slice::from_ref(&outer));
             assert!(fill(grid, &solid, 9, ContainmentMode::ContainsBoundary).contains(&cell));
-            // A hole inside the cell: its centre stays in, full containment fails.
+            // A hole inside the cell: its center stays in, full containment fails.
             let holed = polygon_with_holes_wkb(&[outer, square(lon + 0.01, lat + 0.01, 0.002)]);
             assert!(fill(grid, &holed, 9, ContainmentMode::ContainsCentroid).contains(&cell));
             assert!(!fill(grid, &holed, 9, ContainmentMode::ContainsBoundary).contains(&cell));

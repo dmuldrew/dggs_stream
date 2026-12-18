@@ -27,7 +27,7 @@ async fn wide_band_sql_projection_and_filter() {
         env!("CARGO_MANIFEST_DIR"),
         "/../dggs-stream-core/tests/fixtures/multiband-rgb.tif"
     );
-    // Pixel-centre assignment: the default `auto` interpolates at this resolution.
+    // Pixel-center assignment: the default `auto` interpolates at this resolution.
     let sql=format!("SELECT band_3_mean,band_1_count FROM h3_raster_continuous_aggregate('{path}',12,'bands=all','transfer=assign_centers') WHERE band_1_mean IS NULL");
     let batches = collect(&ctx, &sql).await;
     assert_eq!(rows(&batches), 1);
@@ -446,7 +446,7 @@ async fn polygon_to_cells_polyfills_and_joins_on_h3_index() {
     )
     .await;
     assert_eq!(cells(&own), vec![cell]);
-    // `covers` adds the neighbours it overlaps; the list is sorted and unique.
+    // `covers` adds the neighbors it overlaps; the list is sorted and unique.
     let covers = cells(
         &collect(
             &ctx,

@@ -1,6 +1,6 @@
 //! Child-to-parent compaction of finished `interpolate` and `overlay` cells.
 //!
-//! The same logical, one-level rule as the centre-assignment compactor
+//! The same logical, one-level rule as the center-assignment compactor
 //! ([`crate::aggregator::multi_horizon::compaction`]): finished cells are grouped by their
 //! immediate parent, and a group whose six (H3 pentagon), seven, four or five children
 //! have all been emitted becomes one parent record whose state is the merge of its

@@ -980,7 +980,7 @@ unsafe fn register_scalar_fn_set(
     name: &str,
     overloads: &[ScalarOverload<'_>],
 ) -> Result<(), String> {
-    // SAFETY: forwarded; `bind_grid` None means identical behaviour.
+    // SAFETY: forwarded; `bind_grid` None means identical behavior.
     unsafe { register_scalar_fn_set_ex(con, name, overloads, None) }
 }
 
