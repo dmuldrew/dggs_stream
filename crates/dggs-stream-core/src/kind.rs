@@ -173,14 +173,18 @@ pub fn check_options_for<'a>(
 /// Any other integer band (a DEM stored as `Int16`, land cover stored as `UInt8` without a
 /// palette) cannot be told apart and is refused, naming both explicit choices.
 pub fn infer_kind(reader: &GeoTiffStreamReader, band: usize) -> Result<RasterKind> {
-    let info = reader.chunk_info.as_deref();
-    if info.is_some_and(|i| i.sample_format == SampleFormat::IEEEFP) {
+    let fmt_bits = reader.sample_format_and_bits();
+    if fmt_bits.is_some_and(|(fmt, _)| fmt == SampleFormat::IEEEFP) {
         return Ok(RasterKind::Continuous);
     }
     if !reader.metadata.band_scaling(band).is_identity() {
         return Ok(RasterKind::Continuous);
     }
-    if info.is_some_and(|i| i.photometric == PhotometricInterpretation::RGBPalette) {
+    if reader
+        .chunk_info
+        .as_deref()
+        .is_some_and(|i| i.photometric == PhotometricInterpretation::RGBPalette)
+    {
         return Ok(RasterKind::Categorical);
     }
     Err(DggsStreamError::InvalidParameter(format!(

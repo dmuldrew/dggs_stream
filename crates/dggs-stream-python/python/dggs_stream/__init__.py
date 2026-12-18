@@ -72,6 +72,7 @@ from ._scan import profile_raster, raster_to_cells, read_raster, scan_raster
 from ._sorting import parquet_point_order, sort_points
 from ._stays import stay_points
 from ._tracks import track_cells
+from ._zarr import ZarrCellsReader, scan_zarr, zarr_info
 
 __all__ = [
     "ENTITY_STATE_COLUMN",
@@ -98,6 +99,9 @@ __all__ = [
     "scan_raster",
     "read_raster",
     "raster_to_cells",
+    "scan_zarr",
+    "zarr_info",
+    "ZarrCellsReader",
     "KINDS",
     "GRIDS",
     "auto_resolution",

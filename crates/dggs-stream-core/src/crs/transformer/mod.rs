@@ -10,6 +10,7 @@ mod albers;
 mod bounds;
 mod grid;
 mod proj_tokens;
+mod rotated_pole;
 mod tm;
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub(crate) use albers::AlbersInverse;
 pub use grid::{DatumGrid, MAX_GRID_NODES};
 pub(crate) use proj_tokens::tokenize_proj_string;
 use proj_tokens::{fast_path_accepts, parse_opt_f64};
+pub use rotated_pole::RotatedPoleFast;
 pub use tm::TmCertificate;
 
 use crate::error::{DggsStreamError, Result};
@@ -111,6 +113,8 @@ pub enum CrsTransformer {
     WebMercatorFast,
     /// Fast analytical Albers Equal Area Conic (EPSG:5070 CONUS Albers)
     AlbersConic(AlbersConicFast),
+    /// Fast analytical rotated-pole spherical transform (`+proj=ob_tran +o_proj=longlat`)
+    RotatedPole(RotatedPoleFast),
     /// Pure Rust PROJ4 transformation for arbitrary projections. Boxed so the
     /// common fast-path variants stay small.
     Proj4 {
@@ -157,7 +161,7 @@ impl CrsTransformer {
     pub(crate) fn is_longitude_periodic(&self) -> bool {
         match self {
             Self::Wgs84Identity | Self::WebMercatorFast => true,
-            Self::AlbersConic(_) => false,
+            Self::AlbersConic(_) | Self::RotatedPole(_) => false,
             Self::Proj4 { from, .. } => matches!(
                 from.projname(),
                 "latlong" | "longlat" | "merc" | "webmerc" | "eqc" | "cea" | "mill"
@@ -462,6 +466,11 @@ impl CrsTransformer {
                         return Ok(Self::AlbersConic(albers));
                     }
                 }
+                "ob_tran" => {
+                    return Ok(Self::RotatedPole(RotatedPoleFast::from_proj_tokens(
+                        src_proj, &tokens,
+                    )?));
+                }
                 _ => {}
             }
         }
@@ -577,6 +586,7 @@ impl CrsTransformer {
             Self::Wgs84Identity => Ok((x, y)),
             Self::WebMercatorFast => Ok((web_mercator_lon(x), web_mercator_lat(y))),
             Self::AlbersConic(albers) => Ok(albers.transform_point(x, y)),
+            Self::RotatedPole(rp) => rp.transform_point(x, y),
             Self::Proj4 {
                 from,
                 to,
@@ -630,6 +640,7 @@ impl CrsTransformer {
                 ))
             }
             Self::AlbersConic(albers) => Ok(albers.project_point(lon, lat)),
+            Self::RotatedPole(rp) => rp.project_point(lon, lat),
             Self::Proj4 {
                 from,
                 to,

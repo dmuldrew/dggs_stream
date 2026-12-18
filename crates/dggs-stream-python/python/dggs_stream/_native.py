@@ -249,6 +249,25 @@ def _load_lib_locked() -> ctypes.CDLL:
         lib.dggs_stream_py_points_stats.restype = None
         lib.dggs_stream_py_points_free.argtypes = [ctypes.c_void_p]
         lib.dggs_stream_py_points_free.restype = None
+    if hasattr(lib, "dggs_stream_py_zarr_open"):
+        lib.dggs_stream_py_zarr_inspect.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ] + err_ptr
+        lib.dggs_stream_py_zarr_inspect.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_open.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ] + err_ptr
+        lib.dggs_stream_py_zarr_open.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_schema.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_zarr_schema.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_next.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_zarr_next.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_stats.argtypes = [ctypes.c_void_p] + err_ptr
+        lib.dggs_stream_py_zarr_stats.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_free.argtypes = [ctypes.c_void_p]
+        lib.dggs_stream_py_zarr_free.restype = None
     if hasattr(lib, "dggs_stream_py_stays"):
         f64p, u64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64)
         lib.dggs_stream_py_stays.argtypes = [

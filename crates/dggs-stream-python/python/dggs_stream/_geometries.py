@@ -178,6 +178,37 @@ def parquet_geometry_order(
     return order
 
 
+def _validate_bbox_target(schema: Any, geometry: str, bbox_column: str) -> None:
+    """Only replace a dedicated covering of the selected geometry."""
+    import pyarrow as pa  # type: ignore
+
+    if bbox_column not in schema.names:
+        return
+    columns = _geoparquet_meta(schema, geometry).get("columns") or {}
+    owners = set()
+    for name, entry in columns.items():
+        bounds = (entry.get("covering") or {}).get("bbox") or {}
+        if any(isinstance(path, list) and path[:1] == [bbox_column] for path in bounds.values()):
+            owners.add(name)
+
+    if owners == {geometry} and schema.names.count(bbox_column) == 1:
+        bounds = columns[geometry]["covering"]["bbox"]
+        field = schema.field(bbox_column)
+        if pa.types.is_struct(field.type):
+            # Do not discard extra fields or a covering split across columns.
+            leaves = {child.name for child in field.type}
+            paths = [bounds.get(key) for key in ("xmin", "ymin", "xmax", "ymax")]
+            if all(
+                isinstance(path, list) and len(path) == 2 and path[0] == bbox_column
+                and isinstance(path[1], str) for path in paths
+            ) and leaves == {path[1] for path in paths} and len(leaves) == 4:
+                return
+    raise ValueError(
+        f"column {bbox_column!r} already exists and is not a dedicated covering "
+        f"of {geometry!r}; choose a different bbox_column"
+    )
+
+
 def sort_geometries(
     source: Any,
     destination: Union[str, Path],
@@ -191,6 +222,9 @@ def sort_geometries(
     """
     Sort GeoParquet or tabular WKB geometries north-to-south by `ymax`, attach a
     GeoParquet 1.1 `bbox` covering struct column and `geo` metadata, and write `destination`.
+
+    Choose an unused `bbox_column` or reuse the selected geometry's dedicated
+    four-field bounding box. Other existing columns are protected.
 
     Requires NumPy. Stage batches under `temp_dir` and spill latitude bands when
     the sort exceeds its approximate `memory_mb` budget. Input batches and
@@ -219,6 +253,13 @@ def sort_geometries(
         reader = pa.table({geometry: pa.array([], pa.binary())}).to_reader()
     if geometry not in reader.schema.names:
         raise ValueError(f"geometry column {geometry!r} not found")
+
+    _validate_bbox_target(reader.schema, geometry, bbox_column)
+    # The unified schema inherits only the first file's metadata.
+    paths = _parquet_paths(source)
+    if paths and len(paths) > 1 and bbox_column in reader.schema.names:
+        for path in paths:
+            _validate_bbox_target(pq.read_schema(path), geometry, bbox_column)
 
     class GeometrySorter(_Sorter):
         def latitudes(self, batch: Any) -> Any:
@@ -315,6 +356,8 @@ def _geo_schema(schema: Any, geometry: str, bbox_column: str, file_bbox: List[fl
     }
     if file_bbox:
         col_entry["bbox"] = file_bbox
+    else:
+        col_entry.pop("bbox", None)
     columns_meta[geometry] = col_entry
     geo_meta = {
         **geo,
