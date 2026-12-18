@@ -190,6 +190,12 @@ def main() -> int:
         "--python", help="a Python with dggs_stream and polars importable"
     )
     args = parser.parse_args()
+    # Blocks run in a scratch folder, so a tool given by a relative path must be made absolute;
+    # a bare name such as "duckdb" is looked up on PATH.
+    for tool in ("cli", "duckdb", "extension", "python"):
+        value = getattr(args, tool)
+        if value and (os.sep in value or tool in ("cli", "extension")):
+            setattr(args, tool, str(Path(value).absolute()))
 
     ran = skipped = 0
     failures: list[str] = []
