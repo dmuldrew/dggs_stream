@@ -387,12 +387,12 @@ together).
 | `crs` | `str \| None` | `None` (auto) | Source CRS override. |
 | `geoparquet` | `bool` | `True` | Add a `geometry` WKB column and OGC GeoParquet 1.1 `geo` metadata (CRS `OGC:CRS84`). |
 
-The file uses Snappy compression and the compact exporter layout, whose column names differ
-from the scan schema:
+The file uses Snappy compression and the compact exporter layout. Continuous statistics
+carry the scan's names; the categorical columns differ from the scan schema:
 
 | Mode | Columns |
 | :--- | :--- |
-| Continuous | `h3_index` (Int64), `geometry`\*, `min_value`, `max_value`, `sum_value`, `avg_value`, `pixel_count` |
+| Continuous | `h3_index` (Int64), `geometry`\*, `min`, `max`, `sum`, `mean`, `count` |
 | Categorical | `h3_index` (Int64), `geometry`\*, `majority`, `majority_fraction`, `pixel_count`, `distinct_classes`, `entropy` |
 
 \* Only when `geoparquet=True`.

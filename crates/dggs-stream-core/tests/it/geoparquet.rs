@@ -199,7 +199,7 @@ fn test_geoparquet_compact_continuous() {
     let reader = SerializedFileReader::new(file).unwrap();
     let meta = reader.metadata();
 
-    // Compact columns: [h3_index, geometry, min_value, max_value, sum_value, avg_value, pixel_count]
+    // Compact columns: [h3_index, geometry, min, max, sum, mean, count]
     let schema = meta.file_metadata().schema_descr();
     assert_eq!(
         schema.num_columns(),
@@ -575,7 +575,7 @@ fn test_geoparquet_column_projection_and_filtering() {
     let avg_idx = schema
         .columns()
         .iter()
-        .position(|c| c.name() == "avg_value")
+        .position(|c| c.name() == "mean")
         .unwrap();
 
     // Verify per-column projection across rows

@@ -150,8 +150,8 @@ fn real_sql_export_parameters_and_results() {
         SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, geoparquet := true, workers := 2);
-        SELECT count(DISTINCT (h3_index >> 52) & 15) = 2 AND sum(pixel_count) = 1152
-            AND min(avg_value) = 42
+        SELECT count(DISTINCT (h3_index >> 52) & 15) = 2 AND sum(count) = 1152
+            AND min(mean) = 42
         FROM read_parquet({parquet});
         SELECT status = 'SUCCESS' AND total_cells > 0
         FROM h3_raster_to_pmtiles({tif}, {pmtiles}, source_crs := 'EPSG:4326',
@@ -241,13 +241,12 @@ fn real_sql_raster_scans_and_parquet_parity() {
         FROM h3_raster_to_parquet({tif}, {parquet}, crs := 'EPSG:4326',
             resolutions := '7,8', compact := false, workers := 2);
         WITH scan AS (
-            SELECT h3_index, mean AS avg_value, count AS pixel_count,
-                min AS min_value, max AS max_value, sum AS sum_value, resolution
+            SELECT h3_index, mean, count, min, max, sum, resolution
             FROM h3_raster_continuous_aggregate({tif}, resolutions := '7,8',
                 crs := 'EPSG:4326', compact := false, workers := 2)
         ),
         parquet AS (
-            SELECT h3_index, avg_value, pixel_count, min_value, max_value, sum_value,
+            SELECT h3_index, mean, count, min, max, sum,
                 CAST(((h3_index >> 52) & 15) AS UTINYINT) AS resolution
             FROM read_parquet({parquet})
         )
@@ -323,7 +322,7 @@ fn real_sql_parquet_to_pmtiles() {
             SELECT count(*) FROM read_parquet({parquet})
         )
         FROM h3_parquet_to_pmtiles({parquet}, {pmtiles},
-            h3_column := 'h3_index', properties := 'avg_value,pixel_count');
+            h3_column := 'h3_index', properties := 'mean,count');
         SELECT status LIKE 'ERROR:%missing_h3_column%' AND total_cells = 0
         FROM h3_parquet_to_pmtiles({parquet}, {invalid_pmtiles},
             h3_column := 'missing_h3_column');

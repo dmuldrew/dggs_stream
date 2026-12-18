@@ -313,7 +313,7 @@ dggs-stream-cli parquet dem.tif -r 8,9 --partition-by-parent-res 6 -o dem_by_par
 DuckDB can filter on the Hive column before opening individual files.
 
 ```sql
-SELECT h3_index, avg_value
+SELECT h3_index, mean
 FROM read_parquet('dem_by_parent/*/*.parquet', hive_partitioning = true)
 WHERE h3_06 = '862830827ffffff';
 ```
