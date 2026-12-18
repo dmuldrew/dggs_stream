@@ -541,9 +541,12 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 
 ## Beyond Rasters
 
-Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+A raster rarely answers a question on its own. It has to meet other data: where ships or people go, which roads cross an area, which neighborhood a pixel falls in. Matching those against pixels usually takes a spatial join, shape by shape, in the raster's projection. Turned into the same cells, every layer becomes a table keyed by cell ID: combining them is an ordinary join, and each layer is indexed once and reused.
 
-Roads and boundaries such as census tracts work on the same cells too ([Lines and Polygons](#lines-and-polygons)). Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
+- **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+- **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
+
+Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
