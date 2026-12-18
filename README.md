@@ -29,7 +29,7 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 ### Why cells
 
-Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database, each with a point, polygon or line geometry. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while store locations, parcels and GPS traces are rows in a database, each with a point, polygon or line geometry. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
 ### What data goes in, what comes out
 
