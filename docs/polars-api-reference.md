@@ -1101,7 +1101,11 @@ sort_geometries(source, destination, *, geometry="geometry", row_group_size=16_3
 
 Compute WGS84 `(xmin, ymin, xmax, ymax)` bounding boxes for WKB features, sort rows north
 to south (`ymax` descending), attach GeoParquet 1.1 `bbox` covering metadata, and write
-`destination`. The sorter requires NumPy and stages the input in a temporary Parquet
+`destination`. Choose an unused `bbox_column` when the default name is already in use.
+Sorting can reuse a four-field bounding box dedicated to the selected geometry.
+It rejects collisions with other columns before writing the destination.
+
+The sorter requires NumPy and stages the input in a temporary Parquet
 file under `temp_dir`. It spills latitude bands to disk when needed. Allow space for
 the staged input and spilled bands. The memory budget is approximate and individual
 input batches can exceed it.
