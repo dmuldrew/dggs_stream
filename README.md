@@ -35,20 +35,6 @@ Rasters and tables don't mix: a raster is a grid of pixels in its own projection
 - **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
 - **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
-### Where it runs
-
-Use it from tools you may already know. Each one runs the same engine, so the results match:
-
-- **DuckDB** or **PostgreSQL**, in SQL
-- **Python**, with Polars or PyArrow
-- **Apache Spark** or **Apache Sedona**, across a cluster
-- **DataFusion** or **SedonaDB**, from Rust or Python
-- **The command line**, a single program with nothing else to install
-- **Rust**, as a library inside your own program
-- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
-
-See [Engines](#engines) for what each one supports.
-
 ### How pixels become cells
 
 Pixels are squares and cells are hexagons or other shapes, so their edges never line up, and a cell can be much bigger or smaller than a pixel. The `transfer` option decides how pixel values are shared out among cells. The default, `auto`, picks a sensible mode for you, so most people never need to set it:
@@ -63,6 +49,20 @@ Pixels are squares and cells are hexagons or other shapes, so their edges never 
 ![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
 Every grid and engine offers the same modes, except PostgreSQL, which uses `assign_centers` only. [Transfer Modes](docs/transfer-modes.md) explains each one in depth.
+
+### Where it runs
+
+Use it from tools you may already know. Each one runs the same engine, so the results match:
+
+- **DuckDB** or **PostgreSQL**, in SQL
+- **Python**, with Polars or PyArrow
+- **Apache Spark** or **Apache Sedona**, across a cluster
+- **DataFusion** or **SedonaDB**, from Rust or Python
+- **The command line**, a single program with nothing else to install
+- **Rust**, as a library inside your own program
+- **Kafka**, **Flink** or **Spark Structured Streaming**, for live feeds of points ([Stream Processors](docs/stream-processors.md))
+
+See [Engines](#engines) for what each one supports.
 
 ## 📖 Table of Contents
 
