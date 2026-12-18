@@ -11,7 +11,7 @@ from typing import Any, Optional, Sequence, Union
 from ._native import _get_lib, _raise_if_err
 from ._options import _TICKS_PER_SECOND, _normalize_grid, _require_resolution
 from ._points import point_shares
-from ._tracks import _sorted_fixes, _unit_vectors
+from ._tracks import _lon_lat, _sorted_fixes, _unit_vectors
 
 
 def _bound(value: float, time_type: Any, at_least: bool) -> float:
@@ -169,8 +169,7 @@ def stay_points(
     norm = np.linalg.norm(centre, axis=1)
     small = norm < 1e-12
     centre = np.where(small[:, None], v[offsets], centre / np.where(small, 1.0, norm)[:, None])
-    c_lon = np.degrees(np.arctan2(centre[:, 1], centre[:, 0]))
-    c_lat = np.degrees(np.arctan2(centre[:, 2], np.hypot(centre[:, 0], centre[:, 1])))
+    c_lon, c_lat = _lon_lat(centre)
 
     rows = pa.array(first, pa.int64())
     times = fx.table.column(time)
