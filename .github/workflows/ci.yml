@@ -678,6 +678,20 @@ jobs:
           .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest) '
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest -ra -p no:cacheprovider
 
+      # examples/streaming/duckdb_triggers.py runs on DuckDB 2.x triggers. It needs the extension
+      # built against the v1.5.6 C API, which the suites above skip without.
+      - name: Run DuckDB 2.0 trigger example test
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+          DGGS_STREAM_DUCKDB_EXTENSION: ${{ runner.temp }}/dggs_stream.duckdb_extension
+        run: |
+          cargo build --locked --profile ci-test -p dggs_stream --lib --features duckdb-api-v1_5_6
+          cargo build --locked --profile ci-test --bin package_extension
+          target/ci-test/package_extension --input target/ci-test/libdggs_stream.so \
+            --output "$DGGS_STREAM_DUCKDB_EXTENSION" --platform linux_amd64 --duckdb-version v1.5.6
+          .venv-latest/bin/python -m pip install "duckdb>=2.0,<3" pandas
+          .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest/test_duckdb_triggers_example.py -ra -p no:cacheprovider
+
   # Builds the C11 JNI bridge against the freshly compiled libdggs_stream_python.so
   # and runs the Flink Java operator unit tests on a local mini-cluster so C ABI
   # changes cannot silently break examples/flink-java.

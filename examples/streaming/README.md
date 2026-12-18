@@ -15,6 +15,7 @@ Windowed DGGS cell statistics from a stream of points. The guide is
 | `zarr_climate_cube.py` | Zarr v2/v3 (`zarrs`-backed) and Kerchunk v1 climate cube example (`zarr_info`, `scan_zarr`, `ZarrCellsReader`): compares `time_major` vs. `space_major` chunk reads, folds steps via `time_agg="mean"`, matches a byte-range Kerchunk JSON store bit-for-bit, removes polar bias with `ground_area=True`, and maps a CORDEX rotated-pole cube onto WGS84 H3 cells. Runs standalone with `pyarrow` + `dggs_stream` (no `zarr`, `xarray`, or NetCDF/HDF5 deps). |
 | `geoparquet_dasymetric.py` | Spatially sorted GeoParquet lines and polygons (`sort_geometries`, `parquet_geometry_order`) with north-to-south cell eviction (`geometries_to_cells`), exact road-network geodesic length (`weight_by="length"`), and dasymetric population disaggregation using built-up cell weights (`dasymetric_weights`). Runs standalone: `python geoparquet_dasymetric.py`. |
 | `anonymous_telemetry.py` | The guide's third worked example: adaptive-resolution `k`-anonymity rollups (`rollup_k_anonymous`) on synthetic cellular signal telemetry — showing why naive `min_count` leaks a lone 200-ping device, comparing `mode="collapse"` vs `"preserve_dense"` on S2 (`res=14` down to `min_resolution=11`), auditing zero leaks/overlaps (`verify_k_anonymity`), and streaming partial `entity_state` batches via `WindowedAnonymousRollup`. Runs standalone: `python anonymous_telemetry.py`. |
+| `duckdb_triggers.py` | Windowing inside DuckDB 2.0 with no stream processor: statement-level triggers (`REFERENCING NEW TABLE AS batch`) fold each inserted batch into per-minute `point_partial` states, keep live counts with `MERGE`, close 5-minute windows into a polled outbox table (`h3_merge_partials`) once the watermark passes them, and prune closed state, all in the inserting transaction. Needs `duckdb>=2.0` and the extension built with `--features duckdb-api-v1_5_6`: `python duckdb_triggers.py path/to/dggs_stream.duckdb_extension`. |
 
 Both are tested against a batch run over each window's points:
 `crates/dggs-stream-python/tests/pytest/test_streaming_examples.py` (in CI),
@@ -26,4 +27,6 @@ tested in `test_vessel_traffic_example.py` (in CI), including streamed batches a
 one batch run. The GeoParquet dasymetric example is tested in
 `test_geoparquet_dasymetric_example.py` (in CI).
 one batch run. The anonymous telemetry example is tested in
-`test_anonymous_telemetry_example.py` (in CI).
+`test_anonymous_telemetry_example.py` (in CI). The DuckDB trigger example is tested in
+`test_duckdb_triggers_example.py` (in CI, where the pytest job builds the DuckDB 2.0 extension;
+skipped elsewhere unless `DGGS_STREAM_DUCKDB_EXTENSION` names one).

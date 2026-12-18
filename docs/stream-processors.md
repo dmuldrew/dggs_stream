@@ -687,6 +687,58 @@ The tests cover a crash mid-batch followed by a replay from older offsets, diffe
 boundaries and partition interleavings (with late records), and quarantined records. In
 each case the result must equal a batch run over the window's points.
 
+## Windowing Inside DuckDB with Triggers (DuckDB 2.0)
+
+When the feed already lands in a DuckDB database, DuckDB 2.0's triggers can do the
+windowing in the database, with no consumer process holding state.
+[`duckdb_triggers.py`](../examples/streaming/duckdb_triggers.py) chains four statement-level
+triggers that run inside the transaction of every insert into `pings`:
+
+```text
+pings ──fold_pings──▶ cell_minutes ──close_windows──▶ closed_windows ──prune_state──▶ (DELETE)
+  └────live_counts──▶ cell_live
+```
+
+```sql
+CREATE TRIGGER fold_pings AFTER INSERT ON pings
+REFERENCING NEW TABLE AS batch FOR EACH STATEMENT
+INSERT INTO cell_minutes
+SELECT u.s.cell, time_bucket(INTERVAL 1 MINUTE, ts), point_partial(speed, u.s.fraction), max(ts)
+FROM batch, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+GROUP BY ALL;  -- the example also skips pings of windows that have already closed
+```
+
+`batch` holds every row that one `INSERT` or `con.append` added, so a trigger handles a whole
+micro-batch at once. `close_windows` fires on `cell_minutes`: once the watermark (the latest
+event time minus the allowed lateness) passes a 5-minute window's end, it merges that
+window's minute states with `h3_merge_partials` into one row per cell of `closed_windows`.
+Windows close in order and once each, so `closed_windows` is an outbox that consumers
+read by sequence number. `prune_state` then deletes the closed window's minute states, so
+the state stays bounded. The insert and everything the triggers derive from it commit
+together: a rolled-back insert leaves no partial states, closed windows or pruning behind.
+The test checks each closed window against `points_to_cells` over the pings that arrived
+before it closed.
+
+The limits are DuckDB 2.0's own (checked on 2.0.1):
+
+- **No timers.** A window closes only when a later insert moves the watermark, and the
+  last window of a feed that stops stays open.
+- **No push.** Consumers poll the outbox. A Python function called from a row trigger does
+  run on every row, but its side effect survives a rollback, so it is not exactly-once.
+- **One statement per trigger body.** There are no `BEFORE`, `WHEN` or `FOR EACH ROW`
+  `UPDATE` triggers, and a table cannot have both row and statement triggers. A trigger
+  with `REFERENCING NEW TABLE` cannot use `INSERT ... ON CONFLICT DO UPDATE`: the
+  `CREATE TRIGGER` succeeds, then every insert into the table fails. Use `MERGE INTO` for
+  running totals, as `live_counts` does.
+- **Late data.** A ping for a window that has already closed is stored but not emitted
+  again. The example counts such pings.
+- **One writer.** DuckDB has one writer process, so this suits one feed per database, not
+  the scale-out of the next section.
+
+The extension needs the build against the v1.5.6 C API that DuckDB 2.0 loads
+(`cargo build --release -p dggs_stream --lib --features duckdb-api-v1_5_6`, then
+`package_extension --duckdb-version v1.5.6`).
+
 ## Scaling Out Without Flink: Partitioned Workers and a Sharded Merge Tier
 
 `kafka_microbatch.py` writes one topic's partitions into one SQLite database, which bounds
