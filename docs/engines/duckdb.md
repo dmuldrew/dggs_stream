@@ -44,11 +44,25 @@ Pre-compiled extensions are published for all major platforms:
 | **`linux_arm64`** | AWS Graviton, Raspberry Pi 4/5, AArch64 | `dggs_stream-linux_arm64.duckdb_extension.gz` |
 | **`windows_amd64`** | Windows 10/11, Windows Server (x64) | `dggs_stream-windows_amd64.duckdb_extension.gz` |
 
+The release builds are not signed by DuckDB, so DuckDB must be allowed to load unsigned
+extensions. `allow_unsigned_extensions` can only be set when DuckDB starts, not with `SET` in a
+running session (that fails with *Cannot change allow_unsigned_extensions setting while database
+is running*):
+
+| Client | How to allow unsigned extensions |
+| :--- | :--- |
+| Command line | Start it with `duckdb -unsigned` |
+| Python | `duckdb.connect(config={'allow_unsigned_extensions': 'true'})` |
+| Node.js | `new duckdb.Database(':memory:', { allow_unsigned_extensions: 'true' })` |
+| R | `dbConnect(duckdb::duckdb(), config = list(allow_unsigned_extensions = "true"))` |
+
+The same applies to an extension you build yourself. A signed extension installed from a
+[trusted repository](#option-b-install-via-custom-repository) on DuckDB 2.0+ needs none of this.
+
 #### Option A: Install via release URL
 
 ```sql
-SET allow_unsigned_extensions = true;
-
+-- In a session started with `duckdb -unsigned`
 -- Replace <platform> with your platform identifier (e.g. osx_arm64, linux_amd64)
 INSTALL 'https://github.com/dmuldrew/dggs_stream/releases/latest/download/dggs_stream-<platform>.duckdb_extension.gz';
 LOAD 'dggs_stream';
@@ -76,7 +90,7 @@ Later sessions only need `LOAD dggs_stream FROM dggs_stream_repo;` (no opt-in). 
 **DuckDB 1.2–1.5 (Legacy `custom_extension_repository`):**
 
 ```sql
-SET allow_unsigned_extensions = true;
+-- In a session started with `duckdb -unsigned`
 SET custom_extension_repository = 'https://github.com/dmuldrew/dggs_stream/releases/latest/download';
 INSTALL dggs_stream;
 LOAD dggs_stream;
@@ -84,9 +98,10 @@ LOAD dggs_stream;
 
 #### Option C: Manual download & local load
 
-Download from [Releases](https://github.com/dmuldrew/dggs_stream/releases), then:
+Download from [Releases](https://github.com/dmuldrew/dggs_stream/releases), unzip it, then:
 
 ```sql
+-- In a session started with `duckdb -unsigned`
 LOAD '/path/to/dggs_stream-<platform>.duckdb_extension';
 ```
 
@@ -175,7 +190,9 @@ Open **`http://localhost:8080/pmtiles_viewer/`** to visualize any `.pmtiles` fil
 ### Load the extension
 
 ```sql
-LOAD 'target/release/libdggs_stream.dylib'; -- macOS (.so on Linux, .dll on Windows)
+-- In a session started with `duckdb -unsigned`; a local build is packaged first
+-- (Build, Package, Load)
+LOAD 'target/release/dggs_stream.duckdb_extension';
 ```
 
 ### Basic continuous aggregation
@@ -583,7 +600,7 @@ Python package that does not need DuckDB (Arrow streams, Polars `LazyFrame`s), s
 import duckdb
 
 con = duckdb.connect(config={'allow_unsigned_extensions': 'true'})
-con.load_extension('target/release/libdggs_stream.dylib')
+con.load_extension('target/release/dggs_stream.duckdb_extension')
 
 df = con.execute("""
     SELECT h3_hex, round(mean, 2) AS mean_elevation, count AS pixel_count
@@ -600,7 +617,7 @@ print(df)
 const duckdb = require('duckdb');
 const db = new duckdb.Database(':memory:', { allow_unsigned_extensions: 'true' });
 
-db.all("LOAD 'target/release/libdggs_stream.dylib';", (err) => {
+db.all("LOAD 'target/release/dggs_stream.duckdb_extension';", (err) => {
   if (err) throw err;
   db.all(`SELECT h3_hex, round(mean, 2) AS avg_elevation, count
     FROM raster_to_cells('california_elevation.tif', resolution := 8) LIMIT 5;`,
@@ -613,7 +630,7 @@ db.all("LOAD 'target/release/libdggs_stream.dylib';", (err) => {
 ```r
 library(DBI); library(duckdb)
 con <- dbConnect(duckdb::duckdb(), config = list("allow_unsigned_extensions" = "true"))
-dbExecute(con, "LOAD 'target/release/libdggs_stream.dylib';")
+dbExecute(con, "LOAD 'target/release/dggs_stream.duckdb_extension';")
 res <- dbGetQuery(con, "SELECT h3_hex, majority_class, majority_fraction, total_count
     FROM raster_to_cells('worldcover_2021.tif', resolution := 8, kind := 'categorical') LIMIT 10;")
 print(res)
@@ -626,7 +643,8 @@ print(res)
 cargo build --release
 # -> target/release/libdggs_stream.dylib (macOS) / .so (Linux) / .dll (Windows)
 
-# Optional: append the 534-byte DuckDB extension metadata footer (unsigned)
+# Append the 534-byte DuckDB extension metadata footer (unsigned); DuckDB refuses the bare
+# library without it
 cargo run --release --bin package_extension -- \
     --input target/release/libdggs_stream.so \
     --output target/release/dggs_stream.duckdb_extension
@@ -650,8 +668,8 @@ gzip compression (`--gzip`). `--repo-manifest` (`-m`) writes the public key into
 fingerprint to match DuckDB 2.0's `CREATE EXTENSION REPOSITORY` output.
 
 ```sql
--- Unsigned local builds need allow_unsigned_extensions (or `duckdb -unsigned`)
-LOAD 'target/release/libdggs_stream.dylib';
+-- Unsigned local builds: start DuckDB with `duckdb -unsigned` (other clients: see Install)
+LOAD 'target/release/dggs_stream.duckdb_extension';
 SELECT * FROM raster_to_cells('dem.tif', resolution := 8) LIMIT 5;
 ```
 
@@ -807,14 +825,25 @@ skipping those pixels. See
 
 ### Unsigned extension loading errors
 
-`Error: Extension ".../libdggs_stream.dylib" is not signed by DuckDB`
+`IO Error: Extension ".../dggs_stream.duckdb_extension" could not be loaded because its signature is either missing or invalid and unsigned extensions are disabled by configuration (allow_unsigned_extensions)`
 
-**Resolution**: Launch DuckDB with `-unsigned`, or set the config flag before loading:
+**Resolution**: Launch DuckDB with `-unsigned`, or set the option when connecting:
 
 ```python
 con = duckdb.connect(config={'allow_unsigned_extensions': 'true'})
-con.load_extension('target/release/libdggs_stream.dylib')
+con.load_extension('target/release/dggs_stream.duckdb_extension')
 ```
+
+`Cannot change allow_unsigned_extensions setting while database is running`
+
+**Resolution**: The option only takes effect at startup, so `SET allow_unsigned_extensions` in
+an open session fails. Restart with `duckdb -unsigned`, or pass it as connection config as
+above ([how, per client](#pre-compiled-binaries)).
+
+`Invalid Input Error: Failed to load '.../libdggs_stream.so', The file is not a DuckDB extension. The metadata at the end of the file is invalid`
+
+**Resolution**: DuckDB loads only packaged extensions. Run `package_extension` on the library
+([Build, Package, Load](#build-package-load)) and load the `.duckdb_extension` file it writes.
 
 ### Missing CRS
 

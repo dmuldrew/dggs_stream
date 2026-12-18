@@ -49,7 +49,7 @@ To build the packaged `build/release/dggs_stream.duckdb_extension` the way the D
 To package, sign and verify the extension yourself, use the `package_extension` binary:
 
 ```bash
-# Append the 534-byte DuckDB metadata footer (unsigned; load with allow_unsigned_extensions)
+# Append the 534-byte DuckDB metadata footer (unsigned; load it in `duckdb -unsigned`)
 cargo run --release --bin package_extension -- \
     -i target/release/libdggs_stream.so -o target/release/dggs_stream.duckdb_extension
 
