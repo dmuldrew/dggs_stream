@@ -210,14 +210,15 @@ raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster 
 
 [Worked Examples](docs/worked-examples.md) pairs each engine with the grid and the [transfer mode](docs/transfer-modes.md) that suit a question:
 
-| Question | Engine | Grid | Transfer mode |
+| Question | Engine | Grid | Transfer or scan mode |
 | :--- | :--- | :--- | :--- |
 | [Canopy around each home](docs/worked-examples.md#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 (cells smaller than a pixel) | Categorical overlay |
 | [Wetland loss inside vs. outside protected areas](docs/worked-examples.md#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 (equal-area) | Categorical overlay: exact class areas |
 | [Flooded area at parcels and roads](docs/worked-examples.md#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | `auto` (picks area-weighted overlay) |
 | [Snowpack per sub-basin, rolled up to the basin](docs/worked-examples.md#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 (exact nesting) | Weighted overlay |
 | [Land temperature by latitude band and by city](docs/worked-examples.md#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix (equal-area rings) | Ground-area overlay with `auto` resolution; `interpolate` (`nearest` vs. `bicubic`) |
-| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](docs/worked-examples.md#6-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | `EvictionKey::Scanline` with 4-corner pixel footprint polygons, `qa_value` screening, `OverlapRule`, and daily composites |
+| [Canopy height and forest structure from airborne LiDAR](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) | Python & CLI | H3 | Single-pass canopy height and class fractions in separate scans |
+| [Sentinel-5P NO2 composites and MODIS bow-tie overlap](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | `EvictionKey::Scanline` with 4-corner pixel footprint polygons, `qa_value` screening, `OverlapRule`, and daily composites |
 
 > No GDAL. No intermediate files. The raster *becomes* a queryable table source — a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, a file in one command from the CLI — on whichever grid fits the question.
 
@@ -550,7 +551,7 @@ A raster rarely answers a question on its own. It has to meet other data: where 
 - **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
 
-Satellite swaths ([worked example 6](docs/worked-examples.md#6-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)) and climate cubes in Zarr ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)) work too; lidar scans are a possible next step ([Future Directions](#future-directions)).
+Climate cubes in Zarr ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), lidar point clouds ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)) and satellite swaths ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)) work too ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
@@ -911,10 +912,10 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | [Engineering Architecture](docs/engineering.md) | Streaming, memory budgets, disk spilling, and throughput |
 | [Module Architecture](docs/module-architecture.md) | File-by-file source code map with GitHub links |
 | [Architecture Evolution](docs/architecture-evolution.md) | Release-by-release history of the design and the lessons behind it |
-| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes, point clouds, swaths) and their status, engine parity, distribution and the suggested order |
+| [Future Directions](docs/future-directions.md) | Input sources the streaming design could take on next (climate cubes and swaths) and their status, engine parity, distribution and the suggested order |
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
-| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, Sentinel-5P/MODIS satellite swaths |
+| [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands, COPC LiDAR canopy height, Sentinel-5P/MODIS satellite swaths |
 | [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
 | [Transfer Modes](docs/transfer-modes.md) | Center assignment, interpolation (cell-center or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
@@ -931,11 +932,9 @@ dggs_stream started with rasters, but the idea behind it is broader. It reads da
 **Already working beyond rasters:**
 * **Points**, such as GPS fixes or phone pings, from files or live feeds, grouped into time windows (Python, the CLI, DuckDB and Spark).
 * **Lines and polygons**, such as roads or census tracts, split across the cells they cross (Python and the CLI). A tract's population can be spread by area, or only onto the built-up cells a land cover raster finds.
+* **LiDAR point clouds** from COPC, LAZ and LAS files, including [canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) in Python and the CLI.
 * **Satellite swaths**, such as Sentinel-5P or MODIS, images taken along a satellite's path instead of on a regular map grid, with pixel footprints, quality masks and daily composites (Python and the CLI).
 * **Weather and climate data** in Zarr v2/v3 or Kerchunk references: grids that change over time, folded over time or kept per step (Python and the CLI). NetCDF and GRIB files are not read directly yet.
-
-**Possible new kinds of data:**
-* **Lidar point clouds** (COPC): for example, tree height in every cell.
 
 **Making what exists easier to use:**
 * The same features in every engine. Some work today only in Python or only in DuckDB.

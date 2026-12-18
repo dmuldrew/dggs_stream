@@ -91,6 +91,7 @@ fn print_help() {
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
           dggs-stream-cli swath <in.parquet>... -r <LIST> [options]  Satellite swaths (Sentinel-5P/MODIS/VIIRS) to cells\n  \
+          dggs-stream-cli copc <in.copc.laz|in.laz|in.las|URL> [--info | -r <LIST>] [options]  Point clouds to DGGS cells / canopy height\n  \
           dggs-stream-cli zarr <store|kerchunk.json> [options]  Aggregate Zarr climate/weather cubes\n  \
           dggs-stream-cli parquet <input.tif> -o <out>     Export directly to Parquet / GeoParquet\n  \
           dggs-stream-cli pmtiles <input.tif> -o <out>     Export directly to PMTiles v3 archive\n  \
@@ -202,6 +203,15 @@ fn print_help() {
           --detector-rows <N>        Scan-mirror detector lines per sweep (bow-tie handling)\n  \
           --block-scanlines <N>      Scanlines per eviction block (default: 64)\n  \
           --bbox, --nodata, --grid, -r, --kind, --quantiles, --min-count, --columns, --format, -o\n\n\
+        Point clouds (`copc`; local `.copc.laz`/`.laz`/`.las` or `http(s)://`/`s3://` URL):\n  \
+          --info                     Print header, octree, and CRS metadata as JSON\n  \
+          --mode <M>                 z (default), intensity, classification, return-number,\n                                     \
+                                     number-of-returns, density, or canopy (ground + CHM)\n  \
+          --canopy-quantile <Q>      Canopy top quantile in 0..=1 (e.g. 0.95) for --mode canopy\n  \
+          --classes, --ground-classes, --canopy-classes <LIST>  ASPRS classification filters\n  \
+          --returns <all|first|last|only|multi>  LiDAR return filter\n  \
+          --max-depth <N>, --target-spacing <M>  COPC octree LOD cutoff\n  \
+          --bbox, --crs, --grid, -r, --kind, --quantiles, --min-count, --partial, --format, -o\n\n\
         Zarr & Kerchunk climate cubes (`zarr`):\n  \
           -v, --variable <NAME>      Variable to scan (default: auto if single >=2D array)\n  \
           --time-agg <none|mean|min|max|sum|pool>  Fold across time or emit long rows\n  \
@@ -322,6 +332,11 @@ fn main() {
         }
         "swath" => dggs_stream_cli::swath::parse_args(rest).and_then(|(opts, out)| {
             let summary = with_output(out, |w| dggs_stream_cli::swath::run(&opts, w))?;
+            Ok(summary.rows)
+        }),
+        "copc" => dggs_stream_cli::copc::parse_args(rest).and_then(|(opts, out)| {
+            let summary = with_output(out, |w| dggs_stream_cli::copc::run(&opts, w))?;
+            dggs_stream_cli::warn_transform_failures(summary.stats.transform_failures);
             Ok(summary.rows)
         }),
         "plan" => parse_plan_args(rest).and_then(|args| {
