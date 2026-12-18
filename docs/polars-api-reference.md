@@ -1320,12 +1320,19 @@ daily = dggs_stream.swath_to_cells(
 ```
 
 Each Parquet file defaults to its own granule in input order. Directory scans use filename order.
+Generated file and mapping IDs remain distinct from explicit IDs, even when the numbers match.
 Set an integer `granule_id` to join partitions of the same orbit. Each
 `(granule_id, scanline, pixel)` must be unique. Use zero-based scanline and pixel indices.
 Arrow Float32 and Float64 coordinates and measurements are supported. Supply `time` as
 UTC epoch milliseconds or an Arrow timestamp. A missing time excludes the pixel from a
 composite, and a granule without any times is rejected for compositing. Missing QA values
 or flags fail the corresponding active filter. Auto mode selects footprints per granule.
+
+Center-only scans use unit weights. If auto mode or missing corners produce a mix of
+centers and polygons, set `footprint_weight="fraction"` to keep weights in pixel units.
+Area weighting rejects mixed units. For polygons, `first` and `cutline` keep the
+uncovered part of each lower-priority footprint. They retain footprint coordinates in
+the cell accumulators until the cell closes, which can increase spill volume.
 
 Python and the CLI stage input in temporary files before returning results. Each block
 includes one neighboring scanline on each side where available. The reader retains block

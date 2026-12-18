@@ -23,6 +23,8 @@ pub struct SwathPixel {
 
 #[derive(Default)]
 struct Shape {
+    source_id: u32,
+    priority: u32,
     rows: usize,
     cols: usize,
     blocks: BTreeSet<usize>,
@@ -33,6 +35,7 @@ struct Shape {
 type Key = (u32, usize);
 pub struct SwathSpool {
     dir: TempDir,
+    identities: BTreeMap<(u32, bool), u32>,
     shapes: BTreeMap<u32, Shape>,
     writers: BTreeMap<Key, BufWriter<File>>,
     size: usize,
@@ -55,6 +58,7 @@ impl SwathSpool {
         };
         Ok(Self {
             dir,
+            identities: BTreeMap::new(),
             shapes: BTreeMap::new(),
             writers: BTreeMap::new(),
             size: config.block_scanlines,
@@ -86,8 +90,18 @@ impl SwathSpool {
         })
     }
     pub fn push(&mut self, id: u32, p: SwathPixel) -> Result<()> {
+        self.push_source(id, false, p)
+    }
+
+    /// File ordinals and explicit granule IDs occupy separate namespaces.
+    pub fn push_source(&mut self, id: u32, implicit: bool, p: SwathPixel) -> Result<()> {
+        let next =
+            u32::try_from(self.identities.len()).map_err(|_| invalid("too many granules"))?;
+        let source_id = id;
+        let id = *self.identities.entry((id, implicit)).or_insert(next);
         let b = p.row / self.size;
         let shape = self.shapes.entry(id).or_default();
+        shape.source_id = source_id;
         shape.rows = shape.rows.max(
             p.row
                 .checked_add(1)
@@ -142,11 +156,18 @@ impl SwathSpool {
                 "composite scans require 'times_ms' / 'time' on every swath granule",
             ));
         }
+        // Preserve numeric sweep priority, breaking collisions in favor of explicit IDs.
+        for (rank, id) in self.identities.values().enumerate() {
+            self.shapes.get_mut(id).unwrap().priority = rank as u32;
+        }
         let source = SwathScanlineSource::from_spool(self, &config)?;
         SwathBatchReader::from_source(source, config)
     }
     pub(super) fn layout(&self) -> impl Iterator<Item = (u32, usize, &BTreeSet<usize>)> {
-        self.shapes.iter().map(|(&id, s)| (id, s.rows, &s.blocks))
+        self.identities.values().map(|&id| {
+            let s = &self.shapes[&id];
+            (id, s.rows, &s.blocks)
+        })
     }
     pub(super) fn load(&self, id: u32, start: usize, end: usize) -> Result<SwathGranule> {
         let s = &self.shapes[&id];
@@ -160,7 +181,7 @@ impl SwathSpool {
             .map_err(|_| invalid("invalid swath dimensions"))?;
         seen.resize(n, false);
         let mut g = SwathGranule {
-            granule_id: id,
+            granule_id: s.priority,
             along_track: rows,
             across_track: s.cols,
             lons: vec![f64::NAN; n],
@@ -187,7 +208,8 @@ impl SwathSpool {
             let i = (row - first) * s.cols + col;
             if std::mem::replace(&mut seen[i], true) {
                 return Err(DggsStreamError::InvalidParameter(format!(
-                    "duplicate swath pixel at granule {id}, scanline {row}, pixel {col}"
+                    "duplicate swath pixel at granule {}, scanline {row}, pixel {col}",
+                    s.source_id
                 )));
             }
             g.lons[i] = f64::from_bits(word()?);
@@ -244,7 +266,8 @@ mod tests {
             }
         }
         spool.flush().unwrap();
-        let block = spool.load(7, 12, 15).unwrap();
+        let (key, _, _) = spool.layout().next().unwrap();
+        let block = spool.load(key, 12, 15).unwrap();
         assert_eq!(block.along_track, 5);
         assert_eq!(
             block.values,

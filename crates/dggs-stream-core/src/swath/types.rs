@@ -48,7 +48,8 @@ impl FootprintMode {
 /// How polygon overlap shares weight each cell's accumulation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FootprintWeight {
-    /// Weight by spherical intersection area in m² (gives area-weighted cell means).
+    /// Weight polygons by spherical intersection area in m². Center-only scans use unit
+    /// weights. Mixed scans require Fraction to avoid combining incompatible units.
     #[default]
     Area,
     /// Weight by fraction of the pixel's footprint inside the cell (summing to 1.0 per pixel;

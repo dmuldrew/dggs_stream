@@ -302,7 +302,7 @@ pub fn read_swath_parquet(
 
         for row_res in iter {
             let row = row_res.map_err(|e| invalid(format!("bad Parquet row in '{path}': {e}")))?;
-            let mut gid = file_idx as u32;
+            let mut gid = None;
             let mut scanline: Option<usize> = None;
             let mut pixel: Option<usize> = None;
             let mut lon = f64::NAN;
@@ -326,9 +326,11 @@ pub fn read_swath_parquet(
                 }
                 match name.as_str() {
                     "granule" | "granule_id" => {
-                        if let Some(v) = field_i64(field) {
-                            gid = u32::try_from(v).unwrap_or(gid);
-                        }
+                        gid = Some(
+                            field_i64(field)
+                                .and_then(|v| u32::try_from(v).ok())
+                                .ok_or_else(|| invalid("invalid granule_id"))?,
+                        );
                     }
                     "scanline" | "row" => {
                         scanline = field_i64(field).and_then(|v| usize::try_from(v).ok());
@@ -386,8 +388,9 @@ pub fn read_swath_parquet(
             })?;
             let c = pixel
                 .ok_or_else(|| invalid(format!("Parquet swath '{path}' missing 'pixel' column")))?;
-            spool.push(
-                gid,
+            spool.push_source(
+                gid.unwrap_or(file_idx as u32),
+                gid.is_none(),
                 SwathPixel {
                     row: r,
                     col: c,

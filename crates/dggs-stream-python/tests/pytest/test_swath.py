@@ -228,7 +228,9 @@ def test_auto_honors_later_granule_corners():
         "lon_bounds": [[[-0.2, 0.2, 0.2, -0.2]]],
         "lat_bounds": [[[-0.2, -0.2, 0.2, 0.2]]],
     }
-    t = dggs_stream.swath_to_cells([a, b], 6)
+    with pytest.raises(RuntimeError, match="footprint_weight='fraction'"):
+        dggs_stream.swath_to_cells([a, b], 6)
+    t = dggs_stream.swath_to_cells([a, b], 6, footprint_weight="fraction")
     assert t["mean"].to_pylist().count(2.0) > 1
     assert t.num_rows == 1 + dggs_stream.swath_to_cells(b, 6).num_rows
 
@@ -258,3 +260,82 @@ def test_mapping_bbox_datetime64_and_masked_pixels() -> None:
     )
     out = dggs_stream.swath_to_cells(dict(g, value=masked), 5, footprint="center")
     assert sum(out["count"].to_pylist()) == 2
+
+
+@pytest.mark.parametrize("rule", ["first", "cutline"])
+@pytest.mark.parametrize("offset", [0.0, 0.005, 0.02])
+def test_polygon_overlap_keeps_uncovered_fraction(rule, offset):
+    def pixel(x, value, zenith):
+        return {
+            "lon": [[x + 0.005]],
+            "lat": [[37.755]],
+            "lon_bounds": [[[x, x + 0.01, x + 0.01, x]]],
+            "lat_bounds": [[[37.75, 37.75, 37.76, 37.76]]],
+            "value": [[value]],
+            "view_zenith": [[zenith]],
+        }
+
+    result = dggs_stream.swath_to_cells(
+        [pixel(-122.4, 10, 40), pixel(-122.4 + offset, 50, 5)],
+        2,
+        footprint="polygon",
+        footprint_weight="fraction",
+        overlap_rule=rule,
+    )
+    retained = min(offset / 0.01, 1.0)
+    winner, other = (10, 50) if rule == "first" else (50, 10)
+    assert sum(result["count"].to_pylist()) == pytest.approx(1 + retained)
+    assert sum(result["sum"].to_pylist()) == pytest.approx(winner + other * retained)
+
+
+def test_implicit_and_explicit_granule_ids_are_distinct(tmp_path):
+    import pyarrow.parquet as pq
+
+    g = {"lon": [[1.0]], "lat": [[2.0]], "value": [[3.0]]}
+    explicit = dict(g, granule_id=0)
+    table = pa.table(
+        {"scanline": [0], "pixel": [0], "lon": [1.0], "lat": [2.0], "value": [3.0]}
+    )
+    pq.write_table(table, tmp_path / "a.parquet")
+    pq.write_table(
+        table.append_column("granule_id", pa.array([0])), tmp_path / "b.parquet"
+    )
+    for source in ([g, explicit], tmp_path):
+        result = dggs_stream.swath_to_cells(source, 3, footprint="center")
+        assert result["count"].to_pylist() == [2]
+    with pytest.raises(RuntimeError, match="duplicate swath pixel"):
+        dggs_stream.swath_to_cells([explicit, explicit], 3)
+
+
+def test_area_weighting_rejects_unit_fallback_in_polygon_block():
+    pixels = {
+        "lon": [[1.0, 1.0]],
+        "lat": [[2.0, 2.0]],
+        "value": [[10.0, 20.0]],
+        "lon_bounds": [[[0.99, 1.01, 1.01, 0.99], [1.0] * 4]],
+        "lat_bounds": [[[1.99, 1.99, 2.01, 2.01], [2.0] * 4]],
+    }
+    with pytest.raises(RuntimeError, match="footprint_weight='fraction'"):
+        dggs_stream.swath_to_cells(pixels, 3, footprint="polygon")
+    units = dggs_stream.swath_to_cells(pixels, 3, footprint="center")
+    assert units["count"].to_pylist() == [2.0]
+
+
+def test_area_overlap_across_antimeridian():
+    def quad(x):
+        return {
+            "lon": [[x]],
+            "lat": [[10.0]],
+            "value": [[1.0]],
+            "lon_bounds": [[[x - 0.2, x + 0.2, x + 0.2, x - 0.2]]],
+            "lat_bounds": [[[9.8, 9.8, 10.2, 10.2]]],
+        }
+
+    for grid in ("h3", "s2", "a5", "healpix"):
+        one = dggs_stream.swath_to_cells(quad(179.9), 5, grid=grid)
+        both = dggs_stream.swath_to_cells(
+            [quad(179.9), quad(-179.9)], 5, grid=grid, overlap_rule="first"
+        )
+        assert sum(both["count"].to_pylist()) == pytest.approx(
+            1.5 * sum(one["count"].to_pylist())
+        )

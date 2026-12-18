@@ -338,8 +338,9 @@ fn stage_stream(
                     col_f64(&batch, "lat3", i).unwrap_or(f64::NAN),
                 ]
             });
-            spool.push(
+            spool.push_source(
                 gid,
+                col_i64(&batch, "_implicit_granule", i) == Some(1),
                 SwathPixel {
                     row,
                     col,

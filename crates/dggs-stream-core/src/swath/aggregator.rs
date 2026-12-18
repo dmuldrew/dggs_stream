@@ -18,9 +18,10 @@ use crate::crs::transformer::wrap_lon;
 use crate::error::{DggsStreamError, Result};
 use crate::geometries::{polygon_shares_into, CellShare, Scratch};
 use crate::points::{PointKind, DEFAULT_AGGREGATION_BUDGET_BYTES};
+use crate::raster::mosaic::OverlapRule;
 use crate::source::ChunkSource;
 
-use super::accumulator::{SwathCategoricalAcc, SwathContinuousAcc};
+use super::accumulator::{resolve, Candidate, SwathCategoricalAcc, SwathContinuousAcc};
 use super::footprint::{cell_bounding_sphere, footprint_at};
 use super::source::{SwathBlock, SwathScanlineSource};
 use super::types::{
@@ -34,6 +35,7 @@ pub const TIME_BIN_START_COLUMN: &str = "time_bin_start";
 pub const TIME_BIN_END_COLUMN: &str = "time_bin_end";
 
 struct PixelSample {
+    corners: Option<[(f64, f64); 4]>,
     bin: Bin,
     slot: usize,
     cell: u64,
@@ -41,6 +43,21 @@ struct PixelSample {
     weight: f64,
     sweep_key: (u32, u32),
     nadir_dist: f64,
+}
+
+impl PixelSample {
+    fn candidate(&self, rule: OverlapRule) -> Option<Candidate> {
+        if rule == OverlapRule::Average {
+            return None;
+        }
+        Some(Candidate {
+            corners: self.corners?,
+            value: self.value,
+            weight: self.weight,
+            sweep: self.sweep_key,
+            nadir: self.nadir_dist,
+        })
+    }
 }
 
 enum SwathCells {
@@ -101,6 +118,7 @@ pub struct SwathBatchReader {
     pixels_nodata: u64,
     pixels_bbox_filtered: u64,
     peak_open: usize,
+    area_units: Option<bool>,
 }
 
 impl SwathBatchReader {
@@ -178,6 +196,7 @@ impl SwathBatchReader {
             pixels_nodata: 0,
             pixels_bbox_filtered: 0,
             peak_open: 0,
+            area_units: None,
         })
     }
 
@@ -271,10 +290,32 @@ impl SwathBatchReader {
         let min_count = self.config.min_count.unwrap_or(0.0);
         match &mut self.cells {
             SwathCells::Continuous(c) => {
+                for (_, _, cell, acc) in &mut c.done {
+                    if !acc.candidates.is_empty() {
+                        resolve(
+                            std::mem::take(&mut acc.candidates),
+                            acc.rule,
+                            self.config.grid,
+                            *cell,
+                            |v, w| acc.inner.update_weighted(v, w),
+                        );
+                    }
+                }
                 c.done
                     .retain(|(_, _, _, acc)| acc.inner.count > 0.0 && acc.inner.count >= min_count);
             }
             SwathCells::Categorical(c) => {
+                for (_, _, cell, acc) in &mut c.done {
+                    if !acc.candidates.is_empty() {
+                        resolve(
+                            std::mem::take(&mut acc.candidates),
+                            acc.rule,
+                            self.config.grid,
+                            *cell,
+                            |v, w| acc.inner.update_weighted(v.round() as i64, w),
+                        );
+                    }
+                }
                 c.done.retain(|(_, _, _, acc)| {
                     acc.inner.total_count > 0.0 && acc.inner.total_count >= min_count
                 });
@@ -373,6 +414,7 @@ impl SwathBatchReader {
                         for (slot, &res) in resolutions.iter().enumerate() {
                             if let Some(cell) = grid.cell_at(px.lat, px.lon, res) {
                                 out.push(PixelSample {
+                                    corners: None,
                                     bin: px.bin,
                                     slot,
                                     cell,
@@ -390,6 +432,7 @@ impl SwathBatchReader {
                             for (slot, &res) in resolutions.iter().enumerate() {
                                 if let Some(cell) = grid.cell_at(px.lat, px.lon, res) {
                                     out.push(PixelSample {
+                                        corners: None,
                                         bin: px.bin,
                                         slot,
                                         cell,
@@ -417,6 +460,10 @@ impl SwathBatchReader {
                                 };
                                 if w > 0.0 && w.is_finite() {
                                     out.push(PixelSample {
+                                        corners: Some(std::array::from_fn(|i| {
+                                            let p = poly.0[0].exterior().0[i];
+                                            (p.x, p.y)
+                                        })),
                                         bin: px.bin,
                                         slot,
                                         cell: s.cell,
@@ -444,6 +491,17 @@ impl SwathBatchReader {
         };
 
         let rule = self.config.overlap_rule;
+        if fp_weight == FootprintWeight::Area {
+            for sample in sample_chunks.iter().flatten() {
+                let area = sample.corners.is_some();
+                if self.area_units.is_some_and(|previous| previous != area) {
+                    return Err(DggsStreamError::InvalidParameter(
+                        "cannot mix square metres and unit-weighted centers in one scan; use footprint_weight='fraction' or footprint='center'".into()
+                    ));
+                }
+                self.area_units = Some(area);
+            }
+        }
         let use_q = !self.config.quantiles.is_empty();
         let mut new_cells: Vec<(Bin, usize, u64)> = Vec::new();
 
@@ -454,7 +512,13 @@ impl SwathBatchReader {
                         s.slot,
                         s.cell,
                         || SwathContinuousAcc::empty(rule, use_q),
-                        |acc| acc.add(s.value, s.weight, s.sweep_key, s.nadir_dist, use_q),
+                        |acc| {
+                            if let Some(candidate) = s.candidate(rule) {
+                                acc.candidates.push(candidate);
+                            } else {
+                                acc.add(s.value, s.weight, s.sweep_key, s.nadir_dist, use_q)
+                            }
+                        },
                     );
                     if is_new {
                         new_cells.push((s.bin, s.slot, s.cell));
@@ -468,7 +532,13 @@ impl SwathBatchReader {
                         s.slot,
                         s.cell,
                         || SwathCategoricalAcc::empty(rule),
-                        |acc| acc.add(cls, s.weight, s.sweep_key, s.nadir_dist),
+                        |acc| {
+                            if let Some(candidate) = s.candidate(rule) {
+                                acc.candidates.push(candidate);
+                            } else {
+                                acc.add(cls, s.weight, s.sweep_key, s.nadir_dist)
+                            }
+                        },
                     );
                     if is_new {
                         new_cells.push((s.bin, s.slot, s.cell));

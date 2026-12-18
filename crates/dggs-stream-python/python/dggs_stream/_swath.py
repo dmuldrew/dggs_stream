@@ -43,9 +43,7 @@ def _flatten_2d(arr: Any) -> tuple[int, int, list[Any]]:
     return ny, nx, flat
 
 
-def _flatten_bounds(
-    arr: Any, ny: int, nx: int
-) -> tuple[list[Optional[float]], ...]:
+def _flatten_bounds(arr: Any, ny: int, nx: int) -> tuple[list[Optional[float]], ...]:
     """Flatten `(ny, nx, 4)` corner array into four flat lists `(c0, c1, c2, c3)`."""
     if hasattr(arr, "shape") and hasattr(arr, "reshape"):
         if tuple(int(d) for d in arr.shape) != (ny, nx, 4):
@@ -174,6 +172,7 @@ def _mapping_block(
     pixel = [c for _ in range(ny) for c in range(nx)]
 
     cols: dict[str, Any] = {
+        "_implicit_granule": pa.repeat(int("granule_id" not in g), n),
         "granule_id": pa.array([gid] * n, type=pa.int64()),
         "scanline": pa.array(scanline, type=pa.int64()),
         "pixel": pa.array(pixel, type=pa.int64()),
@@ -244,6 +243,7 @@ def _input_reader(swath: Any, size: int) -> Any:
     required = ("scanline", "pixel", "lon", "lat", "value")
     bounds = [f"{axis}{i}" for axis in ("lon", "lat") for i in range(4)]
     types = {k: pa.int64() for k in ("granule_id", "scanline", "pixel", "time")}
+    types["_implicit_granule"] = pa.int64()
     types["qa_flags"] = pa.uint64()
     types.update(
         {k: pa.float64() for k in ("lon", "lat", "value", "qa", "view_zenith", *bounds)}
@@ -286,6 +286,10 @@ def _input_reader(swath: Any, size: int) -> Any:
                                 pa.timestamp("ms", tz=col.type.tz), safe=False
                             )
                         arrays.append(col.cast(dtype))
+                    elif name == "_implicit_granule":
+                        arrays.append(
+                            pa.repeat(int("granule_id" not in names), batch.num_rows)
+                        )
                     elif name == "granule_id":
                         arrays.append(
                             pa.repeat(pa.scalar(file_id, type=dtype), batch.num_rows)
@@ -489,6 +493,11 @@ def swath_to_cells(
     polar-turning orbits, antimeridian-crossing pixel quads, quality masks, bow-tie/inter-orbit
     `overlap_rule` (`"average"`, `"first"`, `"cutline"`), and UTC `composite` periods
     (`"hourly"`, `"daily"`, `"monthly"`, `"6h"`, ...).
+
+    For polygons, first and cutline remove only the area covered by higher-priority
+    footprints. Center-only scans use unit weights. Use `footprint_weight="fraction"`
+    when mixing centers and polygons, including fallback pixels without usable corners.
+    Files and mappings without granule IDs remain separate from explicitly numbered ones.
     """
     lib = _get_lib()
     if not hasattr(lib, "dggs_stream_py_swath_open"):

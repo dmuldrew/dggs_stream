@@ -26,8 +26,6 @@ struct PlannedBlock {
     aabb: UnitAabb,
     /// Conservative WGS84 bbox if points do not cross +-180 (otherwise `[-180, min_lat, 180, max_lat]`).
     wgs84_bbox: [f64; 4],
-    /// Sorted unique composite bins present inside this block (`vec![0]` when unbinned).
-    bins: Vec<i64>,
 }
 
 /// Ordered stream of scanline blocks across one or more swath granules.
@@ -42,6 +40,7 @@ pub struct SwathScanlineSource {
     ids: Vec<u32>,
     modes: Vec<FootprintMode>,
     blocks: Vec<PlannedBlock>,
+    by_bin: std::collections::BTreeMap<i64, Vec<usize>>,
     bbox: Option<[f64; 4]>,
     cursor: usize,
 }
@@ -113,6 +112,7 @@ impl SwathScanlineSource {
             ids: Vec::new(),
             modes: Vec::new(),
             blocks: Vec::new(),
+            by_bin: Default::default(),
             bbox,
             cursor: 0,
         };
@@ -148,7 +148,7 @@ impl SwathScanlineSource {
                 let mut max_lon = f64::NEG_INFINITY;
                 let mut prev_lon: Option<f64> = None;
                 let mut crossed_seam = false;
-                let mut bins = Vec::new();
+                let mut bins = std::collections::BTreeSet::new();
 
                 for r in row_start - offset..row_end - offset {
                     for c in 0..g.across_track {
@@ -191,17 +191,13 @@ impl SwathScanlineSource {
                         if composite.is_binned() {
                             if let Some(t) = g.pixel_time_ms(r, c) {
                                 let bin = composite.bin_start(t);
-                                if !bins.contains(&bin) {
-                                    bins.push(bin);
-                                }
+                                bins.insert(bin);
                             }
                         }
                     }
                 }
                 if !composite.is_binned() {
-                    bins.push(0);
-                } else {
-                    bins.sort_unstable();
+                    bins.insert(0);
                 }
 
                 // The bbox filter tests pixel centres only.
@@ -217,11 +213,17 @@ impl SwathScanlineSource {
                     row_start,
                     row_end,
                 };
+                for bin in bins {
+                    source
+                        .by_bin
+                        .entry(bin)
+                        .or_default()
+                        .push(block.block_index);
+                }
                 source.blocks.push(PlannedBlock {
                     block,
                     aabb,
                     wgs84_bbox,
-                    bins,
                 });
             }
         }
@@ -262,11 +264,14 @@ impl SwathScanlineSource {
     /// blocks are already read and at least the currently executing block touches the cell.
     pub fn last_possible_block(&self, p_c: [f64; 3], chord_r_sq: f64, bin: i64) -> usize {
         let floor = self.cursor.saturating_sub(1);
-        for idx in (floor..self.blocks.len()).rev() {
-            let b = &self.blocks[idx];
-            if !b.bins.is_empty() && b.bins.binary_search(&bin).is_err() {
-                continue;
+        let Some(indices) = self.by_bin.get(&bin) else {
+            return floor;
+        };
+        for &idx in indices.iter().rev() {
+            if idx < floor {
+                break;
             }
+            let b = &self.blocks[idx];
             if let Some(ref bbox) = self.bbox {
                 if b.wgs84_bbox[0] <= b.wgs84_bbox[2] && !rect_intersects_bbox(&b.wgs84_bbox, bbox)
                 {

@@ -257,6 +257,17 @@ mod tests {
     }
 
     #[test]
+    fn eviction_indexes_interleaved_days_and_skips_missing_times() {
+        let mut g = make_polar_orbit(0, 5, 1, 0);
+        let day = 86_400_000;
+        g.times_ms = Some(vec![Some(0), Some(day), Some(0), Some(day * 2), None]);
+        let source = SwathScanlineSource::new(vec![g], 1, CompositePeriod::Daily, None).unwrap();
+        for (bin, expected) in [(0, 2), (day, 1), (day * 2, 3)] {
+            assert_eq!(source.last_possible_block([0.; 3], 4., bin), expected);
+        }
+    }
+
+    #[test]
     fn quality_filter_daily_and_monthly_composites() {
         // Use day0 (2023-11-14 UTC) and day1 (2023-12-02 UTC) so both Daily and Monthly separate them.
         let g0 = make_polar_orbit(0, 12, 2, 0);
