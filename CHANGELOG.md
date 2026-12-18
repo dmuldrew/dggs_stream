@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**In short.** The detailed entries below are written for developers; this is what they mean
+if you use dggs_stream.
+
+- **New: points, tracks and shapes.** Besides rasters, dggs_stream now puts points (GPS fixes,
+  phone pings, live feeds), lines and polygons onto cells. Points can be grouped into tumbling,
+  sliding or session time windows, in Python, DuckDB, the command line and Spark Structured
+  Streaming. Python also gains track interpolation between sparse pings, stay-point detection,
+  tagging points with raster cell statistics, and k-anonymity rollups that coarsen cells until
+  each holds enough distinct people or devices. See
+  [Points, Tracks and Live Feeds](README.md#points-tracks-and-live-feeds) and
+  [Stream Processors](docs/stream-processors.md).
+- **New: climate cubes.** Weather and climate grids that change over time, in Zarr v2/v3 or
+  Kerchunk references, can be scanned onto cells from Python and the command line, either
+  folded over time or kept per time step
+  ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)). NetCDF and GRIB files
+  are not read directly yet.
+- **New: one interface for DuckDB and Python.** `raster_to_cells` works for every grid and both
+  kinds of raster, `kind := 'auto'` decides whether a raster holds values or classes, and the
+  cell helper functions (`cell_to_parent`, `lonlat_to_cell` and others) have the same names and
+  options in both.
+- **New: more ways to shrink output.** `compact` now works with every transfer mode, and
+  `compact := 'identical'` merges only sibling cells that hold exactly the same values.
+- **New: local datum grids.** A CRS override can name a local NTv2 (`.gsb`) grid file for
+  older datums such as NAD27.
+- **New: docs.** A [Getting Started](docs/getting-started.md) guide built around a small
+  elevation raster of Kauai that ships in `examples/sample-data/`, and a
+  [Glossary](docs/glossary.md).
+- **Your results may change.**
+  - Raster scans now pick a transfer mode for you (`transfer := 'auto'`): cells larger than
+    the pixels take the pixels they overlap, in proportion to the overlap, and smaller cells
+    get an interpolated value. Counts can now have fractions. Set
+    `transfer := 'assign_centers'` for the old behavior. PostgreSQL keeps the old behavior.
+  - A few results that were wrong are now right: projections whose ellipsoid is given by its
+    minor axis (such as Clarke 1866) were off by meters; categorical rasters with very large
+    64-bit class codes could lose cells; and a cell's mean could fall just outside its own
+    min and max through rounding.
+  - PMTiles maps now open centered on the data instead of zoomed far out.
+  - Windowed point scans used to drop late points almost silently; a run where most points
+    are late now fails with an explanation, and `allowed_lateness=math.inf` handles
+    historical data in any order.
+- **Action needed.**
+  - Parquet exports name their statistics `min`, `max`, `sum`, `mean` and `count` (were
+    `min_value`, `max_value`, `sum_value`, `avg_value` and `pixel_count`), and categorical
+    exports use `majority_class` and `total_count` (were `majority` and `pixel_count`).
+    Update queries on newly exported files; older files keep the old names.
+  - DuckDB's `chunk_size` parameter never did anything and is now deprecated.
+  - Rust users: `EventTimeWindows` has a `kind` in place of `size`, and the NTv2 grid types
+    changed (see Changed).
+- **Faster.** The command line's point scans take about half the time, sliding windows are
+  about four times faster, and JSON Lines output is formatted on several threads.
+
 ### Fixed
 
 - Windowed point scans (`points_to_cells(time=..., window=...)`, `dggs-stream-cli points --window`) dropped late points with only a count to show for it, and the default allowed lateness is 0, so input in no time order lost nearly everything: 1M shuffled pings in 1-minute windows kept 5,559 points (0.6%) and returned 1,970 of 130,898 cells, with one line on stderr and no error. A run in which more than half of the timed points were late now fails once the input ends, with a message naming the remedies. `max_late_fraction` (Python) and `--max-late-fraction` (CLI) set the limit (1 accepts any number of drops), and `EventTimeBatches::with_max_late_fraction` in core. For historical data in no time order, `allowed_lateness=math.inf` (Python), `--allowed-lateness inf` (CLI) or `UNBOUNDED_LATENESS` (core) keeps every window open until the input ends, so no point is late; it returns the same cells as the input sorted by time, at 1.2–1.5× the time of a finite lateness covering the same disorder. Unbounded lateness has no watermark at all, so times any distance apart (more than `i64::MAX` nanoseconds, about 292 years) stay in their windows, and the input is not cut into a chunk per window, since none can close before the end. Point scans write spill runs to named temporary files that are closed once written and reopened to be read (`SpillRuns::with_closed_runs`), so windows that spilled while held open no longer keep a file each open and cannot exhaust the process's file limit; a process killed outright leaves them in the spill directory.
@@ -49,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A [Getting Started](docs/getting-started.md) guide that goes from a sample raster to cells, SQL, a join and a web map, around a 191 KB Copernicus elevation raster of Kauai in `examples/sample-data/` that the README's Quick Start also uses. A [Glossary](docs/glossary.md), "Start here" boxes on the longest pages, previous and next links at the bottom of every docs page (`scripts/docs_nav.py`), and a README troubleshooting table organized by symptom. CI runs the README and Getting Started examples marked `<!-- check -->` against the sample and compares their printed output (`scripts/check_doc_snippets.py`).
 - Lines and Python bindings for polygons and lines onto cells (#428). `dggs_stream_core::geometries::line_shares` (and `line_shares_wkb`, `line_shares_into`) clips `LineString` and `MultiLineString` geometries to the cells of any grid and returns each cell's length (haversine metres) and its fraction of the line's length, the fractions summing to 1; WKB decoding (`WkbGeometry`, `wkb_to_multilinestring`, `wkb_to_geometry`, `wkb_bbox`) reads lines as well as polygons. `GeometryWeight::Length` weights a line's value by its length in each cell, and the CLI's `geometries` takes `--weight-by length`. `source::BoundedBatches` reads batches in descending order of their north bounds, checks that order while reading, and bounds the unread batches by `EvictionKey::Latitude`, so a north-to-south input completes cells as it goes. Dasymetric weighting (`CellWeights`, `with_dasymetric`) splits each polygon's total by per-cell weights, such as a raster scan's output, instead of by area; polygons that overlap no weighted cell fall back to area (`DasymetricFallback::Area`, the default) or are dropped (`DasymetricFallback::Drop`), counted by `dasymetric_fallbacks` and `dasymetric_dropped`. In Python, `geometries_to_cells(geometries, resolutions, weight_by=..., dasymetric_weights=..., stream=..., partial=...)` aggregates WKB polygons and lines in WGS84 degrees (lazily with `stream=True`, through `GeometryCellsReader`), and `geometry_shares` lists each geometry's cells and fractions. `parquet_geometry_order` reads the row-group order from a GeoParquet 1.1 `bbox` covering, and a scan warns when the file has no covering or its row groups are unsorted; `sort_geometries` writes a file sorted north to south by `ymax`, with the `bbox` covering column and `geo` metadata, out of core. Worked example: `examples/streaming/geoparquet_dasymetric.py`.
 - Adaptive-resolution k-anonymity rollups (#425): `rollup_k_anonymous(data, k=..., min_resolution=..., mode=...)` in Python (`dggs_stream_core::anonymize::rollup_k_anonymous_stream` in Rust) rolls sparse cells up to coarser parents until every emitted cell holds at least `k` distinct entities (devices, users), down to `min_resolution`; cells still under `k` there are suppressed. It reads raw `(lon, lat, entity)` points, pre-indexed `(<grid>_index, entity)` rows, or its own `partial=True` output, so batches and windows merge in two stages. Distinct entities are counted exactly with `CappedEntitySet`, a mergeable set of 64-bit entity hashes that stops growing once it reaches `k`, so dense cells cost constant memory and a device seen in several batches or child cells counts once. Cell statistics (continuous with quantiles, or categorical) merge exactly from child to parent. `mode="collapse"` (the default) merges all siblings under a parent whenever any non-empty child is under `k`, so a sparse cell cannot be recovered by subtracting its siblings from their parent; `mode="preserve_dense"` keeps children at or above `k` and suppresses the sparse ones beside them. In both modes no output cell is another's ancestor (on H3 and A5, whose children cross their parent's boundary, cells kept at different resolutions can still overlap geometrically). Partials built with a smaller `k` are refused. `table.schema.metadata` records only the release policy (`k_anonymity`, `min_resolution`, `rollup_mode`); the input, output, rolled-up and suppressed cell counts and the suppressed and skipped point counts are withheld from it, so a published table cannot reveal a withheld cell's contribution, and come back only with `return_stats=True`. Worked example: `examples/streaming/anonymous_telemetry.py` and the [stream-processor guide](docs/stream-processors.md).
 - `compact := 'identical'` (DuckDB; `CompactionRule::Identical` in Rust, `with_compact_identical()` in DataFusion) compacts only the sibling groups whose children all hold one identical value (every sample, every band; one shared class for categorical scans), so each child's mean, min, max, spread, quantiles and majority class can be read off the parent; only per-child `count` and `sum` are added together. Other complete groups stay as children. It works with every transfer mode. `compaction_tolerance` (DuckDB `compaction_tolerance := 0.05`, `with_compact_tolerance` in DataFusion) also compacts continuous groups whose values, across every sample of every child and per band, all lie within that distance of each other, so each child's mean, min and max are within it of the parent's; class codes are never compared by distance. DuckDB's `compact` parameter is now `VARCHAR` and still takes `true` and `false`; on the Parquet export, where it selects the column layout, `'identical'` is refused.
