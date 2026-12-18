@@ -18,9 +18,9 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-### Who it's for
+### Why cells
 
-Anyone who needs map data next to ordinary tables: analysts joining elevation, land cover or climate rasters to customers, parcels or census tracts; data engineers loading rasters into SQL and DataFrame pipelines; and data scientists building features per area. You don't need a GIS server or GDAL, only a tool you may already use.
+Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
 ### What goes in, what comes out
 
@@ -34,10 +34,6 @@ Anyone who needs map data next to ordinary tables: analysts joining elevation, l
 
 - **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
 - **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
-
-### Why cells
-
-Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
 ### Where it runs
 
