@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Install: [Install](#install).
+> - First scan: [Basic continuous aggregation](#basic-continuous-aggregation), with every parameter in [Scan parameters](#scan-parameters).
+> - Join cells to your data: [Joins](#joins).
+> - Save results: [Export to Parquet / GeoParquet](#export-to-parquet--geoparquet) and [PMTiles v3 export](#pmtiles-v3-export).
+> - It won't load: [Troubleshooting](#troubleshooting). Every function is in the [Polars API Reference](../polars-api-reference.md).
+
 **Partial-state migration:** regenerate saved Python and Spark overlay partials from source rasters before merging with this release. The outer overlay header is unchanged, but the embedded accumulator header is incompatible with older releases. All workers must use matching releases.
 
 **Environment migration:** replace `RASTER_H3_PYTHON_LIB` with `DGGS_STREAM_PYTHON_LIB` in development and deployment environments, preserving the library path. The old override is ignored. Rename shared core settings as described in the [core guide](core.md) before starting Python.
@@ -578,3 +586,9 @@ uploaded as workflow artifacts; nothing is published to PyPI yet.
 cargo test -p dggs-stream-python                      # Rust-side unit tests
 cargo test -p dggs_stream --test it multi_engine_e2e           # spawns python3 against the built cdylib
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← DuckDB](duckdb.md) · [Back to README](../../README.md) · [PostgreSQL →](postgresql.md)

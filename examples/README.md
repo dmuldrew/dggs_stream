@@ -35,6 +35,14 @@ cargo run --example <name> --release
 | `verify_pushdown` | Verifies spatial bounding box predicate pushdown with chunk-level pruning statistics. |
 | `generate_sample` | Generates a synthetic WGS84 GeoTIFF with a radial elevation gradient for testing. |
 
+## Sample data
+
+[`sample-data/kauai_dem.tif`](sample-data/kauai_dem.tif) is a 190 KB elevation map of Kauai
+(90 m pixels, EPSG:4326, ocean as NoData), averaged from the Copernicus DEM GLO-30. The
+README's Quick Start and the [Getting Started](../docs/getting-started.md) guide run on it.
+Copernicus DEM GLO-30: © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018,
+provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
 ## Streaming (Python)
 
 [`streaming/`](streaming/README.md) holds a micro-batch Kafka consumer and PyFlink jobs that aggregate points onto cells per event-time window, tested against batch runs.

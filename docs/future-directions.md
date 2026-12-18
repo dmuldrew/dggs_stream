@@ -31,7 +31,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
 | Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python, Spark Structured Streaming; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Zarr & Kerchunk implemented; NetCDF/GRIB not started |
-| Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Strong fit, not started |
+| Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Available in core, Python and the CLI |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI `geometries`): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights`; not yet in DuckDB or SedonaDB |
 | Satellite swaths (Sentinel-5P, MODIS, VIIRS) | Block of scanlines | Per-pixel geolocation arrays | Scanline index | Pixel-footprint `overlay` | Good fit, with new work |
 
@@ -73,13 +73,11 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 ### 4. Point Clouds (COPC / LAZ)
 
-**Why it fits:** every node of a COPC file has a known cube, and the hierarchy is in the header, so the whole read order can be planned from metadata, as partition plans are today.
+Python and the CLI can [aggregate LiDAR point clouds](worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) from local files or HTTP and S3 sources. Plain LAS and LAZ files are read sequentially.
 
-**Ordering is the subtle part.** COPC stores a subsample at every depth, so a cell is complete only when every node covering it, at every depth, has been read. Sorting all nodes by north bound, descending, with coarse nodes first among ties keeps the suffix-bound rule unchanged; the cost is that coarse nodes scatter points into cells that stay open longer.
+COPC stores samples at multiple depths. The reader uses the octree hierarchy to skip pages and nodes outside the requested area or depth. When the projection provides certified bounds, it reads nodes from north to south and releases a cell once no unread node can contribute to it.
 
-**Statistics people want:** point density and return-number statistics; ground elevation (min or mean z of class 2 points); top of canopy (max z, or a high quantile from the existing sketch); class fractions through the categorical kernel; and canopy height (top of canopy minus ground), as two accumulators in one pass or a join against a DEM aggregated to the same cells.
-
-**Open issues:** point clouds usually come in UTM or state plane with a vertical datum, so the [datum caveats](crs-and-projection.md) extend to three dimensions. Run accumulation saves less, because points within a node are not in span order; sorting each node's points by cell first recovers most of it.
+Canopy mode tracks ground elevation and canopy top in one pass. The reader reports vertical datum metadata and preserves source elevations. Comparing surveys in different vertical datums still requires a [datum transformation](crs-and-projection.md).
 
 ### 5. Satellite Swaths (Sentinel-5P, MODIS, VIIRS)
 
@@ -107,9 +105,14 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 ## Suggested Order
 
-Done since this list was first written: the point aggregation functions in DuckDB and the CLI, tumbling, sliding and session windows in core, Python and the CLI, and GeoParquet lines and polygons with dasymetric weighting (formerly step 3).
+Done since this list was first written: the point aggregation functions in DuckDB and the CLI, tumbling, sliding and session windows in core, Python and the CLI, and GeoParquet lines and polygons with dasymetric weighting (formerly step 3). COPC scans and canopy height are also implemented.
 
 1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
-3. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
-4. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
+3. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Architecture Evolution](architecture-evolution.md) · [Back to README](../README.md) · [Test Coverage →](testing.md)

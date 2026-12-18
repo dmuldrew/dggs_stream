@@ -86,3 +86,9 @@ tiles, and `First`, `Cutline` and `Average` ownership rules.
 
 Future work should benchmark compressed tiled/remote COGs and mixed-CRS
 mosaics, and add separate proofs before restoring Lambert/LAEA pruning.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Worker Scaling](worker-scaling.md) · [Back to README](../README.md) · [Ground Area & Local Datum Grids →](local-grids-and-ground-area.md)

@@ -374,7 +374,6 @@ fn categorical_parquet_matches_core() {
     run_ok(&["parquet", s(&path), "-c", "-r", "8", "-o", s(&out)]);
 
     let reader = SerializedFileReader::new(File::open(&out).unwrap()).unwrap();
-    // Parquet names the core `majority_class` / `total_count` columns `majority` / `pixel_count`.
     let mut got = BTreeMap::new();
     for row in reader.get_row_iter(None).unwrap() {
         let row = row.unwrap();
@@ -390,7 +389,7 @@ fn categorical_parquet_matches_core() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no integer h3_index in {cols:?}"));
-        got.insert(h3, (cols["majority"] as i64, cols["pixel_count"]));
+        got.insert(h3, (cols["majority_class"] as i64, cols["total_count"]));
     }
     assert_eq!(
         got,
@@ -999,7 +998,7 @@ fn duckdb_prunes_hive_parent_files() {
         assert_eq!(sql(&query).trim(), "0");
     }
     let plan = sql(&format!(
-        "EXPLAIN ANALYZE SELECT sum(pixel_count) FROM {dataset} WHERE h3_07='{parent}'"
+        "EXPLAIN ANALYZE SELECT sum(count) FROM {dataset} WHERE h3_07='{parent}'"
     ));
     assert!(parts.len() > 1);
     assert!(

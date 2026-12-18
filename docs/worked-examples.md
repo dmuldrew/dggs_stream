@@ -4,21 +4,20 @@
 
 The README's [worked example](../README.md#raster-meets-table-a-worked-example) joins a land
 cover raster to census tracts in DuckDB on H3. Every engine can also index pixels onto A5, S2
-and HEALPix, and each grid is good at something different. The first example carries the
-README's example from census tracts down to single homes. The other four each pair a real
-question with the engine and grid that suit it, and each joins a raster to vector or tabular
-data, either on a shared cell id or on cell shapes. Each one also uses a different
-[transfer mode](transfer-modes.md), the setting that decides how pixels become cells.
+and HEALPix. The first example extends the README analysis to individual homes. The next four
+use different raster [transfer modes](transfer-modes.md) to answer questions about wetlands,
+flooding, snowpack and temperature. The sixth uses airborne LiDAR to estimate canopy height.
 
-| Question | Engine | Grid | What the grid brings | Transfer mode |
+| Question | Engine | Grid | What the grid brings | Transfer / Scan mode |
 | :--- | :--- | :--- | :--- | :--- |
 | [Canopy around each home](#1-canopy-around-each-home--duckdb-on-h3-continued) | DuckDB | H3 | Fine hexagons, a third of a pixel, that fill a 100 m circle | Categorical `overlay` on cells smaller than a pixel |
 | [Wetland loss inside vs. outside protected areas](#2-wetland-loss-inside-vs-outside-protected-areas--polars-on-a5) | Python & Polars | A5 | Equal-area cells, so cell fractions add up to true km² | Categorical `overlay`: exact class areas per cell |
 | [Flooded area at parcels and roads](#3-flooded-area-at-parcels-and-roads--duckdb-on-h3) | DuckDB | H3 | Hexagons, the grid other datasets are most often indexed on | `auto`, which picks weighted `overlay` |
 | [Snowpack per sub-basin, rolled up to the basin](#4-snowpack-per-sub-basin-rolled-up-to-the-basin--sedonadb-on-s2) | SedonaDB | S2 | Exact nesting: four children tile their parent | Weighted `overlay` at about one pixel per cell |
 | [Land temperature by latitude band and by city](#5-land-temperature-by-latitude-band-and-by-city--cli-on-healpix) | CLI | HEALPix | Equal-area cells laid out in rings of constant latitude | Ground-area `overlay` with `auto` resolution; `interpolate` onto fine cells, `nearest` vs. `bicubic` |
+| [Canopy height and forest structure from airborne LiDAR](#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) | Python & CLI | H3 | Hexagons that join 3D point clouds straight to stand polygons and raster layers | Single-pass canopy height and class fractions in separate scans |
 
-Without a shared spatial index, each of these needs a GIS overlay: reprojecting rasters, clipping
+Without a shared spatial index, the raster examples need a GIS overlay: reprojecting rasters, clipping
 polygons, rasterizing geometries and managing gigabytes of scratch files. With dggs_stream, the
 raster becomes a table of cells and the rest is a join.
 
@@ -540,3 +539,132 @@ gets no `nearest` row, so step 5 uses outer joins, keeps such cities with an emp
 and lists them first. Interpolation smooths between pixels but adds no detail finer than them. A valley
 city still gets the average of its 18 km neighborhood, mountains included; for that you need a
 finer raster or a lapse-rate correction from a DEM.
+
+---
+
+## 6. Canopy height and forest structure from airborne LiDAR — Python and CLI on H3
+
+**The question**: *Across a multi-gigabyte airborne LiDAR survey, which forest stands hold the tallest
+canopy (95th-percentile height above bare earth), what share of each cell is bare ground vs.
+vegetation vs. buildings, and how do we preview an area without downloading the whole point cloud?*
+
+**Data**: a [Cloud-Optimized Point Cloud](https://copc.io/) (`.copc.laz`, either on local disk or
+over `https://` / `s3://`, e.g. USGS 3DEP, or the repository's bundled synthetic fixture
+`crates/dggs-stream-python/tests/data/sample_forest.copc.laz`), joined to forest stand polygons.
+
+**How the scan works**
+
+The COPC header points to an octree hierarchy. `copc_info` reads the metadata and hierarchy
+without downloading point payloads. The scan uses `bbox`, `target_spacing` and `max_depth`
+to skip unnecessary pages and nodes. When the projection provides certified bounds, the
+reader processes nodes from north to south. It can release a cell once its southern edge
+lies north of all unread nodes.
+
+**How to interpret canopy height**
+
+In one pass, `mode="canopy"` tracks ground returns (class 2 by default), canopy returns,
+`point_count` and `first_return_count`. It computes `max(0, canopy_top - ground_mean)`.
+The default canopy sample excludes noise classes 7 and 18. The scan also skips withheld points.
+
+Setting `canopy_quantile=0.95` estimates the 95th percentile to reduce the influence of
+isolated high returns. In sparsely sampled cells the percentile can still reach the maximum.
+The sketch uses the file minimum Z as its origin. Elevation columns retain the file’s vertical
+datum, and a constant shift in that datum cancels out of canopy height.
+
+```python
+# Runnable standalone version:
+#   PYTHONPATH=crates/dggs-stream-python/python python3 examples/streaming/copc_canopy_height.py
+import dggs_stream
+import polars as pl
+import shapely
+
+COPC_PATH = "crates/dggs-stream-python/tests/data/sample_forest.copc.laz"
+RES = 7
+
+# 1. Inspect header, octree depth, horizontal CRS, and vertical datum without reading points.
+info = dggs_stream.copc_info(COPC_PATH)
+print(
+    f"LAS {info['version']} COPC={info['is_copc']} pts={info['point_count']:,} "
+    f"nodes={info['hierarchy_nodes']} EPSG:{info['epsg']} vertical={info['vertical_crs']!r}"
+)
+
+# 2. Coarse LOD preview: stop traversing once nominal point spacing meets 500 m (or e.g. 2 m
+#    on dense 3DEP surveys), touching only coarse octree levels.
+preview = dggs_stream.scan_copc(COPC_PATH, RES, mode="z", target_spacing=500.0)
+print(f"LOD preview: {preview.num_rows} cells from {preview.schema.metadata[b'nodes_read'].decode()} nodes")
+
+# 3. Single-pass Canopy Height Model (CHM) streamed north-to-south with early cell eviction.
+chm_batches = []
+with dggs_stream.scan_copc(
+    COPC_PATH,
+    RES,
+    mode="canopy",
+    canopy_quantile=0.95,
+    stream=True,
+) as reader:
+    for batch in reader:
+        if batch.num_rows > 0:
+            chm_batches.append(pl.from_arrow(batch))
+    stats = reader.stats
+
+chm = pl.concat(chm_batches)
+print(f"evicting={stats['evicting']} peak_cells={stats['peak_cells']}/{chm.height}")
+
+# 4. Categorical ASPRS classification mix on the same cells, then join to stand polygons.
+classes = pl.from_arrow(
+    dggs_stream.scan_copc(
+        COPC_PATH,
+        RES,
+        mode="classification",
+        columns=["h3_index", "majority_class", "majority_fraction"],
+    )
+)
+stand = shapely.box(-123.0, 37.95, -122.80, 38.80)
+stand_cells = dggs_stream.h3_polygon_to_cells(shapely.to_wkb(stand), RES)
+
+forest_summary = (
+    chm.filter(pl.col("h3_index").is_in(stand_cells))
+    .join(classes, on="h3_index", how="left")
+    .select(
+        "h3_index",
+        "point_count",
+        "first_return_count",
+        "ground_mean",
+        "canopy_top",
+        "canopy_height",
+        "majority_class",
+        "majority_fraction",
+    )
+    .sort("canopy_height", descending=True)
+)
+print(forest_summary)
+```
+
+The CLI exposes the exact same octree planner and filters without Python:
+
+```bash
+# 1. Inspect COPC header + octree hierarchy as JSON (header range requests only)
+dggs-stream-cli copc forest.copc.laz --info
+
+# 2. Stream single-pass 95th-percentile canopy height inside an AOI as Arrow IPC or JSONL
+dggs-stream-cli copc forest.copc.laz -r 9 \
+    --bbox -123.0,37.95,-122.80,38.80 \
+    --mode canopy --canopy-quantile 0.95 \
+    --target-spacing 2.0 --format ipc -o canopy_h3.dggs
+
+# 3. ASPRS land-cover breakdown (categorical majority + histogram per cell)
+dggs-stream-cli copc forest.copc.laz -r 9 --mode classification -o classes_h3.jsonl
+```
+
+On the bundled 30-point multi-depth fixture (`examples/streaming/copc_canopy_height.py`), `copc_info`
+reads 1,555 of 2,220 bytes across 10 range requests (`EPSG:32610`, vertical datum `NAVD88 height`,
+`bounds_certified=True`), `target_spacing=500.0` decodes 3 of 5 octree nodes, and the full
+single-pass `mode="canopy"` scan emits all 5 H3 resolution-7 cells with `peak_cells=2/5` open at
+once (`evicting=True`). Plain `.las` and standard `.laz` files work through the same API and CLI
+via a sequential fallback (`evicting=False`).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Getting Started](getting-started.md) · [Back to README](../README.md) · [Glossary →](glossary.md)

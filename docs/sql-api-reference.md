@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md) · [Polars API Reference →](polars-api-reference.md)
 
+> **Start here**
+>
+> - One function for every grid and both kinds of raster: [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-).
+> - Every scan option: [Named Parameters](#named-parameters), and what each statistic means: [Aggregation Statistics](#aggregation-statistics-mathematical-definitions--geospatial-use-cases).
+> - Land cover and other classes: [Categorical Rasters](#categorical-rasters-h3_raster_categorical_aggregatefile_path-).
+> - Write files: [Parquet](#direct-parquet-export-h3_raster_to_parquetfile_path-output_parquet-) and [PMTiles](#pmtiles-v3-export-h3_raster_to_pmtilesfile_path-output_pmtiles-).
+> - Cell IDs, parents and points: [Scalar Helper Functions](#scalar-helper-functions).
+
 This document is the complete **SQL** reference for the `dggs_stream` DuckDB extension ([DuckDB deep dive](engines/duckdb.md)), including table functions for continuous and categorical raster aggregation, direct Parquet and PMTiles v3 vector export, and scalar utility functions. For the Python package (Polars `LazyFrame`s, Arrow streams and Python helpers) see the [Polars API Reference](polars-api-reference.md).
 
 The other engines accept a subset of these parameters; see their deep dives under [Engines](engines/README.md). Statistic definitions and output column meanings apply to every engine.
@@ -221,8 +229,6 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `min_majority_fraction` | `DOUBLE` | `None` | Minimum majority class fraction — cells below this threshold are excluded. |
 | `remap` | `VARCHAR` | `None` | Category remapping rules: exact (`'10=Forest,20=Urban'`), range (`'20-29=Urban'`), wildcard (`'*=Other'`). |
 | `ground_area` | `BOOLEAN` | false | Wide-format scans of one north-up, single-band EPSG:4326 raster weighted by ground area: returns `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²). Center assignment or weighted `transfer := 'overlay'`; no histogram. `min_count` counts pixels and `min_majority_fraction` applies to the area share. Partitions merge with `h3_merge_categorical_ground_area_partials`. |
-
-On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 | `geom` | `BOOLEAN` | `false` | Emit a `geometry` column with OGC WKB 2D Polygon hexagons. |
 | `grid` | `VARCHAR` | `'h3'` | Grid to index onto: `'h3'`, `'a5'`, `'s2'` or `'healpix'`. The `a5_`, `s2_` and `healpix_` table functions default to their own grid. The cell columns are then `{grid}_index` / `{grid}_hex`, and `resolution(s)` follow that grid's range (A5 and S2 0–30, HEALPix 0–29). See [Grids](grids.md). |
 | `resolutions := 'auto'` | `VARCHAR` | — | `'auto'`, `'auto-finer'`, `'auto-coarser'`, `'auto+N'` or `'auto-N'`: the resolution whose mean cell area best matches the raster's ground pixel area; `auto+N` the N-th with cells smaller than a pixel, `auto-N` the N-th with cells at least pixel-sized. |
@@ -238,6 +244,8 @@ On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can a
 | `histogram` | `VARCHAR` | `None` | Per-cell histogram: `'values'`, `'N:min:max'` (N equal bins) or `'e0,e1,...'` (bin edges). The `histogram` column then holds it as JSON: `{"class": weight}` or `[[lower, upper, weight], ...]`. |
 | `histogram_weight` | `VARCHAR` | `'count'` | `'count'` or `'area'` (overlapped area in pixels; runs the weighted `overlay` transfer). |
 | `histogram_normalize` | `VARCHAR` | `'none'` | `'none'`, `'fraction'` or `'density'` (bins only). |
+
+On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 
 ### Wide Format Output Schema (`format := 'wide'`, Default)
 
@@ -660,3 +668,9 @@ SELECT r.*
 FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8) r
 WHERE r.h3_index IN (SELECT unnest(h3_polygon_to_cells(ST_AsWKB(aoi.geom), 8)) FROM aoi);
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Stream Processors](stream-processors.md) · [Back to README](../README.md) · [Polars API Reference →](polars-api-reference.md)

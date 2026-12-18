@@ -1,5 +1,13 @@
 # Stream Processors: Kafka and Flink
 
+> **Start here**
+>
+> - What dggs_stream does in a streaming stack, and what stays with Flink or Kafka: the table below.
+> - Choose how much to hand over: [Three Levels of Integration](#three-levels-of-integration).
+> - A complete example: [Wildfire Hazard Alerts](#worked-example-wildfire-hazard-alerts).
+> - No Flink: [A Micro-Batch Kafka Consumer](#a-micro-batch-kafka-consumer-without-flink).
+> - Privacy before sharing: [Privacy-Preserving Mobility and Signal Maps](#worked-example-privacy-preserving-mobility-and-signal-maps).
+
 dggs_stream is not a stream processor. In a streaming stack it is the spatial kernel: it
 says which cells a point falls in, with what weight, and how to aggregate and merge cell
 statistics. Time, state and delivery stay with the stream processor:
@@ -894,3 +902,9 @@ runs at `p=1,4,10` for `two-stage`. The Spark Structured Streaming row is from
   [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) compiles `dggs_flink_jni.c`
   against `libdggs_stream_python.so` and runs `examples/flink-java`'s Maven test suite
   whenever `examples/flink-java` or the Rust C ABI changes.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← PMTiles & Multi-Resolution](pmtiles.md) · [Back to README](../README.md) · [SQL API Reference →](sql-api-reference.md)

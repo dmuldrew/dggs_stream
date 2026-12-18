@@ -237,6 +237,12 @@ restated with the exactly equivalent `+rf=a/(a-b)` before proj4rs sees them.
   their 0.01 m tolerance measures projection agreement, **not** absolute WGS84
   accuracy. Any datum displacement can move samples across cell boundaries at
   any resolution.
+- **Vertical datums (3D point clouds).** COPC/LAZ/LAS scans extract the
+  horizontal CRS from WKT (`PROJCS`/`GEOGCS`, ignoring `VERT_CS`/`VERTCRS` in
+  compound 3D definitions) or GeoKeys, and leave `z` elevations in the file's
+  vertical datum without applying a geoid shift. Absolute elevation statistics
+  reflect the source vertical datum, while relative `canopy_height` cancels any
+  constant vertical offset.
 - **Weighting.** Counts and means are sample-weighted, not area-weighted (see
   [Super-Sampling](super-sampling.md)).
 - **H3 model.** H3 indexes on a sphere using its own conventions; geodetic
@@ -284,3 +290,8 @@ For complete benchmarks, in-depth architectural explanations, and universal GDAL
 
 👉 **[Optimal Raster Format & Ingestion Speed Deep Dive](optimal-raster-format.md)**
 
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Super-Sampling](super-sampling.md) · [Back to README](../README.md) · [Optimal Raster Formats →](optimal-raster-format.md)

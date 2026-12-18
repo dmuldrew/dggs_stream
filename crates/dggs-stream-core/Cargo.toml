@@ -52,6 +52,7 @@ zstd.workspace = true
 zarrs.workspace = true
 libc.workspace = true
 crossbeam-deque.workspace = true
+laz.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

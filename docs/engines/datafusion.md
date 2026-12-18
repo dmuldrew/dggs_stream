@@ -473,3 +473,9 @@ cargo test --manifest-path crates/dggs-stream-sedona/Cargo.toml --features sedon
 The `scan` tests (unit tests in `src/scan` and the `tests/scan` binary) cover projection,
 limit, filter narrowing (resolution and bbox), the Arrow C stream round trip and every UDF,
 and check the providers against the core batch readers for each option.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← PostgreSQL](postgresql.md) · [Back to README](../../README.md) · [Spark & Apache Sedona →](spark.md)

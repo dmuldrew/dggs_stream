@@ -2,6 +2,14 @@
 
 [← Back to README](../README.md) · [← SQL API Reference](sql-api-reference.md)
 
+> **Start here**
+>
+> - Scan a raster into a Polars `LazyFrame`: [`scan_raster`](#scan_raster), with every option in [Scan options](#scan-options).
+> - What the columns mean: [Output schemas](#output-schemas).
+> - Write files: [`raster_to_parquet`](#raster_to_parquet) and [`raster_to_pmtiles`](#raster_to_pmtiles).
+> - Points, tracks and shapes: [`points_to_cells`](#points_to_cells), [`track_cells`](#track_cells) and [`geometries_to_cells`](#geometries_to_cells).
+> - Something failed: [Errors at a glance](#errors-at-a-glance).
+
 This document is the complete reference for the `dggs_stream` Python package
 ([Python & Polars deep dive](engines/python-polars.md)): the Polars IO source
 (`scan_raster`, `read_raster`), the Arrow PyCapsule stream (`RasterArrowStream`),
@@ -44,6 +52,8 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`CellLookup(cells, *, columns=None, resolution=None, grid=None)`](#celllookup) | lookup object | The same, built once and applied to many batches with `.enrich(points, ...)` |
 | [`track_cells(fixes, resolution, *, time="time", track=None, ...)`](#track_cells) | `pa.Table` | The cells a track passes through between its fixes, with entry and exit times |
 | [`stay_points(fixes, radius, min_duration, *, time="time", track=None, ...)`](#stay_points) | `pa.Table`, or `(pa.Table, pa.Table)` with `pending=True` | Where each track stopped: fixes within a radius for a minimum time, with each stay's center and cell |
+| [`copc_info(path, *, crs=None)`](#point-clouds-copc--laz) | `dict` | Read COPC / LAZ / LAS header, octree hierarchy, and CRS metadata without point payloads |
+| [`scan_copc(path, resolutions, *, mode="z", ...)`](#point-clouds-copc--laz) | `pa.Table`, or `CopcCellsReader` with `stream=True` | Stream COPC / LAZ / LAS point clouds onto DGGS cells (attributes, class fractions, or single-pass canopy height) |
 | [`geometries_to_cells(geometries, resolutions, *, geometry="geometry", ...)`](#geometries_to_cells) | `pa.Table`, or `GeometryCellsReader` with `stream=True` | Aggregate WKB polygons and lines onto cells by area, length, or dasymetric weights |
 | [`geometry_shares(geometries, resolutions, *, geometry="geometry", ...)`](#geometry_shares) | `pa.Table` | Each polygon or line's cells, `fraction` and `measure` (`area_m2` or `length_m`) |
 | [`sort_geometries(source, destination, *, geometry="geometry", ...)`](#sort_geometries) | `dict` | Sort WKB geometries north to south with GeoParquet 1.1 `bbox` covering metadata |
@@ -389,13 +399,13 @@ together).
 | `crs` | `str \| None` | `None` (auto) | Source CRS override. |
 | `geoparquet` | `bool` | `True` | Add a `geometry` WKB column and OGC GeoParquet 1.1 `geo` metadata (CRS `OGC:CRS84`). |
 
-The file uses Snappy compression and the compact exporter layout, whose column names differ
-from the scan schema:
+The file uses Snappy compression and the compact exporter layout, with the scan's column
+names:
 
 | Mode | Columns |
 | :--- | :--- |
-| Continuous | `h3_index` (Int64), `geometry`\*, `min_value`, `max_value`, `sum_value`, `avg_value`, `pixel_count` |
-| Categorical | `h3_index` (Int64), `geometry`\*, `majority`, `majority_fraction`, `pixel_count`, `distinct_classes`, `entropy` |
+| Continuous | `h3_index` (Int64), `geometry`\*, `min`, `max`, `sum`, `mean`, `count` |
+| Categorical | `h3_index` (Int64), `geometry`\*, `majority_class`, `majority_fraction`, `total_count`, `distinct_classes`, `entropy` |
 
 \* Only when `geoparquet=True`.
 
@@ -1278,6 +1288,29 @@ regions = pl.DataFrame({
 
 ---
 
+## Point clouds (COPC / LAZ)
+
+See [Worked example 6](worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) for an end-to-end LiDAR canopy height and stand-polygon join walkthrough.
+
+```python
+info = dggs_stream.copc_info("forest.copc.laz")
+chm = dggs_stream.scan_copc(
+    "forest.copc.laz",
+    resolutions=9,
+    mode="canopy",
+    canopy_quantile=0.95,
+    target_spacing=2.0,
+)
+```
+
+| Function / Class | Description |
+| :--- | :--- |
+| `copc_info(path, *, crs=None)` | Inspect LAS version, point count, octree node count / `max_depth` / `root_spacing`, horizontal `epsg` / `proj_str`, `vertical_crs`, `bounds_certified`, and WGS84 bounds over local files or `http(s)://`/`s3://` URLs without downloading point payloads. |
+| `scan_copc(path, resolutions, *, grid=None, mode="z", kind=None, quantiles=None, canopy_quantile=None, classes=None, exclude_classes=None, ground_classes=None, canopy_classes=None, returns="all", exclude_withheld=True, exclude_synthetic=False, exclude_overlap=False, min_z=None, max_z=None, crs=None, bbox=None, max_depth=None, target_spacing=None, min_count=None, partial=False, aggregation_budget_mb=None, columns=None, stream=False)` | Stream `.copc.laz` octree voxels north-to-south (pruned by `bbox` and `max_depth`/`target_spacing`) or read plain `.las`/`.laz` sequentially. `mode` accepts `"z"`, `"intensity"`, `"classification"` (defaults to `kind="categorical"`), `"return_number"`, `"number_of_returns"`, `"density"`, or single-pass `"canopy"` (emitting `point_count`, `first_return_count`, `ground_count`, `ground_min`, `ground_mean`, `canopy_count`, `canopy_max`, `canopy_mean`, `canopy_top`, `canopy_height`). |
+| `CopcCellsReader` | Returned by `scan_copc(..., stream=True)`. Exposes `schema`, `read_next_batch()`, `__iter__()`, `read_all()`, `__arrow_c_stream__()`, `stats`, `nodes_planned`, `nodes_read`, `peak_cells`, `bytes_read`, `range_requests`, and `evicting`. |
+
+With `canopy_quantile`, the percentile sketch uses elevations above the LAS header’s minimum Z across all chunks and spill runs. Its approximation error scales with elevation above that file minimum, so areas with large relief can still have larger errors. Elevation columns retain the source datum. Omit `canopy_quantile` for the exact maximum.
+
 ## `scan_zarr`
 
 ```python
@@ -1321,3 +1354,9 @@ Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), r
 | `ValueError` | `h3_polygon_to_cells` | Unknown containment mode, or too many cells |
 | `RuntimeWarning` | `raster_to_parquet`, `raster_to_pmtiles` | Valid pixels dropped by failed coordinate transforms |
 | `RuntimeError: Could not locate libdggs_stream_python shared library` | First call of any function | Native library not found; see [Install](engines/python-polars.md#install) |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← SQL API Reference](sql-api-reference.md) · [Back to README](../README.md) · [Engines Overview →](engines/README.md)

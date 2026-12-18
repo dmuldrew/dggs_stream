@@ -2,6 +2,14 @@
 
 [← Engines Overview](README.md) · [← Back to README](../../README.md)
 
+> **Start here**
+>
+> - Every command and option: [Usage](#usage).
+> - First run: [Basic continuous aggregation](#basic-continuous-aggregation) and [Categorical aggregation](#categorical-aggregation).
+> - What each output looks like: [Output Formats](#output-formats).
+> - Files for other tools and web maps: [Export to GeoParquet and PMTiles](#export-to-geoparquet-and-pmtiles).
+> - Many machines or a shell pipeline: [Partitioned scans](#partitioned-scans) and [Shell pipelines](#shell-pipelines).
+
 **Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.
 
 
@@ -313,7 +321,7 @@ dggs-stream-cli parquet dem.tif -r 8,9 --partition-by-parent-res 6 -o dem_by_par
 DuckDB can filter on the Hive column before opening individual files.
 
 ```sql
-SELECT h3_index, avg_value
+SELECT h3_index, mean
 FROM read_parquet('dem_by_parent/*/*.parquet', hive_partitioning = true)
 WHERE h3_06 = '862830827ffffff';
 ```
@@ -588,3 +596,9 @@ Each row has the index, hex ID and resolution, `pixel_count`, `retained_area_m2`
 each class to its retained area in square meters. `--transfer overlay` measures each
 class's area on the exact cell polygons. Class remapping and the pixel-count and
 majority-share filters are available through the [core API](core.md#categorical-ground-area-scans).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Spark & Apache Sedona](spark.md) · [Back to README](../../README.md) · [Rust Core →](core.md)

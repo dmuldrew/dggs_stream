@@ -70,7 +70,7 @@ fn parquet_export_honors_remote_factory_and_overlap_rule() {
         let sum_col = schema
             .columns()
             .iter()
-            .position(|c| c.name() == "sum_value")
+            .position(|c| c.name() == "sum")
             .unwrap();
         let sum: f64 = reader
             .get_row_iter(None)
