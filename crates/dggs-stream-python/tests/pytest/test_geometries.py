@@ -342,3 +342,58 @@ def test_geometry_shares_reports_oversized_polygons():
     assert coarse.num_rows > 0
     with pytest.raises((RuntimeError, ValueError), match="polygon 0 at resolution 15"):
         dggs_stream.geometry_shares(table, [3, 15])
+
+
+def test_resort_empty_geometry_removes_stale_file_bounds(tmp_path):
+    import json
+
+    path = tmp_path / "sorted.parquet"
+    table = pa.table({"geometry": [_rect_wkb(0, 10, 1, 11)]})
+    dggs_stream.sort_geometries(table, path)
+    empty = pq.read_table(path).slice(0, 0)
+    info = dggs_stream.sort_geometries(empty, path)
+    assert info["bbox"] == []
+    geo = json.loads(pq.read_schema(path).metadata[b"geo"])
+    assert "bbox" not in geo["columns"]["geometry"]
+    assert "bbox" in geo["columns"]["geometry"]["covering"]
+
+
+def test_sort_preserves_unrelated_bbox_column(tmp_path):
+    path = tmp_path / "data.parquet"
+    table = pa.table({"geometry": [_rect_wkb(0, 10, 1, 11)], "bbox": ["user data"]})
+    pq.write_table(table, path)
+    with pytest.raises(ValueError, match="bbox_column"):
+        dggs_stream.sort_geometries(path, path)
+    assert pq.read_table(path).equals(table)
+    dggs_stream.sort_geometries(path, path, bbox_column="bounds")
+    assert pq.read_table(path)["bbox"].to_pylist() == ["user data"]
+    assert dggs_stream.parquet_geometry_order(path) == "north_to_south"
+
+
+def test_sort_protects_other_geometry_covering(tmp_path):
+    path = tmp_path / "two.parquet"
+    table = pa.table({
+        "geometry": [_rect_wkb(0, 10, 1, 11)],
+        "second": [_rect_wkb(0, 60, 1, 61)],
+    })
+    dggs_stream.sort_geometries(table, path)
+    with pytest.raises(ValueError, match="bbox_column"):
+        dggs_stream.sort_geometries(path, path, geometry="second")
+    dggs_stream.sort_geometries(path, path, geometry="second", bbox_column="second_bounds")
+    result = pq.read_table(path)
+    assert result["bbox"][0].as_py()["ymax"] == 11
+    assert result["second_bounds"][0].as_py()["ymax"] == 61
+
+
+def test_sort_checks_covering_ownership_in_every_input(tmp_path):
+    first, second = tmp_path / "first.parquet", tmp_path / "second.parquet"
+    table = pa.table({
+        "geometry": [_rect_wkb(0, 10, 1, 11)],
+        "second": [_rect_wkb(0, 60, 1, 61)],
+    })
+    dggs_stream.sort_geometries(table, first)
+    dggs_stream.sort_geometries(table, second, geometry="second")
+    destination = tmp_path / "combined.parquet"
+    with pytest.raises(ValueError, match="bbox_column"):
+        dggs_stream.sort_geometries([first, second], destination)
+    assert not destination.exists()
