@@ -18,11 +18,20 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
+<details>
+<summary>Watch cell resolution change while zooming to Kauai</summary>
+
+<img src="assets/grid_zoom_kauai.webp" width="800" alt="Four panels, one per grid, follow the same 3D camera: the whole globe with North America in view and each grid at its coarsest level (H3 resolution 0, A5 resolution 0, S2 level 0, HEALPix depth 0), then a pan and zoom to Hawaii while each grid steps one level at a time to smaller cells, ending tilted over Kauai at H3 resolution 6, A5 resolution 10, S2 level 11 and HEALPix depth 10, with cells of 20 to 41 km².">
+
+*Every DGGS is multi-resolution: a stack of levels over the same Earth, each with about 4 times as many smaller cells as the one above (7 for H3), so one grid serves both a whole-globe overview and a single island. The animation steps down that stack on each grid, from the coarsest level over the whole globe to Kauai, one level at a time. Cell outlines come from dggs_stream's own grid code; land: Natural Earth. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
+
+</details>
+
 ### Why cells
 
 Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
-### What goes in, what comes out
+### What data goes in, what comes out
 
 **In:**
 
@@ -145,7 +154,7 @@ A city planning department has two datasets:
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
-<img src="assets/readme_example.svg" width="360" alt="A made-up city: a census tract's resolution-8 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff.">
+<img src="assets/readme_example.svg" width="700" alt="A made-up city: an irregular census tract's 28 resolution-9 hexagons, found with covers, join the land-cover hexagons on h3_index, each with its forest share; their mean, 0.28, is the tract's canopy share, under the 0.30 cutoff.">
 
 Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the polygons and juggling large temporary files. With dggs_stream, both datasets become the same H3 hexagons, and the question turns into an ordinary SQL join. In DuckDB:
 
@@ -153,7 +162,7 @@ Normally this takes a GIS overlay: reprojecting the raster, cutting it up by the
 -- Reading and polyfilling the tracts uses DuckDB's spatial extension alongside dggs_stream:
 -- INSTALL spatial; LOAD spatial;
 
--- 1. Forest share of every H3 resolution-8 hexagon (about 0.74 km², ~820 NLCD pixels). In the
+-- 1. Forest share of every H3 resolution-9 hexagon (about 0.11 km², ~117 NLCD pixels). In the
 --    long layout each class in a hexagon is its own row; summing over all of them keeps
 --    hexagons with no forest (0).
 CREATE TABLE canopy_h3 AS
@@ -161,7 +170,7 @@ SELECT h3_index,
        sum(CASE WHEN category IN (41, 42, 43)     -- deciduous, evergreen, mixed forest
                 THEN fraction ELSE 0 END) AS forest_share
 FROM raster_to_cells(
-    'nlcd_landcover_2021.tif', resolution := 8, kind := 'categorical', format := 'long'
+    'nlcd_landcover_2021.tif', resolution := 9, kind := 'categorical', format := 'long'
 )
 GROUP BY h3_index;
 
@@ -175,7 +184,7 @@ SELECT
     median_income,
     round(total_population / (ST_Area_Spheroid(ST_FlipCoordinates(geom)) / 1000000.0), 0) 
         AS pop_density_per_sqkm,
-    unnest(h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers'))
+    unnest(h3_polygon_to_cells(ST_AsWKB(geom), 9, 'covers'))
         AS h3_index
 FROM ST_Read('census_tracts.geojson');
 
@@ -541,57 +550,53 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 
 ## Beyond Rasters
 
-Point locations, such as GPS fixes or ship positions, can be counted or averaged on the same cells, from files or live feeds, so they join with raster results by cell ID: for example, how many ships pass through each hexagon next to its average water depth from a seafloor depth raster. Python can also tag points with raster values, fill in routes and find stops ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+A raster rarely answers a question on its own. It has to meet other data: where ships or people go, which roads cross an area, which neighborhood a pixel falls in. Matching those against pixels usually takes a spatial join, shape by shape, in the raster's projection. Turned into the same cells, every layer becomes a table keyed by cell ID: combining them is an ordinary join, and each layer is indexed once and reused.
 
-Roads and boundaries such as census tracts work on the same cells too ([Lines and Polygons](#lines-and-polygons)). Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
+- **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
+- **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
+
+Weather and climate data, lidar scans and satellite images taken along an orbit are possible next steps ([Future Directions](#future-directions)).
 
 ### Points, Tracks and Live Feeds
 
-Many datasets are lists of locations rather than images: GPS fixes from delivery vans, ship
-positions (AIS), or the places app requests come from. dggs_stream counts and averages these on
-the same cells as rasters, with the same columns, so you can put points and raster results side
-by side with a join on the cell ID. Python has every tool below; DuckDB and the command line
-cover counting and averaging ([next part](#in-duckdb-and-the-command-line)).
+Points land on the same cells, with the same columns, as raster results. Python has every tool
+below; DuckDB and the command line count and average ([next part](#in-duckdb-and-the-command-line)).
 
 ```python
 import dggs_stream as ds
 
-# Raster statistics per cell, prepared ahead of time: here, wildfire hazard
 hazard = ds.raster_to_cells("whp.tif", 9, kind="categorical", transfer="overlay")
 
-# Pings per cell. Sorting the file north to south first lets cells finish while it is read;
-# fixes less accurate than 500 m are dropped, the rest are spread over the cells they may be in
-ds.sort_points("pings/", "pings_sorted.parquet", memory_mb=2048)
-footfall = ds.points_to_cells("pings_sorted.parquet", [7, 9], order="north_to_south",
-                              accuracy="acc", max_accuracy=500)
+# Pings per cell; fixes less accurate than 500 m are dropped, the rest spread over nearby cells
+footfall = ds.points_to_cells("pings.parquet", [7, 9], accuracy="acc", max_accuracy=500)
 
-tagged = ds.enrich_points(pings, hazard)                     # each ping with its cell's hazard
-visits = ds.track_cells(ais, 8, time="ts", track="mmsi")     # cells a ship crossed between fixes
+tagged = ds.enrich_points(pings, hazard)                          # each ping with its cell's hazard
+visits = ds.track_cells(ais, 8, time="ts", track="mmsi")          # cells crossed between fixes
 stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 min within 500 m
 ```
 
 | Function | What it does |
 | :--- | :--- |
-| `points_to_cells` | Counts and averages points per cell, at one or more resolutions. Handles values, weights, classes and GPS accuracy, stays within a memory budget, and can group points into time windows (such as every 5 minutes) as they arrive |
-| `point_shares` | Lists each point's cells and how much of the point each gets, for streaming tools that keep their own windows |
-| `sort_points` | Sorts a large point file north to south, even if it doesn't fit in memory, so scans can stream |
-| `enrich_points` / `CellLookup` | Adds the raster statistics of each point's cell, such as the hazard where a van is |
-| `track_cells` | Fills in the route between sparse fixes along the shortest path on the globe, with the time spent in each cell |
+| `points_to_cells` | Counts and averages points per cell, with weights, classes, GPS accuracy and time windows, within a memory budget |
+| `point_shares` | Each point's cells and shares, for streaming tools that keep their own windows |
+| `sort_points` | Sorts a large point file north to south, so scans can finish cells as they read |
+| `enrich_points` | Adds each point's cell statistics from a raster, such as the hazard where a ping is |
+| `track_cells` | Fills in the route between sparse fixes, with the time spent in each cell |
 | `stay_points` | Finds where something stopped, such as a ship in port, even in a live feed |
+| `rollup_k_anonymous` | Merges cells with too few points into larger ones before the data is shared |
 
-[Stream Processors](docs/stream-processors.md) shows these tools inside Flink (PyFlink, or Java
-operators through JNI), Spark Structured Streaming and Kafka consumers, with worked examples:
-[wildfire hazard alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
-[port calls and shipping lanes](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes).
-Every option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
+[Stream Processors](docs/stream-processors.md) runs these in Flink, Spark Structured Streaming
+and Kafka consumers, with worked examples on
+[wildfire alerts](docs/stream-processors.md#worked-example-wildfire-hazard-alerts) and
+[port calls](docs/stream-processors.md#worked-example-port-calls-and-shipping-lanes). Every
+option is in the [Polars API reference](docs/polars-api-reference.md#points_to_cells).
 
 #### In DuckDB and the command line
 
-In SQL, `point_shares` gives each point's cells and `point_stats` averages a value per cell;
-group by `time_bucket` for time windows
-([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)).
-The command line reads Parquet or NDJSON files, or a live feed on standard input, and writes each
-time window as soon as it closes ([CLI guide](docs/engines/cli.md#points)).
+In SQL, `point_shares` gives each point's cells and `point_stats` averages a value per cell
+([SQL reference](docs/sql-api-reference.md#points-point_shares-and-the-point-aggregates)). The
+command line reads Parquet, NDJSON or a live feed on standard input, and writes each time window
+as it closes ([CLI guide](docs/engines/cli.md#points)).
 
 ```sql
 -- Average speed per cell, every 5 minutes (point_class_stats for classes)
