@@ -126,14 +126,6 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Neighbors** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
 | **Best known for** | Wide tool support, neighborhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
-The same elevation map of Kauai on each grid, with higher ground drawn taller:
-
-![West Kauai's elevation extruded in 3D on H3 hexagons, A5 pentagons, S2 quadrilaterals and HEALPix diamonds.](assets/viewer_grid_compare_still.webp)
-
-*The grids size their levels differently, so at the same zoom each shows cells of a different size. Built with `dggs-stream-cli pmtiles` and shown in [PMTiles Grid Studio](pmtiles_viewer/README.md) ([how it was recorded](pmtiles_viewer/README.md#recording-the-previews)).*
-
-*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
-
 **Which one should I use?** If you're not sure, start with H3.
 
 - **H3** is the most widely used grid. Pick it to combine your results with data that already uses H3 (Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all support it), or when neighbors matter, such as "the cells around this one", because each hexagon's six neighbors are the same distance away.
