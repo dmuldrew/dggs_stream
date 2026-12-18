@@ -18,6 +18,15 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
+<details>
+<summary>▶ Watch the cells zoom in to Kauai</summary>
+
+<img src="assets/grid_zoom_kauai.webp" width="800" alt="Four panels, one per grid, follow the same 3D camera: the whole globe with North America in view and each grid at its coarsest level (H3 resolution 0, A5 resolution 0, S2 level 0, HEALPix depth 0), then a pan and zoom to Hawaii while each grid steps one level at a time to smaller cells, ending tilted over Kauai at H3 resolution 6, A5 resolution 10, S2 level 11 and HEALPix depth 10, with cells of 20 to 41 km².">
+
+*The same flight on each grid, from the whole globe at the coarsest level down to Kauai, one level at a time. Cell outlines come from dggs_stream's own grid code; land: Natural Earth. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
+
+</details>
+
 ### Why cells
 
 Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
