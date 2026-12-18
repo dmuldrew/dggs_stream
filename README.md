@@ -23,7 +23,7 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 <img src="assets/grid_zoom_kauai.webp" width="800" alt="Four panels, one per grid, follow the same 3D camera: the whole globe with North America in view and each grid at its coarsest level (H3 resolution 0, A5 resolution 0, S2 level 0, HEALPix depth 0), then a pan and zoom to Hawaii while each grid steps one level at a time to smaller cells, ending tilted over Kauai at H3 resolution 6, A5 resolution 10, S2 level 11 and HEALPix depth 10, with cells of 20 to 41 km².">
 
-*The same flight on each grid, from the whole globe at the coarsest level down to Kauai, one level at a time. Cell outlines come from dggs_stream's own grid code; land: Natural Earth. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
+*Every DGGS is multi-resolution: a stack of levels over the same Earth, each with about 4 times as many smaller cells as the one above (7 for H3), so one grid serves both a whole-globe overview and a single island. The animation steps down that stack on each grid, from the coarsest level over the whole globe to Kauai, one level at a time. Cell outlines come from dggs_stream's own grid code; land: Natural Earth. Made with [`scripts/generate_grid_zoom.py`](scripts/generate_grid_zoom.py).*
 
 </details>
 
