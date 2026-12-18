@@ -218,7 +218,7 @@ from the rasters to alerts.
 
 **The question**: *which phones pinging right now are in high wildfire hazard, and how
 many people are around them?* Phones report positions with an accuracy radius: a few
-metres from GPS outdoors, hundreds of metres to kilometres from a cell-tower fix. An
+meters from GPS outdoors, hundreds of meters to kilometers from a cell-tower fix. An
 alert service wants a stateless rule per ping and a per-minute count of exposure.
 
 **Data**: the USFS [Wildfire Hazard Potential](https://www.firelab.org/project/wildfire-hazard-potential)
@@ -232,7 +232,7 @@ table, and the per-batch lookup any consumer can call) and
 [`test_wildfire_example.py`](../crates/dggs-stream-python/tests/pytest/test_wildfire_example.py)
 runs both on synthetic rasters shaped like these (it needs no download).
 
-![Three panels. Left, offline: 270 m hazard pixels coloured by class under resolution-9 H3 hexagons drawn to scale, about 1.4 pixels per hexagon; the hexagons where counting whole pixels by centre would get no pixel or a high-hazard share off by more than 0.25 are outlined. Middle, live: hexagons shaded by their share of high and very high hazard, with three pings: A, an exact fix in a hexagon split by the hazard front, B, a 30 m fix deep in very high hazard, and C, a 400 m cell-tower fix straddling the front. Right: the enriched rows, A 0.38 class 3 no alert, B 1.00 class 5 alert, C 0.62 class 4 alert, and SUM(high_hazard * coverage) = 2.00, the expected number of pings in mapped high hazard.](../assets/example_stream_wildfire.svg)
+![Three panels. Left, offline: 270 m hazard pixels colored by class under resolution-9 H3 hexagons drawn to scale, about 1.4 pixels per hexagon; the hexagons where counting whole pixels by center would get no pixel or a high-hazard share off by more than 0.25 are outlined. Middle, live: hexagons shaded by their share of high and very high hazard, with three pings: A, an exact fix in a hexagon split by the hazard front, B, a 30 m fix deep in very high hazard, and C, a 400 m cell-tower fix straddling the front. Right: the enriched rows, A 0.38 class 3 no alert, B 1.00 class 5 alert, C 0.62 class 4 alert, and SUM(high_hazard * coverage) = 2.00, the expected number of pings in mapped high hazard.](../assets/example_stream_wildfire.svg)
 
 **Why H3 resolution 9**: a resolution-9 hexagon covers about 0.105 km² and a hazard pixel
 0.073 km², so the lookup keeps the raster's detail with about one row per pixel;
@@ -241,8 +241,8 @@ streams are most often keyed on, so the same cell ids can join a fleet's or a
 dispatcher's tables.
 
 **Why a categorical overlay for hazard**: with about 1.4 pixels per hexagon, counting
-whole pixels by their centres leaves some hexagons with no pixel at all and gives others
-the class of the one or two pixels whose centres they hold. `kind="categorical",
+whole pixels by their centers leaves some hexagons with no pixel at all and gives others
+the class of the one or two pixels whose centers they hold. `kind="categorical",
 transfer="overlay"` gives every hexagon each class's exact area share instead, and the
 lookup adds `high_hazard`, the share of classes 4 and 5, as a number.
 
@@ -339,7 +339,7 @@ WHERE high_hazard >= 0.5 AND coverage >= 0.9
 
 Exposure per minute is an ordinary window aggregation. `SUM(high_hazard * coverage)` is
 the expected number of pings in mapped high hazard: a 400 m fix that is 62% in high
-hazard counts 0.62, rather than 0 or 1 by the hexagon its centre happens to fall in, and
+hazard counts 0.62, rather than 0 or 1 by the hexagon its center happens to fall in, and
 a fix half off the map counts only its mapped half.
 
 ```sql
@@ -411,8 +411,8 @@ test checks the job's per-cell sums against `track_cells` over each whole track.
 Footfall counts visits, not pings: a device that sat in a café for an hour should count
 once, and one that drove past should not count. [`stay_points`](polars-api-reference.md#stay_points)
 finds where each track stopped: runs of fixes within a radius of the run's first fix for
-at least a minimum time. Each stay has its arrival and departure times, its centre and,
-with a resolution, the centre's cell. Visits per cell (or per site, joined on the cell
+at least a minimum time. Each stay has its arrival and departure times, its center and,
+with a resolution, the center's cell. Visits per cell (or per site, joined on the cell
 id) are then a count of stays. Only the stays need to leave this stage: the raw traces,
 which are sensitive personal data, can stay inside the keyed operator.
 
@@ -479,7 +479,7 @@ tests every step on it.
 **Why stays, not fixes in a polygon**: a ship passing the harbour mouth has fixes in the
 polygon but makes no call, and a ship waiting at anchor outside it has a call coming
 that a polygon test does not see. A stay, fixes within 300 m for at least an hour, is a
-call wherever it is. Its centre's cell says which harbour, if any.
+call wherever it is. Its center's cell says which harbour, if any.
 
 **Why tracks, not fixes per cell**: at 12 knots a ship moves 3.7 km between fixes 10
 minutes apart, about four resolution-8 cells. Counting fixes per cell credits only the
@@ -488,7 +488,7 @@ no fix at all.
 
 ### 1. Port Calls
 
-Fill the harbour polygons with resolution-9 cells once, then look up each stay's centre
+Fill the harbour polygons with resolution-9 cells once, then look up each stay's center
 cell:
 
 ```python

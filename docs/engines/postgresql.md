@@ -192,7 +192,7 @@ unsigned decimal value use
 
 Version 0.8.0 is the first release of the extension as `dggs_stream` (0.7.0 shipped it under
 its former name), and its install script defines every function above. A database that ran
-`CREATE EXTENSION dggs_stream` from a development build labelled 0.7.0 has no upgrade path:
+`CREATE EXTENSION dggs_stream` from a development build labeled 0.7.0 has no upgrade path:
 `DROP EXTENSION dggs_stream; CREATE EXTENSION dggs_stream;` re-creates it at 0.8.0. The
 extension holds no data, only function definitions, so nothing is lost.
 
@@ -258,7 +258,7 @@ FROM h3_raster_continuous_aggregate('/data/california_elevation.tif', 8) AS r
 JOIN population_h3 AS p USING (h3_index)
 WHERE r.mean > 500.0;
 
--- Materialise with PostGIS geometry and index it
+-- Materialize with PostGIS geometry and index it
 CREATE TABLE landcover_h3 AS
 SELECT h3_index, majority_class, majority_fraction,
        ST_GeomFromWKB(wkb, 4326) AS geom
@@ -354,7 +354,7 @@ sequenceDiagram
 ```
 
 - **Value-per-call SRF**: rows are produced one at a time from a 2048-record buffer that
-  is refilled from the horizon streamer, so the server never materialises the whole result.
+  is refilled from the horizon streamer, so the server never materializes the whole result.
 - **Cleanup**: the Rust state lives in the multi-call memory context and is dropped by a
   context reset callback. That covers normal completion, early termination (`LIMIT`,
   cursor close) and error aborts.

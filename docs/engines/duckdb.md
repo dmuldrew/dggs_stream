@@ -252,7 +252,7 @@ See [Transfer Modes](../transfer-modes.md) and [Scan Options](../scan-options.md
 SELECT h3_index, mean
 FROM raster_to_cells('elevation.tif', resolutions := 'auto', transfer := 'auto');
 
--- Cells finer than the pixels: a bicubic value at each cell centre
+-- Cells finer than the pixels: a bicubic value at each cell center
 SELECT h3_index, mean
 FROM raster_to_cells('elevation.tif', resolutions := 'auto+2',
                      transfer := 'interpolate', interpolation := 'bicubic');
@@ -705,7 +705,7 @@ CI builds it into a separate `target-v156/` directory so both builds come from o
 
 ## Entry Points
 
-| Symbol | Called by | Behaviour |
+| Symbol | Called by | Behavior |
 | :--- | :--- | :--- |
 | `dggs_stream_init_c_api(info, access)` | DuckDB ≥ 1.2 (C-API extensions) | Fetches the database handle from the access table and calls `dggs_stream_init`. A panic is reported through `access->set_error`. |
 | `dggs_stream_init(db)` | Older loaders, and `dggs_stream_init_c_api` | Opens a connection (closed by an RAII guard on every path) and registers all functions; the DuckDB 2.0 build also registers its session options and the `pmtiles` COPY format there. Returns `false` if any function registration fails. A session option that DuckDB refuses (because an option of that name already exists) is reported on stderr and does not stop loading. |
@@ -850,8 +850,8 @@ FROM raster_to_cells('temperature.tif', resolution := 8, ground_area := true);
 
 Add `transfer := 'overlay'` to integrate partial pixels. The overlay reports the
 sum of valid pixel fractions in `pixel_count` and the ellipsoidal intersection
-area in `retained_area_m2`. A coverage threshold compares valid square metres
-with the cell's selected raster-overlap square metres. For population density
+area in `retained_area_m2`. A coverage threshold compares valid square meters
+with the cell's selected raster-overlap square meters. For population density
 per km², divide the area-weighted sum by one million to obtain population:
 
 ```sql
