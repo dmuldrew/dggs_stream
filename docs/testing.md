@@ -763,3 +763,9 @@ cargo test -p dggs-stream-core calibrated_overflow_agrees_between_samples_and_sp
 cargo test -p dggs-stream-core --test it band_calibration
 cargo test -p dggs-stream-core --test it datum_shifts
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Future Directions](future-directions.md) · [Back to README](../README.md)

@@ -668,3 +668,9 @@ SELECT r.*
 FROM h3_raster_continuous_aggregate('elevation.tif', resolution := 8) r
 WHERE r.h3_index IN (SELECT unnest(h3_polygon_to_cells(ST_AsWKB(aoi.geom), 8)) FROM aoi);
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Stream Processors](stream-processors.md) · [Back to README](../README.md) · [Polars API Reference →](polars-api-reference.md)

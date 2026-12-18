@@ -346,6 +346,13 @@ PYTHONPATH=crates/dggs-stream-python/python \
 python3 scripts/check_doc_snippets.py --python python3 README.md docs/getting-started.md
 ```
 
+### Docs page footers
+
+Every page under `docs/` ends with links to the previous and next page and back to the README,
+in the reading order listed in `scripts/docs_nav.py`. When you add, move or rename a page, add it
+to that list and run `python3 scripts/docs_nav.py`; CI fails if a footer is missing or out of
+date.
+
 ### Code Style
 - Follow standard Rust formatting: run `cargo fmt` before committing
 - Use `thiserror` for error types — no panics across FFI boundaries

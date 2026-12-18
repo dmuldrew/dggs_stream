@@ -50,3 +50,9 @@ Tests: analytic WGS84 equator/high-latitude/polar rectangles, antimeridian equiv
 5. Add general projected/rotated footprint integration only with independently checked error bounds.
 
 Each implementation PR must run the relevant Rust tests, formatting, Clippy and existing cross-engine CI. Benchmark grid interpolation and area-mode throughput with fixed inputs before changing optimized paths.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Pruning Performance](pruning-performance.md) · [Back to README](../README.md) · [Architecture Evolution →](architecture-evolution.md)

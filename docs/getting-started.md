@@ -247,3 +247,9 @@ server ([PMTiles & Multi-Resolution](pmtiles.md)).
 
 *Sample data: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
 2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.*
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[Back to README](../README.md) · [Worked Examples →](worked-examples.md)

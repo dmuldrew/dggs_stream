@@ -401,3 +401,9 @@ scripts/pg_e2e.sh 17 --stop
 ```
 
 `DGGS_STREAM_PG_RUST_IMAGE` and `DGGS_STREAM_PG_IMAGE` override the build and server images.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Python & Polars](python-polars.md) · [Back to README](../../README.md) · [DataFusion & SedonaDB →](datafusion.md)

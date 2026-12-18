@@ -838,3 +838,9 @@ runs at `p=1,4,10` for `two-stage`. The Spark Structured Streaming row is from
   [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) compiles `dggs_flink_jni.c`
   against `libdggs_stream_python.so` and runs `examples/flink-java`'s Maven test suite
   whenever `examples/flink-java` or the Rust C ABI changes.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← PMTiles & Multi-Resolution](pmtiles.md) · [Back to README](../README.md) · [SQL API Reference →](sql-api-reference.md)

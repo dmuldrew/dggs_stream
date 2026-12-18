@@ -540,3 +540,9 @@ gets no `nearest` row, so step 5 uses outer joins, keeps such cities with an emp
 and lists them first. Interpolation smooths between pixels but adds no detail finer than them. A valley
 city still gets the average of its 18 km neighborhood, mountains included; for that you need a
 finer raster or a lapse-rate correction from a DEM.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Getting Started](getting-started.md) · [Back to README](../README.md) · [Glossary →](glossary.md)

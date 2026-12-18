@@ -586,3 +586,9 @@ uploaded as workflow artifacts; nothing is published to PyPI yet.
 cargo test -p dggs-stream-python                      # Rust-side unit tests
 cargo test -p dggs_stream --test it multi_engine_e2e           # spawns python3 against the built cdylib
 ```
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← DuckDB](duckdb.md) · [Back to README](../../README.md) · [PostgreSQL →](postgresql.md)

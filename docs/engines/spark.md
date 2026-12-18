@@ -403,3 +403,9 @@ docker run --rm -v "$PWD/examples/sedona_spark:/opt/dggs_stream/examples" dggs_s
 ```
 
 See [Test Coverage](../testing.md#26-partitioned-scans) for what each test checks.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← DataFusion & SedonaDB](datafusion.md) · [Back to README](../../README.md) · [Command Line →](cli.md)

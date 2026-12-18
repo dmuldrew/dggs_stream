@@ -292,3 +292,6 @@ Aggregators utilize multi-core chunk parallelism (`init_local`) where independen
 
 ---
 
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Rust Core](engines/core.md) · [Back to README](../README.md) · [Module Architecture →](module-architecture.md)

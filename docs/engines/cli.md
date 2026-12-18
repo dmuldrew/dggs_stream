@@ -596,3 +596,9 @@ Each row has the index, hex ID and resolution, `pixel_count`, `retained_area_m2`
 each class to its retained area in square meters. `--transfer overlay` measures each
 class's area on the exact cell polygons. Class remapping and the pixel-count and
 majority-share filters are available through the [core API](core.md#categorical-ground-area-scans).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Spark & Apache Sedona](spark.md) · [Back to README](../../README.md) · [Rust Core →](core.md)

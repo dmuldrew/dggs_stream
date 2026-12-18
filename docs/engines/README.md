@@ -188,3 +188,9 @@ For the full test inventory, see [Test Coverage](../testing.md).
 | GPS, AIS or other point feeds, live or from files | [Python & Polars](python-polars.md), the [CLI](cli.md#points) or DuckDB's [point functions](../sql-api-reference.md#points-point_shares-and-the-point-aggregates) |
 | Windows over a live feed in Kafka, Flink or Spark Structured Streaming | [Stream Processors](../stream-processors.md) |
 | An application that embeds the engine | [Core Engine](core.md) |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Polars API Reference](../polars-api-reference.md) · [Back to README](../../README.md) · [DuckDB →](duckdb.md)

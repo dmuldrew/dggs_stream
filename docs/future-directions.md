@@ -119,3 +119,9 @@ Done since this list was first written: the point aggregation functions in DuckD
 2. **Zarr with a time axis.** The closest source to the raster path; pure Rust; reuses the transfer modes; serves a large climate audience.
 3. **COPC.** Fits the eviction rule cleanly and makes a strong demonstration (canopy height per cell), but brings 3D datum work.
 4. **Swaths.** They bring the scanline key. Footprint polygons can reuse `polygon_shares` from the GeoParquet work; composites depend on the time-binning work from step 2.
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Architecture Evolution](architecture-evolution.md) · [Back to README](../README.md) · [Test Coverage →](testing.md)

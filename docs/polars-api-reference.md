@@ -1289,3 +1289,9 @@ regions = pl.DataFrame({
 | `ValueError` | `h3_polygon_to_cells` | Unknown containment mode, or too many cells |
 | `RuntimeWarning` | `raster_to_parquet`, `raster_to_pmtiles` | Valid pixels dropped by failed coordinate transforms |
 | `RuntimeError: Could not locate libdggs_stream_python shared library` | First call of any function | Native library not found; see [Install](engines/python-polars.md#install) |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← SQL API Reference](sql-api-reference.md) · [Back to README](../README.md) · [Engines Overview →](engines/README.md)

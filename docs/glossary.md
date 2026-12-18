@@ -173,3 +173,9 @@ map shows large cells zoomed out and small ones zoomed in.
 
 **PMTiles Grid Studio.** The map viewer in this repository for looking at PMTiles files of
 cells. [PMTiles Grid Studio](../pmtiles_viewer/README.md)
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Worked Examples](worked-examples.md) · [Back to README](../README.md) · [Grids →](grids.md)

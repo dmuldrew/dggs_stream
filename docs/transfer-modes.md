@@ -1208,3 +1208,9 @@ mass-preserving runs produced byte-identical output states at all four worker co
 | CONUS burn probability | 275,405 | 2 | 793.5 | 115.8 |
 | CONUS burn probability | 275,405 | 4 | 668.4 | 119.2 |
 | CONUS burn probability | 275,405 | 8 | 720.6 | 116.4 |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Scan Options](scan-options.md) · [Back to README](../README.md) · [Super-Sampling →](super-sampling.md)

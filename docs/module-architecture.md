@@ -356,3 +356,9 @@ Version requirements live in [Cargo.toml](../Cargo.toml); resolved versions live
 | [`rayon`](https://crates.io/crates/rayon) | Work-Stealing Parallelism | Lock-free data parallelism across CPU cores |
 | [`flate2`](https://crates.io/crates/flate2) | Tile Compression | Gzip for MVT payloads and PMTiles directories |
 | [`thiserror`](https://crates.io/crates/thiserror) & [`serde`](https://crates.io/crates/serde) | Error & Serialization | Typed error propagation and JSON formatting |
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Engineering Architecture](engineering.md) · [Back to README](../README.md) · [Architecture Comparison →](architecture-comparison.md)

@@ -902,3 +902,9 @@ results do not depend on the worker count.
 The overlay adaptively traces grid edges in raster pixel coordinates. It requires
 a resolution with a maximum cell diameter of at most 500 km and errors on
 pole-containing candidate cells. See the [core geometry and units](core.md#ground-area-weighted-overlay).
+
+---
+
+<!-- page-nav: written by scripts/docs_nav.py; edit the page list there -->
+
+[← Engines Overview](README.md) · [Back to README](../../README.md) · [Python & Polars →](python-polars.md)

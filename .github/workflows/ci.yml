@@ -873,6 +873,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/check_versions.py
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      # Every docs page ends with previous / next links; a new page must be added to the list.
+      - name: Check docs page footers
+        run: python3 scripts/docs_nav.py --check
 
   package-check:
     name: Package core crate
