@@ -240,7 +240,7 @@ impl HttpTransport {
             // returned instead of failing as "too many redirects".
             .max_redirects(0)
             .max_redirects_will_error(false)
-            // Never read proxy settings from the environment (ureq 2 behaviour).
+            // Never read proxy settings from the environment (ureq 2 behavior).
             .proxy(None)
             .build()
             .into();
@@ -564,7 +564,7 @@ impl HttpTransport {
                 });
             };
 
-            // Jittered exponential backoff, honouring Retry-After
+            // Jittered exponential backoff, honoring Retry-After
             std::thread::sleep(retry_delay(
                 attempt,
                 retry_entropy(),

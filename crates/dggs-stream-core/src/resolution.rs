@@ -289,10 +289,10 @@ pub fn offset_resolution(grid: GridKind, resolution: u8, offset: i32) -> u8 {
     (i32::from(resolution) + offset).clamp(0, i32::from(grid.max_resolution())) as u8
 }
 
-/// Area in square metres of a small quadrilateral given by its corners in WGS84
+/// Area in square meters of a small quadrilateral given by its corners in WGS84
 /// `(lon, lat)` degrees, in ring order. The corners are laid out on the ellipsoid's
 /// local tangent plane at their mean latitude, which is accurate to a few parts in a
-/// million for footprints up to tens of kilometres.
+/// million for footprints up to tens of kilometers.
 pub fn lnglat_quad_area_m2(corners: &[(f64, f64); 4]) -> f64 {
     let mean_lat = corners.iter().map(|c| c.1).sum::<f64>() / 4.0;
     let (sin, cos) = mean_lat.to_radians().sin_cos();
@@ -318,10 +318,10 @@ pub fn lnglat_quad_area_m2(corners: &[(f64, f64); 4]) -> f64 {
     0.5 * twice_area.abs()
 }
 
-/// Ground area in square metres of the pixel at the centre of `tile`: its four corners
+/// Ground area in square meters of the pixel at the center of `tile`: its four corners
 /// taken through the raster's geotransform and CRS to WGS84.
 ///
-/// The centre pixel stands for the raster. In a projection whose scale varies across the
+/// The center pixel stands for the raster. In a projection whose scale varies across the
 /// raster (Web Mercator over a tall extent) pixels elsewhere cover somewhat more or less
 /// ground.
 pub fn pixel_ground_area_m2(tile: &TileDescriptor) -> Result<f64> {
@@ -348,7 +348,7 @@ pub fn pixel_ground_area_m2(tile: &TileDescriptor) -> Result<f64> {
     }
 }
 
-/// Ground pixel area of `tile` at the centre of `bbox` (or at the tile's own centre
+/// Ground pixel area of `tile` at the center of `bbox` (or at the tile's own center
 /// when `bbox` is `None` or lies outside the tile's valid coordinate mapping).
 pub fn tile_pixel_ground_area_m2_in_bbox(
     tile: &TileDescriptor,
@@ -396,13 +396,13 @@ pub fn tile_pixel_ground_area_m2_in_bbox(
     pixel_ground_area_m2(tile)
 }
 
-/// Ground pixel area of a mosaic, in square metres: that of its finest tile, so `auto`
+/// Ground pixel area of a mosaic, in square meters: that of its finest tile, so `auto`
 /// keeps the detail of the highest-resolution source.
 pub fn mosaic_pixel_ground_area_m2(mosaic: &MosaicReader) -> Result<f64> {
     mosaic_pixel_ground_area_m2_in_bbox(mosaic, None)
 }
 
-/// [`mosaic_pixel_ground_area_m2`] sampled near the centre of `bbox` when provided, so
+/// [`mosaic_pixel_ground_area_m2`] sampled near the center of `bbox` when provided, so
 /// regional scans over projected rasters see local pixel sizes.
 pub fn mosaic_pixel_ground_area_m2_in_bbox(
     mosaic: &MosaicReader,
@@ -544,7 +544,7 @@ mod tests {
             let dir = |area: f64, offset: i32| directional_resolution(grid, area, offset);
             for res in 1..finest {
                 let (coarse, fine) = (grid.area_m2(res), grid.area_m2(res + 1));
-                // A pixel strictly between two resolutions: +1 is the finer neighbour and
+                // A pixel strictly between two resolutions: +1 is the finer neighbor and
                 // -1 the coarser, whichever of them `auto` picks.
                 for area in [fine * 1.001, (coarse * fine).sqrt(), coarse * 0.999] {
                     assert_eq!(dir(area, 1).unwrap(), res + 1, "{grid} {res} {area}");

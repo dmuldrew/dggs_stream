@@ -719,7 +719,7 @@ fn first_rule_still_suppresses_true_overlap_inside_rotated_footprint() {
     let dir = tempfile::tempdir().unwrap();
     let diamond = dir.path().join("diamond.tif");
     write_affine_tiff(&diamond, [0.0, 0.1, 0.1, 1.0, 0.1, -0.1]);
-    // 10x10 square [0.95,1.05]^2 at the diamond's centre: wholly inside it.
+    // 10x10 square [0.95,1.05]^2 at the diamond's center: wholly inside it.
     let inner = dir.path().join("inner.tif");
     write_affine_tiff(&inner, [0.95, 0.01, 0.0, 1.05, 0.0, -0.01]);
     let paths = vec![diamond, inner];
@@ -729,7 +729,7 @@ fn first_rule_still_suppresses_true_overlap_inside_rotated_footprint() {
 }
 
 /// Identical footprints stored on different longitude branches must be
-/// recognised as the same place, including for projected cylindrical CRSs.
+/// recognized as the same place, including for projected cylindrical CRSs.
 #[test]
 fn first_rule_handles_mixed_longitude_branches() {
     const A: f64 = 6378137.0;

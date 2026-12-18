@@ -545,7 +545,7 @@ def categorical_metrics_layouts() -> None:
         svg.text(lx + dx_c, ly + 64, v1, 9.4, TEXT, 600, mono=True)
         svg.text(lx + dx_c, ly + 84, v2, 9.4, TEXT, 600, mono=True)
 
-    # Legend for class colours at very bottom
+    # Legend for class colors at very bottom
     ly_leg = y_bot + ch2 + 12
     leg_items = [(EMERALD, "41 Forest"), (AMBER, "71 Grassland"), (ROSE, "23 Urban"), (CYAN, "11 Water")]
     lx_leg = 28

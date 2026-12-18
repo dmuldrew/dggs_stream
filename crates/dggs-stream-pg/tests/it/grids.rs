@@ -92,7 +92,7 @@ fn value(c: u32, r: u32) -> f32 {
     ((c + 2 * r) % 9 + 1) as f32
 }
 
-/// `cell -> (count, sum)` by pixel centre.
+/// `cell -> (count, sum)` by pixel center.
 fn expected(grid: GridKind, origin: (f64, f64)) -> BTreeMap<u64, (f64, f64)> {
     let mut cells = BTreeMap::new();
     for r in 0..SIZE {

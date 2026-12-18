@@ -85,7 +85,7 @@ pub const WINDOW_COLUMN: &str = "window_start";
 /// The end (exclusive) of each output cell's event-time window.
 pub const WINDOW_END_COLUMN: &str = "window_end";
 
-/// Mean Earth radius (IUGG), in metres, for offsetting samples within an accuracy radius.
+/// Mean Earth radius (IUGG), in meters, for offsetting samples within an accuracy radius.
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// The most samples an accuracy radius may be split into.
@@ -101,7 +101,7 @@ pub enum PointKind {
 }
 
 /// How a point's position error is spread around it, given its accuracy radius `R` in
-/// metres.
+/// meters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccuracyModel {
     /// Uniform over the disk of radius `R`, so each cell gets the share of the disk's area
@@ -197,7 +197,7 @@ pub struct Points<'a> {
     pub classes: Option<&'a [i64]>,
     /// Positive point weights.
     pub weights: Option<&'a [f64]>,
-    /// Accuracy radii in metres: a point is spread over its radius as
+    /// Accuracy radii in meters: a point is spread over its radius as
     /// [`PointsConfig::accuracy`] says. A missing, non-finite or non-positive radius
     /// places the point at its coordinate.
     pub accuracy: Option<&'a [f64]>,
@@ -501,7 +501,7 @@ pub struct PointsConfig {
     pub min_count: Option<f64>,
     /// How points with an accuracy radius are spread.
     pub accuracy: AccuracySpread,
-    /// The largest accuracy radius, in metres, spread as given; points with a larger one
+    /// The largest accuracy radius, in meters, spread as given; points with a larger one
     /// are skipped. Needed to spread points from a source with an order, whose bounds
     /// must then cover each point's spread.
     pub max_accuracy: Option<f64>,
@@ -1414,7 +1414,7 @@ pub fn point_shares_schema(grid: GridKind) -> Arc<ColumnSchema> {
     ]))
 }
 
-/// The shares of each point of `lons`/`lats` (and optional `accuracy` radii, in metres) at
+/// The shares of each point of `lons`/`lats` (and optional `accuracy` radii, in meters) at
 /// every resolution of `config`, spread as `config.accuracy` says: what a
 /// [`PointAggregator`] would add, as rows, so an engine with its own state (a stream
 /// processor's windows, say) can sum `fraction` per cell itself. Of `config`, only the
@@ -1728,7 +1728,7 @@ mod tests {
         .pattern();
         let within = gaussian.iter().filter(|&&(d, _)| d <= 1.0).count();
         assert_eq!(within, 680);
-        // The bearings are spread around the circle: the mean offset is near the centre.
+        // The bearings are spread around the circle: the mean offset is near the center.
         let (sx, sy) = disk.iter().fold((0.0, 0.0), |(x, y), &(d, b)| {
             (x + d * b.sin(), y + d * b.cos())
         });
@@ -1893,9 +1893,9 @@ mod tests {
             let total: f64 = at(r).map(|i| counts[i]).sum();
             assert!((total - 4.0).abs() < 1e-9, "res {r}: {total}");
         }
-        // The 500 m disk covers dozens of res-9 cells; the unspread points sit in the centre.
+        // The 500 m disk covers dozens of res-9 cells; the unspread points sit in the center.
         assert!(at(res).count() > 8);
-        // The centre cell gets about its share of the disk's area.
+        // The center cell gets about its share of the disk's area.
         let c = at(res).find(|&i| cells[i] == centre).unwrap();
         let share = counts[c] - 3.0;
         let expected = grid.area_m2(res) / (std::f64::consts::PI * 500.0 * 500.0);

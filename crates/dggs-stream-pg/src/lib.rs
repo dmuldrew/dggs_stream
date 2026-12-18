@@ -350,7 +350,7 @@ impl ScalarCallInfo {
     }
 }
 
-/// `{grid}_to_lat` / `{grid}_to_lng`: a centre coordinate, NULL for an invalid cell.
+/// `{grid}_to_lat` / `{grid}_to_lng`: a center coordinate, NULL for an invalid cell.
 fn grid_centre_datum(info: &mut ScalarCallInfo, grid: GridKind, lat: bool) -> Datum {
     let centre = info
         .arg_i64(0)
@@ -1247,7 +1247,7 @@ mod tests {
         ignore = "reads a memory-mapped raster, which Miri cannot follow"
     )]
     fn test_pg_srf_uses_assign_centers() {
-        // PostgreSQL exposes no `transfer` SQL parameter and documents pixel-centre assignment.
+        // PostgreSQL exposes no `transfer` SQL parameter and documents pixel-center assignment.
         let tif = write_test_tif(32, 32, 7.0);
         let path_str = tif.path().to_string_lossy().to_string();
         let rows: Vec<PgContinuousRow> = PgContinuousSrf::open(

@@ -1,5 +1,5 @@
 //! Aggregation-worker scaling benchmark: is the serial merge stage worth
-//! parallelising?
+//! parallelizing?
 //!
 //! Each kernel wave fills one private cell map per worker in parallel; the
 //! calling thread then folds every map into the shared per-resolution maps
@@ -110,7 +110,7 @@ const WORKLOADS: &[Workload] = &[
 
 impl Workload {
     fn config(&self, workers: usize, budget_mb: Option<usize>) -> MultiResolutionConfig {
-        // Centre assignment, whose workers and spilling this measures: the default `auto`
+        // Center assignment, whose workers and spilling this measures: the default `auto`
         // can pick overlay, which has neither.
         let mut config = MultiResolutionConfig::new(self.resolutions.to_vec())
             .with_transfer(dggs_stream_core::transfer::TransferMode::AssignCenters);
@@ -144,7 +144,7 @@ struct Checksum {
     digest: u64,
 }
 
-/// Hash a cell's fields into one well-mixed word (SplitMix64 finaliser per step).
+/// Hash a cell's fields into one well-mixed word (SplitMix64 finalizer per step).
 fn cell_hash(fields: impl IntoIterator<Item = u64>) -> u64 {
     fields.into_iter().fold(0x9E37_79B9_7F4A_7C15, |h, v| {
         let mut z = (h ^ v).wrapping_add(0x9E37_79B9_7F4A_7C15);

@@ -15,7 +15,7 @@ import dggs_stream
 import dggs_stream.spark as spark_ds
 
 RESOLUTIONS = "7,8,9"
-# Spark scans are partitioned and assign pixel centres; single-scan references name the mode
+# Spark scans are partitioned and assign pixel centers; single-scan references name the mode
 # because the default is `auto`.
 CENTRES = {"transfer": "assign_centers"}
 

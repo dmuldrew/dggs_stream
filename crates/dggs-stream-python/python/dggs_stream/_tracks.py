@@ -10,7 +10,7 @@ from typing import Any, List, NamedTuple, Optional, Sequence, Union
 from ._options import _TICKS_PER_SECOND, _normalize_grid, _require_resolution
 from ._points import _as_batch_reader, point_shares
 
-# Mean Earth radius (IUGG), metres: great-circle distances and the grids' mean cell areas.
+# Mean Earth radius (IUGG), meters: great-circle distances and the grids' mean cell areas.
 _EARTH_RADIUS = 6_371_008.8
 # Samples per `point_shares` call, to bound memory on long segments at fine resolutions.
 _CHUNK_SAMPLES = 1 << 20
@@ -123,7 +123,7 @@ def _block_runs(segments: _Segments, parent: Any, lo: Any, hi: Any, n: Any,
     f = np.where(local >= 1.0, hi[piece], lo[piece] + local * (hi[piece] - lo[piece]))
     cell = segments.cells(parent[piece], f)
 
-    # Bisect between neighbouring samples in different cells until the change is
+    # Bisect between neighboring samples in different cells until the change is
     # located to `_REFINE` of a step, keeping every midpoint as a sample: a cell the
     # path only clips between two samples shows up as one of them.
     differ = np.flatnonzero((piece[1:] == piece[:-1]) & (cell[1:] != cell[:-1]))
@@ -235,7 +235,7 @@ class _Fixes(NamedTuple):
     timestamp: bool
     unit: float  # seconds per time unit for timestamps, else 1
     keys: List[str]
-    same_track: Any  # per neighbour pair, whether both fixes are in the same track
+    same_track: Any  # per neighbor pair, whether both fixes are in the same track
 
 
 def _sorted_fixes(fixes: Any, lon: str, lat: str, time: str,

@@ -290,7 +290,7 @@ fn run_continuous_parity(
     // =========================================================================
     // Engine 1: dggs-stream-core (ContinuousBatchReader + ArrowArrayStream C-ABI)
     // =========================================================================
-    // Every engine assigns pixel centres: PostgreSQL offers no other mode, while the
+    // Every engine assigns pixel centers: PostgreSQL offers no other mode, while the
     // others default to `auto`.
     let mut cfg = MultiResolutionConfig::new(resolutions.to_vec()).with_transfer(CENTRES);
     cfg.custom_crs = Some(crs.to_string());

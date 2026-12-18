@@ -45,7 +45,7 @@ const CATEGORICAL_VALUE_COLUMNS: &[&str] = &[
 /// The Parquet message type of a cell export on `grid`: the cell index (annotated
 /// `UINT_64` where the grid's spec says so), then, unless `compact`, the
 /// hexadecimal id; the WKB `geometry` if `geoparquet`; `values`; and, unless `compact`,
-/// the centre `lat` / `lng`.
+/// the center `lat` / `lng`.
 fn cell_schema_message(grid: GridKind, values: &[&str], compact: bool, geoparquet: bool) -> String {
     let spec = grid.spec();
     let unsigned = if spec.parquet_index_unsigned {

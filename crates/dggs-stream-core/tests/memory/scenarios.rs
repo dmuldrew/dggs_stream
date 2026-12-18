@@ -156,7 +156,7 @@ fn mix(c: u32, r: u32) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Centre assignment, whose aggregator these scenarios measure: the default `auto` can
+/// Center assignment, whose aggregator these scenarios measure: the default `auto` can
 /// pick `overlay` or `interpolate`, to which `aggregation_budget_bytes` does not apply.
 fn pinned_config(resolution: u8) -> MultiResolutionConfig {
     let mut config = MultiResolutionConfig::single(resolution)

@@ -1213,7 +1213,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
                         expected.insert(r.cell_id, r.accumulator);
                     }
                 }
-                // `scan_ground_area` assigns pixel centres; the SQL default is `auto`.
+                // `scan_ground_area` assigns pixel centers; the SQL default is `auto`.
                 ", transfer := 'assign_centers'"
             };
             let table = format!(

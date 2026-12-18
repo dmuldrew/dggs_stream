@@ -35,7 +35,7 @@ fn res_of(grid: GridKind) -> u8 {
     }
 }
 
-/// `cell -> (valid count, valid sum, all pixels)` by pixel centre.
+/// `cell -> (valid count, valid sum, all pixels)` by pixel center.
 fn expected(grid: GridKind) -> BTreeMap<u64, (f64, f64, f64)> {
     let mut cells = BTreeMap::new();
     for r in 0..H {
@@ -114,7 +114,7 @@ fn emit_keeps_all_nodata_cells_on_every_grid() {
             "{grid}: omit is the default"
         );
 
-        // `emit`: every cell a pixel centre falls in; statistics from valid samples only.
+        // `emit`: every cell a pixel center falls in; statistics from valid samples only.
         let emit = continuous(&path, &config(grid, NodataPolicy::Emit));
         let all: BTreeMap<u64, (f64, f64)> = want.iter().map(|(k, v)| (*k, (v.0, v.1))).collect();
         assert_eq!(emit, all, "{grid} emit");

@@ -124,9 +124,9 @@ pub enum GeometryWeight {
     /// number of features.
     #[default]
     Fraction,
-    /// The polygon's area in the cell, in square metres (`count` is the covered area).
+    /// The polygon's area in the cell, in square meters (`count` is the covered area).
     Area,
-    /// The line's length in the cell, in spherical metres (`count` is total line length).
+    /// The line's length in the cell, in spherical meters (`count` is total line length).
     Length,
 }
 
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn area_weights_average_densities_over_covered_area() {
-        // Two halves of one cell's neighbourhood with different densities: each cell's mean
+        // Two halves of one cell's neighborhood with different densities: each cell's mean
         // is the area-weighted average of the densities over its covered part.
         let grid = GridKind::H3;
         let config = PointsConfig::new(grid, vec![5]);

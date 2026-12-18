@@ -157,9 +157,9 @@ def stay_points(
     first = out_first[:count].astype(np.int64)
     last = out_last[:count].astype(np.int64)
 
-    # Centres: the normalised sum of the fixes' unit vectors (falling back to the first
+    # Centers: the normalized sum of the fixes' unit vectors (falling back to the first
     # fix when they cancel out, which a radius under a quarter of the globe rules out).
-    # Each stay's own fixes are summed, so a centre does not depend on what else the call
+    # Each stay's own fixes are summed, so a center does not depend on what else the call
     # holds (stays are disjoint, so this reads each fix at most once).
     sizes = last - first + 1
     offsets = np.cumsum(sizes) - sizes
@@ -195,7 +195,7 @@ def stay_points(
     if index is not None:
         shares = point_shares(pa.table({"lon": c_lon, "lat": c_lat}), resolution, grid=grid)
         cells = shares.column(index)
-        if len(cells) != count:  # every centre is a valid coordinate
+        if len(cells) != count:  # every center is a valid coordinate
             raise RuntimeError("stay_points: a stay centre has no cell")
         columns.append(cells)
         fields.append(pa.field(index, pa.uint64(), nullable=False))

@@ -140,7 +140,7 @@ fn build_cell_sampler(
         *dst = to_pixel_raw(ctx.tile, u_lon + turn, v_lat)?;
         if ctx.tile_wraps {
             // A projection may normalize longitudes past ±180°; keep each vertex on
-            // the copy of the raster nearest the centre, so the ring stays whole.
+            // the copy of the raster nearest the center, so the ring stays whole.
             dst.0 -= ((dst.0 - center_px.0) / width).round() * width;
         }
     }
@@ -158,7 +158,7 @@ enum SampleSource {
     /// window, or another tile that owns it under the overlap rule.
     Elsewhere,
     /// Another tile covers the sample under `OverlapRule::Average`, whose records are
-    /// per tile: the cell falls back to its centre sample.
+    /// per tile: the cell falls back to its center sample.
     AverageNeighbour,
 }
 
@@ -294,7 +294,7 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     let Some(((col, row), turn)) = to_pixel_with_turn(ctx.tile, lng, lat) else {
         return InterpOutcome::Failed;
     };
-    // A cell belongs to the block holding its centre, so it is emitted once.
+    // A cell belongs to the block holding its center, so it is emitted once.
     let in_block = col >= f64::from(ctx.cols.start)
         && col < f64::from(ctx.cols.end)
         && row >= f64::from(ctx.rows.start)
@@ -307,7 +307,7 @@ pub(super) fn interpolate_cell<A: TransferAccumulator>(
     // whose samples all lie in this block's window are evaluated here; the others are
     // deferred and read on demand (`resolve_deferred_cell`). Under
     // `OverlapRule::Average`, whose records are per tile, a stencil reaching another
-    // tile falls back to the centre sample, as pole cells do.
+    // tile falls back to the center sample, as pole cells do.
     let mut sampler = (!ctx.sampling.is_single_point())
         .then(|| build_cell_sampler(ctx, cell, lng, (col, row), turn))
         .flatten();
@@ -445,7 +445,7 @@ impl OnDemandWindows {
     }
 
     /// A window of `tile` covering `rows` and `cols`. Reads whole chunks where that stays
-    /// within the value cap, so neighbouring deferred cells usually reuse it; that reads
+    /// within the value cap, so neighboring deferred cells usually reuse it; that reads
     /// no more chunk rows than `rows` does. Tiles are
     /// told apart by [`TileDescriptor::tile_idx`], their position among the mosaic's
     /// inputs, which also identifies files outside the bbox.

@@ -312,7 +312,7 @@ def grid_nesting_neighbors() -> None:
             svg.tag(bx + bw - 10, by + 16, "4 children · approx", 9, AMBER, 700, "end", border=AMBER)
 
         elif grid_name == "S2":
-            # Exact 2x2 quad subdivision + Hilbert U-curve connecting child centres 0->1->2->3
+            # Exact 2x2 quad subdivision + Hilbert U-curve connecting child centers 0->1->2->3
             sq = 94.0
             sx0, sy0 = cx - sq / 2.0, cy - sq / 2.0
             half = sq / 2.0
@@ -357,7 +357,7 @@ def grid_nesting_neighbors() -> None:
                     f'fill="{AMBER}" fill-opacity="0.22" stroke="{AMBER}" stroke-width="1.4" stroke-linejoin="round"/>'
                 )
                 svg.text(cx + ox, cy + oy + 4, dlbl, 9.5, TEXT, 700, "middle", mono=True)
-            # Iso-latitude ring line across the middle child centres
+            # Iso-latitude ring line across the middle child centers
             svg.add(
                 f'<line x1="{bx + 12}" y1="{cy:.1f}" x2="{bx + bw - 12}" y2="{cy:.1f}" '
                 f'stroke="{CYAN}" stroke-width="1.1" stroke-dasharray="3 3" stroke-opacity="0.7"/>'
@@ -368,7 +368,7 @@ def grid_nesting_neighbors() -> None:
             )
             svg.tag(bx + bw - 10, by + 16, "4 children · exact", 9, EMERALD, 700, "end", border=EMERALD)
 
-        # ---- Lower sub-box: Neighbours (edge vs corner)
+        # ---- Lower sub-box: Neighbors (edge vs corner)
         nx, ny, nw, nh = x0 + 14, by + bh + 12, cw - 28, 154
         svg.clip_rect(f"clipNbr{idx}", nx, ny, nw, nh, rx=8)
         svg.add(
@@ -399,7 +399,7 @@ def grid_nesting_neighbors() -> None:
             svg.tag(nx + nw - 10, ny + 16, "6 edge · all d=1", 9, CYAN, 700, "end")
 
         elif grid_name == "A5":
-            # Exact gap-free Cairo tiling: highlight ("N", 0, 0) + its 5 exact edge-sharing neighbours
+            # Exact gap-free Cairo tiling: highlight ("N", 0, 0) + its 5 exact edge-sharing neighbors
             sc = 40.0
             s_val = (math.sqrt(3.0) - 1.0) / 2.0
             t0_raw = [(-s_val, 0.0), (s_val, 0.0), (0.5, 0.5), (0.0, 1.0 - s_val), (-0.5, 0.5)]
@@ -465,7 +465,7 @@ def grid_nesting_neighbors() -> None:
 
         else:
             rx, ry = 23.0, 20.0
-            # Edge neighbours at (±rx, ±ry), corner neighbours at (±2rx, 0) and (0, ±2ry)
+            # Edge neighbors at (±rx, ±ry), corner neighbors at (±2rx, 0) and (0, ±2ry)
             for ox, oy in ((-2 * rx, 0), (2 * rx, 0), (0, -2 * ry), (0, 2 * ry)):
                 svg.add(
                     f'<polygon points="{pts(diamond(ncx + ox, ncy + oy, rx, ry))}" '

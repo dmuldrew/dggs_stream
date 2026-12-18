@@ -347,7 +347,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
 }
 
 /// Nanoseconds one sample of `window` costs to transform to WGS84 and to index at every
-/// resolution, timed on a few pixel centres spread over the window. Only run for a scan
+/// resolution, timed on a few pixel centers spread over the window. Only run for a scan
 /// with a runtime profile; the scan itself often does better per sample (row caches,
 /// runs of pixels sharing a cell), so these are upper estimates.
 fn estimate_sample_costs(window: &WalkContext<'_>) -> (f64, f64) {

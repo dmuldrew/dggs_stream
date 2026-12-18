@@ -1094,7 +1094,7 @@ impl RowPruner {
 }
 
 /// Walk contexts for checking that two kernel builds agree: WGS84 north-up,
-/// WGS84 rotated and sheared, UTM and Web Mercator, each with centre and
+/// WGS84 rotated and sheared, UTM and Web Mercator, each with center and
 /// sixteen-point sampling, at resolutions 7, 9 and 11. `f` gets each context.
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn for_each_kernel_test_context(mut f: impl FnMut(&str, &WalkContext<'_>)) {

@@ -587,7 +587,7 @@ fn test_worker_bytes_stay_within_budget_when_every_sample_is_a_new_cell() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("coarse.tif");
     // ~1 km pixels at r12 (~10 m cells): all five samples of a pixel are
-    // hundreds of metres apart, so each one adds a distinct cell.
+    // hundreds of meters apart, so each one adds a distinct cell.
     write_geotiff(
         &path,
         (512, 256),

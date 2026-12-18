@@ -177,7 +177,7 @@ def verify(cells, paths: List[str], resolutions: List[int]) -> None:
 
     for path in paths:
         mine = got.filter(pc.equal(got.column("path"), path))
-        # Partitioned scans assign pixel centres; the single scan's default is `auto`.
+        # Partitioned scans assign pixel centers; the single scan's default is `auto`.
         want = pa.table(
             dggs_stream.RasterArrowStream(path, resolutions, columns=COLUMNS, transfer="assign_centers")
         )

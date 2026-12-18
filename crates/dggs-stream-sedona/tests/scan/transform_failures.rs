@@ -29,7 +29,7 @@ fn providers_count_or_reject_transform_failures() {
         .create_constant_tempfile(3.0f32);
     let source = path.to_str().unwrap();
 
-    // Centre assignment counts the pixels it cannot project. The default `auto` overlays
+    // Center assignment counts the pixels it cannot project. The default `auto` overlays
     // this raster, and overlay drops them without counting them.
     let counter = Arc::new(AtomicU64::new(0));
     let continuous = ContinuousRasterTableProvider::try_new(source, vec![3])

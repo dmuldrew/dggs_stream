@@ -214,7 +214,7 @@ def merge_partials(
                 if single is None
                 else single
             ]
-    # A kind not given is recognised from the scan's columns (the input's, and those asked
+    # A kind not given is recognized from the scan's columns (the input's, and those asked
     # for), and otherwise read from the partial states' headers by the native merge, which
     # cannot when there are no partial rows.
     names = set(columns or ())

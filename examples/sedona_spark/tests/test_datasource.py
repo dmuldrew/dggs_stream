@@ -25,7 +25,7 @@ def registered(sedona):
 
 def assert_matches_single_scan(cells, path, **options):
     got = cells.toArrow()
-    # Partitioned scans assign pixel centres; the single scan's default is `auto`.
+    # Partitioned scans assign pixel centers; the single scan's default is `auto`.
     options.setdefault("transfer", "assign_centers")
     want = pa.table(dggs_stream.RasterArrowStream(path, **options))
     assert sorted(got.column_names) == sorted(want.column_names)

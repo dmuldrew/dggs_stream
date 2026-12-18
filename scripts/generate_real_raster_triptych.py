@@ -51,7 +51,7 @@ FONT = "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
 MONO = "ui-monospace, SFMono-Regular, Menlo, monospace"
 
 
-# --------------------------------------------------------------------------- colour ramps
+# --------------------------------------------------------------------------- color ramps
 
 
 def lerp_rgb(c0: tuple[int, int, int], c1: tuple[int, int, int], t: float) -> tuple[int, int, int]:

@@ -82,7 +82,7 @@ fn failed_inverse_projections_are_counted() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laea.tif");
     // Spherical Lambert azimuthal equal-area has no inverse beyond 2R
-    // (~12,756 km) from the centre. Pixel centres sit at x = 1, 3, ..., 15 Mm
+    // (~12,756 km) from the center. Pixel centers sit at x = 1, 3, ..., 15 Mm
     // and |y| <= 1.5 Mm, so the columns at 13 and 15 Mm fail.
     create_constant_f32_geotiff(&path, 8, 4, 0.0, 2_000_000.0, 2_000_000.0, 3.0);
     let mut cfg = config(SamplingPattern::center(), None);
@@ -214,7 +214,7 @@ fn overview_preview_keeps_native_image_when_the_tile_centre_is_outside_the_proje
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("laea-wide.tif");
     // Spherical Lambert azimuthal equal-area has no inverse beyond ~12.76 Mm
-    // from the centre. These 4 Mm pixels put the raster's centre at x = 16 Mm
+    // from the center. These 4 Mm pixels put the raster's center at x = 16 Mm
     // while the leftmost columns remain valid.
     create_constant_f32_geotiff(&path, 8, 4, 0.0, 4_000_000.0, 4_000_000.0, 3.0);
     let mut cfg = config(SamplingPattern::center(), None);

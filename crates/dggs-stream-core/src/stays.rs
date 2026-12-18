@@ -9,7 +9,7 @@
 //! fix becomes the anchor.
 //!
 //! Distances are great-circle distances on a sphere of the mean Earth radius, compared
-//! as chords, so a radius of a few metres keeps full precision.
+//! as chords, so a radius of a few meters keeps full precision.
 //!
 //! For streams, [`find_stays`](crate::stays::find_stays) can stop where a track's fixes run out while a run is
 //! still open: the fixes from that anchor on are left *pending*, to be passed again with
@@ -19,7 +19,7 @@
 
 use crate::error::{DggsStreamError, Result};
 
-/// Mean Earth radius (IUGG), metres.
+/// Mean Earth radius (IUGG), meters.
 pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// The fixes' times: integers (epoch ticks of a timestamp, or plain integers) or floats.
@@ -98,7 +98,7 @@ impl Times<'_> {
 /// fractional bound is met by the whole numbers of ticks beyond it.
 #[derive(Clone, Copy, Debug)]
 pub struct StayParams {
-    /// Metres: every fix of a stay lies within this great-circle distance of its first.
+    /// Meters: every fix of a stay lies within this great-circle distance of its first.
     pub radius_m: f64,
     /// A stay spans at least this long, from its first fix to its last.
     pub min_duration: f64,
@@ -249,7 +249,7 @@ mod tests {
         pub(super) static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
-    /// Metres north of (0, 0) as a latitude.
+    /// Meters north of (0, 0) as a latitude.
     fn north(m: f64) -> f64 {
         (m / EARTH_RADIUS_M).to_degrees()
     }
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_radius_is_measured_from_the_anchor() {
-        // Each step is 15 m, so neighbours are within 20 m but the run drifts out of it.
+        // Each step is 15 m, so neighbors are within 20 m but the run drifts out of it.
         let lat = [0.0, 15.0, 30.0, 45.0];
         let t = [0, 100, 200, 300];
         let got = run(&lat, &t, &[0], params(20.0, 100.0, None), false);

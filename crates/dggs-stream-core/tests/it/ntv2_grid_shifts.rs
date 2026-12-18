@@ -146,7 +146,7 @@ fn definition(index: usize, grid: &Path) -> String {
     CHAIN_DEFINITIONS[index].replace("{grid}", grid.to_str().unwrap())
 }
 
-/// Ground distance in metres (equirectangular; fine at these separations).
+/// Ground distance in meters (equirectangular; fine at these separations).
 fn ground_m(a: (f64, f64), b: (f64, f64)) -> f64 {
     let r = 6_378_137.0_f64;
     let lat = ((a.1 + b.1) / 2.0).to_radians();

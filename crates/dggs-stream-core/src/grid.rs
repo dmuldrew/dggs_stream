@@ -83,7 +83,7 @@ pub enum PolygonFill {
     NestedDescent,
 }
 
-/// A bound, in degrees of latitude, on how far north or south of its centre a cell
+/// A bound, in degrees of latitude, on how far north or south of its center a cell
 /// reaches: `head[res]` for the coarsest resolutions, then `tail` halved for each
 /// further one. Stretched cells (HEALPix near 45 degrees) can be wider east to west.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,7 +152,7 @@ pub struct GridSpec {
     pub row_space_eviction: bool,
     /// PMTiles zoom mapping.
     pub zoom: ZoomModel,
-    /// Bound on a cell's north-south extent around its centre, per resolution.
+    /// Bound on a cell's north-south extent around its center, per resolution.
     pub radius: RadiusModel,
     /// Polygon-fill algorithm.
     pub polygon_fill: PolygonFill,
@@ -251,7 +251,7 @@ static GRID_SPECS: [GridSpec; 4] = [
         poles: PoleModel::VertexOnly,
         row_space_eviction: false,
         zoom: ZoomModel::OnePerLevel { max_zoom: 24 },
-        // A polar base cell reaches 48 degrees from its centre; cells halve per depth
+        // A polar base cell reaches 48 degrees from its center; cells halve per depth
         // but stretch near the polar-cap boundary.
         radius: RadiusModel {
             head: &[],
@@ -273,7 +273,7 @@ impl GridSpec {
         res <= self.max_resolution
     }
 
-    /// Average cell area in square metres at `res` (clamped to the grid's range).
+    /// Average cell area in square meters at `res` (clamped to the grid's range).
     #[inline]
     pub fn area_m2(&self, res: u8) -> f64 {
         self.kind.area_m2(res)
@@ -308,18 +308,18 @@ impl GridSpec {
         }
     }
 
-    /// A bound, in degrees of latitude, on how far north or south of its centre a cell
+    /// A bound, in degrees of latitude, on how far north or south of its center a cell
     /// at `res` reaches.
     #[inline]
     pub fn max_cell_radius_deg(&self, res: u8) -> f64 {
         self.radius.at(res)
     }
 
-    /// A distance in kilometres larger than the diameter of any cell at `res`,
+    /// A distance in kilometers larger than the diameter of any cell at `res`,
     /// including the points a cell owns along curved edges. Widening a box by it
     /// makes every cell that touches the box lie wholly inside the widened one.
     pub fn max_cell_diameter_km(&self, res: u8) -> f64 {
-        /// Kilometres per degree of great-circle arc, rounded up.
+        /// Kilometers per degree of great-circle arc, rounded up.
         const KM_PER_DEG: f64 = 111.4;
         let res = res.min(self.max_resolution);
         match Resolution::try_from(res) {
@@ -327,7 +327,7 @@ impl GridSpec {
             // about 2x their edge, so roughly 2.8x the average edge; 4x leaves headroom.
             Ok(h3_res) if self.kind == GridKind::H3 => 4.0 * h3_res.edge_length_km(),
             // Four times the north-south reach: twice it is the diameter only for a
-            // cell centred in its extent, and stretched cells (HEALPix near 45
+            // cell centered in its extent, and stretched cells (HEALPix near 45
             // degrees) are wider east to west.
             _ => 4.0 * self.max_cell_radius_deg(res) * KM_PER_DEG,
         }
@@ -984,7 +984,7 @@ pub const fn healpix_decode(uniq: u64) -> Option<(u8, u64)> {
 /// longitudes wrapped to `[-180, 180]`, and return the vertex count.
 ///
 /// A pole has no longitude (grids report an arbitrary one). A vertex on a pole is
-/// replaced by two that run along it between the neighbouring vertices' meridians, so
+/// replaced by two that run along it between the neighboring vertices' meridians, so
 /// the lon/lat ring covers the cell. `ring` holds at most 9 vertices.
 fn write_lng_lat_ring(ring: &[(f64, f64)], out: &mut [(f64, f64); 10]) -> usize {
     let m = ring.len().min(9);
@@ -1049,7 +1049,7 @@ pub fn wrap_lon_180(lon: f64) -> f64 {
 
 thread_local! {
     /// The last A5 cell this thread found valid (0 is never valid). Callers ask for a
-    /// cell's centre, boundary and resolution in turn, each of which validates it.
+    /// cell's center, boundary and resolution in turn, each of which validates it.
     static A5_LAST_VALID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 

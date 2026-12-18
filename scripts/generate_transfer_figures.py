@@ -715,7 +715,7 @@ def subpixel_vs_subcell():
             cx, cy = ox + (i + 0.5) * P, oy + (j + 0.5) * P
             dot(svg, cx, cy, 3.5, TEXT)
             svg.text(cx, cy - 9, str(vals[j][i]), 12, TEXT, 700, "middle")
-    # A cell well under a pixel in size, between the four pixel centres.
+    # A cell well under a pixel in size, between the four pixel centers.
     hcx, hcy, hr = P * 0.95, P * 1.08, 44
     cell = hexagon(hcx, hcy, hr)
     svg.add(
@@ -733,7 +733,7 @@ def subpixel_vs_subcell():
             )
     for (sx, sy), v in zip(samples, sv):
         dot(svg, ox + sx, oy + sy, 6, EMERALD, BG)
-        # Label each sample outward from the cell's centre, on a dark tab.
+        # Label each sample outward from the cell's center, on a dark tab.
         ang = math.atan2(sy - hcy, sx - hcx)
         lx, ly = ox + sx + 20 * math.cos(ang), oy + sy + 20 * math.sin(ang)
         svg.add(
@@ -815,7 +815,7 @@ def kernels():
     ]
     cw, ch, top = 235, 480, 20
     p, n = 26, 6
-    sx, sy = 2.8, 2.1  # sample point, in pixel-centre units (centres at integers)
+    sx, sy = 2.8, 2.1  # sample point, in pixel-center units (centers at integers)
     step = [10, 10, 10, 10, 10, 30, 30, 30, 30, 30]
     for k, (name, footprint, color, line1, line2) in enumerate(methods):
         x0 = 20 + k * (cw + 20)
@@ -1168,7 +1168,7 @@ def overlay_modes():
     )
     cw, ch = 320, 365
     p, ncol, nrow = 42, 6, 3
-    # Two neighbouring cells, A and B. Their shared edge runs through pixel (2, 1) so that
+    # Two neighboring cells, A and B. Their shared edge runs through pixel (2, 1) so that
     # 30% of that pixel lies in A and 70% in B, with the whole pixel inside the two cells.
     r = 38 / 32 * p
     x_edge = 2.3 * p
@@ -1637,7 +1637,7 @@ def poles_antimeridian():
 
         return draw
 
-    # ---- A5 (schematic): a pentagon centred on the pole at resolution 0, then a vertex.
+    # ---- A5 (schematic): a pentagon centered on the pole at resolution 0, then a vertex.
     def a5_view(split):
         def draw(cx, cy):
             verts = [polar_xy(cx, cy, rv, 36 + 72 * k, 90 - 37.38) for k in range(5)]
@@ -3605,7 +3605,7 @@ def mode_speed_chart():
         MUTED,
         500,
     )
-    # Legend (identity is never colour alone: lines are also labelled at their right ends).
+    # Legend (identity is never color alone: lines are also labeled at their right ends).
     lx = 24
     for n, g in enumerate(grids):
         svg.add(
@@ -3946,11 +3946,11 @@ def example_h3_flood():
     )
     cw, ch, top = 320, 480, 20
     gw, gh = 284, 214
-    S = 2.0  # screen px per metre
-    pix = 3.0  # flood-model pixel, metres
+    S = 2.0  # screen px per meter
+    pix = 3.0  # flood-model pixel, meters
     R = math.sqrt(
         2150 / 2.598
-    )  # resolution-11 hexagon circumradius, metres (~2,150 m²)
+    )  # resolution-11 hexagon circumradius, meters (~2,150 m²)
     ncol, nrow = int(gw / S / pix), int(gh / S / pix)
 
     def depth(x, y, level):
@@ -4004,7 +4004,7 @@ def example_h3_flood():
         }
 
     # The overlay-only case lives in a sliver under 1.5 m wide, so pick the flood's level (to the
-    # nearest 5 mm) at which one hexagon's deepest water lies only in pixels centred next door.
+    # nearest 5 mm) at which one hexagon's deepest water lies only in pixels centered next door.
     for k in range(60):
         level = 0.62 + 0.005 * (k // 2 + 1) * (1 if k % 2 else -1)
         values[:] = [
@@ -4273,8 +4273,8 @@ def example_a5_wetland():
     )
     cw, ch, top = 320, 480, 20
     gw, gh = 284, 214
-    S = 0.2  # screen px per metre
-    pix = 30.0  # NLCD pixel, metres
+    S = 0.2  # screen px per meter
+    pix = 30.0  # NLCD pixel, meters
     ncol, nrow = int(gw / S / pix) + 1, int(gh / S / pix) + 1
     side = math.sqrt(2 * 127_000)  # a resolution-14 A5 cell is about 0.127 km²
     cells = cairo_pentagons(side, int(gw / S / side) + 1, int(gh / S / side) + 1)
@@ -4436,7 +4436,7 @@ def example_a5_wetland():
         17,
     )
 
-    # ---- (c) steps 2 + 3: protected by centre, then group_by
+    # ---- (c) steps 2 + 3: protected by center, then group_by
     x0 = 20 + 2 * (cw + 20)
     svg.card(
         x0,
@@ -4587,7 +4587,7 @@ def readme_example():
         "Tracts meet land cover",
         "both indexed on H3 resolution 8, then joined",
     )
-    S = 0.115  # px per metre: the panel spans about 2.5 x 1.9 km
+    S = 0.115  # px per meter: the panel spans about 2.5 x 1.9 km
     ox, oy = frame(x0, 0)
     draw_landcover(ox, oy, S, 0, 0, 0.55, grid=False)
     R8 = math.sqrt(737_000 / 2.598)  # a resolution-8 hexagon is about 0.74 km²
@@ -4667,7 +4667,7 @@ def readme_example():
         "Forest share, a third of a pixel",
         "resolution-12 hexagons of 307 m², by overlay",
     )
-    S = 2.3  # px per metre: about 123 x 93 m
+    S = 2.3  # px per meter: about 123 x 93 m
 
     def forest_frac(x_lo, y_lo, w, h):
         cells = [
@@ -4857,9 +4857,9 @@ def example_stream_wildfire():
     )
     cw, ch, top = 320, 500, 20
     gw, gh = 284, 214
-    S = 0.11  # screen px per metre
-    PIX = 270.0  # hazard pixel, metres
-    R = math.sqrt(105_332 / 2.598)  # resolution-9 hexagon circumradius, metres (~0.105 km²)
+    S = 0.11  # screen px per meter
+    PIX = 270.0  # hazard pixel, meters
+    R = math.sqrt(105_332 / 2.598)  # resolution-9 hexagon circumradius, meters (~0.105 km²)
     ncol, nrow = int(gw / S / PIX) + 1, int(gh / S / PIX) + 1
     names = {2: "low", 3: "moderate", 4: "high", 5: "very high", 6: "non-burnable"}
     colors = {2: EMERALD, 3: AMBER, 4: "#f97316", 5: ROSE, 6: MUTED}
@@ -4874,7 +4874,7 @@ def example_stream_wildfire():
 
     classes = [[hazard(i, j) for i in range(ncol)] for j in range(nrow)]
     dx, dy = math.sqrt(3) * R, 1.5 * R
-    hexes = []  # (centre, polygon, class shares, pixel centres inside)
+    hexes = []  # (center, polygon, class shares, pixel centers inside)
     for row in range(-1, int(gh / S / dy) + 2):
         for col in range(-1, int(gw / S / dx) + 2):
             cx, cy = col * dx + (dx / 2 if row % 2 else 0), row * dy
@@ -5004,7 +5004,7 @@ def example_stream_wildfire():
             f'fill-opacity="{0.08 + 0.62 * high(e[2]):.2f}" stroke="{GRID}" stroke-width="1"/>'
         )
     # A: an exact fix in a hexagon split by the front; B: a fix 30 m wide deep in high
-    # hazard; C: a 400 m cell-tower fix centred on the front.
+    # hazard; C: a 400 m cell-tower fix centered on the front.
     a_hex = min(
         (e for e in visible if 0.35 < high(e[2]) < 0.65 and 40 < e[0][1] * S < gh - 60),
         key=lambda e: abs(high(e[2]) - 0.5),

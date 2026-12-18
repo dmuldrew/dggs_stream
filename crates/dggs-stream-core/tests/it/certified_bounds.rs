@@ -1,6 +1,6 @@
 //! WGS84 bounds used to reject data (bbox pruning, mosaic overlap) must
 //! enclose the true image of a pixel rectangle: certified transverse Mercator
-//! bounds, fail-open behaviour for uncertified or partly unprojectable
+//! bounds, fail-open behavior for uncertified or partly unprojectable
 //! rectangles, scale-independent affine inversion, and rejection of invalid
 //! affines when a GeoTIFF is opened.
 
@@ -127,11 +127,11 @@ fn transverse_mercator_scale_and_datum_edge_cases_still_enclose() {
 }
 
 /// A certified CRS for the generated enclosure property, with the region
-/// chunk centres are drawn from.
+/// chunk centers are drawn from.
 struct CertifiedCase {
     name: &'static str,
     tf: CrsTransformer,
-    /// Source units per metre.
+    /// Source units per meter.
     per_m: f64,
     lon_0: f64,
     /// Half-width of the longitude band around `lon_0`.

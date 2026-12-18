@@ -271,7 +271,7 @@ async fn engines_agree_on_every_grid_and_transfer_mode() {
                     assert!((sum - mass).abs() < 1e-6 * mass, "{what}: {sum} vs {mass}");
                     assert!((count - pixels).abs() < 1e-6 * pixels, "{what}: {count}");
                 }
-                // An interpolated linear field is the field itself at each cell centre,
+                // An interpolated linear field is the field itself at each cell center,
                 // away from the raster's edge.
                 TransferMode::Interpolate(_) => {
                     let mut interior = 0;
