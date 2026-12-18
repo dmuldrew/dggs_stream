@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "benchmarks" / "results" / "memory_profile.json"
 OUT = ROOT / "assets" / "memory_profile.svg"
 
-# The repository's dark-slate figure palette; the two series colours pass the dataviz
+# The repository's dark-slate figure palette; the two series colors pass the dataviz
 # validator against CARD (lightness band, chroma, CVD and normal-vision separation, contrast).
 BG = "#0f172a"
 CARD = "#1e293b"

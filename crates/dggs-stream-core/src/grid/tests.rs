@@ -573,7 +573,7 @@ fn a5_pole_points_do_not_inherit_the_previous_cell() {
 
 #[test]
 fn batched_rows_match_scalar_cells_for_centres_on_cell_boundaries() {
-    // The walker steps from the first centre; column 97 of this row is exactly
+    // The walker steps from the first center; column 97 of this row is exactly
     // longitude 0 in the scalar formula (an S2 and HEALPix boundary) but about
     // -7e-15 when stepped. The boundary guard must recompute the exact longitude.
     let (c0, a, dx) = (-32.5, 1.0 / 3.0, 0.5);

@@ -47,11 +47,11 @@ def stay_points(
     pending: bool = False,
 ) -> Any:
     """
-    Where each track stopped: runs of consecutive fixes that stay within `radius` metres
+    Where each track stopped: runs of consecutive fixes that stay within `radius` meters
     of the run's first fix for at least `min_duration`, one row per stay.
 
     The scan follows Li et al. (2008): each fix in turn anchors a run, which extends
-    while the next fix is within `radius` (great-circle metres) of the anchor. A run
+    while the next fix is within `radius` (great-circle meters) of the anchor. A run
     spanning at least `min_duration` from its first fix to its last is a stay, and the
     scan resumes after it; otherwise the next fix becomes the anchor. A fix belongs to at
     most one stay.
@@ -63,7 +63,7 @@ def stay_points(
     - `max_gap`: consecutive fixes further apart in time than this end a run, so a
       device switched off for hours in one place is not one long stay.
     - `resolution` (with `grid`, H3 by default): also return the cell of each stay's
-      centre, for footfall per cell.
+      center, for footfall per cell.
 
     Fixes with a null or non-finite coordinate or time, or a latitude outside [-90, 90],
     are skipped.
@@ -71,7 +71,7 @@ def stay_points(
     Returns a PyArrow Table with the `track` columns, then `arrive` and `depart` (the
     times of the stay's first and last fixes, in the time column's type), `duration`
     (seconds for timestamps, else the time column's unit), `fixes` (how many), `lon` and
-    `lat` (the centre: the normalised mean of the fixes' positions) and, with
+    `lat` (the center: the normalized mean of the fixes' positions) and, with
     `resolution`, the grid's index column (`h3_index`, ...); ordered by track and time.
 
     For a stream, pass `pending=True`: a track's last run, which later fixes could still
@@ -91,7 +91,7 @@ def stay_points(
         isinstance(radius, bool)
         or not (isinstance(radius, numbers.Real) and math.isfinite(radius) and radius >= 0)
     ):
-        raise ValueError(f"radius must be a non-negative number of metres, got {radius!r}")
+        raise ValueError(f"radius must be a non-negative number of meters, got {radius!r}")
     if (
         isinstance(min_duration, bool)
         or not (isinstance(min_duration, numbers.Real) and math.isfinite(min_duration)
@@ -157,9 +157,9 @@ def stay_points(
     first = out_first[:count].astype(np.int64)
     last = out_last[:count].astype(np.int64)
 
-    # Centres: the normalised sum of the fixes' unit vectors (falling back to the first
+    # Centers: the normalized sum of the fixes' unit vectors (falling back to the first
     # fix when they cancel out, which a radius under a quarter of the globe rules out).
-    # Each stay's own fixes are summed, so a centre does not depend on what else the call
+    # Each stay's own fixes are summed, so a center does not depend on what else the call
     # holds (stays are disjoint, so this reads each fix at most once).
     sizes = last - first + 1
     offsets = np.cumsum(sizes) - sizes
@@ -195,8 +195,8 @@ def stay_points(
     if index is not None:
         shares = point_shares(pa.table({"lon": c_lon, "lat": c_lat}), resolution, grid=grid)
         cells = shares.column(index)
-        if len(cells) != count:  # every centre is a valid coordinate
-            raise RuntimeError("stay_points: a stay centre has no cell")
+        if len(cells) != count:  # every center is a valid coordinate
+            raise RuntimeError("stay_points: a stay center has no cell")
         columns.append(cells)
         fields.append(pa.field(index, pa.uint64(), nullable=False))
     stays = pa.Table.from_arrays(columns, schema=pa.schema(fields))

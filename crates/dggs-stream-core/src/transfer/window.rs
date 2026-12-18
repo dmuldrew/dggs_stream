@@ -628,7 +628,7 @@ impl RowWindow {
         let nodata = selection.nodata.or(meta.nodata);
         let spp = usize::from(meta.samples_per_pixel.max(1));
 
-        // A pixel whose alpha sample is zero is transparent: missing, as in the centre
+        // A pixel whose alpha sample is zero is transparent: missing, as in the center
         // kernel (`walker::is_transparent`).
         let alpha_index = meta.alpha_sample.map(usize::from).filter(|&a| a < spp);
         let layouts: Vec<_> = bands

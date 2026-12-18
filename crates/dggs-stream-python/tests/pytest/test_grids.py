@@ -1,6 +1,6 @@
 """Every grid (`h3`, `a5`, `s2`, `healpix`) through the Python API: scans, Polars
 pushdown, partitions, exports and scalar helpers. Expected cells come from indexing
-each pixel centre with the scalar `lonlat_to_cell`, a path separate from the scan's."""
+each pixel center with the scalar `lonlat_to_cell`, a path separate from the scan's."""
 
 from __future__ import annotations
 
@@ -182,7 +182,7 @@ def test_mean_filter_sees_rounded_means(dggs_stream, gradient_tif, grid):
 @pytest.mark.parametrize("grid,finest", [("h3", 15), ("a5", 30), ("s2", 30), ("healpix", 29)])
 def test_resolution_range_follows_the_grid(dggs_stream, gradient_tif, grid, finest):
     assert dggs_stream.GRIDS[grid] == finest
-    # Centre assignment: at the finest resolution `auto` would interpolate tens of
+    # Center assignment: at the finest resolution `auto` would interpolate tens of
     # millions of sub-pixel cells and refuse the scan.
     stream = dggs_stream.RasterArrowStream(
         gradient_tif, finest, grid=grid, limit=1, transfer="assign_centers"
@@ -373,7 +373,7 @@ def test_auto_resolution(dggs_stream, gradient_tif, classes_tif, tmp_path, grid)
     finest = dggs_stream.GRIDS[grid]
     assert 0 < matched < finest
     # 0.0005 degree pixels: the matched cells hold about one pixel each, each pixel
-    # counted once by centre assignment.
+    # counted once by center assignment.
     centres = {"transfer": "assign_centers"}
     df = dggs_stream.scan_raster(gradient_tif, "auto", grid=grid, **centres).collect()
     assert df["resolution"].unique().to_list() == [matched]
@@ -646,7 +646,7 @@ def test_transfer_interpolate(dggs_stream, plane_tif, grid):
         df = dggs_stream.scan_raster(
             plane_tif, res, grid=grid, transfer="interpolate", interpolation=method
         ).collect()
-        # Cells two steps finer than the pixels: sampling fills what centres leave empty.
+        # Cells two steps finer than the pixels: sampling fills what centers leave empty.
         assert df.height > 3 * centres.height
         assert df[index].n_unique() == df.height
         assert df["count"].unique().to_list() == [1.0]
@@ -768,7 +768,7 @@ def test_profile_raster(dggs_stream, gradient_tif, grid, transfer):
     assert {"fetch", "tiff_decode", "kernel", "horizon", "serialize"} <= names
     kernel = next(p for p in profile["phases"] if p["name"] == "kernel")
     assert kernel["wall_ms"] > 0
-    # Only the pixel-centre kernel is split further; interpolate and overlay report it whole.
+    # Only the pixel-center kernel is split further; interpolate and overlay report it whole.
     if transfer == "assign_centers":
         split = {c["name"] for c in kernel["children"]}
         assert {"crs_transform", "grid_index"} <= split <= {"crs_transform", "grid_index", "accumulate"}
@@ -889,7 +889,7 @@ def test_histogram_option_errors(dggs_stream, classes_tif):
 def test_ground_area_arrow_and_polars(dggs_stream, grid):
     path = Path(__file__).resolve().parents[3] / "dggs-stream-core/tests/fixtures/internal-mask.tif"
     resolution = 10 if grid == "h3" else 15
-    # Centre assignment, so each pixel is counted whole in one cell, as in `counts`.
+    # Center assignment, so each pixel is counted whole in one cell, as in `counts`.
     opts = dict(grid=grid, ground_area=True, transfer="assign_centers")
     index = f"{grid}_index"
     table = pa.table(dggs_stream.RasterArrowStream(path, resolution, **opts))

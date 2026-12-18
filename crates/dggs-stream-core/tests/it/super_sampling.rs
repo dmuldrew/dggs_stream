@@ -751,7 +751,7 @@ fn fused_samples_match_reference_statistics_histograms_and_quantiles() {
                             if quantiles {
                                 // Weights are multiples of 0.1, so ranks such as 0.5 * 9.6 can sit
                                 // exactly on a bin boundary, where a 1-ULP difference in summation
-                                // order picks the neighbouring bin. Probe off that grid.
+                                // order picks the neighboring bin. Probe off that grid.
                                 for q in [0.1234567, 0.5123457, 0.8765432] {
                                     // Sketch merging can change the last few floating-point bits.
                                     let expected = oracle.quantile(q);

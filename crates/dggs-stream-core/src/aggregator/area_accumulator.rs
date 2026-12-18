@@ -11,8 +11,8 @@ use crate::error::{DggsStreamError, Result};
 /// Pixel contribution count and area-weighted continuous statistics for one cell.
 ///
 /// `pixel_count` is the sum of retained pixel fractions. The underlying
-/// accumulator's count is retained area in square metres and its sum is the
-/// area-weighted value sum, with units of value times square metres.
+/// accumulator's count is retained area in square meters and its sum is the
+/// area-weighted value sum, with units of value times square meters.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AreaAccumulator {
     pixel_count: f64,
@@ -62,17 +62,17 @@ impl AreaAccumulator {
         self.pixel_count
     }
 
-    /// Retained ground area in square metres.
+    /// Retained ground area in square meters.
     pub fn retained_area_m2(&self) -> f64 {
         self.area_stats.count
     }
 
-    /// Integral of pixel value over retained area, in value times square metres.
+    /// Integral of pixel value over retained area, in value times square meters.
     pub fn area_weighted_sum(&self) -> f64 {
         self.area_stats.sum
     }
 
-    /// Area-weighted statistics; `count` is retained area in square metres.
+    /// Area-weighted statistics; `count` is retained area in square meters.
     pub fn area_stats(&self) -> &ContinuousAccumulator {
         &self.area_stats
     }

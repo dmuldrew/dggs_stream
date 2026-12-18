@@ -114,13 +114,13 @@ fn print_help() {
           --emit-nodata-value <NUM>  Value of an all-NoData cell's statistics under\n                                     \
                                      `--nodata-policy emit` (default: null)\n  \
           --decimals <N>             Round output statistics to N decimals (0..=15)\n  \
-          --ground-area              Weight center or overlay stats by pixel area in square metres; with -c, class areas (ipc/jsonl)\n  \
+          --ground-area              Weight center or overlay stats by pixel area in square meters; with -c, class areas (ipc/jsonl)\n  \
           --bands <LIST|all>         Wide continuous IPC/JSONL/Parquet statistics, e.g. --bands 3,1\n  \
           --transfer <MODE>          How pixels map onto cells: auto (default, pick from\n                                     \
                                      cell-to-pixel area ratio and options), assign_centers\n                                     \
-                                     (each pixel into the cell holding its centre),\n                                     \
+                                     (each pixel into the cell holding its center),\n                                     \
                                      interpolate (each cell takes the value interpolated\n                                     \
-                                     at its centre; for cells finer than pixels), or\n                                     \
+                                     at its center; for cells finer than pixels), or\n                                     \
                                      overlay (each cell aggregates the pixels it\n                                     \
                                      overlaps, weighted by overlap area)\n  \
           --interpolation <M>        nearest, bilinear (default), bicubic or lanczos\n  \
@@ -129,7 +129,7 @@ fn print_help() {
                                      5point, gaussian, hex, 8rooks, 9point or 16point\n  \
           --valid-coverage-threshold <F>  Overlay: minimum valid overlap fraction (0..1)\n  \
           --overlay-weighted <BOOL>  false counts every touched pixel once (default true)\n  \
-          --mass-preserve            Overlay: normalise each pixel's weights so `sum` is\n                                     \
+          --mass-preserve            Overlay: normalize each pixel's weights so `sum` is\n                                     \
                                      conserved exactly\n  \
           --histogram <SPEC>         Structured per-cell histogram (implies -c): `values`\n                                     \
                                      (a weight per pixel value), `N:min:max` (N equal\n                                     \
@@ -157,7 +157,7 @@ fn print_help() {
           --value <COL>              Value to aggregate (categorical: class codes); without it,\n                                     \
                                      each point counts 1\n  \
           --weight <COL>             Positive point weights\n  \
-          --accuracy <COL>           Accuracy radius in metres: spread the point over it\n  \
+          --accuracy <COL>           Accuracy radius in meters: spread the point over it\n  \
           --accuracy-model <M>       disk (default) or gaussian (68% within the radius)\n  \
           --accuracy-samples <N>     Samples a spread point is split into (default: 32)\n  \
           --max-accuracy <M>         Skip points with a larger radius\n  \

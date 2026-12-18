@@ -25,7 +25,7 @@ def registered(sedona):
 
 def assert_matches_single_scan(cells, path, **options):
     got = cells.toArrow()
-    # Partitioned scans assign pixel centres; the single scan's default is `auto`.
+    # Partitioned scans assign pixel centers; the single scan's default is `auto`.
     options.setdefault("transfer", "assign_centers")
     want = pa.table(dggs_stream.RasterArrowStream(path, **options))
     assert sorted(got.column_names) == sorted(want.column_names)
@@ -178,7 +178,7 @@ def test_sql_merge_recognises_categorical_input(sedona, terrain):
     "query, message",
     [
         ("SELECT * FROM dggs_stream_merge(TABLE(SELECT 1 AS h3_index))", "missing column"),
-        ("SELECT * FROM dggs_stream_merge(TABLE(sql_parts_bad), 'colour=red')", "unknown dggs_stream_merge option"),
+        ("SELECT * FROM dggs_stream_merge(TABLE(sql_parts_bad), 'color=red')", "unknown dggs_stream_merge option"),
         ("SELECT * FROM dggs_stream_merge(TABLE(sql_parts_bad), 'min_count')", "not name=value"),
     ],
 )

@@ -15,7 +15,7 @@ import dggs_stream
 import dggs_stream.spark as spark_ds
 
 RESOLUTIONS = "7,8,9"
-# Spark scans are partitioned and assign pixel centres; single-scan references name the mode
+# Spark scans are partitioned and assign pixel centers; single-scan references name the mode
 # because the default is `auto`.
 CENTRES = {"transfer": "assign_centers"}
 
@@ -270,7 +270,7 @@ GROUND_AREA_COLUMNS = [
 )
 def test_partitioned_ground_area_merges_in_python_and_sql(spark, terrain, filters):
     """`ground_area` scans partition and merge like the single scan, through `read`,
-    `merge_partials` and `dggs_stream_merge` (which recognises the ground-area columns)."""
+    `merge_partials` and `dggs_stream_merge` (which recognizes the ground-area columns)."""
     spark_ds.register(spark, pushdown=True)
     options = dict(resolutions=[8, 9], ground_area=True, columns=GROUND_AREA_COLUMNS, **filters, **CENTRES)
     want = pa.table(dggs_stream.RasterArrowStream(terrain, **options))
@@ -319,7 +319,7 @@ CATEGORICAL_GROUND_AREA_COLUMNS = [
 
 def test_partitioned_categorical_ground_area_merges_in_python_and_sql(spark, land_cover):
     """Categorical ground-area scans partition and merge like the single scan, through
-    `read`, `merge_partials` and `dggs_stream_merge` (which recognises both kinds of
+    `read`, `merge_partials` and `dggs_stream_merge` (which recognizes both kinds of
     column)."""
     import json
 
@@ -389,7 +389,7 @@ def test_partitioned_categorical_ground_area_merges_in_python_and_sql(spark, lan
 def test_sql_merge_of_key_only_projections_reads_the_kind_from_the_states(
     spark, terrain, land_cover, kind
 ):
-    """With only the cell keys there is no column to recognise the scan kind by, so the
+    """With only the cell keys there is no column to recognize the scan kind by, so the
     merge reads it from the partial states' headers (#313)."""
     spark_ds.register(spark, pushdown=True)
     path = terrain if kind == "ground_area" else land_cover

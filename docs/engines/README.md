@@ -145,10 +145,10 @@ The DuckDB table functions keep their own historical column sets (documented in 
 The helpers live once in [`dggs_stream_core::scalar_ops`](../../crates/dggs-stream-core/src/scalar_ops.rs)
 and each adapter wraps them. Each grid has the same set under its own prefix (`a5_to_lat`,
 `s2_cell_to_parent`, `healpix_lonlat_to_cell`, ...; Python `cell_to_lat(cell, grid=...)`);
-the table below names the H3 forms. Core behaviour on invalid input, with the adapter
+the table below names the H3 forms. Core behavior on invalid input, with the adapter
 differences that remain:
 
-| Function | Core behaviour on invalid input | Adapter differences |
+| Function | Core behavior on invalid input | Adapter differences |
 | :--- | :--- | :--- |
 | `h3_to_string(cell)` | `None` for `0` | DuckDB formats any `UBIGINT`, so `0` becomes `'0'` |
 | `string_to_h3(hex)` | `0` | PostgreSQL returns `NULL` |
@@ -171,7 +171,7 @@ For the full test inventory, see [Test Coverage](../testing.md).
 | Test | What it checks | How to run |
 | :--- | :--- | :--- |
 | [`root/multi_engine_e2e.rs`](../../tests/it/multi_engine_e2e.rs) | Generates synthetic continuous and categorical GeoTIFFs and compares per-cell results from the core batch readers and Arrow C stream, the CLI (subprocess: `ipc`, `jsonl`, `parquet`, `pmtiles`), DataFusion (scan, pushdown, scalar UDFs), Python (a `python3` subprocess loading `libdggs_stream_python`), the PostgreSQL SRFs and fmgr scalars in-process, and DuckDB when a `duckdb` binary is on `PATH`. | `cargo test -p dggs_stream --test it multi_engine_e2e` |
-| [`dggs-stream-sedona/tests/cross_engine.rs`](../../crates/dggs-stream-sedona/tests/cross_engine.rs) and DuckDB's `test_cross_engine_consistency_with_the_cli` | The CLI, DuckDB, the Python scanner and DataFusion SQL on all four grids: the same cells and statistics for centre assignment, `emit` with `decimals`, mass-preserving `overlay` and bilinear / bicubic `interpolate`, plus checks of the shared result (mass conservation, a linear field reproduced by interpolation). | `cargo test --test cross_engine` in `crates/dggs-stream-sedona`; `cargo test -p dggs-stream-duckdb test_cross_engine` |
+| [`dggs-stream-sedona/tests/cross_engine.rs`](../../crates/dggs-stream-sedona/tests/cross_engine.rs) and DuckDB's `test_cross_engine_consistency_with_the_cli` | The CLI, DuckDB, the Python scanner and DataFusion SQL on all four grids: the same cells and statistics for center assignment, `emit` with `decimals`, mass-preserving `overlay` and bilinear / bicubic `interpolate`, plus checks of the shared result (mass conservation, a linear field reproduced by interpolation). | `cargo test --test cross_engine` in `crates/dggs-stream-sedona`; `cargo test -p dggs-stream-duckdb test_cross_engine` |
 | [`root/pg_extension_e2e.rs`](../../tests/it/pg_extension_e2e.rs) | Builds the real PostgreSQL module in Docker, installs it into `postgres:<major>` containers and compares `psql` output to the in-process SRFs. | `cargo test -p dggs_stream --test it pg_extension_e2e -- --ignored --nocapture` |
 | [`crates/dggs-stream-python/tests/wheel_smoke.py`](../../crates/dggs-stream-python/tests/wheel_smoke.py) | Installs a built wheel and exercises the Python API and the bundled `dggs-stream-cli`. | Run by `cibuildwheel` in [`wheels.yml`](../../.github/workflows/wheels.yml) |
 

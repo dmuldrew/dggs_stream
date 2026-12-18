@@ -57,7 +57,7 @@ pub struct PyScanConfig {
     pub band: usize,
     /// Ordered one-based bands for wide continuous output.
     pub bands: Option<Vec<usize>>,
-    /// Sub-pixel sampling pattern (default: one sample at each pixel centre).
+    /// Sub-pixel sampling pattern (default: one sample at each pixel center).
     pub sampling: SamplingPattern,
     /// How overlapping mosaic tiles are resolved (default `Cutline`).
     pub overlap_rule: OverlapRule,
@@ -78,7 +78,7 @@ pub struct PyScanConfig {
     /// Whether all-NoData cells are output and with what value, and the decimal
     /// rounding of statistics.
     pub output: OutputPolicy,
-    /// How pixels map onto cells (default: each pixel into the cell holding its centre).
+    /// How pixels map onto cells (default: each pixel into the cell holding its center).
     pub transfer: TransferMode,
     /// Minimum valid fraction of the selected raster overlap.
     pub valid_coverage_threshold: Option<f64>,

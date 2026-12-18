@@ -1,6 +1,6 @@
 # Worker Scaling
 
-Should the serial horizon merge be parallelised? This page records the measurements
+Should the serial horizon merge be parallelized? This page records the measurements
 taken with the `worker_scaling` example (see
 [core engine docs](engines/core.md#worker-scaling)) and the resulting decision.
 
@@ -16,7 +16,7 @@ time caps the speedup from adding workers.
 - Commit `cf8dd5a`, release build, rustc 1.97.0.
 - 4-vCPU Intel Xeon cloud VM with 15 GiB RAM. The 8-worker rows oversubscribe it, so
   they show contention rather than 8-core scaling.
-- 4096 × 4096 px synthetic rasters (16.8 Mpx, 0.0005° pixels), centre sampling,
+- 4096 × 4096 px synthetic rasters (16.8 Mpx, 0.0005° pixels), center sampling,
   `decode_workers` 4.
 - Each figure is the median of 3 runs after one warm-up. Cells and pixel weights were
   identical at every worker count. These runs predate the per-cell statistics check,
@@ -56,7 +56,7 @@ large merge shares in this table are partly disk spills.
 ### Findings
 
 1. **The parallel kernel stage scales well.** Without spilling it reaches 3.1–3.7× on 4
-   cores, with 86–91% worker utilisation. With the default budget, two workloads (the
+   cores, with 86–91% worker utilization. With the default budget, two workloads (the
    multi-resolution and categorical runs) reached only 2.6–2.7×.
 2. **Merge time does not depend on the worker count.** It is driven by the number of
    distinct cells. At ~30 pixels per cell it is 11–12% of wall time at 4 workers; at
@@ -81,18 +81,18 @@ large merge shares in this table are partly disk spills.
 
 ## Decision
 
-Do not parallelise the merge yet. Remove the dominant serial cost first:
+Do not parallelize the merge yet. Remove the dominant serial cost first:
 
 1. **Take the eviction-key computation off the merging thread.** Either compute
    `compute_h3_cell_south_lat` in the parallel workers when a cell first enters a worker
-   map, or replace it with a cheap conservative bound: the cell centre's latitude
+   map, or replace it with a cheap conservative bound: the cell center's latitude
    minus a per-resolution maximum cell radius. The estimate is that this cuts the
    resolution-11 merge from ~12 s to ~3 s. The bound must stay at or south of the
    true southern edge, because eviction correctness depends on it.
 2. **Document the spill cost.** Note in the aggregation-budget docs that quantile and
    fine-resolution workloads spill under the 64 MiB default, and that a larger
    `aggregation_budget_bytes` avoids it.
-3. **Re-run this benchmark.** Parallelise the merge itself, sharded by cell hash (the
+3. **Re-run this benchmark.** Parallelize the merge itself, sharded by cell hash (the
    horizon map already has 32 shards), only if it still exceeds 20% of wall time on a
    common workload.
 

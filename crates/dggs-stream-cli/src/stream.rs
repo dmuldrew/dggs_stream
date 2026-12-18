@@ -71,7 +71,7 @@ pub struct CliStreamOptions {
     /// cells are output and with what value, and the decimal rounding of statistics.
     pub output: OutputPolicy,
     /// `--transfer`, `--interpolation`, `--overlay-weighted` and `--mass-preserve`: how
-    /// pixels map onto cells (default: each pixel into the cell holding its centre;
+    /// pixels map onto cells (default: each pixel into the cell holding its center;
     /// `auto` chooses from the cell-to-pixel area ratio and scan options).
     pub transfer: TransferMode,
     /// `--overview auto`: approximate `assign_centers` and `interpolate` scans from the

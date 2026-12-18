@@ -18,11 +18,22 @@ No GDAL. No intermediate files. The raster becomes a table you can query: a SQL 
 
 The four supported grids, each covering the whole Earth with cells of one coarse level. Each grid numbers its levels differently, so the cell counts are the fairer comparison. [Compare the grids](docs/grids.md).
 
-### What data goes in
+### Why cells
 
-- **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type). Measurements get per-cell statistics such as the mean, minimum and maximum; classes get each cell's main class and the share of every class. The `kind` option says which a raster holds, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
+Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while customers, parcels and GPS traces are rows in a database. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+
+### What goes in, what comes out
+
+**In:**
+
+- **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type); the `kind` option says which, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
 - **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and Polygons](#lines-and-polygons)).
+
+**Out:** a table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
+
+- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
+- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### How pixels become cells
 
@@ -31,22 +42,13 @@ Pixels are squares and cells are hexagons or other shapes, so their edges never 
 | `transfer` | How each cell gets its value | Good for |
 | :--- | :--- | :--- |
 | `auto` (default) | Picks one of the modes below | Most uses |
-| `assign_centers` | From the pixels whose centre falls inside it | Speed, when cells and pixels are similar in size |
-| `interpolate` | Read from the raster at the cell's centre | Cells smaller than a pixel |
+| `assign_centers` | From the pixels whose center falls inside it | Speed, when cells and pixels are similar in size |
+| `interpolate` | Read from the raster at the cell's center | Cells smaller than a pixel |
 | `overlay` | From every pixel it touches, weighted by how much of the pixel is inside | Exact edges, totals and areas |
 
-![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: centre assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
+![The same pixels and hexagonal cell under assign_centers, interpolate and overlay: center assignment counts edge pixels whole or not at all, interpolation serves cells smaller than a pixel, and overlay weights each pixel by the share of it inside the cell.](assets/transfer_modes_overview.svg)
 
 Every grid and engine offers the same modes, except PostgreSQL, which uses `assign_centers` only. [Transfer Modes](docs/transfer-modes.md) explains each one in depth.
-
-### What comes out
-
-The main result is a table with one row per cell: the cell's ID and its statistics, such as the mean, minimum and maximum elevation, or the main land cover class and its share. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine.
-
-It can also be saved as a file (DuckDB, Python and the CLI):
-
-- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
-- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### Where it runs
 
@@ -93,15 +95,14 @@ Joining raster values (elevation, temperature, land cover) with business entitie
 
 ### The Solution: Discrete Global Grid Systems
 
-A **Discrete Global Grid System** divides the whole Earth into cells at a series of resolutions, from continent-sized down to centimetres, and gives every cell a compact integer id. Raster pixels and vector features can both be expressed as cells, so the grid becomes a shared key between them.
+A **Discrete Global Grid System** (DGGS) divides the whole Earth into cells at a series of resolutions, from continent-sized down to centimeters, and gives every cell an integer ID. Pixels, points, lines and polygons can all be turned into cells, so the cell ID becomes a key they share. Turning a raster into cells:
 
-Aggregating rasters into DGGS cells solves four fundamental challenges of working with raw imagery:
-* **Normalizes Disparate Resolutions & Projections**: Rasters arrive with differing pixel sizes (10m Sentinel, 30m Landsat, 1km climate grids) and incompatible local projections. A global grid maps them all onto one standard set of cells without manual resampling.
-* **Drastic 50×–100× Data Reduction**: A cell of about 0.7 km² (H3 resolution 8, for example) aggregates roughly 800 thirty-meter pixels into a single summary row, shrinking a multi-gigabyte raster by orders of magnitude on disk.
-* **Preserves Rich Surface Distributions**: Rather than losing nuance to a simple average, the engine captures the full distribution per cell—including mean, variance/ruggedness, and min/max for continuous terrain, plus class purity and Shannon entropy (landscape fragmentation) for categorical maps.
-* **Unlocks Relational Joins**: Every cell is addressed by a 64-bit integer (`UBIGINT` / `UInt64` / hex string). Once pixels become cells, rigid 2D raster matrices become standard relational tables joinable directly with tabular business data: `JOIN ON r.h3_index = v.h3_index` (or `a5_index`, `s2_index`, `healpix_index`).
+* **Puts every raster on one grid.** A 10 m Sentinel scene, a 30 m Landsat image and a 1 km climate grid, each in its own projection, land on the same cells, with no reprojecting or resampling by hand.
+* **Lets you choose the level of detail.** At a coarse resolution, many pixels become one row: an H3 resolution-8 cell (about 0.74 km²) summarizes about 820 thirty-meter pixels. Cells the size of the pixels keep the full detail, and smaller ones follow the edges of small features.
+* **Summarizes every cell faithfully, whatever its size.** A large cell weights each pixel by how much of it lies inside and keeps the full distribution, not just the mean: variance (ruggedness) and min/max for terrain (right panel below), class purity and Shannon entropy (fragmentation) for land cover; a cell smaller than a pixel is interpolated from a smooth surface, not copied from one blocky pixel. See [How pixels become cells](#how-pixels-become-cells).
+* **Turns overlays into joins.** Once both sides are cells, combining a raster with other data is a join on a number: `JOIN ON r.h3_index = v.h3_index`.
 
-![Three-panel real-data output over Kauai, Hawaii from CFL_HI_wgs84_cog.tif (30 m wildfire flame length in feet). Left: 1.86 million raw 30 m float32 pixels. Middle: 292 exact H3 resolution-7 hexagons from dggs-stream-cli jsonl -r 7 --transfer overlay coloured by area-weighted mean (~6,371 pixels per cell). Right: the same 292 hexagons coloured by intra-cell stddev, highlighting steep ridge and valley variability preserved alongside min, max, and optional quantiles.](assets/real_raster_to_dggs.svg)
+![Three-panel real-data output over Kauai, Hawaii from CFL_HI_wgs84_cog.tif (30 m wildfire flame length in feet). Left: 1.86 million raw 30 m float32 pixels. Middle: 292 exact H3 resolution-7 hexagons from dggs-stream-cli jsonl -r 7 --transfer overlay colored by area-weighted mean (~6,371 pixels per cell). Right: the same 292 hexagons colored by intra-cell stddev, highlighting steep ridge and valley variability preserved alongside min, max, and optional quantiles.](assets/real_raster_to_dggs.svg)
 
 ### Choosing a grid
 
@@ -113,8 +114,8 @@ Every engine supports all four grids, so the choice depends on the question, not
 | **Resolutions** | 0–15 | 0–30 | 0–30 | 0–29 |
 | **Equal area** | No: cell area varies by about 2× across the globe | Yes, exactly | No: about 2.1× | Yes, exactly |
 | **Children tile the parent** | Approximately (7 children) | No: the parent overlaps its children but doesn't cover them exactly | Exactly (4 children) | Exactly (4 children) |
-| **Neighbours** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
-| **Best known for** | Wide tool support, neighbourhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
+| **Neighbors** | 6, all the same distance away | 5 sharing an edge | 4 sharing an edge, 4 sharing a corner | 4 sharing an edge, 4 sharing a corner |
+| **Best known for** | Wide tool support, neighborhood and movement analysis | Unbiased area totals | Region coverings, exact roll-ups, Hilbert-curve ordering | Latitude rings, global science (astronomy, climate) |
 
 The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
@@ -126,12 +127,12 @@ The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
 **Which one should I use?** If you're not sure, start with H3.
 
-- **H3** is the most widely used grid. Pick it to combine your results with data that already uses H3 (Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all support it), or when neighbours matter, such as "the cells around this one", because each hexagon's six neighbours are the same distance away.
+- **H3** is the most widely used grid. Pick it to combine your results with data that already uses H3 (Databricks, Snowflake, Apache Sedona and DuckDB's `h3` extension all support it), or when neighbors matter, such as "the cells around this one", because each hexagon's six neighbors are the same distance away.
 - **A5** gives every cell the same area. Pick it for totals and densities, such as hectares of forest or people per km², so a map doesn't look different just because some cells are bigger.
 - **S2** nests perfectly: each cell splits into exactly four smaller ones, so adding small cells up into big ones is exact. Pick it to roll results up between levels, or to describe a region as a short list of cell ranges. Its cells vary in size, so it suits area totals less well.
 - **HEALPix** gives every cell the same area and lines the cells up in rings of equal latitude. Pick it for whole-globe data such as climate or astronomy, or for averages by latitude band. It also nests perfectly.
 
-**Picking a resolution.** Each grid has numbered levels, from a few huge cells covering the globe to tiny ones under a metre across. A good starting point is cells about the size of the raster's pixels, and setting the resolution to `auto` picks that for you (`resolutions := 'auto'` in DuckDB, `"auto"` in Python, `-r auto` on the CLI). `auto+1`, `auto+2` and so on give smaller cells; `auto-1`, `auto-2` and so on give bigger ones, for an overview. See [Grids](docs/grids.md#automatic-resolution) for the details.
+**Picking a resolution.** Each grid has numbered levels, from a few huge cells covering the globe to tiny ones under a meter across. A good starting point is cells about the size of the raster's pixels, and setting the resolution to `auto` picks that for you (`resolutions := 'auto'` in DuckDB, `"auto"` in Python, `-r auto` on the CLI). `auto+1`, `auto+2` and so on give smaller cells; `auto-1`, `auto-2` and so on give bigger ones, for an overview. See [Grids](docs/grids.md#automatic-resolution) for the details.
 
 [Worked Examples](docs/worked-examples.md) shows each grid on a question that suits it. For the grids' own documentation, see [H3](https://h3geo.org/docs/), [A5](https://a5geo.org/), [S2](https://s2geometry.io/devguide/s2cell_hierarchy) and [HEALPix](https://healpix.sourceforge.io/).
 
@@ -139,8 +140,8 @@ The same elevation map of Kauai on each grid, with higher ground drawn taller:
 
 A city planning department has two datasets:
 
-1. **A land cover map**: the 30-metre NLCD raster, which labels every pixel as forest, grassland, pavement, water and so on.
-2. **Census tracts**: a GeoJSON file of 4,200 neighbourhood boundaries, each with its population and median income.
+1. **A land cover map**: the 30-meter NLCD raster, which labels every pixel as forest, grassland, pavement, water and so on.
+2. **Census tracts**: a GeoJSON file of 4,200 neighborhood boundaries, each with its population and median income.
 
 **The question**: *Which low-income, densely populated neighborhoods have the least tree canopy coverage?*
 
@@ -166,7 +167,7 @@ GROUP BY h3_index;
 
 -- 2. Polyfill vector census tracts into H3 cells & compute population density
 -- 'covers' returns every hexagon that overlaps the tract, plus the enclosing hexagon for tracts
--- smaller than one cell, so no tract drops out (border hexagons count for both neighbours).
+-- smaller than one cell, so no tract drops out (border hexagons count for both neighbors).
 
 CREATE TABLE census_tracts_h3 AS
 SELECT 
@@ -178,7 +179,7 @@ SELECT
         AS h3_index
 FROM ST_Read('census_tracts.geojson');
 
--- 3. JOIN on the shared H3 index, then average each tract's hexagons. Neighbouring H3 cells
+-- 3. JOIN on the shared H3 index, then average each tract's hexagons. Neighboring H3 cells
 --    are almost exactly the same size, so the plain mean is effectively area-weighted.
 SELECT
     c.tract_name,
@@ -299,7 +300,7 @@ grids and the export options.
 | **Bounded memory** | Statistics are kept within a memory budget you can set, and spill to disk if needed; reading the file uses some memory on top ([Engineering](docs/engineering.md)) |
 | **Uses every core** | Parts of the raster are processed in parallel |
 | **Reads from the cloud** | Cloud-Optimized GeoTIFFs are read over HTTP or S3 a piece at a time, with no download first |
-| **Your choice of transfer** | Assign pixels by centre, interpolate for small cells, or overlay for exact edges ([Transfer Modes](docs/transfer-modes.md)), plus options such as class histograms and rounding ([Scan Options](docs/scan-options.md)) |
+| **Your choice of transfer** | Assign pixels by center, interpolate for small cells, or overlay for exact edges ([Transfer Modes](docs/transfer-modes.md)), plus options such as class histograms and rounding ([Scan Options](docs/scan-options.md)) |
 | **Optional sampling** | Several sample points per pixel or per cell in place of one, so a pixel on a cell edge can be split between cells ([Sampling](docs/super-sampling.md)) |
 | **Maps and files built in** | Writes PMTiles web maps and GeoParquet files directly, with no Tippecanoe or tile server |
 
@@ -618,14 +619,14 @@ results have the same columns as point results.
   surface.
 - **Totals stay correct.** Every shape's shares add up to exactly 1, so nothing is lost or
   counted twice.
-- **Other ways to weight.** Weighting by area in m² or length in metres instead gives averages,
+- **Other ways to weight.** Weighting by area in m² or length in meters instead gives averages,
   such as the area-weighted price per m², or how much of each cell every land use covers. In
   Python, a raster can also guide the split, so a tract's people go only to its built-up cells.
 
 ```sh
 # Census tract population onto resolution-8 hexagons
 dggs-stream-cli geometries tracts.parquet -r 8 --value population -o cells.jsonl
-# Metres of road in each cell (the count column)
+# Meters of road in each cell (the count column)
 dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.jsonl
 ```
 
@@ -643,11 +644,11 @@ Every engine runs the same core, and seven design choices keep it fast and its m
 | # | Idea | What it does |
 | :---: | :--- | :--- |
 | 1 | **Finish cells as the scan passes them** (scan-line horizon eviction) | The file is read from north to south. Once no unread part can reach a cell, the cell is sent on and its memory freed; past the budget, open cells spill to disk |
-| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighbouring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
+| 2 | **Add up runs of equal cells** (in-register accumulation) | Every pixel is looked up exactly, but neighboring pixels in the same cell are added up in CPU registers and written to the cell table once, cutting about 98% of table updates |
 | 3 | **Skip what is outside the area** (bounding-box pruning) | Parts of the file outside a requested bounding box are never read or decompressed, for projections with certified bounds ([which ones](docs/crs-and-projection.md#bounding-boxes-and-pruning)) |
 | 4 | **Use every core** (work-stealing parallelism) | Chunks are spread over all CPU cores in every engine and merged back in order ([measurements](docs/worker-scaling.md)); DuckDB also sends rows from every thread |
 | 5 | **Read ahead within a budget** (bounded prefetch and decode) | Local files are memory-mapped, and chunks are decompressed in parallel ahead of the scan into recycled buffers, within `decode_budget_bytes` |
-| 6 | **Fewer cloud requests** (coalesced range reads) | Neighbouring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
+| 6 | **Fewer cloud requests** (coalesced range reads) | Neighboring tiles of a cloud file are fetched in one HTTP request, ahead of the decoders |
 | 7 | **Exact projections, fast** (CRS fast paths) | Every pixel is converted at its true position; common projections (none, Web Mercator, Albers) use exact formulas that skip PROJ and give the bounds that ideas 1 and 3 rely on |
 
 The same ideas now cover points, lines and polygons. Every input is read through one
@@ -915,7 +916,7 @@ Topic guides that apply to every engine. Engine-specific documentation is listed
 | [Optimal Raster Formats](docs/optimal-raster-format.md) | Why tiled WGS84 COGs are 4.5–6× faster, GDAL recipes |
 | [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
 | [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
-| [Transfer Modes](docs/transfer-modes.md) | Centre assignment, interpolation (cell-centre or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
+| [Transfer Modes](docs/transfer-modes.md) | Center assignment, interpolation (cell-center or sub-cell quadrature: nearest, bilinear, bicubic, Lanczos), area-weighted and mass-preserving overlay |
 | [Super-Sampling](docs/super-sampling.md) | Sub-pixel (`assign_centers`) and sub-cell (`interpolate`) quadrature presets (`rgss`, `8rooks`, `16point`, …) and where each applies |
 | [CRS & Projections](docs/crs-and-projection.md) | Supported projections, detection, 3-tier transform hierarchy |
 | [Architecture Comparison](docs/architecture-comparison.md) | Benchmarks vs Python/PostGIS/GDAL, environment trade-offs |

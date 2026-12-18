@@ -1,4 +1,4 @@
-"""Compare centre assignment, sub-pixel sampling, overlay and interpolation across
+"""Compare center assignment, sub-pixel sampling, overlay and interpolation across
 cell-to-pixel area ratios: wall time, peak memory and accuracy against overlay.
 
 Needs only the Python standard library and the release example:
@@ -10,7 +10,7 @@ Needs only the Python standard library and the release example:
 The script writes tiled, Deflate-compressed Float32 GeoTIFFs in EPSG:4326 near 37.5 N.
 Continuous rasters hold a smooth west-east gradient (0-100) plus a 50-unit, 0.01 degree
 checkerboard, so cells see both gentle variation and sharp edges. Categorical rasters
-hold eight classes: the checkerboard's two colours times four west-east bands.
+hold eight classes: the checkerboard's two colors times four west-east bands.
 
 Two sweeps:
 

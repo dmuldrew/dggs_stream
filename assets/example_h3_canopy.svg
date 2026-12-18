@@ -187,12 +187,12 @@
 <circle cx="417.50" cy="499.50" r="2.4" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
 <circle cx="486.50" cy="499.50" r="2.4" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
 </g>
-<text x="36.0" y="356.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">30 m pixels (white lines, centres dotted) under</text>
+<text x="36.0" y="356.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">30 m pixels (white lines, centers dotted) under</text>
 <text x="36.0" y="373.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">hexagons a third of their size, shaded by forest</text>
 <text x="36.0" y="390.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">share: dark none, green all.</text>
 <text x="36.0" y="407.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
 <text x="36.0" y="424.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Overlay gives every hexagon its exact class</text>
-<text x="36.0" y="441.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">areas. By pixel centres, only 12 of these 42</text>
+<text x="36.0" y="441.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">areas. By pixel centers, only 12 of these 42</text>
 <text x="36.0" y="458.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">hexagons would hold one; the rest would drop</text>
 <text x="36.0" y="475.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">out of the join, and every share would be 0 or 1.</text>
 <rect x="36" y="487" width="10" height="10" rx="2" fill="#2f9e5b"/>
@@ -207,7 +207,7 @@
 <rect x="374" y="34" width="83" height="22" rx="6" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1"/>
 <text x="415.4" y="49.0" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="middle">STEPS 5–7</text>
 <text x="374.0" y="80.0" font-size="16" font-weight="700" fill="#f8fafc" text-anchor="start">Canopy within 100 m of a home</text>
-<text x="374.0" y="99.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">buffer, polyfill by centre, average</text>
+<text x="374.0" y="99.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">buffer, polyfill by center, average</text>
 <clipPath id="rm2"><rect x="378.0" y="120" width="284" height="214" rx="6"/></clipPath>
 <rect x="378.0" y="120" width="284" height="214" rx="6" fill="#0f172a"/>
 <g clip-path="url(#rm2)">
@@ -439,7 +439,7 @@
 <polygon points="511.45,221.30 528.55,221.30 528.55,232.70 511.45,232.70" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
 </g>
 <text x="376.0" y="356.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"><tspan fill="#f8fafc">■</tspan> a home  <tspan fill="#fbbf24">╌</tspan> its 100 m buffer (made in EPSG:5070)</text>
-<text x="376.0" y="373.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">The 103 resolution-12 hexagons whose centre lies</text>
+<text x="376.0" y="373.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">The 103 resolution-12 hexagons whose center lies</text>
 <text x="376.0" y="390.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">in the buffer ('contains_centroid'), shaded by</text>
 <text x="376.0" y="407.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">the forest share from step 4.</text>
 <text x="376.0" y="424.0" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>

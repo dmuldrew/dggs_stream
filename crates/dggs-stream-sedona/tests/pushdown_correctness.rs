@@ -4,7 +4,7 @@
 //! pushed down as a `Bbox`. These tests register envelope-only stand-ins for `st_intersects`
 //! and `st_dwithin` (no SedonaDB needed), run many random query geometries against rasters
 //! in several CRSs, resolutions and kinds, and compare every column of every matching row
-//! with the same filter applied to a materialised copy of the table.
+//! with the same filter applied to a materialized copy of the table.
 
 mod common;
 
@@ -198,7 +198,7 @@ fn rows_close(a: &str, b: &str) -> bool {
         })
 }
 
-/// Check `table` against a materialised copy for `queries` random geometries.
+/// Check `table` against a materialized copy for `queries` random geometries.
 async fn check(name: &str, table: RasterTable, seed: u64, queries: usize) {
     let ctx = SessionContext::new();
     ctx.register_udf((*envelope_predicate("st_intersects", false)).clone());
@@ -242,7 +242,7 @@ async fn check(name: &str, table: RasterTable, seed: u64, queries: usize) {
     let mut rng = Lcg(seed);
     let mut matched_some = false;
     for q in 0..queries {
-        // Centres up to 10% outside the extent; sizes from a point to half the extent.
+        // Centers up to 10% outside the extent; sizes from a point to half the extent.
         let cx = extent[0] - 0.1 * w + 1.2 * w * rng.next();
         let cy = extent[1] - 0.1 * h + 1.2 * h * rng.next();
         let (hw, hh) = (0.25 * w * rng.next(), 0.25 * h * rng.next());

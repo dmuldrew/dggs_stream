@@ -32,7 +32,7 @@ pub enum HistogramBins {
 /// What a pixel adds to its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HistogramWeight {
-    /// 1 per pixel whose centre lies in the cell (or per sample of the transfer mode).
+    /// 1 per pixel whose center lies in the cell (or per sample of the transfer mode).
     #[default]
     Count,
     /// The area of the pixel inside the cell, in pixels (`overlay` transfer).

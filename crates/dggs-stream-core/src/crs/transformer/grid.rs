@@ -4,7 +4,7 @@
 //! definition is inverse-projected to geographic coordinates on its own
 //! ellipsoid, the grid shifts them to the grid's target datum, and that datum
 //! is taken as WGS84. Only grids whose target ellipsoid is WGS84 or GRS80 are
-//! accepted, so the result is WGS84 under the same metre-level approximation
+//! accepted, so the result is WGS84 under the same meter-level approximation
 //! already applied to NAD83, ETRS89 and GDA2020. The grid's source ellipsoid
 //! must match the definition's.
 //!
@@ -32,7 +32,7 @@ use crate::io::http_range::{RemoteHttpSource, RemoteSourceFactory};
 /// (8 bytes each in memory, 128 MiB in all). National grids are well below it.
 pub const MAX_GRID_NODES: usize = 1 << 24;
 
-/// Semi-axis tolerance, in metres, when comparing a grid's ellipsoids with a
+/// Semi-axis tolerance, in meters, when comparing a grid's ellipsoids with a
 /// definition's. Distinct ellipsoids in use differ by far more; variants that
 /// differ by less (GRS80 and WGS84) are the same surface for this purpose.
 const AXIS_TOLERANCE_M: f64 = 0.1;

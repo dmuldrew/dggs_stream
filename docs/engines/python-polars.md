@@ -114,14 +114,14 @@ or a `band` the raster does not have, raises `RuntimeError` (as does an invalid
 
 Columns are the canonical core schemas (see the [overview](README.md#output-schemas)).
 Compaction, single-cell pushdown (`h3_cell`) and the `geom` column are
-DuckDB-only; see the [fixed behaviour](../polars-api-reference.md#fixed-behaviour) table.
+DuckDB-only; see the [fixed behavior](../polars-api-reference.md#fixed-behavior) table.
 
 ### `RasterArrowStream`
 
 A lazy description of a scan. Nothing runs until a method is called, and each call starts
 a new scan.
 
-| Method | Behaviour |
+| Method | Behavior |
 | :--- | :--- |
 | `__arrow_c_schema__()` | `"arrow_schema"` PyCapsule for the (projected) output schema |
 | `__arrow_c_stream__(requested_schema=None)` | `"arrow_array_stream"` PyCapsule; batches are produced as the consumer pulls them |
@@ -144,12 +144,12 @@ returns a `LazyFrame` backed by an IO source; otherwise it returns the
 | :--- | :--- |
 | `with_columns` (projection) | Pushed into the engine as `columns` |
 | `n_rows` (slice) | Pushed into the engine as `limit` when there is no predicate; with a predicate it caps the rows that survive the filter instead |
-| `predicate` | Comparisons on `count` / `total_count`, `mean`, `majority_fraction` and `resolution` joined by `&` are pushed into the engine as `min_count`, `min_mean`, `max_mean`, `min_majority_fraction` and a narrower set of resolutions; Polars then applies the full predicate to each batch. See [Query optimisation](../polars-api-reference.md#query-optimisation) |
+| `predicate` | Comparisons on `count` / `total_count`, `mean`, `majority_fraction` and `resolution` joined by `&` are pushed into the engine as `min_count`, `min_mean`, `max_mean`, `min_majority_fraction` and a narrower set of resolutions; Polars then applies the full predicate to each batch. See [Query optimization](../polars-api-reference.md#query-optimization) |
 | `batch_size` | Passed to `iter_batches` |
 
 Before Polars 1.22 neither `predicate` nor `n_rows` reaches the engine: those versions drop
 some filters they hand to IO sources, so `scan_raster` keeps all filters in Polars. See
-[Query optimisation](../polars-api-reference.md#query-optimisation).
+[Query optimization](../polars-api-reference.md#query-optimization).
 
 The declared `LazyFrame` schema has no quantile columns, which matches the Python API
 (quantiles cannot be requested from Python).
@@ -166,7 +166,7 @@ falling back to the stream object if Polars is missing.
 call the shared core helpers. The grid-neutral forms take `grid="h3"` by default:
 `lonlat_to_cell(lon, lat, resolution, grid)`, `cell_to_string`, `string_to_cell`,
 `cell_is_valid`, `cell_to_lat`, `cell_to_lng`, `cell_resolution`, `cell_to_parent`,
-`cell_to_wkb` and `polygon_to_cells(wkb, resolution, containment, grid)` (behaviour on invalid input is listed in the
+`cell_to_wkb` and `polygon_to_cells(wkb, resolution, containment, grid)` (behavior on invalid input is listed in the
 [overview](README.md#scalar-helpers); containment modes are described in the
 [Polars API reference](../polars-api-reference.md#h3_polygon_to_cells)). `h3_to_wkb` returns a
 `MULTIPOLYGON` for cells crossing the antimeridian and a polar-cap polygon for the pole
@@ -560,7 +560,7 @@ capsule does not leak the scan.
 custom hook ([`hatch_build.py`](../../crates/dggs-stream-python/hatch_build.py)) that:
 
 1. Runs `cargo build --release --locked -p dggs-stream-python -p dggs-stream-cli` against the
-   workspace two directories up (override with `DGGS_STREAM_WORKSPACE`), honouring
+   workspace two directories up (override with `DGGS_STREAM_WORKSPACE`), honoring
    `CARGO_BUILD_TARGET` or a single-arch macOS `ARCHFLAGS`.
 2. Places `libdggs_stream_python.{so,dylib}` / `dggs_stream_python.dll` inside the `dggs_stream`
    package and `dggs-stream-cli` in the wheel's scripts directory (so it lands on `PATH`).

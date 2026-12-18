@@ -93,7 +93,7 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 **New work:**
 * **Eviction by scanline, not latitude.** An orbit runs north, crosses near a pole and comes back south, so latitude is not monotone across a granule. Either split each granule into monotone segments at the turning latitude, or key cells by scanline block, the way Lesson 29 keys Albers cells by row.
-* **Footprints.** Sentinel-5P pixels are several kilometres across and come with corner coordinates; each pixel should be assigned by its footprint polygon, as `overlay` already does for regular pixels.
+* **Footprints.** Sentinel-5P pixels are several kilometers across and come with corner coordinates; each pixel should be assigned by its footprint polygon, as `overlay` already does for regular pixels.
 * **Overlap.** MODIS/VIIRS bow-tie overlap and the overlap between orbits go through the existing `OverlapRule`.
 * **Quality masks.** A quality filter, such as Sentinel-5P's `qa_value` threshold, must be a first-class parameter.
 * **Composites.** Daily or monthly means per cell across orbits depend on the time-binned accumulators from the climate cubes.
@@ -102,14 +102,14 @@ Still to do: compaction and partitioned output for points, and the **scanline** 
 
 Directions that are not new sources, roughly in order of reach per unit of work:
 
-* **Engine parity.** Transfer modes and histograms in PostgreSQL (it still assigns pixels by centre only); ground-area scans in SedonaDB; partitioned weighted overlay finalised per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment outside Python; the line and polygon functions in DuckDB and SedonaDB.
+* **Engine parity.** Transfer modes and histograms in PostgreSQL (it still assigns pixels by center only); ground-area scans in SedonaDB; partitioned weighted overlay finalized per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment outside Python; the line and polygon functions in DuckDB and SedonaDB.
 * **Distribution.** Wheels on PyPI and the extension in DuckDB's community repository, so the first run needs no build. CI already builds the wheels and runs the community-extension build (`make release`); neither is published yet.
 * **More codecs in pure Rust.** LERC (Esri elevation services), WebP and JPEG 2000 are the formats users most often have to convert with `gdal_translate` first.
 * **Collections, not just files.** Scan a STAC search result as one mosaic per date, so the time-binned accumulators above serve Sentinel-2 and Landsat stacks as well as climate cubes; change detection then becomes a join of two cell tables.
 * **Cells back to rasters.** The inverse transfer: write a cell table (or a join of several) to a COG at a chosen pixel size, so results reach tools that only read rasters.
 * **Interoperable cell outputs.** Write [xdggs](https://github.com/xarray-contrib/xdggs)-compatible Zarr for xarray users, and serve cell tables through the OGC API – DGGS so other clients can request zones and data by cell.
 * **Incremental PMTiles.** Rewrite only the tiles whose cells changed when a stream's window closes, so a live layer stays a single static file.
-* **Cell neighbourhoods.** Focal statistics on cell tables (k-ring smoothing, hot spots), which are cheap once the cells exist and are what many analyses do next.
+* **Cell neighborhoods.** Focal statistics on cell tables (k-ring smoothing, hot spots), which are cheap once the cells exist and are what many analyzes do next.
 
 ## Suggested Order
 

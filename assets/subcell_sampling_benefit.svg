@@ -59,7 +59,7 @@
 <text x="380.0" y="410.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">635.05</text>
 <text x="440.0" y="410.0" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"></text>
 <rect x="40" y="421" width="14" height="4" fill="#fbbf24"/>
-<text x="62.0" y="430.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">bicubic</tspan>, centre only</text>
+<text x="62.0" y="430.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="start"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#fbbf24">bicubic</tspan>, center only</text>
 <text x="380.0" y="430.0" font-size="12" font-weight="600" fill="#f8fafc" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">650.00</text>
 <text x="440.0" y="430.0" font-size="12" font-weight="700" fill="#fbbf24" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">+15.0</text>
 <rect x="40" y="441" width="14" height="4" fill="#a78bfa"/>
@@ -112,7 +112,7 @@
 <text x="893.8" y="138.0" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#38bdf8">16point</tspan> (16 points)</text>
 <text x="893.8" y="308.9" font-size="12" font-weight="700" fill="#f8fafc" text-anchor="middle"><tspan fill="#34d399">forest 75%</tspan> · <tspan fill="#38bdf8">water 25%</tspan></text>
 <text x="775.0" y="332.9" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="middle">exact shares (overlay): forest 66% · water 34%</text>
-<text x="548.0" y="370.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Centre-only interpolation labels the whole cell with one class.</text>
+<text x="548.0" y="370.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Center-only interpolation labels the whole cell with one class.</text>
 <text x="548.0" y="387.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">Sub-cell samples estimate each class's share of the cell, and</text>
 <text x="548.0" y="404.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start">approach overlay's exact shares as the preset gets denser.</text>
 <text x="548.0" y="421.9" font-size="12" font-weight="500" fill="#94a3b8" text-anchor="start"></text>
@@ -125,5 +125,5 @@
 <rect x="35" y="575" width="11" height="11" fill="#f8fafc" fill-opacity="0.1" stroke="#475569" stroke-width="1"/>
 <text x="54.0" y="579.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">pixels: thin grey squares, checkered</text>
 <polygon class="cell" points="324.00,586.00 314.47,580.50 314.47,569.50 324.00,564.00 333.53,569.50 333.53,580.50" fill="none" stroke="#f8fafc"/>
-<text x="344.0" y="579.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (colour marks the cell or its role)</text>
+<text x="344.0" y="579.0" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="start">cells: thick outlines (color marks the cell or its role)</text>
 </svg>

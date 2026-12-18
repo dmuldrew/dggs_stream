@@ -102,7 +102,7 @@ class HazardLookup:
     def context(self, lon, lat, acc) -> pa.Table:
         """
         `CONTEXT_COLUMNS` for each ping (arrays or sequences of equal length; `acc` is the
-        accuracy radius in metres, null for an exact position). A ping with a radius gets
+        accuracy radius in meters, null for an exact position). A ping with a radius gets
         each statistic weighted by its fraction in each cell. `coverage` is the fraction of
         the ping the hazard map covers; `high_hazard` is the share of that covered part in
         high hazard (so `high_hazard * coverage` is the share of the whole ping), and

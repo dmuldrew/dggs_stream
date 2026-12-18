@@ -26,11 +26,11 @@ pub(super) fn a5_fill_lon_span(grid: GridKind, south: f64, north: f64, resolutio
     let cos_lat = min_abs_lat.min(89.9).to_radians().cos().max(0.05);
     let cap_lon_span = (max_cap_diam_m / (EARTH_RADIUS_M * cos_lat)).to_degrees();
     // No floor: a floor wider than the budget lets the fill guard reject strips
-    // that would fit once sliced finely enough (metre-scale pixels at fine resolutions).
+    // that would fit once sliced finely enough (meter-scale pixels at fine resolutions).
     cap_lon_span.clamp(MIN_A5_FILL_SPAN, MAX_A5_FILL_LON_SPAN)
 }
 
-/// Diameter (metres) of the largest spherical cap whose cell estimate stays inside the
+/// Diameter (meters) of the largest spherical cap whose cell estimate stays inside the
 /// A5 fill budget, with a safety factor.
 fn a5_max_cap_diameter_m(grid: GridKind, resolution: u8) -> f64 {
     let budget_cells = (POLYGON_TO_CELLS_MAX_CELLS / 4) as f64;
@@ -725,7 +725,7 @@ fn fill_rect_task(
     };
     match fill_result {
         Ok(()) => {
-            // A cell that holds the whole rectangle has neither its centre nor an edge
+            // A cell that holds the whole rectangle has neither its center nor an edge
             // crossing in it, so the fill can miss it; the rectangle's corners are in it.
             if mode == ContainmentMode::Covers {
                 for (lon, lat) in [(w, s), (e, s), (e, n), (w, n)] {
@@ -1333,7 +1333,7 @@ pub(super) fn project_cell_polygons_with_hint(
     }
     // A pole vertex has been expanded into a longitude cap. `trace` keeps the sides
     // touching the pole straight and traces the rest, so a polar cell follows the
-    // same curve as its neighbour along a shared side.
+    // same curve as its neighbor along a shared side.
     let mut traced;
     let ring = if corners_always_suffice || edges::corners_suffice(grid, &ring[..n], tile) {
         &mut ring[..n]
@@ -1374,7 +1374,7 @@ pub(super) fn project_cell_polygons_with_hint(
             copies = 1;
         } else {
             // Anchor at the tile's longitude convention. On a single globe the
-            // ring and its immediate neighbours cover both possible seam pieces.
+            // ring and its immediate neighbors cover both possible seam pieces.
             let centre_shift = (((west + east) * 0.5 - first) / 360.0).round() * 360.0;
             copies = 0;
             for shift in [centre_shift - 360.0, centre_shift, centre_shift + 360.0] {

@@ -23,7 +23,7 @@ Pixel coordinate handling, mosaic overlap rules, and the GeoParquet exporter are
 
 ## 1. Southernmost Scan-Line Horizon Eviction
 
-![Left: north-up WGS84 scan moving south across chunks 0 to 7, with cells strictly north of the scan horizon (Lat_south > Lat_horizon) evicted in emerald, the one-cell frontier straddling the horizon retained in amber, and unread chunks below. Right: real EPSG:5070 CONUS Albers equal-area conic parallels curving across a horizontal raster row whose ends sit 3.0° further south than its 43.2°N centre; under a latitude rule east and west edge cells stay trapped for ~11,255 rows (at 30 m) and spill, whereas row-space eviction (eviction_space) seals every cell above the horizontal row horizon immediately.](../assets/horizon_eviction.svg)
+![Left: north-up WGS84 scan moving south across chunks 0 to 7, with cells strictly north of the scan horizon (Lat_south > Lat_horizon) evicted in emerald, the one-cell frontier straddling the horizon retained in amber, and unread chunks below. Right: real EPSG:5070 CONUS Albers equal-area conic parallels curving across a horizontal raster row whose ends sit 3.0° further south than its 43.2°N center; under a latitude rule east and west edge cells stay trapped for ~11,255 rows (at 30 m) and spill, whereas row-space eviction (eviction_space) seals every cell above the horizontal row horizon immediately.](../assets/horizon_eviction.svg)
 
 A cell is complete only when its certified south-latitude bound exceeds the
 maximum certified north-latitude bound of all remaining chunks. This supports
@@ -41,11 +41,11 @@ the inverse returns longitudes more than 180° from the central meridian and the
 projection would put those cells elsewhere), cells are therefore keyed
 by **raster row** instead (`multi_horizon::eviction_space`): a chunk's bound is its
 first row in the first tile's grid, and a cell's key is a certified upper bound of the
-rows its points project to. That bound is the projected centre's row plus the cell's
+rows its points project to. That bound is the projected center's row plus the cell's
 bounding-cap radius × the ellipsoid's largest radius of curvature × the projection's
 largest principal scale on the cap's latitudes (Albers is equal-area, so
-`max(k, 1/k)`) × the row gradient, plus a margin of one row and one metre. Cells within
-5° of a pole or near the projection's cut keep the never-evict-early behaviour. Tilers
+`max(k, 1/k)`) × the row gradient, plus a margin of one row and one meter. Cells within
+5° of a pole or near the projection's cut keep the never-evict-early behavior. Tilers
 and compaction still need a latitude bound, so each horizon map also counts held cells
 by an upper bound of their southern latitude, and the published horizon covers both
 the remaining chunks and the held cells. Other CRSs and mixed-CRS mosaics keep the
@@ -171,7 +171,7 @@ longitude additions, so changing run lengths cannot alter pixel coordinates.
 
 ### Multi-File Raster Mosaics & Voronoi Cutline Partitioning
 
-![Three panels over the same two overlapping GeoTIFF tiles (Tile A and Tile B, sharing 24 overlap pixels). Left (cutline, default): the perpendicular Voronoi bisector equidistant from both tile centres splits the 24 overlap pixels evenly (12 to A, 12 to B) with zero double-counting. Middle (first): Tile A takes all 24 overlap pixels by file-list order and Tile B's overlap pixels are skipped. Right (average): both tiles contribute all 24 overlap pixels to a running average. A bottom note highlights PrefetchedMosaicReader interleaving chunks from all tiles North to South to preserve horizon eviction.](../assets/mosaic_overlap_rules.svg)
+![Three panels over the same two overlapping GeoTIFF tiles (Tile A and Tile B, sharing 24 overlap pixels). Left (cutline, default): the perpendicular Voronoi bisector equidistant from both tile centers splits the 24 overlap pixels evenly (12 to A, 12 to B) with zero double-counting. Middle (first): Tile A takes all 24 overlap pixels by file-list order and Tile B's overlap pixels are skipped. Right (average): both tiles contribute all 24 overlap pixels to a running average. A bottom note highlights PrefetchedMosaicReader interleaving chunks from all tiles North to South to preserve horizon eviction.](../assets/mosaic_overlap_rules.svg)
 
 Large geospatial datasets are frequently distributed across tiled collections of adjacent or overlapping GeoTIFF files (e.g., Sentinel-2 granules, national DEM tiles, LANDFIRE map zones):
 - **Unified Stream Ingestion**: `raster_to_cells` (and the per-grid `{grid}_raster_{continuous,categorical}_aggregate` shorthands) accept glob patterns (e.g. `'tiles/*.tif'`), comma-delimited file lists, or GDAL VRT XML files.
