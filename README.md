@@ -81,7 +81,12 @@ are in the [Glossary](docs/glossary.md).
 
 - [Motivation & Project Goals](#motivation--project-goals) · [Choosing a grid](#choosing-a-grid) · [How It Works](#how-it-works)
 - [Engines](#engines) · [Quick Start](#quick-start) · [Beyond Rasters](#beyond-rasters)
-- [Troubleshooting](#troubleshooting--common-pitfalls) · [Building from Source](#building-from-source) · [Deep Dives](#-deep-dives) · [Future Directions](#future-directions)
+- [Troubleshooting](#troubleshooting--common-pitfalls) · [Building from Source](#building-from-source) · [Future Directions](#future-directions)
+- [Deep Dives](#-deep-dives), the guides for every engine, in four groups:
+  - [Start here](#start-here): Getting Started, Worked Examples and the Glossary
+  - [Using it](#using-it): grids, scan options and transfer modes, projections, raster formats, PMTiles web maps and stream processing
+  - [Reference](#reference): the SQL and Polars API references and the engines overview
+  - [How it works inside](#how-it-works-inside): architecture, benchmarks, design history, future directions and tests
 
 GitHub's outline button, at the top right of this file, lists every heading.
 
@@ -781,7 +786,7 @@ extension, the test suites and the benchmarks.
 Guides that apply to every engine, grouped by what you're doing. Each engine's own page is
 listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/glossary.md).
 
-**Start here**
+### Start here
 
 | Document | What It Covers |
 | :--- | :--- |
@@ -789,7 +794,7 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 | [Worked Examples](docs/worked-examples.md) | One question per engine and grid: A5 wetland totals, H3 flood exposure, S2 snowpack roll-ups, HEALPix latitude bands |
 | [Glossary](docs/glossary.md) | The terms the docs use, from cells and resolutions to transfer modes, partial states and PMTiles |
 
-**Using it**
+### Using it
 
 | Document | What It Covers |
 | :--- | :--- |
@@ -802,7 +807,7 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 | [PMTiles & Multi-Resolution](docs/pmtiles.md) | Multi-resolution pyramids, zoom mapping, zero-server web maps |
 | [Stream Processors](docs/stream-processors.md) | Points from Kafka or Flink onto cells per event-time window: plain cells, accuracy spread, partial states for quantiles, enrichment from raster cell statistics, track interpolation between sparse pings, stay points, an exactly-once micro-batch consumer |
 
-**Reference**
+### Reference
 
 | Document | What It Covers |
 | :--- | :--- |
@@ -810,7 +815,7 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 | [Polars API Reference](docs/polars-api-reference.md) | The Python package: `scan_raster`, `read_raster`, Arrow streams, exporters, cell helpers |
 | [Engines Overview](docs/engines/README.md) | The feature table across engines, side-by-side examples and the parity tests |
 
-**How it works inside**
+### How it works inside
 
 | Document | What It Covers |
 | :--- | :--- |
