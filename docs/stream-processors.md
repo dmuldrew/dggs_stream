@@ -695,6 +695,70 @@ The tests cover a crash mid-batch followed by a replay from older offsets, diffe
 boundaries and partition interleavings (with late records), and quarantined records. In
 each case the result must equal a batch run over the window's points.
 
+## Windowing Inside DuckDB with Triggers (DuckDB 2.0)
+
+When the feed already lands in a DuckDB database, DuckDB 2.0's triggers can do the
+windowing in the database, with no consumer process holding state.
+[`duckdb_triggers.py`](../examples/streaming/duckdb_triggers.py) chains statement-level
+triggers that run inside the transaction of every insert into `pings`:
+
+```text
+pings ─fold_pings─▶ cell_minutes ─advance_clock─▶ stream_clock ─close_windows─▶ closed_windows
+  └─live_counts─▶ cell_live                                    prune_state, prune_live ◀─┘
+```
+
+```sql
+CREATE TRIGGER fold_pings AFTER INSERT ON pings
+REFERENCING NEW TABLE AS batch FOR EACH STATEMENT
+INSERT INTO cell_minutes
+SELECT u.s.cell, time_bucket(INTERVAL 1 MINUTE, ts), point_partial(speed, u.s.fraction)
+FROM batch, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+WHERE time_bucket(INTERVAL 5 MINUTE, ts) >= (SELECT closed_through FROM stream_clock)
+GROUP BY ALL;
+```
+
+`batch` holds every row that one `INSERT` or `con.append` added, so a trigger handles a whole
+micro-batch at once. The watermark lives in a one-row `stream_clock` table: `advance_clock`
+fires after every fold, also one that added no state, and sets it from the latest event
+time of all stored pings (those without a usable position included) minus the allowed
+lateness. `close_windows` fires on that update and closes every 5-minute window between the
+old and the new watermark: it merges the window's minute states with `h3_merge_partials`
+into one row per cell of `closed_windows`. Windows close in order and once each, so
+`closed_windows` is an outbox that consumers read by sequence number. The pruning triggers
+then delete closed windows' state, so the state stays bounded.
+
+Keeping the watermark in its own table, not deriving it from the outbox or the cell states,
+matters: a window can close with no rows after a gap in the feed, and a ping without a
+position still moves event time. Either way a delayed ping must not reopen the window.
+
+The insert and everything the triggers derive from it commit together: a rolled-back insert
+leaves no partial states, clock movement, closed windows or pruning behind. The test checks
+each closed window against `points_to_cells` over the pings that arrived before it closed,
+with pings lacking a position or speed in the feed, and covers a gap followed by a delayed
+ping.
+
+The limits are DuckDB 2.0's own (checked on 2.0.1):
+
+- **No timers.** A window closes only when a later insert moves the watermark, and the
+  last window of a feed that stops stays open.
+- **No push.** Consumers poll the outbox. A Python function called from a row trigger does
+  run on every row, but its side effect survives a rollback, so it is not exactly-once.
+- **One statement per trigger body.** There are no `BEFORE`, `WHEN` or `FOR EACH ROW`
+  `UPDATE` triggers, and a table cannot have both row and statement triggers. A trigger
+  with `REFERENCING NEW TABLE` cannot use `INSERT ... ON CONFLICT DO UPDATE`: the
+  `CREATE TRIGGER` succeeds, then every insert into the table fails. Use `MERGE INTO` for
+  running totals, as `live_counts` does.
+- **Late data.** A ping for a window that has already closed is stored but adds no state and
+  is not emitted. The example counts such pings.
+- **Trigger order on one table is not documented.** When one step must see another's
+  result, chain the triggers through tables, as the clock does.
+- **One writer.** DuckDB has one writer process, so this suits one feed per database, not
+  the scale-out of the next section.
+
+The extension needs the build against the v1.5.6 C API that DuckDB 2.0 loads
+(`cargo build --release -p dggs_stream --lib --features duckdb-api-v1_5_6`, then
+`package_extension --duckdb-version v1.5.6`).
+
 ## Scaling Out Without Flink: Partitioned Workers and a Sharded Merge Tier
 
 `kafka_microbatch.py` writes one topic's partitions into one SQLite database, which bounds
