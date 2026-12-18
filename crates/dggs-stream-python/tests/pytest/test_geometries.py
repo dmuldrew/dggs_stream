@@ -397,3 +397,17 @@ def test_sort_checks_covering_ownership_in_every_input(tmp_path):
     with pytest.raises(ValueError, match="bbox_column"):
         dggs_stream.sort_geometries([first, second], destination)
     assert not destination.exists()
+
+
+def test_sort_accepts_covering_owned_by_a_later_input(tmp_path):
+    # The unified schema carries the first file's metadata; a covering that only a later
+    # file owns is checked against that file, not rejected.
+    first, second = tmp_path / "first.parquet", tmp_path / "second.parquet"
+    pq.write_table(pa.table({"geometry": [_rect_wkb(0, 10, 1, 11)]}), first)
+    dggs_stream.sort_geometries(pa.table({"geometry": [_rect_wkb(0, 60, 1, 61)]}), second)
+    destination = tmp_path / "combined.parquet"
+    info = dggs_stream.sort_geometries([first, second], destination)
+    assert info["rows"] == 2
+    result = pq.read_table(destination)
+    assert [row["ymax"] for row in result["bbox"].to_pylist()] == [61, 11]
+    assert dggs_stream.parquet_geometry_order(destination) == "north_to_south"
