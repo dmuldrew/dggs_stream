@@ -3,7 +3,7 @@
 use std::ffi::c_char;
 
 use dggs_stream_core::error::DggsStreamError;
-use dggs_stream_core::stays::{find_stays, StayParams, Times};
+use dggs_stream_core::stays::{find_stays, stay_centers, StayParams, Times};
 
 /// C-ABI: find the stays of `n` fixes laid out track after track (see
 /// `dggs_stream_core::stays::find_stays`). Times are `time_int` if it is non-null, else
@@ -120,10 +120,123 @@ pub unsafe extern "C" fn dggs_stream_py_stays(
     }
 }
 
+/// C-ABI: the center of each of `n_stays` inclusive row ranges `first[k]..=last[k]` of the
+/// `n` fixes `lon`/`lat` (see `dggs_stream_core::stays::stay_centers`), written to
+/// `out_lon[k]` and `out_lat[k]`. Returns `n_stays`, or `-1` with `out_err` set on invalid
+/// input.
+///
+/// # Safety
+/// `lon` and `lat` must point to `n` readable values, `first` and `last` to `n_stays`, and
+/// `out_lon` and `out_lat` to `n_stays` writable values (each may be null when its count is
+/// zero); `out_err` must be null or a writable `char **`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn dggs_stream_py_stay_centers(
+    n: usize,
+    lon: *const f64,
+    lat: *const f64,
+    n_stays: usize,
+    first: *const u64,
+    last: *const u64,
+    out_lon: *mut f64,
+    out_lat: *mut f64,
+    out_err: *mut *mut c_char,
+) -> i64 {
+    // SAFETY: every non-null pointer covers its count of values and `out_err` is null or a
+    // writable `char **` (caller contract); empty input reads nothing.
+    unsafe {
+        crate::ffi::ffi_call("stay_centers", out_err, || {
+            if (n > 0 && (lon.is_null() || lat.is_null()))
+                || (n_stays > 0
+                    && (first.is_null()
+                        || last.is_null()
+                        || out_lon.is_null()
+                        || out_lat.is_null()))
+            {
+                return Err(DggsStreamError::InvalidParameter(
+                    "stay_centers: a pointer is NULL".into(),
+                ));
+            }
+            if n_stays == 0 {
+                return Ok(0);
+            }
+            let (lon, lat) = if n == 0 {
+                (&[][..], &[][..])
+            } else {
+                (
+                    std::slice::from_raw_parts(lon, n),
+                    std::slice::from_raw_parts(lat, n),
+                )
+            };
+            let first = std::slice::from_raw_parts(first, n_stays);
+            let last = std::slice::from_raw_parts(last, n_stays);
+            let ranges: Vec<(usize, usize)> = first
+                .iter()
+                .zip(last)
+                .map(|(&a, &b)| (a as usize, b as usize))
+                .collect();
+            let centers = stay_centers(lon, lat, &ranges)?;
+            for (k, (c_lon, c_lat)) in centers.into_iter().enumerate() {
+                *out_lon.add(k) = c_lon;
+                *out_lat.add(k) = c_lat;
+            }
+            Ok(n_stays as i64)
+        })
+        .unwrap_or(-1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ptr;
+
+    #[test]
+    fn stay_centers_ffi_writes_centers_and_rejects_bad_ranges() {
+        let lon = [10.0, 10.0, 20.0];
+        let lat = [0.0, 0.0, 5.0];
+        let (first, last) = ([0u64, 2], [1u64, 2]);
+        let (mut c_lon, mut c_lat) = ([0.0; 2], [0.0; 2]);
+        let mut err: *mut c_char = ptr::null_mut();
+        // SAFETY: every pointer covers its count; `&mut err` is valid.
+        let rc = unsafe {
+            dggs_stream_py_stay_centers(
+                3,
+                lon.as_ptr(),
+                lat.as_ptr(),
+                2,
+                first.as_ptr(),
+                last.as_ptr(),
+                c_lon.as_mut_ptr(),
+                c_lat.as_mut_ptr(),
+                &mut err,
+            )
+        };
+        assert_eq!(rc, 2);
+        assert!(err.is_null());
+        assert!((c_lon[0] - 10.0).abs() < 1e-12 && c_lat[0].abs() < 1e-12);
+        assert!((c_lon[1] - 20.0).abs() < 1e-12 && (c_lat[1] - 5.0).abs() < 1e-12);
+
+        let bad = [3u64];
+        // SAFETY: as above; the range is rejected before anything is written.
+        let rc = unsafe {
+            dggs_stream_py_stay_centers(
+                3,
+                lon.as_ptr(),
+                lat.as_ptr(),
+                1,
+                first.as_ptr(),
+                bad.as_ptr(),
+                c_lon.as_mut_ptr(),
+                c_lat.as_mut_ptr(),
+                &mut err,
+            )
+        };
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        // SAFETY: `err` was allocated by `dggs_stream_py_stay_centers` and is freed once.
+        unsafe { crate::dggs_stream_py_free_string(err) };
+    }
 
     #[test]
     fn null_pointer_safety_in_stays_ffi() {

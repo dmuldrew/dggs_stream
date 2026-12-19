@@ -110,6 +110,16 @@ def test_centres_are_the_mean_position():
         assert all(haversine(inside[0][1], inside[0][2], p[1], p[2]) <= 40.0 for p in inside)
 
 
+def test_centres_do_not_depend_on_the_other_tracks():
+    # Bit for bit: a stay's center is summed from its own fixes in a fixed order (#408).
+    rows = walks()
+    whole = stay_points(table(rows), 40.0, 90, track="device")
+    for d in sorted({r[0] for r in rows}):
+        alone = stay_points(table([r for r in rows if r[0] == d]), 40.0, 90, track="device")
+        mask = pa.compute.equal(whole["device"], d)
+        assert alone.equals(whole.filter(mask)), d
+
+
 def test_pending_fixes_add_up_to_one_call():
     rows = sorted(walks(), key=lambda r: r[1])  # arrival order
     whole = stay_points(table(rows), 40.0, 90, track="device", max_gap=40)

@@ -160,17 +160,39 @@ def stay_points(
     # Centers: the normalized sum of the fixes' unit vectors (falling back to the first
     # fix when they cancel out, which a radius under a quarter of the globe rules out).
     # Each stay's own fixes are summed, so a center does not depend on what else the call
-    # holds (stays are disjoint, so this reads each fix at most once).
-    sizes = last - first + 1
-    offsets = np.cumsum(sizes) - sizes
-    members = np.repeat(first - offsets, sizes) + np.arange(int(sizes.sum()))
-    v = _unit_vectors(x[members], y[members])
-    centre = np.add.reduceat(v, offsets, axis=0) if count else np.empty((0, 3))
-    norm = np.linalg.norm(centre, axis=1)
-    small = norm < 1e-12
-    centre = np.where(small[:, None], v[offsets], centre / np.where(small, 1.0, norm)[:, None])
-    c_lon = np.degrees(np.arctan2(centre[:, 1], centre[:, 0]))
-    c_lat = np.degrees(np.arctan2(centre[:, 2], np.hypot(centre[:, 0], centre[:, 1])))
+    # holds. The native library sums them in a fixed order with scalar math, so the center
+    # is the same to the last bit in every process and wherever the stay sits in the input;
+    # NumPy's vectorized sin/cos can round elements differently with the array's alignment.
+    if count and hasattr(lib, "dggs_stream_py_stay_centers"):
+        c_lon, c_lat = np.empty(count, np.float64), np.empty(count, np.float64)
+        stay_first = np.ascontiguousarray(out_first[:count])
+        stay_last = np.ascontiguousarray(out_last[:count])
+        written = lib.dggs_stream_py_stay_centers(
+            n,
+            x.ctypes.data_as(f64p),
+            y.ctypes.data_as(f64p),
+            count,
+            stay_first.ctypes.data_as(u64p),
+            stay_last.ctypes.data_as(u64p),
+            c_lon.ctypes.data_as(f64p),
+            c_lat.ctypes.data_as(f64p),
+            ctypes.byref(err),
+        )
+        _raise_if_err(err)
+        if written != count:
+            raise RuntimeError("stay_points failed to compute stay centers")
+    else:
+        # Older native libraries: the same sums in NumPy.
+        sizes = last - first + 1
+        offsets = np.cumsum(sizes) - sizes
+        members = np.repeat(first - offsets, sizes) + np.arange(int(sizes.sum()))
+        v = _unit_vectors(x[members], y[members])
+        centre = np.add.reduceat(v, offsets, axis=0) if count else np.empty((0, 3))
+        norm = np.linalg.norm(centre, axis=1)
+        small = norm < 1e-12
+        centre = np.where(small[:, None], v[offsets], centre / np.where(small, 1.0, norm)[:, None])
+        c_lon = np.degrees(np.arctan2(centre[:, 1], centre[:, 0]))
+        c_lat = np.degrees(np.arctan2(centre[:, 2], np.hypot(centre[:, 0], centre[:, 1])))
 
     rows = pa.array(first, pa.int64())
     times = fx.table.column(time)
