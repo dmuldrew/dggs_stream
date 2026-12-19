@@ -16,6 +16,13 @@
 //! finer rule, the first row (per column band) the tile's remaining blocks start at
 //! ([`TransferBlocks::completion`]), as [`RasterChunks`](crate::source::RasterChunks)
 //! offers its latitude bound next to a bound in the mosaic's own eviction space.
+//!
+//! The latitude bound spans every unread block, on every tile. For compaction the source
+//! also answers a spatial question ([`TransferBlocks::reaches`]): whether any unread block
+//! can still emit a cell inside a lon/lat box. Tiles side by side are read one after the
+//! other, so the bound stays at the next tile's northern edge while the first is read; the
+//! spatial test lets the first tile's incomplete groups be decomposed as its own blocks
+//! pass them.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -87,6 +94,8 @@ pub struct TransferBlocks {
     horizon: Vec<f64>,
     /// Blocks returned so far.
     pub(super) next: usize,
+    /// What each run of unread blocks on one tile can still reach, built on first use.
+    reach: Option<ReachIndex>,
     decode_workers: usize,
     fetch_workers: usize,
     prefetch_chunks: usize,
@@ -142,6 +151,7 @@ impl TransferBlocks {
             layout: None,
             horizon,
             next: 0,
+            reach: None,
             decode_workers: config.decode_workers,
             fetch_workers: config.fetch_workers,
             prefetch_chunks: config.prefetch_chunks,
@@ -200,6 +210,43 @@ impl TransferBlocks {
             self.layout = Some(BlockLayout::new(&self.blocks));
         }
         self.layout.as_ref().expect("built above")
+    }
+
+    /// Build the reach index, or rebuild it after a test edited `blocks`.
+    pub(super) fn prepare_reach(&mut self) {
+        if self
+            .reach
+            .as_ref()
+            .is_none_or(|r| r.blocks != self.blocks.len())
+        {
+            let overlay = matches!(self.mode, TransferMode::Overlay { .. });
+            self.reach = Some(ReachIndex::new(
+                &self.blocks,
+                self.grid,
+                self.coarsest_res,
+                overlay,
+            ));
+        }
+    }
+
+    /// The northernmost latitude a cell of the unread blocks of the current column band
+    /// (the blocks of the next block's tile with its columns) can reach; `-inf` once
+    /// exhausted.
+    /// Requires [`Self::prepare_reach`].
+    pub(super) fn current_run_bound(&self) -> f64 {
+        self.reach
+            .as_ref()
+            .map_or_else(|| self.unread_bound(), |r| r.current_bound(self.next))
+    }
+
+    /// Whether a cell of an unread block can lie in `area`: `Some` with the number of
+    /// blocks read after which to ask again (once a column band that reaches it has no
+    /// block left that does), `None` when no unread block can. Without the index (see [`Self::prepare_reach`]), a latitude test alone.
+    pub(super) fn reaches(&self, area: &ReachBox) -> Option<usize> {
+        match &self.reach {
+            Some(r) => r.reaches(area, self.next),
+            None => (area.south <= self.unread_bound()).then_some(self.next + 1),
+        }
     }
 
     /// Which sides of block `index` other blocks of its tile extend past.
@@ -364,4 +411,233 @@ impl ChunkSource for TransferBlocks {
     fn unread_bound(&self) -> f64 {
         self.horizon[self.next.min(self.blocks.len())]
     }
+}
+
+/// A conservative lon/lat box: `lon` is `None` for every longitude, else `(west, east)`
+/// with `west` in `[-180, 180)` and `west <= east < west + 360`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ReachBox {
+    pub south: f64,
+    pub north: f64,
+    pub lon: Option<(f64, f64)>,
+}
+
+/// Kilometers per degree of great-circle arc, rounded down: dividing a distance by it
+/// over-estimates the angle.
+const KM_PER_DEG_FLOOR: f64 = 111.0;
+
+impl ReachBox {
+    /// A box around everything within `radius_deg` of arc of `(lat, lon)`.
+    pub(super) fn around(lat: f64, lon: f64, radius_deg: f64) -> Self {
+        let south = (lat - radius_deg).max(-90.0);
+        let north = (lat + radius_deg).min(90.0);
+        let d_lon = radius_deg / cos_of(south, north);
+        Self {
+            south,
+            north,
+            lon: lon_interval(lon - d_lon, lon + d_lon, south, north),
+        }
+    }
+
+    /// Whether the boxes' longitude ranges meet (on any branch).
+    fn lon_overlaps(&self, other: &Self) -> bool {
+        match (self.lon, other.lon) {
+            (Some((w0, e0)), Some((w1, e1))) => [-360.0, 0.0, 360.0]
+                .iter()
+                .any(|shift| w0 <= e1 + shift && w1 + shift <= e0),
+            _ => true,
+        }
+    }
+}
+
+/// The cosine of the latitude farthest from the equator in `[south, north]`, kept away
+/// from zero near the poles.
+fn cos_of(south: f64, north: f64) -> f64 {
+    south.abs().max(north.abs()).min(89.9).to_radians().cos()
+}
+
+/// `(west, east)` normalized as in [`ReachBox`], or `None` when it spans every longitude
+/// (or the box touches a pole).
+fn lon_interval(west: f64, east: f64, south: f64, north: f64) -> Option<(f64, f64)> {
+    if !(west.is_finite() && east.is_finite())
+        || east - west >= 360.0
+        || south <= -89.9
+        || north >= 89.9
+    {
+        return None;
+    }
+    let shift = 360.0 * ((west + 180.0) / 360.0).floor();
+    Some((west - shift, east - shift))
+}
+
+/// The blocks of one column band of one tile: those sharing a tile and a column range.
+struct ReachRun {
+    /// The union of the blocks' boxes.
+    area: ReachBox,
+    /// The blocks' plan indices, ascending.
+    blocks: Vec<usize>,
+    /// `north[i]`: the northernmost latitude a cell of `blocks[i..]` reaches.
+    north: Vec<f64>,
+}
+
+impl ReachRun {
+    fn last(&self) -> usize {
+        *self.blocks.last().expect("a run has blocks")
+    }
+
+    /// The northernmost latitude a cell of the run's blocks from plan index `next` on
+    /// reaches.
+    fn unread_north(&self, next: usize) -> f64 {
+        let i = self.blocks.partition_point(|&b| b < next);
+        self.north.get(i).copied().unwrap_or(f64::NEG_INFINITY)
+    }
+}
+
+/// The column bands of a plan, and for each degree of longitude the bands whose boxes
+/// cover it.
+struct ReachIndex {
+    /// The number of planned blocks the index was built for.
+    blocks: usize,
+    runs: Vec<ReachRun>,
+    /// The run of each block, `u32::MAX` for a block without an extent.
+    run_of: Vec<u32>,
+    /// Run indices by degree of longitude (`floor(lon) + 180`), by ascending last block.
+    by_degree: Vec<Vec<u32>>,
+    /// Runs covering every longitude, by ascending last block.
+    everywhere: Vec<u32>,
+    /// Every run, by ascending last block.
+    all: Vec<u32>,
+}
+
+impl ReachIndex {
+    fn new(blocks: &[Block], grid: GridKind, coarsest_res: u8, overlay: bool) -> Self {
+        // A cell of a block lies within one cell diameter of the block's padded extent.
+        let margin = grid.spec().max_cell_diameter_km(coarsest_res) / KM_PER_DEG_FLOOR;
+        let block_box = |b: &Block| {
+            let ext = b.extent.as_ref()?;
+            let [west, south, east, north] = pad_block_extent(ext, grid, coarsest_res, overlay);
+            let (south, north) = ((south - margin).max(-90.0), (north + margin).min(90.0));
+            let full = west == -180.0 && east == 180.0;
+            let east = if east < west { east + 360.0 } else { east };
+            let d_lon = margin / cos_of(south, north);
+            Some(ReachBox {
+                south,
+                north,
+                lon: if full {
+                    None
+                } else {
+                    lon_interval(west - d_lon, east + d_lon, south, north)
+                },
+            })
+        };
+        let mut keys = std::collections::HashMap::new();
+        let mut runs: Vec<ReachRun> = Vec::new();
+        let mut run_of = vec![u32::MAX; blocks.len()];
+        let mut boxes = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let Some(area) = block_box(b) else {
+                continue;
+            };
+            let key = (b.tile, b.cols.start, b.cols.end);
+            let run = *keys.entry(key).or_insert_with(|| {
+                runs.push(ReachRun {
+                    area,
+                    blocks: Vec::new(),
+                    north: Vec::new(),
+                });
+                runs.len() as u32 - 1
+            });
+            let r = &mut runs[run as usize];
+            r.area = union(&r.area, &area);
+            r.blocks.push(i);
+            run_of[i] = run;
+            boxes.push((run, area.north));
+        }
+        for (run, north) in boxes {
+            runs[run as usize].north.push(north);
+        }
+        for r in &mut runs {
+            for i in (0..r.north.len().saturating_sub(1)).rev() {
+                r.north[i] = r.north[i].max(r.north[i + 1]);
+            }
+        }
+        let mut all: Vec<u32> = (0..runs.len() as u32).collect();
+        all.sort_by_key(|&i| runs[i as usize].last());
+        let mut by_degree = vec![Vec::new(); 360];
+        let mut everywhere = Vec::new();
+        for &i in &all {
+            match runs[i as usize].area.lon {
+                Some((w, e)) if e - w < 359.0 => {
+                    for degree in (w + 180.0).floor() as i64..=(e + 180.0).floor() as i64 {
+                        by_degree[degree.rem_euclid(360) as usize].push(i);
+                    }
+                }
+                _ => everywhere.push(i),
+            }
+        }
+        Self {
+            blocks: blocks.len(),
+            runs,
+            run_of,
+            by_degree,
+            everywhere,
+            all,
+        }
+    }
+
+    /// See [`TransferBlocks::current_run_bound`].
+    fn current_bound(&self, next: usize) -> f64 {
+        self.run_of
+            .get(next..)
+            .and_then(|rest| rest.iter().find(|&&r| r != u32::MAX))
+            .map_or(f64::NEG_INFINITY, |&r| {
+                self.runs[r as usize].unread_north(next)
+            })
+    }
+
+    /// See [`TransferBlocks::reaches`].
+    fn reaches(&self, area: &ReachBox, next: usize) -> Option<usize> {
+        let hit = |&i: &u32| {
+            let run = &self.runs[i as usize];
+            if run.unread_north(next) < area.south
+                || run.area.south > area.north
+                || !run.area.lon_overlaps(area)
+            {
+                return None;
+            }
+            // Ask again once the run's blocks still to come all lie south of the area.
+            let reaching = run.north.partition_point(|&n| n >= area.south);
+            Some(run.blocks[reaching - 1] + 1)
+        };
+        let unread = |list: &[u32]| {
+            let first = list.partition_point(|&i| self.runs[i as usize].last() < next);
+            list[first..].iter().find_map(hit)
+        };
+        if let Some(at) = unread(&self.everywhere) {
+            return Some(at);
+        }
+        match area.lon {
+            Some((w, e)) if e - w < 359.0 => {
+                let degrees = (w + 180.0).floor() as i64..=(e + 180.0).floor() as i64;
+                degrees
+                    .into_iter()
+                    .find_map(|d| unread(&self.by_degree[d.rem_euclid(360) as usize]))
+            }
+            _ => unread(&self.all),
+        }
+    }
+}
+
+/// A box holding both boxes.
+fn union(a: &ReachBox, b: &ReachBox) -> ReachBox {
+    let (south, north) = (a.south.min(b.south), a.north.max(b.north));
+    let lon = match (a.lon, b.lon) {
+        (Some((w0, e0)), Some((w1, e1))) => {
+            // Move b's range to the branch nearest a's before joining them.
+            let shift = 360.0 * (((w0 + e0) - (w1 + e1)) / 720.0).round();
+            lon_interval(w0.min(w1 + shift), e0.max(e1 + shift), south, north)
+        }
+        _ => None,
+    };
+    ReachBox { south, north, lon }
 }

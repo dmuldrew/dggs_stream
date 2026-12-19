@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
   daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
+  break up an incomplete sibling group once no unread block can reach it by position, not
+  only by latitude. Tiles side by side, and the column bands of one tile, no longer hold
+  each other's incomplete groups until the last of them is read; groups along a shared
+  edge still wait for the tile that completes them (#424).
 - **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
   library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
   the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
