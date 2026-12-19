@@ -241,12 +241,26 @@ impl TransferBlocks {
 
     /// Whether a cell of an unread block can lie in `area`: `Some` with the number of
     /// blocks read after which to ask again (once a column band that reaches it has no
-    /// block left that does), `None` when no unread block can. Without the index (see [`Self::prepare_reach`]), a latitude test alone.
+    /// block left that does), `None` when no unread block can. Without the index (see
+    /// [`Self::prepare_reach`]), a latitude test alone.
     pub(super) fn reaches(&self, area: &ReachBox) -> Option<usize> {
+        // No unread block reaches north of the global horizon: skip the index, which
+        // would otherwise test every unread run of a mosaic read north to south.
+        if area.south > self.unread_bound() {
+            return None;
+        }
         match &self.reach {
             Some(r) => r.reaches(area, self.next),
             None => (area.south <= self.unread_bound()).then_some(self.next + 1),
         }
+    }
+
+    /// The runs [`Self::reaches`] has tested in its index.
+    #[cfg(test)]
+    pub(super) fn reach_runs_tested(&self) -> usize {
+        self.reach
+            .as_ref()
+            .map_or(0, |r| r.tested.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Which sides of block `index` other blocks of its tile extend past.
@@ -493,6 +507,42 @@ impl ReachRun {
     }
 }
 
+/// Runs by ascending last block, with how far north each run and the runs after it reach:
+/// a search for runs reaching a latitude stops at the first position past which none
+/// does, so the unread tiles south of a group are not each tested.
+#[derive(Default)]
+struct RunList {
+    runs: Vec<u32>,
+    /// `north[k]`: the northernmost latitude a cell of `runs[k..]` reaches.
+    north: Vec<f64>,
+}
+
+impl RunList {
+    fn new(order: Vec<u32>, runs: &[ReachRun]) -> Self {
+        let mut north: Vec<f64> = order.iter().map(|&i| runs[i as usize].north[0]).collect();
+        for k in (0..north.len().saturating_sub(1)).rev() {
+            north[k] = north[k].max(north[k + 1]);
+        }
+        Self { runs: order, north }
+    }
+
+    /// The first run in the list, among those not finished before plan index `next` and
+    /// short of the position past which none reaches `south`, for which `hit` answers.
+    fn find_unread(
+        &self,
+        runs: &[ReachRun],
+        next: usize,
+        south: f64,
+        hit: impl FnMut(&u32) -> Option<usize>,
+    ) -> Option<usize> {
+        let first = self
+            .runs
+            .partition_point(|&i| runs[i as usize].last() < next);
+        let end = first + self.north[first..].partition_point(|&n| n >= south);
+        self.runs[first..end].iter().find_map(hit)
+    }
+}
+
 /// The column bands of a plan, and for each degree of longitude the bands whose boxes
 /// cover it.
 struct ReachIndex {
@@ -502,11 +552,14 @@ struct ReachIndex {
     /// The run of each block, `u32::MAX` for a block without an extent.
     run_of: Vec<u32>,
     /// Run indices by degree of longitude (`floor(lon) + 180`), by ascending last block.
-    by_degree: Vec<Vec<u32>>,
+    by_degree: Vec<RunList>,
     /// Runs covering every longitude, by ascending last block.
-    everywhere: Vec<u32>,
+    everywhere: RunList,
     /// Every run, by ascending last block.
-    all: Vec<u32>,
+    all: RunList,
+    /// The runs [`Self::reaches`] has tested, for tests of how much it searches.
+    #[cfg(test)]
+    tested: std::sync::atomic::AtomicUsize,
 }
 
 impl ReachIndex {
@@ -575,6 +628,12 @@ impl ReachIndex {
                 _ => everywhere.push(i),
             }
         }
+        let by_degree = by_degree
+            .into_iter()
+            .map(|list| RunList::new(list, &runs))
+            .collect();
+        let everywhere = RunList::new(everywhere, &runs);
+        let all = RunList::new(all, &runs);
         Self {
             blocks: blocks.len(),
             runs,
@@ -582,6 +641,8 @@ impl ReachIndex {
             by_degree,
             everywhere,
             all,
+            #[cfg(test)]
+            tested: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -598,6 +659,9 @@ impl ReachIndex {
     /// See [`TransferBlocks::reaches`].
     fn reaches(&self, area: &ReachBox, next: usize) -> Option<usize> {
         let hit = |&i: &u32| {
+            #[cfg(test)]
+            self.tested
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let run = &self.runs[i as usize];
             if run.unread_north(next) < area.south
                 || run.area.south > area.north
@@ -609,10 +673,7 @@ impl ReachIndex {
             let reaching = run.north.partition_point(|&n| n >= area.south);
             Some(run.blocks[reaching - 1] + 1)
         };
-        let unread = |list: &[u32]| {
-            let first = list.partition_point(|&i| self.runs[i as usize].last() < next);
-            list[first..].iter().find_map(hit)
-        };
+        let unread = |list: &RunList| list.find_unread(&self.runs, next, area.south, hit);
         if let Some(at) = unread(&self.everywhere) {
             return Some(at);
         }

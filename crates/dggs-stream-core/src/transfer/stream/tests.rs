@@ -3172,3 +3172,71 @@ fn a_failed_block_is_not_read_again() {
         .to_string();
     assert_eq!(stream.source().returned(), 2, "{err}");
 }
+
+/// Tiles stacked north to south: a group the global latitude horizon has passed is
+/// released without searching the unread tiles south of it, so the reach search stays
+/// linear in the number of tiles (#424 review). Nothing is lost or duplicated.
+#[test]
+fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
+    let (width, height, tile_dim) = (64u32, 64u32, 16u32);
+    let tile_lat = 0.002 * f64::from(height);
+    let tested = |tiles: usize| {
+        let files: Vec<_> = (0..tiles)
+            .map(|t| {
+                tiled_f32_geotiff(
+                    width,
+                    height,
+                    tile_dim,
+                    (-122.5, 37.85 - tile_lat * t as f64),
+                    |r, c| ((r * 3 + c * 7 + t as u32) % 11) as f32,
+                )
+            })
+            .collect();
+        let paths: Vec<_> = files.iter().map(|f| f.path().to_owned()).collect();
+        let mosaic = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
+        let grid = GridKind::H3;
+        let fine = (0..=grid.max_resolution())
+            .find(|&r| grid.spec().max_cell_diameter_km(r) <= 0.8)
+            .unwrap();
+        let mut cfg = MultiResolutionConfig::new(vec![fine]);
+        cfg.grid = grid;
+        cfg.transfer = TransferMode::OVERLAY;
+        cfg.decode_budget_bytes = 4 * (tile_dim * tile_dim * 4) as usize;
+        let mut plain = cfg.clone();
+        cfg.compact_children = true;
+        let count = |cfg: &MultiResolutionConfig| {
+            let mut s = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
+            let mut covered = 0usize;
+            let mut seen = std::collections::HashSet::new();
+            let mut children = Vec::new();
+            loop {
+                s.compact_finished();
+                while let Some((res, id, _)) = s.pop_ready() {
+                    assert!(seen.insert((res, id)), "duplicate {id:x}");
+                    if res == fine {
+                        covered += 1;
+                    } else {
+                        grid.children_into(id, fine, &mut children);
+                        covered += children.len();
+                    }
+                }
+                if s.source.is_exhausted() {
+                    break;
+                }
+                s.process_next().unwrap();
+            }
+            (covered, s.source.reach_runs_tested())
+        };
+        plain.compact_children = false;
+        let (want, _) = count(&plain);
+        let (got, tested) = count(&cfg);
+        assert_eq!(got, want, "{tiles} tiles");
+        tested
+    };
+    let (few, many) = (tested(4), tested(16));
+    // Four times the tiles, about four times the runs tested (not sixteen).
+    assert!(
+        many <= 5 * few,
+        "{few} runs tested for 4 tiles, {many} for 16"
+    );
+}
