@@ -4,8 +4,9 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+  # Every base branch: a pull request stacked on another pull request's branch is
+  # tested from its first push, not only once its base becomes main (#372).
   pull_request:
-    branches: [ main ]
     # `labeled` lets the `run-full-ci` label start a full cross-OS run on a PR.
     types: [ opened, synchronize, reopened, labeled ]
 

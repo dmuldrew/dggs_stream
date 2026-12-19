@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so clients that open on the header center without fitting start on the data's cells
   rather than overview parents (#373). The viewer's browser test gains an archive across
   the antimeridian, whose wrapped `data_bounds` must open on the data.
+- **CI on stacked pull requests.** The CI and Coverage workflows now run on pull requests
+  to any base branch, so a pull request based on another pull request's branch is tested
+  from its first push (#372).
 - **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
   library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
   the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
