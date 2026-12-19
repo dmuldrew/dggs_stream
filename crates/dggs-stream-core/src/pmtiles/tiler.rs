@@ -827,6 +827,10 @@ impl PmtilesTiler {
         if let Some(b) = data_bbox {
             let (lon, lat) = bbox_center(b);
             writer.set_center(lon, lat);
+            // Open on the requested cells, not the coarser overview parents.
+            if let Some(&zoom) = served_zooms_for_grid_res(grid, min_res, min_res).first() {
+                writer.set_center_zoom(zoom);
+            }
         }
 
         writer.finish(output_path)?;

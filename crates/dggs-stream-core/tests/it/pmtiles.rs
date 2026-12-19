@@ -2086,6 +2086,40 @@ fn preindexed_export_reports_capped_cells_in_sparse_bands() {
     assert_eq!(metadata["cells_over_tile_cap"], 1);
 }
 
+/// A raster across the antimeridian: `data_bounds` wraps (`west > east`) around the
+/// cells' few hundredths of a degree on either side of 180°, rather than spanning the
+/// globe, and the header center lies on the data, at the zoom of its cells (#373).
+#[test]
+fn data_bounds_wrap_across_the_antimeridian() {
+    let (origin_lon, origin_lat, pixel, size) = (179.95, -16.70, 0.0004, 256u32);
+    let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(size, size)
+        .origin(origin_lon, origin_lat)
+        .pixel_size(pixel)
+        .create_f32_tempfile(|col, row| (row + col) as f32);
+    let pmtiles_tmp = NamedTempFile::new().unwrap().into_temp_path();
+    let config = MultiResolutionConfig::new(vec![7, 8, 9]);
+    let total = PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &pmtiles_tmp, config).unwrap();
+    assert!(total > 0);
+
+    let bytes = std::fs::read(&pmtiles_tmp).unwrap();
+    let e7 = |at: usize| f64::from(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())) / 1e7;
+    let meta = archive_metadata(&bytes);
+    let data: Vec<f64> = serde_json::from_value(meta["data_bounds"].clone()).unwrap();
+    let east_edge = origin_lon + pixel * f64::from(size) - 360.0;
+    assert!(data[0] > data[2], "data_bounds {data:?} must wrap");
+    assert!((data[0] - origin_lon).abs() < 0.05, "west edge of {data:?}");
+    assert!((data[2] - east_edge).abs() < 0.05, "east edge of {data:?}");
+    let (center_lon, center_lat) = (e7(119), e7(123));
+    assert!(center_lon.abs() > 179.9, "header center lon {center_lon}");
+    let mid_lat = origin_lat - pixel * f64::from(size) / 2.0;
+    assert!(
+        (center_lat - mid_lat).abs() < 0.05,
+        "header center lat {center_lat}"
+    );
+    let first_res7_zoom = meta["resolution_stats"]["7"]["zooms"][0].as_u64().unwrap();
+    assert_eq!(u64::from(bytes[118]), first_res7_zoom, "header center zoom");
+}
+
 /// `data_bounds` and the header center describe the requested-resolution cells:
 /// the viewer fits its camera to them, so a small archive opens at the data
 /// rather than at the continent-sized coarse overview parents of the low zooms
@@ -2136,6 +2170,11 @@ fn data_bounds_and_center_follow_requested_cells_not_overview_parents() {
         (center.0 - mid.0).abs() < margin && (center.1 - mid.1).abs() < margin,
         "header center {center:?} must lie near the footprint's middle {mid:?}"
     );
+    // The header opens at the coarsest zoom holding res-7 cells themselves, not
+    // the middle of the zoom range, whose low half holds overview parents.
+    let first_res7_zoom = meta["resolution_stats"]["7"]["zooms"][0].as_u64().unwrap();
+    assert_eq!(u64::from(bytes[118]), first_res7_zoom, "header center zoom");
+    assert!(bytes[118] > (bytes[100] + bytes[101]) / 2);
     // The header bounds hold the res-0 overview parent, tens of degrees wide.
     assert!(
         header[0] < data[0] && header[1] < data[1] && header[2] > data[2] && header[3] > data[3],

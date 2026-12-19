@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only by latitude. Tiles side by side, and the column bands of one tile, no longer hold
   each other's incomplete groups until the last of them is read; groups along a shared
   edge still wait for the tile that completes them (#424).
+- **PMTiles header zoom.** The header center zoom of a raster export is now the coarsest
+  zoom that holds the requested resolutions' own cells, not the middle of the zoom range,
+  so clients that open on the header center without fitting start on the data's cells
+  rather than overview parents (#373). The viewer's browser test gains an archive across
+  the antimeridian, whose wrapped `data_bounds` must open on the data.
 - **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
   library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
   the same to the last bit in every process, however the fixes are batched. NumPy's vectorized

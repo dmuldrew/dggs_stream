@@ -29,6 +29,14 @@ const FIXTURES = {
   // zoom 11, so the viewer must step down to zoom 9 rather than open on empty tiles.
   '/pmtiles_viewer/debug/fixtures/terrain_sparse.pmtiles': (zoom) =>
     assert.ok(zoom >= 9 && zoom < 10, `opened at zoom ${zoom.toFixed(1)}; expected zoom 9`),
+  // The same terrain across the antimeridian: its data_bounds wrap (west > east). The
+  // viewer must open on the data near 180 degrees at a local zoom, not fit the globe.
+  '/pmtiles_viewer/debug/fixtures/dateline.pmtiles': (zoom, center) => {
+    assert.ok(zoom >= 10, `opened at zoom ${zoom.toFixed(1)}; fit to the whole world?`);
+    const lng = ((center.lng + 540) % 360) - 180;
+    assert.ok(Math.abs(lng) > 179.8, `opened at longitude ${center.lng}, not near 180`);
+    assert.ok(Math.abs(center.lat + 16.75) < 0.2, `opened at latitude ${center.lat}`);
+  },
 };
 const TIMEOUT_MS = 60000;
 
@@ -67,7 +75,12 @@ async function checkFixture(browser, port, fixture, checkZoom) {
         if (!source || !fill || !map.loaded()) return null;
         const rendered = map.queryRenderedFeatures({ layers: ['h3_fill'] });
         return rendered.length > 0
-          ? { sourceLayer: fill.sourceLayer, rendered: rendered.length, zoom: map.getZoom() }
+          ? {
+            sourceLayer: fill.sourceLayer,
+            rendered: rendered.length,
+            zoom: map.getZoom(),
+            center: map.getCenter().toArray(),
+          }
           : null;
       },
       null,
@@ -88,7 +101,7 @@ async function checkFixture(browser, port, fixture, checkZoom) {
     assert.ok(Array.isArray(declared) && declared.length > 0, 'archive metadata has no vector_layers');
     assert.equal(result.sourceLayer, declared[0], 'viewer did not use the declared vector layer');
     assert.ok(result.rendered > 0, 'no cells rendered');
-    checkZoom(result.zoom);
+    checkZoom(result.zoom, { lng: result.center[0], lat: result.center[1] });
 
     // Rendered cells carry the archive's statistics.
     const props = await page.evaluate(
