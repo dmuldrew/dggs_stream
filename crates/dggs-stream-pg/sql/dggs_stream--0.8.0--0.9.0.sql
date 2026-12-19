@@ -1,0 +1,6 @@
+-- complain if script is sourced in psql, rather than via ALTER EXTENSION
+\echo Use "ALTER EXTENSION dggs_stream UPDATE TO '0.9.0'" to load this file. \quit
+
+-- 0.9.0 declares the same SQL functions as 0.8.0; only the shared library changed.
+-- This script exists so that `ALTER EXTENSION dggs_stream UPDATE` moves a 0.8.0
+-- database to 0.9.0 once the new library and scripts are installed.
