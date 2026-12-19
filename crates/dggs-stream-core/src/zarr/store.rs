@@ -992,7 +992,7 @@ fn resolve_uri(raw: &str, base_dir: Option<&Path>, base_url: Option<&str>) -> Re
     // local files: only remote URLs and paths relative to the manifest URL are allowed.
     if base_dir.is_none()
         && base_url.is_some()
-        && (s.starts_with("file://") || Path::new(s).is_absolute())
+        && (s.starts_with("file://") || is_rooted_local_path(s))
     {
         return Err(DggsStreamError::InvalidMetadata(format!(
             "remote Kerchunk manifest references local path '{s}'"
@@ -1016,6 +1016,18 @@ fn resolve_uri(raw: &str, base_dir: Option<&Path>, base_url: Option<&str>) -> Re
         ));
     }
     Ok(s.to_string())
+}
+
+/// Whether `s` is rooted on some platform: absolute here, or starting with `/` or `\`,
+/// or with a drive letter (`C:`). `Path::is_absolute` alone differs by OS: on Windows
+/// `/etc/passwd` is not absolute, and on Unix `C:\Windows` is not, so a check on it
+/// would accept a manifest's local reference on one platform and reject it on another.
+fn is_rooted_local_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    Path::new(s).is_absolute()
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
 /// Whether `raw` names a loopback, private, link-local, CGNAT, unspecified or
@@ -1130,6 +1142,10 @@ mod tests {
         let base = Some("https://example.com/data");
         assert!(resolve_uri("/etc/passwd", None, base).is_err());
         assert!(resolve_uri("file:///etc/passwd", None, base).is_err());
+        // Rooted on any platform, whatever the host OS treats as absolute.
+        assert!(resolve_uri(r"\\server\share\x", None, base).is_err());
+        assert!(resolve_uri(r"C:\Windows\win.ini", None, base).is_err());
+        assert!(resolve_uri("C:/Windows/win.ini", None, base).is_err());
         assert_eq!(
             resolve_uri("chunks/0.0", None, base).unwrap(),
             "https://example.com/data/chunks/0.0"
