@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Swath eviction in large composite bins.** The search for the last scanline block that can
+  still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
+  reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
+  daily or monthly bins no longer test every remaining block for each new cell (#433).
+
 ## [0.9.0] - 2026-12-18
 
 **In short.** The detailed entries below are written for developers; this is what they mean
