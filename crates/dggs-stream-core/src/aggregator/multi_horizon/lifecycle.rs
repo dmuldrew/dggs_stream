@@ -93,10 +93,23 @@ impl Default for StreamLifecycle {
 }
 
 /// Buffer for holding completed output records awaiting consumer pickup.
+///
+/// It also keeps a latitude bound on the records it holds, by epoch: a producer that
+/// knows every record it will push from now on lies south of some latitude calls
+/// [`Self::start_epoch`] with it, and [`Self::south_bound`] is the largest bound of an
+/// epoch with records still buffered. Records pushed before the first epoch are
+/// unbounded.
 #[derive(Debug)]
 pub struct OutputBuffer<R> {
     records: VecDeque<(R, usize)>,
     estimated_bytes: usize,
+    /// Records ever pushed and popped.
+    pushed: u64,
+    popped: u64,
+    /// Closed epochs with records left: `(pushed count at its end, bound)`.
+    epochs: VecDeque<(u64, f64)>,
+    /// The bound of the records pushed since the last epoch closed.
+    open_bound: f64,
 }
 
 impl<R> OutputBuffer<R> {
@@ -105,7 +118,32 @@ impl<R> OutputBuffer<R> {
         Self {
             records: VecDeque::with_capacity(capacity),
             estimated_bytes: 0,
+            pushed: 0,
+            popped: 0,
+            epochs: VecDeque::new(),
+            open_bound: f64::INFINITY,
         }
+    }
+
+    /// Close the current epoch: records pushed from now on lie south of `bound`.
+    pub fn start_epoch(&mut self, bound: f64) {
+        let open_start = self.epochs.back().map_or(self.popped, |&(end, _)| end);
+        if self.pushed > open_start.max(self.popped) {
+            self.epochs.push_back((self.pushed, self.open_bound));
+        }
+        self.open_bound = bound;
+    }
+
+    /// The largest bound of an epoch whose records are still buffered, `-inf` when
+    /// none are.
+    pub fn south_bound(&self) -> f64 {
+        let open_start = self.epochs.back().map_or(self.popped, |&(end, _)| end);
+        let open = if self.pushed > open_start.max(self.popped) {
+            self.open_bound
+        } else {
+            f64::NEG_INFINITY
+        };
+        self.epochs.iter().map(|&(_, b)| b).fold(open, f64::max)
     }
 
     /// Push an output record onto the back of the buffer.
@@ -117,6 +155,7 @@ impl<R> OutputBuffer<R> {
     pub fn push_sized(&mut self, record: R, bytes: usize) {
         self.estimated_bytes += bytes;
         self.records.push_back((record, bytes));
+        self.pushed += 1;
     }
 
     pub fn estimated_bytes(&self) -> usize {
@@ -137,6 +176,14 @@ impl<R> OutputBuffer<R> {
     pub fn pop_front(&mut self) -> Option<R> {
         self.records.pop_front().map(|(record, bytes)| {
             self.estimated_bytes -= bytes;
+            self.popped += 1;
+            while self
+                .epochs
+                .front()
+                .is_some_and(|&(end, _)| end <= self.popped)
+            {
+                self.epochs.pop_front();
+            }
             record
         })
     }
@@ -145,6 +192,8 @@ impl<R> OutputBuffer<R> {
     pub fn clear(&mut self) {
         self.records.clear();
         self.estimated_bytes = 0;
+        self.popped = self.pushed;
+        self.epochs.clear();
     }
 
     /// Drain up to `max_rows` records into a vector.
@@ -171,5 +220,39 @@ impl<R> OutputBuffer<R> {
             }
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputBuffer;
+
+    #[test]
+    fn south_bound_follows_the_epochs_still_buffered() {
+        let mut b = OutputBuffer::with_capacity(4);
+        assert_eq!(b.south_bound(), f64::NEG_INFINITY);
+        b.push(1);
+        // Records from before the first epoch are unbounded.
+        assert_eq!(b.south_bound(), f64::INFINITY);
+        b.start_epoch(50.0);
+        b.push(2);
+        b.push(3);
+        b.start_epoch(40.0);
+        b.push(4);
+        assert_eq!(b.south_bound(), f64::INFINITY);
+        assert_eq!(b.pop_front(), Some(1));
+        assert_eq!(b.south_bound(), 50.0);
+        b.pop_front();
+        b.pop_front();
+        assert_eq!(b.south_bound(), 40.0);
+        // An epoch without records adds nothing.
+        b.start_epoch(30.0);
+        assert_eq!(b.south_bound(), 40.0);
+        b.pop_front();
+        assert_eq!(b.south_bound(), f64::NEG_INFINITY);
+        b.push(5);
+        assert_eq!(b.south_bound(), 30.0);
+        b.clear();
+        assert_eq!(b.south_bound(), f64::NEG_INFINITY);
     }
 }

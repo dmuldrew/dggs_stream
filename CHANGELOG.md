@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CI on stacked pull requests.** The CI and Coverage workflows now run on pull requests
   to any base branch, so a pull request based on another pull request's branch is tested
   from its first push (#372).
+- **PMTiles exports release tiles while the scan runs.** The center-assignment stream now
+  publishes a new latitude horizon whenever it has passed a chunk, also while finished
+  records wait to be drained; the horizon covers those records. Large drains used to leave it
+  at the raster's north edge until the end, so the tiler kept every tile in memory (#369).
 - **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
   library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
   the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
