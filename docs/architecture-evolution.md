@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md) · [Core Engineering](engineering.md) · [Architecture Comparison](architecture-comparison.md) · [Optimal Raster Format](optimal-raster-format.md)
 
-This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). The unreleased work since `v0.8.0` gives DuckDB and Python one interface, checked by tests on both sides. The input sources beyond rasters that the same design could stream are listed in [Future Directions](future-directions.md).
+This document traces the chronological evolution of `dggs_stream` from an initial single-threaded DuckDB prototype (`v0.1.0`) to a multi-engine geospatial workspace (`v0.4.0`) capable of aggregating 18+ billion pixels across the Continental United States (CONUS) into 74.4 million H3 hexagons in under 9 minutes on a single workstation. It then follows the hardening of that workspace for production (`v0.5.0`), its expansion to DuckDB 2.0 and SedonaDB (`v0.6.0`), its move to scans partitioned across independent workers (`v0.7.0`), and a grid-neutral engine (H3, A5, S2 and HEALPix in every engine) with explicit choices for how pixels map onto cells (`v0.8.0`). `v0.9.0` gives DuckDB and Python one interface, checked by tests on both sides. The input sources beyond rasters that the same design could stream are listed in [Future Directions](future-directions.md).
 
 More importantly, it documents the **engineering hypotheses that failed**, the **subtle geodetic and concurrency bugs uncovered under continental-scale stress testing**, and the **systems lessons learned** along the way.
 
@@ -324,9 +324,9 @@ Any URL passed to a scan, including one typed into SQL, used to receive `DGGS_ST
 
 ---
 
-## Since `v0.8.0`: One Interface for Every Binding (unreleased)
+## Since `v0.8.0`: One Interface for Every Binding (`v0.9.0`)
 
-`v0.8.0` made every grid available in every engine, but each binding still spelled the same scan its own way: DuckDB picked the kind of raster by function name (`h3_raster_continuous_aggregate` or `h3_raster_categorical_aggregate`) and the grid by prefix, while Python took `categorical=True` and `grid=`. Several options had different names on the two sides (`formula` and `spectral_formula`), or existed on only one. This work, listed under `[Unreleased]` in the [changelog](../CHANGELOG.md), makes DuckDB and Python one interface.
+`v0.8.0` made every grid available in every engine, but each binding still spelled the same scan its own way: DuckDB picked the kind of raster by function name (`h3_raster_continuous_aggregate` or `h3_raster_categorical_aggregate`) and the grid by prefix, while Python took `categorical=True` and `grid=`. Several options had different names on the two sides (`formula` and `spectral_formula`), or existed on only one. This work, released as `v0.9.0` on December 18, 2026 (see the [changelog](../CHANGELOG.md#090---2026-12-18)), makes DuckDB and Python one interface.
 
 | PR | Change |
 | :--- | :--- |
