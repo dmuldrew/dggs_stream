@@ -507,38 +507,45 @@ impl ReachRun {
     }
 }
 
-/// Runs by ascending last block, with how far north each run and the runs after it reach:
-/// a search for runs reaching a latitude stops at the first position past which none
-/// does, so the unread tiles south of a group are not each tested.
+/// Runs by ascending last block. Suffix latitude bounds let us skip all
+/// remaining runs once they lie entirely north or south of a group.
 #[derive(Default)]
 struct RunList {
     runs: Vec<u32>,
+    south: Vec<f64>,
     /// `north[k]`: the northernmost latitude a cell of `runs[k..]` reaches.
     north: Vec<f64>,
 }
 
 impl RunList {
     fn new(order: Vec<u32>, runs: &[ReachRun]) -> Self {
+        let mut south: Vec<f64> = order.iter().map(|&i| runs[i as usize].area.south).collect();
         let mut north: Vec<f64> = order.iter().map(|&i| runs[i as usize].north[0]).collect();
         for k in (0..north.len().saturating_sub(1)).rev() {
+            south[k] = south[k].min(south[k + 1]);
             north[k] = north[k].max(north[k + 1]);
         }
-        Self { runs: order, north }
+        Self {
+            runs: order,
+            north,
+            south,
+        }
     }
 
     /// The first run in the list, among those not finished before plan index `next` and
-    /// short of the position past which none reaches `south`, for which `hit` answers.
+    /// short of the position past which none reaches `area`, for which `hit` answers.
     fn find_unread(
         &self,
         runs: &[ReachRun],
         next: usize,
-        south: f64,
+        area: &ReachBox,
         hit: impl FnMut(&u32) -> Option<usize>,
     ) -> Option<usize> {
         let first = self
             .runs
             .partition_point(|&i| runs[i as usize].last() < next);
-        let end = first + self.north[first..].partition_point(|&n| n >= south);
+        let end = first + self.north[first..].partition_point(|&n| n >= area.south);
+        let end = first + self.south[first..end].partition_point(|&s| s <= area.north);
         self.runs[first..end].iter().find_map(hit)
     }
 }
@@ -673,7 +680,7 @@ impl ReachIndex {
             let reaching = run.north.partition_point(|&n| n >= area.south);
             Some(run.blocks[reaching - 1] + 1)
         };
-        let unread = |list: &RunList| list.find_unread(&self.runs, next, area.south, hit);
+        let unread = |list: &RunList| list.find_unread(&self.runs, next, area, hit);
         if let Some(at) = unread(&self.everywhere) {
             return Some(at);
         }

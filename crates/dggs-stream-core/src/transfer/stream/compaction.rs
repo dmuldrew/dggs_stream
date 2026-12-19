@@ -14,8 +14,8 @@
 //! Decomposing early only forgoes compaction: a sibling arriving later starts a group that
 //! can never complete, so it is emitted on its own and no parent duplicates a child.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use super::source::ReachBox;
 use super::TransferAccumulator;
@@ -74,8 +74,7 @@ pub(super) struct TransferCompactor<A> {
     completion: BinaryHeap<HeapEntry>,
     /// Entries past the latitude test that an unread run of blocks can still reach, by
     /// the block index at which that run is fully read. Out of `completion` meanwhile.
-    blocked: BTreeMap<usize, Vec<HeapEntry>>,
-    blocked_len: usize,
+    blocked: BinaryHeap<(Reverse<usize>, HeapEntry)>,
     /// Records ready to drain, in emission order.
     ready: VecDeque<(u8, u64, A)>,
     group_bytes: usize,
@@ -100,8 +99,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
             tolerance,
             pending: HashMap::with_hasher(CellIdBuildHasher),
             completion: BinaryHeap::new(),
-            blocked: BTreeMap::new(),
-            blocked_len: 0,
+            blocked: BinaryHeap::new(),
             ready: VecDeque::new(),
             group_bytes: 0,
             byte_limit,
@@ -141,7 +139,8 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
     pub(super) fn estimated_bytes(&self) -> usize {
         self.pending.capacity() * (size_of::<u64>() + size_of::<Group<A>>() + 1)
             + self.group_bytes
-            + (self.completion.capacity() + self.blocked_len) * size_of::<HeapEntry>()
+            + self.completion.capacity() * size_of::<HeapEntry>()
+            + self.blocked.capacity() * size_of::<(Reverse<usize>, HeapEntry)>()
     }
 
     /// Add a finished cell at `res`. A cell completing its group emits the parent.
@@ -236,13 +235,13 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         reaches: impl Fn(&ReachBox) -> Option<usize>,
         in_progress: impl Fn(u8, u64) -> bool,
     ) {
-        while let Some(entry) = self.blocked.first_entry() {
-            if *entry.key() > next {
-                break;
-            }
-            let entries = entry.remove();
-            self.blocked_len -= entries.len();
-            self.completion.extend(entries);
+        while self
+            .blocked
+            .peek()
+            .is_some_and(|&(Reverse(at), _)| at <= next)
+        {
+            let (_, entry) = self.blocked.pop().unwrap();
+            self.completion.push(entry);
         }
         let mut deferred = Vec::new();
         while let Some(&top) = self.completion.peek() {
@@ -257,11 +256,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
                 continue;
             }
             if let Some(recheck) = reaches(&group.area) {
-                self.blocked
-                    .entry(recheck.max(next + 1))
-                    .or_default()
-                    .push(top);
-                self.blocked_len += 1;
+                self.blocked.push((Reverse(recheck.max(next + 1)), top));
                 continue;
             }
             let child_res = group.child_res;
@@ -277,6 +272,8 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
             }
         }
         self.completion.extend(deferred);
+        // Moving entries between heaps can grow one without shrinking the other.
+        self.enforce_limit();
     }
 
     /// Decompose every pending group: the scan has ended.
@@ -289,8 +286,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         }
         self.pending = HashMap::with_hasher(CellIdBuildHasher);
         self.completion = BinaryHeap::new();
-        self.blocked = BTreeMap::new();
-        self.blocked_len = 0;
+        self.blocked = BinaryHeap::new();
         self.group_bytes = 0;
     }
 
@@ -331,10 +327,9 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
 
     /// Rebuild the lazily invalidated heap once stale entries dominate.
     fn compact_index(&mut self) {
-        if self.completion.len() + self.blocked_len > 2 * self.pending.len() + 64 {
+        if self.completion.len() + self.blocked.len() > 2 * self.pending.len() + 64 {
             // Every pending group goes back into the heap, blocked or not.
-            self.blocked = BTreeMap::new();
-            self.blocked_len = 0;
+            self.blocked = BinaryHeap::new();
             self.completion = self
                 .pending
                 .iter()
@@ -353,10 +348,11 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         }
         self.pending.shrink_to_fit();
         // Blocked groups are decomposed in the same order as the rest.
-        for (_, entries) in std::mem::take(&mut self.blocked) {
-            self.completion.extend(entries);
-        }
-        self.blocked_len = 0;
+        self.completion.extend(
+            std::mem::take(&mut self.blocked)
+                .into_iter()
+                .map(|(_, entry)| entry),
+        );
         self.compact_index();
         self.completion.shrink_to_fit();
         while self.estimated_bytes() > self.byte_limit && !self.pending.is_empty() {
@@ -476,6 +472,26 @@ mod tests {
         c.push(8, kids[0], ContinuousAccumulator::new(1.0));
         c.flush_all();
         assert_eq!(drain(&mut c), vec![(8, kids[0], 1.0)]);
+    }
+
+    #[test]
+    fn parking_groups_respects_the_byte_limit() {
+        let grid = GridKind::H3;
+        let mut c = TransferCompactor::new(grid, CompactionRule::Merge, 0.0, usize::MAX);
+        for i in 0..64 {
+            let parent = grid.cell_at(40.0 - f64::from(i) * 0.1, -100.0, 7).unwrap();
+            c.push(
+                8,
+                children(grid, parent, 8)[0],
+                ContinuousAccumulator::new(1.0),
+            );
+        }
+        assert_eq!(c.pending_groups(), 64);
+        c.byte_limit = c.estimated_bytes();
+        c.flush_passed(0, f64::NEG_INFINITY, |_| Some(10), |_, _| false);
+        assert!(c.estimated_bytes() <= c.byte_limit);
+        c.flush_all();
+        assert_eq!(drain(&mut c).len(), 64);
     }
 
     #[test]

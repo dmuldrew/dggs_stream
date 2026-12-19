@@ -3173,21 +3173,20 @@ fn a_failed_block_is_not_read_again() {
     assert_eq!(stream.source().returned(), 2, "{err}");
 }
 
-/// Tiles stacked north to south: a group the global latitude horizon has passed is
-/// released without searching the unread tiles south of it, so the reach search stays
-/// linear in the number of tiles (#424 review). Nothing is lost or duplicated.
+/// Stacked tiles should require roughly linear work whether the unread tiles
+/// lie north or south of the current group. Check coverage in both orders.
 #[test]
 fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
     let (width, height, tile_dim) = (64u32, 64u32, 16u32);
     let tile_lat = 0.002 * f64::from(height);
-    let tested = |tiles: usize| {
+    let tested = |tiles: usize, direction: f64| {
         let files: Vec<_> = (0..tiles)
             .map(|t| {
                 tiled_f32_geotiff(
                     width,
                     height,
                     tile_dim,
-                    (-122.5, 37.85 - tile_lat * t as f64),
+                    (-122.5, 37.85 + direction * tile_lat * t as f64),
                     |r, c| ((r * 3 + c * 7 + t as u32) % 11) as f32,
                 )
             })
@@ -3233,10 +3232,12 @@ fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
         assert_eq!(got, want, "{tiles} tiles");
         tested
     };
-    let (few, many) = (tested(4), tested(16));
-    // Four times the tiles, about four times the runs tested (not sixteen).
-    assert!(
-        many <= 5 * few,
-        "{few} runs tested for 4 tiles, {many} for 16"
-    );
+    for direction in [-1.0, 1.0] {
+        let (few, many) = (tested(4, direction), tested(16, direction));
+        // Four times the tiles, about four times the runs tested (not sixteen).
+        assert!(
+            many <= 5 * few,
+            "direction {direction}: {few} runs tested for 4 tiles, {many} for 16"
+        );
+    }
 }
