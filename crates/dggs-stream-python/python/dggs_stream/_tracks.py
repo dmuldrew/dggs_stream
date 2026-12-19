@@ -43,6 +43,22 @@ def _unit_vectors(lon: Any, lat: Any) -> Any:
     return np.stack([np.cos(phi) * np.cos(lam), np.cos(phi) * np.sin(lam), np.sin(phi)], axis=1)
 
 
+def _lon_lat(p: Any) -> Any:
+    """Longitudes and latitudes in degrees of the unit vectors `p`, shape (n, 3).
+
+    Each column is copied first. On strided input NumPy can switch between its SIMD and
+    its scalar `arctan2` loop depending on where the arrays happen to sit in memory, and
+    the two can differ in the last bit. A one-row column view counts as contiguous, so
+    `np.ascontiguousarray` would hand it back uncopied; `.copy()` always gives unit stride.
+    Without this, the same vector could get a different angle from one call to the next
+    and a streamed result would not always equal the same data processed at once.
+    """
+    import numpy as np  # type: ignore
+
+    x, y, z = (p[:, k].copy() for k in range(3))
+    return np.degrees(np.arctan2(y, x)), np.degrees(np.arctan2(z, np.hypot(x, y)))
+
+
 def _seconds_per_unit(typ: Any) -> float:
     return {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}[typ.unit]
 
@@ -84,9 +100,7 @@ class _Segments:
             u /= np.linalg.norm(u, axis=1, keepdims=True)
             ang = f[idx] * np.pi
             p[idx] = np.cos(ang)[:, None] * a_vec + np.sin(ang)[:, None] * u
-        lon = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
-        lat = np.degrees(np.arctan2(p[:, 2], np.hypot(p[:, 0], p[:, 1])))
-        return lon, lat
+        return _lon_lat(p)
 
     def cells(self, seg: Any, f: Any) -> Any:
         """The cell id at fraction `f` along segments `seg`."""
