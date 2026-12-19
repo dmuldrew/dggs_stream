@@ -28,6 +28,32 @@ struct PlannedBlock {
     wgs84_bbox: [f64; 4],
 }
 
+/// Blocks per group bound in [`BinBlocks`].
+const BIN_GROUP: usize = 32;
+
+/// The blocks of one composite bin that pass the bbox filter, in read order, with the union of
+/// the unit-sphere bounds of every [`BIN_GROUP`] consecutive entries, so eviction searches can
+/// reject a whole group at once in a large bin or an unbinned scan.
+#[derive(Default)]
+struct BinBlocks {
+    indices: Vec<usize>,
+    groups: Vec<UnitAabb>,
+}
+
+impl BinBlocks {
+    fn push(&mut self, idx: usize, aabb: &UnitAabb) {
+        if self.indices.len().is_multiple_of(BIN_GROUP) {
+            self.groups.push(UnitAabb::empty());
+        }
+        self.indices.push(idx);
+        let group = self.groups.last_mut().expect("group pushed above");
+        if !aabb.is_empty() {
+            group.include_xyz(aabb.min);
+            group.include_xyz(aabb.max);
+        }
+    }
+}
+
 /// Ordered stream of scanline blocks across one or more swath granules.
 ///
 /// Keyed by negated block index ([`EvictionKey::Scanline`]), so [`SwathBatchReader`](super::aggregator::SwathBatchReader)
@@ -40,7 +66,7 @@ pub struct SwathScanlineSource {
     ids: Vec<u32>,
     modes: Vec<FootprintMode>,
     blocks: Vec<PlannedBlock>,
-    by_bin: std::collections::BTreeMap<i64, Vec<usize>>,
+    by_bin: std::collections::BTreeMap<i64, BinBlocks>,
     bbox: Option<[f64; 4]>,
     cursor: usize,
 }
@@ -213,12 +239,21 @@ impl SwathScanlineSource {
                     row_start,
                     row_end,
                 };
-                for bin in bins {
-                    source
-                        .by_bin
-                        .entry(bin)
-                        .or_default()
-                        .push(block.block_index);
+                // The bbox is fixed for the scan: a block it rejects never closes a cell.
+                let kept = match source.bbox {
+                    Some(ref b) if wgs84_bbox[0] <= wgs84_bbox[2] => {
+                        rect_intersects_bbox(&wgs84_bbox, b)
+                    }
+                    _ => true,
+                };
+                if kept {
+                    for bin in bins {
+                        source
+                            .by_bin
+                            .entry(bin)
+                            .or_default()
+                            .push(block.block_index, &aabb);
+                    }
                 }
                 source.blocks.push(PlannedBlock {
                     block,
@@ -264,22 +299,24 @@ impl SwathScanlineSource {
     /// blocks are already read and at least the currently executing block touches the cell.
     pub fn last_possible_block(&self, p_c: [f64; 3], chord_r_sq: f64, bin: i64) -> usize {
         let floor = self.cursor.saturating_sub(1);
-        let Some(indices) = self.by_bin.get(&bin) else {
+        let Some(bin) = self.by_bin.get(&bin) else {
             return floor;
         };
-        for &idx in indices.iter().rev() {
-            if idx < floor {
+        for (g, group) in bin.groups.iter().enumerate().rev() {
+            let entries = &bin.indices[g * BIN_GROUP..((g + 1) * BIN_GROUP).min(bin.indices.len())];
+            if entries.last().is_some_and(|&idx| idx < floor) {
                 break;
             }
-            let b = &self.blocks[idx];
-            if let Some(ref bbox) = self.bbox {
-                if b.wgs84_bbox[0] <= b.wgs84_bbox[2] && !rect_intersects_bbox(&b.wgs84_bbox, bbox)
-                {
-                    continue;
-                }
+            if group.min_dist_sq_to(p_c) > chord_r_sq {
+                continue;
             }
-            if b.aabb.min_dist_sq_to(p_c) <= chord_r_sq {
-                return idx;
+            for &idx in entries.iter().rev() {
+                if idx < floor {
+                    return floor;
+                }
+                if self.blocks[idx].aabb.min_dist_sq_to(p_c) <= chord_r_sq {
+                    return idx;
+                }
             }
         }
         floor
@@ -318,5 +355,74 @@ impl ChunkSource for SwathScanlineSource {
             return Ok(Some(pb.block));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One pixel per scanline along a track that circles the globe several times, so a cell is
+    /// revisited by blocks far apart in read order.
+    fn winding_track(rows: usize) -> SwathGranule {
+        let lons: Vec<f64> = (0..rows)
+            .map(|r| (r as f64 * 7.3) % 360.0 - 180.0)
+            .collect();
+        let lats: Vec<f64> = (0..rows).map(|r| 70.0 * (r as f64 * 0.05).sin()).collect();
+        SwathGranule {
+            granule_id: 0,
+            along_track: rows,
+            across_track: 1,
+            values: vec![1.0; rows],
+            lons,
+            lats,
+            lon_bounds: None,
+            lat_bounds: None,
+            qa: None,
+            qa_flags: None,
+            times_ms: None,
+            view_zenith: None,
+            detector_rows: None,
+        }
+    }
+
+    fn brute_force(source: &SwathScanlineSource, p_c: [f64; 3], chord_r_sq: f64) -> usize {
+        let floor = source.cursor.saturating_sub(1);
+        (floor..source.blocks.len())
+            .rev()
+            .find(|&idx| {
+                let b = &source.blocks[idx];
+                let kept = match source.bbox {
+                    Some(ref bbox) if b.wgs84_bbox[0] <= b.wgs84_bbox[2] => {
+                        rect_intersects_bbox(&b.wgs84_bbox, bbox)
+                    }
+                    _ => true,
+                };
+                kept && b.aabb.min_dist_sq_to(p_c) <= chord_r_sq
+            })
+            .unwrap_or(floor)
+    }
+
+    #[test]
+    fn grouped_eviction_search_matches_a_scan_of_every_block() {
+        for bbox in [None, Some([-60.0, -30.0, 90.0, 50.0])] {
+            let mut source =
+                SwathScanlineSource::new(vec![winding_track(500)], 1, CompositePeriod::None, bbox)
+                    .unwrap();
+            assert!(source.by_bin[&0].groups.len() > 1);
+            for step in 0..source.blocks.len() {
+                for probe in 0..12 {
+                    let p_c = unit_xyz(probe as f64 * 31.0 - 180.0, probe as f64 * 13.0 - 75.0);
+                    for chord_r_sq in [1e-6, 1e-3, 0.05] {
+                        assert_eq!(
+                            source.last_possible_block(p_c, chord_r_sq, 0),
+                            brute_force(&source, p_c, chord_r_sq),
+                            "bbox {bbox:?} cursor {step} probe {probe} r² {chord_r_sq}"
+                        );
+                    }
+                }
+                source.next_chunk().unwrap();
+            }
+        }
     }
 }

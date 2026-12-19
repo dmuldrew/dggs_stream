@@ -5,15 +5,19 @@
 //! immediate parent, and a group whose six (H3 pentagon), seven, four or five children
 //! have all been emitted becomes one parent record whose state is the merge of its
 //! children's. A group missing a child is decomposed into its children once no sibling can
-//! still arrive: when the stream's unread blocks lie south of every logical child and no
-//! child is still pending in the stream, past the byte limit, or at the end of the scan.
+//! still arrive: when no unread block can reach any logical child and no child is still
+//! pending in the stream, past the byte limit, or at the end of the scan. Blocks are
+//! tested by latitude first, then by a lon/lat box around the group
+//! ([`TransferBlocks::reaches`](super::source::TransferBlocks::reaches)), so tiles side by
+//! side, read one after the other, do not hold each other's groups.
 //!
 //! Decomposing early only forgoes compaction: a sibling arriving later starts a group that
 //! can never complete, so it is emitted on its own and no parent duplicates a child.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
+use super::source::ReachBox;
 use super::TransferAccumulator;
 use crate::aggregator::cell_hash::CellIdBuildHasher;
 use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
@@ -28,6 +32,8 @@ struct Group<A> {
     /// Southern bound of every logical child: once the unread blocks lie south of it,
     /// no sibling can gain pixels.
     siblings_south: f64,
+    /// A box holding every logical child.
+    area: ReachBox,
     /// Bytes the group owns outside the table.
     bytes: usize,
 }
@@ -66,6 +72,9 @@ pub(super) struct TransferCompactor<A> {
     tolerance: f64,
     pending: HashMap<u64, Group<A>, CellIdBuildHasher>,
     completion: BinaryHeap<HeapEntry>,
+    /// Entries past the latitude test that an unread run of blocks can still reach, by
+    /// the block index at which that run is fully read. Out of `completion` meanwhile.
+    blocked: BinaryHeap<(Reverse<usize>, HeapEntry)>,
     /// Records ready to drain, in emission order.
     ready: VecDeque<(u8, u64, A)>,
     group_bytes: usize,
@@ -90,6 +99,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
             tolerance,
             pending: HashMap::with_hasher(CellIdBuildHasher),
             completion: BinaryHeap::new(),
+            blocked: BinaryHeap::new(),
             ready: VecDeque::new(),
             group_bytes: 0,
             byte_limit,
@@ -113,6 +123,12 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         self.ready.is_empty() && self.pending.is_empty()
     }
 
+    /// Groups waiting for a sibling.
+    #[cfg(test)]
+    pub(super) fn pending_groups(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Groups decomposed before completion to stay within the byte limit.
     #[cfg(test)]
     pub(super) fn forced_flushes(&self) -> u64 {
@@ -124,6 +140,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         self.pending.capacity() * (size_of::<u64>() + size_of::<Group<A>>() + 1)
             + self.group_bytes
             + self.completion.capacity() * size_of::<HeapEntry>()
+            + self.blocked.capacity() * size_of::<(Reverse<usize>, HeapEntry)>()
     }
 
     /// Add a finished cell at `res`. A cell completing its group emits the parent.
@@ -150,10 +167,23 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
                     lat: siblings_south,
                     parent,
                 });
+                // Every child lies within a cell diameter of a point of its parent.
+                let radius = (grid.spec().max_cell_diameter_km(parent_res)
+                    + grid.spec().max_cell_diameter_km(res))
+                    / 111.0;
+                let area = match grid.center_lat_lng(parent) {
+                    Some((lat, lon)) => ReachBox::around(lat, lon, radius),
+                    None => ReachBox {
+                        south: -90.0,
+                        north: 90.0,
+                        lon: None,
+                    },
+                };
                 entry.insert(Group {
                     children: Vec::with_capacity(siblings),
                     child_res: res,
                     siblings_south,
+                    area,
                     bytes: 0,
                 })
             }
@@ -190,17 +220,32 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         self.enforce_limit();
     }
 
-    /// Decompose the groups whose logical children all lie north of `unread_bound` (the
-    /// northernmost latitude a cell of an unread block can reach), unless one of their
-    /// children is still `in_progress` in the stream.
+    /// Decompose the groups whose logical children all lie north of `bound` (the
+    /// northernmost latitude a cell of the current tile's unread blocks can reach) and
+    /// that no other unread block `reaches` either, unless one of their children is
+    /// still `in_progress` in the stream. `next` is the number of blocks read so far.
+    ///
+    /// `reaches` returns the block index after which to ask again about a group some
+    /// unread block can reach (see
+    /// [`TransferBlocks::reaches`](super::source::TransferBlocks::reaches)).
     pub(super) fn flush_passed(
         &mut self,
-        unread_bound: f64,
+        next: usize,
+        bound: f64,
+        reaches: impl Fn(&ReachBox) -> Option<usize>,
         in_progress: impl Fn(u8, u64) -> bool,
     ) {
+        while self
+            .blocked
+            .peek()
+            .is_some_and(|&(Reverse(at), _)| at <= next)
+        {
+            let (_, entry) = self.blocked.pop().unwrap();
+            self.completion.push(entry);
+        }
         let mut deferred = Vec::new();
         while let Some(&top) = self.completion.peek() {
-            if top.lat <= unread_bound {
+            if top.lat <= bound {
                 break;
             }
             self.completion.pop();
@@ -208,6 +253,10 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
                 continue;
             };
             if group.siblings_south != top.lat {
+                continue;
+            }
+            if let Some(recheck) = reaches(&group.area) {
+                self.blocked.push((Reverse(recheck.max(next + 1)), top));
                 continue;
             }
             let child_res = group.child_res;
@@ -223,6 +272,8 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
             }
         }
         self.completion.extend(deferred);
+        // Moving entries between heaps can grow one without shrinking the other.
+        self.enforce_limit();
     }
 
     /// Decompose every pending group: the scan has ended.
@@ -235,6 +286,7 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
         }
         self.pending = HashMap::with_hasher(CellIdBuildHasher);
         self.completion = BinaryHeap::new();
+        self.blocked = BinaryHeap::new();
         self.group_bytes = 0;
     }
 
@@ -275,7 +327,9 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
 
     /// Rebuild the lazily invalidated heap once stale entries dominate.
     fn compact_index(&mut self) {
-        if self.completion.len() > 2 * self.pending.len() + 64 {
+        if self.completion.len() + self.blocked.len() > 2 * self.pending.len() + 64 {
+            // Every pending group goes back into the heap, blocked or not.
+            self.blocked = BinaryHeap::new();
             self.completion = self
                 .pending
                 .iter()
@@ -293,6 +347,12 @@ impl<A: TransferAccumulator> TransferCompactor<A> {
             return;
         }
         self.pending.shrink_to_fit();
+        // Blocked groups are decomposed in the same order as the rest.
+        self.completion.extend(
+            std::mem::take(&mut self.blocked)
+                .into_iter()
+                .map(|(_, entry)| entry),
+        );
         self.compact_index();
         self.completion.shrink_to_fit();
         while self.estimated_bytes() > self.byte_limit && !self.pending.is_empty() {
@@ -393,13 +453,18 @@ mod tests {
             c.push(8, kid, ContinuousAccumulator::new(1.0));
         }
         // Unread blocks may still reach the children.
-        c.flush_passed(90.0, |_, _| false);
+        c.flush_passed(0, 90.0, |_| None, |_, _| false);
         assert_eq!(c.ready_len(), 0);
         // Past the horizon, but the missing child is still pending in the stream.
-        c.flush_passed(f64::NEG_INFINITY, |res, cell| res == 8 && cell == kids[0]);
+        c.flush_passed(
+            0,
+            f64::NEG_INFINITY,
+            |_| None,
+            |res, cell| res == 8 && cell == kids[0],
+        );
         assert_eq!(c.ready_len(), 0);
         // Nothing can bring the missing child: the group falls apart into its children.
-        c.flush_passed(f64::NEG_INFINITY, |_, _| false);
+        c.flush_passed(0, f64::NEG_INFINITY, |_| None, |_, _| false);
         let rows = drain(&mut c);
         assert_eq!(rows.len(), kids.len() - 1);
         assert!(rows.iter().all(|r| r.0 == 8 && r.2 == 1.0));
@@ -407,6 +472,26 @@ mod tests {
         c.push(8, kids[0], ContinuousAccumulator::new(1.0));
         c.flush_all();
         assert_eq!(drain(&mut c), vec![(8, kids[0], 1.0)]);
+    }
+
+    #[test]
+    fn parking_groups_respects_the_byte_limit() {
+        let grid = GridKind::H3;
+        let mut c = TransferCompactor::new(grid, CompactionRule::Merge, 0.0, usize::MAX);
+        for i in 0..64 {
+            let parent = grid.cell_at(40.0 - f64::from(i) * 0.1, -100.0, 7).unwrap();
+            c.push(
+                8,
+                children(grid, parent, 8)[0],
+                ContinuousAccumulator::new(1.0),
+            );
+        }
+        assert_eq!(c.pending_groups(), 64);
+        c.byte_limit = c.estimated_bytes();
+        c.flush_passed(0, f64::NEG_INFINITY, |_| Some(10), |_, _| false);
+        assert!(c.estimated_bytes() <= c.byte_limit);
+        c.flush_all();
+        assert_eq!(drain(&mut c).len(), 64);
     }
 
     #[test]

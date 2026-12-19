@@ -10,8 +10,8 @@ on:
       - 'docs/**'
       - 'assets/**'
       - 'LICENSE'
+  # Every base branch, as in ci.yml: stacked pull requests are measured too.
   pull_request:
-    branches: [ main ]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'

@@ -708,13 +708,19 @@ impl<A: TransferAccumulator> TransferStream<A> {
             compactor.flush_all();
             return;
         }
-        let (pending, resolutions) = (&self.pending, &self.resolutions);
-        compactor.flush_passed(self.source.unread_bound(), |res, cell| {
-            resolutions
-                .iter()
-                .position(|&r| r == res)
-                .is_some_and(|idx| pending[idx].contains_key(&cell))
-        });
+        self.source.prepare_reach();
+        let (pending, resolutions, source) = (&self.pending, &self.resolutions, &self.source);
+        compactor.flush_passed(
+            source.returned(),
+            source.current_run_bound(),
+            |area| source.reaches(area),
+            |res, cell| {
+                resolutions
+                    .iter()
+                    .position(|&r| r == res)
+                    .is_some_and(|idx| pending[idx].contains_key(&cell))
+            },
+        );
     }
 
     /// Hand up to `max_rows` finished cells to `consumer`; `0` means the end.

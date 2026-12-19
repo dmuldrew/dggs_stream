@@ -127,10 +127,16 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                     continue;
                 }
             }
-            if self.buffered_len() == 0 && !self.spill_runs.iter().any(|r| r.has_spilled()) {
-                // Held sibling groups may still emit records north of the horizon.
-                self.current_lat_horizon =
-                    self.lat_guard().max(self.compactor.pending_emit_south());
+            let partials = self.partition.as_ref().map_or(0, |p| p.partials.len());
+            if partials == 0 && !self.spill_runs.iter().any(|r| r.has_spilled()) {
+                // Every cell south-keyed above the guard has been popped, so the cells
+                // emitted from now on lie south of it; held sibling groups may still
+                // emit records north of it. Records already buffered but not drained
+                // can lie north of both: the published horizon covers them too, so a
+                // consumer that releases output by it never passes an undrained record.
+                let bound = self.lat_guard().max(self.compactor.pending_emit_south());
+                self.output_buffer.start_epoch(bound);
+                self.current_lat_horizon = bound.max(self.output_buffer.south_bound());
             }
 
             let waited = self.source.wait_ns();

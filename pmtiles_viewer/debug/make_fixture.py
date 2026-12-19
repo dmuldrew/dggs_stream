@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Regenerate the viewer test fixtures, `fixtures/terrain.pmtiles` and
-`fixtures/terrain_sparse.pmtiles`.
+"""Regenerate the viewer test fixtures, `fixtures/terrain.pmtiles`,
+`fixtures/terrain_sparse.pmtiles` and `fixtures/dateline.pmtiles`.
 
 Writes a small float32 GeoTIFF of synthetic terrain near San Francisco (EPSG:4326, one
 strip, standard library only) and converts it with the project CLI. The sparse archive
 holds nonconsecutive resolutions, so it has no tiles at the zooms between their bands,
-including the zoom the raster's extent fits at:
+including the zoom the raster's extent fits at. The dateline archive is the same terrain
+moved across the antimeridian near Fiji, so its `data_bounds` wrap (`west > east`):
 
     cargo build -p dggs-stream-cli
     python3 pmtiles_viewer/debug/make_fixture.py target/debug/dggs-stream-cli
@@ -20,24 +21,26 @@ import tempfile
 
 SIDE = 256
 PIXEL = 0.0004  # degrees, about 35 m
-ORIGIN = (-122.52, 37.81)  # upper-left corner, lon/lat
+SF = (-122.52, 37.81)  # upper-left corner, lon/lat
+FIJI = (179.95, -16.70)  # spans 179.95 to 180.05 (-179.95)
 FIXTURES = {
-    "terrain.pmtiles": "7,8,9",
+    "terrain.pmtiles": ("7,8,9", SF),
     # Tiles at zooms 0-9 and 14 only; the raster's extent fits at about zoom 11.
-    "terrain_sparse.pmtiles": "5,9",
+    "terrain_sparse.pmtiles": ("5,9", SF),
+    "dateline.pmtiles": ("7,8,9", FIJI),
 }
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def write_geotiff(path):
+def write_geotiff(path, origin):
     data = bytearray()
     for row in range(SIDE):
         for col in range(SIDE):
             z = 300 + 120 * math.sin(col / 37) * math.cos(row / 51) + 40 * math.sin((col + row) / 13)
             data += struct.pack("<f", z)
     pixel_scale = struct.pack("<3d", PIXEL, PIXEL, 0.0)
-    tiepoint = struct.pack("<6d", 0, 0, 0, ORIGIN[0], ORIGIN[1], 0)
+    tiepoint = struct.pack("<6d", 0, 0, 0, origin[0], origin[1], 0)
     geokeys = struct.pack("<12H", 1, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326)
     # Header, then the out-of-line tag values, then the pixels, then the IFD.
     extra = pixel_scale + tiepoint + geokeys
@@ -80,9 +83,9 @@ def main():
     cli = sys.argv[1]
     os.makedirs(os.path.join(HERE, "fixtures"), exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        tif = os.path.join(tmp, "terrain.tif")
-        write_geotiff(tif)
-        for name, resolutions in FIXTURES.items():
+        for name, (resolutions, origin) in FIXTURES.items():
+            tif = os.path.join(tmp, name.replace(".pmtiles", ".tif"))
+            write_geotiff(tif, origin)
             output = os.path.join(HERE, "fixtures", name)
             subprocess.run([cli, "pmtiles", tif, "-r", resolutions, "-o", output], check=True)
             print(f"wrote {output} ({os.path.getsize(output)} bytes)")

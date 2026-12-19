@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Swath eviction in large composite bins.** The search for the last scanline block that can
+  still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
+  reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
+  daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
+  break up an incomplete sibling group once no unread block can reach it by position, not
+  only by latitude. Tiles side by side, and the column bands of one tile, no longer hold
+  each other's incomplete groups until the last of them is read; groups along a shared
+  edge still wait for the tile that completes them (#424).
+- **PMTiles header zoom.** The header center zoom of a raster export is now the coarsest
+  zoom that holds the requested resolutions' own cells, not the middle of the zoom range,
+  so clients that open on the header center without fitting start on the data's cells
+  rather than overview parents (#373). The viewer's browser test gains an archive across
+  the antimeridian, whose wrapped `data_bounds` must open on the data.
+- **CI on stacked pull requests.** The CI and Coverage workflows now run on pull requests
+  to any base branch, so a pull request based on another pull request's branch is tested
+  from its first push (#372).
+- **PMTiles exports release tiles while the scan runs.** The center-assignment stream now
+  publishes a new latitude horizon whenever it has passed a chunk, also while finished
+  records wait to be drained; the horizon covers those records. Large drains used to leave it
+  at the raster's north edge until the end, so the tiler kept every tile in memory (#369).
+- **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
+  library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
+  the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
+  sums and trigonometry could round them differently from run to run (#408). Older native
+  libraries keep the NumPy computation.
+
 ## [0.9.0] - 2026-12-18
 
 **In short.** The detailed entries below are written for developers; this is what they mean

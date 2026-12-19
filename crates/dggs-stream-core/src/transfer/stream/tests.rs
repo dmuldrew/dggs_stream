@@ -2927,6 +2927,122 @@ fn column_banded_overlays_match_full_width_without_direct_emission() {
     }
 }
 
+/// Tiles side by side are read one after the other, so the latitude bound of the unread
+/// blocks stays at the second tile's northern edge while the first is read. Compaction
+/// still decomposes the first tile's incomplete groups once its own blocks pass them and
+/// no other block can reach them (#424); groups along a shared edge wait for the tile
+/// that completes them. Either way no cell is lost or duplicated, and next to each other
+/// the tiles compact like one file over the same area.
+#[test]
+fn side_by_side_tiles_release_incomplete_groups_while_the_first_is_read() {
+    let (width, height, tile_dim) = (128u32, 512u32, 16u32);
+    let value = |r: u32, c: u32| ((r * 3 + c * 7) % 11) as f32;
+    let tile_lon = 0.002 * f64::from(width);
+    let whole = tiled_f32_geotiff(2 * width, height, tile_dim, (-122.5, 37.85), value);
+    let single = Arc::new(
+        MosaicReader::from_single_reader(
+            GeoTiffStreamReader::open(whole.path()).unwrap(),
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+
+    type Cells = BTreeMap<(u8, u64), ContinuousAccumulator>;
+    // Read block by block: the cells, and the groups pending after each block.
+    fn drain(mosaic: &Arc<MosaicReader>, cfg: &MultiResolutionConfig) -> (Cells, Vec<usize>) {
+        let mut s = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
+        let (mut out, mut pending) = (BTreeMap::new(), Vec::new());
+        loop {
+            s.compact_finished();
+            pending.push(s.compactor.as_ref().map_or(0, |c| c.pending_groups()));
+            while let Some((res, id, acc)) = s.pop_ready() {
+                assert!(out.insert((res, id), acc).is_none(), "duplicate {id:x}");
+            }
+            if s.source.is_exhausted() {
+                break;
+            }
+            s.process_next().unwrap();
+        }
+        assert!(s.is_finished());
+        (out, pending)
+    }
+    let same = |a: &ContinuousAccumulator, b: &ContinuousAccumulator| {
+        (a.count - b.count).abs() < 1e-9 && (a.sum - b.sum).abs() < 1e-7 * b.sum.abs().max(1.0)
+    };
+
+    for gap in [0.0, 0.2] {
+        let west = tiled_f32_geotiff(width, height, tile_dim, (-122.5, 37.85), value);
+        let east = tiled_f32_geotiff(
+            width,
+            height,
+            tile_dim,
+            (-122.5 + tile_lon + gap, 37.85),
+            |r, c| value(r, c + width),
+        );
+        let paths = [west.path().to_owned(), east.path().to_owned()];
+        let pair = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
+        for grid in GridKind::ALL {
+            let fine = (0..=grid.max_resolution())
+                .find(|&r| grid.spec().max_cell_diameter_km(r) <= 0.8)
+                .unwrap();
+            for transfer in [
+                TransferMode::OVERLAY,
+                TransferMode::Interpolate(Default::default()),
+            ] {
+                let label = format!("gap {gap} {grid:?} {transfer:?}");
+                let mut plain = MultiResolutionConfig::new(vec![fine]);
+                plain.grid = grid;
+                plain.transfer = transfer;
+                plain.decode_budget_bytes = 8 * (tile_dim * tile_dim * 4) as usize;
+                let mut cfg = plain.clone();
+                cfg.compact_children = true;
+                let (got, pending) = drain(&pair, &cfg);
+                assert!(pending.len() > 16, "{label}: {} blocks", pending.len());
+
+                // Every uncompacted cell, either itself or merged into its parent.
+                let (cells, _) = drain(&pair, &plain);
+                let mut covered = 0;
+                let mut children = Vec::new();
+                for (&(res, id), acc) in &got {
+                    if res == fine {
+                        assert!(same(acc, &cells[&(res, id)]), "{label} {id:x}");
+                        covered += 1;
+                        continue;
+                    }
+                    grid.children_into(id, fine, &mut children);
+                    let mut merged = cells[&(fine, children[0])].clone();
+                    for child in &children[1..] {
+                        merged.merge_from(&cells[&(fine, *child)]);
+                    }
+                    covered += children.len();
+                    assert!(same(acc, &merged), "{label} parent {id:x}");
+                }
+                assert_eq!(covered, cells.len(), "{label}");
+                assert!(got.len() * 2 < cells.len(), "{label}: groups compact");
+
+                let overlay = matches!(transfer, TransferMode::Overlay { .. });
+                if gap == 0.0 && overlay {
+                    let (want, _) = drain(&single, &cfg);
+                    assert!(want.keys().eq(got.keys()), "{label}");
+                    assert!(want.iter().all(|(k, w)| same(&got[k], w)), "{label}");
+                }
+                if gap > 0.0 && overlay {
+                    // Away from the second tile, the first holds about one band of
+                    // groups: not its whole west and east edges.
+                    let first_tile = pending.len() / 2;
+                    let early = *pending[..first_tile / 4].iter().max().unwrap();
+                    let late = *pending[..first_tile].iter().max().unwrap();
+                    assert!(
+                        late <= 2 * early,
+                        "{label}: {early} groups early, {late} late"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The transfer reader as a `ChunkSource`: blocks in plan order, each with the window its
 /// mode reads, and a bound that never rises and no cell of a later block crosses.
 #[test]
@@ -3055,4 +3171,73 @@ fn a_failed_block_is_not_read_again() {
         .unwrap_err()
         .to_string();
     assert_eq!(stream.source().returned(), 2, "{err}");
+}
+
+/// Stacked tiles should require roughly linear work whether the unread tiles
+/// lie north or south of the current group. Check coverage in both orders.
+#[test]
+fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
+    let (width, height, tile_dim) = (64u32, 64u32, 16u32);
+    let tile_lat = 0.002 * f64::from(height);
+    let tested = |tiles: usize, direction: f64| {
+        let files: Vec<_> = (0..tiles)
+            .map(|t| {
+                tiled_f32_geotiff(
+                    width,
+                    height,
+                    tile_dim,
+                    (-122.5, 37.85 + direction * tile_lat * t as f64),
+                    |r, c| ((r * 3 + c * 7 + t as u32) % 11) as f32,
+                )
+            })
+            .collect();
+        let paths: Vec<_> = files.iter().map(|f| f.path().to_owned()).collect();
+        let mosaic = Arc::new(MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap());
+        let grid = GridKind::H3;
+        let fine = (0..=grid.max_resolution())
+            .find(|&r| grid.spec().max_cell_diameter_km(r) <= 0.8)
+            .unwrap();
+        let mut cfg = MultiResolutionConfig::new(vec![fine]);
+        cfg.grid = grid;
+        cfg.transfer = TransferMode::OVERLAY;
+        cfg.decode_budget_bytes = 4 * (tile_dim * tile_dim * 4) as usize;
+        let mut plain = cfg.clone();
+        cfg.compact_children = true;
+        let count = |cfg: &MultiResolutionConfig| {
+            let mut s = TransferStream::<ContinuousAccumulator>::new(mosaic.clone(), cfg).unwrap();
+            let mut covered = 0usize;
+            let mut seen = std::collections::HashSet::new();
+            let mut children = Vec::new();
+            loop {
+                s.compact_finished();
+                while let Some((res, id, _)) = s.pop_ready() {
+                    assert!(seen.insert((res, id)), "duplicate {id:x}");
+                    if res == fine {
+                        covered += 1;
+                    } else {
+                        grid.children_into(id, fine, &mut children);
+                        covered += children.len();
+                    }
+                }
+                if s.source.is_exhausted() {
+                    break;
+                }
+                s.process_next().unwrap();
+            }
+            (covered, s.source.reach_runs_tested())
+        };
+        plain.compact_children = false;
+        let (want, _) = count(&plain);
+        let (got, tested) = count(&cfg);
+        assert_eq!(got, want, "{tiles} tiles");
+        tested
+    };
+    for direction in [-1.0, 1.0] {
+        let (few, many) = (tested(4, direction), tested(16, direction));
+        // Four times the tiles, about four times the runs tested (not sixteen).
+        assert!(
+            many <= 5 * few,
+            "direction {direction}: {few} runs tested for 4 tiles, {many} for 16"
+        );
+    }
 }
