@@ -8,7 +8,7 @@
 
 A pure-Rust engine that streams geospatial data in a single pass and aggregates it into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. It started with multi-gigabyte rasters (GeoTIFFs and Cloud-Optimized GeoTIFFs) and now also takes points and live feeds, lines and polygons, Zarr climate cubes, LiDAR point clouds and satellite swaths ([what goes in](#what-data-goes-in-what-comes-out)). Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so large files don't run out of memory.
 
-No GDAL. No intermediate files. The data becomes a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question.
+No GDAL. No intermediate files. The data becomes a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question. Results can also be saved as a zoomable web map in a single [PMTiles](#web-maps-at-scale-with-pmtiles) file that a browser shows straight from cloud storage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
@@ -38,11 +38,13 @@ are in the [Glossary](docs/glossary.md).
     cells and where it runs
   - [Quick Start](#quick-start): first queries in every engine on the sample raster, then
     [partitioned scans](#partitioned-scans-distributed-workers) across many workers
+  - [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles): every resolution in one
+    file from one read, served from cloud storage with no map server
   - [Engines](#engines): DuckDB, Python & Polars, PostgreSQL, DataFusion & SedonaDB and Spark,
     who each suits and how to get it
 - **Background**: what the project is for and how it works
   - [Motivation & Project Goals](#motivation--project-goals): what cells give you, a worked
-    join, keeping cell tables, web maps in one step and the design principles
+    join, keeping cell tables and the design principles
   - [Choosing a grid](#choosing-a-grid): H3, A5, S2 and HEALPix compared by cell shape, equal
     area, how children nest and neighbors
   - [How It Works](#how-it-works): the north-to-south scan that sends finished cells on early
@@ -92,7 +94,7 @@ Climate cubes, point clouds and swaths are read from Python and the command line
 
 A table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
 
-- **PMTiles**: a web map in a single file, which a browser can display straight from cloud storage, with no map server
+- **PMTiles**: a zoomable web map in a single file, every resolution from one read, which a browser can display straight from cloud storage, with no map server ([Web Maps at Scale](#web-maps-at-scale-with-pmtiles))
 - **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### How pixels become cells
@@ -302,6 +304,85 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 
 ---
 
+## Web Maps at Scale with PMTiles
+
+Results can be saved as a zoomable web map in one command: a **PMTiles** file, one file
+holding the whole map, which MapLibre, Kepler.gl or Felt show straight from cloud storage, with
+no map server. A web map shows big cells when you zoom out and small ones when you zoom in, so it
+needs the data at several resolutions; dggs_stream builds all of them in one pass.
+
+![Five views of one H3 elevation pyramid of Kauai at zooms 10, 11.5, 13.3, 14.3 and 15.3, served at resolutions 6, 7, 8, 9 and 10 with 52, 292, 1840, 12406 and 85554 cells in the archive; a box in each view marks the area the next view shows.](assets/viewer_pyramid_ladder.webp)
+
+*One file, five resolutions, from a single read of the 30 m Copernicus DEM over Kauai: 52 cells
+for the whole island up to 85,554 over the canyons. Each box marks the next view. Copernicus DEM
+GLO-30: © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under
+COPERNICUS by the European Union and ESA; all rights reserved.*
+
+**Why it scales:**
+
+- **One read for every zoom level.** Each pixel is counted at every requested resolution in the
+  same pass, so adding finer levels doesn't mean reading the raster again, and no GeoJSON or
+  other temporary files are written along the way.
+- **The viewer only fetches what's on screen.** A browser reads the file's index, then just the
+  few tiles in view, through HTTP range requests, so a map covering a country opens as fast as
+  one covering a town.
+- **Big maps stay one file.** For archives with millions of tiles the index is split into
+  compressed blocks, so a viewer's first read always fits in the 16 KB the PMTiles format allows,
+  however many tiles there are
+  ([leaf directories](docs/pmtiles.md#pmtiles-v3-leaf-directory-architecture)).
+- **Legends set themselves.** Each resolution's cell count and value ranges are stored in the
+  file, so a viewer can scale its colors per zoom level without scanning the data
+  ([`resolution_stats`](docs/pmtiles.md#embedded-multi-resolution-statistical-metadata-resolution_stats)).
+- **No servers to run.** Put the file on S3, R2 or GitHub Pages; there is no tile server or
+  database to keep up as traffic grows.
+
+Here resolutions 5 to 8 of a land cover raster become one map, from the command line, Python or
+DuckDB:
+
+```bash
+dggs-stream-cli pmtiles nlcd_landcover_2021.tif -c -r 5,6,7,8 -o landcover_canopy.pmtiles
+```
+
+```python
+dggs_stream.raster_to_pmtiles("nlcd_landcover_2021.tif", "landcover_canopy.pmtiles", [5, 6, 7, 8], kind="categorical")
+```
+
+```sql
+-- DuckDB
+SELECT * FROM h3_raster_to_pmtiles(
+    'nlcd_landcover_2021.tif', 'landcover_canopy.pmtiles',
+    min_resolution := 5, max_resolution := 8, kind := 'categorical'
+);
+```
+
+Rust programs can also turn their own cell values into a map:
+
+```rust
+// Name the grid: H3, A5, S2 or HEALPix.
+use dggs_stream_core::pmtiles::{CellFeature, MvtValue, PmtilesTiler};
+use dggs_stream_core::GridKind;
+
+let features = cells.iter().map(|&(cell_id, canopy)| {
+    CellFeature::new(cell_id, vec![("canopy", MvtValue::Double(canopy))])
+});
+let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmtiles")?;
+```
+
+Put `landcover_canopy.pmtiles` on S3, R2 or GitHub Pages, open it in MapLibre GL JS, and zoom
+from a whole state down to city blocks.
+
+<img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
+
+To look at a file without writing any code, use [PMTiles Grid Studio](pmtiles_viewer/README.md),
+the browser viewer in this repository. Above, it zooms into Kauai elevation from resolution 6 to
+10, raises the cells in 3D and shows one cell's numbers on hover. The same island on
+[all four grids](#choosing-a-grid) is further up. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
+
+[PMTiles & Multi-Resolution](docs/pmtiles.md) covers how resolutions map to zoom levels, the other
+grids and the export options.
+
+---
+
 ## Engines
 
 dggs_stream runs inside the tools below. They all share one Rust core that reads the
@@ -484,58 +565,6 @@ cell table, in a database or a Parquet file, pays off:
   unlike tracts or ZIP codes, which can differ 1,000-fold.
 * **Web maps from Parquet.** DuckDB's `h3_parquet_to_pmtiles` turns a saved cell table into a
   zoomable web map ([PMTiles](docs/pmtiles.md)).
-
-### From Query to Web Map in One Step
-
-A web map shows big cells when you zoom out and small ones when you zoom in, so it needs the
-data at several resolutions. dggs_stream builds all of them in one pass over the raster and saves
-them as a **PMTiles** file: a whole web map in a single file, which MapLibre, Kepler.gl or Felt
-can show straight from cloud storage, with no map server.
-
-Here resolutions 5 to 8 of a land cover raster become one map, from the command line, Python or
-DuckDB:
-
-```bash
-dggs-stream-cli pmtiles nlcd_landcover_2021.tif -c -r 5,6,7,8 -o landcover_canopy.pmtiles
-```
-
-```python
-dggs_stream.raster_to_pmtiles("nlcd_landcover_2021.tif", "landcover_canopy.pmtiles", [5, 6, 7, 8], kind="categorical")
-```
-
-```sql
--- DuckDB
-SELECT * FROM h3_raster_to_pmtiles(
-    'nlcd_landcover_2021.tif', 'landcover_canopy.pmtiles',
-    min_resolution := 5, max_resolution := 8, kind := 'categorical'
-);
-```
-
-Rust programs can also turn their own cell values into a map:
-
-```rust
-// Name the grid: H3, A5, S2 or HEALPix.
-use dggs_stream_core::pmtiles::{CellFeature, MvtValue, PmtilesTiler};
-use dggs_stream_core::GridKind;
-
-let features = cells.iter().map(|&(cell_id, canopy)| {
-    CellFeature::new(cell_id, vec![("canopy", MvtValue::Double(canopy))])
-});
-let summary = PmtilesTiler::export_features(GridKind::H3, features, "canopy.pmtiles")?;
-```
-
-Put `landcover_canopy.pmtiles` on S3, R2 or GitHub Pages, open it in MapLibre GL JS, and zoom
-from a whole state down to city blocks.
-
-<img src="assets/viewer_kauai_dem_zoom.webp" width="640" alt="PMTiles Grid Studio: zooming into an H3 elevation pyramid of Kauai built from the 30 m Copernicus DEM: resolution-6 hexagons covering the island give way to resolution 7 and then resolution 10 over Waimea Canyon, the cells extrude into 3D columns while the camera pulls back and rotates, and hovering one cell shows its mean, sum, min, max, pixel count and standard deviation.">
-
-To look at a file without writing any code, use [PMTiles Grid Studio](pmtiles_viewer/README.md),
-the browser viewer in this repository. Above, it zooms into Kauai elevation from resolution 6 to
-10, raises the cells in 3D and shows one cell's numbers on hover. The same island on
-[all four grids](#choosing-a-grid) is further up. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).
-
-[PMTiles & Multi-Resolution](docs/pmtiles.md) covers how resolutions map to zoom levels, the other
-grids and the export options.
 
 ### Design Principles
 
