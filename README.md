@@ -71,7 +71,9 @@ GitHub's outline button, at the top right of this file, lists every heading.
 
 ### Why cells
 
-Rasters and tables don't mix: a raster is a grid of pixels in its own projection and pixel size, while store locations, parcels and GPS traces are rows in a database, each with a point, polygon or line geometry. Joining them normally takes a GIS overlay and large temporary files. A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+**The raster-tabular divide.** Most geospatial data comes in one of two forms. **Rasters** are grids of pixels, such as satellite images, elevation models, climate grids and land cover maps, each in its own projection and pixel size. **Tables** hold rows such as store locations, parcels, GPS traces or census records, each with a point, line or polygon, in databases like DuckDB, PostgreSQL, Snowflake or BigQuery. Questions such as the average elevation of each parcel, or the land cover along each route, need the two combined, which normally takes a GIS overlay, large temporary files and a lot of memory.
+
+**Cells bridge it.** A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
 
 ### What data goes in, what comes out
 
