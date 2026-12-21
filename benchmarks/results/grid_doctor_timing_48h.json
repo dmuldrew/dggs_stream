@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "start": "2023-07-15T00",
+    "steps": 48,
+    "cpus": 4
+  },
+  "rows": [
+    {
+      "seconds": 66.991208944,
+      "peak_mb": 3135.46875,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "weights",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 4.035548829000049,
+      "peak_mb": 1696.47265625,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "apply",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 3.5141007469999863,
+      "peak_mb": 1690.46875,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "pyramid",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 7.278478015000019,
+      "peak_mb": 251.59375,
+      "rows": 18874368,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "level 7",
+      "field_hours": 96
+    },
+    {
+      "seconds": 5.442505498000003,
+      "peak_mb": 247.7109375,
+      "rows": 18874368,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "level 7, mean only",
+      "field_hours": 96
+    },
+    {
+      "seconds": 8.03005784100003,
+      "peak_mb": 306.98828125,
+      "rows": 24772608,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 5-7, mean only",
+      "field_hours": 96
+    },
+    {
+      "seconds": 28.204579687000034,
+      "peak_mb": 171.046875,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7",
+      "field_hours": 96
+    }
+  ]
+}

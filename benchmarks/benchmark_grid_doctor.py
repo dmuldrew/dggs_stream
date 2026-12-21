@@ -177,13 +177,13 @@ def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps:
     return {}
 
 
-def dggs_step(levels: list[int], data: Path, steps: int) -> dict:
+def dggs_step(levels: list[int], data: Path, steps: int, statistics: list[str] | None) -> dict:
     import dggs_stream as ds
 
     rows = 0
     for var in ("2m_temperature", "total_precipitation"):
         reader = ds.scan_zarr(str(data), levels, variable=var, grid="healpix",
-                              time_slice=(0, steps), stream=True)
+                              time_slice=(0, steps), stream=True, statistics=statistics)
         for batch in reader:
             rows += batch.num_rows
     return {"rows": rows}
@@ -192,7 +192,9 @@ def dggs_step(levels: list[int], data: Path, steps: int) -> dict:
 def child(args) -> None:
     t0 = time.perf_counter()
     if args.run == "dggs":
-        extra = dggs_step([int(v) for v in args.levels.split(",")], Path(args.path), args.steps)
+        statistics = args.statistics.split(",") if args.statistics else None
+        extra = dggs_step([int(v) for v in args.levels.split(",")], Path(args.path), args.steps,
+                          statistics)
     else:
         source, step = args.run.split(":")
         extra = gd_step(source, step, Path(args.path), Path(args.weights), Path(args.out),
@@ -271,6 +273,7 @@ def main() -> None:
     p.add_argument("--weights", help=argparse.SUPPRESS)
     p.add_argument("--out", help=argparse.SUPPRESS)
     p.add_argument("--levels", help=argparse.SUPPRESS)
+    p.add_argument("--statistics", help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.run:
         return child(args)
@@ -303,10 +306,16 @@ def main() -> None:
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(
             [str(REPO / "crates/dggs-stream-python/python"), env.get("PYTHONPATH", "")])
-        for step, levels in (("level 7", str(LEVEL)),
-                             ("levels 0-7", ",".join(str(v) for v in range(LEVEL + 1)))):
+        # grid_doctor produces the mean alone; dggs_stream's default schema adds count,
+        # sum, min, max and stddev.
+        for step, levels, stats in (
+                ("level 7", str(LEVEL), None),
+                ("level 7, mean only", str(LEVEL), "mean"),
+                ("levels 5-7, mean only", ",".join(str(v) for v in range(5, LEVEL + 1)), "mean"),
+                ("levels 0-7", ",".join(str(v) for v in range(LEVEL + 1)), None)):
+            extra = ["--statistics", stats] if stats else []
             r = spawn(args.dggs_python, ["--run", "dggs", "--path", str(data), "--levels",
-                                         levels, *common], env)
+                                         levels, *extra, *common], env)
             r.update({"tool": "dggs_stream", "input": "ll", "step": step,
                       "field_hours": 2 * args.steps})
             rows.append(r)

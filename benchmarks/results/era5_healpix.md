@@ -163,23 +163,27 @@ polar cells were found by locating every pixel center of the polar blocks again 
 hour; the cache keeps those pixels too.
 
 Against grid_doctor on the same 48 hours (`benchmark_grid_doctor.py --steps 48
---inputs ll`, 2 variables = 96 field-hours, level 7, fresh processes):
+--inputs ll`, 2 variables = 96 field-hours, level 7, fresh processes, 4 CPUs, best of 3
+except grid_doctor's weights, run once). grid_doctor produces the mean alone; dggs_stream's
+default schema also has count, sum, min, max and stddev, so it is timed both ways
+(`statistics=["mean"]`):
 
 | tool | step | time (s) | per field-hour (s) | peak RSS (MB) |
 | :--- | :--- | ---: | ---: | ---: |
-| grid_doctor | weights | 67.9 | 0.707 | 3145 |
-| grid_doctor | apply | 3.1 | 0.032 | 1702 |
-| grid_doctor | pyramid | 3.4 | 0.036 | 1698 |
-| dggs_stream, before the cache | level 7 | 7.9 | 0.083 | 382 |
-| dggs_stream | level 7 | 5.8 | 0.060 | 245 |
-| dggs_stream | levels 5-7 | 8.1 | 0.084 | 330 |
-| dggs_stream | levels 0-7 | 27.7 | 0.289 | 182 |
+| grid_doctor | weights | 67.0 | 0.698 | 3135 |
+| grid_doctor | apply | 2.9 | 0.030 | 1686 |
+| grid_doctor | pyramid (levels 0-7) | 3.2 | 0.033 | 1690 |
+| dggs_stream, before the overlap cache | level 7 | 7.9 | 0.083 | 382 |
+| dggs_stream | level 7 | 5.7 | 0.059 | 251 |
+| dggs_stream | level 7, mean only | 5.0 | 0.052 | 246 |
+| dggs_stream | levels 5-7, mean only | 7.4 | 0.077 | 307 |
+| dggs_stream | levels 0-7 | 26.0 | 0.271 | 171 |
 
-Applying stored weights is still about 1.9x faster per field-hour than dggs_stream at
-level 7 (the remaining cost is reading and accumulating the 1440 x 721 pixels each hour,
-and building Arrow output), but grid_doctor holds all 48 hours in memory (1.7 GB) and
-needs 3.1 GB and 68 s to build the weights; dggs_stream streams in 245 MB and needs no
-weights step, so it is ahead in total until about 2,400 field-hours (68 s / 0.028 s).
+Applying stored weights is about 1.7x faster per field-hour than dggs_stream's mean at
+level 7. Counting the weight build, dggs_stream finishes this job about 14x sooner (5.0 s
+against 69.9 s for weights and apply) and in a seventh of the memory; it stays ahead
+until about 3,000 field-hours (67 s / 0.022 s). grid_doctor holds all 48 hours in memory
+(1.7 GB) and needs 3.1 GB to build the weights; dggs_stream streams in under 310 MB.
 The levels 0-7 scan is slow because `auto` assigns pixels by center at every level once
-any requested level is coarse (> 500 km), which bypasses the cache; asking for levels
-5-7, or level 7 and coarsening, avoids that.
+any requested level is coarse (> 500 km), which bypasses the overlap cache; asking for
+levels 5-7, or level 7 and coarsening, avoids that.
