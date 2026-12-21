@@ -888,6 +888,14 @@ impl RowWindow {
         })
     }
 
+    /// Band-major planes with invalid samples already mapped to NaN.
+    pub(super) fn dense_planes(&self) -> Option<&[f64]> {
+        match &self.storage {
+            WindowStorage::DenseF64(values) => Some(values),
+            WindowStorage::TiledNative(_) => None,
+        }
+    }
+
     /// Value of a known in-window pixel at `(row_off, col)` in `slot`.
     #[inline]
     pub(super) fn band_value_at(&self, slot: usize, row_off: usize, col: usize) -> Option<f64> {

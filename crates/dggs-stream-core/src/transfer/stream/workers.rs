@@ -1,6 +1,6 @@
 //! Interpolation and overlay cell workers used by transfer streams.
 
-use super::overlap_cache::{CachedSpan, CellGeometry};
+use super::overlap_cache::CellGeometry;
 use super::*;
 
 /// A contiguous horizontal run of pixels within one row sharing the same overlap area.
@@ -786,6 +786,7 @@ struct DirectState<A> {
 }
 
 pub(super) struct OverlayBlockCtx<'a> {
+    pub(super) flat: Option<accumulators::FlatInput<'a>>,
     pub(super) grid: GridKind,
     pub(super) mosaic: &'a MosaicReader,
     pub(super) tile: &'a TileDescriptor,
@@ -981,7 +982,7 @@ enum SpanSource<'a> {
         scratch: &'a mut ClipScratch,
         seam: &'a mut Vec<SeamRun<f64>>,
     },
-    Replay(&'a [CachedSpan]),
+    Replay(&'a [OverlapRun]),
 }
 
 impl SpanSource<'_> {
@@ -1000,9 +1001,12 @@ impl SpanSource<'_> {
                 scratch,
                 seam,
             }),
-            Self::Replay(spans) => {
-                cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Replay(spans, ctx.skip_variance))
-            }
+            Self::Replay(spans) => cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Replay {
+                runs: spans,
+                first_row: ctx.rows.0,
+                width: ctx.width,
+                skip_variance: ctx.skip_variance,
+            }),
         }
     }
 }
@@ -1132,6 +1136,7 @@ pub(super) fn cell_geometry(
     cell: u64,
     ctx: &OverlayBlockCtx<'_>,
     scratch: &mut CellWorkerScratch,
+    runs: &mut Vec<OverlapRun>,
 ) -> CellGeometry {
     let view = CellView {
         grid: ctx.grid,
@@ -1152,7 +1157,6 @@ pub(super) fn cell_geometry(
             clipped_cols,
             clipped_rows,
         } => {
-            let mut spans = Vec::new();
             let mut fits = true;
             let driver = cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Clip {
                 rows: ctx.rows,
@@ -1163,9 +1167,21 @@ pub(super) fn cell_geometry(
                 seam: &mut scratch.seam_runs,
             });
             let completed = driver.drive(|row, c0, c1, area| {
-                match (i32::try_from(c0), i32::try_from(c1)) {
-                    (Ok(c0), Ok(c1)) => spans.push(CachedSpan { row, c0, c1, area }),
-                    _ => fits = false,
+                // The block already fixes the column range. Clip once here and
+                // make the pixel index relative to the first row of the window.
+                let lo = c0.max(i64::from(ctx.cols.start));
+                let hi = c1.min(i64::from(ctx.cols.end));
+                if lo < hi {
+                    let pixel = (row - ctx.rows.0) as u64 * ctx.width as u64 + lo as u64;
+                    if let Ok(pixel) = u32::try_from(pixel) {
+                        runs.push(OverlapRun {
+                            pixel,
+                            len: (hi - lo) as u32,
+                            area,
+                        });
+                    } else {
+                        fits = false;
+                    }
                 }
                 true
             });
@@ -1181,7 +1197,6 @@ pub(super) fn cell_geometry(
                     end_col,
                     clipped_cols,
                     clipped_rows,
-                    spans: spans.into_boxed_slice(),
                 }
             }
         }
@@ -1199,6 +1214,7 @@ pub(super) fn cell_geometry(
 pub(super) fn accumulate_cell_geometry<A: TransferAccumulator>(
     cell: u64,
     geometry: &CellGeometry,
+    spans: &[OverlapRun],
     ctx: &OverlayBlockCtx<'_>,
     scratch: &mut CellWorkerScratch,
 ) -> CellOutcome<A> {
@@ -1210,9 +1226,29 @@ pub(super) fn accumulate_cell_geometry<A: TransferAccumulator>(
             end_col,
             clipped_cols,
             clipped_rows,
-            spans,
         } => {
             let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
+            if let Some(acc) = ctx
+                .flat
+                .as_ref()
+                .and_then(|input| input.apply::<A>(spans, ctx.band_count, ctx.skip_variance))
+            {
+                if spans.is_empty() || (check_data && !acc.has_samples()) {
+                    return CellOutcome::Skipped {
+                        end_row: *end_row,
+                        nodata_fast_path: false,
+                    };
+                }
+                return CellOutcome::Accumulated {
+                    start_row: *start_row,
+                    end_row: *end_row,
+                    start_col: *start_col,
+                    end_col: *end_col,
+                    acc,
+                    touched: true,
+                    coverage: None,
+                };
+            }
             if check_data
                 && !ctx.window.bbox_has_any_data(
                     f64::from(clipped_cols.start),

@@ -3,7 +3,6 @@
 //! planar overlap, or that plus its ellipsoidal area) and in what they accumulate.
 
 use super::geometry::{project_cell_polygons_with_hint, ProjectedCell, ProjectedRings};
-use super::overlap_cache::CachedSpan;
 use super::*;
 use crate::raster::geotransform::GeoTransform;
 use crate::transfer::clip::visit_ground_area_spans_into;
@@ -319,7 +318,12 @@ pub(super) enum SpanDriver<'a> {
         scratch: &'a mut ClipScratch,
         seam: &'a mut Vec<SeamRun<f64>>,
     },
-    Replay(&'a [CachedSpan], bool),
+    Replay {
+        runs: &'a [OverlapRun],
+        first_row: i64,
+        width: i64,
+        skip_variance: bool,
+    },
 }
 
 impl DirectSpanDriver<'_> {
@@ -341,9 +345,21 @@ impl DirectSpanDriver<'_> {
                 };
                 visit_cell_spans(&mut clipper, rings, copies, rows.0, seam, visit)
             }
-            SpanDriver::Replay(spans, _) => spans
-                .iter()
-                .all(|span| visit(span.row, i64::from(span.c0), i64::from(span.c1), span.area)),
+            SpanDriver::Replay {
+                runs,
+                first_row,
+                width,
+                ..
+            } => runs.iter().all(|run| {
+                let pixel = i64::from(run.pixel);
+                let col = pixel % width;
+                visit(
+                    first_row + pixel / width,
+                    col,
+                    col + i64::from(run.len),
+                    run.area,
+                )
+            }),
         }
     }
 }

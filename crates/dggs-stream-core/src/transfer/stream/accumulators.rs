@@ -186,12 +186,17 @@ pub trait TransferAccumulator: Send + 'static {
             cols,
             weighted,
         };
-        let (acc, completed, touched) =
-            if matches!(driver.0, super::cell_clip::SpanDriver::Replay(_, true)) {
-                input.accumulate::<false>(driver)?
-            } else {
-                input.accumulate::<true>(driver)?
-            };
+        let (acc, completed, touched) = if matches!(
+            driver.0,
+            super::cell_clip::SpanDriver::Replay {
+                skip_variance: true,
+                ..
+            }
+        ) {
+            input.accumulate::<false>(driver)?
+        } else {
+            input.accumulate::<true>(driver)?
+        };
         *target = acc;
         if Self::NEEDS_COVER {
             self.cover(covered);
@@ -214,6 +219,109 @@ pub struct Filters {
     pub min_mean: Option<f64>,
     pub max_mean: Option<f64>,
     pub min_majority_fraction: Option<f64>,
+}
+
+/// Borrow the whole block once. All cache rows use offsets into the same
+/// window, independent of which time step(s) currently occupy its planes.
+pub(super) enum FlatInput<'a> {
+    F32(&'a [f32], Option<f32>),
+    F64(&'a [f64], Option<f64>),
+    Bands(&'a [f64], usize),
+}
+
+impl<'a> FlatInput<'a> {
+    pub(super) fn new(window: &'a RowWindow, bands: usize) -> Option<Self> {
+        use crate::aggregator::nodata::NodataCast;
+        let rows = window.rows();
+        let width = window.width();
+        if bands > 1 {
+            return Some(Self::Bands(
+                window.dense_planes()?,
+                rows.len() * width as usize,
+            ));
+        }
+        let (bounds, stride, samples, nd) =
+            window.single_native_chunk_for(0, width, rows.start, rows.end)?;
+        if stride != width as usize {
+            return None;
+        }
+        let start = (rows.start - bounds.row_offset) as usize * stride;
+        match samples {
+            BorrowedSamples::F32(v) => Some(Self::F32(&v[start..], f32::from_nodata_f64(nd))),
+            BorrowedSamples::F64(v) => Some(Self::F64(&v[start..], f64::from_nodata_f64(nd))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply<A: TransferAccumulator>(
+        &self,
+        runs: &[super::OverlapRun],
+        bands: usize,
+        skip_variance: bool,
+    ) -> Option<A> {
+        let mut acc = A::empty_bands(false, bands);
+        match self {
+            Self::F32(v, nd) => flat_native(&mut acc, runs, v, *nd, skip_variance)?,
+            Self::F64(v, nd) => flat_native(&mut acc, runs, v, *nd, skip_variance)?,
+            Self::Bands(values, plane_len) => {
+                // Space-major Zarr places each time step in a separate plane.
+                // Preserve each band's sample order, including SIMD unit runs.
+                for run in runs {
+                    let start = run.pixel as usize;
+                    let len = run.len as usize;
+                    for (slot, plane) in values.chunks_exact(*plane_len).enumerate() {
+                        let slice = &plane[start..start + len];
+                        if run.area == 1.0 && len >= super::MIN_SIMD_RUN {
+                            acc.add_band_unit_slice(slot, slice);
+                        } else {
+                            for &v in slice {
+                                if v.is_finite() {
+                                    acc.add_band(slot, v, run.area);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(acc)
+    }
+}
+
+fn flat_native<A: TransferAccumulator, T: SimdSpanAccumulate>(
+    acc: &mut A,
+    runs: &[super::OverlapRun],
+    values: &[T],
+    nd: Option<T>,
+    skip_variance: bool,
+) -> Option<()> {
+    let mut covered = 0.0;
+    let target = acc.typed_continuous()?;
+    *target = if skip_variance {
+        flat_moments::<false, _>(runs, values, nd, &mut covered)?
+    } else {
+        flat_moments::<true, _>(runs, values, nd, &mut covered)?
+    };
+    if A::NEEDS_COVER {
+        acc.cover(covered);
+    }
+    Some(())
+}
+
+#[inline(always)]
+fn flat_moments<const VARIANCE: bool, T: SimdSpanAccumulate>(
+    runs: &[super::OverlapRun],
+    values: &[T],
+    nd: Option<T>,
+    covered: &mut f64,
+) -> Option<ContinuousAccumulator> {
+    let mut cell = ShiftedContinuousCell::default();
+    for run in runs {
+        let start = run.pixel as usize;
+        *covered += f64::from(run.len) * run.area;
+        cell.add_run::<VARIANCE, _>(values, start, run.len as usize, nd, run.area);
+    }
+    cell.finish::<VARIANCE>()
 }
 
 struct ContinuousInput<'a, T> {
@@ -256,19 +364,13 @@ impl<T: SimdSpanAccumulate> ContinuousInput<'_, T> {
             let row_base = (r - chunk_row_offset) as usize * row_stride;
             let local_c0 = (cc0 - chunk_col_offset) as usize;
             let weight = if weighted { area } else { 1.0 };
-            if cc0 + 1 == cc1 {
-                cell.add_weighted::<VARIANCE, _>(slice[row_base + local_c0], nd, weight);
-            } else {
-                let local_c1 = (cc1 - chunk_col_offset) as usize;
-                let span = &slice[row_base + local_c0..row_base + local_c1];
-                if weight == 1.0 {
-                    cell.add_unit_slice(span, nd);
-                } else {
-                    for &raw in span {
-                        cell.add_weighted::<VARIANCE, _>(raw, nd, weight);
-                    }
-                }
-            }
+            cell.add_run::<VARIANCE, _>(
+                slice,
+                row_base + local_c0,
+                (cc1 - cc0) as usize,
+                nd,
+                weight,
+            );
             true
         });
         if !completed {
@@ -685,6 +787,26 @@ impl Default for ShiftedContinuousCell {
 
 impl ShiftedContinuousCell {
     #[inline(always)]
+    fn add_run<const VARIANCE: bool, T: SimdSpanAccumulate>(
+        &mut self,
+        values: &[T],
+        start: usize,
+        len: usize,
+        nd: Option<T>,
+        weight: f64,
+    ) {
+        if len == 1 {
+            self.add_weighted::<VARIANCE, _>(values[start], nd, weight);
+        } else if weight == 1.0 {
+            self.add_unit_slice(&values[start..start + len], nd);
+        } else {
+            for &raw in &values[start..start + len] {
+                self.add_weighted::<VARIANCE, _>(raw, nd, weight);
+            }
+        }
+    }
+
+    #[inline(always)]
     fn add_weighted<const VARIANCE: bool, T: SimdSpanAccumulate>(
         &mut self,
         raw: T,
@@ -782,6 +904,44 @@ impl ShiftedContinuousCell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_f64_runs_count_missing_area_and_preserve_moments() {
+        use super::super::OverlapRun;
+        use crate::transfer::OverlayPartial;
+        let values = [99., -999., 2., 3., f64::NAN, 5., 6., 8.];
+        let runs = [
+            OverlapRun {
+                pixel: 1,
+                len: 2,
+                area: 0.5,
+            },
+            OverlapRun {
+                pixel: 3,
+                len: 4,
+                area: 1.,
+            },
+            OverlapRun {
+                pixel: 7,
+                len: 1,
+                area: 0.25,
+            },
+        ];
+        let input = FlatInput::F64(&values, Some(-999.));
+        let mut expected = ContinuousAccumulator::default();
+        for (v, w) in [(2., 0.5), (3., 1.), (5., 1.), (6., 1.), (8., 0.25)] {
+            expected.update_weighted(v, w);
+        }
+        for basic in [true, false] {
+            let result = input.apply::<OverlayPartial>(&runs, 1, basic).unwrap();
+            assert_eq!(result.covered, 5.25);
+            assert_eq!(result.stats.count, expected.count);
+            assert_eq!(result.stats.sum, expected.sum);
+            if !basic {
+                assert!((result.stats.variance() - expected.variance()).abs() < 1e-12);
+            }
+        }
+    }
 
     #[test]
     fn shifted_continuous_cell_matches_welford_and_falls_back_on_cancellation() {

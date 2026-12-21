@@ -2493,6 +2493,69 @@ mod tests {
     }
 
     #[test]
+    fn flat_overlay_matches_span_replay_for_single_and_batched_steps() {
+        let dir = TempDir::new().unwrap();
+        let lats: Vec<_> = (0..12).map(|i| 52. - f64::from(i)).collect();
+        let lons: Vec<_> = (0..24).map(f64::from).collect();
+        let data: Vec<_> = (0..4 * 12 * 24)
+            .map(|i| {
+                if i % 13 == 0 || i < 288 {
+                    -999.
+                } else {
+                    (i % 71) as f32 * 0.25 - 6.0
+                }
+            })
+            .collect();
+        build_v2_cube(
+            dir.path(),
+            &[0., 1., 2., 3.],
+            &lats,
+            &lons,
+            [1, 12, 24],
+            &data,
+            Some(-999.),
+            None,
+        );
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            batch_size: 31,
+            ..Default::default()
+        };
+        cfg.raster.grid = GridKind::Healpix;
+        cfg.raster.transfer = TransferMode::OVERLAY;
+        cfg.raster.nodata_policy = crate::aggregator::output_policy::NodataPolicy::Emit;
+        let read = |mut cfg: ZarrScanConfig, reference: bool| {
+            let mut cache = crate::transfer::OverlapCache::new(1 << 24);
+            cache.force_span_replay = reference;
+            let cache = Arc::new(cache);
+            cfg.raster.overlap_cache = Some(cache.clone());
+            let batches = scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &cfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert!(!batches.is_empty());
+            assert_eq!(cache.flat_blocks.load(Ordering::Relaxed) > 0, !reference);
+            batches
+        };
+        for (traversal, names) in [
+            (ZarrTraversal::TimeMajor, ""),
+            (ZarrTraversal::TimeMajor, "mean,count,sum,coverage"),
+            (ZarrTraversal::SpaceMajor, ""),
+            (ZarrTraversal::SpaceMajor, "mean,min,max,variance,rms"),
+        ] {
+            cfg.traversal = traversal;
+            cfg.statistics =
+                (!names.is_empty()).then(|| names.split(',').map(String::from).collect());
+            assert_eq!(
+                read(cfg.clone(), false),
+                read(cfg.clone(), true),
+                "{traversal:?} {names}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "manual timing of cached scans, run with --ignored --nocapture"]
     fn benchmark_zarr_statistics() {
         let dir = TempDir::new().unwrap();
@@ -2516,24 +2579,43 @@ mod tests {
         };
         cfg.raster.grid = GridKind::Healpix;
         cfg.raster.transfer = TransferMode::OVERLAY;
-        cfg.raster.overlap_cache = Some(Arc::new(crate::transfer::OverlapCache::new(1 << 28)));
-        for round in 0..6 {
-            for names in [
-                "",
-                "mean,sum,count",
-                "mean,min,max,stddev,variance",
-                "mean,p95",
-                "mean,coverage",
-            ] {
-                cfg.statistics =
-                    (!names.is_empty()).then(|| names.split(',').map(String::from).collect());
-                let start = std::time::Instant::now();
-                let rows: usize =
-                    scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &cfg)
-                        .unwrap()
-                        .map(|b| std::hint::black_box(b.unwrap()).num_rows)
-                        .sum();
-                eprintln!("{round} {names:?} {rows} {:?}", start.elapsed());
+        for traversal in [ZarrTraversal::TimeMajor, ZarrTraversal::SpaceMajor] {
+            cfg.traversal = traversal;
+            let mut reference = crate::transfer::OverlapCache::new(1 << 28);
+            reference.force_span_replay = true;
+            let caches = [
+                Arc::new(crate::transfer::OverlapCache::new(1 << 28)),
+                Arc::new(reference),
+            ];
+            for round in 0..6 {
+                for names in [
+                    "",
+                    "mean,sum,count",
+                    "mean,min,max,stddev,variance",
+                    "mean,p95",
+                    "mean,coverage",
+                ] {
+                    cfg.statistics =
+                        (!names.is_empty()).then(|| names.split(',').map(String::from).collect());
+                    for index in [round % 2, 1 - round % 2] {
+                        let cache = &caches[index];
+                        cfg.raster.overlap_cache = Some(cache.clone());
+                        let start = std::time::Instant::now();
+                        let mut scan =
+                            scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &cfg)
+                                .unwrap();
+                        let actual = scan.stats().traversal_used;
+                        let rows: usize = scan
+                            .by_ref()
+                            .map(|b| std::hint::black_box(b.unwrap()).num_rows)
+                            .sum();
+                        eprintln!(
+                            "{round} {traversal:?} {actual:?} {index} {names:?} {rows} {:?} {}",
+                            start.elapsed(),
+                            cache.bytes()
+                        );
+                    }
+                }
             }
         }
     }

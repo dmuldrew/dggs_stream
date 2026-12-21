@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache); `traversal="auto"` still scans step by step when each chunk holds one step, which
   with the cache is as fast at half the memory. `MultiResolutionConfig::overlap_cache` and
   `transfer::OverlapCache` share overlaps between other scans of one raster geometry in Rust.
+- **Compact overlay weights.** Each cached block stores cell offsets into one array of
+  pixel runs. A run holds its first pixel, length and overlap weight. Weighted overlays
+  can read these offsets directly from contiguous floating-point windows and reuse a
+  run across a batch of time steps. Other layouts and statistics such as percentiles
+  still use the general accumulator. The output schema and traversal defaults are unchanged.
 
 ### Fixed
 
