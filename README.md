@@ -27,6 +27,10 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 </details>
 
+![Three views of one PMTiles web map of Kauai elevation in PMTiles Grid Studio: the whole island as resolution-6 hexagons, resolution-10 cells over Waimea Canyon at zoom 15.4, and resolution-7 cells raised into 3D columns with one cell's mean, sum, min, max, pixel count and standard deviation shown on hover.](assets/viewer_kauai_dem_triptych.webp)
+
+*One PMTiles file, built from a single read of the raster, serves every zoom level: the whole island, single canyons and 3D columns with each cell's statistics on hover. It loads straight from cloud storage, with no map server. See [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles). Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).*
+
 ## 📖 Table of Contents
 
 **New here?** [Getting Started](docs/getting-started.md) takes you from the sample raster in
