@@ -167,22 +167,32 @@ def run_dggs(data: Path, res: int, steps: int, out: Path, area: bool, band: floa
 
     opts = {"transfer": "overlay", "ground_area": True} if area else {}
     path = band_copy(data, band) if area else data
+    mean_col = "area_weighted_mean" if area else "mean"
     first = {}
     for var in VARIABLES:
-        df = pl.from_arrow(ds.scan_zarr(str(path), res, variable=var, time_slice=(0, steps),
-                                        **opts))
-        first[var] = df.filter(pl.col("time") == pl.col("time").min())
+        # Stream the batches and keep only the first hour, as `center` keeps only its
+        # first hour, so peak memory compares the aggregation rather than how much
+        # output is held.
+        reader = ds.scan_zarr(str(path), res, variable=var, time_slice=(0, steps),
+                              stream=True, **opts)
+        kept, t_first = [], None
+        for batch in reader:
+            df = pl.from_arrow(batch)
+            if df.height == 0:
+                continue
+            if t_first is None:
+                t_first = df["time"].min()
+            kept.append(df.filter(pl.col("time") == t_first))
+        first[var] = pl.concat(kept)
     t2m, tp = first["2m_temperature"], first["total_precipitation"]
     idx = next(c for c in t2m.columns if c.endswith("_index"))
-    tp_total = (tp["area_weighted_sum"].to_numpy() if area and "area_weighted_sum" in tp.columns
-                else None)
     np.savez(
         out,
         cells=t2m[idx].cast(pl.UInt64).to_numpy(),
-        t2m=t2m["mean"].to_numpy(),
+        t2m=t2m[mean_col].to_numpy(),
         tp_cells=tp[idx].cast(pl.UInt64).to_numpy(),
-        tp=tp["mean"].to_numpy(),
-        tp_area_sum=tp_total if tp_total is not None else np.array([]),
+        tp=tp[mean_col].to_numpy(),
+        tp_area_sum=tp["area_weighted_sum"].to_numpy() if area else np.array([]),
         columns=np.array(t2m.columns),
     )
 
