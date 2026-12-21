@@ -1,5 +1,7 @@
 # dggs_stream: Streaming Geospatial Data onto Discrete Global Grids
 
+[![CI](https://github.com/dmuldrew/dggs_stream/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dmuldrew/dggs_stream/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dmuldrew/dggs_stream)](https://github.com/dmuldrew/dggs_stream/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Rust: 2021](https://img.shields.io/badge/Rust-2021_Edition-orange.svg)](https://www.rust-lang.org)
 [![DuckDB Extension](https://img.shields.io/badge/DuckDB-Loadable_Extension-blue.svg)](docs/engines/duckdb.md)
@@ -34,9 +36,9 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 **Why this works for millions of cells.** Millions of cells are too much for a browser to
 download or draw at once. A PMTiles map shows coarse cells when zoomed out and fine cells only for
 the area on screen, so the browser handles about a screenful at a time, from one static file with
-no map server. See [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles).
+no map server. See [Web maps at scale with PMTiles](#web-maps-at-scale-with-pmtiles).
 
-## 📖 Table of Contents
+## Table of contents
 
 **New here?** [Getting Started](docs/getting-started.md) takes you from the sample raster in
 this repository to cells, a SQL join and a web map in about fifteen minutes. Unfamiliar terms
@@ -45,30 +47,28 @@ are in the [Glossary](docs/glossary.md).
 - **First steps**
   - [Overview](#overview): why cells, what data goes in and what comes out, how pixels become
     cells and where it runs
-  - [Quick Start](#quick-start): first queries in every engine on the sample raster, then
+  - [Quick start](#quick-start): first queries in every engine on the sample raster, then
     [partitioned scans](#partitioned-scans-distributed-workers) across many workers
-  - [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles): every resolution in one
+  - [Web maps at scale with PMTiles](#web-maps-at-scale-with-pmtiles): every resolution in one
     file from one read, served from cloud storage with no map server
   - [Engines](#engines): DuckDB, Python & Polars, PostgreSQL, DataFusion & SedonaDB and Spark,
-    who each suits and how to get it
+    who each suits, how to get it and how to build from source
 - **Background**: what the project is for and how it works
-  - [Motivation & Project Goals](#motivation--project-goals): what cells give you, a worked
+  - [Motivation & project goals](#motivation--project-goals): what cells give you, a worked
     join, keeping cell tables and the design principles
   - [Choosing a grid](#choosing-a-grid): H3, A5, S2 and HEALPix compared by cell shape, equal
     area, how children nest and neighbors
-  - [How It Works](#how-it-works): the north-to-south scan that sends finished cells on early
+  - [How it works](#how-it-works): the north-to-south scan that sends finished cells on early
     and keeps memory within a budget
 - **Beyond rasters**
-  - [Beyond Rasters](#beyond-rasters): points, GPS tracks, live feeds, lines and polygons on
+  - [Beyond rasters](#beyond-rasters): points, GPS tracks, live feeds, lines and polygons on
     the same grids, plus climate cubes, lidar point clouds and satellite swaths
 - **Help and plans**
   - [Troubleshooting](#troubleshooting--common-pitfalls): what you see, what it means and the
     fix, from a missing CRS to fractional counts
-  - [Building from Source](#building-from-source): the two build commands, with pointers to
-    packaging, tests and benchmarks
-  - [Future Directions](#future-directions): data that could come next, such as NetCDF and
+  - [Future directions](#future-directions): data that could come next, such as NetCDF and
     GRIB files, and making what exists easier to use
-- [Deep Dives](#-deep-dives), the guides for every engine, in four groups:
+- [Deep dives](#deep-dives), the guides for every engine, in four groups:
   - [Start here](#start-here): Getting Started, Worked Examples and the Glossary
   - [Using it](#using-it): grids, scan options and transfer modes, projections, raster formats, PMTiles web maps and stream processing
   - [Reference](#reference): the SQL and Polars API references and the engines overview
@@ -84,15 +84,15 @@ GitHub's outline button, at the top right of this file, lists every heading.
 
 **The raster-tabular divide.** Most geospatial data comes in one of two forms. **Rasters** are grids of pixels, such as satellite images, elevation models, climate grids and land cover maps, each in its own projection and pixel size. **Tables** hold rows such as store locations, parcels, GPS traces or census records, each with a point, line or polygon, in databases like DuckDB, PostgreSQL, Snowflake or BigQuery. Questions such as the average elevation of each parcel, or the land cover along each route, need the two combined, which normally takes a GIS overlay, large temporary files and a lot of memory.
 
-**Cells bridge it.** A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & Project Goals](#motivation--project-goals).
+**Cells bridge it.** A global grid gives every place on Earth a cell with a numeric ID, the same for every dataset, so once each dataset is turned into cells, combining them is an ordinary join on that ID, whatever their original projection or pixel size. The cell tables are also far smaller than the rasters, so later queries are fast. See [Motivation & project goals](#motivation--project-goals).
 
 ### What data goes in, what comes out
 
 #### In: rasters, vectors, cubes, point clouds and swaths
 
 - **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type); the `kind` option says which, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
-- **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
-- **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and Polygons](#lines-and-polygons)).
+- **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, tracks and live feeds](#points-tracks-and-live-feeds)).
+- **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and polygons](#lines-and-polygons)).
 - **Climate and weather cubes:** grids that change over time, such as daily temperature, in Zarr v2 or v3 stores or Kerchunk references, from a local disk, a web server or S3. Each time step can be kept, or the steps can be folded into one mean, minimum, maximum or sum ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), including rotated-pole regional climate grids. NetCDF and GRIB files are not read directly yet.
 - **LiDAR point clouds:** COPC, LAZ and LAS files, local or over HTTP and S3. Each cell can get canopy height and the share of ground, vegetation and buildings. A COPC file can be previewed at a coarse level of detail without downloading every point ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)).
 - **Satellite swaths:** images taken along a satellite's path rather than on a map grid, such as Sentinel-5P, MODIS or VIIRS granules, as arrays or Parquet. Pixel footprints, quality masks, overlapping orbits and hourly, daily or monthly composites are handled ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)).
@@ -103,7 +103,7 @@ Climate cubes, point clouds and swaths are read from Python and the command line
 
 A table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
 
-- **PMTiles**: a zoomable web map in a single file, every resolution from one read, which a browser can display straight from cloud storage, with no map server ([Web Maps at Scale](#web-maps-at-scale-with-pmtiles))
+- **PMTiles**: a zoomable web map in a single file, every resolution from one read, which a browser can display straight from cloud storage, with no map server ([Web maps at scale](#web-maps-at-scale-with-pmtiles))
 - **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
 
 ### How pixels become cells
@@ -137,7 +137,7 @@ See [Engines](#engines) for what each one supports.
 
 ---
 
-## Quick Start
+## Quick start
 
 Every snippet below runs on a sample that comes with the repository:
 [`examples/sample-data/kauai_dem.tif`](examples/sample-data/kauai_dem.tif), a 190 KB elevation
@@ -313,7 +313,7 @@ covers these: [Python](docs/engines/python-polars.md#partitioned-scans-spark-and
 
 ---
 
-## Web Maps at Scale with PMTiles
+## Web maps at scale with PMTiles
 
 Results can be saved as a zoomable web map in one command: a **PMTiles** file, one file
 holding the whole map, which MapLibre, Kepler.gl or Felt show straight from cloud storage, with
@@ -434,9 +434,19 @@ examples and the tests that check every engine gives the same results, and
 [Scan Options](docs/scan-options.md#option-names-by-engine) lists each option's name per
 engine. Each engine's own page covers installing, recipes and troubleshooting.
 
+**Building from source.** Two commands build the DuckDB extension and the command line:
+
+```bash
+cargo build --release                      # the DuckDB extension and the command line
+cargo build --release -p dggs-stream-cli   # the command line on its own
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the other engines, packaging and signing the DuckDB
+extension, the test suites and the benchmarks.
+
 ---
 
-## Motivation & Project Goals
+## Motivation & project goals
 
 ### What cells give you
 
@@ -473,7 +483,7 @@ Every engine supports all four grids, so the choice depends on the question, not
 
 [Worked Examples](docs/worked-examples.md) shows each grid on a question that suits it. For the grids' own documentation, see [H3](https://h3geo.org/docs/), [A5](https://a5geo.org/), [S2](https://s2geometry.io/devguide/s2cell_hierarchy) and [HEALPix](https://healpix.sourceforge.io/).
 
-### Raster Meets Table: A Worked Example
+### Raster meets table: a worked example
 
 A city planning department has two datasets:
 
@@ -556,7 +566,7 @@ raster, pass `bbox := '...'`: a `WHERE` filter is applied only after the raster 
 | [Canopy height and forest structure from airborne LiDAR](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3) | Python & CLI | H3 | Single-pass canopy height and class fractions in separate scans |
 | [Sentinel-5P NO2 composites and MODIS bow-tie overlap](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) | Python & CLI | H3 | `EvictionKey::Scanline` with 4-corner pixel footprint polygons, `qa_value` screening, `OverlapRule`, and daily composites |
 
-### Why Intermediate Cell Aggregations Change Everything
+### Why intermediate cell aggregations change everything
 
 The worked example saves each dataset as a table of cells before joining them. Keeping that
 cell table, in a database or a Parquet file, pays off:
@@ -577,7 +587,7 @@ cell table, in a database or a Parquet file, pays off:
 * **Web maps from Parquet.** DuckDB's `h3_parquet_to_pmtiles` turns a saved cell table into a
   zoomable web map ([PMTiles](docs/pmtiles.md)).
 
-### Design Principles
+### Design principles
 
 | Principle | What it means for you |
 | :--- | :--- |
@@ -598,7 +608,7 @@ this check, or don't support partial reads, have limits described in
 
 ---
 
-## How It Works
+## How it works
 
 dggs_stream reads a raster like a document scanner: one strip at a time, from north to south.
 
@@ -636,16 +646,16 @@ with a [diagram of the data flow](docs/engineering.md#how-data-flows).
 
 ---
 
-## Beyond Rasters
+## Beyond rasters
 
 A raster rarely answers a question on its own. It has to meet other data: where ships or people go, which roads cross an area, which neighborhood a pixel falls in. Matching those against pixels usually takes a spatial join, shape by shape, in the raster's projection. Turned into the same cells, every layer becomes a table keyed by cell ID: combining them is an ordinary join, and each layer is indexed once and reused.
 
-- **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, Tracks and Live Feeds](#points-tracks-and-live-feeds)).
-- **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and Polygons](#lines-and-polygons)).
+- **Points** such as GPS fixes or ship positions, from files or live feeds, are counted or averaged per cell: how many ships pass through each hexagon, next to its average water depth from a seafloor depth raster. Counts per cell also hide individual positions, and cells with too few points can be merged into larger ones before the data is shared ([Points, tracks and live feeds](#points-tracks-and-live-feeds)).
+- **Lines and polygons** such as roads, rivers and census tracts are split across the cells they cross, weighted by how much of each lies inside: meters of road per cell, or a tract's population split across its hexagons by area ([Lines and polygons](#lines-and-polygons)).
 
 Climate cubes in Zarr ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), lidar point clouds ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)) and satellite swaths ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)) land on the same cells from Python and the command line ([What data goes in](#what-data-goes-in-what-comes-out)).
 
-### Points, Tracks and Live Feeds
+### Points, tracks and live feeds
 
 Points land on the same cells, with the same columns, as raster results. Python has every tool
 below; DuckDB and the command line count and average ([next part](#in-duckdb-and-the-command-line)).
@@ -699,7 +709,7 @@ GROUP BY ALL;
 tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300
 ```
 
-### Lines and Polygons
+### Lines and polygons
 
 Lines, such as roads, rivers and pipelines, and polygons, such as census tracts, parcels and flood
 outlines, can be moved onto cells too. Each shape is split over the cells it touches, and the
@@ -729,7 +739,7 @@ has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_sha
 
 ---
 
-## Troubleshooting & Common Pitfalls
+## Troubleshooting & common pitfalls
 
 Find what you're seeing in the first column. These apply to every engine; problems loading a
 particular engine are on its own page: [DuckDB](docs/engines/duckdb.md#troubleshooting),
@@ -858,19 +868,7 @@ profiles that block `mmap` stop local scans; allow it in the runtime's settings.
 
 ---
 
-## Building from Source
-
-```bash
-cargo build --release                      # the DuckDB extension and the command line
-cargo build --release -p dggs-stream-cli   # the command line on its own
-```
-
-[CONTRIBUTING.md](CONTRIBUTING.md) covers the other engines, packaging and signing the DuckDB
-extension, the test suites and the benchmarks.
-
----
-
-## 📖 Deep Dives
+## Deep dives
 
 Guides that apply to every engine, grouped by what you're doing. Each engine's own page is
 listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/glossary.md).
@@ -919,11 +917,11 @@ listed under [Engines](#engines). Unfamiliar term? See the [Glossary](docs/gloss
 
 ---
 
-## Future Directions
+## Future directions
 
 dggs_stream started with rasters, but the idea behind it is broader. It reads data in a planned order, so it knows when a cell has seen all of its data. It can then write that cell out and free its memory, which is how it handles files far larger than memory. Any data source that can say up front roughly where each piece of it lies can work the same way. These are the directions the project could grow in.
 
-Points and live feeds, lines and polygons, LiDAR point clouds, satellite swaths and Zarr climate cubes already work ([What data goes in](#what-data-goes-in-what-comes-out), [Beyond Rasters](#beyond-rasters)).
+Points and live feeds, lines and polygons, LiDAR point clouds, satellite swaths and Zarr climate cubes already work ([What data goes in](#what-data-goes-in-what-comes-out), [Beyond rasters](#beyond-rasters)).
 
 **Next for the new inputs:**
 * NetCDF and GRIB files read directly, without first converting them to Zarr or writing Kerchunk references.
