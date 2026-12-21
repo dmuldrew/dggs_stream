@@ -20,7 +20,13 @@ Methods:
   when cells are larger than pixels, interpolation when they are smaller).
 - `dggs_area`: `transfer="overlay", ground_area=True`: pixels weighted by the true m2
   they share with each cell, the setting the docs recommend for amounts per unit area on
-  a lon/lat grid. Global totals come from `area_weighted_sum`.
+  a lon/lat grid. It cannot run on the whole globe: it refuses pixels that reach past a
+  pole (ERA5's first and last rows are centered on the poles) and cells around a pole,
+  and under `auto` it falls back to center assignment for the whole scan; `bbox` does
+  not keep it away from either. So this method reads a copy of the data cut to latitudes
+  within +-`--band` (default 85). It is scored on sampled cells whose boundary lies inside
+  the band (others are out of scope, not missing) and has no global total. Its `cells`
+  share is of all cells, so it is below 100% by design.
 
 Reference: each ERA5 value is taken to represent the 0.25-degree box centered on it
 (clipped at the poles), the convention dggs_stream's overlay also uses. For a sample of
@@ -38,12 +44,13 @@ Reported per method and resolution:
 - `missing`: share of sampled cells the method leaves out.
 - `t2m MAE` / `p99` / `max`: absolute error of 2 m temperature cell means (K) on sampled
   cells it returns; `seam MAE` on the seam sample only.
-- `precip total`: relative error of the global water total (m3) in the first hour:
-  sum(cell mean x cell area) for `center` and `dggs_auto`, sum(area_weighted_sum) for
-  `dggs_area`. Missing cells add nothing. `h3.cell_area` is spherical (authalic radius)
-  while the reference uses the WGS84 ellipsoid: per cell they differ by -0.45% to +0.83%
-  with latitude, and by nothing over the whole globe.
-- `time`, `peak RSS`: wall time and peak resident memory of a fresh process that reads
+- `precip total`: relative error of the global water total (m3) in the first hour,
+  sum(cell mean x `h3.cell_area`), against sum(value x box area) over all pixels. Missing
+  cells add nothing. `h3.cell_area` is spherical (authalic radius, which the reference
+  polygons match to 2e-8), so this reference uses the same sphere; on the WGS84 ellipsoid
+  cell areas differ from it by -0.45% to +0.83% with latitude, which would otherwise
+  dominate the comparison.
+- `time`, `peak RSS`: wall time and peak resident memory (VmHWM) of a fresh process that reads
   both variables for all `--steps` hours and builds the cell tables (`center` includes
   tagging the pixels once per resolution).
 
@@ -58,7 +65,6 @@ import argparse
 import json
 import math
 import os
-import resource
 import subprocess
 import sys
 import time
@@ -92,6 +98,29 @@ def download(data: Path, start: str, steps: int) -> None:
         sub[var].encoding = {"chunks": (1, NLAT, NLON)}
     sub.to_zarr(data, mode="w", zarr_format=2, consolidated=True)
     marker.write_text(json.dumps(want))
+
+
+def band_copy(data: Path, band: float) -> Path:
+    """A copy of the store cut to latitudes within +-band, for `dggs_area`.
+
+    ground_area overlay rejects pixels that extend past a pole (ERA5's polar rows are
+    centered on +-90) and cells around a pole, and `bbox` does not keep it away from
+    either, so the data itself is cut, as a user would with xarray."""
+    out = data.with_name(f"{data.stem}_band{band:g}.zarr")
+    marker = out / ".complete.json"
+    want = {"source": json.loads((data / ".complete.json").read_text()), "band": band}
+    if marker.exists() and json.loads(marker.read_text()) == want:
+        return out
+    import xarray as xr
+
+    sub = xr.open_zarr(data, chunks=None).sel(latitude=slice(band, -band)).load()
+    for name in list(sub.variables):
+        sub[name].encoding = {}
+    for var in VARIABLES:
+        sub[var].encoding = {"chunks": (1, sub.sizes["latitude"], NLON)}
+    sub.to_zarr(out, mode="w", zarr_format=2, consolidated=True)
+    marker.write_text(json.dumps(want))
+    return out
 
 
 def load_step(data: Path, var: str, step: int):
@@ -130,28 +159,28 @@ def run_center(data: Path, res: int, steps: int, out: Path) -> None:
     np.savez(out, cells=cells, t2m=first["2m_temperature"], tp=first["total_precipitation"])
 
 
-def run_dggs(data: Path, res: int, steps: int, out: Path, area: bool) -> None:
+def run_dggs(data: Path, res: int, steps: int, out: Path, area: bool, band: float) -> None:
     import numpy as np
     import dggs_stream as ds
 
+    import polars as pl
+
     opts = {"transfer": "overlay", "ground_area": True} if area else {}
+    path = band_copy(data, band) if area else data
     first = {}
     for var in VARIABLES:
-        df = ds.scan_zarr(str(data), res, variable=var, time_slice=(0, steps), **opts)
-        if hasattr(df, "collect"):
-            df = df.collect()
-        t0 = df["time"].min()
-        head = df.filter(df["time"] == t0)
-        first[var] = head
+        df = pl.from_arrow(ds.scan_zarr(str(path), res, variable=var, time_slice=(0, steps),
+                                        **opts))
+        first[var] = df.filter(pl.col("time") == pl.col("time").min())
     t2m, tp = first["2m_temperature"], first["total_precipitation"]
     idx = next(c for c in t2m.columns if c.endswith("_index"))
     tp_total = (tp["area_weighted_sum"].to_numpy() if area and "area_weighted_sum" in tp.columns
                 else None)
     np.savez(
         out,
-        cells=t2m[idx].cast(__import__("polars").UInt64).to_numpy(),
+        cells=t2m[idx].cast(pl.UInt64).to_numpy(),
         t2m=t2m["mean"].to_numpy(),
-        tp_cells=tp[idx].cast(__import__("polars").UInt64).to_numpy(),
+        tp_cells=tp[idx].cast(pl.UInt64).to_numpy(),
         tp=tp["mean"].to_numpy(),
         tp_area_sum=tp_total if tp_total is not None else np.array([]),
         columns=np.array(t2m.columns),
@@ -164,21 +193,29 @@ def child(args) -> None:
     if args.run == "center":
         run_center(Path(args.data), args.res, args.steps, out)
     else:
-        run_dggs(Path(args.data), args.res, args.steps, out, area=args.run == "dggs_area")
+        run_dggs(Path(args.data), args.res, args.steps, out, area=args.run == "dggs_area",
+                 band=args.band)
     seconds = time.perf_counter() - t0
-    peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    # ru_maxrss survives exec on Linux (it would report the parent's peak); VmHWM does not.
+    hwm = next(l for l in Path("/proc/self/status").read_text().splitlines()
+               if l.startswith("VmHWM:"))
+    peak_mb = int(hwm.split()[1]) / 1024
     print(json.dumps({"seconds": seconds, "peak_mb": peak_mb}))
 
 
 # ---------------------------------------------------------------------- reference
 
 
+AUTHALIC_RADIUS_M = 6_371_007.180918475  # h3's sphere
+
+
 def box_areas_m2():
-    """Geodesic area of one 0.25-degree box in each latitude row (clipped at the poles)."""
+    """Area of one 0.25-degree box in each latitude row (clipped at the poles), on h3's
+    sphere so it matches `h3.cell_area`."""
     from pyproj import Geod
     from shapely.geometry import box
 
-    geod = Geod(ellps="WGS84")
+    geod = Geod(a=AUTHALIC_RADIUS_M, b=AUTHALIC_RADIUS_M)
     out = []
     for i in range(NLAT):
         c = 90.0 - STEP * i
@@ -258,7 +295,7 @@ def sample_cells(res: int, n: int, n_seam: int, seed: int):
 # ------------------------------------------------------------------------ scoring
 
 
-def score(method, res, result, t2m0, tp0, ref, ref_total, timing):
+def score(method, res, result, t2m0, tp0, ref, ref_total, timing, band):
     import h3
     import numpy as np
 
@@ -266,11 +303,14 @@ def score(method, res, result, t2m0, tp0, ref, ref_total, timing):
     t2m = dict(zip(cells, result["t2m"]))
     total_cells = h3.get_num_cells(res)
 
+    def in_scope(c):
+        return method != "dggs_area" or all(abs(la) < band for la, _ in h3.cell_to_boundary(c))
+
     def errors(sample):
         errs, missing, skipped = [], 0, 0
         for c in sample:
             r = ref.get(c)
-            if r is None:
+            if r is None or not in_scope(c):
                 skipped += 1
                 continue
             if c not in t2m or not math.isfinite(t2m[c]):
@@ -281,8 +321,8 @@ def score(method, res, result, t2m0, tp0, ref, ref_total, timing):
 
     errs, missing, skipped = errors(ref["__uniform__"])
     seam_errs, seam_missing, _ = errors(ref["__seam__"])
-    if method == "dggs_area" and len(result["tp_area_sum"]):
-        total = float(np.nansum(result["tp_area_sum"]))
+    if method == "dggs_area":
+        total = float("nan")
     else:
         tp_cells = result["tp_cells"] if "tp_cells" in result.files else result["cells"]
         total = float(np.nansum([
@@ -306,7 +346,7 @@ def score(method, res, result, t2m0, tp0, ref, ref_total, timing):
         "seconds": timing["seconds"],
         "peak_mb": timing["peak_mb"],
         "sampled": scored,
-        "pole_skipped": skipped,
+        "out_of_scope": skipped,
     }
 
 
@@ -319,11 +359,15 @@ def fmt_markdown(rows, meta):
         "precip total | time (s) | peak RSS (MB) |",
         "| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    def num(v, spec, suffix=""):
+        return "n/a" if math.isnan(v) else f"{v:{spec}}{suffix}"
+
     for r in rows:
         lines.append(
             f"| {r['res']} | `{r['method']}` | {100 * r['cells_share']:.1f}% | "
-            f"{100 * r['missing_share']:.1f}% | {r['t2m_mae']:.4f} | {r['t2m_p99']:.3f} | "
-            f"{r['t2m_max']:.3f} | {r['seam_mae']:.4f} | {100 * r['precip_total_rel_err']:+.3f}% | "
+            f"{num(100 * r['missing_share'], '.1f', '%')} | {num(r['t2m_mae'], '.4f')} | "
+            f"{num(r['t2m_p99'], '.3f')} | {num(r['t2m_max'], '.3f')} | "
+            f"{num(r['seam_mae'], '.4f')} | {num(100 * r['precip_total_rel_err'], '+.3f', '%')} | "
             f"{r['seconds']:.1f} | {r['peak_mb']:.0f} |"
         )
     return "\n".join(lines)
@@ -340,6 +384,8 @@ def main() -> None:
     p.add_argument("--sample", type=int, default=1500)
     p.add_argument("--seam-sample", type=int, default=150)
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--band", type=float, default=85.0,
+                   help="latitude limit of the dggs_area scan (degrees)")
     p.add_argument("--markdown", action="store_true")
     p.add_argument("--json", help="write rows to this JSON file")
     p.add_argument("--run", choices=METHODS, help=argparse.SUPPRESS)
@@ -354,6 +400,8 @@ def main() -> None:
     data = Path(args.data)
     data.parent.mkdir(parents=True, exist_ok=True)
     download(data, args.start, args.steps)
+    if "dggs_area" in args.methods:
+        band_copy(data, args.band)
     t2m0 = np.asarray(load_step(data, "2m_temperature", 0), dtype=np.float64)
     tp0 = np.asarray(load_step(data, "total_precipitation", 0), dtype=np.float64)
     areas = np.asarray(box_areas_m2())
@@ -379,19 +427,20 @@ def main() -> None:
                 [str(REPO / "crates/dggs-stream-python/python"), env.get("PYTHONPATH", "")])
             proc = subprocess.run(
                 [sys.executable, __file__, "--run", method, "--res", str(res), "--data",
-                 str(data), "--steps", str(args.steps), "--out", str(out)],
+                 str(data), "--steps", str(args.steps), "--out", str(out),
+                 "--band", str(args.band)],
                 capture_output=True, text=True, env=env)
             if proc.returncode != 0:
                 print(f"res {res} {method} failed:\n{proc.stderr[-2000:]}", file=sys.stderr)
                 continue
             timing = json.loads(proc.stdout.strip().splitlines()[-1])
             row = score(method, res, np.load(out, allow_pickle=False), t2m0, tp0, ref,
-                        ref_total, timing)
+                        ref_total, timing, args.band)
             rows.append(row)
             print(json.dumps(row), file=sys.stderr)
 
     meta = {"start": args.start, "steps": args.steps, "sample": args.sample,
-            "seam_sample": args.seam_sample}
+            "seam_sample": args.seam_sample, "band": args.band}
     if args.json:
         Path(args.json).write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
     if args.markdown:
