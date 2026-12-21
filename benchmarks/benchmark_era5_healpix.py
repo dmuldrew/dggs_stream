@@ -252,9 +252,9 @@ def reference(polys, rows: Rows, values, batch: int = 4096):
 
 
 def run_center(data: Path, level: int, steps: int, out: Path) -> None:
+    import astropy.units as u
     import numpy as np
     import zarr
-    import astropy.units as u
     from astropy_healpix import HEALPix
 
     g = zarr.open_group(str(data), mode="r")
@@ -280,6 +280,7 @@ def run_center(data: Path, level: int, steps: int, out: Path) -> None:
 def run_dggs(data: Path, level: int, steps: int, out: Path, transfer=None) -> None:
     import numpy as np
     import polars as pl
+
     import dggs_stream as ds
 
     first, chosen = {}, None
@@ -313,8 +314,8 @@ def child(args) -> None:
         run_dggs(Path(args.data), args.level, args.steps, out,
                  transfer="overlay" if args.run == "dggs_overlay" else None)
     seconds = time.perf_counter() - t0
-    hwm = next(l for l in Path("/proc/self/status").read_text().splitlines()
-               if l.startswith("VmHWM:"))
+    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
+               if line.startswith("VmHWM:"))
     print(json.dumps({"seconds": seconds, "peak_mb": int(hwm.split()[1]) / 1024}))
 
 

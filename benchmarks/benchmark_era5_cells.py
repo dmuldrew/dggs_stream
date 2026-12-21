@@ -161,9 +161,9 @@ def run_center(data: Path, res: int, steps: int, out: Path) -> None:
 
 def run_dggs(data: Path, res: int, steps: int, out: Path, area: bool, band: float) -> None:
     import numpy as np
-    import dggs_stream as ds
-
     import polars as pl
+
+    import dggs_stream as ds
 
     opts = {"transfer": "overlay", "ground_area": True} if area else {}
     path = band_copy(data, band) if area else data
@@ -207,8 +207,8 @@ def child(args) -> None:
                  band=args.band)
     seconds = time.perf_counter() - t0
     # ru_maxrss survives exec on Linux (it would report the parent's peak); VmHWM does not.
-    hwm = next(l for l in Path("/proc/self/status").read_text().splitlines()
-               if l.startswith("VmHWM:"))
+    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
+               if line.startswith("VmHWM:"))
     peak_mb = int(hwm.split()[1]) / 1024
     print(json.dumps({"seconds": seconds, "peak_mb": peak_mb}))
 
@@ -283,8 +283,9 @@ def reference_mean(poly, values):
 
 
 def sample_cells(res: int, n: int, n_seam: int, seed: int):
-    import h3
     import random
+
+    import h3
 
     rng = random.Random(seed * 1000 + res)
     uniform, seam = set(), set()

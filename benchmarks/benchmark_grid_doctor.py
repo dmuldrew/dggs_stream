@@ -152,9 +152,9 @@ def _within(sorted_corners, w, east, tol=1e-9):
 
 
 def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps: int) -> dict:
+    import grid_doctor  # noqa: F401  (registers the xarray .gd accessor)
     import numpy as np
     import xarray as xr
-    import grid_doctor as gd
 
     ds = xr.open_zarr(path, chunks=None)
     if source == "ll":
@@ -198,8 +198,8 @@ def child(args) -> None:
         extra = gd_step(source, step, Path(args.path), Path(args.weights), Path(args.out),
                         args.steps)
     seconds = time.perf_counter() - t0
-    hwm = next(l for l in Path("/proc/self/status").read_text().splitlines()
-               if l.startswith("VmHWM:"))
+    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
+               if line.startswith("VmHWM:"))
     print(json.dumps({"seconds": seconds, "peak_mb": int(hwm.split()[1]) / 1024, **extra}))
 
 
