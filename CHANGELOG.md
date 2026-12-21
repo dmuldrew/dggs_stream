@@ -9,15 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Zarr overlay reuses each cell's overlaps across time steps.** Space-major runs of
-  consecutive steps may now span Zarr time chunks (up to a quarter of the decoded-chunk
-  cache), and `traversal="auto"` picks space-major for overlay scans of several steps even
-  when each chunk holds one step, as in hourly ERA5. Overlay then clips each cell once per
-  run instead of once per step: on 0.25-degree ERA5, 1.75x faster per hour on HEALPix level 7,
-  1.4-2x on S2 levels 7-8 and 5-6x on H3 resolutions 3-4, for 50-120 MB more memory. Where
-  clipping is cheap (HEALPix levels 5-6) it is level, or up to 10 ms per hour slower. Results are
-  unchanged (to 1e-12); rows come cell by cell, each cell's steps together, as space-major
-  scans already did.
+- **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several
+  steps projects and clips each cell against the pixel grid once, keeps the pixel spans it
+  covers (up to 1 GiB; blocks past that are clipped per step) and accumulates every later
+  step from them, in either traversal. On 0.25-degree hourly ERA5 this makes overlay 1.6-2.5x
+  faster per step on HEALPix levels 5-7, about 2x on S2 levels 7-8 and 5-12x on H3
+  resolutions 3-4, for 20-110 MB more memory. Results are bit-identical. Space-major runs of
+  consecutive steps may now also span Zarr time chunks (up to a quarter of the decoded-chunk
+  cache); `traversal="auto"` still scans step by step when each chunk holds one step, which
+  with the cache is as fast at half the memory. `MultiResolutionConfig::overlap_cache` and
+  `transfer::OverlapCache` share overlaps between other scans of one raster geometry in Rust.
 
 ### Fixed
 

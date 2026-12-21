@@ -35,8 +35,9 @@ pub use clip::{pixel_overlaps, polygon_area};
 pub use interp::{interpolate, Interpolation};
 pub(crate) use stream::ground_area_overlay;
 pub use stream::{
-    scan_ground_area_categorical_overlay, scan_ground_area_overlay, TransferAccumulator,
-    TransferBlocks, TransferChunk, TransferStream,
+    scan_ground_area_categorical_overlay, scan_ground_area_overlay, OverlapCache,
+    TransferAccumulator, TransferBlocks, TransferChunk, TransferStream,
+    DEFAULT_OVERLAP_CACHE_BYTES,
 };
 pub use window::RowWindow;
 

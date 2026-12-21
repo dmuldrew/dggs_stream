@@ -49,15 +49,16 @@ const MAX_SPACE_MAJOR_BANDS: usize = 256;
 /// Traversal strategy across chunks of a Zarr cube with a time axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ZarrTraversal {
-    /// Use `SpaceMajor` when >1 time step is scanned and either `chunk_t > 1` or the
-    /// transfer is (non-`ground_area`) overlay, else `TimeMajor`.
+    /// Use `SpaceMajor` when >1 time step is scanned and `chunk_t > 1`, else
+    /// `TimeMajor`.
     #[default]
     Auto,
     /// One spatial scan per time step; emits cells per step with minimal memory.
     TimeMajor,
-    /// Scan runs of consecutive steps as the bands of one pass: each Zarr chunk is read
-    /// once and overlay computes each cell's overlaps once per run. A run may span time
-    /// chunks, up to what the decoded-chunk cache holds.
+    /// Scan runs of consecutive steps as the bands of one pass, so each Zarr chunk is
+    /// read once. A run may span time chunks, up to what the decoded-chunk cache holds.
+    /// Either traversal computes overlay overlaps once per scan (see
+    /// [`crate::transfer::OverlapCache`]).
     SpaceMajor,
 }
 
@@ -981,6 +982,17 @@ impl ZarrBatchReader {
             }
         };
 
+        // Every step overlays the same grid: clip each block's cells once.
+        if time_indices.len() > 1
+            && matches!(resolved_mode, TransferMode::Overlay { .. })
+            && !config.ground_area
+            && raster_cfg.overlap_cache.is_none()
+        {
+            raster_cfg.overlap_cache = Some(Arc::new(crate::transfer::OverlapCache::new(
+                crate::transfer::DEFAULT_OVERLAP_CACHE_BYTES,
+            )));
+        }
+
         let policy = raster_cfg.output_policy();
         let batch_size = config.batch_size.max(1);
 
@@ -1070,15 +1082,11 @@ impl ZarrBatchReader {
         let t_axis = cube.axes.time_axis.expect("time_axis exists");
         let chunk_t = cube.array.chunks[t_axis].max(1);
         let traversal_used = match config.traversal {
-            // Space-major scans a run of steps as the bands of one pass, so overlay
-            // computes each cell's overlaps once for the run rather than once per step
-            // (ERA5 hourly, one step per chunk: 1.5-2x faster per step on HEALPix and S2,
-            // 5-6x on H3). Runs span time chunks (see `group_time_chunks`), so overlay
-            // gains even with one step per chunk; other modes only when a chunk holds
-            // several steps, which space-major then decodes once.
+            // Space-major decodes a chunk holding several steps once. With one step per
+            // chunk it gains little: overlay overlaps are cached across steps either way
+            // (ERA5 hourly: within 15% of time-major's speed, at nearly twice its memory).
             ZarrTraversal::Auto => {
-                let overlay = matches!(resolved_mode, TransferMode::Overlay { .. });
-                if time_indices.len() > 1 && (chunk_t > 1 || (overlay && !config.ground_area)) {
+                if time_indices.len() > 1 && chunk_t > 1 {
                     ZarrTraversal::SpaceMajor
                 } else {
                     ZarrTraversal::TimeMajor
@@ -2317,7 +2325,7 @@ mod tests {
     }
 
     #[test]
-    fn space_major_runs_across_time_chunks_match_time_major() {
+    fn space_major_runs_and_cached_overlaps_match_clipping_each_step() {
         let dir = TempDir::new().unwrap();
         let times = [0.0, 1.0, 2.0, 3.0, 4.0];
         // South-up latitudes and 3-row y-chunks: windows straddle y-chunk boundaries.
@@ -2354,34 +2362,111 @@ mod tests {
             let mut cfg = ZarrScanConfig {
                 raster: MultiResolutionConfig::single(if grid == GridKind::H3 { 4 } else { 6 }),
                 res_spec: None,
-                traversal: ZarrTraversal::Auto,
+                traversal: ZarrTraversal::SpaceMajor,
                 ..Default::default()
             };
             cfg.raster.grid = grid;
             cfg.raster.transfer = TransferMode::OVERLAY;
+            let mut space = scan_zarr(path, &opts, &cfg).unwrap();
+            let b_auto: Vec<RecordBatch> = space.by_ref().collect::<Result<Vec<_>>>().unwrap();
+            // Runs span time chunks, reading each of the 5 x 2 x 2 chunks once.
+            assert_eq!(space.stats().chunks_read, 20, "{grid}");
+
+            // With one step per chunk, auto scans step by step, reusing each cell's
+            // overlaps across steps.
+            cfg.traversal = ZarrTraversal::Auto;
+            let cache = Arc::new(crate::transfer::OverlapCache::new(usize::MAX));
+            cfg.raster.overlap_cache = Some(Arc::clone(&cache));
             let mut auto = scan_zarr(path, &opts, &cfg).unwrap();
-            let b_auto: Vec<RecordBatch> = auto.by_ref().collect::<Result<Vec<_>>>().unwrap();
-            // Overlay picks space-major even with one step per chunk, and reads each of
-            // the 5 x 2 x 2 chunks once.
+            let b_tm: Vec<RecordBatch> = auto.by_ref().collect::<Result<Vec<_>>>().unwrap();
             assert_eq!(
                 auto.stats().traversal_used,
-                ZarrTraversal::SpaceMajor,
+                ZarrTraversal::TimeMajor,
                 "{grid}"
             );
-            assert_eq!(auto.stats().chunks_read, 20, "{grid}");
-
-            cfg.traversal = ZarrTraversal::TimeMajor;
-            let b_tm: Vec<RecordBatch> = scan_zarr(path, &opts, &cfg)
+            assert!(cache.blocks() > 0 && cache.bytes() > 0, "{grid}");
+            // A cache that holds nothing clips every step again, to the same bits.
+            cfg.raster.overlap_cache = Some(Arc::new(crate::transfer::OverlapCache::new(0)));
+            let b_clipped: Vec<RecordBatch> = scan_zarr(path, &opts, &cfg)
                 .unwrap()
                 .collect::<Result<Vec<_>>>()
                 .unwrap();
+            cfg.raster.overlap_cache = None;
             let m_auto = collect_long_map(b_auto, grid);
             let m_tm = collect_long_map(b_tm, grid);
             assert!(!m_tm.is_empty());
+            assert_eq!(m_tm, collect_long_map(b_clipped, grid), "{grid}");
             assert_eq!(m_auto.len(), m_tm.len(), "{grid}");
             for (k, v) in &m_tm {
                 let v2 = m_auto[k];
                 assert!((v - v2).abs() < 1e-9, "{grid} {k:?}: {v} vs {v2}");
+            }
+        }
+    }
+
+    #[test]
+    fn cached_overlaps_of_a_global_cube_match_clipping_each_step() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0, 2.0];
+        // Pixel centers on both poles, so cells around them take the pole path.
+        let lats: Vec<f64> = (0..=45).map(|i| -90.0 + 4.0 * f64::from(i)).collect();
+        let lons: Vec<f64> = (0..90).map(|i| -180.0 + 4.0 * f64::from(i)).collect();
+        let mut data = Vec::new();
+        for t in 0..times.len() {
+            for (y, lat) in lats.iter().enumerate() {
+                for x in 0..lons.len() {
+                    data.push(if (t + y + x) % 11 == 0 {
+                        -999.0
+                    } else {
+                        (250.0 + lat.abs() * 0.5 + (t * 7 + x) as f64 * 0.125) as f32
+                    });
+                }
+            }
+        }
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [1, 23, 45],
+            &data,
+            Some(-999.0),
+            None,
+        );
+        let opts = ZarrOpenOptions::new();
+        let path = dir.path().to_str().unwrap();
+        for (grid, res) in [
+            (GridKind::H3, 3),
+            (GridKind::A5, 6),
+            (GridKind::S2, 6),
+            (GridKind::Healpix, 5),
+        ] {
+            let mut cfg = ZarrScanConfig {
+                raster: MultiResolutionConfig::single(res),
+                res_spec: None,
+                traversal: ZarrTraversal::TimeMajor,
+                ..Default::default()
+            };
+            cfg.raster.grid = grid;
+            cfg.raster.transfer = TransferMode::OVERLAY;
+            let mut runs = Vec::new();
+            for budget in [usize::MAX, 0] {
+                let cache = Arc::new(crate::transfer::OverlapCache::new(budget));
+                cfg.raster.overlap_cache = Some(Arc::clone(&cache));
+                let batches: Vec<RecordBatch> = scan_zarr(path, &opts, &cfg)
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap();
+                assert_eq!(cache.blocks() > 0, budget > 0, "{grid}");
+                runs.push(collect_long_map(batches, grid));
+            }
+            assert!(!runs[0].is_empty());
+            assert_eq!(runs[0], runs[1], "{grid}");
+            // Both poles are covered at every step.
+            for lat in [90.0, -90.0] {
+                let cell = grid.cell_at(lat, 0.0, res).unwrap();
+                let steps = runs[0].keys().filter(|&&(c, _)| c == cell).count();
+                assert_eq!(steps, times.len(), "{grid} {lat}");
             }
         }
     }

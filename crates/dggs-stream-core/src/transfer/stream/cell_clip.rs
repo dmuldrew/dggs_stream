@@ -3,6 +3,7 @@
 //! planar overlap, or that plus its ellipsoidal area) and in what they accumulate.
 
 use super::geometry::{project_cell_polygons_with_hint, ProjectedCell, ProjectedRings};
+use super::overlap_cache::CachedSpan;
 use super::*;
 use crate::raster::geotransform::GeoTransform;
 use crate::transfer::clip::visit_ground_area_spans_into;
@@ -304,33 +305,46 @@ pub(super) fn visit_cell_spans<C: SpanClipper>(
 }
 
 /// Statically dispatched driver for visiting one cell's planar overlap spans inside
-/// a typed single-chunk accumulator fast path.
+/// a typed single-chunk accumulator fast path: by clipping its rings, or by replaying
+/// spans an [`super::overlap_cache::OverlapCache`] kept from an earlier clip.
 #[doc(hidden)]
-pub struct DirectSpanDriver<'a> {
-    pub(super) rows: (i64, i64),
-    pub(super) width: i64,
-    pub(super) rings: &'a ProjectedRings,
-    pub(super) copies: usize,
-    pub(super) scratch: &'a mut ClipScratch,
-    pub(super) seam: &'a mut Vec<SeamRun<f64>>,
+pub struct DirectSpanDriver<'a>(pub(super) SpanDriver<'a>);
+
+pub(super) enum SpanDriver<'a> {
+    Clip {
+        rows: (i64, i64),
+        width: i64,
+        rings: &'a ProjectedRings,
+        copies: usize,
+        scratch: &'a mut ClipScratch,
+        seam: &'a mut Vec<SeamRun<f64>>,
+    },
+    Replay(&'a [CachedSpan]),
 }
 
 impl DirectSpanDriver<'_> {
     #[inline(always)]
-    pub(super) fn drive(self, visit: impl FnMut(i64, i64, i64, f64) -> bool) -> bool {
-        let mut clipper = OverlapClipper {
-            rows: self.rows,
-            width: self.width,
-            scratch: self.scratch,
-        };
-        visit_cell_spans(
-            &mut clipper,
-            self.rings,
-            self.copies,
-            self.rows.0,
-            self.seam,
-            visit,
-        )
+    pub(super) fn drive(self, mut visit: impl FnMut(i64, i64, i64, f64) -> bool) -> bool {
+        match self.0 {
+            SpanDriver::Clip {
+                rows,
+                width,
+                rings,
+                copies,
+                scratch,
+                seam,
+            } => {
+                let mut clipper = OverlapClipper {
+                    rows,
+                    width,
+                    scratch,
+                };
+                visit_cell_spans(&mut clipper, rings, copies, rows.0, seam, visit)
+            }
+            SpanDriver::Replay(spans) => spans
+                .iter()
+                .all(|span| visit(span.row, i64::from(span.c0), i64::from(span.c1), span.area)),
+        }
     }
 }
 

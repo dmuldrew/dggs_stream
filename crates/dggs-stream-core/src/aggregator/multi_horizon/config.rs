@@ -412,6 +412,11 @@ pub struct MultiResolutionConfig {
     /// single-pass horizon kernel), interpolation at cell centers, or an area-weighted
     /// overlay. See [`crate::transfer`].
     pub transfer: crate::transfer::TransferMode,
+    /// Cell overlaps shared by the overlay scans of one raster geometry, such as the
+    /// time steps of a Zarr cube: the first scan of each block clips its cells, later
+    /// ones reuse the overlaps. Share it only between scans of the same grid, tiles,
+    /// resolutions and bbox. `None` (the default) clips on every scan.
+    pub overlap_cache: Option<Arc<crate::transfer::OverlapCache>>,
     /// Use a compatible reduced COG image for approximate center scans.
     pub auto_overview: bool,
     /// Minimum fraction of selected overlap with valid band data. Overlay only.
@@ -482,6 +487,7 @@ impl MultiResolutionConfig {
             decimals: None,
             profile: None,
             transfer: crate::transfer::TransferMode::Auto,
+            overlap_cache: None,
             auto_overview: false,
             valid_coverage_threshold: None,
             histogram: None,

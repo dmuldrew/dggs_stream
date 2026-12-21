@@ -6,12 +6,14 @@ mod compaction;
 mod edges;
 mod geometry;
 mod ground_area;
+mod overlap_cache;
 mod planning;
 mod source;
 mod workers;
 pub use accumulators::{Filters, TransferAccumulator};
 pub(crate) use ground_area::ground_area_overlay;
 pub use ground_area::{scan_ground_area_categorical_overlay, scan_ground_area_overlay};
+pub use overlap_cache::{OverlapCache, DEFAULT_OVERLAP_CACHE_BYTES};
 pub use source::{TransferBlocks, TransferChunk};
 
 use rayon::prelude::*;
@@ -37,9 +39,7 @@ use crate::scalar_ops::{
     POLYGON_TO_CELLS_MAX_CELLS,
 };
 use crate::source::ChunkSource;
-use cell_clip::{
-    project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, OverlapClipper, SeamRun,
-};
+use cell_clip::{project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, SeamRun};
 #[cfg(test)]
 use geometry::cells_in_bbox;
 use geometry::{
@@ -51,9 +51,9 @@ use planning::{
     window_bytes_per_chunk_row, BlockNeighbors, ColumnFloor, WindowCols,
 };
 use workers::{
-    clip_and_accumulate_cell, interpolate_cell, resolve_deferred_cell, single_owner_mosaic,
-    CellOutcome, CellWorkerScratch, DeferredBudget, InterpBlockCtx, InterpOutcome, OnDemandWindows,
-    OverlapRun, OverlayBlockCtx, OverlayGeometry,
+    accumulate_cell_geometry, cell_geometry, clip_and_accumulate_cell, interpolate_cell,
+    resolve_deferred_cell, single_owner_mosaic, CellOutcome, CellWorkerScratch, DeferredBudget,
+    InterpBlockCtx, InterpOutcome, OnDemandWindows, OverlapRun, OverlayBlockCtx, OverlayGeometry,
 };
 
 use super::clip::{merge_overlapping_runs, visit_overlap_spans_into, ClipScratch, PixelRun};
@@ -340,6 +340,8 @@ pub struct TransferStream<A: TransferAccumulator> {
     strict_transforms: bool,
     /// Runtime telemetry, updated once per block.
     profile: Option<Arc<crate::run_profile::RunProfile>>,
+    /// Cell overlaps shared with other scans of the same raster geometry.
+    overlap_cache: Option<Arc<OverlapCache>>,
     /// Worker batches run, and cells those workers handed back to the serial
     /// reducer, so tests can tell the parallel path from the serial one.
     #[cfg(test)]
@@ -616,6 +618,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             failure_counter: config.transform_failure_counter.clone(),
             strict_transforms: config.strict_transforms,
             profile: config.profile.clone(),
+            overlap_cache: config.overlap_cache.clone(),
             #[cfg(test)]
             overlap_batches: 0,
             #[cfg(test)]
@@ -1152,6 +1155,37 @@ impl<A: TransferAccumulator> TransferStream<A> {
         self.record_failures(failures)
     }
 
+    /// Projects and clips `cells` against the block of `ctx`, for an [`OverlapCache`].
+    fn block_overlaps(
+        &self,
+        cells: Vec<u64>,
+        ctx: &OverlayBlockCtx<'_>,
+    ) -> overlap_cache::BlockOverlaps {
+        let profile = self.profile.as_deref();
+        let parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
+            && rayon::current_thread_index().is_none()
+            && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
+        let geometry = if parallel {
+            self.overlap_parallelism.install(|| {
+                cells
+                    .par_iter()
+                    .map_init(
+                        || (CellWorkerScratch::default(), WorkerPhaseGuard::new(profile)),
+                        |(scratch, _guard), &cell| cell_geometry(cell, ctx, scratch),
+                    )
+                    .collect()
+            })
+        } else {
+            let _guard = WorkerPhaseGuard::new(profile);
+            let mut scratch = CellWorkerScratch::default();
+            cells
+                .iter()
+                .map(|&cell| cell_geometry(cell, ctx, &mut scratch))
+                .collect()
+        };
+        overlap_cache::BlockOverlaps { cells, geometry }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn overlay_block_for_res(
         &mut self,
@@ -1182,7 +1216,22 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let band_width = window.width() as usize;
         // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
-        let cells = if coarse {
+        let several_tiles = mosaic.tiles.len() > 1;
+        // Overlaps kept from an earlier scan of this geometry replace clipping. The
+        // cache covers the direct overlay path of a single tile.
+        let overlap_cache = self.overlap_cache.clone().filter(|_| {
+            !coarse && !mass_preserve && A::SUPPORTS_MERGE && !A::GROUND_AREA && !several_tiles
+        });
+        let cache_key = overlap_cache::BlockKey {
+            resolution,
+            tile: block.tile,
+            rows: (block.rows.start, block.rows.end),
+            cols: (block.cols.start, block.cols.end),
+        };
+        let cached = overlap_cache
+            .as_ref()
+            .and_then(|cache| cache.get(&cache_key));
+        let mut cells = if coarse || cached.is_some() {
             Vec::new()
         } else {
             let cell_list_timer = self
@@ -1200,7 +1249,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 block.cols.clone(),
                 0,
                 true,
-                !mass_preserve,
+                // Kept overlaps must hold for any data, so cells are not pruned by it.
+                !mass_preserve && overlap_cache.is_none(),
                 &mut run_bboxes_buf,
             ) else {
                 if let (Some(profile), Some(timer)) = (&self.profile, cell_list_timer) {
@@ -1220,7 +1270,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
             }
             cells
         };
-        let several_tiles = mosaic.tiles.len() > 1;
         let gt = &tile.reader.metadata.geotransform;
 
         // Ordinary overlay reuses this buffer per cell. Conservation needs a second pass.
@@ -1441,6 +1490,43 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 mean_filtered,
                 ground_row_areas: &ground_row_areas,
             };
+            let block_overlaps = overlap_cache.map(|cache| {
+                cached.unwrap_or_else(|| {
+                    let mut overlaps = self.block_overlaps(std::mem::take(&mut cells), &ctx);
+                    // A pole cell holds the pixel centers it contains.
+                    for (&cell, geometry) in overlaps.cells.iter().zip(&mut overlaps.geometry) {
+                        if matches!(geometry, overlap_cache::CellGeometry::Pole) {
+                            let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                            let runs = owners
+                                .iter()
+                                .enumerate()
+                                .filter(|&(_, owner)| *owner == Some(cell))
+                                .map(|(pixel, _)| OverlapRun {
+                                    pixel: pixel as u32,
+                                    len: 1,
+                                    area: 1.0,
+                                })
+                                .collect();
+                            *geometry = overlap_cache::CellGeometry::PoleRuns(runs);
+                        }
+                    }
+                    let overlaps = Arc::new(overlaps);
+                    cache.insert(cache_key, &overlaps);
+                    overlaps
+                })
+            });
+            let cells = block_overlaps
+                .as_deref()
+                .map_or(&cells[..], |o| &o.cells[..]);
+            let process =
+                |index: usize, cell: u64, scratch: &mut CellWorkerScratch| match block_overlaps
+                    .as_deref()
+                {
+                    Some(overlaps) => {
+                        accumulate_cell_geometry(cell, &overlaps.geometry[index], &ctx, scratch)
+                    }
+                    None => clip_and_accumulate_cell(cell, &ctx, scratch),
+                };
             let use_parallel = cells.len() >= MIN_PARALLEL_DIRECT_CELLS
                 && rayon::current_thread_index().is_none()
                 && !matches!(self.overlap_parallelism, OverlapParallelism::Serial);
@@ -1474,17 +1560,21 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     }
                     CellOutcome::Failed => failures += 1,
                     CellOutcome::Invalid(err) => return Err(err),
-                    CellOutcome::Pole => {
+                    outcome @ (CellOutcome::Pole | CellOutcome::PoleRuns(_)) => {
                         let before = overlaps.len();
                         let end_row = i64::from(tile.reader.metadata.height);
-                        let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                        for (pixel, owner) in owners.iter().enumerate() {
-                            if *owner == Some(cell) {
-                                overlaps.push(OverlapRun {
-                                    pixel: pixel as u32,
-                                    len: 1,
-                                    area: 1.0,
-                                });
+                        if let CellOutcome::PoleRuns(runs) = outcome {
+                            overlaps.extend(runs);
+                        } else {
+                            let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                            for (pixel, owner) in owners.iter().enumerate() {
+                                if *owner == Some(cell) {
+                                    overlaps.push(OverlapRun {
+                                        pixel: pixel as u32,
+                                        len: 1,
+                                        area: 1.0,
+                                    });
+                                }
                             }
                         }
                         if overlaps.len() > before || pending_map.contains_key(&cell) {
@@ -1582,21 +1672,26 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let profile = self.profile.as_deref();
             if use_parallel {
                 let mut outcomes: Vec<CellOutcome<A>> = Vec::new();
-                for batch in cells.chunks(DIRECT_BATCH_CELLS) {
+                for (batch_idx, batch) in cells.chunks(DIRECT_BATCH_CELLS).enumerate() {
                     #[cfg(test)]
                     {
                         self.overlap_batches += 1;
                     }
+                    let batch_start = batch_idx * DIRECT_BATCH_CELLS;
                     outcomes.resize_with(batch.len(), CellOutcome::default);
                     let mut run_batch = || {
                         outcomes
                             .par_chunks_mut(16)
                             .zip(batch.par_chunks(16))
+                            .enumerate()
                             .for_each_init(
                                 || (CellWorkerScratch::default(), WorkerPhaseGuard::new(profile)),
-                                |(scratch, _guard), (out_chunk, cell_chunk)| {
-                                    for (out, &cell) in out_chunk.iter_mut().zip(cell_chunk) {
-                                        *out = clip_and_accumulate_cell(cell, &ctx, scratch);
+                                |(scratch, _guard), (chunk_idx, (out_chunk, cell_chunk))| {
+                                    let first = batch_start + chunk_idx * 16;
+                                    for (offset, (out, &cell)) in
+                                        out_chunk.iter_mut().zip(cell_chunk).enumerate()
+                                    {
+                                        *out = process(first + offset, cell, scratch);
                                     }
                                 },
                             );
@@ -1617,8 +1712,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
             } else {
                 let worker_timer = profile.map(|_| crate::run_profile::PhaseTimer::start());
                 let mut direct_scratch = CellWorkerScratch::default();
-                for &cell in &cells {
-                    let outcome = clip_and_accumulate_cell(cell, &ctx, &mut direct_scratch);
+                for (index, &cell) in cells.iter().enumerate() {
+                    let outcome = process(index, cell, &mut direct_scratch);
                     apply_outcome(cell, outcome)?;
                 }
                 if let (Some(profile), Some(timer)) = (profile, worker_timer) {

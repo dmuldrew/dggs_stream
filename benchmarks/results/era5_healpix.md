@@ -140,23 +140,27 @@ level 7 against the exact references above and against WaterPark's values.
 ## Reusing overlaps across hours (48 h)
 
 grid_doctor computes its weights once and reuses them for every hour; dggs_stream used
-to clip every cell again for every hour. Zarr overlay scans now process runs of
-consecutive hours as the bands of one pass, across time chunks, so each cell is clipped
-once per run (`traversal="auto"` picks this for overlay). Per-hour cost in one process,
-2 m temperature, 48 hours (the 6 hours repeated):
+to clip every cell again for every hour. A Zarr overlay scan of several steps now keeps
+each cell's pixel spans from the first step it meets (an `OverlapCache`, up to 1 GiB) and
+only accumulates later steps. Per-hour cost in one process, 2 m temperature, 48 hours
+(the 6 hours repeated), `transfer="overlay"`, 4 CPUs:
 
-| grid, level | before | after | speedup |
-| :--- | ---: | ---: | ---: |
-| HEALPix 5 | 21 ms | 30 ms | 0.69x |
-| HEALPix 6 | 42 ms | 43 ms | 0.98x |
-| HEALPix 7 | 131 ms | 75 ms | 1.75x |
-| H3 3 | 395 ms | 63 ms | 6.3x |
-| H3 4 | 536 ms | 103 ms | 5.2x |
-| S2 7 | 65 ms | 45 ms | 1.45x |
-| S2 8 | 188 ms | 95 ms | 2.0x |
+| grid, level | clipped per hour | cached, `time_major` | speedup | cached, `space_major` | extra memory |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| HEALPix 5 | 27 ms | 17 ms | 1.6x | 37 ms | 17 MB |
+| HEALPix 6 | 51 ms | 29 ms | 1.8x | 39 ms | 36 MB |
+| HEALPix 7 | 165 ms | 65 ms | 2.5x | 68 ms | 76 MB |
+| H3 3 | 429 ms | 36 ms | 12x | 48 ms | 21 MB |
+| H3 4 | 555 ms | 111 ms | 5.0x | 96 ms | 93 MB |
+| S2 7 | 81 ms | 38 ms | 2.1x | 49 ms | 48 MB |
+| S2 8 | 215 ms | 111 ms | 1.9x | 96 ms | 94 MB |
 
-Results agree with the per-hour scans to 1e-12. Where clipping is cheap (HEALPix
-levels 5-6) the extra band bookkeeping costs as much as it saves.
+Cached and clipped results are bit-identical. With the cache, scanning step by step
+(`traversal="auto"` with one step per chunk) is about as fast as the longer space-major
+runs, and needs about half their memory (240-290 MB against 470-500 MB at the finest
+levels), so run length no longer decides the speed. The H3 gain is largest because its
+polar cells were found by locating every pixel center of the polar blocks again each
+hour; the cache keeps those pixels too.
 
 Against grid_doctor on the same 48 hours (`benchmark_grid_doctor.py --steps 48
 --inputs ll`, 2 variables = 96 field-hours, level 7, fresh processes):
@@ -166,12 +170,16 @@ Against grid_doctor on the same 48 hours (`benchmark_grid_doctor.py --steps 48
 | grid_doctor | weights | 67.9 | 0.707 | 3145 |
 | grid_doctor | apply | 3.1 | 0.032 | 1702 |
 | grid_doctor | pyramid | 3.4 | 0.036 | 1698 |
-| dggs_stream | level 7 | 7.9 | 0.083 | 382 |
-| dggs_stream | levels 0-7 | 27.7 | 0.289 | 178 |
+| dggs_stream, before the cache | level 7 | 7.9 | 0.083 | 382 |
+| dggs_stream | level 7 | 5.8 | 0.060 | 245 |
+| dggs_stream | levels 5-7 | 8.1 | 0.084 | 330 |
+| dggs_stream | levels 0-7 | 27.7 | 0.289 | 182 |
 
-Applying stored weights is still about 2.6x faster per field-hour than dggs_stream's
-overlay with reuse, but grid_doctor holds all 48 hours in memory (1.7 GB) and needs
-3.1 GB to build the weights; dggs_stream streams in 382 MB. The levels 0-7 scan is slow
-because `auto` assigns pixels by center at every level once any requested level is
-coarse (> 500 km), which also keeps it on the per-hour path; asking for levels 5-7
-alone, or level 7 and coarsening, avoids that.
+Applying stored weights is still about 1.9x faster per field-hour than dggs_stream at
+level 7 (the remaining cost is reading and accumulating the 1440 x 721 pixels each hour,
+and building Arrow output), but grid_doctor holds all 48 hours in memory (1.7 GB) and
+needs 3.1 GB and 68 s to build the weights; dggs_stream streams in 245 MB and needs no
+weights step, so it is ahead in total until about 2,400 field-hours (68 s / 0.028 s).
+The levels 0-7 scan is slow because `auto` assigns pixels by center at every level once
+any requested level is coarse (> 500 km), which bypasses the cache; asking for levels
+5-7, or level 7 and coarsening, avoids that.
