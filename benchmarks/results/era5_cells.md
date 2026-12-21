@@ -62,5 +62,7 @@ toward the poles, where pixels shrink). `auto` chose `assign_centers` at resolut
    89.6 degrees N, which no pixel touches.
 4. `auto`'s coarse-cell rule (cell diameter bound over 500 km, `transfer/mod.rs`) picks
    `assign_centers` regardless of pixel size, on the grounds that "a pixel is negligible next
-   to the cell". For 0.25-degree data at H3 resolution 2, a cell holds about 110 pixels, and
-   overlay at resolution 3 is 20 times more accurate than center assignment there.
+   to the cell". For 0.25-degree data at H3 resolution 2, a cell holds only about 110 pixels.
+   At resolution 3 (about 16 pixels per cell), overlay's mean error is 0.0014 K against center
+   assignment's 0.031 K, so overlay would likely help at resolution 2 too; overlay itself takes
+   whole pixels by center above 500 km, so this run cannot measure it there.
