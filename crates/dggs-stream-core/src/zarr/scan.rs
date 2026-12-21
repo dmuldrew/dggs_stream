@@ -475,6 +475,17 @@ impl ExternalChunkSource for ZarrSliceBackend {
             };
             let strides = c_order_strides(&chunk_shape);
             let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
+            // A north-up [time, y, x] plane is already in raster order. Check
+            // decoded strides since edge chunks may include padding.
+            if !self.cube.flip_y && strides[ax.x_axis] == 1 && strides[ax.y_axis] == w {
+                let start = fixed_base + (z_y_first % cy) * w + x_local_start;
+                let bw = arr.scalar.byte_width();
+                return Ok(pack_native_contiguous_into_decoding_result(
+                    &chunk_bytes[start * bw..(start + total) * bw],
+                    arr.scalar,
+                    target_buffer,
+                ));
+            }
             let mut offsets = Vec::with_capacity(total);
             for r in 0..h {
                 let r_north = bounds.row_offset as usize + r;
@@ -522,6 +533,14 @@ impl ExternalChunkSource for ZarrSliceBackend {
             } else {
                 cached_two[1].1.as_ref()
             };
+            if let Some((bytes, strides, fixed_base)) = chunk_opt {
+                if strides[ax.x_axis] == 1 {
+                    let src = (fixed_base + y_local * strides[ax.y_axis] + x_local_start) * bw;
+                    raw_window[r * w * bw..(r + 1) * w * bw]
+                        .copy_from_slice(&bytes[src..src + w * bw]);
+                    continue;
+                }
+            }
             for c in 0..w {
                 let dst = (r * w + c) * bw;
                 if let Some((bytes, strides, fixed_base)) = chunk_opt {
@@ -535,11 +554,9 @@ impl ExternalChunkSource for ZarrSliceBackend {
                 }
             }
         }
-        let sequential: Vec<usize> = (0..total).collect();
-        Ok(pack_native_elements_into_decoding_result(
+        Ok(pack_native_contiguous_into_decoding_result(
             &raw_window,
             arr.scalar,
-            &sequential,
             target_buffer,
         ))
     }
@@ -2220,6 +2237,51 @@ mod tests {
             }
         }
         map
+    }
+
+    #[test]
+    fn north_up_slice_respects_time_row_and_padded_width() {
+        let data: Vec<f32> = (0..24).map(|v| v as f32).collect();
+        // The second layout pads each row and must use the strided path.
+        for chunk_width in [4, 6] {
+            let dir = TempDir::new().unwrap();
+            build_v2_cube(
+                dir.path(),
+                &[0.0, 1.0],
+                &[50.0, 49.0, 48.0],
+                &[0.0, 1.0, 2.0, 3.0],
+                [2, 3, chunk_width],
+                &data,
+                None,
+                None,
+            );
+            let cube = Arc::new(
+                ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &ZarrOpenOptions::new())
+                    .unwrap(),
+            );
+            let backend = ZarrSliceBackend {
+                cache: Arc::new(DecodedZarrChunkCache::new(
+                    Arc::clone(&cube.store),
+                    cube.array.clone(),
+                    Arc::new(ZarrChunkCounter::new()),
+                    1,
+                )),
+                cube,
+                time_idx: Some(1),
+            };
+            let bounds = RasterChunk {
+                col_offset: 0,
+                row_offset: 1,
+                width: 4,
+                height: 2,
+            };
+            let buffer = DecodingResult::F32(vec![0.0; 12]);
+            let DecodingResult::F32(values) = backend.read_chunk(0, bounds, Some(buffer)).unwrap()
+            else {
+                panic!("expected float32 samples");
+            };
+            assert_eq!(values, data[16..]);
+        }
     }
 
     #[test]
