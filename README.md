@@ -186,8 +186,13 @@ WHERE majority_class <> 80;  -- leave out the ocean
 -- The H3 cells that cover a polygon, here a box around Kauai (ST_GeomFromText needs DuckDB's spatial extension)
 SELECT h3_polygon_to_cells(ST_AsWKB(ST_GeomFromText(
     'POLYGON((-159.8 21.85, -159.28 21.85, -159.28 22.25, -159.8 22.25, -159.8 21.85))')), 8, 'covers') AS cells;
+```
 
--- Each cell's latitude and its parent, on any grid (H3 when the grid is left out)
+Each cell's latitude and its parent, on the elevation sample:
+
+<!-- check -->
+```sql
+-- On any grid (H3 when the grid is left out)
 SELECT s2_index, cell_to_lat(s2_index, 's2') AS lat, cell_to_parent(s2_index, 10, 's2') AS parent
 FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 12, grid := 's2')
 LIMIT 5;
@@ -224,7 +229,7 @@ df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
 print(df)
 ```
 
-Land cover, and elevation with exact cell edges:
+Land cover over Kauai:
 
 ```python
 import polars as pl
@@ -236,8 +241,15 @@ KAUAI = "-159.8,21.85,-159.28,22.25"
 # Land cover on S2 over Kauai, with the same options as DuckDB's raster_to_cells
 classes = (dggs_stream.raster_to_cells(WORLDCOVER, 12, grid="s2", kind="categorical", bbox=KAUAI)
              .filter(pl.col("majority_class") != 80))  # leave out the ocean
+```
 
-# Elevation with each pixel weighted by how much of it lies inside the cell
+Elevation with exact cell edges, on the elevation sample:
+
+<!-- check -->
+```python
+import dggs_stream
+
+# Each pixel weighted by how much of it lies inside the cell
 exact = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8, transfer="overlay")
            .select("h3_hex", "mean", "min", "max")
            .collect())
