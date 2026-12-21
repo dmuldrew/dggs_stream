@@ -512,31 +512,30 @@ impl ExternalChunkSource for ZarrSliceBackend {
             ));
         }
 
-        // South-up boundary rows spanning two adjacent Zarr y-chunks: stitch rows in order.
+        // The window spans several Zarr y-chunks (as south-up windows do at chunk
+        // boundaries): stitch its rows in order, each from its own chunk.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
         let fill_bytes = self.fill_missing_bytes();
         let mut raw_window = vec![0u8; total * bw];
-        let mut cached_two: [(usize, Option<PreparedStitchChunk>); 2] =
-            [(yc_min, None), (yc_max, None)];
-        for (yc, slot) in &mut cached_two {
-            let coords = self.coords_for(t_chunk, *yc, xc);
-            if let Some((bytes, shape)) = self.cache.get_chunk(&coords)? {
+        let mut prepared: Vec<Option<PreparedStitchChunk>> = Vec::new();
+        for yc in yc_min..=yc_max {
+            let coords = self.coords_for(t_chunk, yc, xc);
+            prepared.push(self.cache.get_chunk(&coords)?.map(|(bytes, shape)| {
                 let strides = c_order_strides(&shape);
                 let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
-                *slot = Some((bytes, strides, fixed_base));
-            }
+                (bytes, strides, fixed_base)
+            }));
         }
         for r in 0..h {
             let r_north = bounds.row_offset as usize + r;
-            let zy = img_h - 1 - r_north;
-            let yc = zy / cy;
-            let y_local = zy % cy;
-            let chunk_opt = if yc == yc_min {
-                cached_two[0].1.as_ref()
+            let zy = if self.cube.flip_y {
+                img_h - 1 - r_north
             } else {
-                cached_two[1].1.as_ref()
+                r_north
             };
+            let y_local = zy % cy;
+            let chunk_opt = prepared[zy / cy - yc_min].as_ref();
             if let Some((bytes, strides, fixed_base)) = chunk_opt {
                 if strides[ax.x_axis] == 1 {
                     let src = (fixed_base + y_local * strides[ax.y_axis] + x_local_start) * bw;
@@ -656,35 +655,31 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
                     target_buffer,
                 ));
             };
+            // The window is one run of the chunk when north-up rows of full chunk width hold
+            // each pixel's steps together: one step, or time as the innermost axis. Checks
+            // decoded strides since edge chunks may include padding.
             let strides = c_order_strides(&chunk_shape);
-            let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, None);
-            let mut offsets = Vec::with_capacity(total);
-            for r in 0..h {
-                let r_north = bounds.row_offset as usize + r;
-                let zy = if self.cube.flip_y {
-                    img_h - 1 - r_north
-                } else {
-                    r_north
-                };
-                let y_local = zy % cy;
-                let row_base = fixed_base + y_local * strides[ax.y_axis];
-                for c in 0..w {
-                    let pix_base = row_base + (x_local_start + c) * strides[ax.x_axis];
-                    for dt in 0..self.t_len {
-                        offsets.push(pix_base + (t_local_start + dt) * strides[t_ax]);
-                    }
-                }
+            if !self.cube.flip_y
+                && (self.t_len == 1 || strides[t_ax] == 1)
+                && strides[ax.x_axis] == self.t_len
+                && strides[ax.y_axis] == w * self.t_len
+            {
+                let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, None);
+                let start = fixed_base
+                    + (z_y_first % cy) * strides[ax.y_axis]
+                    + x_local_start * strides[ax.x_axis]
+                    + t_local_start * strides[t_ax];
+                let bw = arr.scalar.byte_width();
+                return Ok(pack_native_contiguous_into_decoding_result(
+                    &chunk_bytes[start * bw..(start + total) * bw],
+                    arr.scalar,
+                    target_buffer,
+                ));
             }
-            return Ok(pack_native_elements_into_decoding_result(
-                &chunk_bytes,
-                arr.scalar,
-                &offsets,
-                target_buffer,
-            ));
         }
 
-        // The window spans two Zarr y-chunks (south-up boundary) or several time chunks:
-        // stitch it element by element from each (y-chunk, time-chunk) pair it touches.
+        // Otherwise stitch the window from each (y-chunk, time-chunk) pair it touches, a
+        // step's row of the window at a time.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
         let fill_bytes = raw_native_fill_bytes(arr.scalar, arr.fill_value.or(self.cube.nodata));
@@ -737,16 +732,28 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
                 })
                 .collect();
             let row_out = &mut raw_window[r * w * self.t_len * bw..(r + 1) * w * self.t_len * bw];
-            let mut out = row_out.chunks_exact_mut(bw);
-            for c in 0..w {
-                for source in &sources {
-                    let d = out.next().expect("window row holds w * t_len elements");
-                    match source {
-                        Some((bytes, base, sx)) => {
+            for (dt, source) in sources.iter().enumerate() {
+                // This step's samples of the row, one every `t_len` elements.
+                let dst = row_out.chunks_exact_mut(bw).skip(dt).step_by(self.t_len);
+                match *source {
+                    Some((bytes, base, 1)) if self.t_len == 1 => {
+                        row_out.copy_from_slice(&bytes[base * bw..(base + w) * bw]);
+                    }
+                    Some((bytes, base, 1)) => {
+                        for (d, s) in dst.zip(bytes[base * bw..(base + w) * bw].chunks_exact(bw)) {
+                            d.copy_from_slice(s);
+                        }
+                    }
+                    Some((bytes, base, sx)) => {
+                        for (c, d) in dst.enumerate() {
                             let src = (base + c * sx) * bw;
                             d.copy_from_slice(&bytes[src..src + bw]);
                         }
-                        None => d.copy_from_slice(&fill_bytes),
+                    }
+                    None => {
+                        for d in dst {
+                            d.copy_from_slice(&fill_bytes);
+                        }
                     }
                 }
             }
@@ -2614,6 +2621,118 @@ mod tests {
                             start.elapsed(),
                             cache.bytes()
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every window of both readers, on north-up and south-up cubes whose windows
+    /// straddle y-chunks, padded edge chunks and time chunks, against the raw samples.
+    #[test]
+    fn zarr_readers_place_every_window_sample() {
+        let (nt, ny, nx) = (5usize, 5usize, 6usize);
+        let data: Vec<f32> = (0..nt * ny * nx).map(|v| v as f32).collect();
+        let times: Vec<f64> = (0..nt).map(|t| t as f64).collect();
+        let lons: Vec<f64> = (0..nx).map(|x| x as f64).collect();
+        for north_up in [true, false] {
+            let lats: Vec<f64> = (0..ny)
+                .map(|y| {
+                    if north_up {
+                        50.0 - y as f64
+                    } else {
+                        46.0 + y as f64
+                    }
+                })
+                .collect();
+            // Full-width chunks (contiguous runs) and padded 4-wide ones; 2-row y-chunks so
+            // windows straddle them; 1-step and 2-step time chunks.
+            for chunks in [[1, 2, 6], [1, 2, 4], [2, 2, 6], [2, 3, 4], [5, 5, 6]] {
+                let dir = TempDir::new().unwrap();
+                build_v2_cube(dir.path(), &times, &lats, &lons, chunks, &data, None, None);
+                let cube = Arc::new(
+                    ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &ZarrOpenOptions::new())
+                        .unwrap(),
+                );
+                assert_eq!(cube.flip_y, !north_up);
+                let cache = Arc::new(DecodedZarrChunkCache::new(
+                    Arc::clone(&cube.store),
+                    cube.array.clone(),
+                    Arc::new(ZarrChunkCounter::new()),
+                    16,
+                ));
+                // Zarr element of raster row `row`, column `col`, step `t`.
+                let sample = |t: usize, row: usize, col: usize| {
+                    let zy = if north_up { row } else { ny - 1 - row };
+                    data[(t * ny + zy) * nx + col]
+                };
+                let cx = chunks[2];
+                for row_offset in 0..ny {
+                    for height in 1..=ny - row_offset {
+                        for (col_offset, width) in
+                            [(0, cx.min(nx)), (1, 2), (cx % nx, nx - cx % nx)]
+                        {
+                            if width == 0 || col_offset / cx != (col_offset + width - 1) / cx {
+                                continue;
+                            }
+                            let bounds = RasterChunk {
+                                col_offset: col_offset as u32,
+                                row_offset: row_offset as u32,
+                                width: width as u32,
+                                height: height as u32,
+                            };
+                            let window = |t_len: usize, t_start: usize| {
+                                let mut want = Vec::new();
+                                for r in 0..height {
+                                    for c in 0..width {
+                                        for dt in 0..t_len {
+                                            want.push(sample(
+                                                t_start + dt,
+                                                row_offset + r,
+                                                col_offset + c,
+                                            ));
+                                        }
+                                    }
+                                }
+                                want
+                            };
+                            let at = format!("{north_up} {chunks:?} {bounds:?}");
+                            for t in 0..nt {
+                                let slice = ZarrSliceBackend {
+                                    cube: Arc::clone(&cube),
+                                    cache: Arc::clone(&cache),
+                                    time_idx: Some(t),
+                                };
+                                let DecodingResult::F32(got) =
+                                    slice.read_chunk(0, bounds, None).unwrap()
+                                else {
+                                    panic!("expected float32 samples");
+                                };
+                                assert_eq!(got, window(1, t), "slice t={t} {at}");
+                            }
+                            for t_start in 0..nt {
+                                for t_len in 1..=nt - t_start {
+                                    let band = ZarrTimeChunkBackend {
+                                        cube: Arc::clone(&cube),
+                                        cache: Arc::clone(&cache),
+                                        t_start,
+                                        t_len,
+                                    };
+                                    // A reused buffer of another length is resized.
+                                    let buffer = DecodingResult::F32(vec![-1.0; 3]);
+                                    let DecodingResult::F32(got) =
+                                        band.read_chunk(0, bounds, Some(buffer)).unwrap()
+                                    else {
+                                        panic!("expected float32 samples");
+                                    };
+                                    assert_eq!(
+                                        got,
+                                        window(t_len, t_start),
+                                        "band {t_start}+{t_len} {at}"
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
