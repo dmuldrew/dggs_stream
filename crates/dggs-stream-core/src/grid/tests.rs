@@ -951,3 +951,76 @@ fn s2_row_batch_matches_reference_bit_for_bit() {
         }
     }
 }
+
+/// Great-circle distance between two `(lng, lat)` points, in degrees of arc.
+fn arc_deg((lng0, lat0): (f64, f64), (lng1, lat1): (f64, f64)) -> f64 {
+    let (p0, p1) = (lat0.to_radians(), lat1.to_radians());
+    let h = ((p1 - p0) / 2.0).sin().powi(2)
+        + p0.cos() * p1.cos() * ((lng1 - lng0).to_radians() / 2.0).sin().powi(2);
+    2.0 * h.sqrt().min(1.0).asin().to_degrees()
+}
+
+#[test]
+fn healpix_diameter_bound_covers_the_widest_cells() {
+    use std::collections::BTreeSet;
+
+    let grid = GridKind::Healpix;
+    let spec = grid.spec();
+    let mut widest = [0.0_f64; 13];
+    for depth in 0u8..=12 {
+        let mut cells = BTreeSet::new();
+        if depth <= 3 {
+            for base in 0..12u64 {
+                let mut out = Vec::new();
+                grid.children_into(healpix_encode(0, base), depth, &mut out);
+                cells.extend(out);
+            }
+        } else {
+            // The widest cells sit by the polar-cap boundary (|z| = 2/3, latitude 41.81)
+            // next to the base-cell corners at multiples of 90 degrees of longitude.
+            if depth <= 6 {
+                for (lat, lon) in sample_points() {
+                    cells.insert(grid.cell_at(lat, lon, depth).unwrap());
+                }
+            }
+            for lat in [41.0, 41.81, 42.2, 42.6, 43.4, -41.81, -42.2] {
+                for corner in [0.0, 90.0, 180.0, -90.0] {
+                    for k in -4..=4 {
+                        let lon = corner + f64::from(k) * 0.25 * 90.0 / f64::from(1u32 << depth);
+                        cells.insert(grid.cell_at(lat, lon, depth).unwrap());
+                    }
+                }
+            }
+        }
+        for &cell in &cells {
+            // Vertices of the descendants three depths down sample the cell's curved
+            // edges every eighth of an edge.
+            let mut kids = Vec::new();
+            grid.children_into(cell, depth + 3, &mut kids);
+            let mut points = Vec::with_capacity(4 * kids.len());
+            let mut verts = [(0.0, 0.0); 10];
+            for kid in kids {
+                let n = grid.boundary_lng_lat(kid, &mut verts);
+                points.extend_from_slice(&verts[..n]);
+            }
+            for (i, &a) in points.iter().enumerate() {
+                for &b in &points[i + 1..] {
+                    widest[usize::from(depth)] = widest[usize::from(depth)].max(arc_deg(a, b));
+                }
+            }
+        }
+        let bound_km = spec.max_cell_diameter_km(depth);
+        let widest_km = widest[usize::from(depth)] * 111.195;
+        assert!(
+            widest_km < bound_km,
+            "depth {depth}: {widest_km} km >= {bound_km} km"
+        );
+        // Tight enough to matter: within 10% of the widest cell past the top depths.
+        if depth >= 4 {
+            assert!(
+                bound_km < 1.1 * widest_km,
+                "depth {depth}: {bound_km} km is loose"
+            );
+        }
+    }
+}

@@ -326,9 +326,15 @@ impl GridSpec {
             // The largest H3 cells have edges about 1.4x the average and a diameter
             // about 2x their edge, so roughly 2.8x the average edge; 4x leaves headroom.
             Ok(h3_res) if self.kind == GridKind::H3 => 4.0 * h3_res.edge_length_km(),
+            // The widest HEALPix cell at depth d spans 90 degrees of arc at depth 0 and
+            // 122.13 / 2^d at depth 7, the most stretched cells by the polar-cap
+            // boundary; the ratio grows by half as much each depth (0.73, 0.36), toward
+            // about 122.5. 128 / 2^d bounds every depth with 4% headroom.
+            _ if self.kind == GridKind::Healpix => {
+                HEALPIX_DIAMETER_DEG * 0.5_f64.powi(i32::from(res)) * KM_PER_DEG
+            }
             // Four times the north-south reach: twice it is the diameter only for a
-            // cell centered in its extent, and stretched cells (HEALPix near 45
-            // degrees) are wider east to west.
+            // cell centered in its extent, and cells can be wider east to west.
             _ => 4.0 * self.max_cell_radius_deg(res) * KM_PER_DEG,
         }
     }
@@ -962,6 +968,10 @@ use s2::cellid::CellID as S2CellId;
 
 /// Deepest HEALPix depth; a point is indexed once here and shifted to coarser depths.
 const HEALPIX_MAX_DEPTH: u8 = healpix::MAX_DEPTH;
+
+/// A bound, in degrees of great-circle arc, on the diameter of a HEALPix cell at depth
+/// 0; each depth halves it (see `GridSpec::max_cell_diameter_km`).
+pub(crate) const HEALPIX_DIAMETER_DEG: f64 = 128.0;
 
 /// NUNIQ id of nested pixel `pixel` at `depth`: `4 * 4^depth + pixel`.
 #[inline(always)]

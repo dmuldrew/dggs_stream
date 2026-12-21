@@ -39,6 +39,7 @@ Methods:
   0.25-degree pixel center, unweighted mean per cell), the usual hand-written way
   (DestinE and CRIM style).
 - `dggs_auto`: `dggs_stream.scan_zarr(grid="healpix")` with default settings.
+- `dggs_overlay`: the same with `transfer="overlay"` (area-weighted at every level).
 
 Reported per method and level (first hour): `cells` share returned; temperature MAE /
 p99 / max (K) against each reference over all cells; `seam` MAE on cells crossing
@@ -69,7 +70,7 @@ from pathlib import Path
 WATERPARK = "https://s3.waterpark.dkrz.de/reanalysis/healpix/era5/PT1H/level_{}.zarr"
 ARCO_N320 = "https://storage.googleapis.com/gcp-public-data-arco-era5/co/single-level-reanalysis.zarr-v2"
 HTTP = {"client_kwargs": {"trust_env": True}}  # honour HTTPS_PROXY
-METHODS = ("waterpark", "center", "dggs_auto")
+METHODS = ("waterpark", "center", "dggs_auto", "dggs_overlay")
 NLAT, NLON, STEP = 721, 1440, 0.25
 REPO = Path(__file__).resolve().parents[1]
 PLANE_AREA = 720.0  # sphere area in (lon degrees, z) units: 360 * 2
@@ -276,15 +277,16 @@ def run_center(data: Path, level: int, steps: int, out: Path) -> None:
              tp=first["total_precipitation"][keep])
 
 
-def run_dggs(data: Path, level: int, steps: int, out: Path) -> None:
+def run_dggs(data: Path, level: int, steps: int, out: Path, transfer=None) -> None:
     import numpy as np
     import polars as pl
     import dggs_stream as ds
 
-    first, transfer = {}, None
+    first, chosen = {}, None
     for var in ("2m_temperature", "total_precipitation"):
+        opts = {"transfer": transfer} if transfer else {}
         reader = ds.scan_zarr(str(data), level, variable=var, grid="healpix",
-                              time_slice=(0, steps), stream=True)
+                              time_slice=(0, steps), stream=True, **opts)
         kept, t_first = [], None
         for batch in reader:
             df = pl.from_arrow(batch)
@@ -293,13 +295,13 @@ def run_dggs(data: Path, level: int, steps: int, out: Path) -> None:
             if t_first is None:
                 t_first = df["time"].min()
             kept.append(df.filter(pl.col("time") == t_first))
-        transfer = str(getattr(reader, "transfer", ""))
+        chosen = str(getattr(reader, "transfer", ""))
         first[var] = pl.concat(kept).sort("healpix_index")
     base = 4 * 4**level  # NUNIQ id = 4 * 4^level + nested pixel
     tas, tp = first["2m_temperature"], first["total_precipitation"]
     assert (tas["healpix_index"] == tp["healpix_index"]).all()
     np.savez(out, pix=(tas["healpix_index"].to_numpy() - base).astype(np.int64),
-             tas=tas["mean"].to_numpy(), tp=tp["mean"].to_numpy(), transfer=transfer)
+             tas=tas["mean"].to_numpy(), tp=tp["mean"].to_numpy(), transfer=chosen)
 
 
 def child(args) -> None:
@@ -308,7 +310,8 @@ def child(args) -> None:
     if args.run == "center":
         run_center(Path(args.data), args.level, args.steps, out)
     else:
-        run_dggs(Path(args.data), args.level, args.steps, out)
+        run_dggs(Path(args.data), args.level, args.steps, out,
+                 transfer="overlay" if args.run == "dggs_overlay" else None)
     seconds = time.perf_counter() - t0
     hwm = next(l for l in Path("/proc/self/status").read_text().splitlines()
                if l.startswith("VmHWM:"))
@@ -412,10 +415,17 @@ def main() -> None:
     for level in [int(v) for v in args.levels.split(",")]:
         t0 = time.perf_counter()
         polys, seam = healpix_polygons(level)
-        refs = {}
-        refs["tas_ll"], cov = reference(polys, ll, t2m0)
-        refs["tp_ll"], _ = reference(polys, ll, tp0)
-        refs["tas_n320"], cov_n = reference(polys, nr, n320["t2m"])
+        ref_file = cache / f"reference_l{level}_{args.start}.npz"
+        if ref_file.exists():
+            saved = np.load(ref_file)
+            refs = {k: saved[k] for k in ("tas_ll", "tp_ll", "tas_n320")}
+            cov, cov_n = saved["cov"], saved["cov_n"]
+        else:
+            refs = {}
+            refs["tas_ll"], cov = reference(polys, ll, t2m0)
+            refs["tp_ll"], _ = reference(polys, ll, tp0)
+            refs["tas_n320"], cov_n = reference(polys, nr, n320["t2m"])
+            np.savez(ref_file, cov=cov, cov_n=cov_n, **refs)
         want = PLANE_AREA / len(polys)
         notes[level] = {
             "coverage_err_ll": float(np.abs(cov / want - 1).max()),
