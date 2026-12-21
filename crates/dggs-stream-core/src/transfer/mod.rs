@@ -401,8 +401,11 @@ pub fn resolve_auto_transfer_sampled(
 /// - A continuous scan (`!categorical`) whose resolutions all have
 ///   `cell_area / pixel_area` below [`AUTO_INTERPOLATE_MAX_RATIO`] selects bilinear
 ///   `Interpolate` when `allow_interpolate`.
-/// - Any resolution whose cell diameter bound is above `500 km` selects
+/// - Resolutions whose cell diameter bounds are all above `500 km` select
 ///   [`TransferMode::AssignCenters`]: overlay takes whole pixels by center there anyway.
+///   Mixed with finer resolutions they select overlay, which assigns the coarse ones'
+///   pixels by center and clips the rest, so coarse levels no longer cost the fine ones
+///   their overlay.
 /// - Everything else selects weighted [`TransferMode::OVERLAY`]: continuous scans at or
 ///   above 1:1 (or spanning it), categorical scans at every ratio (`Nearest` is only a
 ///   center lookup, while overlay gives each class its share of the cell), and scans
@@ -419,15 +422,15 @@ pub fn resolve_auto_transfer(
         return TransferMode::AssignCenters;
     }
     let spec = grid.spec();
-    let any_coarse = resolutions
+    let all_coarse = resolutions
         .iter()
-        .any(|&r| spec.max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
+        .all(|&r| spec.max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
     if allow_interpolate
         && !categorical
         && cells_finer_than_pixels(grid, resolutions, pixel_area_m2)
     {
         TransferMode::Interpolate(Interpolation::Bilinear)
-    } else if any_coarse {
+    } else if all_coarse {
         TransferMode::AssignCenters
     } else {
         TransferMode::OVERLAY
@@ -784,8 +787,8 @@ mod tests {
             resolve_auto_transfer(GridKind::H3, &[r10, 12], pixel_at_11, false, true),
             TransferMode::OVERLAY
         );
-        // Coarse global resolution (> 500 km diameter bound) falls back to AssignCenters,
-        // for categorical scans too, and when it is mixed with fine resolutions.
+        // Coarse global resolutions (> 500 km diameter bound) fall back to AssignCenters,
+        // for categorical scans too; mixed with fine resolutions they overlay.
         assert_eq!(
             resolve_auto_transfer(GridKind::H3, &[0], 1e6, false, true),
             TransferMode::AssignCenters
@@ -795,8 +798,16 @@ mod tests {
             TransferMode::AssignCenters
         );
         assert_eq!(
-            resolve_auto_transfer(GridKind::H3, &[0, 8], 1e6, false, true),
+            resolve_auto_transfer(GridKind::H3, &[0, 1], 1e6, false, true),
             TransferMode::AssignCenters
+        );
+        assert_eq!(
+            resolve_auto_transfer(GridKind::H3, &[0, 8], 1e6, false, true),
+            TransferMode::OVERLAY
+        );
+        assert_eq!(
+            resolve_auto_transfer(GridKind::H3, &[0, 8], 1e6, true, true),
+            TransferMode::OVERLAY
         );
         // Degenerate or empty inputs fall back safely to AssignCenters.
         assert_eq!(

@@ -177,13 +177,17 @@ default schema also has count, sum, min, max and stddev, so it is timed both way
 | dggs_stream | level 7 | 5.7 | 0.059 | 251 |
 | dggs_stream | level 7, mean only | 5.0 | 0.052 | 246 |
 | dggs_stream | levels 5-7, mean only | 7.4 | 0.077 | 307 |
-| dggs_stream | levels 0-7 | 26.0 | 0.271 | 171 |
+| dggs_stream, before auto overlaid mixed levels | levels 0-7 | 26.0 | 0.271 | 171 |
+| dggs_stream | levels 0-7 | 9.9 | 0.103 | 330 |
+| dggs_stream | levels 0-7, mean only | 9.5 | 0.099 | 333 |
 
 Applying stored weights is about 1.7x faster per field-hour than dggs_stream's mean at
 level 7. Counting the weight build, dggs_stream finishes this job about 14x sooner (5.0 s
 against 69.9 s for weights and apply) and in a seventh of the memory; it stays ahead
 until about 3,000 field-hours (67 s / 0.022 s). grid_doctor holds all 48 hours in memory
 (1.7 GB) and needs 3.1 GB to build the weights; dggs_stream streams in under 310 MB.
-The levels 0-7 scan is slow because `auto` assigns pixels by center at every level once
-any requested level is coarse (> 500 km), which bypasses the overlap cache; asking for
-levels 5-7, or level 7 and coarsening, avoids that.
+Levels 0-7 used to be slow because `auto` assigned pixels by center at every level once any
+requested level was coarse (> 500 km), which also bypassed the overlap cache. It now
+overlays such a mix: the coarse levels still take whole pixels by center, cached with the
+other overlaps, and levels 5-7 are area-weighted. Against grid_doctor's weights and
+pyramid (70.2 s), dggs_stream builds all eight levels about 7x sooner.

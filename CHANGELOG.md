@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run across a batch of time steps. Other layouts and statistics such as percentiles
   still use the general accumulator. The output schema and traversal defaults are unchanged.
 
+- **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
+  resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
+  center assignment for every level. It now runs overlay, which assigns the coarse levels'
+  pixels by center (to the same values) and clips the finer ones; only scans whose
+  resolutions are all coarse keep center assignment. Overlay now groups the pixels of coarse
+  and pole cells in one pass over each block instead of one pass per cell, and Zarr scans of
+  several steps cache them with the other overlaps. On 48 hourly ERA5 steps, HEALPix levels
+  0-7 take 9.9 s instead of 26.0 s, with levels 5-7 now area-weighted; a single step takes
+  0.49 s instead of 0.27 s.
+
 ### Fixed
 
 - **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times

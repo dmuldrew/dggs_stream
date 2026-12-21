@@ -2967,6 +2967,111 @@ mod tests {
     }
 
     #[test]
+    fn mixed_coarse_and_fine_levels_overlay_and_cache_coarse_cells() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0, 2.0];
+        let lats: Vec<f64> = (0..=45).map(|i| 90.0 - 4.0 * f64::from(i)).collect();
+        let lons: Vec<f64> = (0..90).map(|i| -180.0 + 4.0 * f64::from(i)).collect();
+        let mut data = Vec::new();
+        for t in 0..times.len() {
+            for (y, lat) in lats.iter().enumerate() {
+                for x in 0..lons.len() {
+                    data.push(if (t + y + x) % 13 == 0 {
+                        -999.0
+                    } else {
+                        (250.0 + lat.abs() * 0.5 + (t * 7 + x) as f64 * 0.125) as f32
+                    });
+                }
+            }
+        }
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [1, 23, 45],
+            &data,
+            Some(-999.0),
+            None,
+        );
+        let opts = ZarrOpenOptions::new();
+        let path = dir.path().to_str().unwrap();
+        for (grid, fine) in [
+            (GridKind::H3, 3),
+            (GridKind::A5, 6),
+            (GridKind::S2, 6),
+            (GridKind::Healpix, 5),
+        ] {
+            let spec = grid.spec();
+            let coarse = (0..fine)
+                .filter(|&r| spec.max_cell_diameter_km(r) > 500.0)
+                .max()
+                .unwrap();
+            let mut cfg = ZarrScanConfig {
+                raster: MultiResolutionConfig::single(fine),
+                res_spec: None,
+                traversal: ZarrTraversal::TimeMajor,
+                ..Default::default()
+            };
+            cfg.raster.grid = grid;
+            cfg.raster.resolutions = vec![coarse, fine];
+            let by_res = |batches: Vec<RecordBatch>, res: u8| {
+                let mut map = collect_long_map(batches, grid);
+                map.retain(|&(cell, _), _| grid.resolution(cell) == Some(res));
+                map
+            };
+
+            // Cached coarse cells (all steps in one scan) equal the uncached path (one
+            // step per scan, so no cache), to the bit.
+            cfg.raster.transfer = TransferMode::OVERLAY;
+            let cache = Arc::new(crate::transfer::OverlapCache::new(usize::MAX));
+            cfg.raster.overlap_cache = Some(Arc::clone(&cache));
+            let cached: Vec<RecordBatch> = scan_zarr(path, &opts, &cfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert!(cache.blocks() > 0);
+            cfg.raster.overlap_cache = None;
+            let mut stepwise = Vec::new();
+            for t in 0..times.len() {
+                cfg.time_range = Some((t, t + 1));
+                stepwise.extend(
+                    scan_zarr(path, &opts, &cfg)
+                        .unwrap()
+                        .collect::<Result<Vec<_>>>()
+                        .unwrap(),
+                );
+            }
+            cfg.time_range = None;
+            for res in [coarse, fine] {
+                let want = by_res(stepwise.clone(), res);
+                assert!(!want.is_empty(), "{grid} {res}");
+                assert_eq!(by_res(cached.clone(), res), want, "{grid} {res}");
+            }
+
+            // Overlay assigns a coarse level's pixels by center, as center assignment does.
+            cfg.raster.resolutions = vec![coarse];
+            cfg.raster.transfer = TransferMode::AssignCenters;
+            let centers = by_res(
+                scan_zarr(path, &opts, &cfg)
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap(),
+                coarse,
+            );
+            let overlay = by_res(cached.clone(), coarse);
+            assert_eq!(centers.len(), overlay.len(), "{grid}");
+            for (k, v) in &centers {
+                assert!(
+                    (v - overlay[k]).abs() < 1e-9,
+                    "{grid} {k:?}: {v} vs {}",
+                    overlay[k]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cached_overlaps_of_a_global_cube_match_clipping_each_step() {
         let dir = TempDir::new().unwrap();
         let times = [0.0, 1.0, 2.0];

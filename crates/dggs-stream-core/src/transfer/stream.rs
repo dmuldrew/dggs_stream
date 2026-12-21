@@ -1232,11 +1232,13 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         let several_tiles = mosaic.tiles.len() > 1;
-        // Overlaps kept from an earlier scan of this geometry replace clipping. The
-        // cache covers the direct overlay path of a single tile.
-        let overlap_cache = self.overlap_cache.clone().filter(|_| {
-            !coarse && !mass_preserve && A::SUPPORTS_MERGE && !A::GROUND_AREA && !several_tiles
-        });
+        // Overlaps kept from an earlier scan of this geometry replace clipping, and for
+        // coarse cells the pixel centers each holds. The cache covers the direct overlay
+        // path of a single tile.
+        let overlap_cache = self
+            .overlap_cache
+            .clone()
+            .filter(|_| !mass_preserve && A::SUPPORTS_MERGE && !A::GROUND_AREA && !several_tiles);
         let cache_key = overlap_cache::BlockKey {
             resolution,
             tile: block.tile,
@@ -1445,7 +1447,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             }
         };
 
-        if !mass_preserve && !coarse && A::SUPPORTS_MERGE {
+        if !mass_preserve && (!coarse || overlap_cache.is_some()) && A::SUPPORTS_MERGE {
             let ground_row_areas: Vec<f64> = if A::GROUND_AREA {
                 block
                     .rows
@@ -1529,6 +1531,30 @@ impl<A: TransferAccumulator> TransferStream<A> {
             };
             let block_overlaps = overlap_cache.map(|cache| {
                 cached.unwrap_or_else(|| {
+                    if coarse {
+                        // Each coarse cell takes the pixels whose centers it holds, as the
+                        // serial path below assigns them.
+                        let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                        let mut by_cell = owner_runs(owners, band_width);
+                        let mut cells: Vec<u64> = by_cell.keys().copied().collect();
+                        cells.sort_unstable();
+                        let rows = cells
+                            .iter()
+                            .map(|cell| {
+                                let runs = by_cell.remove(cell).unwrap_or_default();
+                                (overlap_cache::CellGeometry::PoleRuns(runs.into()), 0)
+                            })
+                            .collect();
+                        let overlaps = Arc::new(overlap_cache::BlockOverlaps::new(
+                            cells,
+                            vec![overlap_cache::RowBatch {
+                                rows,
+                                runs: Vec::new(),
+                            }],
+                        ));
+                        cache.insert(cache_key, &overlaps);
+                        return overlaps;
+                    }
                     let mut overlaps = self.block_overlaps(std::mem::take(&mut cells), &ctx);
                     // A pole cell holds the pixel centers it contains.
                     for (&cell, geometry) in overlaps.cells.iter().zip(&mut overlaps.geometry) {
@@ -1787,6 +1813,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
         } else {
             cells
         };
+        // The pixels each coarse or pole cell holds, grouped in one pass over the block.
+        let mut held_runs: Option<HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher>> = None;
         let mut serial_worker = WorkerPhaseGuard::new(profile);
         let geometry = OverlayGeometry {
             grid,
@@ -1863,25 +1891,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 // of a very large cell are far from straight in pixel space: such a cell
                 // takes the pixels whose centers it holds.
                 end_row = i64::from(tile.reader.metadata.height);
-                let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                for (pixel, owner) in owners.iter().enumerate() {
-                    if *owner == Some(cell) {
-                        // Extend the previous run along its row so whole-pixel
-                        // stretches reach the slice accumulator.
-                        match overlaps[before..].last_mut() {
-                            Some(last)
-                                if last.pixel as usize + last.len as usize == pixel
-                                    && pixel % band_width != 0 =>
-                            {
-                                last.len += 1;
-                            }
-                            _ => overlaps.push(OverlapRun {
-                                pixel: pixel as u32,
-                                len: 1,
-                                area: 1.0,
-                            }),
-                        }
-                    }
+                let held = held_runs.get_or_insert_with(|| {
+                    owner_runs(pixel_cells.get_or_insert_with(&owners_of_block), band_width)
+                });
+                if let Some(runs) = held.remove(&cell) {
+                    overlaps.extend(runs);
                 }
             } else {
                 // A later longitude copy can fail after the first contributed.
@@ -2188,6 +2202,34 @@ impl TransferStream<super::OverlayPartial> {
         crate::aggregator::multi_horizon::controller::check_bands_exist(&mosaic, config)?;
         Self::build(mosaic, config, vec![config.band], true)
     }
+}
+
+/// The pixels of a block whose centers each cell holds (`owners`, row-major with
+/// `band_width` pixels a row), as runs in pixel order. A run extends along its row so
+/// whole-pixel stretches reach the slice accumulator.
+fn owner_runs(
+    owners: &[Option<u64>],
+    band_width: usize,
+) -> HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher> {
+    let mut runs: HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher> =
+        HashMap::with_hasher(CellIdBuildHasher);
+    for (pixel, owner) in owners.iter().enumerate() {
+        let Some(cell) = *owner else { continue };
+        let cell_runs = runs.entry(cell).or_default();
+        match cell_runs.last_mut() {
+            Some(last)
+                if last.pixel as usize + last.len as usize == pixel && pixel % band_width != 0 =>
+            {
+                last.len += 1;
+            }
+            _ => cell_runs.push(OverlapRun {
+                pixel: pixel as u32,
+                len: 1,
+                area: 1.0,
+            }),
+        }
+    }
+    runs
 }
 
 #[cfg(test)]
