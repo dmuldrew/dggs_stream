@@ -193,6 +193,18 @@ FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 12, gri
 LIMIT 5;
 ```
 
+Classes from the elevation sample, with no download: `remap` groups elevations into bands
+(1 below 300 m, 2 from 300 to 899 m, 3 from 900 m up), and each cell gets its main band and the
+share of every band:
+
+<!-- check -->
+```sql
+SELECT h3_hex, majority_class, majority_fraction, histogram
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 7,
+    kind := 'categorical', remap := '0..299: 1, 300..899: 2, 900..9999: 3')
+LIMIT 5;
+```
+
 In DuckDB the resolution is always named: `resolution := 8`, or `resolutions := '7,8'` for
 several. The [SQL API Reference](docs/sql-api-reference.md) lists every function, including the
 [polygon fill options](docs/sql-api-reference.md#h3_polygon_to_cells).
