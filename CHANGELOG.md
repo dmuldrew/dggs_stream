@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Zarr overlay reuses each cell's overlaps across time steps.** Space-major runs of
+  consecutive steps may now span Zarr time chunks (up to a quarter of the decoded-chunk
+  cache), and `traversal="auto"` picks space-major for overlay scans of several steps even
+  when each chunk holds one step, as in hourly ERA5. Overlay then clips each cell once per
+  run instead of once per step: on 0.25-degree ERA5, 1.75x faster per hour on HEALPix level 7,
+  1.4-2x on S2 levels 7-8 and 5-6x on H3 resolutions 3-4, for 50-120 MB more memory. Where
+  clipping is cheap (HEALPix levels 5-6) it is level, or up to 10 ms per hour slower. Results are
+  unchanged (to 1e-12); rows come cell by cell, each cell's steps together, as space-major
+  scans already did.
+
 ### Fixed
 
 - **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times

@@ -204,7 +204,33 @@ pub(crate) fn pack_native_elements_into_decoding_result(
     elem_offsets: &[usize],
     target_buffer: Option<DecodingResult>,
 ) -> DecodingResult {
-    let n = elem_offsets.len();
+    pack_native_with(
+        raw,
+        scalar,
+        elem_offsets.len(),
+        |i| elem_offsets[i],
+        target_buffer,
+    )
+}
+
+/// Unpack every native-endian element of `raw`, in order, into a [`DecodingResult`].
+pub(crate) fn pack_native_contiguous_into_decoding_result(
+    raw: &[u8],
+    scalar: ScalarType,
+    target_buffer: Option<DecodingResult>,
+) -> DecodingResult {
+    let n = raw.len() / scalar.byte_width().max(1);
+    pack_native_with(raw, scalar, n, |i| i, target_buffer)
+}
+
+/// Unpack `n` elements, the `i`-th at element offset `offset(i)` of `raw`.
+fn pack_native_with(
+    raw: &[u8],
+    scalar: ScalarType,
+    n: usize,
+    offset: impl Fn(usize) -> usize,
+    target_buffer: Option<DecodingResult>,
+) -> DecodingResult {
     macro_rules! fill_typed {
         ($variant:ident, $width:expr, $from_ne:expr) => {{
             let mut vec = match target_buffer {
@@ -215,7 +241,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for &elem in elem_offsets {
+            for elem in (0..n).map(&offset) {
                 let off = elem * $width;
                 vec.push($from_ne(raw[off..off + $width].try_into().unwrap()));
             }
@@ -232,7 +258,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for &elem in elem_offsets {
+            for elem in (0..n).map(&offset) {
                 vec.push(u8::from(raw[elem] != 0));
             }
             DecodingResult::U8(vec)
@@ -246,7 +272,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for &elem in elem_offsets {
+            for elem in (0..n).map(&offset) {
                 vec.push(raw[elem]);
             }
             DecodingResult::U8(vec)
@@ -260,7 +286,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for &elem in elem_offsets {
+            for elem in (0..n).map(&offset) {
                 vec.push(raw[elem] as i8);
             }
             DecodingResult::I8(vec)
@@ -278,7 +304,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for &elem in elem_offsets {
+            for elem in (0..n).map(&offset) {
                 let off = elem * 2;
                 let bits = u16::from_ne_bytes(raw[off..off + 2].try_into().unwrap());
                 vec.push(f16_bits_to_f32(bits));

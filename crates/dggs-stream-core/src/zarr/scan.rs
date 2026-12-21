@@ -15,8 +15,8 @@ use zarrs::array::{
 };
 
 use super::codecs::{
-    c_order_strides, fill_decoding_result, pack_native_elements_into_decoding_result,
-    raw_native_fill_bytes, ScalarType,
+    c_order_strides, fill_decoding_result, pack_native_contiguous_into_decoding_result,
+    pack_native_elements_into_decoding_result, raw_native_fill_bytes, ScalarType,
 };
 use super::metadata::{AxisLayout, TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
 use super::store::ZarrStore;
@@ -49,12 +49,15 @@ const MAX_SPACE_MAJOR_BANDS: usize = 256;
 /// Traversal strategy across chunks of a Zarr cube with a time axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ZarrTraversal {
-    /// Use `SpaceMajor` when >1 time step is scanned and `chunk_t > 1`, else `TimeMajor`.
+    /// Use `SpaceMajor` when >1 time step is scanned and either `chunk_t > 1` or the
+    /// transfer is (non-`ground_area`) overlay, else `TimeMajor`.
     #[default]
     Auto,
     /// One spatial scan per time step; emits cells per step with minimal memory.
     TimeMajor,
-    /// Process time-chunk bands via multi-band scanning so each Zarr chunk is read once.
+    /// Scan runs of consecutive steps as the bands of one pass: each Zarr chunk is read
+    /// once and overlay computes each cell's overlaps once per run. A run may span time
+    /// chunks, up to what the decoded-chunk cache holds.
     SpaceMajor,
 }
 
@@ -553,13 +556,14 @@ impl ExternalChunkSource for ZarrSliceBackend {
     }
 }
 
-/// [`ExternalChunkSource`] packing a contiguous window of time steps `[t_start..t_end)` inside
-/// ONE Zarr time chunk as interleaved bands `(row, col, t_rel)` for [`MultiBandStreamer`].
+/// [`ExternalChunkSource`] packing a contiguous window of time steps `[t_start..t_start + t_len)`
+/// as interleaved bands `(row, col, t_rel)` for [`MultiBandStreamer`]. The window may span
+/// several Zarr time chunks (see [`group_time_chunks`]), so cells' overlaps are computed once
+/// for all its steps.
 struct ZarrTimeChunkBackend {
     cube: Arc<ZarrCubeMetadata>,
     cache: Arc<DecodedZarrChunkCache>,
-    t_chunk: usize,
-    t_local_start: usize,
+    t_start: usize,
     t_len: usize,
 }
 
@@ -604,19 +608,24 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         let yc_min = z_y_first.min(z_y_last) / cy;
         let yc_max = z_y_first.max(z_y_last) / cy;
 
-        let make_coords = |yc: usize| -> Vec<usize> {
+        let ct = arr.chunks[t_ax].max(1);
+        let t_chunk = self.t_start / ct;
+        let t_local_start = self.t_start % ct;
+        let make_coords = |yc: usize, tc: usize| -> Vec<usize> {
             let mut coords = vec![0usize; arr.shape.len()];
             coords[ax.y_axis] = yc;
             coords[ax.x_axis] = xc;
-            coords[t_ax] = self.t_chunk;
+            coords[t_ax] = tc;
             for &(f_ax, f_idx) in &ax.fixed_axes {
                 coords[f_ax] = f_idx / arr.chunks[f_ax].max(1);
             }
             coords
         };
+        let one_time_chunk = (self.t_start + self.t_len - 1) / ct == t_chunk;
 
-        if yc_min == yc_max {
-            let Some((chunk_bytes, chunk_shape)) = self.cache.get_chunk(&make_coords(yc_min))?
+        if yc_min == yc_max && one_time_chunk {
+            let Some((chunk_bytes, chunk_shape)) =
+                self.cache.get_chunk(&make_coords(yc_min, t_chunk))?
             else {
                 return Ok(fill_decoding_result(
                     total,
@@ -640,7 +649,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
                 for c in 0..w {
                     let pix_base = row_base + (x_local_start + c) * strides[ax.x_axis];
                     for dt in 0..self.t_len {
-                        offsets.push(pix_base + (self.t_local_start + dt) * strides[t_ax]);
+                        offsets.push(pix_base + (t_local_start + dt) * strides[t_ax]);
                     }
                 }
             }
@@ -652,54 +661,77 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             ));
         }
 
-        // South-up boundary spanning two Zarr y-chunks: stitch row-by-row.
+        // The window spans two Zarr y-chunks (south-up boundary) or several time chunks:
+        // stitch it element by element from each (y-chunk, time-chunk) pair it touches.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
         let fill_bytes = raw_native_fill_bytes(arr.scalar, arr.fill_value.or(self.cube.nodata));
-        let prep = |yc: usize| -> Result<Option<PreparedStitchChunk>> {
+        let prep = |yc: usize, tc: usize| -> Result<Option<PreparedStitchChunk>> {
             Ok(self
                 .cache
-                .get_chunk(&make_coords(yc))?
+                .get_chunk(&make_coords(yc, tc))?
                 .map(|(bytes, shape)| {
                     let strides = c_order_strides(&shape);
                     let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, None);
                     (bytes, strides, fixed_base)
                 }))
         };
-        let c0 = prep(yc_min)?;
-        let c1 = prep(yc_max)?;
+        let t_chunks = (self.t_start / ct)..=((self.t_start + self.t_len - 1) / ct);
+        let mut prepared: Vec<(usize, usize, Option<PreparedStitchChunk>)> = Vec::new();
+        for yc in yc_min..=yc_max {
+            for tc in t_chunks.clone() {
+                prepared.push((yc, tc, prep(yc, tc)?));
+            }
+        }
+        let find = |yc: usize, tc: usize| {
+            prepared
+                .iter()
+                .find(|(y, t, _)| *y == yc && *t == tc)
+                .and_then(|(_, _, chunk)| chunk.as_ref())
+        };
         let mut raw_window = vec![0u8; total * bw];
         for r in 0..h {
             let r_north = bounds.row_offset as usize + r;
-            let zy = img_h - 1 - r_north;
+            let zy = if self.cube.flip_y {
+                img_h - 1 - r_north
+            } else {
+                r_north
+            };
             let yc = zy / cy;
             let y_local = zy % cy;
-            let chunk_opt = if yc == yc_min {
-                c0.as_ref()
-            } else {
-                c1.as_ref()
-            };
-            for c in 0..w {
-                for dt in 0..self.t_len {
-                    let dst = ((r * w + c) * self.t_len + dt) * bw;
-                    if let Some((bytes, strides, fixed_base)) = chunk_opt {
-                        let elem = fixed_base
+            // Where each step's row starts in its decoded chunk (None: missing chunk), and
+            // the element stride along x; the window row is written in output order.
+            let sources: Vec<Option<(&[u8], usize, usize)>> = (0..self.t_len)
+                .map(|dt| {
+                    let t = self.t_start + dt;
+                    find(yc, t / ct).map(|(bytes, strides, fixed_base)| {
+                        let sx = strides[ax.x_axis];
+                        let base = fixed_base
                             + y_local * strides[ax.y_axis]
-                            + (x_local_start + c) * strides[ax.x_axis]
-                            + (self.t_local_start + dt) * strides[t_ax];
-                        let src = elem * bw;
-                        raw_window[dst..dst + bw].copy_from_slice(&bytes[src..src + bw]);
-                    } else {
-                        raw_window[dst..dst + bw].copy_from_slice(&fill_bytes);
+                            + x_local_start * sx
+                            + (t % ct) * strides[t_ax];
+                        (bytes.as_slice(), base, sx)
+                    })
+                })
+                .collect();
+            let row_out = &mut raw_window[r * w * self.t_len * bw..(r + 1) * w * self.t_len * bw];
+            let mut out = row_out.chunks_exact_mut(bw);
+            for c in 0..w {
+                for source in &sources {
+                    let d = out.next().expect("window row holds w * t_len elements");
+                    match source {
+                        Some((bytes, base, sx)) => {
+                            let src = (base + c * sx) * bw;
+                            d.copy_from_slice(&bytes[src..src + bw]);
+                        }
+                        None => d.copy_from_slice(&fill_bytes),
                     }
                 }
             }
         }
-        let sequential: Vec<usize> = (0..total).collect();
-        Ok(pack_native_elements_into_decoding_result(
+        Ok(pack_native_contiguous_into_decoding_result(
             &raw_window,
             arr.scalar,
-            &sequential,
             target_buffer,
         ))
     }
@@ -1038,8 +1070,15 @@ impl ZarrBatchReader {
         let t_axis = cube.axes.time_axis.expect("time_axis exists");
         let chunk_t = cube.array.chunks[t_axis].max(1);
         let traversal_used = match config.traversal {
+            // Space-major scans a run of steps as the bands of one pass, so overlay
+            // computes each cell's overlaps once for the run rather than once per step
+            // (ERA5 hourly, one step per chunk: 1.5-2x faster per step on HEALPix and S2,
+            // 5-6x on H3). Runs span time chunks (see `group_time_chunks`), so overlay
+            // gains even with one step per chunk; other modes only when a chunk holds
+            // several steps, which space-major then decodes once.
             ZarrTraversal::Auto => {
-                if time_indices.len() > 1 && chunk_t > 1 {
+                let overlay = matches!(resolved_mode, TransferMode::Overlay { .. });
+                if time_indices.len() > 1 && (chunk_t > 1 || (overlay && !config.ground_area)) {
                     ZarrTraversal::SpaceMajor
                 } else {
                     ZarrTraversal::TimeMajor
@@ -1052,7 +1091,11 @@ impl ZarrBatchReader {
             && !config.ground_area
             && !matches!(resolved_mode, TransferMode::Interpolate(_));
 
-        let bands = group_time_chunks(&time_indices, chunk_t);
+        let bands = group_time_chunks(
+            &time_indices,
+            chunk_t,
+            space_major_time_chunks(&raster_cfg, &cube.array),
+        );
 
         let (schema, driver) = match config.time_agg {
             TimeAgg::None => {
@@ -1181,8 +1224,16 @@ fn default_cache_cap(cfg: &MultiResolutionConfig, array: &ZarrArrayMeta) -> usiz
     slots.clamp(1, w.saturating_mul(8).clamp(32, 256))
 }
 
-/// Partition sorted `time_indices` into contiguous runs within ONE Zarr time chunk and `<= MAX_SPACE_MAJOR_BANDS`.
-fn group_time_chunks(time_indices: &[usize], chunk_t: usize) -> Vec<(usize, usize)> {
+/// Partition sorted `time_indices` into contiguous runs of `<= MAX_SPACE_MAJOR_BANDS` steps
+/// that touch at most `max_chunks` Zarr time chunks. A run's steps are scanned as the bands
+/// of one pass, so each cell's overlaps are computed once for all of them; `max_chunks`
+/// bounds the decoded chunks a window needs at once (see [`space_major_time_chunks`]).
+fn group_time_chunks(
+    time_indices: &[usize],
+    chunk_t: usize,
+    max_chunks: usize,
+) -> Vec<(usize, usize)> {
+    let max_chunks = max_chunks.max(1);
     let mut out = Vec::new();
     let mut i = 0;
     while i < time_indices.len() {
@@ -1192,7 +1243,7 @@ fn group_time_chunks(time_indices: &[usize], chunk_t: usize) -> Vec<(usize, usiz
         while i + len < time_indices.len()
             && len < MAX_SPACE_MAJOR_BANDS
             && time_indices[i + len] == start + len
-            && time_indices[i + len] / chunk_t == tc
+            && time_indices[i + len] / chunk_t - tc < max_chunks
         {
             len += 1;
         }
@@ -1200,6 +1251,13 @@ fn group_time_chunks(time_indices: &[usize], chunk_t: usize) -> Vec<(usize, usiz
         i += len;
     }
     out
+}
+
+/// How many Zarr time chunks one space-major band run may span: a window then needs one
+/// decoded chunk per time chunk (two where it straddles a y-chunk boundary), which must fit
+/// in the decoded-chunk cache with room for the next window's prefetch.
+fn space_major_time_chunks(cfg: &MultiResolutionConfig, array: &ZarrArrayMeta) -> usize {
+    (default_cache_cap(cfg, array) / 4).max(1)
 }
 
 fn clean_multiband_config(
@@ -1229,13 +1287,11 @@ fn open_band_streamer(
     t_start: usize,
     t_len: usize,
 ) -> Result<MultiBandStreamer> {
-    let t_ax = cube.axes.time_axis.expect("time axis required");
-    let ct = cube.array.chunks[t_ax].max(1);
+    assert!(cube.axes.time_axis.is_some(), "time axis required");
     let backend: Arc<dyn ExternalChunkSource> = Arc::new(ZarrTimeChunkBackend {
         cube: Arc::clone(cube),
         cache,
-        t_chunk: t_start / ct,
-        t_local_start: t_start % ct,
+        t_start,
         t_len,
     });
     let reader = build_chunk_reader(cube, t_len as u16, raster_cfg.apply_scale_offset, backend);
@@ -1796,7 +1852,11 @@ impl ZarrBatchReader {
             );
 
             if use_multiband {
-                let bands = group_time_chunks(&self.time_indices, ct);
+                let bands = group_time_chunks(
+                    &self.time_indices,
+                    ct,
+                    space_major_time_chunks(&self.raster_cfg, &self.cube.array),
+                );
                 for (t_start, len) in bands {
                     let cache = shared_cache.as_ref().expect("cache").clone();
                     let mut mb = open_band_streamer(
@@ -2233,6 +2293,96 @@ mod tests {
                 .unwrap();
             assert!(!s_batches.is_empty());
             assert_eq!(s_batches.len(), t_batches.len());
+        }
+    }
+
+    #[test]
+    fn group_time_chunks_spans_time_chunks_up_to_the_limit() {
+        // One step per chunk: runs span chunks, up to `max_chunks` of them.
+        assert_eq!(
+            group_time_chunks(&[0, 1, 2, 3, 4], 1, 2),
+            [(0, 2), (2, 2), (4, 1)]
+        );
+        // Several steps per chunk: a run ends where it would enter a further chunk.
+        assert_eq!(
+            group_time_chunks(&[1, 2, 3, 4, 5, 6], 3, 1),
+            [(1, 2), (3, 3), (6, 1)]
+        );
+        assert_eq!(
+            group_time_chunks(&[1, 2, 3, 4, 5, 6], 3, 2),
+            [(1, 5), (6, 1)]
+        );
+        // A gap in the steps always ends a run.
+        assert_eq!(group_time_chunks(&[0, 1, 5, 6], 1, 8), [(0, 2), (5, 2)]);
+    }
+
+    #[test]
+    fn space_major_runs_across_time_chunks_match_time_major() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0, 4.0];
+        // South-up latitudes and 3-row y-chunks: windows straddle y-chunk boundaries.
+        let lats = [48.0, 49.0, 50.0, 51.0, 52.0];
+        let lons = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let mut data = Vec::new();
+        for t in 0..times.len() {
+            for y in 0..lats.len() {
+                for x in 0..lons.len() {
+                    // Some NoData that moves with time.
+                    data.push(if (t + y + x) % 7 == 0 {
+                        -999.0
+                    } else {
+                        280.0 + (t * 5 + y * 3 + x) as f32 * 0.25
+                    });
+                }
+            }
+        }
+        // One step per time chunk.
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [1, 3, 4],
+            &data,
+            Some(-999.0),
+            None,
+        );
+        let opts = ZarrOpenOptions::new();
+        let path = dir.path().to_str().unwrap();
+
+        for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
+            let mut cfg = ZarrScanConfig {
+                raster: MultiResolutionConfig::single(if grid == GridKind::H3 { 4 } else { 6 }),
+                res_spec: None,
+                traversal: ZarrTraversal::Auto,
+                ..Default::default()
+            };
+            cfg.raster.grid = grid;
+            cfg.raster.transfer = TransferMode::OVERLAY;
+            let mut auto = scan_zarr(path, &opts, &cfg).unwrap();
+            let b_auto: Vec<RecordBatch> = auto.by_ref().collect::<Result<Vec<_>>>().unwrap();
+            // Overlay picks space-major even with one step per chunk, and reads each of
+            // the 5 x 2 x 2 chunks once.
+            assert_eq!(
+                auto.stats().traversal_used,
+                ZarrTraversal::SpaceMajor,
+                "{grid}"
+            );
+            assert_eq!(auto.stats().chunks_read, 20, "{grid}");
+
+            cfg.traversal = ZarrTraversal::TimeMajor;
+            let b_tm: Vec<RecordBatch> = scan_zarr(path, &opts, &cfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            let m_auto = collect_long_map(b_auto, grid);
+            let m_tm = collect_long_map(b_tm, grid);
+            assert!(!m_tm.is_empty());
+            assert_eq!(m_auto.len(), m_tm.len(), "{grid}");
+            for (k, v) in &m_tm {
+                let v2 = m_auto[k];
+                assert!((v - v2).abs() < 1e-9, "{grid} {k:?}: {v} vs {v2}");
+            }
         }
     }
 

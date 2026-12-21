@@ -136,3 +136,42 @@ level 7 against the exact references above and against WaterPark's values.
 - `pr` is a flux in kg m-2 s-1 (hourly total / 3600 s); its time stamps match
   ARCO's hour-ending accumulation with no shift.
 - grid_doctor 2612.0.0 was used here; WaterPark records 2604.0.0.
+
+## Reusing overlaps across hours (48 h)
+
+grid_doctor computes its weights once and reuses them for every hour; dggs_stream used
+to clip every cell again for every hour. Zarr overlay scans now process runs of
+consecutive hours as the bands of one pass, across time chunks, so each cell is clipped
+once per run (`traversal="auto"` picks this for overlay). Per-hour cost in one process,
+2 m temperature, 48 hours (the 6 hours repeated):
+
+| grid, level | before | after | speedup |
+| :--- | ---: | ---: | ---: |
+| HEALPix 5 | 21 ms | 30 ms | 0.69x |
+| HEALPix 6 | 42 ms | 43 ms | 0.98x |
+| HEALPix 7 | 131 ms | 75 ms | 1.75x |
+| H3 3 | 395 ms | 63 ms | 6.3x |
+| H3 4 | 536 ms | 103 ms | 5.2x |
+| S2 7 | 65 ms | 45 ms | 1.45x |
+| S2 8 | 188 ms | 95 ms | 2.0x |
+
+Results agree with the per-hour scans to 1e-12. Where clipping is cheap (HEALPix
+levels 5-6) the extra band bookkeeping costs as much as it saves.
+
+Against grid_doctor on the same 48 hours (`benchmark_grid_doctor.py --steps 48
+--inputs ll`, 2 variables = 96 field-hours, level 7, fresh processes):
+
+| tool | step | time (s) | per field-hour (s) | peak RSS (MB) |
+| :--- | :--- | ---: | ---: | ---: |
+| grid_doctor | weights | 67.9 | 0.707 | 3145 |
+| grid_doctor | apply | 3.1 | 0.032 | 1702 |
+| grid_doctor | pyramid | 3.4 | 0.036 | 1698 |
+| dggs_stream | level 7 | 7.9 | 0.083 | 382 |
+| dggs_stream | levels 0-7 | 27.7 | 0.289 | 178 |
+
+Applying stored weights is still about 2.6x faster per field-hour than dggs_stream's
+overlay with reuse, but grid_doctor holds all 48 hours in memory (1.7 GB) and needs
+3.1 GB to build the weights; dggs_stream streams in 382 MB. The levels 0-7 scan is slow
+because `auto` assigns pixels by center at every level once any requested level is
+coarse (> 500 km), which also keeps it on the per-hour path; asking for levels 5-7
+alone, or level 7 and coarsening, avoids that.
