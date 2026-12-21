@@ -156,11 +156,34 @@ first. Pick the tool you already use; [Engines](#engines) says how to install it
 [Getting Started](docs/getting-started.md) walks through a whole first session, from the sample
 to a web map.
 
+**Installing.** Nothing is on PyPI or in DuckDB's extension list yet. Each
+[release](https://github.com/dmuldrew/dggs_stream/releases/latest) has ready-built files for
+macOS, Linux and Windows:
+
+- **DuckDB**: the extension isn't signed by DuckDB, so start DuckDB with `duckdb -unsigned`, then
+  install it from the release, with your
+  [platform](docs/engines/duckdb.md#pre-compiled-binaries) (such as `osx_arm64` or
+  `linux_amd64`) in place of `<platform>`:
+
+  ```sql
+  INSTALL 'https://github.com/dmuldrew/dggs_stream/releases/latest/download/dggs_stream-<platform>.duckdb_extension.gz';
+  LOAD 'dggs_stream';
+  ```
+
+- **Python**: install the wheel for your platform from the release. It also includes the command
+  line, `dggs-stream-cli`. For example, on Linux x86_64:
+
+  ```bash
+  pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.9.0/dggs_stream-0.9.0-py3-none-manylinux_2_28_x86_64.whl"
+  ```
+
+[Engines](#engines) covers PostgreSQL, Spark, DataFusion and building from source.
+
 **DuckDB**
 
 <!-- check -->
 ```sql
--- Start DuckDB with `duckdb -unsigned`; the DuckDB page covers INSTALL from a release
+-- After INSTALL (above), LOAD 'dggs_stream'; or load a downloaded file:
 LOAD '/path/to/dggs_stream.duckdb_extension';
 
 -- Mean elevation of each cell
@@ -451,7 +474,7 @@ cells and numbers whichever tool you use. Start with the one you already work in
 | Engine | Good if you… | How to get it | Docs |
 | :--- | :--- | :--- | :--- |
 | **DuckDB** | want SQL on your own machine | Download the extension from [Releases](https://github.com/dmuldrew/dggs_stream/releases), use Docker, or build it with `cargo build --release` | [DuckDB](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
-| **Python / Polars** | work in notebooks or with data frames | `pip install ./crates/dggs-stream-python` (not yet on PyPI) | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
+| **Python / Polars** | work in notebooks or with data frames | Install the wheel from [Releases](https://github.com/dmuldrew/dggs_stream/releases) (not yet on PyPI), or `pip install ./crates/dggs-stream-python` | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
 | **PostgreSQL 13–18** | keep your data in a database | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
 | **Apache DataFusion / SedonaDB** | build query pipelines in Rust or SedonaDB | Add `dggs-stream-sedona` as a Cargo dependency; for SedonaDB in Python, run `maturin build` in `crates/dggs-stream-sedona/python` | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
 | **Apache Spark / Apache Sedona** | process many files across a cluster | Install the `dggs-stream` Python wheel on every worker (Spark 4.0+), or try it with `docker compose up --build sedona` | [Spark & Apache Sedona](docs/engines/spark.md) |
