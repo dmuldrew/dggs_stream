@@ -186,6 +186,7 @@ level 7. Counting the weight build, dggs_stream finishes this job about 14x soon
 against 69.9 s for weights and apply) and in a seventh of the memory; it stays ahead
 until about 3,000 field-hours (67 s / 0.022 s). grid_doctor holds all 48 hours in memory
 (1.7 GB) and needs 3.1 GB to build the weights; dggs_stream streams in under 310 MB.
+
 Levels 0-7 used to be slow because `auto` assigned pixels by center at every level once any
 requested level was coarse (> 500 km), which also bypassed the overlap cache. It now
 overlays such a mix: the coarse levels still take whole pixels by center, cached with the
