@@ -29,7 +29,16 @@ The four supported grids, each covering the whole Earth with cells of one coarse
 
 ![Three views of one PMTiles web map of Kauai elevation in PMTiles Grid Studio: the whole island as resolution-6 hexagons, resolution-10 cells over Waimea Canyon at zoom 15.4, and resolution-7 cells raised into 3D columns with one cell's mean, sum, min, max, pixel count and standard deviation shown on hover.](assets/viewer_kauai_dem_triptych.webp)
 
-*One PMTiles file, built from a single read of the raster, serves every zoom level: the whole island, single canyons and 3D columns with each cell's statistics on hover. It loads straight from cloud storage, with no map server. See [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles). Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).*
+*One PMTiles file, built from a single read of the raster, serves every zoom level: the whole island, single canyons and 3D columns with each cell's statistics on hover. It loads straight from cloud storage, with no map server. Elevation: Copernicus DEM GLO-30 (© DLR e.V., © Airbus Defence and Space GmbH, provided under COPERNICUS by the EU and ESA).*
+
+**Why this works for millions of cells.** A browser can't draw millions of cells at once: as a
+single GeoJSON file they run to hundreds of megabytes or more, too much to download and too much
+for a browser to draw. A PMTiles file
+avoids both problems. Zoomed out, the map shows a few large cells that summarize the small ones;
+zoomed in, it shows small cells, but only for the area on screen. The browser downloads only the
+small tiles in view, so it works with about a screenful of cells at a time, however many the
+file contains. Because the file is static, it can sit on S3, R2 or GitHub Pages with no
+map server or database behind it. See [Web Maps at Scale with PMTiles](#web-maps-at-scale-with-pmtiles).
 
 ## 📖 Table of Contents
 
@@ -324,6 +333,11 @@ COPERNICUS by the European Union and ESA; all rights reserved.*
 
 **Why it scales:**
 
+- **Each view shows a screenful of cells, not all of them.** Drawing millions of cells at once,
+  for example from one GeoJSON file, is too much to download and too much for a browser to
+  draw. In a PMTiles file, zoomed-out views show coarse cells that summarize the fine ones, and
+  zoomed-in views show fine cells only for the area on screen, so the browser handles about the
+  same number of cells at every zoom.
 - **One read for every zoom level.** Each pixel is counted at every requested resolution in the
   same pass, so adding finer levels doesn't mean reading the raster again, and no GeoJSON or
   other temporary files are written along the way.
