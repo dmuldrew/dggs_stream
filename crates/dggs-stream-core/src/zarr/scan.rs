@@ -2,6 +2,7 @@
 //! space-major traversal, temporal folding, and Kerchunk / rotated-pole support.
 
 use super::fold::{scalar, Folds};
+use super::statistics::Statistic;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,7 +43,7 @@ use crate::raster::{
     ChunkLayout, ExternalChunkSource, GeoTiffMetadata, GeoTiffStreamReader, RasterChunk,
 };
 use crate::resolution::ResolutionSpec;
-use crate::transfer::TransferMode;
+use crate::transfer::{OverlayPartial, TransferMode, TransferStream};
 
 const MAX_SPACE_MAJOR_BANDS: usize = 256;
 
@@ -146,6 +147,8 @@ impl ZarrChunkCounter {
 /// Full configuration for a [`ZarrBatchReader`] scan.
 #[derive(Clone)]
 pub struct ZarrScanConfig {
+    /// Ordered statistics for continuous, unfolded time series. None keeps the full legacy schema.
+    pub statistics: Option<Vec<String>>,
     pub raster: MultiResolutionConfig,
     /// Continuous vs categorical interpretation (`Auto` by default).
     pub kind: KindSpec,
@@ -162,6 +165,7 @@ pub struct ZarrScanConfig {
 impl Default for ZarrScanConfig {
     fn default() -> Self {
         Self {
+            statistics: None,
             raster: MultiResolutionConfig::single(5),
             kind: KindSpec::Auto,
             res_spec: Some(ResolutionSpec::AUTO),
@@ -843,11 +847,17 @@ fn fold_scalar_schema(grid: GridKind) -> ColumnSchema {
 }
 
 #[derive(Clone)]
-struct LongContRow {
+pub(super) struct LongContRow {
+    pub(super) covered: f64,
     res: u8,
     cell: u64,
     time: usize,
-    acc: ContinuousAccumulator,
+    pub(super) acc: ContinuousAccumulator,
+}
+
+enum StepReader {
+    Standard(Box<MultiScanHorizonStreamer>),
+    Coverage(Box<TransferStream<OverlayPartial>>),
 }
 
 enum ScanDriver {
@@ -857,7 +867,7 @@ enum ScanDriver {
     LongTimeMajor {
         shared_cache: Option<Arc<DecodedZarrChunkCache>>,
         step_cursor: usize,
-        active_cont: Option<Box<MultiScanHorizonStreamer>>,
+        active_cont: Option<StepReader>,
         active_area: Option<GroundAreaBatchReader>,
         pending_cont: VecDeque<LongContRow>,
     },
@@ -892,6 +902,7 @@ pub fn scan_zarr(
 
 /// Streaming [`Iterator<Item = Result<RecordBatch>>`] producing DGGS cells from a Zarr cube.
 pub struct ZarrBatchReader {
+    statistics: Vec<Statistic>,
     cube: Arc<ZarrCubeMetadata>,
     cfg: ZarrScanConfig,
     raster_cfg: MultiResolutionConfig,
@@ -978,6 +989,38 @@ impl ZarrBatchReader {
         let resolved_transfer = format!("{resolved_mode:?}");
 
         let time_axis = cube.time.as_ref();
+        let mut statistics = Vec::new();
+        if let Some(names) = &config.statistics {
+            if names.is_empty()
+                || time_axis.is_none()
+                || config.ground_area
+                || config.time_agg.is_fold()
+                || is_categorical
+            {
+                return Err(DggsStreamError::InvalidParameter(
+                    "statistics requires a nonempty selection and a continuous time series without ground_area or time aggregation".into()));
+            }
+            for (i, name) in names.iter().enumerate() {
+                if names[..i].contains(name) {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "duplicate statistic '{name}'"
+                    )));
+                }
+                let stat = Statistic::parse(name)?;
+                if let Statistic::Quantile(target) = &stat {
+                    raster_cfg.quantiles.push(target.clone());
+                }
+                statistics.push(stat);
+            }
+        }
+        let coverage = statistics.contains(&Statistic::Coverage);
+        if coverage
+            && (resolved_mode != TransferMode::OVERLAY || raster_cfg.should_compact_children())
+        {
+            return Err(DggsStreamError::InvalidParameter(
+                "coverage requires weighted overlay without mass preservation or compaction".into(),
+            ));
+        }
         let time_indices: Vec<usize> = match time_axis {
             None => {
                 if config.time_agg.is_fold() {
@@ -1075,6 +1118,7 @@ impl ZarrBatchReader {
             };
 
             return Ok(Self {
+                statistics,
                 cube,
                 cfg: config.clone(),
                 raster_cfg,
@@ -1112,7 +1156,10 @@ impl ZarrBatchReader {
             explicit => explicit,
         };
 
-        let can_multiband_space_major = traversal_used == ZarrTraversal::SpaceMajor
+        // Multiband scans discard quantile sketches and per-cell covered areas.
+        let can_multiband_space_major = !coverage
+            && !(config.statistics.is_some() && raster_cfg.track_quantiles())
+            && traversal_used == ZarrTraversal::SpaceMajor
             && !config.ground_area
             && !matches!(resolved_mode, TransferMode::Interpolate(_));
 
@@ -1124,7 +1171,7 @@ impl ZarrBatchReader {
 
         let (schema, driver) = match config.time_agg {
             TimeAgg::None => {
-                let s = Arc::new(long_continuous_schema(
+                let mut s = long_continuous_schema(
                     raster_cfg.grid,
                     &policy,
                     config.ground_area,
@@ -1133,7 +1180,22 @@ impl ZarrBatchReader {
                     } else {
                         ArrowDataType::Float64
                     },
-                ));
+                );
+                if let Some(names) = &config.statistics {
+                    s.fields.truncate(3);
+                    s.fields.extend(
+                        statistics
+                            .iter()
+                            .zip(names)
+                            .map(|(stat, name)| stat.field(name, &policy)),
+                    );
+                    s.fields.push(ColumnField::new(
+                        raster_cfg.grid.hex_column_name(),
+                        ArrowDataType::Utf8,
+                        false,
+                    ));
+                }
+                let s = Arc::new(s);
                 let drv = if can_multiband_space_major {
                     ScanDriver::LongSpaceMajorBand {
                         band_cursor: 0,
@@ -1201,6 +1263,7 @@ impl ZarrBatchReader {
         };
 
         Ok(Self {
+            statistics,
             cube,
             cfg: config.clone(),
             raster_cfg,
@@ -1224,7 +1287,8 @@ impl ZarrBatchReader {
         ZarrScanStats {
             chunks_read: self.counter.count(),
             time_steps: self.time_indices.len(),
-            traversal_used: if self.cfg.ground_area
+            traversal_used: if matches!(self.driver, ScanDriver::LongTimeMajor { .. })
+                || self.cfg.ground_area
                 || matches!(self.resolved_mode, TransferMode::Interpolate(_))
             {
                 ZarrTraversal::TimeMajor
@@ -1433,11 +1497,31 @@ impl ZarrBatchReader {
     }
 
     fn build_long_cont_batch(
+        statistics: &[Statistic],
         schema: &Arc<ColumnSchema>,
         policy: &OutputPolicy,
         axis: &TimeAxis,
         rows: &[LongContRow],
     ) -> Result<RecordBatch> {
+        if !statistics.is_empty() {
+            let mut columns = vec![
+                ColumnArray::UInt64 {
+                    values: rows.iter().map(|r| r.cell).collect(),
+                    validity: None,
+                },
+                ColumnArray::UInt8 {
+                    values: rows.iter().map(|r| r.res).collect(),
+                    validity: None,
+                },
+                Self::time_column(axis, rows.iter().map(|r| r.time)),
+            ];
+            columns.extend(statistics.iter().map(|stat| stat.column(rows, policy)));
+            columns.push(ColumnArray::Utf8 {
+                values: rows.iter().map(|r| fast_hex_string(r.cell)).collect(),
+                validity: None,
+            });
+            return RecordBatch::try_new(Arc::clone(schema), columns);
+        }
         let n = rows.len();
         let mut cell_ids = Vec::with_capacity(n);
         let mut resolutions = Vec::with_capacity(n);
@@ -1651,6 +1735,7 @@ impl ZarrBatchReader {
                     if pending_cont.len() >= batch_size {
                         let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
                         return Ok(Some(Self::build_long_cont_batch(
+                            &self.statistics,
                             &self.schema,
                             &self.policy,
                             axis,
@@ -1664,6 +1749,7 @@ impl ZarrBatchReader {
                             }
                             let out: Vec<LongContRow> = pending_cont.drain(..).collect();
                             return Ok(Some(Self::build_long_cont_batch(
+                                &self.statistics,
                                 &self.schema,
                                 &self.policy,
                                 axis,
@@ -1683,27 +1769,62 @@ impl ZarrBatchReader {
                             self.raster_cfg.bbox,
                             self.raster_cfg.custom_crs.as_deref(),
                         )?);
-                        *active_cont = Some(Box::new(MultiScanHorizonStreamer::new_mosaic(
-                            mosaic,
-                            &self.raster_cfg,
-                        )?));
-                    }
-                    if let Some(streamer) = active_cont.as_mut() {
-                        let t_val = self.time_indices[*step_cursor];
-                        let batch = streamer.fetch_next_batch(batch_size)?;
-                        if batch.is_empty() {
-                            *active_cont = None;
-                            *step_cursor += 1;
+                        *active_cont = Some(if self.statistics.contains(&Statistic::Coverage) {
+                            let mut cfg = self.raster_cfg.clone();
+                            cfg.transfer = self.resolved_mode;
+                            let mut stream = TransferStream::new(mosaic, &cfg)?;
+                            stream.skip_variance = self.statistics.iter().all(Statistic::basic);
+                            StepReader::Coverage(Box::new(stream))
                         } else {
-                            for rec in batch {
-                                pending_cont.push_back(LongContRow {
-                                    res: rec.resolution,
-                                    cell: rec.cell_id,
-                                    time: t_val,
-                                    acc: rec.accumulator,
-                                });
+                            let mut stream =
+                                MultiScanHorizonStreamer::new_mosaic(mosaic, &self.raster_cfg)?;
+                            if !self.statistics.is_empty()
+                                && self.statistics.iter().all(Statistic::basic)
+                                && !self.raster_cfg.should_compact_children()
+                            {
+                                stream.skip_overlay_variance();
                             }
+                            StepReader::Standard(Box::new(stream))
+                        });
+                    }
+                    let time = self.time_indices[*step_cursor];
+                    let done = match active_cont.as_mut().expect("opened time step") {
+                        StepReader::Standard(streamer) => {
+                            let batch = streamer.fetch_next_batch(batch_size)?;
+                            let done = batch.is_empty();
+                            pending_cont.extend(batch.into_iter().map(|rec| LongContRow {
+                                res: rec.resolution,
+                                cell: rec.cell_id,
+                                time,
+                                acc: rec.accumulator,
+                                covered: 0.,
+                            }));
+                            done
                         }
+                        StepReader::Coverage(streamer) => {
+                            streamer.drain_into(batch_size, |_, res, cell, partial| {
+                                let acc = partial.stats;
+                                if passes_cont_filters(
+                                    &acc,
+                                    &self.policy,
+                                    self.raster_cfg.min_count,
+                                    self.raster_cfg.min_mean,
+                                    self.raster_cfg.max_mean,
+                                ) {
+                                    pending_cont.push_back(LongContRow {
+                                        res,
+                                        cell,
+                                        time,
+                                        acc,
+                                        covered: partial.covered,
+                                    });
+                                }
+                            })? == 0
+                        }
+                    };
+                    if done {
+                        *active_cont = None;
+                        *step_cursor += 1;
                     }
                 }
             },
@@ -1717,6 +1838,7 @@ impl ZarrBatchReader {
                 if pending_cont.len() >= batch_size {
                     let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
                     return Ok(Some(Self::build_long_cont_batch(
+                        &self.statistics,
                         &self.schema,
                         &self.policy,
                         axis,
@@ -1730,6 +1852,7 @@ impl ZarrBatchReader {
                         }
                         let out: Vec<LongContRow> = pending_cont.drain(..).collect();
                         return Ok(Some(Self::build_long_cont_batch(
+                            &self.statistics,
                             &self.schema,
                             &self.policy,
                             axis,
@@ -1775,6 +1898,7 @@ impl ZarrBatchReader {
                                         res: rec.resolution,
                                         cell: rec.cell_id,
                                         time: t_idx,
+                                        covered: 0.,
                                         acc: acc.clone(),
                                     });
                                 }
@@ -2237,6 +2361,181 @@ mod tests {
             }
         }
         map
+    }
+
+    #[test]
+    fn weighted_projection_uses_sample_variance_and_population_rms() {
+        let mut acc = ContinuousAccumulator::default();
+        acc.update_weighted(2., 0.25);
+        acc.update_weighted(6., 0.75);
+        let rows = [acc, ContinuousAccumulator::default()].map(|acc| LongContRow {
+            res: 0,
+            cell: 0,
+            time: 0,
+            acc,
+            covered: 2.,
+        });
+        let policy = OutputPolicy::default();
+        for (stat, expected) in [
+            (Statistic::Variance, 8.),
+            (Statistic::Rms, 28f64.sqrt()),
+            (Statistic::Coverage, 0.5),
+        ] {
+            let ColumnArray::Float64 { values, validity } = stat.column(&rows, &policy) else {
+                panic!()
+            };
+            assert!((values[0] - expected).abs() < 1e-12);
+            if stat == Statistic::Coverage {
+                assert_eq!(values[1], 0.);
+            } else {
+                assert_eq!(validity, Some(vec![true, false]));
+            }
+        }
+    }
+
+    #[test]
+    fn projected_statistics_match_full_overlay() {
+        let dir = TempDir::new().unwrap();
+        let data: Vec<f32> = (0..96)
+            .map(|v| if v % 7 == 0 { -999. } else { v as f32 })
+            .collect();
+        build_v2_cube(
+            dir.path(),
+            &[0., 1.],
+            &[53., 52., 51., 50., 49., 48.],
+            &[0., 1., 2., 3., 4., 5., 6., 7.],
+            [1, 6, 8],
+            &data,
+            Some(-999.),
+            None,
+        );
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            batch_size: 17,
+            ..Default::default()
+        };
+        cfg.raster.grid = GridKind::Healpix;
+        cfg.raster.transfer = TransferMode::OVERLAY;
+        let open = |cfg: &ZarrScanConfig| {
+            scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), cfg)
+        };
+        let read = |cfg: &ZarrScanConfig| open(cfg).unwrap().collect::<Result<Vec<_>>>().unwrap();
+        let full = read(&cfg);
+        assert!(!full.is_empty());
+        for names in [
+            vec!["mean", "sum", "count"],
+            vec!["mean", "coverage"],
+            vec!["max", "mean", "min", "stddev", "variance", "rms"],
+        ] {
+            cfg.statistics = Some(names.iter().map(|s| s.to_string()).collect());
+            let projected = read(&cfg);
+            assert_eq!(projected.len(), full.len());
+            for (got, expected) in projected.iter().zip(&full) {
+                assert_eq!(got.columns.len(), names.len() + 4);
+                assert_eq!(got.columns[..3], expected.columns[..3]);
+                for (idx, name) in names.iter().enumerate() {
+                    assert_eq!(got.schema.fields[idx + 3].name, *name);
+                    if let Some(ColumnArray::Float64 { values, .. }) = expected.column_by_name(name)
+                    {
+                        let ColumnArray::Float64 { values: actual, .. } = &got.columns[idx + 3]
+                        else {
+                            panic!()
+                        };
+                        assert_eq!(actual, values);
+                    }
+                }
+            }
+        }
+        cfg.traversal = ZarrTraversal::SpaceMajor;
+        cfg.statistics = Some(
+            ["mean", "coverage", "median", "p95"]
+                .map(String::from)
+                .to_vec(),
+        );
+        let general = read(&cfg);
+        assert!(!general.is_empty());
+        cfg.statistics = Some(vec!["mean".into(), "coverage".into()]);
+        let basic = read(&cfg);
+        assert_eq!(general.len(), basic.len());
+        for (a, b) in general.iter().zip(&basic) {
+            let ColumnArray::Float64 { values: left, .. } = &a.columns[4] else {
+                panic!()
+            };
+            let ColumnArray::Float64 { values: right, .. } = &b.columns[4] else {
+                panic!()
+            };
+            assert_eq!(left.len(), right.len());
+            assert!(left.iter().zip(right).all(|(x, y)| (x - y).abs() < 1e-12));
+        }
+        let mut partial = false;
+        for b in general {
+            let values = |name: &str| match b.column_by_name(name).unwrap() {
+                ColumnArray::Float64 { values, validity } => {
+                    assert!(validity.is_none());
+                    values
+                }
+                _ => panic!(),
+            };
+            for &v in values("coverage") {
+                assert!((0.0..=1.0).contains(&v));
+                partial |= v > 0.0 && v < 0.99;
+            }
+            for (median, p95) in values("median").iter().zip(values("p95")) {
+                assert!(median <= p95);
+            }
+        }
+        assert!(partial);
+        for bad in [vec![], vec!["mean", "mean"], vec!["unknown"], vec!["p120"]] {
+            cfg.statistics = Some(bad.into_iter().map(String::from).collect());
+            assert!(open(&cfg).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual timing of cached scans, run with --ignored --nocapture"]
+    fn benchmark_zarr_statistics() {
+        let dir = TempDir::new().unwrap();
+        let lats: Vec<_> = (0..180).map(|i| 89.5 - f64::from(i)).collect();
+        let lons: Vec<_> = (0..360).map(|i| f64::from(i) - 179.5).collect();
+        let data: Vec<_> = (0..4 * 180 * 360).map(|i| (i % 127) as f32).collect();
+        build_v2_cube(
+            dir.path(),
+            &[0., 1., 2., 3.],
+            &lats,
+            &lons,
+            [1, 180, 360],
+            &data,
+            None,
+            None,
+        );
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            ..Default::default()
+        };
+        cfg.raster.grid = GridKind::Healpix;
+        cfg.raster.transfer = TransferMode::OVERLAY;
+        cfg.raster.overlap_cache = Some(Arc::new(crate::transfer::OverlapCache::new(1 << 28)));
+        for round in 0..6 {
+            for names in [
+                "",
+                "mean,sum,count",
+                "mean,min,max,stddev,variance",
+                "mean,p95",
+                "mean,coverage",
+            ] {
+                cfg.statistics =
+                    (!names.is_empty()).then(|| names.split(',').map(String::from).collect());
+                let start = std::time::Instant::now();
+                let rows: usize =
+                    scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &cfg)
+                        .unwrap()
+                        .map(|b| std::hint::black_box(b.unwrap()).num_rows)
+                        .sum();
+                eprintln!("{round} {names:?} {rows} {:?}", start.elapsed());
+            }
+        }
     }
 
     #[test]

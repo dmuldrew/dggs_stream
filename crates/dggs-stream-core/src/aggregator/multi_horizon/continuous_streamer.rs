@@ -152,6 +152,13 @@ pub struct MultiScanHorizonStreamer {
 }
 
 impl MultiScanHorizonStreamer {
+    /// Only for projected output that never reads or filters on second moments.
+    pub(crate) fn skip_overlay_variance(&mut self) {
+        if let Some(stream) = &mut self.transfer {
+            stream.skip_variance = true;
+        }
+    }
+
     /// Whether records carry streaming quantile sketches
     pub fn track_quantiles(&self) -> bool {
         self.inner.kernel().track_quantiles

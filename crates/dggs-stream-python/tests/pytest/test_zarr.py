@@ -294,3 +294,42 @@ def test_packed_axes_match_physical_coordinates_with_string_sibling(tmp_path: Pa
     expected = scan(physical)
     assert expected.num_rows > 0
     assert scan(packed).equals(expected)
+
+
+def test_zarr_projected_statistics(tmp_path: Path) -> None:
+    store = tmp_path / "stats.zarr"
+    _write_v2_cube(
+        store,
+        times=[0.0, 1.0, 2.0],
+        lats=[53.0, 52.0, 51.0, 50.0],
+        lons=[1.0, 2.0, 3.0, 4.0],
+        chunks=(1, 4, 4),
+        values=[3.0] * 16 + [float("nan")] * 16 + [-4.0] * 16,
+    )
+    opts = dict(grid="healpix", transfer="overlay", nodata_policy="emit")
+    full = dggs_stream.scan_zarr(store, 5, **opts)
+    assert full.num_rows > 0
+    for names in (
+        ["mean", "count", "sum", "coverage"],
+        ["stddev", "mean", "max", "min", "variance", "rms"],
+        ["mean", "p95", "median", "iqr", "coverage"],
+    ):
+        table = dggs_stream.scan_zarr(store, 5, statistics=names, batch_size=3, **opts)
+        assert table.column_names == full.column_names[:3] + names + full.column_names[-1:]
+        assert table.num_rows == full.num_rows
+        assert table["mean"].to_pylist() == pytest.approx(full["mean"].to_pylist())
+        assert table["mean"].null_count > 0
+        for row in table.to_pylist():
+            mean = row["mean"]
+            if "coverage" in names:
+                assert row["coverage"] == pytest.approx(float(mean is not None))
+            if "variance" in names:
+                assert row["variance"] == (None if mean is None else 0.0)
+                assert row["rms"] == (None if mean is None else abs(mean))
+            if "p95" in names:
+                assert row["p95"] == row["median"] == mean
+
+    with pytest.raises(RuntimeError, match="duplicate"):
+        dggs_stream.scan_zarr(store, 5, statistics=["min", "min"], **opts)
+    with pytest.raises(RuntimeError, match="coverage"):
+        dggs_stream.scan_zarr(store, 5, statistics=["coverage"], transfer="interpolate")

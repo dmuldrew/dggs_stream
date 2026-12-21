@@ -1367,7 +1367,7 @@ scan_zarr(
     grid="h3", kind=None, transfer=None, interpolation=None,
     overlay_weighted=None, mass_preserve=None, ground_area=False,
     crs=None, nodata=None, bbox=None, scale_offset=True,
-    time_agg=None, time_slice=None, traversal="auto",
+    statistics=None, time_agg=None, time_slice=None, traversal="auto",
     batch_size=65536, min_count=None, min_mean=None, max_mean=None,
     nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
 )
@@ -1380,6 +1380,11 @@ Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), r
 * `scale_offset=False` returns raw measurement values. Spatial and time coordinates always use their CF scale and offset.
 * For geographic WKT2 (`GEOGCRS`), the reader can use compatible CF latitude/longitude or rotated-pole parameters. Supply `crs` explicitly for a datum or unit conversion the reader cannot represent.
 * The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
+* For continuous time series with `time_agg=None` and `ground_area=False`, use `statistics=["mean", "stddev", "p95"]` to select columns in that order. The grid index, resolution, time and hex identifier remain. Omitting `statistics` keeps the default schema.
+  * Choose from `count`, `sum`, `mean`, `min`, `max`, `variance`, `stddev`, `rms`, `coverage`, `median`, `iqr` and percentiles such as `p90` and `p99.5`. Each name may appear once.
+  * Weighted overlay counts valid pixel fractions. Variance uses the same sample correction as standard deviation. RMS is the square root of the weighted mean of squared values. Derived statistics use unrounded values.
+  * `coverage` is the fraction of overlapping pixel area with valid data. It requires weighted `transfer="overlay"` without mass preservation. A cell containing only NoData has zero coverage when emitted.
+  * Percentiles and IQR use streaming sketches. Coverage and sketch requests process one time step at a time and can reuse decoded chunks.
 * **Time axis (`time_agg`, `traversal`):**
   * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.
   * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema. Pooling is unavailable with `ground_area=True`. Multi-pass folds and pooling consume all selected steps before returning the first batch and can spill sorted runs to temporary storage.

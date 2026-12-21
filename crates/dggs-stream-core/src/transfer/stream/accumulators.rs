@@ -165,15 +165,43 @@ pub trait TransferAccumulator: Send + 'static {
     #[allow(clippy::too_many_arguments)]
     fn accumulate_typed_single_chunk<T: SimdSpanAccumulate + CategoricalUniformity>(
         &mut self,
-        _slice: &[T],
-        _nd: Option<T>,
-        _row_stride: usize,
-        _chunk_row_offset: i64,
-        _chunk_col_offset: i64,
-        _cols: Range<i64>,
-        _weighted: bool,
-        _driver: DirectSpanDriver<'_>,
+        slice: &[T],
+        nd: Option<T>,
+        row_stride: usize,
+        chunk_row_offset: i64,
+        chunk_col_offset: i64,
+        cols: Range<i64>,
+        weighted: bool,
+        driver: DirectSpanDriver<'_>,
     ) -> Option<(bool, bool)> {
+        let target = self.typed_continuous()?;
+        let mut covered = 0.0;
+        let input = ContinuousInput {
+            covered: &mut covered,
+            slice,
+            nd,
+            row_stride,
+            chunk_row_offset,
+            chunk_col_offset,
+            cols,
+            weighted,
+        };
+        let (acc, completed, touched) =
+            if matches!(driver.0, super::cell_clip::SpanDriver::Replay(_, true)) {
+                input.accumulate::<false>(driver)?
+            } else {
+                input.accumulate::<true>(driver)?
+            };
+        *target = acc;
+        if Self::NEEDS_COVER {
+            self.cover(covered);
+        }
+        Some((completed, touched))
+    }
+
+    /// Destination for a single native continuous band, if supported.
+    #[doc(hidden)]
+    fn typed_continuous(&mut self) -> Option<&mut ContinuousAccumulator> {
         None
     }
 }
@@ -186,6 +214,68 @@ pub struct Filters {
     pub min_mean: Option<f64>,
     pub max_mean: Option<f64>,
     pub min_majority_fraction: Option<f64>,
+}
+
+struct ContinuousInput<'a, T> {
+    covered: &'a mut f64,
+    slice: &'a [T],
+    nd: Option<T>,
+    row_stride: usize,
+    chunk_row_offset: i64,
+    chunk_col_offset: i64,
+    cols: Range<i64>,
+    weighted: bool,
+}
+
+impl<T: SimdSpanAccumulate> ContinuousInput<'_, T> {
+    #[inline(always)]
+    fn accumulate<const VARIANCE: bool>(
+        self,
+        driver: DirectSpanDriver<'_>,
+    ) -> Option<(ContinuousAccumulator, bool, bool)> {
+        let Self {
+            covered,
+            slice,
+            nd,
+            row_stride,
+            chunk_row_offset,
+            chunk_col_offset,
+            cols,
+            weighted,
+        } = self;
+        let mut cell = ShiftedContinuousCell::default();
+        let mut touched = false;
+        let completed = driver.drive(|r, c0, c1, area| {
+            let cc0 = c0.max(cols.start);
+            let cc1 = c1.min(cols.end);
+            if cc0 >= cc1 {
+                return true;
+            }
+            touched = true;
+            *covered += (cc1 - cc0) as f64 * area;
+            let row_base = (r - chunk_row_offset) as usize * row_stride;
+            let local_c0 = (cc0 - chunk_col_offset) as usize;
+            let weight = if weighted { area } else { 1.0 };
+            if cc0 + 1 == cc1 {
+                cell.add_weighted::<VARIANCE, _>(slice[row_base + local_c0], nd, weight);
+            } else {
+                let local_c1 = (cc1 - chunk_col_offset) as usize;
+                let span = &slice[row_base + local_c0..row_base + local_c1];
+                if weight == 1.0 {
+                    cell.add_unit_slice(span, nd);
+                } else {
+                    for &raw in span {
+                        cell.add_weighted::<VARIANCE, _>(raw, nd, weight);
+                    }
+                }
+            }
+            true
+        });
+        if !completed {
+            return Some((ContinuousAccumulator::default(), false, touched));
+        }
+        Some((cell.finish::<VARIANCE>()?, true, touched))
+    }
 }
 
 impl TransferAccumulator for ContinuousAccumulator {
@@ -202,51 +292,8 @@ impl TransferAccumulator for ContinuousAccumulator {
         AccumulatorMerge::add_to_group_values(self, group);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn accumulate_typed_single_chunk<T: SimdSpanAccumulate + CategoricalUniformity>(
-        &mut self,
-        slice: &[T],
-        nd: Option<T>,
-        row_stride: usize,
-        chunk_row_offset: i64,
-        chunk_col_offset: i64,
-        cols: Range<i64>,
-        weighted: bool,
-        driver: DirectSpanDriver<'_>,
-    ) -> Option<(bool, bool)> {
-        let mut cell = ShiftedContinuousCell::default();
-        let mut touched = false;
-        let completed = driver.drive(|r, c0, c1, area| {
-            let cc0 = c0.max(cols.start);
-            let cc1 = c1.min(cols.end);
-            if cc0 >= cc1 {
-                return true;
-            }
-            touched = true;
-            let row_base = (r - chunk_row_offset) as usize * row_stride;
-            let local_c0 = (cc0 - chunk_col_offset) as usize;
-            let weight = if weighted { area } else { 1.0 };
-            if cc0 + 1 == cc1 {
-                cell.add_weighted(slice[row_base + local_c0], nd, weight);
-            } else {
-                let local_c1 = (cc1 - chunk_col_offset) as usize;
-                let span = &slice[row_base + local_c0..row_base + local_c1];
-                if weight == 1.0 {
-                    cell.add_unit_slice(span, nd);
-                } else {
-                    for &raw in span {
-                        cell.add_weighted(raw, nd, weight);
-                    }
-                }
-            }
-            true
-        });
-        if !completed {
-            return Some((false, touched));
-        }
-        let acc = cell.finish()?;
-        *self = acc;
-        Some((true, touched))
+    fn typed_continuous(&mut self) -> Option<&mut ContinuousAccumulator> {
+        Some(self)
     }
 
     fn empty(track_quantiles: bool) -> Self {
@@ -638,7 +685,12 @@ impl Default for ShiftedContinuousCell {
 
 impl ShiftedContinuousCell {
     #[inline(always)]
-    fn add_weighted<T: SimdSpanAccumulate>(&mut self, raw: T, nd: Option<T>, weight: f64) {
+    fn add_weighted<const VARIANCE: bool, T: SimdSpanAccumulate>(
+        &mut self,
+        raw: T,
+        nd: Option<T>,
+        weight: f64,
+    ) {
         if !raw.is_valid(nd) {
             return;
         }
@@ -647,7 +699,9 @@ impl ShiftedContinuousCell {
             self.anchor = v;
             self.has_anchor = true;
             self.count = weight;
-            self.sum_w2 = weight * weight;
+            if VARIANCE {
+                self.sum_w2 = weight * weight;
+            }
             self.min = v;
             self.max = v;
             return;
@@ -655,9 +709,11 @@ impl ShiftedContinuousCell {
         let d = v - self.anchor;
         let wd = weight * d;
         self.count += weight;
-        self.sum_w2 += weight * weight;
+        if VARIANCE {
+            self.sum_w2 += weight * weight;
+            self.s2[0] += wd * d;
+        }
         self.sd[0] += wd;
-        self.s2[0] += wd * d;
         self.min = self.min.min(v);
         self.max = self.max.max(v);
     }
@@ -692,7 +748,7 @@ impl ShiftedContinuousCell {
     }
 
     #[inline(always)]
-    fn finish(self) -> Option<ContinuousAccumulator> {
+    fn finish<const VARIANCE: bool>(self) -> Option<ContinuousAccumulator> {
         if !self.has_anchor {
             return Some(ContinuousAccumulator::default());
         }
@@ -705,7 +761,7 @@ impl ShiftedContinuousCell {
         if !sum.is_finite() || !sum_d2.is_finite() {
             return None;
         }
-        let m2 = if self.min == self.max {
+        let m2 = if !VARIANCE || self.min == self.max {
             0.0
         } else {
             let shift_sq = (sum_d * sum_d) / count;
@@ -734,7 +790,7 @@ mod tests {
         let mut exact = ContinuousAccumulator::default();
         let boundary = [(2000.25f32, 0.35), (2001.5f32, 0.65), (-9999.0f32, 0.5)];
         for &(v, w) in &boundary {
-            shifted.add_weighted(v, Some(-9999.0f32), w);
+            shifted.add_weighted::<true, _>(v, Some(-9999.0f32), w);
             if v != -9999.0 {
                 exact.update_weighted(f64::from(v), w);
             }
@@ -749,7 +805,7 @@ mod tests {
             }
         }
         let got = shifted
-            .finish()
+            .finish::<true>()
             .expect("well-conditioned cell must not fall back");
         assert!((got.count - exact.count).abs() < 1e-12);
         assert!((got.sum - exact.sum).abs() < 1e-10);
@@ -760,11 +816,11 @@ mod tests {
 
         // Adversarial tiny-weight outlier anchor far from a tightly clustered cell triggers fallback (`None`).
         let mut bad = ShiftedContinuousCell::default();
-        bad.add_weighted(0.0f64, None, 1e-6);
+        bad.add_weighted::<true, _>(0.0f64, None, 1e-6);
         let clustered = [1e9f64 + 1e-3, 1e9 + 2e-3, 1e9 + 3e-3, 1e9 + 4e-3];
         bad.add_unit_slice(&clustered, None);
         assert!(
-            bad.finish().is_none(),
+            bad.finish::<true>().is_none(),
             "catastrophic cancellation must trigger exact Welford fallback"
         );
     }

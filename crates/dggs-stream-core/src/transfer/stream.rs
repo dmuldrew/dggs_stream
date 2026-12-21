@@ -340,6 +340,8 @@ pub struct TransferStream<A: TransferAccumulator> {
     strict_transforms: bool,
     /// Runtime telemetry, updated once per block.
     profile: Option<Arc<crate::run_profile::RunProfile>>,
+    /// Projected Zarr output can omit second moments when replaying cached spans.
+    pub(crate) skip_variance: bool,
     /// Cell overlaps shared with other scans of the same raster geometry.
     overlap_cache: Option<Arc<OverlapCache>>,
     /// Worker batches run, and cells those workers handed back to the serial
@@ -618,6 +620,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             failure_counter: config.transform_failure_counter.clone(),
             strict_transforms: config.strict_transforms,
             profile: config.profile.clone(),
+            skip_variance: false,
             overlap_cache: config.overlap_cache.clone(),
             #[cfg(test)]
             overlap_batches: 0,
@@ -1488,6 +1491,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 histogram_bins,
                 remapper,
                 mean_filtered,
+                skip_variance: self.skip_variance,
                 ground_row_areas: &ground_row_areas,
             };
             let block_overlaps = overlap_cache.map(|cache| {

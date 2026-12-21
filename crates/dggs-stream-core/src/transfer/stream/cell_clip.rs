@@ -319,7 +319,7 @@ pub(super) enum SpanDriver<'a> {
         scratch: &'a mut ClipScratch,
         seam: &'a mut Vec<SeamRun<f64>>,
     },
-    Replay(&'a [CachedSpan]),
+    Replay(&'a [CachedSpan], bool),
 }
 
 impl DirectSpanDriver<'_> {
@@ -341,7 +341,7 @@ impl DirectSpanDriver<'_> {
                 };
                 visit_cell_spans(&mut clipper, rings, copies, rows.0, seam, visit)
             }
-            SpanDriver::Replay(spans) => spans
+            SpanDriver::Replay(spans, _) => spans
                 .iter()
                 .all(|span| visit(span.row, i64::from(span.c0), i64::from(span.c1), span.area)),
         }

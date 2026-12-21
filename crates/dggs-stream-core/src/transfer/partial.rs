@@ -15,6 +15,10 @@ impl TransferAccumulator for OverlayPartial {
     const CATEGORICAL: bool = false;
     const SUPPORTS_MERGE: bool = true;
     const NEEDS_COVER: bool = true;
+    const SUPPORTS_TYPED_FAST_PATH: bool = true;
+    fn typed_continuous(&mut self) -> Option<&mut ContinuousAccumulator> {
+        Some(&mut self.stats)
+    }
     fn empty(quantiles: bool) -> Self {
         Self {
             stats: ContinuousAccumulator::empty(quantiles),

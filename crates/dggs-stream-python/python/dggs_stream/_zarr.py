@@ -243,6 +243,7 @@ def scan_zarr(
     nodata: Optional[float] = None,
     bbox: Optional[Union[str, Sequence[float]]] = None,
     scale_offset: bool = True,
+    statistics: Optional[Sequence[str]] = None,
     time_agg: Optional[str] = None,
     time_slice: Optional[Tuple[int, int]] = None,
     traversal: str = "auto",
@@ -255,7 +256,17 @@ def scan_zarr(
     decimals: Optional[int] = None,
     stream: bool = False,
 ) -> Any:
-    """Aggregate a Zarr v2/v3 cube or Kerchunk v1 reference onto DGGS cells."""
+    """Aggregate a Zarr v2/v3 cube or Kerchunk v1 reference onto DGGS cells.
+
+    For continuous time series without time aggregation or ground_area, pass
+    statistics=["mean", "stddev", "p95"] to select output in that order.
+    Other choices include count, sum, min, max, variance (weighted sample),
+    rms, median, iqr and coverage (valid fraction of overlapping pixel area,
+    requiring weighted overlay without mass preservation). Percentiles use
+    streaming sketches. Omitting statistics keeps the original schema.
+    """
+    if isinstance(statistics, str):
+        raise TypeError("statistics must be a sequence of names")
     lib = _require_zarr_lib()
     grid_name = _normalize_grid(grid)
     _validate_batch_size(batch_size)
@@ -277,6 +288,7 @@ def scan_zarr(
         "nodata": nodata,
         "bbox": list(bbox) if bbox is not None and not isinstance(bbox, str) else bbox,
         "scale_offset": bool(scale_offset),
+        "statistics": list(statistics) if statistics is not None else None,
         "time_agg": time_agg,
         "time_slice": list(time_slice) if time_slice is not None else None,
         "traversal": traversal,

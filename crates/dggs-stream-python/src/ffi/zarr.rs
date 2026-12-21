@@ -43,6 +43,7 @@ const KNOWN_OPTIONS: &[&str] = &[
     "mass_preserve",
     "ground_area",
     "bbox",
+    "statistics",
     "time_agg",
     "time_slice",
     "traversal",
@@ -141,6 +142,12 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
     };
 
     let mut cfg = ZarrScanConfig::default();
+    if let Some(names) = obj.get("statistics") {
+        cfg.statistics = Some(
+            serde_json::from_value(names.clone())
+                .map_err(|_| invalid("statistics must be a list of names"))?,
+        );
+    }
     let grid_name = opt_str("grid")?.unwrap_or_else(|| "h3".into());
     cfg.raster.grid = GridKind::parse(&grid_name)
         .ok_or_else(|| invalid(format!("unknown grid '{grid_name}'")))?;

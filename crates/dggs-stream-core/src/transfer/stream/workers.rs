@@ -806,6 +806,7 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) histogram_bins: Option<&'a crate::histogram::HistogramBins>,
     pub(super) remapper: Option<&'a CategoryRemapper>,
     pub(super) mean_filtered: bool,
+    pub(super) skip_variance: bool,
     /// Ground-area overlay: the full pixel area of each window row, in m².
     pub(super) ground_row_areas: &'a [f64],
 }
@@ -1000,7 +1001,7 @@ impl SpanSource<'_> {
                 seam,
             }),
             Self::Replay(spans) => {
-                cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Replay(spans))
+                cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Replay(spans, ctx.skip_variance))
             }
         }
     }
@@ -1040,16 +1041,16 @@ fn accumulate_cell_spans<A: TransferAccumulator>(
         && !ctx.several_tiles
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none())
-        && !A::NEEDS_COVER)
-        .then(|| {
-            ctx.window.single_native_chunk_for(
-                clipped_cols.start,
-                clipped_cols.end,
-                clipped_rows.start,
-                clipped_rows.end,
-            )
-        })
-        .flatten();
+        && (!A::NEEDS_COVER || matches!(source, SpanSource::Replay(_))))
+    .then(|| {
+        ctx.window.single_native_chunk_for(
+            clipped_cols.start,
+            clipped_cols.end,
+            clipped_rows.start,
+            clipped_rows.end,
+        )
+    })
+    .flatten();
     if let Some((chunk_bounds, row_stride, samples, nodata)) = typed_chunk {
         let mut acc = A::empty_bands(false, 1);
         let cols = i64::from(ctx.cols.start)..i64::from(ctx.cols.end);

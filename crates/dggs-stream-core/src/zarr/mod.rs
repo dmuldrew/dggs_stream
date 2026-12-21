@@ -20,6 +20,7 @@ mod decode_guard;
 mod fold;
 pub mod metadata;
 pub mod scan;
+mod statistics;
 pub mod store;
 
 pub use metadata::{
