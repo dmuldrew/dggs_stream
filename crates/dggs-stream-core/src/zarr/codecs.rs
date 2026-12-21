@@ -204,13 +204,7 @@ pub(crate) fn pack_native_elements_into_decoding_result(
     elem_offsets: &[usize],
     target_buffer: Option<DecodingResult>,
 ) -> DecodingResult {
-    pack_native_with(
-        raw,
-        scalar,
-        elem_offsets.len(),
-        |i| elem_offsets[i],
-        target_buffer,
-    )
+    pack_native_with(raw, scalar, Some(elem_offsets), target_buffer)
 }
 
 /// Unpack every native-endian element of `raw`, in order, into a [`DecodingResult`].
@@ -219,18 +213,16 @@ pub(crate) fn pack_native_contiguous_into_decoding_result(
     scalar: ScalarType,
     target_buffer: Option<DecodingResult>,
 ) -> DecodingResult {
-    let n = raw.len() / scalar.byte_width().max(1);
-    pack_native_with(raw, scalar, n, |i| i, target_buffer)
+    pack_native_with(raw, scalar, None, target_buffer)
 }
 
-/// Unpack `n` elements, the `i`-th at element offset `offset(i)` of `raw`.
 fn pack_native_with(
     raw: &[u8],
     scalar: ScalarType,
-    n: usize,
-    offset: impl Fn(usize) -> usize,
+    offsets: Option<&[usize]>,
     target_buffer: Option<DecodingResult>,
 ) -> DecodingResult {
+    let n = offsets.map_or_else(|| raw.len() / scalar.byte_width(), <[usize]>::len);
     macro_rules! fill_typed {
         ($variant:ident, $width:expr, $from_ne:expr) => {{
             let mut vec = match target_buffer {
@@ -241,76 +233,26 @@ fn pack_native_with(
                 }
                 _ => Vec::with_capacity(n),
             };
-            for elem in (0..n).map(&offset) {
-                let off = elem * $width;
-                vec.push($from_ne(raw[off..off + $width].try_into().unwrap()));
+            if let Some(offsets) = offsets {
+                for &elem in offsets {
+                    let off = elem * $width;
+                    vec.push(($from_ne)(raw[off..off + $width].try_into().unwrap()));
+                }
+            } else {
+                vec.extend(raw.as_chunks::<$width>().0.iter().copied().map($from_ne));
             }
             DecodingResult::$variant(vec)
         }};
     }
     match scalar {
-        ScalarType::Bool => {
-            let mut vec = match target_buffer {
-                Some(DecodingResult::U8(mut v)) => {
-                    v.clear();
-                    v.reserve(n);
-                    v
-                }
-                _ => Vec::with_capacity(n),
-            };
-            for elem in (0..n).map(&offset) {
-                vec.push(u8::from(raw[elem] != 0));
-            }
-            DecodingResult::U8(vec)
-        }
-        ScalarType::U8 => {
-            let mut vec = match target_buffer {
-                Some(DecodingResult::U8(mut v)) => {
-                    v.clear();
-                    v.reserve(n);
-                    v
-                }
-                _ => Vec::with_capacity(n),
-            };
-            for elem in (0..n).map(&offset) {
-                vec.push(raw[elem]);
-            }
-            DecodingResult::U8(vec)
-        }
-        ScalarType::I8 => {
-            let mut vec = match target_buffer {
-                Some(DecodingResult::I8(mut v)) => {
-                    v.clear();
-                    v.reserve(n);
-                    v
-                }
-                _ => Vec::with_capacity(n),
-            };
-            for elem in (0..n).map(&offset) {
-                vec.push(raw[elem] as i8);
-            }
-            DecodingResult::I8(vec)
-        }
+        ScalarType::Bool => fill_typed!(U8, 1, |[v]: [u8; 1]| u8::from(v != 0)),
+        ScalarType::U8 => fill_typed!(U8, 1, u8::from_ne_bytes),
+        ScalarType::I8 => fill_typed!(I8, 1, i8::from_ne_bytes),
         ScalarType::U16 => fill_typed!(U16, 2, u16::from_ne_bytes),
         ScalarType::I16 => fill_typed!(I16, 2, i16::from_ne_bytes),
         ScalarType::U32 => fill_typed!(U32, 4, u32::from_ne_bytes),
         ScalarType::I32 => fill_typed!(I32, 4, i32::from_ne_bytes),
-        ScalarType::F16 => {
-            let mut vec = match target_buffer {
-                Some(DecodingResult::F32(mut v)) => {
-                    v.clear();
-                    v.reserve(n);
-                    v
-                }
-                _ => Vec::with_capacity(n),
-            };
-            for elem in (0..n).map(&offset) {
-                let off = elem * 2;
-                let bits = u16::from_ne_bytes(raw[off..off + 2].try_into().unwrap());
-                vec.push(f16_bits_to_f32(bits));
-            }
-            DecodingResult::F32(vec)
-        }
+        ScalarType::F16 => fill_typed!(F32, 2, |bytes| f16_bits_to_f32(u16::from_ne_bytes(bytes))),
         ScalarType::F32 => fill_typed!(F32, 4, f32::from_ne_bytes),
         ScalarType::F64 => fill_typed!(F64, 8, f64::from_ne_bytes),
         ScalarType::U64 => fill_typed!(U64, 8, u64::from_ne_bytes),
@@ -537,6 +479,19 @@ mod tests {
             DecodingResult::F32(v) => assert_eq!(v, vec![2.5, -1.25]),
             other => panic!("Expected F32 widened result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn contiguous_packing_normalizes_bool_and_widens_half() {
+        let result = pack_native_contiguous_into_decoding_result(
+            &[0, 1, 255],
+            ScalarType::Bool,
+            Some(DecodingResult::U8(vec![42])),
+        );
+        assert!(matches!(result, DecodingResult::U8(v) if v == [0, 1, 1]));
+        let raw = f32_to_f16_bits(-1.25).to_ne_bytes();
+        let result = pack_native_contiguous_into_decoding_result(&raw, ScalarType::F16, None);
+        assert!(matches!(result, DecodingResult::F32(v) if v == [-1.25]));
     }
 
     #[test]
