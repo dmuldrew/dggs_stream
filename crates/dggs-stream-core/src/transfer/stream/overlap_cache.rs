@@ -58,25 +58,22 @@ impl OverlapCache {
         self.blocks.lock().ok()?.get(key).cloned()
     }
 
-    /// Keeps `overlaps` if they fit in the budget.
+    /// Keeps `overlaps` if they fit in the budget, replacing any held for `key`.
     pub(super) fn insert(&self, key: BlockKey, overlaps: &Arc<BlockOverlaps>) {
-        let size = overlaps.bytes();
-        let fits = self
-            .bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
-                held.checked_add(size).filter(|&total| total <= self.budget)
-            })
-            .is_ok();
-        if !fits {
-            return;
-        }
         let Ok(mut blocks) = self.blocks.lock() else {
-            self.bytes.fetch_sub(size, Ordering::Relaxed);
             return;
         };
-        if let Some(previous) = blocks.insert(key, Arc::clone(overlaps)) {
-            self.bytes.fetch_sub(previous.bytes(), Ordering::Relaxed);
-        }
+        // Only writers holding the lock change `bytes`.
+        let replaced = blocks.get(&key).map_or(0, |previous| previous.bytes());
+        let held = self.bytes.load(Ordering::Relaxed) - replaced;
+        let Some(total) = held
+            .checked_add(overlaps.bytes())
+            .filter(|&total| total <= self.budget)
+        else {
+            return;
+        };
+        blocks.insert(key, Arc::clone(overlaps));
+        self.bytes.store(total, Ordering::Relaxed);
     }
 }
 
