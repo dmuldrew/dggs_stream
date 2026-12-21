@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
+  their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
+  (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser
+  than the 500 km limit and assigned pixels by center; it now uses overlay there. The bound
+  is 128 / 2^level, tested against densely sampled cell edges. On ERA5 at level 5 the mean
+  2 m temperature error against an exact reference falls from 0.026 K to 0.0086 K.
 - **Swath eviction in large composite bins.** The search for the last scanline block that can
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
