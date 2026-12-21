@@ -139,11 +139,19 @@ See [Engines](#engines) for what each one supports.
 
 ## Quick start
 
-Every snippet below runs on a sample that comes with the repository:
-[`examples/sample-data/kauai_dem.tif`](examples/sample-data/kauai_dem.tif), a 190 KB elevation
-map of Kauai with 90 m pixels. Each one turns it into H3 resolution-8 cells (about 0.7 km² each)
-with the mean elevation and pixel count of each. Run them from the repository's top folder, or
-[download the file](https://github.com/dmuldrew/dggs_stream/raw/main/examples/sample-data/kauai_dem.tif)
+The snippets use two samples, both over the Hawaiian island of Kauai:
+
+- **Elevation**: [`examples/sample-data/kauai_dem.tif`](examples/sample-data/kauai_dem.tif), a
+  190 KB elevation map with 90 m pixels that comes with the repository. The first snippet for
+  each tool turns it into H3 resolution-8 cells (about 0.7 km² each) with the mean elevation and
+  pixel count of each.
+- **Land cover**: the public [ESA WorldCover 2021](https://esa-worldcover.org/) tile over Hawaii
+  (10 m pixels, 11 classes such as tree cover, cropland and built-up, 4.3 MB), read straight from
+  its S3 bucket, with a bounding box that keeps only Kauai. In WorldCover, class 80 is water.
+  © ESA WorldCover project 2021, contains modified Copernicus Sentinel data (2021), CC BY 4.0.
+
+ Run them from the repository's top folder, or
+[download the elevation file](https://github.com/dmuldrew/dggs_stream/raw/main/examples/sample-data/kauai_dem.tif)
 first. Pick the tool you already use; [Engines](#engines) says how to install it, and
 [Getting Started](docs/getting-started.md) walks through a whole first session, from the sample
 to a web map.
@@ -165,17 +173,24 @@ SELECT h3_hex, mean, count
 FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolutions := 'auto-3');
 ```
 
-More examples on your own data. `landcover.tif`, `areas` and `s2_cells` stand for your own file and tables; they aren't in the repository:
+Land cover, a polygon and cell helpers:
 
 ```sql
--- A land cover map on S2 cells: each cell's main class and the share of every class
-SELECT * FROM raster_to_cells('landcover.tif', resolution := 12, grid := 's2', kind := 'categorical');
+-- Land cover on S2 cells over Kauai: each cell's main class and the share of every class
+SELECT s2_hex, majority_class, majority_fraction, histogram
+FROM raster_to_cells(
+    'https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N21W162_Map.tif',
+    resolution := 12, grid := 's2', kind := 'categorical', bbox := '-159.8,21.85,-159.28,22.25')
+WHERE majority_class <> 80;  -- leave out the ocean
 
--- The cells that cover each polygon
-SELECT h3_polygon_to_cells(ST_AsWKB(geom), 8, 'covers') AS cells FROM areas;
+-- The H3 cells that cover a polygon, here a box around Kauai (ST_GeomFromText needs DuckDB's spatial extension)
+SELECT h3_polygon_to_cells(ST_AsWKB(ST_GeomFromText(
+    'POLYGON((-159.8 21.85, -159.28 21.85, -159.28 22.25, -159.8 22.25, -159.8 21.85))')), 8, 'covers') AS cells;
 
--- A cell's latitude and its parent, on any grid (H3 when the grid is left out)
-SELECT cell_to_lat(s2_index, 's2'), cell_to_parent(s2_index, 10, 's2') FROM s2_cells;
+-- Each cell's latitude and its parent, on any grid (H3 when the grid is left out)
+SELECT s2_index, cell_to_lat(s2_index, 's2') AS lat, cell_to_parent(s2_index, 10, 's2') AS parent
+FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 12, grid := 's2')
+LIMIT 5;
 ```
 
 In DuckDB the resolution is always named: `resolution := 8`, or `resolutions := '7,8'` for
@@ -197,19 +212,23 @@ df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
 print(df)
 ```
 
-More examples on your own data. `landcover.tif` and `density_per_km2.tif` stand for your own files; they aren't in the repository:
+Land cover, and elevation with exact cell edges:
 
 ```python
 import polars as pl
 import dggs_stream
 
-# Land cover on S2, with the same options as DuckDB's raster_to_cells
-classes = dggs_stream.raster_to_cells("landcover.tif", 12, grid="s2", kind="categorical")
+WORLDCOVER = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N21W162_Map.tif"
+KAUAI = "-159.8,21.85,-159.28,22.25"
 
-# People per cell from a people-per-km² map, using each cell's true ground area
-pop = (dggs_stream.scan_raster("density_per_km2.tif", 8, ground_area=True, transfer="overlay")
-         .select("h3_hex", (pl.col("area_weighted_sum") / 1e6).alias("population"))
-         .collect())
+# Land cover on S2 over Kauai, with the same options as DuckDB's raster_to_cells
+classes = (dggs_stream.raster_to_cells(WORLDCOVER, 12, grid="s2", kind="categorical", bbox=KAUAI)
+             .filter(pl.col("majority_class") != 80))  # leave out the ocean
+
+# Elevation with each pixel weighted by how much of it lies inside the cell
+exact = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8, transfer="overlay")
+           .select("h3_hex", "mean", "min", "max")
+           .collect())
 ```
 
 **PostgreSQL**
@@ -231,11 +250,16 @@ dggs-stream-cli parquet examples/sample-data/kauai_dem.tif -r 7,8 -o kauai_h3.pa
 dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto --limit 5
 ```
 
-Another example on your own data. `parcels.geojson` stands for your own file; it isn't in the repository:
+Land cover, and a polygon given as GeoJSON on standard input (`-`):
 
 ```bash
-# Polygons from a GeoJSON file, as S2 cells
-dggs-stream-cli polyfill parcels.geojson --grid s2 -r 12 -o cells.jsonl
+# Land cover on S2 cells over Kauai: main class and its share in each cell, ocean left out
+dggs-stream-cli jsonl https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N21W162_Map.tif \
+    -c --grid s2 -r 12 --bbox -159.8,21.85,-159.28,22.25 \
+    --columns s2_hex,majority_class,majority_fraction | grep -v '"majority_class":80' | head -5
+# The S2 cells that cover a box around Kauai
+echo '{"type":"Polygon","coordinates":[[[-159.8,21.85],[-159.28,21.85],[-159.28,22.25],[-159.8,22.25],[-159.8,21.85]]]}' \
+    | dggs-stream-cli polyfill - --grid s2 -r 12 -o kauai_cells.jsonl
 ```
 
 **Apache DataFusion / SedonaDB**
