@@ -165,7 +165,7 @@ SELECT h3_hex, mean, count
 FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolutions := 'auto-3');
 ```
 
-With your own data:
+More examples on your own data. `landcover.tif`, `areas` and `s2_cells` stand for your own file and tables; they aren't in the repository:
 
 ```sql
 -- A land cover map on S2 cells: each cell's main class and the share of every class
@@ -197,7 +197,7 @@ df = (dggs_stream.scan_raster("examples/sample-data/kauai_dem.tif", 8)
 print(df)
 ```
 
-With your own data:
+More examples on your own data. `landcover.tif` and `density_per_km2.tif` stand for your own files; they aren't in the repository:
 
 ```python
 import polars as pl
@@ -231,7 +231,7 @@ dggs-stream-cli parquet examples/sample-data/kauai_dem.tif -r 7,8 -o kauai_h3.pa
 dggs-stream-cli jsonl examples/sample-data/kauai_dem.tif --grid healpix -r auto --limit 5
 ```
 
-With your own data:
+Another example on your own data. `parcels.geojson` stands for your own file; it isn't in the repository:
 
 ```bash
 # Polygons from a GeoJSON file, as S2 cells
