@@ -553,6 +553,33 @@ fn source_overlap_mode(tile: &TileDescriptor, other: &TileDescriptor) -> SourceO
     )
 }
 
+/// Whether part of `tile`, with source bounds `part`, may meet `other`, compared in source
+/// coordinates; `None` when the tiles share no source space to compare them in.
+fn source_extents_overlap(
+    tile: &TileDescriptor,
+    other: &TileDescriptor,
+    part: Option<[f64; 4]>,
+    other_bounds: impl FnOnce() -> Option<[f64; 4]>,
+) -> Option<bool> {
+    // `+over` permits unwrapped longitude branches even in projections this probe cannot
+    // model periodically.
+    if other.crs_identity != tile.crs_identity || tile.crs_identity.contains("+over") {
+        return None;
+    }
+    let mode = source_overlap_mode(tile, other);
+    if mode == SourceOverlapMode::Unknown {
+        return None;
+    }
+    Some(match (part, other_bounds()) {
+        (Some(a), Some(b)) => match mode {
+            SourceOverlapMode::Periodic(period) => source_bboxes_overlap(a, b, Some(period)),
+            _ => source_bbox_intersects(a, b),
+        },
+        // Missing or non-finite source bounds cannot reject.
+        _ => true,
+    })
+}
+
 fn period_repeats_in_forward_projection(
     crs: &CrsTransformer,
     vector: (f64, f64),
@@ -760,6 +787,39 @@ impl<'a> InverseCache<'a> {
             && self
                 .source_for(tile, lon, lat)
                 .is_some_and(|source| tile.contains_source(source.0, source.1))
+    }
+}
+
+/// Whether a tile keeps a sample under its mosaic's overlap rule, tested only against the
+/// tiles that may take it.
+#[derive(Clone, Copy)]
+pub struct TileOwner<'a> {
+    mosaic: &'a MosaicReader,
+    tile_idx: usize,
+    rivals: &'a [usize],
+}
+
+impl<'a> TileOwner<'a> {
+    /// The ownership test of tile `tile_idx`, or `None` without `rivals`
+    /// ([`MosaicReader::rivals`]): the tile then keeps every sample.
+    pub(crate) fn new(
+        mosaic: &'a MosaicReader,
+        tile_idx: usize,
+        rivals: &'a [usize],
+    ) -> Option<Self> {
+        (!rivals.is_empty()).then_some(Self {
+            mosaic,
+            tile_idx,
+            rivals,
+        })
+    }
+
+    /// Whether the tile keeps the sample at `(lon, lat)`, one of those its rivals were
+    /// found for.
+    #[inline(always)]
+    pub fn owns(&self, lon: f64, lat: f64) -> bool {
+        self.mosaic
+            .owns_among(self.tile_idx, self.rivals.iter().copied(), lon, lat)
     }
 }
 
@@ -1030,27 +1090,11 @@ impl MosaicReader {
                             continue;
                         }
                         let other = &tiles[other_idx];
-                        let mode = source_overlap_mode(tile, other);
-                        let shared_source_space = other.crs_identity == tile.crs_identity
-                            && mode != SourceOverlapMode::Unknown
-                            // `+over` permits unwrapped longitude branches even
-                            // in projections this probe cannot model periodically.
-                            && !tile.crs_identity.contains("+over");
-                        let overlaps = if shared_source_space {
-                            match (chunk_source_bounds, tile_source_bounds[other_idx]) {
-                                (Some(cs), Some(os)) => match mode {
-                                    SourceOverlapMode::Direct => source_bbox_intersects(cs, os),
-                                    SourceOverlapMode::Periodic(period) => {
-                                        source_bboxes_overlap(cs, os, Some(period))
-                                    }
-                                    SourceOverlapMode::Unknown => unreachable!(),
-                                },
-                                // Missing or non-finite source bounds cannot reject.
-                                _ => true,
-                            }
-                        } else {
-                            rect_intersects_bbox(&cb, ob)
-                        };
+                        let overlaps =
+                            source_extents_overlap(tile, other, chunk_source_bounds, || {
+                                tile_source_bounds[other_idx]
+                            })
+                            .unwrap_or_else(|| rect_intersects_bbox(&cb, ob));
                         if overlaps {
                             has_overlap = true;
                             break;
@@ -1221,9 +1265,77 @@ impl MosaicReader {
         }
     }
 
+    /// The tiles that may take samples of `tile_idx` from it under the overlap rule, where
+    /// the samples lie at pixel positions `cols` by `rows` (inclusive ranges) of the tile.
+    /// Tiles that only share an edge hold none of each other's pixel centers, so an
+    /// edge-matched mosaic has none. `among` limits the tiles considered. Conservative:
+    /// a listed tile may still contain none of the samples.
+    pub(crate) fn rivals(
+        &self,
+        tile_idx: usize,
+        cols: (f64, f64),
+        rows: (f64, f64),
+        among: Option<&[usize]>,
+    ) -> Vec<usize> {
+        /// Pixels added on each side, so rounding cannot hide a tile holding a sample.
+        const PAD: f64 = 0.01;
+        if self.tiles.len() <= 1 || self.overlap_rule == OverlapRule::Average {
+            return Vec::new();
+        }
+        let tile = &self.tiles[tile_idx];
+        let gt = &tile.reader.metadata.geotransform;
+        let (col, row) = (cols.0 - PAD, rows.0 - PAD);
+        let (w, h) = (cols.1 - cols.0 + 2.0 * PAD, rows.1 - rows.0 + 2.0 * PAD);
+        let source = source_rect_bounds(gt, col, row, w, h);
+        let mut rejection = None;
+        let mut may_take = |idx: usize| {
+            // Under `First` only earlier tiles take precedence.
+            if idx == tile_idx || (self.overlap_rule == OverlapRule::First && idx > tile_idx) {
+                return false;
+            }
+            let other = &self.tiles[idx];
+            let md = &other.reader.metadata;
+            source_extents_overlap(tile, other, source, || {
+                source_rect_bounds(
+                    &md.geotransform,
+                    0.0,
+                    0.0,
+                    f64::from(md.width),
+                    f64::from(md.height),
+                )
+            })
+            .unwrap_or_else(|| {
+                let own = rejection.get_or_insert_with(|| {
+                    let crs = &tile.crs_transformer;
+                    crs.rejection_bounds(crs.transform_rect_bounds(gt, col, row, w, h))
+                });
+                rect_intersects_bbox(
+                    own,
+                    &other.crs_transformer.rejection_bounds(other.bounds_wgs84),
+                )
+            })
+        };
+        match among {
+            Some(among) => among.iter().copied().filter(|&i| may_take(i)).collect(),
+            None => (0..self.tiles.len()).filter(|&i| may_take(i)).collect(),
+        }
+    }
+
     /// Check if point is owned by tile_idx under current overlap rule
     #[inline(always)]
     pub fn is_point_owned_by(&self, tile_idx: usize, lon: f64, lat: f64) -> bool {
+        self.owns_among(tile_idx, 0..self.tiles.len(), lon, lat)
+    }
+
+    /// [`Self::is_point_owned_by`], testing only the tiles `rivals`.
+    #[inline(always)]
+    fn owns_among(
+        &self,
+        tile_idx: usize,
+        mut rivals: impl Iterator<Item = usize>,
+        lon: f64,
+        lat: f64,
+    ) -> bool {
         if self.tiles.len() <= 1 || self.overlap_rule == OverlapRule::Average {
             return true;
         }
@@ -1231,9 +1343,9 @@ impl MosaicReader {
         let mut inverse = InverseCache::new();
         match self.overlap_rule {
             OverlapRule::Average => true,
-            OverlapRule::First => !self.tiles[..tile_idx]
-                .iter()
-                .any(|t| inverse.contains(t, lon, lat)),
+            OverlapRule::First => {
+                !rivals.any(|idx| idx < tile_idx && inverse.contains(&self.tiles[idx], lon, lat))
+            }
             OverlapRule::Cutline => {
                 // The point's vector is computed once and centroid vectors are
                 // cached, so each other tile costs a few multiplies; the exact
@@ -1242,10 +1354,11 @@ impl MosaicReader {
                 let p = unit_vector((lon, lat));
                 let own = chord_sq(p, self.tiles[tile_idx].centroid_unit);
                 // Ties go to the lower tile index.
-                !self.tiles.iter().enumerate().any(|(idx, t)| {
+                !rivals.any(|idx| {
                     if idx == tile_idx {
                         return false;
                     }
+                    let t = &self.tiles[idx];
                     let d = chord_sq(p, t.centroid_unit);
                     (d < own || (d == own && idx < tile_idx)) && inverse.contains(t, lon, lat)
                 })

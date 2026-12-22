@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Edge-matched mosaics scan about as fast as one file.** Tiles that only share an edge no
+  longer count as overlapping when pixel centers are assigned or overlaid, and where tiles do
+  overlap only the ones reaching a window are tested instead of every tile of the mosaic.
+  Over 100 tiles, assigning 26 million pixels takes 0.7 s of CPU time instead of 15.5 s and
+  overlaying them 0.3 s instead of 8.0 s. Results are the same up to rounding in overlaid sums.
 - **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several
   steps projects and clips each cell against the pixel grid once, keeps the pixel spans it
   covers (up to 1 GiB; blocks past that are clipped per step) and accumulates every later
@@ -72,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Zarr metadata that gave wrong values or positions:**
+  - The base64 `_FillValue` that xarray writes for Zarr v3 floating-point arrays is masked;
+    fill values were averaged into cells.
+  - `missing_value` is masked as well as `_FillValue`, including a list of values, as in xarray.
+  - `_Unsigned` is honored, so 200 stored as a signed byte no longer reads as -56.
+  - CF projections use the grid mapping's `earth_radius`, `semi_major_axis`, `semi_minor_axis`
+    and `inverse_flattening`. They were read as WGS84, which moves grids of spherical-earth
+    weather models by kilometers.
 - **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
   their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
   (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser

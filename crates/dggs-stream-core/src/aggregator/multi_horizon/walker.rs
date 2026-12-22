@@ -19,7 +19,7 @@ use crate::aggregator::sampling::{SamplePoint, SamplingPattern};
 use crate::crs::transformer::{web_mercator_lat, web_mercator_lon, AlbersInverse, CrsTransformer};
 use crate::raster::geotransform::GeoTransform;
 use crate::raster::metadata::BandScaling;
-use crate::raster::mosaic::MosaicReader;
+use crate::raster::mosaic::TileOwner;
 use crate::raster::RasterChunk;
 
 pub use super::coordinates::{is_point_in_bbox, CoordinateTransformer, RAD_TO_DEG, WGS84_A};
@@ -103,7 +103,7 @@ pub struct WalkContext<'a> {
     /// Interleaved samples per pixel; 1 for single-band data.
     pub samples_per_pixel: u16,
     /// Keep only samples owned by this tile of an overlapping mosaic.
-    pub owner: Option<(usize, &'a MosaicReader)>,
+    pub owner: Option<TileOwner<'a>>,
     /// Per-band stored-to-physical calibration, indexed by zero-based band;
     /// empty means stored values are used unchanged.
     pub band_scaling: &'a [BandScaling],
@@ -607,10 +607,8 @@ fn walk_grid<'a, T, Acc, E, N, R, B>(
                 if !is_point_in_bbox(lon, lat, ctx.bbox) {
                     continue;
                 }
-                if let Some((tile_idx, mosaic)) = ctx.owner {
-                    if !mosaic.is_point_owned_by(tile_idx, lon, lat) {
-                        continue;
-                    }
+                if ctx.owner.is_some_and(|owner| !owner.owns(lon, lat)) {
+                    continue;
                 }
                 match B::make_point(lon, lat) {
                     Some(ll) => positions.push((ll, sp.weight)),

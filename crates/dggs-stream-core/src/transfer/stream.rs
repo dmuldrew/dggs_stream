@@ -32,7 +32,7 @@ use crate::aggregator::sampling::{CellPolygonSampler, SamplingPattern};
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
 use crate::grid::{wrap_lon_180, GridKind, PolygonFill};
-use crate::raster::mosaic::{MosaicReader, OverlapRule, TileDescriptor};
+use crate::raster::mosaic::{MosaicReader, OverlapRule, TileDescriptor, TileOwner};
 use crate::raster::prefetch::PrefetchedChunkReader;
 use crate::scalar_ops::{
     grid_polygon_to_cells_wkb_into, ContainmentMode, PolygonToCellsError,
@@ -1232,6 +1232,10 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         let several_tiles = mosaic.tiles.len() > 1;
+        // Pixels are selected by their centers.
+        let centers = |r: &Range<u32>| (f64::from(r.start) + 0.5, f64::from(r.end) - 0.5);
+        let rivals = mosaic.rivals(block.tile, centers(&block.cols), centers(&block.rows), None);
+        let owner = TileOwner::new(&mosaic, block.tile, &rivals);
         // Overlaps kept from an earlier scan of this geometry replace clipping, and for
         // coarse cells the pixel centers each holds. The cache covers the direct overlay
         // path of a single tile.
@@ -1325,12 +1329,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let remapper = remapper_arc.as_deref();
         let emit_nodata = self.emit_nodata;
         let selected = (!(!mass_preserve && !coarse && A::SUPPORTS_MERGE)
-            && (bbox_filter.is_some() || several_tiles))
-            .then(|| {
-                (0..band_width * block.rows.len())
-                    .map(|_| AtomicU8::new(0))
-                    .collect::<Vec<_>>()
-            });
+            && (bbox_filter.is_some() || owner.is_some()))
+        .then(|| {
+            (0..band_width * block.rows.len())
+                .map(|_| AtomicU8::new(0))
+                .collect::<Vec<_>>()
+        });
         // `min_mean` and `max_mean` compare the rounded mean with an inclusive bound.
         // Slice accumulation sums in a different order than per-pixel updates, so a
         // mean that is exactly on the bound could land one ulp outside it. Keep the
@@ -1367,12 +1371,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .transform_point(x, y)
                     .is_ok_and(|(lon, lat)| {
                         is_point_in_bbox(wrap_lon_180(lon), lat, bbox_filter)
-                            && (!several_tiles || mosaic.is_point_owned_by(block.tile, lon, lat))
+                            && owner.is_none_or(|owner| owner.owns(lon, lat))
                     })
             };
             // The direct parallel path keeps no cache (its polygon spans select pixels
             // themselves), but this center-assignment fallback must still filter.
-            let filtered = bbox_filter.is_some() || several_tiles;
+            let filtered = bbox_filter.is_some() || owner.is_some();
             let is_selected = |offset: usize| match selected.as_ref() {
                 Some(cache) => {
                     // Each byte caches only this predicate. Concurrent misses compute the
@@ -1508,10 +1512,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let ctx = OverlayBlockCtx {
                 flat,
                 grid,
-                mosaic: &mosaic,
                 tile,
-                tile_idx: block.tile,
-                several_tiles,
+                owner,
                 window,
                 longitude_bounds,
                 corners_always_suffice,

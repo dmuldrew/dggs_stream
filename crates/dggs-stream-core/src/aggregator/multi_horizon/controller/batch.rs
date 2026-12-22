@@ -12,8 +12,35 @@ use super::pipeline::{
 };
 use super::{HorizonStreamKernel, MultiHorizonStreamer};
 use crate::aggregator::cell_hash::CellIdBuildHasher;
+use crate::aggregator::sampling::{SamplePoint, SamplingPattern};
 use crate::error::{DggsStreamError, Result};
+use crate::raster::mosaic::{MosaicReader, TileOwner};
 use crate::raster::prefetch::MosaicPrefetchItem;
+use crate::raster::RasterChunk;
+
+/// The tiles, `among` those given, that may take samples of the window `chunk` of `tile`.
+fn window_rivals(
+    mosaic: &MosaicReader,
+    tile: usize,
+    chunk: &RasterChunk,
+    sampling: &SamplingPattern,
+    among: Option<&[usize]>,
+) -> Vec<usize> {
+    let extent = |offset: u32, len: u32, at: fn(&SamplePoint) -> f64| {
+        let (lo, hi) = sampling
+            .points
+            .iter()
+            .map(at)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+                (lo.min(d), hi.max(d))
+            });
+        let first = f64::from(offset);
+        (first + lo, first + f64::from(len.max(1) - 1) + hi)
+    };
+    let cols = extent(chunk.col_offset, chunk.width, |p| p.dx);
+    let rows = extent(chunk.row_offset, chunk.height, |p| p.dy);
+    mosaic.rivals(tile, cols, rows, among)
+}
 
 impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
     /// Emit one final cell. In sorted EOF order siblings are contiguous, so a
@@ -88,9 +115,17 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
         }
         let mut band_presence = HashMap::new();
         let mut masks = HashMap::new();
+        // The tiles that may take samples of each chunk; its windows narrow them further.
+        let mut rivals = HashMap::new();
         for item in items.iter().flatten() {
-            let (tile, index, bounds, _, _) = item;
+            let (tile, index, bounds, _, overlap) = item;
             let reader = &mosaic.tiles[*tile].reader;
+            if *overlap {
+                let found = window_rivals(mosaic, *tile, bounds, &self.sampling, None);
+                if !found.is_empty() {
+                    rivals.insert((*tile, *index), found);
+                }
+            }
             let slots = usize::from(reader.metadata.samples_per_pixel);
             if reader.is_planar() && reader.physical_chunks_present(*index) < slots as u64 {
                 let present: Vec<_> = (0..slots)
@@ -151,8 +186,13 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                 active.fetch_add(1, Ordering::Relaxed) + 1,
                 Ordering::Relaxed,
             );
-            let (tile_idx, index, chunk, samples, stride, overlap) = &job;
+            let (tile_idx, index, chunk, samples, stride, _) = &job;
             let tile = &mosaic.tiles[*tile_idx];
+            let rivals = rivals
+                .get(&(*tile_idx, *index))
+                .map_or_else(Vec::new, |among| {
+                    window_rivals(mosaic, *tile_idx, chunk, sampling, Some(among))
+                });
             let scope = super::super::profile::WorkerScope::new();
             // Telemetry is per window: one check here, clock reads only when asked for.
             let timer = run_profile.map(|_| crate::run_profile::PhaseTimer::start());
@@ -168,7 +208,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                 bbox: *bbox,
                 stride: *stride,
                 samples_per_pixel: tile.reader.metadata.samples_per_pixel,
-                owner: overlap.then_some((*tile_idx, mosaic)),
+                owner: TileOwner::new(mosaic, *tile_idx, &rivals),
                 band_scaling: if *apply_scale_offset {
                     &tile.reader.metadata.band_scaling
                 } else {

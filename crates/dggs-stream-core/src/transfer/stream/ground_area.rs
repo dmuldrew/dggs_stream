@@ -352,7 +352,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
     ctx: &OverlayBlockCtx<'_>,
     scratch: &mut CellWorkerScratch,
 ) -> CellOutcome<A> {
-    debug_assert!(A::GROUND_AREA && ctx.band_count == 1 && !ctx.several_tiles);
+    debug_assert!(A::GROUND_AREA && ctx.band_count == 1 && ctx.owner.is_none());
     let view = CellView {
         grid: ctx.grid,
         tile: ctx.tile,

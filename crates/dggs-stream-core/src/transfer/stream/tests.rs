@@ -3241,3 +3241,55 @@ fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
         );
     }
 }
+
+#[test]
+fn rivals_decide_ownership_like_every_tile_does() {
+    // Edge-matched tiles, then one overlapping its neighbors by a third of a pixel, one
+    // overlapping by several pixels, and one a turn of longitude away from the first.
+    let origins = [
+        (0., 2.),
+        (1., 2.),
+        (0., 1.),
+        (1., 1.),
+        (1.97, 2.),
+        (0.5, 1.6),
+        (360.6, 2.),
+    ];
+    let files: Vec<_> = origins
+        .iter()
+        .map(|&origin| geographic_raster(10, 10, origin, (0.1, 0.1), |_, _| 1.0))
+        .collect();
+    let paths: Vec<_> = files.iter().map(|f| f.path().to_owned()).collect();
+    for rule in [OverlapRule::Cutline, OverlapRule::First] {
+        let touching = MosaicReader::open(&paths[..4], None, None, rule).unwrap();
+        for tile in 0..4 {
+            assert!(touching
+                .rivals(tile, (0.5, 9.5), (0.5, 9.5), None)
+                .is_empty());
+        }
+        // Samples on the shared edges and corner do have rivals.
+        assert_eq!(touching.rivals(3, (0.0, 9.5), (0.5, 9.5), None), [2]);
+        assert_eq!(touching.rivals(3, (0.0, 9.5), (0.0, 9.5), None), [0, 1, 2]);
+
+        let mosaic = MosaicReader::open(&paths, None, None, rule).unwrap();
+        let (mut kept, mut dropped) = (0, 0);
+        for tile in 0..mosaic.tiles.len() {
+            let md = &mosaic.tiles[tile].reader.metadata;
+            for at in [0.0, 0.5, 1.0] {
+                for (c0, c1) in [(0, 9), (0, 4), (5, 9), (9, 9)] {
+                    let cols = (f64::from(c0) + at, f64::from(c1) + at);
+                    let rivals = mosaic.rivals(tile, cols, (at, 9.0 + at), None);
+                    let owner = TileOwner::new(&mosaic, tile, &rivals);
+                    for (c, r) in (c0..=c1).flat_map(|c| (0..10).map(move |r| (c, r))) {
+                        let gt = &md.geotransform;
+                        let (lon, lat) = gt.pixel_to_coord(f64::from(c) + at, f64::from(r) + at);
+                        let expected = mosaic.is_point_owned_by(tile, lon, lat);
+                        assert_eq!(owner.is_none_or(|owner| owner.owns(lon, lat)), expected);
+                        *(if expected { &mut kept } else { &mut dropped }) += 1;
+                    }
+                }
+            }
+        }
+        assert!(kept > 0 && dropped > 0);
+    }
+}

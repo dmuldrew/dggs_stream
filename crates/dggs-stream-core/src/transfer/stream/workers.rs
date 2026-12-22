@@ -793,10 +793,10 @@ struct DirectState<A> {
 pub(super) struct OverlayBlockCtx<'a> {
     pub(super) flat: Option<accumulators::FlatInput<'a>>,
     pub(super) grid: GridKind,
-    pub(super) mosaic: &'a MosaicReader,
     pub(super) tile: &'a TileDescriptor,
-    pub(super) tile_idx: usize,
-    pub(super) several_tiles: bool,
+    /// Drops pixels whose center another tile of the mosaic owns; `None` when no other
+    /// tile holds one of the block's.
+    pub(super) owner: Option<TileOwner<'a>>,
     pub(super) window: &'a RowWindow,
     pub(super) longitude_bounds: Option<(f64, f64)>,
     pub(super) corners_always_suffice: bool,
@@ -820,7 +820,7 @@ pub(super) struct OverlayBlockCtx<'a> {
 impl OverlayBlockCtx<'_> {
     #[inline]
     fn is_pixel_selected(&self, col: i64, row: i64) -> bool {
-        if self.bbox.is_none() && !self.several_tiles {
+        if self.bbox.is_none() && self.owner.is_none() {
             return true;
         }
         let gt = &self.tile.reader.metadata.geotransform;
@@ -830,8 +830,7 @@ impl OverlayBlockCtx<'_> {
             .transform_point(x, y)
             .is_ok_and(|(lon, lat)| {
                 is_point_in_bbox(wrap_lon_180(lon), lat, self.bbox)
-                    && (!self.several_tiles
-                        || self.mosaic.is_point_owned_by(self.tile_idx, lon, lat))
+                    && self.owner.is_none_or(|owner| owner.owns(lon, lat))
             })
     }
 }
@@ -856,7 +855,7 @@ fn accumulate_span_direct<A: TransferAccumulator>(
         && !ctx.mean_filtered
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none());
-    let filter_pixels = ctx.bbox.is_some() || ctx.several_tiles;
+    let filter_pixels = ctx.bbox.is_some() || ctx.owner.is_some();
     let mut col = clipped_c0;
     while col < clipped_c1 {
         if filter_pixels && !ctx.is_pixel_selected(col as i64, row) {
@@ -1047,7 +1046,7 @@ fn accumulate_cell_spans<A: TransferAccumulator>(
         && !ctx.mean_filtered
         && !ctx.track_quantiles
         && ctx.bbox.is_none()
-        && !ctx.several_tiles
+        && ctx.owner.is_none()
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none())
         && (!A::NEEDS_COVER || matches!(source, SpanSource::Replay(_))))

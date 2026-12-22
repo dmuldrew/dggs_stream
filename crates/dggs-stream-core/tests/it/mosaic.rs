@@ -153,6 +153,32 @@ fn test_mosaic_adjacent_tiles_conservation() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
+/// Samples on a shared edge belong to both tiles, so edge-matched tiles still need the
+/// ownership test when the sampling pattern reaches pixel edges.
+#[test]
+fn edge_samples_of_adjacent_tiles_count_once() {
+    use dggs_stream_core::aggregator::sampling::{SamplePoint, SamplingPattern};
+    let dir = tempfile::tempdir().unwrap();
+    let (west, east) = (dir.path().join("west.tif"), dir.path().join("east.tif"));
+    create_test_geotiff(&west, 16, 16, 0.0, 1.0, 1.0 / 64.0, 1);
+    create_test_geotiff(&east, 16, 16, 0.25, 1.0, 1.0 / 64.0, 1);
+    let mosaic = MosaicReader::open(&[west, east], None, None, OverlapRule::First).unwrap();
+    let mut config = MultiResolutionConfig::new(vec![7]).with_transfer(TransferMode::AssignCenters);
+    config.overlap_rule = OverlapRule::First;
+    // One sample on each pixel's west edge: those of the eastern tile's first column lie on
+    // the western tile's closed bounds.
+    config.sampling = SamplingPattern {
+        points: vec![SamplePoint {
+            dx: 0.0,
+            dy: 0.5,
+            weight: 1.0,
+        }],
+    };
+    let count =
+        total_count(MultiScanHorizonStreamer::new_mosaic(Arc::new(mosaic), &config).unwrap());
+    assert_eq!(count, 2.0 * 256.0 - 16.0);
+}
+
 #[test]
 fn projected_same_crs_source_bounds_prune_disjoint_overlap_candidates() {
     let temp_dir = tempfile::tempdir().unwrap();
