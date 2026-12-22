@@ -234,14 +234,14 @@ struct CoverageFilter {
     cells: Vec<HashMap<u64, BandCoverage, CellIdBuildHasher>>,
 }
 
-pub(super) enum OverlapParallelism {
+pub(crate) enum OverlapParallelism {
     Serial,
     Ambient,
     Dedicated(Arc<rayon::ThreadPool>),
 }
 
 impl OverlapParallelism {
-    pub(super) fn from_workers(workers: Option<usize>) -> Result<Self> {
+    pub(crate) fn from_workers(workers: Option<usize>) -> Result<Self> {
         Ok(match workers {
             Some(1) => Self::Serial,
             Some(n) => Self::Dedicated(
@@ -252,7 +252,7 @@ impl OverlapParallelism {
     }
 
     #[inline]
-    pub(super) fn can_run_parallel(&self) -> bool {
+    pub(crate) fn can_run_parallel(&self) -> bool {
         rayon::current_thread_index().is_none() && !matches!(self, Self::Serial)
     }
 
@@ -262,7 +262,7 @@ impl OverlapParallelism {
     }
 
     #[inline]
-    pub(super) fn num_threads(&self) -> usize {
+    pub(crate) fn num_threads(&self) -> usize {
         match self {
             Self::Serial => 1,
             Self::Ambient => rayon::current_num_threads().max(1),
@@ -271,7 +271,7 @@ impl OverlapParallelism {
     }
 
     #[inline]
-    pub(super) fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+    pub(crate) fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
         match self {
             Self::Dedicated(pool) => pool.install(f),
             Self::Ambient => f(),

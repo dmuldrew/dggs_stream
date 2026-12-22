@@ -62,8 +62,14 @@ impl Statistic {
         ColumnField::new(name, ArrowDataType::Float64, nullable)
     }
 
-    pub(super) fn column(&self, rows: &[LongContRow], policy: &OutputPolicy) -> ColumnArray {
-        let mut values = Vec::with_capacity(rows.len());
+    /// The statistic's column over `n` rows.
+    pub(super) fn column<'a>(
+        &self,
+        n: usize,
+        rows: impl Iterator<Item = &'a LongContRow>,
+        policy: &OutputPolicy,
+    ) -> ColumnArray {
+        let mut values = Vec::with_capacity(n);
         let mut validity = None;
         for row in rows {
             let a = &row.acc;
@@ -91,7 +97,7 @@ impl Statistic {
                 Self::Quantile(QuantileTarget::Iqr(_)) => policy.derived(a.count, a.iqr()),
             };
             if val.is_none() {
-                validity.get_or_insert_with(|| vec![true; rows.len()])[values.len()] = false;
+                validity.get_or_insert_with(|| vec![true; n])[values.len()] = false;
             }
             values.push(val.unwrap_or_default());
         }

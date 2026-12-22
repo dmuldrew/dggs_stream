@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rayon::prelude::*;
 use tiff::decoder::DecodingResult;
 use tiff::tags::SampleFormat;
 use zarrs::array::{
@@ -43,9 +44,13 @@ use crate::raster::{
     ChunkLayout, ExternalChunkSource, GeoTiffMetadata, GeoTiffStreamReader, RasterChunk,
 };
 use crate::resolution::ResolutionSpec;
-use crate::transfer::{OverlayPartial, TransferMode, TransferStream};
+use crate::transfer::{OverlapParallelism, OverlayPartial, TransferMode, TransferStream};
 
 const MAX_SPACE_MAJOR_BANDS: usize = 256;
+
+/// Estimated bytes of rows, output columns and decoded chunks that time steps scanned in
+/// parallel may hold together. Steps too large for two to fit run one at a time.
+const PARALLEL_STEP_BYTES: usize = 512 << 20;
 
 /// Traversal strategy across chunks of a Zarr cube with a time axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,7 +59,8 @@ pub enum ZarrTraversal {
     /// `TimeMajor`.
     #[default]
     Auto,
-    /// One spatial scan per time step; emits cells per step with minimal memory.
+    /// One spatial scan per time step; emits cells per step. Overlay and interpolation
+    /// scan the steps after the first in parallel, within a memory limit.
     TimeMajor,
     /// Scan runs of consecutive steps as the bands of one pass, so each Zarr chunk is
     /// read once. A run may span time chunks, up to what the decoded-chunk cache holds.
@@ -862,9 +868,185 @@ pub(super) struct LongContRow {
     pub(super) acc: ContinuousAccumulator,
 }
 
+impl LongContRow {
+    /// Estimated bytes of the row and of the output columns built from it.
+    fn bytes(&self) -> usize {
+        let sketch = self.acc.quantiles.as_ref().map_or(0, |q| {
+            size_of_val(&**q)
+                + (q.pos_bins.capacity() + q.neg_bins.capacity()) * (size_of::<(i32, f64)>() + 1)
+        });
+        2 * size_of::<Self>() + sketch
+    }
+}
+
 enum StepReader {
     Standard(Box<MultiScanHorizonStreamer>),
     Coverage(Box<TransferStream<OverlayPartial>>),
+}
+
+/// Every row of one time step, up to the error that stopped it, if any.
+struct StepRows {
+    rows: Vec<LongContRow>,
+    /// Estimated bytes of `rows` (see [`LongContRow::bytes`]).
+    bytes: usize,
+    error: Option<DggsStreamError>,
+}
+
+/// Cut the concatenation of `parts` into batches of exactly `size` rows, each a list of
+/// slices, and return with them where each part's rows left over start.
+fn split_rows<T>(parts: &[Vec<T>], size: usize) -> (Vec<Vec<&[T]>>, Vec<usize>) {
+    let total: usize = parts.iter().map(Vec::len).sum();
+    let mut full = total / size * size;
+    let mut batches: Vec<Vec<&[T]>> = Vec::with_capacity(total / size);
+    let mut room = 0;
+    let rest = parts
+        .iter()
+        .map(|part| {
+            let used = part.len().min(full);
+            full -= used;
+            let mut rows = &part[..used];
+            while !rows.is_empty() {
+                if room == 0 {
+                    batches.push(Vec::new());
+                    room = size;
+                }
+                let (head, tail) = rows.split_at(rows.len().min(room));
+                batches.last_mut().expect("a batch with room").push(head);
+                room -= head.len();
+                rows = tail;
+            }
+            used
+        })
+        .collect();
+    (batches, rest)
+}
+
+/// What reading single time steps needs; shared by steps scanned in parallel.
+struct StepScan<'a> {
+    cube: &'a Arc<ZarrCubeMetadata>,
+    raster_cfg: &'a MultiResolutionConfig,
+    counter: &'a Arc<ZarrChunkCounter>,
+    policy: &'a OutputPolicy,
+    statistics: &'a [Statistic],
+    resolved_mode: TransferMode,
+}
+
+impl StepScan<'_> {
+    fn open(
+        &self,
+        t_idx: usize,
+        shared_cache: Option<&Arc<DecodedZarrChunkCache>>,
+    ) -> Result<StepReader> {
+        let reader = ZarrBatchReader::open_single_step_reader(
+            self.cube,
+            self.raster_cfg,
+            self.counter,
+            t_idx,
+            shared_cache,
+        )?;
+        let mosaic = Arc::new(MosaicReader::from_single_reader(
+            reader,
+            self.raster_cfg.bbox,
+            self.raster_cfg.custom_crs.as_deref(),
+        )?);
+        if self.statistics.contains(&Statistic::Coverage) {
+            let mut cfg = self.raster_cfg.clone();
+            cfg.transfer = self.resolved_mode;
+            let mut stream = TransferStream::new(mosaic, &cfg)?;
+            stream.skip_variance = self.statistics.iter().all(Statistic::basic);
+            return Ok(StepReader::Coverage(Box::new(stream)));
+        }
+        let mut stream = MultiScanHorizonStreamer::new_mosaic(mosaic, self.raster_cfg)?;
+        if !self.statistics.is_empty()
+            && self.statistics.iter().all(Statistic::basic)
+            && !self.raster_cfg.should_compact_children()
+        {
+            stream.skip_overlay_variance();
+        }
+        Ok(StepReader::Standard(Box::new(stream)))
+    }
+
+    /// Append about `batch_size` more rows of the step to `out`; true once it has no more.
+    fn read(
+        &self,
+        reader: &mut StepReader,
+        time: usize,
+        batch_size: usize,
+        out: &mut impl Extend<LongContRow>,
+    ) -> Result<bool> {
+        match reader {
+            StepReader::Standard(streamer) => {
+                let batch = streamer.fetch_next_batch(batch_size)?;
+                let done = batch.is_empty();
+                out.extend(batch.into_iter().map(|rec| LongContRow {
+                    res: rec.resolution,
+                    cell: rec.cell_id,
+                    time,
+                    acc: rec.accumulator,
+                    covered: 0.,
+                }));
+                Ok(done)
+            }
+            StepReader::Coverage(streamer) => {
+                let drained = streamer.drain_into(batch_size, |_, res, cell, partial| {
+                    let acc = partial.stats;
+                    if passes_cont_filters(
+                        &acc,
+                        self.policy,
+                        self.raster_cfg.min_count,
+                        self.raster_cfg.min_mean,
+                        self.raster_cfg.max_mean,
+                    ) {
+                        out.extend(Some(LongContRow {
+                            res,
+                            cell,
+                            time,
+                            acc,
+                            covered: partial.covered,
+                        }));
+                    }
+                })?;
+                Ok(drained == 0)
+            }
+        }
+    }
+
+    fn collect(&self, t_idx: usize, batch_size: usize, capacity: usize) -> StepRows {
+        let mut rows = Vec::with_capacity(capacity);
+        let result = self.open(t_idx, None).and_then(|mut reader| {
+            while !self.read(&mut reader, t_idx, batch_size, &mut rows)? {}
+            Ok(())
+        });
+        StepRows {
+            bytes: rows.iter().map(LongContRow::bytes).sum(),
+            rows,
+            error: result.err(),
+        }
+    }
+
+    /// Workers for scanning steps in parallel. Center assignment stays sequential: it
+    /// already spreads one step over the workers, within an aggregation budget per scan.
+    fn parallelism(&self) -> Result<Option<OverlapParallelism>> {
+        if matches!(self.resolved_mode, TransferMode::AssignCenters) {
+            return Ok(None);
+        }
+        let workers = OverlapParallelism::from_workers(self.raster_cfg.aggregation_workers)?;
+        Ok((workers.can_run_parallel() && workers.num_threads() > 1).then_some(workers))
+    }
+
+    /// Steps that may run at once when the largest step so far held `row_bytes` of rows.
+    fn steps_within_budget(&self, row_bytes: usize) -> usize {
+        let array = &self.cube.array;
+        // One step decodes at most its slice, and keeps at most its chunk cache.
+        let slice_chunks: usize = (0..array.shape.len())
+            .filter(|&axis| Some(axis) != self.cube.axes.time_axis)
+            .map(|axis| (array.shape[axis]).div_ceil(array.chunks[axis].max(1)))
+            .product();
+        let decoded = slice_chunks
+            .min(default_cache_cap(self.raster_cfg, array))
+            .saturating_mul(array.chunk_raw_byte_len());
+        PARALLEL_STEP_BYTES / row_bytes.saturating_add(decoded).max(1)
+    }
 }
 
 enum ScanDriver {
@@ -877,6 +1059,13 @@ enum ScanDriver {
         active_cont: Option<StepReader>,
         active_area: Option<GroundAreaBatchReader>,
         pending_cont: VecDeque<LongContRow>,
+        /// Batches already built from steps scanned in parallel.
+        ready: VecDeque<RecordBatch>,
+        /// Error of a parallel step, returned once the batches before it are.
+        failed: Option<DggsStreamError>,
+        /// Estimated bytes of the rows of the current step, then of the largest step.
+        step_bytes: usize,
+        largest_step: usize,
     },
     LongSpaceMajorBand {
         band_cursor: usize,
@@ -1225,6 +1414,10 @@ impl ZarrBatchReader {
                         active_cont: None,
                         active_area: None,
                         pending_cont: VecDeque::new(),
+                        ready: VecDeque::new(),
+                        failed: None,
+                        step_bytes: 0,
+                        largest_step: 0,
                     }
                 };
                 (s, drv)
@@ -1503,33 +1696,35 @@ impl ZarrBatchReader {
         }
     }
 
+    /// One batch of the rows of `rows`, slice after slice.
     fn build_long_cont_batch(
         statistics: &[Statistic],
         schema: &Arc<ColumnSchema>,
         policy: &OutputPolicy,
         axis: &TimeAxis,
-        rows: &[LongContRow],
+        rows: &[&[LongContRow]],
     ) -> Result<RecordBatch> {
+        let n = rows.iter().map(|part| part.len()).sum();
+        let rows = || rows.iter().copied().flatten();
         if !statistics.is_empty() {
             let mut columns = vec![
                 ColumnArray::UInt64 {
-                    values: rows.iter().map(|r| r.cell).collect(),
+                    values: rows().map(|r| r.cell).collect(),
                     validity: None,
                 },
                 ColumnArray::UInt8 {
-                    values: rows.iter().map(|r| r.res).collect(),
+                    values: rows().map(|r| r.res).collect(),
                     validity: None,
                 },
-                Self::time_column(axis, rows.iter().map(|r| r.time)),
+                Self::time_column(axis, rows().map(|r| r.time)),
             ];
-            columns.extend(statistics.iter().map(|stat| stat.column(rows, policy)));
+            columns.extend(statistics.iter().map(|stat| stat.column(n, rows(), policy)));
             columns.push(ColumnArray::Utf8 {
-                values: rows.iter().map(|r| fast_hex_string(r.cell)).collect(),
+                values: rows().map(|r| fast_hex_string(r.cell)).collect(),
                 validity: None,
             });
             return RecordBatch::try_new(Arc::clone(schema), columns);
         }
-        let n = rows.len();
         let mut cell_ids = Vec::with_capacity(n);
         let mut resolutions = Vec::with_capacity(n);
         let mut times = Vec::with_capacity(n);
@@ -1545,7 +1740,7 @@ impl ZarrBatchReader {
         let mut max_valid = Vec::with_capacity(n);
         let mut hexs = Vec::with_capacity(n);
 
-        for row in rows {
+        for row in rows() {
             let ContinuousStats {
                 mean,
                 stddev,
@@ -1691,6 +1886,10 @@ impl ZarrBatchReader {
                 active_cont,
                 active_area,
                 pending_cont,
+                ready,
+                failed,
+                step_bytes,
+                largest_step,
             } => loop {
                 if self.cfg.ground_area {
                     if active_area.is_none() {
@@ -1739,6 +1938,9 @@ impl ZarrBatchReader {
                         }
                     }
                 } else {
+                    if let Some(batch) = ready.pop_front() {
+                        return Ok(Some(batch));
+                    }
                     if pending_cont.len() >= batch_size {
                         let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
                         return Ok(Some(Self::build_long_cont_batch(
@@ -1746,9 +1948,20 @@ impl ZarrBatchReader {
                             &self.schema,
                             &self.policy,
                             axis,
-                            &out,
+                            &[&out],
                         )?));
                     }
+                    if let Some(err) = failed.take() {
+                        return Err(err);
+                    }
+                    let scan = StepScan {
+                        cube: &self.cube,
+                        raster_cfg: &self.raster_cfg,
+                        counter: &self.counter,
+                        policy: &self.policy,
+                        statistics: &self.statistics,
+                        resolved_mode: self.resolved_mode,
+                    };
                     if active_cont.is_none() {
                         if *step_cursor >= self.time_indices.len() {
                             if pending_cont.is_empty() {
@@ -1760,78 +1973,80 @@ impl ZarrBatchReader {
                                 &self.schema,
                                 &self.policy,
                                 axis,
-                                &out,
+                                &[&out],
                             )?));
                         }
-                        let t_idx = self.time_indices[*step_cursor];
-                        let reader = Self::open_single_step_reader(
-                            &self.cube,
-                            &self.raster_cfg,
-                            &self.counter,
-                            t_idx,
-                            shared_cache.as_ref(),
-                        )?;
-                        let mosaic = Arc::new(MosaicReader::from_single_reader(
-                            reader,
-                            self.raster_cfg.bbox,
-                            self.raster_cfg.custom_crs.as_deref(),
-                        )?);
-                        *active_cont = Some(if self.statistics.contains(&Statistic::Coverage) {
-                            let mut cfg = self.raster_cfg.clone();
-                            cfg.transfer = self.resolved_mode;
-                            let mut stream = TransferStream::new(mosaic, &cfg)?;
-                            stream.skip_variance = self.statistics.iter().all(Statistic::basic);
-                            StepReader::Coverage(Box::new(stream))
-                        } else {
-                            let mut stream =
-                                MultiScanHorizonStreamer::new_mosaic(mosaic, &self.raster_cfg)?;
-                            if !self.statistics.is_empty()
-                                && self.statistics.iter().all(Statistic::basic)
-                                && !self.raster_cfg.should_compact_children()
-                            {
-                                stream.skip_overlay_variance();
+                        // The first step runs alone: it fills the overlap cache, streams
+                        // the first rows early and shows how large a step's output is.
+                        // A shared chunk cache is sized for one step at a time.
+                        let left = &self.time_indices[*step_cursor..];
+                        if *step_cursor > 0 && left.len() > 1 && shared_cache.is_none() {
+                            if let Some(workers) = scan.parallelism()? {
+                                let n = workers
+                                    .num_threads()
+                                    .min(left.len())
+                                    .min(scan.steps_within_budget(*largest_step));
+                                if n > 1 {
+                                    let capacity = *largest_step / (2 * size_of::<LongContRow>());
+                                    let steps = workers.install(|| {
+                                        left[..n]
+                                            .par_iter()
+                                            .with_max_len(1)
+                                            .map(|&t| scan.collect(t, batch_size, capacity))
+                                            .collect::<Vec<_>>()
+                                    });
+                                    *step_cursor += n;
+                                    let mut parts = vec![Vec::from(std::mem::take(pending_cont))];
+                                    for step in steps {
+                                        *largest_step = (*largest_step).max(step.bytes);
+                                        parts.push(step.rows);
+                                        if step.error.is_some() {
+                                            // Later steps are dropped, as if never read.
+                                            *failed = step.error;
+                                            *step_cursor = self.time_indices.len();
+                                            break;
+                                        }
+                                    }
+                                    let (batches, rest) = split_rows(&parts, batch_size);
+                                    *ready = workers.install(|| {
+                                        batches
+                                            .par_iter()
+                                            .map(|rows| {
+                                                Self::build_long_cont_batch(
+                                                    &self.statistics,
+                                                    &self.schema,
+                                                    &self.policy,
+                                                    axis,
+                                                    rows,
+                                                )
+                                            })
+                                            .collect::<Result<VecDeque<_>>>()
+                                    })?;
+                                    // The last rows wait for the next steps' to fill a batch.
+                                    for (part, start) in parts.iter_mut().zip(rest) {
+                                        pending_cont.extend(part.drain(start..));
+                                    }
+                                    workers.install(|| parts.into_par_iter().for_each(drop));
+                                    continue;
+                                }
                             }
-                            StepReader::Standard(Box::new(stream))
-                        });
+                        }
+                        let t_idx = self.time_indices[*step_cursor];
+                        *active_cont = Some(scan.open(t_idx, shared_cache.as_ref())?);
+                        *step_bytes = 0;
                     }
                     let time = self.time_indices[*step_cursor];
-                    let done = match active_cont.as_mut().expect("opened time step") {
-                        StepReader::Standard(streamer) => {
-                            let batch = streamer.fetch_next_batch(batch_size)?;
-                            let done = batch.is_empty();
-                            pending_cont.extend(batch.into_iter().map(|rec| LongContRow {
-                                res: rec.resolution,
-                                cell: rec.cell_id,
-                                time,
-                                acc: rec.accumulator,
-                                covered: 0.,
-                            }));
-                            done
-                        }
-                        StepReader::Coverage(streamer) => {
-                            streamer.drain_into(batch_size, |_, res, cell, partial| {
-                                let acc = partial.stats;
-                                if passes_cont_filters(
-                                    &acc,
-                                    &self.policy,
-                                    self.raster_cfg.min_count,
-                                    self.raster_cfg.min_mean,
-                                    self.raster_cfg.max_mean,
-                                ) {
-                                    pending_cont.push_back(LongContRow {
-                                        res,
-                                        cell,
-                                        time,
-                                        acc,
-                                        covered: partial.covered,
-                                    });
-                                }
-                            })? == 0
-                        }
-                    };
+                    let reader = active_cont.as_mut().expect("opened time step");
+                    let before = pending_cont.len();
+                    let done = scan.read(reader, time, batch_size, pending_cont)?;
+                    *step_bytes += pending_cont
+                        .range(before..)
+                        .map(LongContRow::bytes)
+                        .sum::<usize>();
                     if done {
                         *active_cont = None;
                         *step_cursor += 1;
+                        *largest_step = (*largest_step).max(*step_bytes);
                     }
                 }
             },
@@ -1849,7 +2064,7 @@ impl ZarrBatchReader {
                         &self.schema,
                         &self.policy,
                         axis,
-                        &out,
+                        &[&out],
                     )?));
                 }
                 if active_mb.is_none() {
@@ -1863,7 +2078,7 @@ impl ZarrBatchReader {
                             &self.schema,
                             &self.policy,
                             axis,
-                            &out,
+                            &[&out],
                         )?));
                     }
                     let (t_start, len) = bands[*band_cursor];
@@ -2388,7 +2603,9 @@ mod tests {
             (Statistic::Rms, 28f64.sqrt()),
             (Statistic::Coverage, 0.5),
         ] {
-            let ColumnArray::Float64 { values, validity } = stat.column(&rows, &policy) else {
+            let ColumnArray::Float64 { values, validity } =
+                stat.column(rows.len(), rows.iter(), &policy)
+            else {
                 panic!()
             };
             assert!((values[0] - expected).abs() < 1e-12);
@@ -2884,6 +3101,120 @@ mod tests {
         );
         // A gap in the steps always ends a run.
         assert_eq!(group_time_chunks(&[0, 1, 5, 6], 1, 8), [(0, 2), (5, 2)]);
+    }
+
+    #[test]
+    fn split_rows_cuts_equal_batches_across_parts() {
+        let parts = [
+            vec![],
+            vec![0, 1],
+            vec![2],
+            vec![3, 4, 5, 6, 7],
+            vec![],
+            vec![8],
+        ];
+        for size in 1..=10 {
+            let (batches, rest) = split_rows(&parts, size);
+            let mut rows = Vec::new();
+            for batch in &batches {
+                assert_eq!(batch.concat().len(), size);
+                rows.extend(batch.concat());
+            }
+            assert_eq!(rows.len(), 9 / size * size);
+            for (part, start) in parts.iter().zip(rest) {
+                rows.extend(&part[start..]);
+            }
+            assert_eq!(rows, (0..9).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn parallel_steps_match_sequential_steps_and_stop_at_the_same_error() {
+        let dir = TempDir::new().unwrap();
+        let times: Vec<f64> = (0..11).map(f64::from).collect();
+        let lats = [52.0, 51.0, 50.0, 49.0, 48.0];
+        let lons = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let data: Vec<f32> = (0..times.len() * lats.len() * lons.len())
+            .map(|i| {
+                if i % 13 == 0 {
+                    -999.0
+                } else {
+                    280.0 + (i * 7 % 31) as f32 * 0.25
+                }
+            })
+            .collect();
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [1, 3, 4],
+            &data,
+            Some(-999.0),
+            None,
+        );
+        let path = dir.path().to_str().unwrap();
+        // The batches before the end or the first error, and that error.
+        let run = |cfg: &ZarrScanConfig| {
+            let mut batches = Vec::new();
+            for batch in scan_zarr(path, &ZarrOpenOptions::new(), cfg).unwrap() {
+                match batch {
+                    Ok(batch) => batches.push(format!("{batch:?}")),
+                    Err(err) => return (batches, Some(err.to_string())),
+                }
+            }
+            (batches, None)
+        };
+        let names = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        let check = |fails: bool| {
+            for transfer in [
+                TransferMode::OVERLAY,
+                TransferMode::Interpolate(crate::transfer::Interpolation::Bilinear),
+                TransferMode::AssignCenters,
+            ] {
+                for statistics in [
+                    None,
+                    names(&["mean"]),
+                    names(&["mean", "p95"]),
+                    names(&["mean", "coverage"]),
+                ] {
+                    if transfer != TransferMode::OVERLAY
+                        && statistics == names(&["mean", "coverage"])
+                    {
+                        continue;
+                    }
+                    // Batches within a step, across steps, and one for the whole scan.
+                    for batch_size in [7, 1000, 1 << 20] {
+                        let mut cfg = ZarrScanConfig {
+                            raster: MultiResolutionConfig::single(6),
+                            res_spec: None,
+                            traversal: ZarrTraversal::TimeMajor,
+                            statistics: statistics.clone(),
+                            batch_size,
+                            ..Default::default()
+                        };
+                        cfg.raster.grid = GridKind::Healpix;
+                        cfg.raster.transfer = transfer;
+                        cfg.raster.aggregation_workers = Some(1);
+                        let sequential = run(&cfg);
+                        assert_eq!(sequential.1.is_some(), fails);
+                        assert!(fails || !sequential.0.is_empty());
+                        for workers in [Some(2), Some(4), None] {
+                            cfg.raster.aggregation_workers = workers;
+                            assert!(
+                                run(&cfg) == sequential,
+                                "{transfer:?} {:?} {batch_size} {workers:?}",
+                                cfg.statistics
+                            );
+                        }
+                    }
+                }
+            }
+        };
+        check(false);
+        // Step 6 fails partway: the rows of the steps before it still come out.
+        fs::write(dir.path().join("t2m/6.1.0"), b"not a chunk").unwrap();
+        check(true);
     }
 
     #[test]

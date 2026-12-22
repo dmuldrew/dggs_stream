@@ -42,8 +42,8 @@
       "max_vs_waterpark": 2.542395087582861
     },
     {
-      "seconds": 7.278478015000019,
-      "peak_mb": 251.59375,
+      "seconds": 3.3044492950002677,
+      "peak_mb": 414.28515625,
       "rows": 18874368,
       "tool": "dggs_stream",
       "input": "ll",
@@ -51,8 +51,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 5.442505498000003,
-      "peak_mb": 247.7109375,
+      "seconds": 3.210825530999955,
+      "peak_mb": 389.890625,
       "rows": 18874368,
       "tool": "dggs_stream",
       "input": "ll",
@@ -60,8 +60,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 8.03005784100003,
-      "peak_mb": 306.98828125,
+      "seconds": 4.31179475900035,
+      "peak_mb": 532.44140625,
       "rows": 24772608,
       "tool": "dggs_stream",
       "input": "ll",
@@ -69,12 +69,21 @@
       "field_hours": 96
     },
     {
-      "seconds": 28.204579687000034,
-      "peak_mb": 171.046875,
+      "seconds": 5.503867263000302,
+      "peak_mb": 552.37109375,
       "rows": 25165440,
       "tool": "dggs_stream",
       "input": "ll",
       "step": "levels 0-7",
+      "field_hours": 96
+    },
+    {
+      "seconds": 5.712640586999896,
+      "peak_mb": 537.765625,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7, mean only",
       "field_hours": 96
     }
   ]

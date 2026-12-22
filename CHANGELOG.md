@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can read these offsets directly from contiguous floating-point windows and reuse a
   run across a batch of time steps. Other layouts and statistics such as percentiles
   still use the general accumulator. The output schema and traversal defaults are unchanged.
+- **Zarr time steps run in parallel.** Time-major overlay and interpolation scans that
+  return a time series read the first step alone, then one step per worker, and still
+  return the same rows in the same order and batches. On 48 hourly 0.25-degree ERA5 steps
+  with 4 CPUs, HEALPix level 7 takes 1.4 s instead of 2.4 s, levels 0-7 2.7 s instead of
+  5.2 s and H3 resolution 4 2.5 s instead of 4.4 s, for 110-210 MB more memory. Steps at
+  once are limited to an estimated 512 MB of rows and decoded chunks; larger steps run one
+  at a time. `aggregation_workers` sets the workers, and 1 turns this off. Center
+  assignment, ground-area scans and scans over time (`time_agg`) are unchanged.
 - **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
   resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
   center assignment for every level. It now runs overlay, which assigns the coarse levels'
