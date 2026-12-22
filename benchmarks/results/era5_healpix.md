@@ -225,3 +225,19 @@ areas, so this is the area mean, and what WaterPark's levels 0-6 are:
 
 There is no reference below level 4, but the difference there is the pixel weighting: a
 scan without rollup has it as well.
+
+### Writing the pyramid
+
+The timings above stop at values in memory. Here each tool also saves levels 0-7 as Zarr v2
+stores on local disk, for the same 96 field-hours (best of 3, runs alternating, grid_doctor's
+weights already built):
+
+| tool | time (s) | per field-hour (s) | peak RSS (MB) | on disk (MB) |
+| :--- | ---: | ---: | ---: | ---: |
+| grid_doctor `create_healpix_pyramid` + `save_pyramid` | 5.5 | 0.058 | 1686 | 151 |
+| dggs_stream `write_zarr_pyramid` | 3.4 | 0.036 | 329 | 70 |
+
+grid_doctor stores `float64` and dggs_stream `float32` by default; with `dtype="float64"`
+dggs_stream takes as long (3.0-3.5 s) and 154 MB on disk. The values are those of
+`rollup="equal_area"` above: read back with xarray, their errors against the reference are
+the same at levels 4-7.

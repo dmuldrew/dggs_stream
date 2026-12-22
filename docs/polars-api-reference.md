@@ -1371,9 +1371,15 @@ scan_zarr(
     batch_size=65536, min_count=None, min_mean=None, max_mean=None,
     nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
 )
+write_zarr_pyramid(
+    source, output, max_level, *, min_level=0, variables=None,
+    statistics=("mean",), rollup="equal_area", dtype="float32", chunks=None,
+    time_slice=None, x_dim=None, y_dim=None, time_dim=None, sel=None,
+    crs=None, nodata=None, bbox=None, progress=None,
+)
 ```
 
-Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
+`scan_zarr` streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
 
 * **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
 * Use `variable` to open one array directly. Unsupported sibling arrays are omitted from the inspection listing. Errors in the selected array or its required coordinates still stop the scan.
@@ -1392,6 +1398,25 @@ Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), r
   * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema. Pooling is unavailable with `ground_area=True`. Multi-pass folds and pooling consume all selected steps before returning the first batch and can spill sorted runs to temporary storage.
   * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1`, and `"time_major"` (one spatial pass per step) otherwise. Space-major scans runs of consecutive steps as the bands of one pass, so each chunk is decoded once; a run may span time chunks, up to what the decoded-chunk cache holds, and rows then come cell by cell, each cell's steps together. Either way an overlay scan of several steps computes each cell's overlaps with the pixels once and reuses them for every step (up to 1 GiB of overlaps; blocks past that are clipped per step). On hourly 0.25-degree ERA5 this makes overlay 1.6-2.5x faster per step on HEALPix levels 5-7, about 2x on S2 levels 7-8 and 5-12x on H3 resolutions 3-4 than clipping every step, for 20-110 MB more memory. Time-major overlay and interpolation scans run the steps after the first in parallel, one per worker, in the same row order, while their rows and decoded chunks stay within an estimated 512 MB. Ground-area and interpolation scans report `"time_major"` and can reuse decoded chunks across steps.
   * `stream=True` returns a `ZarrCellsReader` implementing `__iter__` and `__arrow_c_stream__`, with `.chunks_read`, `.time_steps`, `.traversal`, and `.transfer`.
+
+### `write_zarr_pyramid`
+
+Regrids variables of a Zarr cube to HEALPix and writes them as a Zarr pyramid, the layout of DKRZ's WaterPark and grid_doctor. No Python `zarr` or `xarray` is needed to write it.
+
+```python
+levels = dggs_stream.write_zarr_pyramid(
+    "era5.zarr", "era5_healpix", 7, variables=["2m_temperature", "total_precipitation"])
+xarray.open_zarr(levels[7])["2m_temperature"]  # (time, cell)
+```
+
+* `output` is a local directory with one Zarr v2 store per level from `min_level` to `max_level` (12 at most): `level_0.zarr`, `level_1.zarr` and so on. The function returns their paths by level. To put a pyramid on S3, copy the finished directory.
+* Each store holds `time`, `cell`, `latitude`, `longitude`, `crs` (CF grid mapping `healpix`) and one array over `(time, cell)` per variable. `cell` is every nested index of the level in order, so a cell's index is its position. Cells without data are NaN, and chunks without any data are not stored. For xdggs, use `xdggs.decode(ds, name="cell")`.
+* `variables` must share one time axis. `None` takes the store's only data variable. A variable without a time dimension is refused.
+* `statistics` are those of `scan_zarr`. The mean keeps the variable's name; the others are added to it, such as `2m_temperature_max`. Units, names and other attributes are copied from the source where they still hold.
+* `rollup` is that of `scan_zarr`, but `"equal_area"` by default: the finest level is overlaid and the coarser ones are area means of it. Use `rollup=False` for statistics that do not merge, such as `stddev`.
+* `chunks=(time steps, cells)` applies to every level. By default a chunk holds up to 2 million values, with more time steps on coarser levels (85 steps by 16,384 cells at level 7, for a long series). The writer keeps one time chunk per level and statistic in memory, by default up to 16 million values (64 MB as `float32`) each, or a single step where that is larger.
+* The output appears under its name only once complete, and an existing one is never overwritten. An error or Ctrl-C removes what was written; a killed process leaves a `.dggs-stream-pyramid-*` directory beside the output. A pyramid cannot be resumed or extended, so split a very long series with `time_slice` into pyramids of, say, one year each.
+* `progress(done, total)` is called as time steps are written, counted over all variables.
 
 ---
 

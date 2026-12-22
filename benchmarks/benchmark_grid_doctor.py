@@ -43,6 +43,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -52,7 +53,7 @@ ARCO_N320 = "https://storage.googleapis.com/gcp-public-data-arco-era5/co/single-
 HTTP = {"client_kwargs": {"trust_env": True}}
 REPO = Path(__file__).resolve().parents[1]
 LEVEL = 7
-GD_STEPS = ("weights", "apply", "pyramid")
+GD_STEPS = ("weights", "apply", "pyramid", "write")
 
 
 # --------------------------------------------------------------------------- inputs
@@ -166,7 +167,7 @@ def check_hours(data: Path, start: str, steps: int) -> None:
 
 
 def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps: int) -> dict:
-    import grid_doctor  # noqa: F401  (registers the xarray .gd accessor)
+    import grid_doctor  # also registers the xarray .gd accessor
     import numpy as np
     import xarray as xr
 
@@ -179,6 +180,15 @@ def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps:
         first = "t2m"
     if step == "weights" and weights.exists():
         weights.unlink()
+    if step == "write":
+        levels = ds.gd.create_healpix_pyramid(max_level=LEVEL, weights_path=str(weights))
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            store = Path(tmp) / "pyramid"
+            grid_doctor.save_pyramid(levels, str(store), zarr_format=2)
+            seconds = time.perf_counter()
+            hpx = xr.open_zarr(store / f"level_{LEVEL}.zarr", chunks=None)
+            np.savez(out, t2m=np.asarray(hpx[first].isel(time=0).values, dtype=np.float64))
+            return {"written_at": seconds, "disk_mb": disk_mb(store)}
     if step == "pyramid":
         levels = ds.gd.create_healpix_pyramid(max_level=LEVEL, weights_path=str(weights))
         levels = {k: v.load() for k, v in levels.items()}
@@ -189,6 +199,20 @@ def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps:
     np.savez(out, t2m=np.asarray(hpx[first].isel(time=0).values, dtype=np.float64),
              cells=hpx[first].sizes[cell_dim])
     return {}
+
+
+def disk_mb(store: Path) -> float:
+    return sum(f.stat().st_size for f in store.rglob("*") if f.is_file()) / 1e6
+
+
+def dggs_write(data: Path, steps: int, out: Path) -> dict:
+    import dggs_stream as ds
+
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        store = Path(tmp) / "pyramid"
+        ds.write_zarr_pyramid(data, store, LEVEL, time_slice=(0, steps),
+                              variables=["2m_temperature", "total_precipitation"])
+        return {"written_at": time.perf_counter(), "disk_mb": disk_mb(store)}
 
 
 def dggs_step(levels: list[int], data: Path, steps: int, statistics: list[str] | None,
@@ -207,7 +231,9 @@ def dggs_step(levels: list[int], data: Path, steps: int, statistics: list[str] |
 
 def child(args) -> None:
     t0 = time.perf_counter()
-    if args.run == "dggs":
+    if args.run == "dggs:write":
+        extra = dggs_write(Path(args.path), args.steps, Path(args.out))
+    elif args.run == "dggs":
         statistics = args.statistics.split(",") if args.statistics else None
         extra = dggs_step([int(v) for v in args.levels.split(",")], Path(args.path), args.steps,
                           statistics, args.rollup)
@@ -215,7 +241,7 @@ def child(args) -> None:
         source, step = args.run.split(":")
         extra = gd_step(source, step, Path(args.path), Path(args.weights), Path(args.out),
                         args.steps)
-    seconds = time.perf_counter() - t0
+    seconds = extra.pop("written_at", time.perf_counter()) - t0
     print(json.dumps({"seconds": seconds, "peak_mb": peak_rss_mb(), **extra}))
 
 
@@ -334,10 +360,13 @@ def main() -> None:
                  False),
                 ("levels 0-7", every, None, False),
                 ("levels 0-7, mean only", every, "mean", False),
-                ("levels 0-7, mean only, rollup", every, "mean", True)):
+                ("levels 0-7, mean only, rollup", every, "mean", True),
+                # As grid_doctor's `write`: the pyramid made and saved as Zarr v2 stores.
+                ("write", every, None, False)):
             extra = ["--statistics", stats] if stats else []
             extra += ["--rollup"] if rollup else []
-            r = spawn(args.dggs_python, ["--run", "dggs", "--path", str(data), "--levels",
+            r = spawn(args.dggs_python, ["--run", "dggs:write" if step == "write" else "dggs",
+                                        "--path", str(data), "--out", str(cache / "dggs.npz"), "--levels",
                                          levels, *extra, *common], env)
             r.update({"tool": "dggs_stream", "input": "ll", "step": step,
                       "field_hours": 2 * args.steps})

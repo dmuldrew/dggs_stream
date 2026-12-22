@@ -19,6 +19,7 @@ pub mod codecs;
 mod decode_guard;
 mod fold;
 pub mod metadata;
+mod pyramid;
 mod rollup;
 pub mod scan;
 mod statistics;
@@ -28,6 +29,7 @@ pub use metadata::{
     inspect_zarr_cube, TimeAxis, ZarrArrayMeta, ZarrCubeInfo, ZarrCubeMetadata, ZarrFormat,
     ZarrOpenOptions, ZarrVariableInfo,
 };
+pub use pyramid::{PyramidDtype, ZarrPyramidConfig, ZarrPyramidWriter};
 pub use scan::{
     scan_zarr, Rollup, TimeAgg, ZarrBatchReader, ZarrChunkCounter, ZarrScanConfig, ZarrScanStats,
     ZarrTraversal,

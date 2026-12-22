@@ -333,6 +333,72 @@ def test_zarr_rollup_merges_the_finest_level(tmp_path: Path) -> None:
         dggs_stream.scan_zarr(store, [5, 7], grid="healpix", transfer="overlay", rollup=True)
 
 
+def test_write_zarr_pyramid(tmp_path: Path) -> None:
+    store = tmp_path / "cube.zarr"
+    _write_v2_cube(
+        store,
+        times=[0.0, 1.0, 2.0],
+        lats=[53.0, 52.0, 51.0, 50.0],
+        lons=[1.0, 2.0, 3.0, 4.0],
+        chunks=(1, 4, 4),
+        values=[float(i * 7 % 11) for i in range(48)],
+    )
+    out = tmp_path / "pyramid"
+    seen = []
+    levels = dggs_stream.write_zarr_pyramid(
+        store, out, 5, min_level=4, dtype="float64", progress=lambda *step: seen.append(step)
+    )
+    assert levels == {4: out / "level_4.zarr", 5: out / "level_5.zarr"}
+    assert seen[-1] == (3, 3) and seen == sorted(seen)
+
+    name = dggs_stream.zarr_info(store)["selected_variable"]
+    scan = dict(grid="healpix", transfer="overlay", rollup="equal_area", statistics=["mean"])
+    rows = dggs_stream.scan_zarr(store, [4, 5], **scan).to_pylist()
+    times = sorted({row["time"] for row in rows})
+    zarr = pytest.importorskip("zarr")
+    for level, path in levels.items():
+        group = zarr.open_group(path, mode="r")
+        values = group[name][:]
+        assert values.shape == (3, 12 * 4**level)
+        assert group[name].attrs["cell_methods"] == "area: mean"
+        assert group["cell"][:].tolist() == list(range(12 * 4**level))
+        assert group["time"][:].tolist() == [0, 1, 2]
+        want = [row for row in rows if row["resolution"] == level]
+        for row in want:
+            cell = row["healpix_index"] - 4 * 4**level
+            assert values[times.index(row["time"]), cell] == pytest.approx(row["mean"])
+        assert (values == values).sum() == len(want)
+
+
+def test_write_zarr_pyramid_leaves_nothing_behind(tmp_path: Path) -> None:
+    store = tmp_path / "cube.zarr"
+    _write_v2_cube(
+        store,
+        times=[0.0, 1.0],
+        lats=[52.0, 51.0],
+        lons=[1.0, 2.0],
+        chunks=(1, 2, 2),
+        values=[1.0] * 8,
+    )
+    out = tmp_path / "pyramid"
+
+    def interrupt(done: int, total: int) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        dggs_stream.write_zarr_pyramid(store, out, 3, progress=interrupt)
+    with pytest.raises(RuntimeError, match="rollup requires"):
+        dggs_stream.write_zarr_pyramid(store, out, 3, statistics=["stddev"])
+    with pytest.raises(RuntimeError, match="local directory"):
+        dggs_stream.write_zarr_pyramid(store, "s3://bucket/pyramid", 3)
+    assert [p.name for p in tmp_path.iterdir()] == ["cube.zarr"]
+
+    # Statistics that do not merge need every level overlaid.
+    dggs_stream.write_zarr_pyramid(store, out, 3, statistics=["stddev"], rollup=False)
+    with pytest.raises(RuntimeError, match="already exists"):
+        dggs_stream.write_zarr_pyramid(store, out, 3)
+
+
 def test_zarr_projected_statistics(tmp_path: Path) -> None:
     store = tmp_path / "stats.zarr"
     _write_v2_cube(

@@ -97,7 +97,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 * **More codecs in pure Rust.** LERC (Esri elevation services), WebP and JPEG 2000 are the formats users most often have to convert with `gdal_translate` first.
 * **Collections, not just files.** Scan a STAC search result as one mosaic per date, so the time-binned accumulators above serve Sentinel-2 and Landsat stacks as well as climate cubes; change detection then becomes a join of two cell tables.
 * **Cells back to rasters.** The inverse transfer: write a cell table (or a join of several) to a COG at a chosen pixel size, so results reach tools that only read rasters.
-* **Interoperable cell outputs.** Write [xdggs](https://github.com/xarray-contrib/xdggs)-compatible Zarr for xarray users, and serve cell tables through the OGC API – DGGS so other clients can request zones and data by cell.
+* **Interoperable cell outputs.** `write_zarr_pyramid` writes [xdggs](https://github.com/xarray-contrib/xdggs)-compatible HEALPix Zarr for xarray users; other grids, remote output and appending to a pyramid remain. Also serve cell tables through the OGC API – DGGS so other clients can request zones and data by cell.
 * **Incremental PMTiles.** Rewrite only the tiles whose cells changed when a stream's window closes, so a live layer stays a single static file.
 * **Cell neighborhoods.** Focal statistics on cell tables (k-ring smoothing, hot spots), which are cheap once the cells exist and are what many analyzes do next.
 

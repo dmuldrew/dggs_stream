@@ -6,7 +6,18 @@ import ctypes
 import json
 import numbers
 import os
-from typing import Any, Dict, Iterator, Mapping, Optional, Sequence, Tuple, Union
+from pathlib import Path
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from ._arrow import _OwnedArrowStream
 from ._native import _get_lib, _raise_if_err
@@ -316,3 +327,100 @@ def scan_zarr(
         return reader
     with reader:
         return reader.read_all()
+
+
+def write_zarr_pyramid(
+    source: Union[str, os.PathLike[str]],
+    output: Union[str, os.PathLike[str]],
+    max_level: int,
+    *,
+    min_level: int = 0,
+    variables: Optional[Union[str, Sequence[str]]] = None,
+    statistics: Sequence[str] = ("mean",),
+    rollup: Union[bool, str] = "equal_area",
+    dtype: str = "float32",
+    chunks: Optional[Tuple[int, int]] = None,
+    time_slice: Optional[Tuple[int, int]] = None,
+    x_dim: Optional[str] = None,
+    y_dim: Optional[str] = None,
+    time_dim: Optional[str] = None,
+    sel: Optional[Mapping[str, int]] = None,
+    crs: Optional[str] = None,
+    nodata: Optional[float] = None,
+    bbox: Optional[Union[str, Sequence[float]]] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+) -> Dict[int, Path]:
+    """Regrid variables of a Zarr cube to HEALPix and write them as a Zarr pyramid.
+
+    `output` becomes a local directory with one Zarr v2 store per level,
+    `level_<n>.zarr`, holding every variable over (time, cell) with all cells of the
+    level in nested order. Open one with `xarray.open_zarr(output / "level_7.zarr")`.
+    Returns the path of each level.
+
+    The source needs a time axis. `variables` names those to write, which must share it;
+    None takes the store's only one. The mean keeps the variable's name, other statistics
+    are appended to it (`t2m_max`). `rollup` is that of `scan_zarr`: the default builds
+    the coarser levels as area means of the finest, False overlays every level.
+    `chunks` is (time steps, cells) for every level; None picks them by level.
+
+    `progress` is called with the time steps written and in total, over all variables.
+    `output` must not exist. It appears once complete: an error or interrupt before that
+    leaves nothing behind.
+    """
+    lib = _require_zarr_lib()
+    if not hasattr(lib, "dggs_stream_py_zarr_pyramid_open"):
+        raise RuntimeError(
+            "Loaded native library does not export dggs_stream_py_zarr_pyramid_*; "
+            "rebuild dggs-stream-python"
+        )
+    if isinstance(statistics, str):
+        raise TypeError("statistics must be a sequence of names")
+    names = [variables] if isinstance(variables, str) else list(variables or [])
+    opts: Dict[str, Any] = {
+        "x_dim": x_dim,
+        "y_dim": y_dim,
+        "time_dim": time_dim,
+        "sel": {str(k): int(v) for k, v in sel.items()} if sel else None,
+        "crs": crs,
+        "nodata": nodata,
+        "bbox": list(bbox) if bbox is not None and not isinstance(bbox, str) else bbox,
+        "statistics": list(statistics),
+        "rollup": "pixels" if rollup is True else rollup or None,
+        "time_slice": list(time_slice) if time_slice is not None else None,
+    }
+    clean = {k: v for k, v in opts.items() if v is not None}
+    clean["pyramid"] = {
+        "min_level": int(min_level),
+        "max_level": int(max_level),
+        "variables": names,
+        "dtype": dtype,
+        "chunks": [int(n) for n in chunks] if chunks is not None else None,
+    }
+    err = ctypes.c_void_p(0)
+    handle = lib.dggs_stream_py_zarr_pyramid_open(
+        os.fspath(source).encode("utf-8"),
+        os.fspath(output).encode("utf-8"),
+        json.dumps(clean).encode("utf-8"),
+        ctypes.byref(err),
+    )
+    _raise_if_err(err)
+    if not handle:
+        raise RuntimeError("write_zarr_pyramid failed to open the source")
+    try:
+        done, total, seen = ctypes.c_uint64(0), ctypes.c_uint64(0), -1
+        complete = 0
+        while not complete:
+            err = ctypes.c_void_p(0)
+            complete = lib.dggs_stream_py_zarr_pyramid_advance(
+                handle, ctypes.byref(done), ctypes.byref(total), ctypes.byref(err)
+            )
+            _raise_if_err(err)
+            if progress is not None and done.value != seen:
+                seen = done.value
+                progress(done.value, total.value)
+    finally:
+        lib.dggs_stream_py_zarr_pyramid_free(handle)
+    return {
+        level: Path(output) / f"level_{level}.zarr"
+        for level in range(int(min_level), int(max_level) + 1)
+    }

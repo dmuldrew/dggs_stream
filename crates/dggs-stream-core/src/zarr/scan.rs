@@ -1224,7 +1224,25 @@ impl ZarrBatchReader {
                 "time_agg=pool does not support ground_area; use a scalar time aggregation".into(),
             ));
         }
-        let mut cube = ZarrCubeMetadata::open(path_or_url, open_opts)?;
+        let cube = ZarrCubeMetadata::open(path_or_url, open_opts)?;
+        Self::open_cube(cube, open_opts, config, false)
+    }
+
+    /// Scan an opened cube with every step's rows before those of the next step.
+    pub(super) fn open_step_by_step(
+        cube: ZarrCubeMetadata,
+        open_opts: &ZarrOpenOptions,
+        config: &ZarrScanConfig,
+    ) -> Result<Self> {
+        Self::open_cube(cube, open_opts, config, true)
+    }
+
+    fn open_cube(
+        mut cube: ZarrCubeMetadata,
+        open_opts: &ZarrOpenOptions,
+        config: &ZarrScanConfig,
+        step_by_step: bool,
+    ) -> Result<Self> {
         if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
             cube.nodata = config.raster.custom_nodata;
         }
@@ -1504,7 +1522,8 @@ impl ZarrBatchReader {
         };
 
         // Multiband scans discard quantile sketches and per-cell covered areas.
-        let can_multiband_space_major = !coverage
+        let can_multiband_space_major = !step_by_step
+            && !coverage
             && config.rollup != Rollup::EqualArea
             && !(config.statistics.is_some() && raster_cfg.track_quantiles())
             && traversal_used == ZarrTraversal::SpaceMajor

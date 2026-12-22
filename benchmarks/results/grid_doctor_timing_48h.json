@@ -94,6 +94,24 @@
       "input": "ll",
       "step": "levels 0-7, mean only, rollup",
       "field_hours": 96
+    },
+    {
+      "seconds": 5.540496735000033,
+      "peak_mb": 1685.97265625,
+      "disk_mb": 150.93173,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "write",
+      "field_hours": 96
+    },
+    {
+      "seconds": 3.417965976000005,
+      "peak_mb": 328.55078125,
+      "disk_mb": 69.844714,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "write",
+      "field_hours": 96
     }
   ]
 }
