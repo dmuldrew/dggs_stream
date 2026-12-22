@@ -43,6 +43,22 @@ def _unit_vectors(lon: Any, lat: Any) -> Any:
     return np.stack([np.cos(phi) * np.cos(lam), np.cos(phi) * np.sin(lam), np.sin(phi)], axis=1)
 
 
+def _lon_lat(p: Any) -> Any:
+    """Longitudes and latitudes in degrees of the unit vectors `p`, shape (n, 3).
+
+    Each column is copied first, so the angles depend only on the vectors. NumPy 1.26's
+    `arctan2` falls back from its SIMD to its scalar loop when it takes the output to
+    overlap an input, and the two can differ in the last bit. For a strided column that
+    check reaches past the input's end, so an output allocated right behind it counts as
+    overlapping. `np.ascontiguousarray` would not do: it returns a one-row column
+    uncopied, stride and all.
+    """
+    import numpy as np  # type: ignore
+
+    x, y, z = (p[:, k].copy() for k in range(3))
+    return np.degrees(np.arctan2(y, x)), np.degrees(np.arctan2(z, np.hypot(x, y)))
+
+
 def _seconds_per_unit(typ: Any) -> float:
     return {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}[typ.unit]
 
@@ -84,9 +100,7 @@ class _Segments:
             u /= np.linalg.norm(u, axis=1, keepdims=True)
             ang = f[idx] * np.pi
             p[idx] = np.cos(ang)[:, None] * a_vec + np.sin(ang)[:, None] * u
-        lon = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
-        lat = np.degrees(np.arctan2(p[:, 2], np.hypot(p[:, 0], p[:, 1])))
-        return lon, lat
+        return _lon_lat(p)
 
     def cells(self, seg: Any, f: Any) -> Any:
         """The cell id at fraction `f` along segments `seg`."""

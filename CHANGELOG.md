@@ -104,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
   sums and trigonometry could round them differently from run to run (#408). Older native
   libraries keep the NumPy computation.
+- **Track positions independent of memory layout.** The positions `track_cells` interpolates
+  between fixes could differ in the last bit from one call to the next with NumPy 1.26, whose
+  `arctan2` can switch between its SIMD and scalar loops depending on where the arrays sit in
+  memory. They are now computed from contiguous copies. No change in the returned cells was
+  observed, but a sample almost exactly on a cell boundary could have changed cell.
 
 ## [0.9.0] - 2026-12-18
 
