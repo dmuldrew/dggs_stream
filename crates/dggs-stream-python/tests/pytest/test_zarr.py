@@ -423,11 +423,16 @@ def test_write_zarr_pyramid_resumes(tmp_path: Path) -> None:
 
     # A process that dies leaves its lock and what it saved.
     script = (
-        "import os, sys, dggs_stream\n"
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[3])\n"
+        "import dggs_stream\n"
         "dggs_stream.write_zarr_pyramid(sys.argv[1], sys.argv[2], 4, resume=True,\n"
         "    progress=lambda done, total: os._exit(7))\n"
     )
-    died = subprocess.run([sys.executable, "-c", script, str(store), str(out)], check=False)
+    # pytest may have found the package by a path the child does not inherit.
+    package = Path(dggs_stream.__file__).parents[1]
+    args = [str(path) for path in (store, out, package)]
+    died = subprocess.run([sys.executable, "-c", script, *args], check=False)
     assert died.returncode == 7
     assert partial.is_dir() and not out.exists()
 
