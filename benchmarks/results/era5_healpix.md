@@ -209,6 +209,19 @@ temperature against the exact 0.25-degree reference (one step, MAE / max in K):
 | 4 | 0.0359 / 5.68 (pixel centers) | 0.0292 / 5.35 | 0.45 |
 
 Both weigh pixels by their planar fraction, so where pixels shrink toward the poles a cell
-leans toward its poleward part. Averaging the level-7 means equally instead, which
-HEALPix's equal-area cells allow, gives 0.0004 / 0.17 K at level 6, 0.0003 / 0.11 K at
-level 5 and 0.0002 / 0.06 K at level 4, but that mean is no longer `sum / count`.
+leans toward its poleward part. `rollup="equal_area"` weighs the level-7 cells equally
+instead, each by its fraction of valid data, at the same speed. HEALPix cells have equal
+areas, so this is the area mean, and what WaterPark's levels 0-6 are:
+
+| level | `rollup=True` | `rollup="equal_area"` | mean / largest difference between them |
+| ---: | ---: | ---: | ---: |
+| 6 | 0.0023 / 0.75 | 0.0004 / 0.17 | 0.002 / 0.57 |
+| 5 | 0.0084 / 2.19 | 0.0003 / 0.11 | 0.008 / 2.08 |
+| 4 | 0.0292 / 5.35 | 0.0002 / 0.06 | 0.029 / 5.29 |
+| 3 | n/a | n/a | 0.10 / 4.63 |
+| 2 | n/a | n/a | 0.34 / 8.24 |
+| 1 | n/a | n/a | 1.54 / 13.06 |
+| 0 | n/a | n/a | 5.82 / 14.80 |
+
+There is no reference below level 4, but the difference there is the pixel weighting: a
+scan without rollup has it as well.

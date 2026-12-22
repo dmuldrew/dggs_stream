@@ -318,6 +318,17 @@ def test_zarr_rollup_merges_the_finest_level(tmp_path: Path) -> None:
             assert totals[0] == pytest.approx(totals[1])
     for row in coarse:
         assert row["mean"] == pytest.approx(row["sum"] / row["count"])
+    opts["statistics"] = ["mean"]
+    assert dggs_stream.scan_zarr(store, [5, 7], rollup="pixels", **opts).num_rows == len(rolled)
+    equal = dggs_stream.scan_zarr(store, [5, 7], rollup="equal_area", **opts).to_pylist()
+    assert [r["mean"] for r in equal if r["resolution"] == 7] == [r["mean"] for r in finest]
+    means = {(r["healpix_index"], r["time"]): r["mean"] for r in equal if r["resolution"] == 5}
+    assert means.keys() == {(r["healpix_index"], r["time"]) for r in coarse}
+    for row in coarse:
+        assert means[row["healpix_index"], row["time"]] == pytest.approx(row["mean"], abs=1.0)
+    for bad in (dict(rollup="median"), dict(rollup="equal_area", statistics=["sum"])):
+        with pytest.raises(RuntimeError, match="rollup"):
+            dggs_stream.scan_zarr(store, [5, 7], **{**opts, **bad})
     with pytest.raises(RuntimeError, match="rollup requires"):
         dggs_stream.scan_zarr(store, [5, 7], grid="healpix", transfer="overlay", rollup=True)
 

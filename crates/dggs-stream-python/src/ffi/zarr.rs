@@ -14,8 +14,8 @@ use dggs_stream_core::resolution::ResolutionSpec;
 use dggs_stream_core::scalar_ops::parse_bbox_str;
 use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_core::zarr::{
-    inspect_zarr_cube, scan_zarr, TimeAgg, ZarrBatchReader, ZarrOpenOptions, ZarrScanConfig,
-    ZarrTraversal,
+    inspect_zarr_cube, scan_zarr, Rollup, TimeAgg, ZarrBatchReader, ZarrOpenOptions,
+    ZarrScanConfig, ZarrTraversal,
 };
 use serde_json::{json, Value};
 
@@ -149,7 +149,9 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
                 .map_err(|_| invalid("statistics must be a list of names"))?,
         );
     }
-    cfg.rollup = opt_bool("rollup")?.unwrap_or(false);
+    if let Some(rollup) = opt_str("rollup")? {
+        cfg.rollup = Rollup::parse(&rollup)?;
+    }
     let grid_name = opt_str("grid")?.unwrap_or_else(|| "h3".into());
     cfg.raster.grid = GridKind::parse(&grid_name)
         .ok_or_else(|| invalid(format!("unknown grid '{grid_name}'")))?;

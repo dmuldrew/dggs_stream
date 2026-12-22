@@ -57,6 +57,11 @@ impl Statistic {
         self.basic() || matches!(self, Self::Min | Self::Max | Self::Rms)
     }
 
+    /// Whether the statistic keeps its meaning when cells are weighed by area, not pixels.
+    pub(super) fn rolls_up_by_area(&self) -> bool {
+        self.rolls_up() && !matches!(self, Self::Count | Self::Sum)
+    }
+
     pub(super) fn field(&self, name: &str, policy: &OutputPolicy) -> ColumnField {
         let nullable = match self {
             Self::Count | Self::Sum | Self::Coverage => false,

@@ -244,7 +244,7 @@ def scan_zarr(
     bbox: Optional[Union[str, Sequence[float]]] = None,
     scale_offset: bool = True,
     statistics: Optional[Sequence[str]] = None,
-    rollup: bool = False,
+    rollup: Union[bool, str] = False,
     time_agg: Optional[str] = None,
     time_slice: Optional[Tuple[int, int]] = None,
     traversal: str = "auto",
@@ -269,7 +269,10 @@ def scan_zarr(
     With rollup=True (grid="healpix" or "s2", weighted overlay), only the finest
     resolution is overlaid and the coarser ones are merged from its cells, which is
     faster for several resolutions. It takes statistics chosen from count, sum, mean,
-    min, max, rms and coverage, and no cell filters.
+    min, max, rms and coverage, and no cell filters. rollup=True (or "pixels") weighs
+    cells by the pixels they hold. rollup="equal_area" (healpix) weighs them equally,
+    each by its fraction of valid data, so coarse means do not lean toward the poles,
+    where longitude-latitude pixels shrink; it does not offer count and sum.
     """
     if isinstance(statistics, str):
         raise TypeError("statistics must be a sequence of names")
@@ -295,7 +298,7 @@ def scan_zarr(
         "bbox": list(bbox) if bbox is not None and not isinstance(bbox, str) else bbox,
         "scale_offset": bool(scale_offset),
         "statistics": list(statistics) if statistics is not None else None,
-        "rollup": True if rollup else None,
+        "rollup": "pixels" if rollup is True else rollup or None,
         "time_agg": time_agg,
         "time_slice": list(time_slice) if time_slice is not None else None,
         "traversal": traversal,

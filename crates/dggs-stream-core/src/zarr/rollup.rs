@@ -33,15 +33,31 @@ struct Level {
 /// data, are held until the end.
 pub(super) struct RollUp {
     grid: GridKind,
+    /// Weigh each finest cell by its valid share instead of by its pixels.
+    equal_area: bool,
     /// Finest first.
     levels: Vec<Level>,
     /// Emptied `Open::parts` for reuse.
     spare: Vec<Vec<Part>>,
 }
 
+/// `acc` reweighted to count as the fraction of its cell with valid data, and the whole
+/// cell as covered: its mean and second moment stay, its count and sum become areas.
+fn valid_share(acc: &ContinuousAccumulator, covered: f64) -> Part {
+    let mut share = acc.clone();
+    if acc.count > 0.0 {
+        let scale = (acc.count / covered).min(1.0) / acc.count;
+        share.count *= scale;
+        share.sum *= scale;
+        share.m2 *= scale;
+        share.sum_w2 *= scale * scale;
+    }
+    (share, 1.0)
+}
+
 impl RollUp {
     /// Roll `finest` up into each of `coarser`, distinct levels in any order.
-    pub(super) fn new(grid: GridKind, finest: u8, coarser: &[u8]) -> Self {
+    pub(super) fn new(grid: GridKind, finest: u8, coarser: &[u8], equal_area: bool) -> Self {
         let mut sorted = coarser.to_vec();
         sorted.sort_unstable_by(|a, b| b.cmp(a));
         let mut below = finest;
@@ -61,6 +77,7 @@ impl RollUp {
             .collect();
         Self {
             grid,
+            equal_area,
             levels,
             spare: Vec::new(),
         }
@@ -74,7 +91,13 @@ impl RollUp {
         parts: impl Iterator<Item = (&'a ContinuousAccumulator, f64)>,
         emit: &mut impl FnMut(u8, u64, &[Part]),
     ) {
-        if let Some((parent, done)) = self.merge(0, cell, parts) {
+        let done = if self.equal_area {
+            let parts: Vec<Part> = parts.map(|(acc, area)| valid_share(acc, area)).collect();
+            self.merge(0, cell, parts.iter().map(|(acc, area)| (acc, *area)))
+        } else {
+            self.merge(0, cell, parts)
+        };
+        if let Some((parent, done)) = done {
             self.complete(0, parent, done, emit);
         }
     }
@@ -191,7 +214,7 @@ mod tests {
             .flat_map(|k| cells.iter().copied().skip(k).step_by(5))
             .collect();
 
-        let mut rollup = RollUp::new(grid, 3, &[1, 2]);
+        let mut rollup = RollUp::new(grid, 3, &[1, 2], false);
         let mut early = Vec::new();
         let value = |i: usize| ContinuousAccumulator::new(i as f64);
         for (i, &cell) in cells.iter().enumerate() {

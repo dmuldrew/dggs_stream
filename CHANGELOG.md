@@ -15,7 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rms` and `coverage`. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of
   2.8 s, about as long as level 7 alone. It is off by default because coarse values change
   slightly (2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4, where it is
-  closer to an exact reference).
+  closer to an exact reference). `rollup="equal_area"` (`Rollup::EqualArea`, HEALPix only)
+  weighs the finest cells equally, each by its fraction of valid data, instead of by their
+  pixels, which on longitude-latitude grids pull coarse means towards the poles. On ERA5 the
+  mean error falls from 0.0084 K to 0.0003 K at level 5 and from 0.029 K to 0.0002 K at
+  level 4, at the same speed. It offers `mean`, `min`, `max`, `rms` and `coverage`.
 
 ### Changed
 

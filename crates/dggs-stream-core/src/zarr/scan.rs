@@ -28,7 +28,7 @@ use crate::aggregator::multi_horizon::multiband::{Bands, MultiBandRecord, MultiB
 use crate::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
-use crate::aggregator::output_policy::{ContinuousStats, OutputPolicy};
+use crate::aggregator::output_policy::{ContinuousStats, NodataPolicy, OutputPolicy};
 use crate::columnar::ground_area::{
     categorical_ground_area_schema, ground_area_schema, GroundAreaBatchReader,
 };
@@ -150,15 +150,43 @@ impl ZarrChunkCounter {
     }
 }
 
+/// Overlay only the finest resolution and build the coarser ones by merging its cells.
+/// Needs a grid whose cells nest exactly, weighted overlay without mass preservation, and
+/// [`ZarrScanConfig::statistics`] that merge exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rollup {
+    /// Overlay every resolution.
+    #[default]
+    Off,
+    /// Weigh cells by the pixels they hold, as overlaying each resolution does. HEALPix or
+    /// S2, with `count`, `sum`, `mean`, `min`, `max`, `rms` and `coverage`.
+    Pixels,
+    /// Weigh cells equally, each by the fraction of it with valid data. Pixels of a
+    /// longitude-latitude grid shrink toward the poles, and this keeps coarse means from
+    /// leaning that way. HEALPix, whose cells have equal areas, with `mean`, `min`, `max`,
+    /// `rms` and `coverage`. Scans one time step at a time.
+    EqualArea,
+}
+
+impl Rollup {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pixels" => Ok(Self::Pixels),
+            "equal_area" => Ok(Self::EqualArea),
+            _ => Err(DggsStreamError::InvalidParameter(format!(
+                "Invalid rollup '{s}': expected 'pixels' or 'equal_area'"
+            ))),
+        }
+    }
+}
+
 /// Full configuration for a [`ZarrBatchReader`] scan.
 #[derive(Clone)]
 pub struct ZarrScanConfig {
     /// Ordered statistics for continuous, unfolded time series. None keeps the full legacy schema.
     pub statistics: Option<Vec<String>>,
-    /// Overlay only the finest resolution and build the coarser ones by merging its cells.
-    /// Needs HEALPix or S2, weighted overlay without mass preservation, and `statistics`
-    /// that merge exactly (`count`, `sum`, `mean`, `min`, `max`, `rms`, `coverage`).
-    pub rollup: bool,
+    /// Whether to build coarser resolutions by merging the cells of the finest.
+    pub rollup: Rollup,
     pub raster: MultiResolutionConfig,
     /// Continuous vs categorical interpretation (`Auto` by default).
     pub kind: KindSpec,
@@ -176,7 +204,7 @@ impl Default for ZarrScanConfig {
     fn default() -> Self {
         Self {
             statistics: None,
-            rollup: false,
+            rollup: Rollup::Off,
             raster: MultiResolutionConfig::single(5),
             kind: KindSpec::Auto,
             res_spec: Some(ResolutionSpec::AUTO),
@@ -961,6 +989,7 @@ struct StepScan<'a> {
     resolved_mode: TransferMode,
     /// Resolutions rolled up from the scanned one.
     rolled: &'a [u8],
+    rollup: Rollup,
 }
 
 impl StepScan<'_> {
@@ -971,7 +1000,7 @@ impl StepScan<'_> {
     ) -> Result<StepRun> {
         Ok(StepRun {
             reader: self.open_reader(t_idx, shared_cache)?,
-            rollup: roll_up_to(self.raster_cfg, self.rolled),
+            rollup: roll_up_to(self.raster_cfg, self.rolled, self.rollup),
         })
     }
 
@@ -992,7 +1021,8 @@ impl StepScan<'_> {
             self.raster_cfg.bbox,
             self.raster_cfg.custom_crs.as_deref(),
         )?);
-        if self.statistics.contains(&Statistic::Coverage) {
+        // Equal-area rollup needs the area each cell's pixels cover too.
+        if self.statistics.contains(&Statistic::Coverage) || self.rollup == Rollup::EqualArea {
             let mut cfg = self.raster_cfg.clone();
             cfg.transfer = self.resolved_mode;
             let mut stream = TransferStream::new(mosaic, &cfg)?;
@@ -1018,14 +1048,27 @@ impl StepScan<'_> {
         out: &mut impl Extend<LongContRow>,
     ) -> Result<bool> {
         let StepRun { reader, rollup } = run;
+        // A rollup also takes cells without data, which count towards coverage, so rows
+        // are filtered after it. Its scans have no other cell filter.
+        let keep = |acc: &ContinuousAccumulator| {
+            passes_cont_filters(
+                acc,
+                self.policy,
+                self.raster_cfg.min_count,
+                self.raster_cfg.min_mean,
+                self.raster_cfg.max_mean,
+            )
+        };
         let mut push = |row: LongContRow| {
             if let Some(rollup) = rollup {
                 let part = std::iter::once((&row.acc, row.covered));
                 rollup.add(row.cell, part, &mut |res, cell, parts| {
-                    out.extend(rolled_rows(res, cell, parts, &[time]));
+                    out.extend(rolled_rows(res, cell, parts, &[time]).filter(|row| keep(&row.acc)));
                 });
             }
-            out.extend(Some(row));
+            if keep(&row.acc) {
+                out.extend(Some(row));
+            }
         };
         let done = match reader {
             StepReader::Standard(streamer) => {
@@ -1045,28 +1088,19 @@ impl StepScan<'_> {
             }
             StepReader::Coverage(streamer) => {
                 streamer.drain_into(batch_size, |_, res, cell, partial| {
-                    let acc = partial.stats;
-                    if passes_cont_filters(
-                        &acc,
-                        self.policy,
-                        self.raster_cfg.min_count,
-                        self.raster_cfg.min_mean,
-                        self.raster_cfg.max_mean,
-                    ) {
-                        push(LongContRow {
-                            res,
-                            cell,
-                            time,
-                            acc,
-                            covered: partial.covered,
-                        });
-                    }
+                    push(LongContRow {
+                        res,
+                        cell,
+                        time,
+                        acc: partial.stats,
+                        covered: partial.covered,
+                    });
                 })? == 0
             }
         };
         if let Some(rollup) = rollup.as_mut().filter(|_| done) {
             rollup.finish(&mut |res, cell, parts| {
-                out.extend(rolled_rows(res, cell, parts, &[time]));
+                out.extend(rolled_rows(res, cell, parts, &[time]).filter(|row| keep(&row.acc)));
             });
         }
         Ok(done)
@@ -1284,12 +1318,16 @@ impl ZarrBatchReader {
         }
         let resolutions = raster_cfg.resolutions.clone();
         let mut rolled = Vec::new();
-        if config.rollup {
+        if config.rollup != Rollup::Off {
             let refuse = |what: &str| {
                 Err(DggsStreamError::InvalidParameter(format!(
                     "rollup requires {what}"
                 )))
             };
+            let equal_area = config.rollup == Rollup::EqualArea;
+            if equal_area && raster_cfg.grid != GridKind::Healpix {
+                return refuse("grid 'healpix' to weigh cells by equal area");
+            }
             if !matches!(raster_cfg.grid, GridKind::Healpix | GridKind::S2) {
                 return refuse("grid 'healpix' or 's2', whose cells nest exactly");
             }
@@ -1299,6 +1337,11 @@ impl ZarrBatchReader {
             if statistics.is_empty() || !statistics.iter().all(Statistic::rolls_up) {
                 return refuse(
                     "statistics chosen from count, sum, mean, min, max, rms and coverage",
+                );
+            }
+            if equal_area && !statistics.iter().all(Statistic::rolls_up_by_area) {
+                return refuse(
+                    "statistics chosen from mean, min, max, rms and coverage to weigh cells by equal area",
                 );
             }
             if raster_cfg.min_count.is_some()
@@ -1351,6 +1394,11 @@ impl ZarrBatchReader {
         }
 
         let policy = raster_cfg.output_policy();
+        if coverage && !rolled.is_empty() {
+            // Cells of only NoData lower the coverage of the cells they roll up into.
+            // `policy` still decides which rows come out.
+            raster_cfg.nodata_policy = NodataPolicy::Emit;
+        }
         let batch_size = config.batch_size.max(1);
 
         // 2D cube: hand off directly to existing single-step batch readers.
@@ -1457,6 +1505,7 @@ impl ZarrBatchReader {
 
         // Multiband scans discard quantile sketches and per-cell covered areas.
         let can_multiband_space_major = !coverage
+            && config.rollup != Rollup::EqualArea
             && !(config.statistics.is_some() && raster_cfg.track_quantiles())
             && traversal_used == ZarrTraversal::SpaceMajor
             && !config.ground_area
@@ -1609,8 +1658,9 @@ impl ZarrBatchReader {
 }
 
 /// The rollup of the one resolution `cfg` scans into those of `coarser`, if any.
-fn roll_up_to(cfg: &MultiResolutionConfig, coarser: &[u8]) -> Option<RollUp> {
-    (!coarser.is_empty()).then(|| RollUp::new(cfg.grid, cfg.resolutions[0], coarser))
+fn roll_up_to(cfg: &MultiResolutionConfig, coarser: &[u8], rollup: Rollup) -> Option<RollUp> {
+    let equal_area = rollup == Rollup::EqualArea;
+    (!coarser.is_empty()).then(|| RollUp::new(cfg.grid, cfg.resolutions[0], coarser, equal_area))
 }
 
 fn default_cache_cap(cfg: &MultiResolutionConfig, array: &ZarrArrayMeta) -> usize {
@@ -2060,6 +2110,7 @@ impl ZarrBatchReader {
                         statistics: &self.statistics,
                         resolved_mode: self.resolved_mode,
                         rolled: &self.rolled,
+                        rollup: self.cfg.rollup,
                     };
                     if active_cont.is_none() {
                         if *step_cursor >= self.time_indices.len() {
@@ -2197,7 +2248,7 @@ impl ZarrBatchReader {
                         len,
                     )?;
                     *active_mb = Some(mb);
-                    *active_rollup = roll_up_to(&self.raster_cfg, &self.rolled);
+                    *active_rollup = roll_up_to(&self.raster_cfg, &self.rolled, self.cfg.rollup);
                     *active_t_indices = (t_start..t_start + len).collect();
                 }
                 if let Some(mb) = active_mb.as_mut() {
@@ -2862,7 +2913,7 @@ mod tests {
         };
         cfg.raster.grid = GridKind::Healpix;
         cfg.raster.transfer = TransferMode::OVERLAY;
-        cfg.raster.nodata_policy = crate::aggregator::output_policy::NodataPolicy::Emit;
+        cfg.raster.nodata_policy = NodataPolicy::Emit;
         let read = |mut cfg: ZarrScanConfig, reference: bool| {
             let mut cache = crate::transfer::OverlapCache::new(1 << 24);
             cache.force_span_replay = reference;
@@ -3282,7 +3333,7 @@ mod tests {
                 let mut cfg = ZarrScanConfig {
                     raster: MultiResolutionConfig::new(levels.clone()).with_grid(grid),
                     res_spec: None,
-                    rollup: true,
+                    rollup: Rollup::Pixels,
                     traversal: ZarrTraversal::TimeMajor,
                     statistics: columns(&["count", "sum", "min", "max", "mean", "rms"]),
                     batch_size: 100,
@@ -3290,7 +3341,7 @@ mod tests {
                 };
                 cfg.raster.transfer = TransferMode::OVERLAY;
                 if emit {
-                    cfg.raster.nodata_policy = crate::aggregator::output_policy::NodataPolicy::Emit;
+                    cfg.raster.nodata_policy = NodataPolicy::Emit;
                 }
                 let rolled = rows(&cfg);
                 cfg.traversal = ZarrTraversal::SpaceMajor;
@@ -3299,7 +3350,7 @@ mod tests {
 
                 // The same merge done by hand from a scan of the finest level alone.
                 let finest = *levels.iter().max().unwrap();
-                cfg.rollup = false;
+                cfg.rollup = Rollup::Off;
                 cfg.raster.resolutions = vec![finest];
                 cfg.traversal = ZarrTraversal::TimeMajor;
                 let mut expected: HashMap<_, [f64; 4]> = HashMap::new();
@@ -3337,37 +3388,71 @@ mod tests {
             }
         }
 
-        // Coverage rolls up too: here a cell's covered area is its pixels' overlap.
+        // Coverage counts the finest cells of only NoData, as overlaying the coarse level does.
         let mut cfg = ZarrScanConfig {
-            raster: MultiResolutionConfig::new(vec![4, 6]).with_grid(GridKind::Healpix),
+            raster: MultiResolutionConfig::new(vec![5, 8]).with_grid(GridKind::Healpix),
             res_spec: None,
-            rollup: true,
+            rollup: Rollup::Pixels,
             statistics: columns(&["count", "coverage"]),
             ..Default::default()
         };
         cfg.raster.transfer = TransferMode::OVERLAY;
         let rolled = rows(&cfg);
-        assert!(rolled
-            .iter()
-            .any(|((res, ..), row)| *res == 4 && row[1] < Some(1.0)));
-        cfg.rollup = false;
-        cfg.raster.resolutions = vec![6];
-        let mut expected: HashMap<_, [f64; 2]> = HashMap::new();
-        for ((_, cell, time), row) in rows(&cfg) {
-            let key = (4, GridKind::Healpix.parent(cell, 4).unwrap(), time);
-            let e = expected.entry(key).or_default();
-            e[0] += row[0].unwrap();
-            e[1] += row[0].unwrap() / row[1].unwrap();
+        assert!(rolled.values().all(|row| row[0] > Some(0.0)));
+        cfg.rollup = Rollup::Off;
+        let direct = rows(&cfg);
+        assert_eq!(rolled.len(), direct.len());
+        let mut partial = 0;
+        for (key, row) in &direct {
+            let (got, want) = (rolled[key][1].unwrap(), row[1].unwrap());
+            assert!((got - want).abs() < 0.03, "{key:?}: {got} against {want}");
+            partial += usize::from(key.0 == 5 && want < 0.7);
         }
-        for (key, [count, covered]) in expected {
-            let got = rolled[&key][1].unwrap();
-            assert!((got - count / covered).abs() < 1e-9, "{key:?}");
+        assert!(partial > 0);
+        cfg.raster.resolutions = vec![6];
+
+        // By equal area: the means of the finest cells, each by its valid fraction.
+        cfg.rollup = Rollup::Off;
+        cfg.statistics = columns(&["mean", "rms", "coverage", "max"]);
+        let fine = rows(&cfg);
+        cfg.raster.nodata_policy = NodataPolicy::Emit;
+        let mut expected: HashMap<_, Vec<[f64; 4]>> = HashMap::new();
+        for ((_, cell, time), row) in &rows(&cfg) {
+            for res in [0, 4] {
+                let key = (res, GridKind::Healpix.parent(*cell, res).unwrap(), *time);
+                let row = [0, 1, 2, 3].map(|c| row[c].unwrap_or(0.0));
+                expected.entry(key).or_default().push(row);
+            }
+        }
+        expected.retain(|_, cells| cells.iter().any(|c| c[2] > 0.0));
+        cfg.raster.nodata_policy = NodataPolicy::Omit;
+        cfg.rollup = Rollup::EqualArea;
+        cfg.raster.resolutions = vec![0, 4, 6];
+        for traversal in [ZarrTraversal::TimeMajor, ZarrTraversal::SpaceMajor] {
+            cfg.traversal = traversal;
+            let rolled = rows(&cfg);
+            assert_eq!(rolled.len(), fine.len() + expected.len());
+            for (key, row) in &fine {
+                for (got, want) in rolled[key].iter().zip(row) {
+                    assert!((got.unwrap() - want.unwrap()).abs() < 1e-9, "{key:?}");
+                }
+            }
+            for (key, cells) in &expected {
+                let share: f64 = cells.iter().map(|c| c[2]).sum();
+                let mean = cells.iter().map(|c| c[0] * c[2]).sum::<f64>() / share;
+                let square = cells.iter().map(|c| c[1] * c[1] * c[2]).sum::<f64>() / share;
+                let max = cells.iter().map(|c| c[3]).fold(f64::MIN, f64::max);
+                let want = [mean, square.sqrt(), share / cells.len() as f64, max];
+                for (got, want) in rolled[key].iter().zip(want) {
+                    assert!((got.unwrap() - want).abs() < 1e-9, "{key:?}");
+                }
+            }
         }
 
         // Whatever does not merge exactly is refused.
         let refused = |change: &dyn Fn(&mut ZarrScanConfig)| {
             let mut cfg = cfg.clone();
-            cfg.rollup = true;
+            cfg.rollup = Rollup::Pixels;
             cfg.raster.resolutions = vec![4, 6];
             cfg.statistics = columns(&["mean"]);
             change(&mut cfg);
@@ -3383,6 +3468,14 @@ mod tests {
         refused(&|cfg| cfg.raster.min_count = Some(1.0));
         refused(&|cfg| cfg.raster.compact_children = true);
         refused(&|cfg| cfg.raster.transfer = TransferMode::AssignCenters);
+        refused(&|cfg| {
+            cfg.rollup = Rollup::EqualArea;
+            cfg.statistics = columns(&["mean", "sum"]);
+        });
+        refused(&|cfg| {
+            cfg.rollup = Rollup::EqualArea;
+            cfg.raster.grid = GridKind::S2;
+        });
     }
 
     #[test]

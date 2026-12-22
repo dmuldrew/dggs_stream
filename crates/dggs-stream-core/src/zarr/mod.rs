@@ -29,7 +29,7 @@ pub use metadata::{
     ZarrOpenOptions, ZarrVariableInfo,
 };
 pub use scan::{
-    scan_zarr, TimeAgg, ZarrBatchReader, ZarrChunkCounter, ZarrScanConfig, ZarrScanStats,
+    scan_zarr, Rollup, TimeAgg, ZarrBatchReader, ZarrChunkCounter, ZarrScanConfig, ZarrScanStats,
     ZarrTraversal,
 };
 pub use store::{open_zarr_store, FilesystemStore, HttpStore, KerchunkStore, ZarrStore};
