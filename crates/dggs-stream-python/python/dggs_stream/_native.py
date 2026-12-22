@@ -298,6 +298,21 @@ def _load_lib_locked() -> ctypes.CDLL:
         lib.dggs_stream_py_zarr_stats.restype = ctypes.c_void_p
         lib.dggs_stream_py_zarr_free.argtypes = [ctypes.c_void_p]
         lib.dggs_stream_py_zarr_free.restype = None
+    if hasattr(lib, "dggs_stream_py_zarr_pyramid_open"):
+        lib.dggs_stream_py_zarr_pyramid_open.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ] + err_ptr
+        lib.dggs_stream_py_zarr_pyramid_open.restype = ctypes.c_void_p
+        lib.dggs_stream_py_zarr_pyramid_advance.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+        ] + err_ptr
+        lib.dggs_stream_py_zarr_pyramid_advance.restype = ctypes.c_int32
+        lib.dggs_stream_py_zarr_pyramid_free.argtypes = [ctypes.c_void_p]
+        lib.dggs_stream_py_zarr_pyramid_free.restype = None
     if hasattr(lib, "dggs_stream_py_stays"):
         f64p, u64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64)
         lib.dggs_stream_py_stays.argtypes = [

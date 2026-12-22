@@ -7,8 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
+  time series to HEALPix and writes one Zarr v2 store per level, `level_<n>.zarr`, with every
+  cell in nested order: the layout of DKRZ's WaterPark, which xarray and xdggs open. Coarser
+  levels are area means of the finest. The output appears once it is complete, and an existing
+  one is never overwritten. Regridding and writing levels 0-7 of 48 hourly ERA5 steps of two
+  variables takes 3.4 s and 330 MB of memory with 4 CPUs.
+  `resume=True` (`ZarrPyramidConfig::resume`) keeps an interrupted pyramid in
+  `<output>.partial`, saved every minute, and the same call continues it.
+- **`scan_zarr(rollup=True)`** overlays only the finest HEALPix or S2 resolution of a
+  continuous time series and merges its cells into the coarser ones (`ZarrScanConfig::rollup`
+  in Rust). It takes `statistics` that merge exactly: `count`, `sum`, `mean`, `min`, `max`,
+  `rms` and `coverage`. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of
+  2.8 s, about as long as level 7 alone. It is off by default because coarse values change
+  slightly (2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4, where it is
+  closer to an exact reference). `rollup="equal_area"` (`Rollup::EqualArea`, HEALPix only)
+  weighs the finest cells equally, each by its fraction of valid data, instead of by their
+  pixels, which on longitude-latitude grids pull coarse means towards the poles. On ERA5 the
+  mean error falls from 0.0084 K to 0.0003 K at level 5 and from 0.029 K to 0.0002 K at
+  level 4, at the same speed. It offers `mean`, `min`, `max`, `rms` and `coverage`.
+
+### Changed
+
+- **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several
+  steps projects and clips each cell against the pixel grid once, keeps the pixel spans it
+  covers (up to 1 GiB; blocks past that are clipped per step) and accumulates every later
+  step from them, in either traversal. On 0.25-degree hourly ERA5 this makes overlay 1.6-2.5x
+  faster per step on HEALPix levels 5-7, about 2x on S2 levels 7-8 and 5-12x on H3
+  resolutions 3-4, for 20-110 MB more memory. Results are bit-identical. Space-major runs of
+  consecutive steps may now also span Zarr time chunks (up to a quarter of the decoded-chunk
+  cache); `traversal="auto"` still scans step by step when each chunk holds one step, which
+  with the cache is as fast at half the memory. `MultiResolutionConfig::overlap_cache` and
+  `transfer::OverlapCache` share overlaps between other scans of one raster geometry in Rust.
+- **Compact overlay weights.** Each cached block stores cell offsets into one array of
+  pixel runs. A run holds its first pixel, length and overlap weight. Weighted overlays
+  can read these offsets directly from contiguous floating-point windows and reuse a
+  run across a batch of time steps. Other layouts and statistics such as percentiles
+  still use the general accumulator. The output schema and traversal defaults are unchanged.
+- **Zarr time steps run in parallel.** Time-major overlay and interpolation scans that
+  return a time series read the first step alone, then one step per worker, and still
+  return the same rows in the same order and batches. On 48 hourly 0.25-degree ERA5 steps
+  with 4 CPUs, HEALPix level 7 takes 1.4 s instead of 2.4 s, levels 0-7 2.7 s instead of
+  5.2 s and H3 resolution 4 2.5 s instead of 4.4 s, for 110-210 MB more memory. Steps at
+  once are limited to an estimated 512 MB of rows and decoded chunks; larger steps run one
+  at a time. `aggregation_workers` sets the workers, and 1 turns this off. Center
+  assignment, ground-area scans and scans over time (`time_agg`) are unchanged.
+- **Zarr time series write cell ids as text once.** Their hexadecimal id column is now a
+  `ColumnArray::CellHex`, which holds the ids and is formatted straight into Arrow, IPC or
+  JSON output instead of as one string per row, and hexadecimal formatting itself is
+  30-45% faster. ERA5 scans of 48 steps take about 10% less time; the output is the same.
+  Rust code that matches every `ColumnArray` variant, or reads this column as `Utf8`,
+  needs a case for `CellHex`.
+- **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
+  resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
+  center assignment for every level. It now runs overlay, which assigns the coarse levels'
+  pixels by center (to the same values) and clips the finer ones; only scans whose
+  resolutions are all coarse keep center assignment. Overlay now groups the pixels of coarse
+  and pole cells in one pass over each block instead of one pass per cell, and Zarr scans of
+  several steps cache them with the other overlaps. On 48 hourly ERA5 steps, HEALPix levels
+  0-7 take 9.9 s instead of 26.0 s, with levels 5-7 now area-weighted; a single step takes
+  0.49 s instead of 0.27 s.
+
 ### Fixed
 
+- **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
+  their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
+  (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser
+  than the 500 km limit and assigned pixels by center; it now uses overlay there. The bound
+  is 128 / 2^level, tested against densely sampled cell edges. On ERA5 at level 5 the mean
+  2 m temperature error against an exact reference falls from 0.026 K to 0.0086 K.
 - **Swath eviction in large composite bins.** The search for the last scanline block that can
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long

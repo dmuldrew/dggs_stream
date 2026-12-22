@@ -62,6 +62,54 @@ fn test_arrow_c_data_and_stream_roundtrip() {
     assert_eq!(out_batches[0], batch);
 }
 
+/// Cell ids kept as numbers leave every writer as the same hexadecimal text as strings.
+#[test]
+fn cell_hex_columns_are_written_like_strings() {
+    let cells: Vec<u64> = vec![0, 7, 0x1f, 0x8828308281fffff, 0xabc, u64::MAX];
+    let schema = Arc::new(ColumnSchema::new(vec![ColumnField::new(
+        "h3_hex",
+        ArrowDataType::Utf8,
+        false,
+    )]));
+    let batch = |column| RecordBatch::try_new(Arc::clone(&schema), vec![column]).unwrap();
+    let strings = |cells: &[u64]| {
+        batch(ColumnArray::Utf8 {
+            values: cells.iter().map(|c| format!("{c:x}")).collect(),
+            validity: None,
+        })
+    };
+    let arrow = |batch: RecordBatch| {
+        let array = ArrowArray::from_record_batch(batch);
+        // SAFETY: freshly built from a batch of `schema`, so valid and unreleased.
+        unsafe { array.to_record_batch(Arc::clone(&schema)).unwrap() }
+    };
+    let ipc = |batch: RecordBatch| {
+        let mut out = Vec::new();
+        crate::columnar::ipc::write_ipc_stream(&mut out, &schema, [Ok(batch)]).unwrap();
+        out
+    };
+    let json = |batch: &RecordBatch| {
+        let mut out = Vec::new();
+        crate::columnar::json::write_jsonl_batch(&mut out, batch).unwrap();
+        out
+    };
+    let hex = batch(ColumnArray::CellHex(cells.clone()));
+    for (hex, text) in [
+        (hex.clone(), strings(&cells)),
+        (hex.slice(1, 3), strings(&cells[1..4])),
+        (hex.slice(2, 0), strings(&[])),
+        (
+            batch(hex.columns[0].take(&[4, 0])),
+            strings(&[cells[4], cells[0]]),
+        ),
+    ] {
+        assert_eq!(hex.num_rows, text.num_rows);
+        assert_eq!(json(&hex), json(&text));
+        assert_eq!(ipc(hex.clone()), ipc(text.clone()));
+        assert_eq!(arrow(hex), text);
+    }
+}
+
 /// Histogram columns leave as a list of structs and come back unchanged.
 #[test]
 fn histogram_columns_roundtrip_as_lists_of_structs() {

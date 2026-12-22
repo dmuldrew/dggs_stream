@@ -8,6 +8,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnSchema, HistogramColumn, RecordBatch};
+use crate::encoding::fast_hex_u64;
 use crate::error::{DggsStreamError, Result};
 
 /// Official Apache Arrow C Data Interface `ArrowArray` struct (`#[repr(C)]`).
@@ -341,6 +342,23 @@ impl ArrowArray {
                 let total_bytes: usize = values.iter().map(|s| s.len()).sum();
                 let (offsets, data) =
                     pack_var_width(values.into_iter().map(String::into_bytes), len, total_bytes);
+                buffer_ptrs.push(offsets.as_ptr() as *const c_void);
+                buffer_ptrs.push(data.as_ptr() as *const c_void);
+                owned_buffers.push(OwnedArrowBuffer::I32(offsets));
+                owned_buffers.push(OwnedArrowBuffer::U8(data));
+            }
+            ColumnArray::CellHex(cells) => {
+                let mut offsets = Vec::with_capacity(len + 1);
+                let mut data = Vec::with_capacity(len.max(1) * 16);
+                offsets.push(0i32);
+                for cell in cells {
+                    data.extend_from_slice(fast_hex_u64(cell, &mut [0; 16]));
+                    offsets.push(
+                        i32::try_from(data.len()).expect("Arrow Utf8 buffer exceeds i32::MAX"),
+                    );
+                }
+                // Coarse cells of some grids have short ids; do not hold 16 bytes for each.
+                data.shrink_to_fit();
                 buffer_ptrs.push(offsets.as_ptr() as *const c_void);
                 buffer_ptrs.push(data.as_ptr() as *const c_void);
                 owned_buffers.push(OwnedArrowBuffer::I32(offsets));

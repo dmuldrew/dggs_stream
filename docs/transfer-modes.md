@@ -105,9 +105,12 @@ Scan options take precedence over the ratio:
 - Categorical scans with 64-bit integer rasters or `remap` targets outside `±2^53` run
   `assign_centers` so class IDs remain exact rather than rounding through `f64`. Combining
   those scans with `valid_coverage_threshold` raises an error because coverage requires overlay.
-- Resolutions whose cells are over 500 km across (the coarsest two or three of each grid) run
-  `assign_centers`: overlay would take whole pixels by center there anyway. A continuous scan
-  whose cells are all smaller than its pixels still interpolates, however large both are.
+- A scan whose resolutions all have cells over 500 km across (the coarsest two or three of
+  each grid) runs `assign_centers`: overlay would take whole pixels by center there anyway.
+  Mixed with finer resolutions, `auto` runs `overlay`, which assigns the coarse levels'
+  pixels by center (to the same results) and clips the finer ones, so asking for levels
+  0-7 no longer costs levels 5-7 their overlay. A continuous scan whose cells are all
+  smaller than its pixels still interpolates, however large both are.
 - If the pixel size can't be measured, `auto` runs `assign_centers`.
 - Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
   resolution filter (and, in SedonaDB, a bbox) into an `auto` scan only when the narrowed scan
@@ -162,7 +165,8 @@ scales with the raster's size (`O(pixels)`) rather than cell count: it is faster
 in the ~1:1 to ~16:1 pixels-per-cell band (below ~20 px/cell, weighted `overlay` overtakes it across
 all four grids because cell-list enumeration and DDA interior slicing amortize over dozens of pixels
 per cell). It also remains the required engine for `spectral_formula`, count-weighted
-histograms, partitioned `ipc` scans, sub-pixel `sampling`, and cells > 500 km across.
+histograms, partitioned `ipc` scans and sub-pixel `sampling`, and `auto` picks it when every
+requested resolution has cells > 500 km across.
 
 A pixel straddling a cell edge goes wholly to one side. With many pixels per cell this evens out;
 with a few it doesn't, and with cells finer than the pixels most cells contain no pixel center

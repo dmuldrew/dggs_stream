@@ -367,6 +367,9 @@ pub enum ColumnArray {
         values: Vec<Vec<u8>>,
         validity: Option<Vec<bool>>,
     },
+    /// A [`ArrowDataType::Utf8`] column of cell ids in lowercase hexadecimal, kept as the
+    /// ids and written as text only on output; never null. Zarr time series use it.
+    CellHex(Vec<u64>),
     /// One histogram per row (see [`HistogramColumn`]); never null.
     Histogram(HistogramColumn),
 }
@@ -502,6 +505,7 @@ impl ColumnArray {
             ColumnArray::Boolean { values, .. } => values.len(),
             ColumnArray::Utf8 { values, .. } => values.len(),
             ColumnArray::Binary { values, .. } => values.len(),
+            ColumnArray::CellHex(cells) => cells.len(),
             ColumnArray::Histogram(column) => column.len(),
         }
     }
@@ -519,7 +523,7 @@ impl ColumnArray {
             ColumnArray::UInt8 { .. } => ArrowDataType::UInt8,
             ColumnArray::Float64 { .. } => ArrowDataType::Float64,
             ColumnArray::Boolean { .. } => ArrowDataType::Boolean,
-            ColumnArray::Utf8 { .. } => ArrowDataType::Utf8,
+            ColumnArray::Utf8 { .. } | ColumnArray::CellHex(_) => ArrowDataType::Utf8,
             ColumnArray::Binary { .. } => ArrowDataType::Binary,
             ColumnArray::Histogram(column) if column.binned => ArrowDataType::BinHistogram,
             ColumnArray::Histogram(_) => ArrowDataType::ValueHistogram,
@@ -536,7 +540,7 @@ impl ColumnArray {
             | ColumnArray::Boolean { validity, .. }
             | ColumnArray::Utf8 { validity, .. }
             | ColumnArray::Binary { validity, .. } => validity.as_deref(),
-            ColumnArray::Histogram(_) => None,
+            ColumnArray::CellHex(_) | ColumnArray::Histogram(_) => None,
         }
     }
 
@@ -583,6 +587,7 @@ impl ColumnArray {
                 values: pick(values, indices),
                 validity: valid(validity),
             },
+            ColumnArray::CellHex(cells) => ColumnArray::CellHex(pick(cells, indices)),
             ColumnArray::Histogram(column) => {
                 let mut out = HistogramColumn {
                     binned: column.binned,
@@ -637,6 +642,7 @@ impl ColumnArray {
                 values: values[start..end].to_vec(),
                 validity: slice_val(validity),
             },
+            ColumnArray::CellHex(cells) => ColumnArray::CellHex(cells[start..end].to_vec()),
             ColumnArray::Histogram(column) => ColumnArray::Histogram(column.slice(start, end)),
         }
     }
