@@ -70,6 +70,8 @@ import sys
 import time
 from pathlib import Path
 
+from _report import peak_rss_mb, to_json
+
 ARCO = "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
 VARIABLES = ("2m_temperature", "total_precipitation")
 METHODS = ("center", "dggs_auto", "dggs_area")
@@ -206,11 +208,7 @@ def child(args) -> None:
         run_dggs(Path(args.data), args.res, args.steps, out, area=args.run == "dggs_area",
                  band=args.band)
     seconds = time.perf_counter() - t0
-    # ru_maxrss survives exec on Linux (it would report the parent's peak); VmHWM does not.
-    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
-               if line.startswith("VmHWM:"))
-    peak_mb = int(hwm.split()[1]) / 1024
-    print(json.dumps({"seconds": seconds, "peak_mb": peak_mb}))
+    print(json.dumps({"seconds": seconds, "peak_mb": peak_rss_mb()}))
 
 
 # ---------------------------------------------------------------------- reference
@@ -289,7 +287,10 @@ def sample_cells(res: int, n: int, n_seam: int, seed: int):
 
     rng = random.Random(seed * 1000 + res)
     uniform, seam = set(), set()
-    while len(uniform) < n:
+    total = h3.get_num_cells(res)
+    if n >= total:
+        uniform.update(c for base in h3.get_res0_cells() for c in h3.cell_to_children(base, res))
+    while len(uniform) < min(n, total):
         la = math.degrees(math.asin(rng.uniform(-1, 1)))
         uniform.add(h3.latlng_to_cell(la, rng.uniform(-180, 180), res))
     tries = 0
@@ -379,7 +380,7 @@ def fmt_markdown(rows, meta):
             f"{num(100 * r['missing_share'], '.1f', '%')} | {num(r['t2m_mae'], '.4f')} | "
             f"{num(r['t2m_p99'], '.3f')} | {num(r['t2m_max'], '.3f')} | "
             f"{num(r['seam_mae'], '.4f')} | {num(100 * r['precip_total_rel_err'], '+.3f', '%')} | "
-            f"{r['seconds']:.1f} | {r['peak_mb']:.0f} |"
+            f"{r['seconds']:.1f} | {num(r['peak_mb'], '.0f')} |"
         )
     return "\n".join(lines)
 
@@ -453,7 +454,7 @@ def main() -> None:
     meta = {"start": args.start, "steps": args.steps, "sample": args.sample,
             "seam_sample": args.seam_sample, "band": args.band}
     if args.json:
-        Path(args.json).write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
+        Path(args.json).write_text(to_json({"meta": meta, "rows": rows}) + "\n")
     if args.markdown:
         print(fmt_markdown(rows, meta))
 

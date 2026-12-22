@@ -67,6 +67,8 @@ import sys
 import time
 from pathlib import Path
 
+from _report import peak_rss_mb, to_json
+
 WATERPARK = "https://s3.waterpark.dkrz.de/reanalysis/healpix/era5/PT1H/level_{}.zarr"
 ARCO_N320 = "https://storage.googleapis.com/gcp-public-data-arco-era5/co/single-level-reanalysis.zarr-v2"
 HTTP = {"client_kwargs": {"trust_env": True}}  # honour HTTPS_PROXY
@@ -85,11 +87,13 @@ def hours_since(epoch: dt.datetime, when: str) -> int:
 
 
 def fetch_waterpark(cache: Path, level: int, start: str):
-    """WaterPark `tas` (K) and `pr` (converted to m per hour) at hours start-1..start+1."""
+    """WaterPark `tas` (K) and `pr` (converted to m per hour) at hours start-1..start+1,
+    NaN where the archive has no such hour."""
     import numpy as np
 
     out = cache / f"waterpark_l{level}_{start}.npz"
-    if not out.exists():
+    # Copies from before missing hours were filled in hold fewer than three.
+    if not out.exists() or len(np.load(out)["pr"]) != 3:
         import zarr
 
         g = zarr.open_group(WATERPARK.format(level), mode="r", zarr_format=2,
@@ -100,8 +104,11 @@ def fetch_waterpark(cache: Path, level: int, start: str):
         assert t[i] == h, (t[i], h)
         cell = np.asarray(g["cell"][:])
         assert (cell == np.arange(12 * 4**level)).all()
-        np.savez(out, tas=np.asarray(g["tas"][i]),
-                 pr=np.asarray(g["pr"][i - 1:i + 2]) * 3.6,  # kg m-2 s-1 -> m per hour
+        pr = np.full((3, len(cell)), np.nan)
+        for k, j in enumerate(range(i - 1, i + 2)):
+            if 0 <= j < len(t) and t[j] == h + k - 1:
+                pr[k] = np.asarray(g["pr"][j]) * 3.6  # kg m-2 s-1 -> m per hour
+        np.savez(out, tas=np.asarray(g["tas"][i]), pr=pr,
                  attrs=json.dumps(dict(g.attrs)))
     return np.load(out)
 
@@ -314,9 +321,7 @@ def child(args) -> None:
         run_dggs(Path(args.data), args.level, args.steps, out,
                  transfer="overlay" if args.run == "dggs_overlay" else None)
     seconds = time.perf_counter() - t0
-    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
-               if line.startswith("VmHWM:"))
-    print(json.dumps({"seconds": seconds, "peak_mb": int(hwm.split()[1]) / 1024}))
+    print(json.dumps({"seconds": seconds, "peak_mb": peak_rss_mb()}))
 
 
 # ------------------------------------------------------------------------ scoring
@@ -440,7 +445,7 @@ def main() -> None:
             if method == "waterpark":
                 wp = fetch_waterpark(cache, level, args.start)
                 fits = [stats(wp["pr"][k] - refs["tp_ll"])[0] for k in range(3)]
-                k = int(np.argmin(fits))
+                k = int(np.nanargmin(fits))
                 row = score(method, level, np.arange(len(polys)), wp["tas"], wp["pr"][k],
                             refs, seam, ref_total, {},
                             {"pr_hour_offset": k - 1,
@@ -468,7 +473,7 @@ def main() -> None:
 
     meta = {"start": args.start, "steps": args.steps, "notes": notes}
     if args.json:
-        Path(args.json).write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
+        Path(args.json).write_text(to_json({"meta": meta, "rows": rows}) + "\n")
     if args.markdown:
         print(fmt_markdown(rows, meta))
 

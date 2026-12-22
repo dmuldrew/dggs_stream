@@ -46,6 +46,8 @@ import sys
 import time
 from pathlib import Path
 
+from _report import peak_rss_mb, to_json
+
 ARCO_N320 = "https://storage.googleapis.com/gcp-public-data-arco-era5/co/single-level-reanalysis.zarr-v2"
 HTTP = {"client_kwargs": {"trust_env": True}}
 REPO = Path(__file__).resolve().parents[1]
@@ -148,6 +150,18 @@ def _within(sorted_corners, w, east, tol=1e-9):
     return list(sorted_corners[i0:i1])
 
 
+def check_hours(data: Path, start: str, steps: int) -> None:
+    """Stop unless `data` starts at `start`, whose references score it, and has `steps` hours."""
+    import numpy as np
+    import xarray as xr
+
+    times = xr.open_zarr(data, chunks=None)["time"].values
+    want = np.datetime64(start) + np.arange(steps).astype("timedelta64[h]")
+    if len(times) < steps or (times[:steps] != want).any():
+        sys.exit(f"{data} has {len(times)} h from {times[0]}; "
+                 f"--start {start} --steps {steps} needs {want[0]} to {want[-1]}")
+
+
 # --------------------------------------------------------------------------- steps
 
 
@@ -202,9 +216,7 @@ def child(args) -> None:
         extra = gd_step(source, step, Path(args.path), Path(args.weights), Path(args.out),
                         args.steps)
     seconds = time.perf_counter() - t0
-    hwm = next(line for line in Path("/proc/self/status").read_text().splitlines()
-               if line.startswith("VmHWM:"))
-    print(json.dumps({"seconds": seconds, "peak_mb": int(hwm.split()[1]) / 1024, **extra}))
+    print(json.dumps({"seconds": seconds, "peak_mb": peak_rss_mb(), **extra}))
 
 
 def spawn(python: str, argv: list[str], env=None) -> dict:
@@ -253,7 +265,7 @@ def fmt_markdown(rows, meta) -> str:
             continue
         lines.append(
             f"| {r['tool']} | {r['input']} | {r['step']} | {r['seconds']:.1f} | "
-            f"{r['seconds'] / r['field_hours']:.3f} | {r['peak_mb']:.0f} | "
+            f"{r['seconds'] / r['field_hours']:.3f} | {num(r['peak_mb'], '.0f')} | "
             f"{num(r.get('mae_vs_ref'), '.4f')} | {num(r.get('max_vs_ref'), '.3f')} | "
             f"{num(r.get('mae_vs_waterpark'), '.4f')} | {num(r.get('max_vs_waterpark'), '.3f')} |")
     return "\n".join(lines)
@@ -282,6 +294,8 @@ def main() -> None:
         return child(args)
 
     data = Path(args.data)
+    if "ll" in args.inputs.split(",") or args.dggs_python:
+        check_hours(data, args.start, args.steps)
     cache = data.parent / "grid_doctor_runs"
     cache.mkdir(exist_ok=True)
     hp_cache = data.parent / "healpix_runs"
@@ -331,7 +345,7 @@ def main() -> None:
             print(json.dumps({k: v for k, v in r.items() if k != "stderr_tail"}), file=sys.stderr)
     meta = {"start": args.start, "steps": args.steps, "cpus": os.cpu_count()}
     if args.json:
-        Path(args.json).write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
+        Path(args.json).write_text(to_json({"meta": meta, "rows": rows}) + "\n")
     if args.markdown:
         print(fmt_markdown(rows, meta))
 

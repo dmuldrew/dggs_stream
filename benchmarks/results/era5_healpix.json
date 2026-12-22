@@ -79,8 +79,8 @@
       "tp_mae_mm": 0.0012383902458908116,
       "tp_max_mm": 0.04786174881131553,
       "precip_total_rel_err": -0.0005591324352032245,
-      "seconds": NaN,
-      "peak_mb": NaN,
+      "seconds": null,
+      "peak_mb": null,
       "pr_hour_offset": 0,
       "pr_mae_by_offset_mm": [
         0.018845274445200347,
@@ -178,8 +178,8 @@
       "tp_mae_mm": 0.002136460530545537,
       "tp_max_mm": 0.14939689853627108,
       "precip_total_rel_err": -0.0005591324352034466,
-      "seconds": NaN,
-      "peak_mb": NaN,
+      "seconds": null,
+      "peak_mb": null,
       "pr_hour_offset": 0,
       "pr_mae_by_offset_mm": [
         0.02853155684902848,
@@ -277,8 +277,8 @@
       "tp_mae_mm": 0.0038497302640673804,
       "tp_max_mm": 0.5533399345880822,
       "precip_total_rel_err": -0.0005591324352034466,
-      "seconds": NaN,
-      "peak_mb": NaN,
+      "seconds": null,
+      "peak_mb": null,
       "pr_hour_offset": 0,
       "pr_mae_by_offset_mm": [
         0.039927590977925864,
@@ -376,8 +376,8 @@
       "tp_mae_mm": 0.006783577402214867,
       "tp_max_mm": 2.215785352967648,
       "precip_total_rel_err": -0.0005591324352034466,
-      "seconds": NaN,
-      "peak_mb": NaN,
+      "seconds": null,
+      "peak_mb": null,
       "pr_hour_offset": 0,
       "pr_mae_by_offset_mm": [
         0.04906535361868803,
