@@ -1385,7 +1385,7 @@ write_zarr_pyramid(
 * Use `variable` to open one array directly. Unsupported sibling arrays are omitted from the inspection listing. Errors in the selected array or its required coordinates still stop the scan.
 * `scale_offset=False` returns raw measurement values. Spatial and time coordinates always use their CF scale and offset.
 * For geographic WKT2 (`GEOGCRS`), the reader can use compatible CF latitude/longitude or rotated-pole parameters. Supply `crs` explicitly for a datum or unit conversion the reader cannot represent.
-* The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
+* The `nodata` argument overrides CF `_FillValue` and `missing_value`, which both mark missing data otherwise. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
 * For continuous time series with `time_agg=None` and `ground_area=False`, use `statistics=["mean", "stddev", "p95"]` to select columns in that order. The grid index, resolution, time and hex identifier remain. Omitting `statistics` keeps the default schema.
   * Choose from `count`, `sum`, `mean`, `min`, `max`, `variance`, `stddev`, `rms`, `coverage`, `median`, `iqr` and percentiles such as `p90` and `p99.5`. Each name may appear once.
   * Weighted overlay counts valid pixel fractions. Variance uses the same sample correction as standard deviation. RMS is the square root of the weighted mean of squared values. Derived statistics use unrounded values.

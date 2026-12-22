@@ -19,7 +19,7 @@ use zarrs::array::{
 
 use super::codecs::{
     c_order_strides, fill_decoding_result, pack_native_contiguous_into_decoding_result,
-    pack_native_elements_into_decoding_result, raw_native_fill_bytes, ScalarType,
+    pack_native_elements_into_decoding_result, raw_native_fill_bytes, replace_values, ScalarType,
 };
 use super::metadata::{AxisLayout, TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
 use super::store::ZarrStore;
@@ -467,10 +467,10 @@ impl ZarrSliceBackend {
     }
 }
 
-impl ExternalChunkSource for ZarrSliceBackend {
-    fn read_chunk(
+impl ZarrSliceBackend {
+    /// The window's stored samples.
+    fn read_window(
         &self,
-        _chunk_index: u32,
         bounds: RasterChunk,
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
@@ -609,6 +609,21 @@ impl ExternalChunkSource for ZarrSliceBackend {
             target_buffer,
         ))
     }
+}
+
+impl ExternalChunkSource for ZarrSliceBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let mut data = self.read_window(bounds, target_buffer)?;
+        if let Some(nodata) = self.cube.nodata {
+            replace_values(&mut data, &self.cube.array.extra_nodata, nodata);
+        }
+        Ok(data)
+    }
 
     fn sample_format(&self) -> SampleFormat {
         self.cube.array.scalar.sample_format()
@@ -634,10 +649,10 @@ struct ZarrTimeChunkBackend {
     t_len: usize,
 }
 
-impl ExternalChunkSource for ZarrTimeChunkBackend {
-    fn read_chunk(
+impl ZarrTimeChunkBackend {
+    /// The window's stored samples.
+    fn read_window(
         &self,
-        _chunk_index: u32,
         bounds: RasterChunk,
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
@@ -809,6 +824,21 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             arr.scalar,
             target_buffer,
         ))
+    }
+}
+
+impl ExternalChunkSource for ZarrTimeChunkBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let mut data = self.read_window(bounds, target_buffer)?;
+        if let Some(nodata) = self.cube.nodata {
+            replace_values(&mut data, &self.cube.array.extra_nodata, nodata);
+        }
+        Ok(data)
     }
 
     fn sample_format(&self) -> SampleFormat {
@@ -1262,6 +1292,7 @@ impl ZarrBatchReader {
     ) -> Result<Self> {
         if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
             cube.nodata = config.raster.custom_nodata;
+            cube.array.extra_nodata.clear();
         }
         let cube = Arc::new(cube);
         let counter = Arc::new(ZarrChunkCounter::new());
@@ -4536,5 +4567,131 @@ mod tests {
         assert_eq!(cube.array.fill_value, Some(0.));
         cfg.raster.decode_budget_bytes = cube.array.chunk_raw_byte_len() * 2;
         assert_eq!(default_cache_cap(&cfg.raster, &cube.array), 2);
+    }
+
+    /// Every cell's mean under both traversals of the cube at `dir`.
+    fn all_means(dir: &std::path::Path, open: &ZarrOpenOptions) -> Vec<f64> {
+        let mut means = Vec::new();
+        for traversal in [ZarrTraversal::TimeMajor, ZarrTraversal::SpaceMajor] {
+            let cfg = ZarrScanConfig {
+                raster: MultiResolutionConfig::single(3),
+                res_spec: None,
+                traversal,
+                kind: KindSpec::Continuous,
+                ..Default::default()
+            };
+            let batches = scan_zarr(dir.to_str().unwrap(), open, &cfg)
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            let map = collect_long_map(batches, GridKind::H3);
+            assert!(!map.is_empty());
+            means.extend(map.into_values());
+        }
+        means
+    }
+
+    #[test]
+    fn unsigned_attribute_and_every_missing_value_are_honored() {
+        let dir = TempDir::new().unwrap();
+        let lats: Vec<_> = (0..8).map(|i| 50.0 - f64::from(i)).collect();
+        let lons: Vec<_> = (0..8).map(f64::from).collect();
+        build_v2_cube(
+            dir.path(),
+            &[0.0, 1.0],
+            &lats,
+            &lons,
+            [1, 4, 8],
+            &[0.0; 128],
+            None,
+            None,
+        );
+        fs::write(
+            dir.path().join("t2m/.zarray"),
+            br#"{"zarr_format":2,"shape":[2,8,8],"chunks":[1,4,8],"dtype":"|i1","compressor":null,"fill_value":-1,"filters":null,"order":"C"}"#,
+        )
+        .unwrap();
+        // 200 stored as -56, with samples of each of the three missing values.
+        let chunk: Vec<u8> = (0..32)
+            .map(|i| match i % 8 {
+                0 => 255,
+                1 => 254,
+                2 => 7,
+                _ => 200,
+            })
+            .collect();
+        for (t, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            fs::write(dir.path().join(format!("t2m/{t}.{y}.0")), &chunk).unwrap();
+        }
+        let set_attrs = |unsigned: &str| {
+            let attrs = serde_json::json!({
+                "_ARRAY_DIMENSIONS": ["time", "lat", "lon"],
+                "_Unsigned": unsigned,
+                "missing_value": [-2, 7],
+            });
+            fs::write(dir.path().join("t2m/.zattrs"), attrs.to_string()).unwrap();
+        };
+        let open = ZarrOpenOptions::new();
+        set_attrs("true");
+        assert!(all_means(dir.path(), &open).iter().all(|&m| m == 200.0));
+        let cube = ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &open).unwrap();
+        assert_eq!(cube.array.fill_value, Some(255.0));
+        assert_eq!(cube.nodata, Some(255.0));
+        set_attrs("false");
+        assert!(all_means(dir.path(), &open).iter().all(|&m| m == -56.0));
+
+        // An explicit nodata value replaces all of the file's.
+        set_attrs("true");
+        let mut open = ZarrOpenOptions::new();
+        open.nodata = Some(200.0);
+        let means = all_means(dir.path(), &open);
+        assert!(means.iter().any(|&m| m == 7.0 || m == 254.0 || m == 255.0));
+        assert!(!means.contains(&200.0));
+    }
+
+    #[test]
+    fn v3_base64_fill_value_is_masked() {
+        let dir = TempDir::new().unwrap();
+        let array = |name: &str, shape: &[usize], dtype: &str, attrs: serde_json::Value| {
+            fs::create_dir_all(dir.path().join(name).join("c/0/0")).unwrap();
+            let dims: Vec<_> = if shape.len() == 1 {
+                vec![name]
+            } else {
+                vec!["time", "lat", "lon"]
+            };
+            let meta = serde_json::json!({
+                "zarr_format": 3, "node_type": "array", "shape": shape, "data_type": dtype,
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": shape}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": 0.0,
+                "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                "attributes": attrs, "dimension_names": dims,
+            });
+            fs::write(dir.path().join(name).join("zarr.json"), meta.to_string()).unwrap();
+        };
+        fs::write(
+            dir.path().join("zarr.json"),
+            br#"{"zarr_format":3,"node_type":"group","attributes":{}}"#,
+        )
+        .unwrap();
+        let lats: Vec<_> = (0..8).map(|i| 50.0 - f64::from(i)).collect();
+        let lons: Vec<_> = (0..8).map(f64::from).collect();
+        for (name, values) in [("time", &vec![0.0]), ("lat", &lats), ("lon", &lons)] {
+            array(name, &[values.len()], "float64", serde_json::json!({}));
+            fs::remove_dir_all(dir.path().join(name).join("c/0")).unwrap();
+            write_f64_raw(&dir.path().join(name).join("c/0"), values);
+        }
+        array(
+            "t2m",
+            &[1, 8, 8],
+            "float32",
+            serde_json::json!({"_FillValue": "AAAAAAA4j8A="}),
+        );
+        let data: Vec<u8> = (0..64)
+            .flat_map(|i| if i % 2 == 0 { -999.0f32 } else { 10.0 }.to_le_bytes())
+            .collect();
+        fs::write(dir.path().join("t2m/c/0/0/0"), data).unwrap();
+        let means = all_means(dir.path(), &ZarrOpenOptions::new());
+        assert!(means.iter().all(|&m| m == 10.0), "{means:?}");
     }
 }

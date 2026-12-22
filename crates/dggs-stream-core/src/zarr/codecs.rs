@@ -296,6 +296,28 @@ pub(crate) fn fill_decoding_result(
     }
 }
 
+/// Replace every sample equal to one of `from` by `to`.
+pub(crate) fn replace_values(data: &mut DecodingResult, from: &[f64], to: f64) {
+    if from.is_empty() {
+        return;
+    }
+    macro_rules! replace {
+        ($($variant:ident: $t:ty),*) => {
+            match data {
+                $(DecodingResult::$variant(samples) => {
+                    let from: Vec<$t> = from.iter().map(|&v| v as $t).collect();
+                    for v in samples.iter_mut().filter(|v| from.contains(v)) {
+                        *v = to as $t;
+                    }
+                })*
+                DecodingResult::F16(_) => unreachable!("half floats are decoded as f32"),
+            }
+        };
+    }
+    replace!(U8: u8, U16: u16, U32: u32, U64: u64, I8: i8, I16: i16, I32: i32, I64: i64,
+             F32: f32, F64: f64);
+}
+
 /// Native-endian raw Zarr element byte representation for `fill_value` (or `0` / `NaN`).
 pub(crate) fn raw_native_fill_bytes(scalar: ScalarType, fill_value: Option<f64>) -> Vec<u8> {
     match scalar {

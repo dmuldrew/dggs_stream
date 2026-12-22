@@ -10,8 +10,8 @@ use zarrs::array::{
 use zarrs::metadata::v2::ArrayMetadataV2;
 use zarrs::metadata::FillValueMetadata;
 
-use super::codecs::{unpack_native_to_f64, ScalarType};
-use super::store::{open_zarr_store, ZarrStore, ZarrsStoreAdapter};
+use super::codecs::{raw_native_fill_bytes, unpack_native_to_f64, ScalarType};
+use super::store::{decode_base64, open_zarr_store, ZarrStore, ZarrsStoreAdapter};
 use crate::crs::transformer::{wrap_lon, CrsTransformer};
 use crate::error::{DggsStreamError, Result};
 use crate::raster::metadata::{parse_wkt_or_ascii_to_proj, BandScaling};
@@ -76,6 +76,9 @@ pub struct ZarrArrayMeta {
     /// Storage value for absent chunks.
     pub fill_value: Option<f64>,
     pub nodata: Option<f64>,
+    /// Further values that mark missing data (CF allows `missing_value` next to
+    /// `_FillValue`); chunk reads replace them by `nodata`.
+    pub(crate) extra_nodata: Vec<f64>,
     pub dims: Vec<String>,
     pub attrs: Map<String, Value>,
     pub(crate) handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
@@ -480,6 +483,87 @@ fn parse_fill_value_meta(fv: &FillValueMetadata) -> Option<f64> {
     }
 }
 
+/// A `_FillValue` or `missing_value` attribute's values. xarray writes a floating-point
+/// `_FillValue` of a Zarr v3 array as the base64 of its little-endian `f64`.
+fn parse_missing_attr(val: Option<&Value>, scalar: ScalarType) -> Vec<f64> {
+    let is_float = matches!(scalar, ScalarType::F16 | ScalarType::F32 | ScalarType::F64);
+    let parse = |v: &Value| {
+        parse_fill_value_json(Some(v)).or_else(|| {
+            let bytes = v
+                .as_str()
+                .filter(|_| is_float)
+                .and_then(|s| decode_base64(s).ok())?;
+            Some(f64::from_le_bytes(bytes.try_into().ok()?))
+        })
+    };
+    match val {
+        Some(Value::Array(values)) => values.iter().filter_map(parse).collect(),
+        Some(v) => parse(v).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The type CF's `_Unsigned` attribute gives an array's integers: files without unsigned
+/// types store them as signed ones of the same width (or, with `"false"`, the reverse).
+fn unsigned_attr_scalar(attrs: &Map<String, Value>, stored: ScalarType) -> ScalarType {
+    let unsigned = match attrs.get("_Unsigned") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("true") => true,
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("false") => false,
+        _ => return stored,
+    };
+    match (stored, unsigned) {
+        (ScalarType::I8, true) => ScalarType::U8,
+        (ScalarType::I16, true) => ScalarType::U16,
+        (ScalarType::I32, true) => ScalarType::U32,
+        (ScalarType::I64, true) => ScalarType::U64,
+        (ScalarType::U8, false) => ScalarType::I8,
+        (ScalarType::U16, false) => ScalarType::I16,
+        (ScalarType::U32, false) => ScalarType::I32,
+        (ScalarType::U64, false) => ScalarType::I64,
+        _ => stored,
+    }
+}
+
+/// The integer `value` of type `stored`, as `scalar` (of the same width) reads its bits.
+fn reinterpret_value(value: f64, stored: ScalarType, scalar: ScalarType) -> f64 {
+    if stored == scalar || value.fract() != 0.0 {
+        return value;
+    }
+    let modulus = 2f64.powi(8 * scalar.byte_width() as i32);
+    let to_unsigned = scalar.sample_format() == tiff::tags::SampleFormat::Uint;
+    if to_unsigned && value < 0.0 {
+        value + modulus
+    } else if !to_unsigned && value >= modulus / 2.0 {
+        value - modulus
+    } else {
+        value
+    }
+}
+
+/// Split the values marking missing data into the one scans match and the others. Values
+/// the type cannot hold occur in no sample, and NaN samples are always missing, so either
+/// is only reported when nothing else marks missing data.
+fn split_missing_values(values: Vec<f64>, scalar: ScalarType) -> (Option<f64>, Vec<f64>) {
+    let first = values.first().copied();
+    let mut matched: Vec<f64> = Vec::new();
+    for v in values {
+        let bytes = raw_native_fill_bytes(scalar, Some(v));
+        let held = match scalar {
+            ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => !v.is_nan(),
+            _ => unpack_native_to_f64(&bytes, scalar, 1).is_ok_and(|held| held[0] == v),
+        };
+        if held && !matched.contains(&v) {
+            matched.push(v);
+        }
+    }
+    if matched.is_empty() {
+        return (first, matched);
+    }
+    let nodata = matched.remove(0);
+    (Some(nodata), matched)
+}
+
 fn parse_dims_list(attrs: &Map<String, Value>, ndim: usize) -> Vec<String> {
     if let Some(arr) = attrs.get("_ARRAY_DIMENSIONS").and_then(|v| v.as_array()) {
         if arr.len() == ndim && arr.iter().all(|v| v.is_string()) {
@@ -527,7 +611,7 @@ fn array_meta_from_zarrs(
         })
         .collect::<Result<Vec<_>>>()?;
     let ndim = shape.len();
-    let scalar = ScalarType::from_zarrs(handle.data_type())?;
+    let stored = ScalarType::from_zarrs(handle.data_type())?;
 
     let (format, is_sharded, chunks) = {
         let fmt = match handle.metadata() {
@@ -564,21 +648,28 @@ fn array_meta_from_zarrs(
     };
 
     let attrs = handle.attributes().clone();
+    let scalar = unsigned_attr_scalar(&attrs, stored);
     // Preserve Zarr v2 `fill_value: null` as None (zarrs converts null -> 0.0 internally).
     let raw_fill = match handle.metadata() {
         ArrayMetadata::V2(v2) => parse_fill_value_meta(&v2.fill_value),
         ArrayMetadata::V3(v3) => parse_fill_value_meta(&v3.fill_value).or_else(|| {
-            unpack_native_to_f64(handle.fill_value().as_ne_bytes(), scalar, 1)
+            unpack_native_to_f64(handle.fill_value().as_ne_bytes(), stored, 1)
                 .ok()
                 .and_then(|v| v.first().copied())
         }),
-    };
-    let nodata = parse_fill_value_json(attrs.get("_FillValue"))
-        .or_else(|| parse_fill_value_json(attrs.get("missing_value")))
-        .or(match format {
-            ZarrFormat::V2 => raw_fill,
-            ZarrFormat::V3 => None,
-        });
+    }
+    .map(|v| reinterpret_value(v, stored, scalar));
+    // Like xarray, mask `missing_value` as well as `_FillValue`, which v2 arrays may give
+    // as their `fill_value` instead.
+    let mut missing = parse_missing_attr(attrs.get("_FillValue"), scalar);
+    if missing.is_empty() && format == ZarrFormat::V2 {
+        missing.extend(raw_fill);
+    }
+    missing.extend(parse_missing_attr(attrs.get("missing_value"), scalar));
+    for v in &mut missing {
+        *v = reinterpret_value(*v, stored, scalar);
+    }
+    let (nodata, extra_nodata) = split_missing_values(missing, scalar);
     let attr_dims = parse_dims_list(&attrs, ndim);
     let dims = match handle.dimension_names() {
         Some(names) if names.len() == ndim => names
@@ -598,6 +689,7 @@ fn array_meta_from_zarrs(
         scalar,
         fill_value: raw_fill,
         nodata,
+        extra_nodata,
         dims,
         attrs,
         handle,
@@ -962,6 +1054,48 @@ fn supports_geographic_fallback(attrs: &Map<String, Value>, wkt: &str) -> bool {
             || attr_f64(attrs, "north_pole_grid_longitude").is_some())
 }
 
+/// PROJ parameters for the figure of the Earth a CF grid mapping gives, WGS84 without one.
+/// Weather models often project from a sphere; reading their grids as WGS84 moves cells by
+/// kilometers.
+fn cf_ellipsoid(attrs: &Map<String, Value>) -> Result<String> {
+    let length = |key: &str| match attrs.get(key) {
+        None => Ok(None),
+        Some(_) => attr_f64(attrs, key)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                DggsStreamError::InvalidMetadata(format!(
+                    "Invalid {key} in CF grid mapping; pass explicit `crs=...`"
+                ))
+            }),
+    };
+    let Some(a) = length("semi_major_axis")? else {
+        return Ok(match length("earth_radius")? {
+            Some(r) => format!("+R={r}"),
+            None => "+datum=WGS84".into(),
+        });
+    };
+    // Zero flattening is a sphere, as is a semi-major axis alone.
+    let rf = attr_f64(attrs, "inverse_flattening").filter(|&rf| rf != 0.0);
+    let b = match (length("semi_minor_axis")?, rf) {
+        (Some(b), _) => b,
+        (None, Some(rf)) if rf.is_finite() && rf > 1.0 => a * (1.0 - 1.0 / rf),
+        (None, None) => a,
+        (None, Some(rf)) => {
+            return Err(DggsStreamError::InvalidMetadata(format!(
+                "Invalid inverse_flattening {rf} in CF grid mapping; pass explicit `crs=...`"
+            )))
+        }
+    };
+    Ok(if a == b {
+        format!("+R={a}")
+    } else if (a - 6_378_137.0).abs() < 1e-3 && (b - 6_356_752.314_245).abs() < 1e-3 {
+        "+datum=WGS84".into()
+    } else {
+        format!("+a={a} +b={b}")
+    })
+}
+
 fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<String>> {
     if let Some(code) = gm_attrs.get("epsg_code").and_then(|v| v.as_u64()) {
         return Ok(Some(format!("EPSG:{code}")));
@@ -987,6 +1121,7 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
         return Ok(None);
     };
     let crs = match name {
+        // Geographic coordinates need no figure of the Earth: a sphere's are used as they are.
         "latitude_longitude" => "EPSG:4326".to_string(),
         "rotated_latitude_longitude" => {
             let np_lat = attr_f64(gm_attrs, "grid_north_pole_latitude").ok_or_else(|| {
@@ -1011,8 +1146,9 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let lon_0 = attr_f64(gm_attrs, "longitude_of_central_meridian").unwrap_or(0.0);
             let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
             let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let earth = cf_ellipsoid(gm_attrs)?;
             format!(
-                "+proj=aea +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=aea +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} {earth} +units=m +no_defs"
             )
         }
         "lambert_conformal_conic" => {
@@ -1021,8 +1157,9 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let lon_0 = attr_f64(gm_attrs, "longitude_of_central_meridian").unwrap_or(0.0);
             let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
             let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let earth = cf_ellipsoid(gm_attrs)?;
             format!(
-                "+proj=lcc +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=lcc +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} {earth} +units=m +no_defs"
             )
         }
         "polar_stereographic" => {
@@ -1032,8 +1169,9 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let k = attr_f64(gm_attrs, "scale_factor_at_projection_origin").unwrap_or(1.0);
             let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
             let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let earth = cf_ellipsoid(gm_attrs)?;
             format!(
-                "+proj=stere +lat_0={lat_0} +lat_ts={lat_ts} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=stere +lat_0={lat_0} +lat_ts={lat_ts} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} {earth} +units=m +no_defs"
             )
         }
         "mercator" => {
@@ -1041,8 +1179,9 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let lat_ts = attr_f64(gm_attrs, "standard_parallel").unwrap_or(0.0);
             let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
             let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let earth = cf_ellipsoid(gm_attrs)?;
             format!(
-                "+proj=merc +lon_0={lon_0} +lat_ts={lat_ts} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=merc +lon_0={lon_0} +lat_ts={lat_ts} +x_0={x_0} +y_0={y_0} {earth} +units=m +no_defs"
             )
         }
         "transverse_mercator" => {
@@ -1051,8 +1190,9 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let k = attr_f64(gm_attrs, "scale_factor_at_central_meridian").unwrap_or(1.0);
             let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
             let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let earth = cf_ellipsoid(gm_attrs)?;
             format!(
-                "+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} {earth} +units=m +no_defs"
             )
         }
         other => {
@@ -1336,7 +1476,7 @@ impl ZarrCubeMetadata {
         opts: &ZarrOpenOptions,
     ) -> Result<Self> {
         let root_attrs = cache.read_group_attrs(store.as_ref())?;
-        let (variable_name, array) =
+        let (variable_name, mut array) =
             resolve_target_variable(store.as_ref(), cache, opts.variable.as_deref())?;
         let axes = resolve_axes(&array.dims, &array.shape, opts)?;
 
@@ -1462,6 +1602,9 @@ impl ZarrCubeMetadata {
         };
 
         let nodata = opts.nodata.or(array.nodata);
+        if opts.nodata.is_some() {
+            array.extra_nodata.clear();
+        }
         let scaling = if opts.scale_offset {
             cf_packing(&array)?
         } else {
@@ -1725,5 +1868,86 @@ mod tests {
         assert_eq!(time.raw_values, [1., 1.25]);
         let timestamps = time.values.unwrap();
         assert_eq!(timestamps[1] - timestamps[0], 21_600_000_000);
+    }
+
+    #[test]
+    fn cf_projections_use_the_mapping_s_figure_of_the_earth() {
+        let crs = |extra: Value| {
+            let mut attrs = serde_json::json!({
+                "grid_mapping_name": "lambert_conformal_conic",
+                "standard_parallel": [25.0, 25.0],
+                "longitude_of_central_meridian": 265.0,
+                "latitude_of_projection_origin": 25.0,
+            });
+            let attrs = attrs.as_object_mut().unwrap();
+            attrs.extend(extra.as_object().unwrap().clone());
+            crs_from_cf_grid_mapping(attrs).map(Option::unwrap)
+        };
+        for (extra, earth) in [
+            (serde_json::json!({}), "+datum=WGS84"),
+            (serde_json::json!({"earth_radius": 6371229.0}), "+R=6371229"),
+            (
+                serde_json::json!({"semi_major_axis": 6371229.0, "semi_minor_axis": 6371229.0,
+                                   "inverse_flattening": 0.0}),
+                "+R=6371229",
+            ),
+            (
+                serde_json::json!({"semi_major_axis": 6378137.0,
+                                   "inverse_flattening": 298.257223563}),
+                "+datum=WGS84",
+            ),
+            (
+                serde_json::json!({"semi_major_axis": 6378206.4, "semi_minor_axis": 6356583.8}),
+                "+a=6378206.4 +b=6356583.8",
+            ),
+        ] {
+            let crs = crs(extra).unwrap();
+            assert!(crs.contains(&format!(" {earth} ")), "{crs}");
+        }
+        for extra in [
+            serde_json::json!({"earth_radius": -1.0}),
+            serde_json::json!({"semi_major_axis": 6378137.0, "inverse_flattening": 0.5}),
+        ] {
+            assert!(crs(extra).is_err());
+        }
+
+        // The sphere moves cells by kilometers.
+        let lat = |crs: &str| {
+            CrsTransformer::from_crs_or_epsg(None, Some(crs))
+                .unwrap()
+                .transform_point(1_000_000.0, 1_500_000.0)
+                .unwrap()
+                .1
+        };
+        let sphere = crs(serde_json::json!({"earth_radius": 6371229.0})).unwrap();
+        let wgs84 = crs(serde_json::json!({})).unwrap();
+        assert!((lat(&sphere) - lat(&wgs84)).abs() > 0.01);
+    }
+
+    #[test]
+    fn missing_values_are_collected_from_every_attribute() {
+        use ScalarType::{F32, F64, I16, U8};
+        let parse = |v: Value, scalar| parse_missing_attr(Some(&v), scalar);
+        // xarray's v3 encoding of -999.0.
+        assert_eq!(parse("AAAAAAA4j8A=".into(), F32), [-999.0]);
+        assert_eq!(parse("AAAAAAA4j8A=".into(), I16), [0.0; 0]);
+        assert!(parse("AAAAAAAA+H8=".into(), F64)[0].is_nan());
+        assert_eq!(parse("-999".into(), F64), [-999.0]);
+        assert_eq!(parse(serde_json::json!([1, 2]), I16), [1.0, 2.0]);
+
+        assert_eq!(
+            split_missing_values(vec![-1.0, 3.0, 3.0, 4.0], F32),
+            (Some(-1.0), vec![3.0, 4.0])
+        );
+        // NaN never hides a number to match, nor does a value the type cannot hold.
+        assert_eq!(
+            split_missing_values(vec![f64::NAN, 5.0], F32),
+            (Some(5.0), vec![])
+        );
+        assert_eq!(
+            split_missing_values(vec![-9999.0, 5.0], U8),
+            (Some(5.0), vec![])
+        );
+        assert_eq!(split_missing_values(vec![], F32), (None, vec![]));
     }
 }

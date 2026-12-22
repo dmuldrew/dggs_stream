@@ -742,7 +742,7 @@ impl ZarrPyramidWriter {
                     array.scalar,
                     cube.geotransform,
                     cube.crs_label,
-                    cube.nodata,
+                    (cube.nodata, &array.extra_nodata),
                     array.fill_value,
                     Value::from(array.attrs.clone()),
                 )
