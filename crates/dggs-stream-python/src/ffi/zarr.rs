@@ -44,6 +44,7 @@ const KNOWN_OPTIONS: &[&str] = &[
     "ground_area",
     "bbox",
     "statistics",
+    "rollup",
     "time_agg",
     "time_slice",
     "traversal",
@@ -148,6 +149,7 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
                 .map_err(|_| invalid("statistics must be a list of names"))?,
         );
     }
+    cfg.rollup = opt_bool("rollup")?.unwrap_or(false);
     let grid_name = opt_str("grid")?.unwrap_or_else(|| "h3".into());
     cfg.raster.grid = GridKind::parse(&grid_name)
         .ok_or_else(|| invalid(format!("unknown grid '{grid_name}'")))?;

@@ -296,6 +296,32 @@ def test_packed_axes_match_physical_coordinates_with_string_sibling(tmp_path: Pa
     assert scan(packed).equals(expected)
 
 
+def test_zarr_rollup_merges_the_finest_level(tmp_path: Path) -> None:
+    store = tmp_path / "rollup.zarr"
+    _write_v2_cube(
+        store,
+        times=[0.0, 1.0],
+        lats=[53.0, 52.0, 51.0, 50.0],
+        lons=[1.0, 2.0, 3.0, 4.0],
+        chunks=(1, 4, 4),
+        values=[float(i * 7 % 11) for i in range(32)],
+    )
+    opts = dict(grid="healpix", transfer="overlay", statistics=["count", "sum", "mean"])
+    rolled = dggs_stream.scan_zarr(store, [5, 7], rollup=True, **opts).to_pylist()
+    finest = [r for r in rolled if r["resolution"] == 7]
+    assert finest == dggs_stream.scan_zarr(store, 7, **opts).to_pylist()
+    coarse = [r for r in rolled if r["resolution"] == 5]
+    assert coarse and len(coarse) + len(finest) == len(rolled)
+    for time in {r["time"] for r in rolled}:
+        for name in ("count", "sum"):
+            totals = [sum(r[name] for r in rows if r["time"] == time) for rows in (coarse, finest)]
+            assert totals[0] == pytest.approx(totals[1])
+    for row in coarse:
+        assert row["mean"] == pytest.approx(row["sum"] / row["count"])
+    with pytest.raises(RuntimeError, match="rollup requires"):
+        dggs_stream.scan_zarr(store, [5, 7], grid="healpix", transfer="overlay", rollup=True)
+
+
 def test_zarr_projected_statistics(tmp_path: Path) -> None:
     store = tmp_path / "stats.zarr"
     _write_v2_cube(

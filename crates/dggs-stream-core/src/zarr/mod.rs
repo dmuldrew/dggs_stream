@@ -19,6 +19,7 @@ pub mod codecs;
 mod decode_guard;
 mod fold;
 pub mod metadata;
+mod rollup;
 pub mod scan;
 mod statistics;
 pub mod store;

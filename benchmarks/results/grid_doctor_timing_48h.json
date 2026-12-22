@@ -85,6 +85,15 @@
       "input": "ll",
       "step": "levels 0-7, mean only",
       "field_hours": 96
+    },
+    {
+      "seconds": 3.0763117079999347,
+      "peak_mb": 409.77734375,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7, mean only, rollup",
+      "field_hours": 96
     }
   ]
 }

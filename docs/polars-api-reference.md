@@ -1367,7 +1367,7 @@ scan_zarr(
     grid="h3", kind=None, transfer=None, interpolation=None,
     overlay_weighted=None, mass_preserve=None, ground_area=False,
     crs=None, nodata=None, bbox=None, scale_offset=True,
-    statistics=None, time_agg=None, time_slice=None, traversal="auto",
+    statistics=None, rollup=False, time_agg=None, time_slice=None, traversal="auto",
     batch_size=65536, min_count=None, min_mean=None, max_mean=None,
     nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
 )
@@ -1384,6 +1384,7 @@ Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), r
   * Choose from `count`, `sum`, `mean`, `min`, `max`, `variance`, `stddev`, `rms`, `coverage`, `median`, `iqr` and percentiles such as `p90` and `p99.5`. Each name may appear once.
   * Weighted overlay counts valid pixel fractions. Variance uses the same sample correction as standard deviation. RMS is the square root of the weighted mean of squared values. Derived statistics use unrounded values.
   * `coverage` is the fraction of overlapping pixel area with valid data. It requires weighted `transfer="overlay"` without mass preservation. A cell containing only NoData has zero coverage when emitted.
+  * `rollup=True` overlays only the finest requested resolution and merges its cells into the coarser ones. It needs `grid="healpix"` or `"s2"`, weighted overlay, no cell filters, and `statistics` chosen from `count`, `sum`, `mean`, `min`, `max`, `rms` and `coverage`; the others cannot be merged exactly or need sketches. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of 2.8 s, about as long as level 7 alone. Coarse cells take the outline of their finest descendants, and levels over 500 km across are area-weighted instead of taking whole pixels by center, so values differ slightly from a scan without it: for 2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4. Against an exact reference the mean error is about the same at levels 5-6 and lower at level 4 (0.029 K against 0.036 K).
   * Percentiles and IQR use streaming sketches. Coverage and sketch requests process one time step at a time and can reuse decoded chunks.
 * **Time axis (`time_agg`, `traversal`):**
   * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.

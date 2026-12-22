@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`scan_zarr(rollup=True)`** overlays only the finest HEALPix or S2 resolution of a
+  continuous time series and merges its cells into the coarser ones (`ZarrScanConfig::rollup`
+  in Rust). It takes `statistics` that merge exactly: `count`, `sum`, `mean`, `min`, `max`,
+  `rms` and `coverage`. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of
+  2.8 s, about as long as level 7 alone. It is off by default because coarse values change
+  slightly (2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4, where it is
+  closer to an exact reference).
+
 ### Changed
 
 - **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several

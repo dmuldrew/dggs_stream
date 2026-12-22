@@ -177,13 +177,15 @@ def gd_step(source: str, step: str, path: Path, weights: Path, out: Path, steps:
     return {}
 
 
-def dggs_step(levels: list[int], data: Path, steps: int, statistics: list[str] | None) -> dict:
+def dggs_step(levels: list[int], data: Path, steps: int, statistics: list[str] | None,
+              rollup: bool = False) -> dict:
     import dggs_stream as ds
 
     rows = 0
     for var in ("2m_temperature", "total_precipitation"):
         reader = ds.scan_zarr(str(data), levels, variable=var, grid="healpix",
-                              time_slice=(0, steps), stream=True, statistics=statistics)
+                              time_slice=(0, steps), stream=True, statistics=statistics,
+                              rollup=rollup)
         for batch in reader:
             rows += batch.num_rows
     return {"rows": rows}
@@ -194,7 +196,7 @@ def child(args) -> None:
     if args.run == "dggs":
         statistics = args.statistics.split(",") if args.statistics else None
         extra = dggs_step([int(v) for v in args.levels.split(",")], Path(args.path), args.steps,
-                          statistics)
+                          statistics, args.rollup)
     else:
         source, step = args.run.split(":")
         extra = gd_step(source, step, Path(args.path), Path(args.weights), Path(args.out),
@@ -274,6 +276,7 @@ def main() -> None:
     p.add_argument("--out", help=argparse.SUPPRESS)
     p.add_argument("--levels", help=argparse.SUPPRESS)
     p.add_argument("--statistics", help=argparse.SUPPRESS)
+    p.add_argument("--rollup", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.run:
         return child(args)
@@ -308,12 +311,18 @@ def main() -> None:
             [str(REPO / "crates/dggs-stream-python/python"), env.get("PYTHONPATH", "")])
         # grid_doctor produces the mean alone; dggs_stream's default schema adds count,
         # sum, min, max and stddev.
-        for step, levels, stats in (
-                ("level 7", str(LEVEL), None),
-                ("level 7, mean only", str(LEVEL), "mean"),
-                ("levels 5-7, mean only", ",".join(str(v) for v in range(5, LEVEL + 1)), "mean"),
-                ("levels 0-7", ",".join(str(v) for v in range(LEVEL + 1)), None)):
+        # `rollup` builds the coarser levels from level 7, as grid_doctor's pyramid does.
+        every = ",".join(str(v) for v in range(LEVEL + 1))
+        for step, levels, stats, rollup in (
+                ("level 7", str(LEVEL), None, False),
+                ("level 7, mean only", str(LEVEL), "mean", False),
+                ("levels 5-7, mean only", ",".join(str(v) for v in range(5, LEVEL + 1)), "mean",
+                 False),
+                ("levels 0-7", every, None, False),
+                ("levels 0-7, mean only", every, "mean", False),
+                ("levels 0-7, mean only, rollup", every, "mean", True)):
             extra = ["--statistics", stats] if stats else []
+            extra += ["--rollup"] if rollup else []
             r = spawn(args.dggs_python, ["--run", "dggs", "--path", str(data), "--levels",
                                          levels, *extra, *common], env)
             r.update({"tool": "dggs_stream", "input": "ll", "step": step,

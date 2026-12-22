@@ -51,6 +51,12 @@ impl Statistic {
         matches!(self, Self::Count | Self::Sum | Self::Mean | Self::Coverage)
     }
 
+    /// Whether merging a cell's children gives its exact value. A pixel split between
+    /// children counts once per child in the sample variance, so that one does not.
+    pub(super) fn rolls_up(&self) -> bool {
+        self.basic() || matches!(self, Self::Min | Self::Max | Self::Rms)
+    }
+
     pub(super) fn field(&self, name: &str, policy: &OutputPolicy) -> ColumnField {
         let nullable = match self {
             Self::Count | Self::Sum | Self::Coverage => false,

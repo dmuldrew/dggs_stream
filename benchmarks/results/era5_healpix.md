@@ -182,6 +182,7 @@ default schema also has count, sum, min, max and stddev, so it is timed both way
 | dggs_stream, before parallel steps | levels 0-7 | 9.9 | 0.103 | 330 |
 | dggs_stream | levels 0-7 | 5.5 | 0.057 | 546 |
 | dggs_stream | levels 0-7, mean only | 5.3 | 0.055 | 539 |
+| dggs_stream | levels 0-7, mean only, rollup | 3.1 | 0.032 | 410 |
 
 With time steps scanned in parallel, dggs_stream's mean at level 7 costs about as much per
 field-hour as applying stored weights (0.028 s against 0.030 s; single runs vary by more
@@ -195,3 +196,19 @@ requested level was coarse (> 500 km), which also bypassed the overlap cache. It
 overlays such a mix: the coarse levels still take whole pixels by center, cached with the
 other overlaps, and levels 5-7 are area-weighted. Against grid_doctor's weights and
 pyramid (70.2 s), dggs_stream builds all eight levels about 13x sooner.
+
+With `rollup=True` dggs_stream overlays level 7 alone and merges its cells into levels 0-6,
+as grid_doctor's pyramid does: 3.1 s for all eight levels, about as much per field-hour as
+grid_doctor (0.032 s against 0.033 s), and about 23x sooner counting the weight build. 2 m
+temperature against the exact 0.25-degree reference (one step, MAE / max in K):
+
+| level | each level overlaid | rolled up from level 7 | largest difference between them |
+| ---: | ---: | ---: | ---: |
+| 6 | 0.0022 / 0.75 | 0.0023 / 0.75 | 0.04 |
+| 5 | 0.0086 / 2.19 | 0.0084 / 2.19 | 0.03 |
+| 4 | 0.0359 / 5.68 (pixel centers) | 0.0292 / 5.35 | 0.45 |
+
+Both weigh pixels by their planar fraction, so where pixels shrink toward the poles a cell
+leans toward its poleward part. Averaging the level-7 means equally instead, which
+HEALPix's equal-area cells allow, gives 0.0004 / 0.17 K at level 6, 0.0003 / 0.11 K at
+level 5 and 0.0002 / 0.06 K at level 4, but that mean is no longer `sum / count`.
