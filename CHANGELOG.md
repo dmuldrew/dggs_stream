@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once are limited to an estimated 512 MB of rows and decoded chunks; larger steps run one
   at a time. `aggregation_workers` sets the workers, and 1 turns this off. Center
   assignment, ground-area scans and scans over time (`time_agg`) are unchanged.
+- **Zarr time series write cell ids as text once.** Their hexadecimal id column is now a
+  `ColumnArray::CellHex`, which holds the ids and is formatted straight into Arrow, IPC or
+  JSON output instead of as one string per row, and hexadecimal formatting itself is
+  30-45% faster. ERA5 scans of 48 steps take about 10% less time; the output is the same.
+  Rust code that matches every `ColumnArray` variant, or reads this column as `Utf8`,
+  needs a case for `CellHex`.
 - **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
   resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
   center assignment for every level. It now runs overlay, which assigns the coarse levels'

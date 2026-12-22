@@ -175,18 +175,18 @@ default schema also has count, sum, min, max and stddev, so it is timed both way
 | grid_doctor | pyramid (levels 0-7) | 3.2 | 0.033 | 1690 |
 | dggs_stream, before the overlap cache | level 7 | 7.9 | 0.083 | 382 |
 | dggs_stream, before parallel steps | level 7, mean only | 5.0 | 0.052 | 246 |
-| dggs_stream | level 7 | 3.3 | 0.034 | 414 |
-| dggs_stream | level 7, mean only | 3.2 | 0.033 | 390 |
-| dggs_stream | levels 5-7, mean only | 4.3 | 0.045 | 532 |
+| dggs_stream | level 7 | 3.0 | 0.031 | 393 |
+| dggs_stream | level 7, mean only | 2.7 | 0.028 | 374 |
+| dggs_stream | levels 5-7, mean only | 3.5 | 0.037 | 541 |
 | dggs_stream, before auto overlaid mixed levels | levels 0-7 | 26.0 | 0.271 | 171 |
 | dggs_stream, before parallel steps | levels 0-7 | 9.9 | 0.103 | 330 |
-| dggs_stream | levels 0-7 | 5.5 | 0.057 | 552 |
-| dggs_stream | levels 0-7, mean only | 5.7 | 0.060 | 538 |
+| dggs_stream | levels 0-7 | 5.5 | 0.057 | 546 |
+| dggs_stream | levels 0-7, mean only | 5.3 | 0.055 | 539 |
 
 With time steps scanned in parallel, dggs_stream's mean at level 7 costs about as much per
-field-hour as applying stored weights (0.033 s against 0.030 s; single runs vary by more
-than that). Counting the weight build, dggs_stream finishes this job about 22x sooner
-(3.2 s against 69.9 s for weights and apply). grid_doctor holds all 48 hours in memory
+field-hour as applying stored weights (0.028 s against 0.030 s; single runs vary by more
+than that). Counting the weight build, dggs_stream finishes this job about 26x sooner
+(2.7 s against 69.9 s for weights and apply). grid_doctor holds all 48 hours in memory
 (1.7 GB) and needs 3.1 GB to build the weights; dggs_stream streams in under 560 MB, up
 from about 330 MB before, since each worker now holds one step's rows.
 

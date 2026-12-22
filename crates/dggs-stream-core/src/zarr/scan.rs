@@ -35,7 +35,6 @@ use crate::columnar::{
     ArrowDataType, CategoricalBatchReader, CategoricalFormat, ColumnArray, ColumnField,
     ColumnSchema, ContinuousBatchReader, RecordBatch,
 };
-use crate::encoding::fast_hex_string;
 use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::kind::{infer_kind, KindSpec, RasterKind};
@@ -1719,10 +1718,7 @@ impl ZarrBatchReader {
                 Self::time_column(axis, rows().map(|r| r.time)),
             ];
             columns.extend(statistics.iter().map(|stat| stat.column(n, rows(), policy)));
-            columns.push(ColumnArray::Utf8 {
-                values: rows().map(|r| fast_hex_string(r.cell)).collect(),
-                validity: None,
-            });
+            columns.push(ColumnArray::CellHex(rows().map(|r| r.cell).collect()));
             return RecordBatch::try_new(Arc::clone(schema), columns);
         }
         let mut cell_ids = Vec::with_capacity(n);
@@ -1738,7 +1734,6 @@ impl ZarrBatchReader {
         let mut min_valid = Vec::with_capacity(n);
         let mut maxs = Vec::with_capacity(n);
         let mut max_valid = Vec::with_capacity(n);
-        let mut hexs = Vec::with_capacity(n);
 
         for row in rows() {
             let ContinuousStats {
@@ -1762,13 +1757,12 @@ impl ZarrBatchReader {
             mins.push(min.unwrap_or(0.0));
             max_valid.push(max.is_some());
             maxs.push(max.unwrap_or(0.0));
-            hexs.push(fast_hex_string(row.cell));
         }
         let null_opt = |valid: Vec<bool>| valid.iter().any(|&v| !v).then_some(valid);
 
         let columns = vec![
             ColumnArray::UInt64 {
-                values: cell_ids,
+                values: cell_ids.clone(),
                 validity: None,
             },
             ColumnArray::UInt8 {
@@ -1800,10 +1794,7 @@ impl ZarrBatchReader {
                 values: maxs,
                 validity: null_opt(max_valid),
             },
-            ColumnArray::Utf8 {
-                values: hexs,
-                validity: None,
-            },
+            ColumnArray::CellHex(cell_ids),
         ];
         RecordBatch::try_new(Arc::clone(schema), columns)
     }
@@ -1842,19 +1833,17 @@ impl ZarrBatchReader {
         let mut resolutions = Vec::with_capacity(n);
         let mut values = Vec::with_capacity(n);
         let mut tcounts = Vec::with_capacity(n);
-        let mut hexs = Vec::with_capacity(n);
         for &(res, cell, val, cnt) in rows {
             cell_ids.push(cell);
             resolutions.push(res);
             values.push(policy.round(val));
             tcounts.push(cnt);
-            hexs.push(fast_hex_string(cell));
         }
         RecordBatch::try_new(
             Arc::clone(schema),
             vec![
                 ColumnArray::UInt64 {
-                    values: cell_ids,
+                    values: cell_ids.clone(),
                     validity: None,
                 },
                 ColumnArray::UInt8 {
@@ -1869,10 +1858,7 @@ impl ZarrBatchReader {
                     values: tcounts,
                     validity: None,
                 },
-                ColumnArray::Utf8 {
-                    values: hexs,
-                    validity: None,
-                },
+                ColumnArray::CellHex(cell_ids),
             ],
         )
     }

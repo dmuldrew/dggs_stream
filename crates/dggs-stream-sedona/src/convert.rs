@@ -11,6 +11,7 @@ use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef, UInt64Type};
 use datafusion::error::{DataFusionError, Result};
 use dggs_stream_core::columnar::{ArrowDataType, ColumnArray, ColumnSchema};
+use dggs_stream_core::encoding::fast_hex_string;
 use dggs_stream_core::error::DggsStreamError;
 
 /// Arrow extension name SedonaDB (and GeoArrow readers) use for WKB geometry.
@@ -153,6 +154,9 @@ pub(crate) fn from_column_array(column: ColumnArray) -> ArrayRef {
         ColumnArray::Utf8 { values, validity } => {
             Arc::new(StringArray::from_iter(masked(values, validity)))
         }
+        ColumnArray::CellHex(cells) => Arc::new(StringArray::from_iter_values(
+            cells.into_iter().map(fast_hex_string),
+        )),
         ColumnArray::Binary { values, validity } => {
             Arc::new(BinaryArray::from_iter(masked(values, validity)))
         }

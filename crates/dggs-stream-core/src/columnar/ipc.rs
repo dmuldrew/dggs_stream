@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::columnar::json::write_jsonl_batch;
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
+use crate::encoding::fast_hex_u64;
 use crate::error::{DggsStreamError, Result};
 
 const IPC_MAGIC: &[u8; 8] = b"DGGSIPC1";
@@ -325,6 +326,11 @@ where
                 ColumnArray::Utf8 { values, .. } => {
                     for s in values {
                         out.put_len_prefixed(s.as_bytes())?;
+                    }
+                }
+                ColumnArray::CellHex(cells) => {
+                    for &cell in cells {
+                        out.put_len_prefixed(fast_hex_u64(cell, &mut [0; 16]))?;
                     }
                 }
                 ColumnArray::Binary { values, .. } => {

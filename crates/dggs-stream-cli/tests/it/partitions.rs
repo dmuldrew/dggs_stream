@@ -128,6 +128,7 @@ fn rows(batches: &[RecordBatch]) -> BTreeMap<(u8, u64), Vec<Cell>> {
                         ColumnArray::UInt8 { values, .. } => Cell::Other(values[i].to_string()),
                         ColumnArray::Boolean { values, .. } => Cell::Other(values[i].to_string()),
                         ColumnArray::Utf8 { values, .. } => Cell::Other(values[i].clone()),
+                        ColumnArray::CellHex(cells) => Cell::Other(format!("{:x}", cells[i])),
                         ColumnArray::Binary { values, .. } => {
                             Cell::Other(format!("{:?}", values[i]))
                         }

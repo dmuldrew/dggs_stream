@@ -196,6 +196,7 @@ pub fn core_rows(
             ColumnArray::Float64 { .. } => serde_json::Value::Null,
             ColumnArray::Boolean { values, .. } => values[i].into(),
             ColumnArray::Utf8 { values, .. } => values[i].clone().into(),
+            ColumnArray::CellHex(cells) => format!("{:x}", cells[i]).into(),
             ColumnArray::Binary { values, .. } => values[i]
                 .iter()
                 .map(|b| format!("{b:02x}"))

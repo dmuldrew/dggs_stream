@@ -42,8 +42,8 @@
       "max_vs_waterpark": 2.542395087582861
     },
     {
-      "seconds": 3.3044492950002677,
-      "peak_mb": 414.28515625,
+      "seconds": 3.012199917999965,
+      "peak_mb": 392.83203125,
       "rows": 18874368,
       "tool": "dggs_stream",
       "input": "ll",
@@ -51,8 +51,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 3.210825530999955,
-      "peak_mb": 389.890625,
+      "seconds": 2.660791306999954,
+      "peak_mb": 373.51953125,
       "rows": 18874368,
       "tool": "dggs_stream",
       "input": "ll",
@@ -60,8 +60,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 4.31179475900035,
-      "peak_mb": 532.44140625,
+      "seconds": 3.5374088989999564,
+      "peak_mb": 540.9609375,
       "rows": 24772608,
       "tool": "dggs_stream",
       "input": "ll",
@@ -69,8 +69,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 5.503867263000302,
-      "peak_mb": 552.37109375,
+      "seconds": 5.45162825500006,
+      "peak_mb": 546.35546875,
       "rows": 25165440,
       "tool": "dggs_stream",
       "input": "ll",
@@ -78,8 +78,8 @@
       "field_hours": 96
     },
     {
-      "seconds": 5.712640586999896,
-      "peak_mb": 537.765625,
+      "seconds": 5.256751964999921,
+      "peak_mb": 539.03125,
       "rows": 25165440,
       "tool": "dggs_stream",
       "input": "ll",
