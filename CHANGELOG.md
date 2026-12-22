@@ -24,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can read these offsets directly from contiguous floating-point windows and reuse a
   run across a batch of time steps. Other layouts and statistics such as percentiles
   still use the general accumulator. The output schema and traversal defaults are unchanged.
-
 - **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
   resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
   center assignment for every level. It now runs overlay, which assigns the coarse levels'
