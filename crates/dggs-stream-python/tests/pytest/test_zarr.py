@@ -436,3 +436,69 @@ def test_zarr_projected_statistics(tmp_path: Path) -> None:
         dggs_stream.scan_zarr(store, 5, statistics=["min", "min"], **opts)
     with pytest.raises(RuntimeError, match="coverage"):
         dggs_stream.scan_zarr(store, 5, statistics=["coverage"], transfer="interpolate")
+    with pytest.raises(RuntimeError, match="rollup"):
+        dggs_stream.scan_zarr(store, [4, 5], grid="healpix", transfer="overlay", rollup="")
+
+
+def test_write_zarr_pyramid_validation_and_unscaled_int16(tmp_path: Path) -> None:
+    import json
+    import struct
+
+    store = tmp_path / "int16.zarr"
+    store.mkdir()
+    (store / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+
+    def write_1d(name: str, values: list[float], units: str) -> None:
+        d = store / name
+        d.mkdir()
+        (d / ".zarray").write_text(
+            json.dumps(
+                {
+                    "zarr_format": 2,
+                    "shape": [len(values)],
+                    "chunks": [len(values)],
+                    "dtype": "<f8",
+                    "compressor": None,
+                    "fill_value": None,
+                    "filters": None,
+                    "order": "C",
+                }
+            )
+        )
+        (d / ".zattrs").write_text(json.dumps({"_ARRAY_DIMENSIONS": [name], "units": units}))
+        (d / "0").write_bytes(struct.pack(f"<{len(values)}d", *values))
+
+    write_1d("time", [0.0, 1.0], "hours since 2025-01-01")
+    write_1d("lat", [52.0, 51.0], "degrees_north")
+    write_1d("lon", [1.0, 2.0], "degrees_east")
+    v = store / "dem"
+    v.mkdir()
+    (v / ".zarray").write_text(
+        json.dumps(
+            {
+                "zarr_format": 2,
+                "shape": [2, 2, 2],
+                "chunks": [1, 2, 2],
+                "dtype": "<i2",
+                "compressor": None,
+                "fill_value": None,
+                "filters": None,
+                "order": "C",
+            }
+        )
+    )
+    (v / ".zattrs").write_text(
+        json.dumps({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m"})
+    )
+    (v / "0.0.0").write_bytes(struct.pack("<4h", 10, 20, 30, 40))
+    (v / "1.0.0").write_bytes(struct.pack("<4h", 15, 25, 35, 45))
+
+    out = tmp_path / "pyramid"
+    with pytest.raises(ValueError, match="variables must not be empty"):
+        dggs_stream.write_zarr_pyramid(store, out, 3, variables=[])
+    with pytest.raises(RuntimeError, match="rollup"):
+        dggs_stream.write_zarr_pyramid(store, out, 3, rollup="")
+
+    levels = dggs_stream.write_zarr_pyramid(store, out, 4, min_level=3, variables=["dem"])
+    assert set(levels) == {3, 4}
+    assert all(p.is_dir() for p in levels.values())

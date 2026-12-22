@@ -69,6 +69,8 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
     open_and_scan_options(&parse_options(json)?)
 }
 
+const KNOWN_PYRAMID_OPTIONS: &[&str] = &["min_level", "max_level", "variables", "chunks", "dtype"];
+
 /// Options of a pyramid: its own under `pyramid`, and those of its scans.
 fn parse_pyramid_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrPyramidConfig)> {
     let mut val = parse_options(json)?;
@@ -76,21 +78,41 @@ fn parse_pyramid_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrPyr
         .as_object_mut()
         .and_then(|obj| obj.remove("pyramid"))
         .ok_or_else(|| invalid("options must hold a 'pyramid' object"))?;
+    let own_obj = own
+        .as_object()
+        .ok_or_else(|| invalid("'pyramid' must be a JSON object"))?;
+    if let Some(bad) = own_obj
+        .keys()
+        .find(|k| !KNOWN_PYRAMID_OPTIONS.contains(&k.as_str()))
+    {
+        return Err(invalid(format!("unknown pyramid option '{bad}'")));
+    }
     let (open_opts, scan) = open_and_scan_options(&val)?;
     let level = |key: &str| {
-        own[key]
-            .as_u64()
+        own_obj
+            .get(key)
+            .and_then(Value::as_u64)
             .and_then(|v| u8::try_from(v).ok())
             .ok_or_else(|| invalid(format!("{key} must be a small non-negative integer")))
     };
     let mut cfg = ZarrPyramidConfig::new(level("max_level")?);
     cfg.min_level = level("min_level")?;
     cfg.scan = scan;
-    cfg.variables = serde_json::from_value(own["variables"].clone())
-        .map_err(|_| invalid("variables must be a list of names"))?;
-    cfg.chunks = serde_json::from_value(own["chunks"].clone())
+    cfg.variables = serde_json::from_value(
+        own_obj
+            .get("variables")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .map_err(|_| invalid("variables must be a list of names"))?;
+    cfg.chunks = serde_json::from_value(own_obj.get("chunks").cloned().unwrap_or(Value::Null))
         .map_err(|_| invalid("chunks must be (time steps, cells)"))?;
-    cfg.dtype = PyramidDtype::parse(own["dtype"].as_str().unwrap_or_default())?;
+    cfg.dtype = PyramidDtype::parse(
+        own_obj
+            .get("dtype")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
     Ok((open_opts, cfg))
 }
 
@@ -176,7 +198,7 @@ fn open_and_scan_options(val: &Value) -> Result<(ZarrOpenOptions, ZarrScanConfig
     };
 
     let mut cfg = ZarrScanConfig::default();
-    if let Some(names) = obj.get("statistics") {
+    if let Some(names) = obj.get("statistics").filter(|v| !v.is_null()) {
         cfg.statistics = Some(
             serde_json::from_value(names.clone())
                 .map_err(|_| invalid("statistics must be a list of names"))?,

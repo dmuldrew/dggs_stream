@@ -240,17 +240,23 @@ impl<'a> FlatInput<'a> {
                 rows.len() * width as usize,
             ));
         }
-        let (bounds, stride, samples, nd) =
-            window.single_native_chunk_for(0, width, rows.start, rows.end)?;
-        if stride != width as usize {
-            return None;
+        if let Some((bounds, stride, samples, nd)) =
+            window.single_native_chunk_for(0, width, rows.start, rows.end)
+        {
+            if stride == width as usize {
+                let start = (rows.start - bounds.row_offset) as usize * stride;
+                return match samples {
+                    BorrowedSamples::F32(v) => {
+                        Some(Self::F32(&v[start..], f32::from_nodata_f64(nd)))
+                    }
+                    BorrowedSamples::F64(v) => {
+                        Some(Self::F64(&v[start..], f64::from_nodata_f64(nd)))
+                    }
+                    _ => None,
+                };
+            }
         }
-        let start = (rows.start - bounds.row_offset) as usize * stride;
-        match samples {
-            BorrowedSamples::F32(v) => Some(Self::F32(&v[start..], f32::from_nodata_f64(nd))),
-            BorrowedSamples::F64(v) => Some(Self::F64(&v[start..], f64::from_nodata_f64(nd))),
-            _ => None,
-        }
+        window.dense_planes().map(|v| Self::F64(v, None))
     }
 
     pub(super) fn apply<A: TransferAccumulator>(
@@ -264,6 +270,7 @@ impl<'a> FlatInput<'a> {
             Self::F32(v, nd) => flat_native(&mut acc, runs, v, *nd, skip_variance)?,
             Self::F64(v, nd) => flat_native(&mut acc, runs, v, *nd, skip_variance)?,
             Self::Bands(values, plane_len) => {
+                debug_assert!(!A::NEEDS_COVER);
                 // Space-major Zarr places each time step in a separate plane.
                 // Preserve each band's sample order, including SIMD unit runs.
                 for run in runs {

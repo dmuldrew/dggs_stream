@@ -206,6 +206,11 @@ impl ArrayWriter {
         bytes: impl Fn(usize) -> [u8; N] + Sync,
     ) -> Result<()> {
         let size = self.chunk[0].get() as usize;
+        debug_assert_eq!(
+            len % size,
+            0,
+            "1D coordinate chunk size must divide array length"
+        );
         (0..len.div_ceil(size)).into_par_iter().try_for_each(|k| {
             let mut chunk = Vec::with_capacity(size * N);
             for i in k * size..((k + 1) * size).min(len) {
@@ -213,6 +218,35 @@ impl ArrayWriter {
             }
             chunk.resize(size * N, 0);
             self.write(&[k], chunk)
+        })
+    }
+
+    /// Write paired 1D coordinate arrays (latitude and longitude) in a single parallel pass.
+    fn write_lat_lon_1d(
+        lat: &Self,
+        lon: &Self,
+        len: usize,
+        center: impl Fn(usize) -> (f64, f64) + Sync,
+    ) -> Result<()> {
+        let size = lat.chunk[0].get() as usize;
+        debug_assert_eq!(size, lon.chunk[0].get() as usize);
+        debug_assert_eq!(
+            len % size,
+            0,
+            "1D coordinate chunk size must divide array length"
+        );
+        (0..len.div_ceil(size)).into_par_iter().try_for_each(|k| {
+            let mut lat_chunk = Vec::with_capacity(size * 8);
+            let mut lon_chunk = Vec::with_capacity(size * 8);
+            for i in k * size..((k + 1) * size).min(len) {
+                let (la, lo) = center(i);
+                lat_chunk.extend_from_slice(&la.to_le_bytes());
+                lon_chunk.extend_from_slice(&lo.to_le_bytes());
+            }
+            lat_chunk.resize(size * 8, 0);
+            lon_chunk.resize(size * 8, 0);
+            lat.write(&[k], lat_chunk)?;
+            lon.write(&[k], lon_chunk)
         })
     }
 }
@@ -310,6 +344,11 @@ impl ZarrPyramidWriter {
         if config.scan.time_agg.is_fold() || config.scan.ground_area {
             return Err(invalid(
                 "a pyramid keeps every time step: time_agg and ground_area do not apply",
+            ));
+        }
+        if config.scan.kind == crate::kind::KindSpec::Categorical {
+            return Err(invalid(
+                "a pyramid holds continuous statistics, not categorical classes",
             ));
         }
         refuse_existing(output)?;
@@ -481,6 +520,7 @@ impl ZarrPyramidWriter {
             [cube.axes.y_axis, cube.axes.x_axis].map(|axis| cube.array.chunks[axis]),
         );
         let mut cfg = self.cfg.scan.clone();
+        cfg.kind = crate::kind::KindSpec::Continuous;
         cfg.statistics = Some(self.statistics.clone());
         cfg.res_spec = None;
         cfg.raster.grid = GridKind::Healpix;
@@ -579,18 +619,17 @@ impl ZarrPyramidWriter {
                 .center_lat_lng(healpix_encode(depth, i as u64))
                 .unwrap_or((f64::NAN, f64::NAN))
         };
-        coordinate(
+        let lat_writer = coordinate(
             LATITUDE,
             "<f8",
             json!({"_ARRAY_DIMENSIONS": [CELL], "standard_name": "latitude", "units": "degrees_north"}),
-        )?
-        .write_1d(cells, |i| center(i).0.to_le_bytes())?;
-        coordinate(
+        )?;
+        let lon_writer = coordinate(
             LONGITUDE,
             "<f8",
             json!({"_ARRAY_DIMENSIONS": [CELL], "standard_name": "longitude", "units": "degrees_east"}),
-        )?
-        .write_1d(cells, |i| center(i).1.to_le_bytes())?;
+        )?;
+        ArrayWriter::write_lat_lon_1d(&lat_writer, &lon_writer, cells, center)?;
         let crs = attributes(json!({
             "_ARRAY_DIMENSIONS": [], "grid_mapping_name": "healpix", "healpix_nside": nside,
             "healpix_level": depth, "healpix_order": "nested",
@@ -735,7 +774,9 @@ fn make_listable(dir: &Path) -> Result<()> {
 fn refuse_existing(output: &Path) -> Result<()> {
     let taken = match fs::read_dir(output) {
         Ok(mut entries) => entries.next().is_some(),
-        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => true,
+        Err(err) => return Err(err.into()),
     };
     if taken {
         return Err(invalid(format!(
@@ -1135,5 +1176,74 @@ mod tests {
             }
         }
         assert_eq!(default_chunks(760_392, 196_608), (85, 16_384));
+    }
+
+    #[test]
+    fn pyramid_accepts_unscaled_int16_and_refuses_categorical() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("int_cube.zarr");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join(".zgroup"), r#"{"zarr_format":2}"#).unwrap();
+        let (steps, ny, nx) = (4usize, 4usize, 4usize);
+        let f64_bytes = |v: Vec<f64>| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+        let axis = |name: &str, units: &str, vals: Vec<f64>| {
+            let n = vals.len();
+            array(
+                &source,
+                name,
+                "<f8",
+                &[n],
+                &[n],
+                json!({"_ARRAY_DIMENSIONS": [name], "units": units}),
+            );
+            fs::write(source.join(name).join("0"), f64_bytes(vals)).unwrap();
+        };
+        axis("time", "hours since 2025-01-01", vec![0.0, 1.0, 2.0, 3.0]);
+        axis("lat", "degrees_north", vec![52.0, 51.0, 50.0, 49.0]);
+        axis("lon", "degrees_east", vec![0.0, 1.0, 2.0, 3.0]);
+        array(
+            &source,
+            "dem",
+            "<i2",
+            &[steps, ny, nx],
+            &[2, ny, nx],
+            json!({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m"}),
+        );
+        for tc in 0..2 {
+            let bytes: Vec<u8> = (0..2 * ny * nx)
+                .flat_map(|i| ((tc * 100 + i) as i16).to_le_bytes())
+                .collect();
+            fs::write(source.join("dem").join(format!("{tc}.0.0")), bytes).unwrap();
+        }
+
+        let mut cfg = ZarrPyramidConfig::new(4);
+        cfg.min_level = 3;
+        cfg.variables = vec!["dem".into()];
+        cfg.scan.kind = crate::kind::KindSpec::Categorical;
+        let out_cat = dir.path().join("cat");
+        let err = write(&source, &out_cat, &cfg).unwrap_err().to_string();
+        assert!(err.contains("categorical"), "{err}");
+
+        cfg.scan.kind = crate::kind::KindSpec::Auto;
+        cfg.scan.raster.aggregation_workers = Some(1);
+        let out_seq = dir.path().join("seq");
+        write(&source, &out_seq, &cfg).unwrap();
+
+        cfg.scan.raster.aggregation_workers = Some(2);
+        let out_par = dir.path().join("par");
+        write(&source, &out_par, &cfg).unwrap();
+
+        for level in 3..=4 {
+            let (s1, v1) = read(&out_seq, level, "dem");
+            let (s2, v2) = read(&out_par, level, "dem");
+            assert_eq!(s1, s2);
+            for (a, b) in v1.iter().zip(&v2) {
+                assert!(
+                    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits(),
+                    "level {level}: {a} vs {b}"
+                );
+            }
+            assert!(v1.iter().any(|x| x.is_finite()));
+        }
     }
 }

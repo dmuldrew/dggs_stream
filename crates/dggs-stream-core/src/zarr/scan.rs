@@ -239,6 +239,7 @@ struct CacheState {
 
 /// Thread-safe bounded FIFO chunk cache with single-flight deduplication per Zarr chunk/subchunk.
 struct DecodedZarrChunkCache {
+    capacity: usize,
     array: ZarrArrayMeta,
     shard_cache: Option<ArrayShardedReadableExtCache>,
     counter: Arc<ZarrChunkCounter>,
@@ -252,19 +253,25 @@ impl DecodedZarrChunkCache {
         counter: Arc<ZarrChunkCounter>,
         capacity: usize,
     ) -> Self {
+        let capacity = capacity.max(1);
         let shard_cache = array
             .is_sharded
             .then(|| ArrayShardedReadableExtCache::new(array.handle.as_ref()));
         Self {
+            capacity,
             array,
             shard_cache,
             counter,
             state: Mutex::new(CacheState {
-                capacity: capacity.max(1),
+                capacity,
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             }),
         }
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
     }
 
     fn get_chunk(&self, coords: &[usize]) -> Result<Option<DecodedChunk>> {
@@ -1106,9 +1113,15 @@ impl StepScan<'_> {
         Ok(done)
     }
 
-    fn collect(&self, t_idx: usize, batch_size: usize, capacity: usize) -> StepRows {
+    fn collect(
+        &self,
+        t_idx: usize,
+        batch_size: usize,
+        capacity: usize,
+        shared_cache: Option<&Arc<DecodedZarrChunkCache>>,
+    ) -> StepRows {
         let mut rows = Vec::with_capacity(capacity);
-        let result = self.open(t_idx, None).and_then(|mut reader| {
+        let result = self.open(t_idx, shared_cache).and_then(|mut reader| {
             while !self.read(&mut reader, t_idx, batch_size, &mut rows)? {}
             Ok(())
         });
@@ -1119,24 +1132,26 @@ impl StepScan<'_> {
         }
     }
 
-    /// Workers for scanning steps in parallel. Center assignment stays sequential: it
-    /// already spreads one step over the workers, within an aggregation budget per scan.
-    fn parallelism(&self) -> Result<Option<OverlapParallelism>> {
-        if matches!(self.resolved_mode, TransferMode::AssignCenters) {
-            return Ok(None);
-        }
-        let workers = OverlapParallelism::from_workers(self.raster_cfg.aggregation_workers)?;
-        Ok((workers.can_run_parallel() && workers.num_threads() > 1).then_some(workers))
-    }
-
     /// Steps that may run at once when the largest step so far held `row_bytes` of rows.
-    fn steps_within_budget(&self, row_bytes: usize) -> usize {
+    fn steps_within_budget(
+        &self,
+        row_bytes: usize,
+        shared_cache: Option<&DecodedZarrChunkCache>,
+    ) -> usize {
         let array = &self.cube.array;
+        // Count only spatial axes so fixed axes pinned via `sel` do not inflate the budget.
+        let slice_chunks = [self.cube.axes.y_axis, self.cube.axes.x_axis]
+            .into_iter()
+            .map(|axis| array.shape[axis].div_ceil(array.chunks[axis].max(1)))
+            .product::<usize>();
+        if let Some(cache) = shared_cache {
+            let shared_bytes = cache
+                .capacity()
+                .min(slice_chunks.saturating_mul(2))
+                .saturating_mul(array.chunk_raw_byte_len());
+            return PARALLEL_STEP_BYTES.saturating_sub(shared_bytes) / row_bytes.max(1);
+        }
         // One step decodes at most its slice, and keeps at most its chunk cache.
-        let slice_chunks: usize = (0..array.shape.len())
-            .filter(|&axis| Some(axis) != self.cube.axes.time_axis)
-            .map(|axis| (array.shape[axis]).div_ceil(array.chunks[axis].max(1)))
-            .product();
         let decoded = slice_chunks
             .min(default_cache_cap(self.raster_cfg, array))
             .saturating_mul(array.chunk_raw_byte_len());
@@ -1150,6 +1165,7 @@ enum ScanDriver {
     DirectGroundArea(Box<GroundAreaBatchReader>),
     LongTimeMajor {
         shared_cache: Option<Arc<DecodedZarrChunkCache>>,
+        parallelism: Option<OverlapParallelism>,
         step_cursor: usize,
         active_cont: Option<StepRun>,
         active_area: Option<GroundAreaBatchReader>,
@@ -1195,6 +1211,7 @@ pub fn scan_zarr(
 /// Streaming [`Iterator<Item = Result<RecordBatch>>`] producing DGGS cells from a Zarr cube.
 pub struct ZarrBatchReader {
     statistics: Vec<Statistic>,
+    include_hex: bool,
     cube: Arc<ZarrCubeMetadata>,
     cfg: ZarrScanConfig,
     raster_cfg: MultiResolutionConfig,
@@ -1482,6 +1499,7 @@ impl ZarrBatchReader {
 
             return Ok(Self {
                 statistics,
+                include_hex: true,
                 cube,
                 cfg: config.clone(),
                 raster_cfg,
@@ -1536,6 +1554,7 @@ impl ZarrBatchReader {
             space_major_time_chunks(&raster_cfg, &cube.array),
         );
 
+        let include_hex = !step_by_step;
         let (schema, driver) = match config.time_agg {
             TimeAgg::None => {
                 let mut s = long_continuous_schema(
@@ -1556,11 +1575,15 @@ impl ZarrBatchReader {
                             .zip(names)
                             .map(|(stat, name)| stat.field(name, &policy)),
                     );
-                    s.fields.push(ColumnField::new(
-                        raster_cfg.grid.hex_column_name(),
-                        ArrowDataType::Utf8,
-                        false,
-                    ));
+                    if include_hex {
+                        s.fields.push(ColumnField::new(
+                            raster_cfg.grid.hex_column_name(),
+                            ArrowDataType::Utf8,
+                            false,
+                        ));
+                    }
+                } else if !include_hex {
+                    s.fields.pop();
                 }
                 let s = Arc::new(s);
                 let drv = if can_multiband_space_major {
@@ -1573,6 +1596,15 @@ impl ZarrBatchReader {
                         pending_cont: VecDeque::new(),
                     }
                 } else {
+                    let parallelism = if !matches!(resolved_mode, TransferMode::AssignCenters)
+                        && !config.ground_area
+                    {
+                        let workers =
+                            OverlapParallelism::from_workers(raster_cfg.aggregation_workers)?;
+                        (workers.num_threads() > 1).then_some(workers)
+                    } else {
+                        None
+                    };
                     ScanDriver::LongTimeMajor {
                         shared_cache: (traversal_used == ZarrTraversal::SpaceMajor).then(|| {
                             Arc::new(DecodedZarrChunkCache::new(
@@ -1582,6 +1614,7 @@ impl ZarrBatchReader {
                                 default_cache_cap(&raster_cfg, &cube.array),
                             ))
                         }),
+                        parallelism,
                         step_cursor: 0,
                         active_cont: None,
                         active_area: None,
@@ -1636,6 +1669,7 @@ impl ZarrBatchReader {
 
         Ok(Self {
             statistics,
+            include_hex,
             cube,
             cfg: config.clone(),
             raster_cfg,
@@ -1879,6 +1913,7 @@ impl ZarrBatchReader {
     /// One batch of the rows of `rows`, slice after slice.
     fn build_long_cont_batch(
         statistics: &[Statistic],
+        include_hex: bool,
         schema: &Arc<ColumnSchema>,
         policy: &OutputPolicy,
         axis: &TimeAxis,
@@ -1899,7 +1934,9 @@ impl ZarrBatchReader {
                 Self::time_column(axis, rows().map(|r| r.time)),
             ];
             columns.extend(statistics.iter().map(|stat| stat.column(n, rows(), policy)));
-            columns.push(ColumnArray::CellHex(rows().map(|r| r.cell).collect()));
+            if include_hex {
+                columns.push(ColumnArray::CellHex(rows().map(|r| r.cell).collect()));
+            }
             return RecordBatch::try_new(Arc::clone(schema), columns);
         }
         let mut cell_ids = Vec::with_capacity(n);
@@ -1941,9 +1978,10 @@ impl ZarrBatchReader {
         }
         let null_opt = |valid: Vec<bool>| valid.iter().any(|&v| !v).then_some(valid);
 
-        let columns = vec![
+        let hex_cells = include_hex.then(|| cell_ids.clone());
+        let mut columns = vec![
             ColumnArray::UInt64 {
-                values: cell_ids.clone(),
+                values: cell_ids,
                 validity: None,
             },
             ColumnArray::UInt8 {
@@ -1975,8 +2013,10 @@ impl ZarrBatchReader {
                 values: maxs,
                 validity: null_opt(max_valid),
             },
-            ColumnArray::CellHex(cell_ids),
         ];
+        if let Some(hex_cells) = hex_cells {
+            columns.push(ColumnArray::CellHex(hex_cells));
+        }
         RecordBatch::try_new(Arc::clone(schema), columns)
     }
 
@@ -2049,6 +2089,7 @@ impl ZarrBatchReader {
         match &mut self.driver {
             ScanDriver::LongTimeMajor {
                 shared_cache,
+                parallelism,
                 step_cursor,
                 active_cont,
                 active_area,
@@ -2112,6 +2153,7 @@ impl ZarrBatchReader {
                         let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
                         return Ok(Some(Self::build_long_cont_batch(
                             &self.statistics,
+                            self.include_hex,
                             &self.schema,
                             &self.policy,
                             axis,
@@ -2139,6 +2181,7 @@ impl ZarrBatchReader {
                             let out: Vec<LongContRow> = pending_cont.drain(..).collect();
                             return Ok(Some(Self::build_long_cont_batch(
                                 &self.statistics,
+                                self.include_hex,
                                 &self.schema,
                                 &self.policy,
                                 axis,
@@ -2147,21 +2190,31 @@ impl ZarrBatchReader {
                         }
                         // The first step runs alone: it fills the overlap cache, streams
                         // the first rows early and shows how large a step's output is.
-                        // A shared chunk cache is sized for one step at a time.
                         let left = &self.time_indices[*step_cursor..];
-                        if *step_cursor > 0 && left.len() > 1 && shared_cache.is_none() {
-                            if let Some(workers) = scan.parallelism()? {
-                                let n = workers
-                                    .num_threads()
-                                    .min(left.len())
-                                    .min(scan.steps_within_budget(*largest_step));
+                        if *step_cursor > 0 && left.len() > 1 {
+                            if let Some(workers) =
+                                parallelism.as_ref().filter(|w| w.can_run_parallel())
+                            {
+                                let n = workers.num_threads().min(left.len()).min(
+                                    scan.steps_within_budget(
+                                        *largest_step,
+                                        shared_cache.as_deref(),
+                                    ),
+                                );
                                 if n > 1 {
                                     let capacity = *largest_step / (2 * size_of::<LongContRow>());
                                     let steps = workers.install(|| {
                                         left[..n]
                                             .par_iter()
                                             .with_max_len(1)
-                                            .map(|&t| scan.collect(t, batch_size, capacity))
+                                            .map(|&t| {
+                                                scan.collect(
+                                                    t,
+                                                    batch_size,
+                                                    capacity,
+                                                    shared_cache.as_ref(),
+                                                )
+                                            })
                                             .collect::<Vec<_>>()
                                     });
                                     *step_cursor += n;
@@ -2183,6 +2236,7 @@ impl ZarrBatchReader {
                                             .map(|rows| {
                                                 Self::build_long_cont_batch(
                                                     &self.statistics,
+                                                    self.include_hex,
                                                     &self.schema,
                                                     &self.policy,
                                                     axis,
@@ -2231,6 +2285,7 @@ impl ZarrBatchReader {
                     let out: Vec<LongContRow> = pending_cont.drain(..batch_size).collect();
                     return Ok(Some(Self::build_long_cont_batch(
                         &self.statistics,
+                        self.include_hex,
                         &self.schema,
                         &self.policy,
                         axis,
@@ -2245,6 +2300,7 @@ impl ZarrBatchReader {
                         let out: Vec<LongContRow> = pending_cont.drain(..).collect();
                         return Ok(Some(Self::build_long_cont_batch(
                             &self.statistics,
+                            self.include_hex,
                             &self.schema,
                             &self.policy,
                             axis,
@@ -2961,6 +3017,214 @@ mod tests {
                 "{traversal:?} {names}"
             );
         }
+    }
+
+    #[test]
+    fn basic_min_max_matches_full_overlay_for_unscaled_and_scaled_cubes() {
+        let lats: Vec<_> = (0..12).map(|i| 52. - f64::from(i)).collect();
+        let lons: Vec<_> = (0..24).map(f64::from).collect();
+        let data: Vec<_> = (0..3 * 12 * 24)
+            .map(|i| {
+                if i % 13 == 0 {
+                    -999.
+                } else {
+                    (i % 71) as f32 * 0.5 - 10.0
+                }
+            })
+            .collect();
+        let mut cfg = ZarrScanConfig {
+            raster: MultiResolutionConfig::single(5),
+            res_spec: None,
+            traversal: ZarrTraversal::TimeMajor,
+            statistics: Some(vec!["mean".into(), "min".into(), "max".into()]),
+            ..Default::default()
+        };
+        cfg.raster.grid = GridKind::Healpix;
+        cfg.raster.transfer = TransferMode::OVERLAY;
+
+        for scaled in [false, true] {
+            let dir = TempDir::new().unwrap();
+            build_v2_cube(
+                dir.path(),
+                &[0., 1., 2.],
+                &lats,
+                &lons,
+                [1, 12, 24],
+                &data,
+                Some(-999.),
+                None,
+            );
+            if scaled {
+                let zattrs_path = dir.path().join("t2m/.zattrs");
+                let mut attrs: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&zattrs_path).unwrap()).unwrap();
+                attrs["scale_factor"] = serde_json::json!(0.5);
+                attrs["add_offset"] = serde_json::json!(250.0);
+                fs::write(&zattrs_path, serde_json::to_vec(&attrs).unwrap()).unwrap();
+            }
+            let run = |reference: bool| {
+                let mut cache = crate::transfer::OverlapCache::new(1 << 24);
+                cache.force_span_replay = reference;
+                let cache = Arc::new(cache);
+                let mut c = cfg.clone();
+                c.raster.overlap_cache = Some(Arc::clone(&cache));
+                let batches = scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &c)
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap();
+                assert!(!batches.is_empty());
+                if !scaled {
+                    assert_eq!(cache.flat_blocks.load(Ordering::Relaxed) > 0, !reference);
+                }
+                batches
+            };
+            let basic = run(false);
+            assert_eq!(basic, run(true), "scaled={scaled}");
+
+            // Verify mean/min/max match the full legacy schema.
+            let mut full_cfg = cfg.clone();
+            full_cfg.statistics = None;
+            let full = scan_zarr(
+                dir.path().to_str().unwrap(),
+                &ZarrOpenOptions::new(),
+                &full_cfg,
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+            assert_eq!(basic.len(), full.len());
+            for (got, expected) in basic.iter().zip(&full) {
+                for name in ["mean", "min", "max"] {
+                    assert_eq!(
+                        got.column_by_name(name).unwrap(),
+                        expected.column_by_name(name).unwrap(),
+                        "scaled={scaled} {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_time_parallel_steps_match_sequential_and_ignore_fixed_axes_in_budget() {
+        let dir = TempDir::new().unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let lats = [52.0, 51.0, 50.0, 49.0, 48.0];
+        let lons = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let data: Vec<f32> = (0..times.len() * lats.len() * lons.len())
+            .map(|i| {
+                if i % 11 == 0 {
+                    -999.0
+                } else {
+                    280.0 + (i * 5 % 29) as f32 * 0.25
+                }
+            })
+            .collect();
+        // chunk_t = 2 forces Traversal::Auto -> SpaceMajor, falling back to LongTimeMajor
+        // with shared_cache for coverage and equal-area rollup.
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            [2, 3, 4],
+            &data,
+            Some(-999.0),
+            None,
+        );
+        let path = dir.path().to_str().unwrap();
+        for (levels, rollup, stats) in [
+            (vec![4, 6], Rollup::EqualArea, vec!["mean", "coverage"]),
+            (vec![6], Rollup::Off, vec!["mean", "coverage"]),
+        ] {
+            let run = |workers: usize| {
+                let mut cfg = ZarrScanConfig {
+                    raster: MultiResolutionConfig::new(levels.clone()).with_grid(GridKind::Healpix),
+                    res_spec: None,
+                    rollup,
+                    statistics: Some(stats.iter().map(|s| s.to_string()).collect()),
+                    batch_size: 29,
+                    ..Default::default()
+                };
+                cfg.raster.transfer = TransferMode::OVERLAY;
+                cfg.raster.aggregation_workers = Some(workers);
+                scan_zarr(path, &ZarrOpenOptions::new(), &cfg)
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap()
+            };
+            let seq = run(1);
+            let par = run(2);
+            assert!(!seq.is_empty());
+            assert_eq!(par, seq);
+        }
+
+        // Build a 4D cube (time, level=37, lat, lon) and confirm `steps_within_budget`
+        // ignores the fixed `level` axis when selected via `sel`.
+        let dir4 = TempDir::new().unwrap();
+        fs::write(dir4.path().join(".zgroup"), r#"{"zarr_format":2}"#).unwrap();
+        let make_1d = |name: &str, vals: &[f64], units: &str| {
+            let p = dir4.path().join(name);
+            fs::create_dir(&p).unwrap();
+            let meta = serde_json::json!({
+                "zarr_format": 2, "shape": [vals.len()], "chunks": [vals.len()],
+                "dtype": "<f8", "compressor": null, "fill_value": null,
+                "filters": null, "order": "C"
+            });
+            fs::write(p.join(".zarray"), meta.to_string()).unwrap();
+            fs::write(
+                p.join(".zattrs"),
+                serde_json::json!({"_ARRAY_DIMENSIONS": [name], "units": units}).to_string(),
+            )
+            .unwrap();
+            let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+            fs::write(p.join("0"), bytes).unwrap();
+        };
+        make_1d("time", &[0.0, 1.0], "hours since 2025-01-01");
+        let levs: Vec<f64> = (0..37).map(f64::from).collect();
+        make_1d("level", &levs, "hPa");
+        make_1d(
+            "lat",
+            &(0..2048)
+                .map(|i| 50.0 - f64::from(i) * 0.01)
+                .collect::<Vec<_>>(),
+            "degrees_north",
+        );
+        make_1d(
+            "lon",
+            &(0..2048).map(|i| f64::from(i) * 0.01).collect::<Vec<_>>(),
+            "degrees_east",
+        );
+        let var = dir4.path().join("t");
+        fs::create_dir(&var).unwrap();
+        // Each chunk is 16 MB; with 37 level chunks, counting fixed_axes would claim
+        // 37 * 16 MB = 592 MB (> 512 MB budget), forcing steps_within_budget() == 0.
+        let meta = serde_json::json!({
+            "zarr_format": 2, "shape": [2, 37, 2048, 2048], "chunks": [1, 1, 2048, 2048],
+            "dtype": "<f4", "compressor": null, "fill_value": null,
+            "filters": null, "order": "C"
+        });
+        fs::write(var.join(".zarray"), meta.to_string()).unwrap();
+        fs::write(
+            var.join(".zattrs"),
+            serde_json::json!({"_ARRAY_DIMENSIONS": ["time", "level", "lat", "lon"]}).to_string(),
+        )
+        .unwrap();
+        let mut opts = ZarrOpenOptions::new();
+        opts.sel.insert("level".into(), 0);
+        let cube4 = Arc::new(ZarrCubeMetadata::open(dir4.path().to_str().unwrap(), &opts).unwrap());
+        let cfg4 = MultiResolutionConfig::single(5);
+        let scan4 = StepScan {
+            cube: &cube4,
+            raster_cfg: &cfg4,
+            counter: &Arc::new(ZarrChunkCounter::new()),
+            policy: &OutputPolicy::default(),
+            statistics: &[],
+            resolved_mode: TransferMode::OVERLAY,
+            rolled: &[],
+            rollup: Rollup::Off,
+        };
+        assert!(scan4.steps_within_budget(1024, None) > 1);
     }
 
     #[test]

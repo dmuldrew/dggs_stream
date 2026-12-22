@@ -234,6 +234,14 @@ def zarr_info(
         lib.dggs_stream_py_free_string(ptr)
 
 
+def _encode_rollup(rollup: Union[bool, str, None]) -> Optional[str]:
+    if rollup is False or rollup is None:
+        return None
+    if rollup is True:
+        return "pixels"
+    return rollup
+
+
 def scan_zarr(
     path: Union[str, os.PathLike[str]],
     resolutions: Union[int, str, Sequence[int]] = "auto",
@@ -309,7 +317,7 @@ def scan_zarr(
         "bbox": list(bbox) if bbox is not None and not isinstance(bbox, str) else bbox,
         "scale_offset": bool(scale_offset),
         "statistics": list(statistics) if statistics is not None else None,
-        "rollup": "pixels" if rollup is True else rollup or None,
+        "rollup": _encode_rollup(rollup),
         "time_agg": time_agg,
         "time_slice": list(time_slice) if time_slice is not None else None,
         "traversal": traversal,
@@ -375,7 +383,14 @@ def write_zarr_pyramid(
         )
     if isinstance(statistics, str):
         raise TypeError("statistics must be a sequence of names")
-    names = [variables] if isinstance(variables, str) else list(variables or [])
+    if variables is None:
+        names = []
+    elif isinstance(variables, str):
+        names = [variables]
+    else:
+        names = list(variables)
+        if not names:
+            raise ValueError("variables must not be empty")
     opts: Dict[str, Any] = {
         "x_dim": x_dim,
         "y_dim": y_dim,
@@ -385,7 +400,7 @@ def write_zarr_pyramid(
         "nodata": nodata,
         "bbox": list(bbox) if bbox is not None and not isinstance(bbox, str) else bbox,
         "statistics": list(statistics),
-        "rollup": "pixels" if rollup is True else rollup or None,
+        "rollup": _encode_rollup(rollup),
         "time_slice": list(time_slice) if time_slice is not None else None,
     }
     clean = {k: v for k, v in opts.items() if v is not None}
@@ -409,12 +424,14 @@ def write_zarr_pyramid(
     try:
         done, total, seen = ctypes.c_uint64(0), ctypes.c_uint64(0), -1
         complete = 0
-        while not complete:
+        while complete == 0:
             err = ctypes.c_void_p(0)
             complete = lib.dggs_stream_py_zarr_pyramid_advance(
                 handle, ctypes.byref(done), ctypes.byref(total), ctypes.byref(err)
             )
             _raise_if_err(err)
+            if complete not in (0, 1):
+                raise RuntimeError("write_zarr_pyramid failed")
             if progress is not None and done.value != seen:
                 seen = done.value
                 progress(done.value, total.value)

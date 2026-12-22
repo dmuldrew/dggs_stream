@@ -47,8 +47,13 @@ pub(super) enum CellOutcome<A> {
     #[default]
     Failed,
     Pole,
-    /// A pole cell whose pixels an [`OverlapCache`] holds.
+    /// A pole or coarse cell whose pixels an [`OverlapCache`] holds.
     PoleRuns(Vec<OverlapRun>),
+    /// A pole or coarse cell accumulated directly by a worker from cached runs.
+    PoleAccumulated {
+        acc: A,
+        touched: bool,
+    },
     Accumulated {
         start_row: i64,
         end_row: i64,
@@ -1277,7 +1282,23 @@ pub(super) fn accumulate_cell_geometry<A: TransferAccumulator>(
             nodata_fast_path: false,
         },
         CellGeometry::Pole => CellOutcome::Pole,
-        CellGeometry::PoleRuns(runs) => CellOutcome::PoleRuns(runs.to_vec()),
+        CellGeometry::PoleRuns(runs) => {
+            if let Some(acc) = ctx
+                .flat
+                .as_ref()
+                .and_then(|input| input.apply::<A>(runs, ctx.band_count, ctx.skip_variance))
+            {
+                let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
+                if runs.is_empty() || (check_data && !acc.has_samples()) {
+                    return CellOutcome::Skipped {
+                        end_row: i64::from(ctx.tile.reader.metadata.height),
+                        nodata_fast_path: false,
+                    };
+                }
+                return CellOutcome::PoleAccumulated { acc, touched: true };
+            }
+            CellOutcome::PoleRuns(runs.to_vec())
+        }
         CellGeometry::Failed => CellOutcome::Failed,
         CellGeometry::Clip => clip_and_accumulate_cell(cell, ctx, scratch),
     }

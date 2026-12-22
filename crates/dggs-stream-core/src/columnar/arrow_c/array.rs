@@ -353,7 +353,9 @@ impl ArrowArray {
                 offsets.push(0i32);
                 for cell in cells {
                     data.extend_from_slice(fast_hex_u64(cell, &mut [0; 16]));
-                    offsets.push(data.len() as i32);
+                    offsets.push(
+                        i32::try_from(data.len()).expect("Arrow Utf8 buffer exceeds i32::MAX"),
+                    );
                 }
                 // Coarse cells of some grids have short ids; do not hold 16 bytes for each.
                 data.shrink_to_fit();

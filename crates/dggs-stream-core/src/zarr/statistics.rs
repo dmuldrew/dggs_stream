@@ -48,13 +48,16 @@ impl Statistic {
     }
 
     pub(super) fn basic(&self) -> bool {
-        matches!(self, Self::Count | Self::Sum | Self::Mean | Self::Coverage)
+        matches!(
+            self,
+            Self::Count | Self::Sum | Self::Mean | Self::Min | Self::Max | Self::Coverage
+        )
     }
 
     /// Whether merging a cell's children gives its exact value. A pixel split between
     /// children counts once per child in the sample variance, so that one does not.
     pub(super) fn rolls_up(&self) -> bool {
-        self.basic() || matches!(self, Self::Min | Self::Max | Self::Rms)
+        self.basic() || matches!(self, Self::Rms)
     }
 
     /// Whether the statistic keeps its meaning when cells are weighed by area, not pixels.

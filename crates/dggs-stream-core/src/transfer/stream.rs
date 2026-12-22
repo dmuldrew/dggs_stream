@@ -1300,12 +1300,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let mut cell_ends = Vec::new();
         let longitude_bounds = periodic_longitude_bounds(tile);
         let mut failures = 0;
-        // The cell holding each pixel center of the block, built when first needed.
+        // The cell holding each pixel center of `block.cols`, built when first needed.
         let mut pixel_cells: Option<Vec<Option<u64>>> = None;
         let owners_of_block = || {
-            let mut owners = Vec::with_capacity(band_width * block.rows.len());
+            let mut owners = Vec::with_capacity(block.cols.len() * block.rows.len());
             for r in rows.0..rows.1 {
-                for c in 0..width {
+                for c in i64::from(block.cols.start)..i64::from(block.cols.end) {
                     let (x, y) = gt.pixel_to_coord(c as f64 + 0.5, r as f64 + 0.5);
                     owners.push(tile.crs_transformer.transform_point(x, y).ok().and_then(
                         |(lon, lat)| self.grid.cell_at(lat, wrap_lon_180(lon), resolution),
@@ -1492,7 +1492,8 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 && block_bbox.is_none()
                 && histogram_bins.is_none()
                 && self.coverage_filter.is_none()
-                && (band_count > 1 || A::SUPPORTS_TYPED_FAST_PATH))
+                && ((band_count > 1 && !A::NEEDS_COVER)
+                    || (band_count == 1 && A::SUPPORTS_TYPED_FAST_PATH)))
                 .then(|| accumulators::FlatInput::new(window, band_count))
                 .flatten();
             #[cfg(test)]
@@ -1535,7 +1536,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         // Each coarse cell takes the pixels whose centers it holds, as the
                         // serial path below assigns them.
                         let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                        let mut by_cell = owner_runs(owners, band_width);
+                        let mut by_cell = owner_runs(owners, block.cols.clone(), band_width);
                         let mut cells: Vec<u64> = by_cell.keys().copied().collect();
                         cells.sort_unstable();
                         let rows = cells
@@ -1556,21 +1557,17 @@ impl<A: TransferAccumulator> TransferStream<A> {
                         return overlaps;
                     }
                     let mut overlaps = self.block_overlaps(std::mem::take(&mut cells), &ctx);
-                    // A pole cell holds the pixel centers it contains.
+                    // A pole cell holds the pixel centers it contains, grouped in one pass.
+                    let mut pole_runs: Option<HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher>> =
+                        None;
                     for (&cell, geometry) in overlaps.cells.iter().zip(&mut overlaps.geometry) {
                         if matches!(geometry, overlap_cache::CellGeometry::Pole) {
-                            let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                            let runs = owners
-                                .iter()
-                                .enumerate()
-                                .filter(|&(_, owner)| *owner == Some(cell))
-                                .map(|(pixel, _)| OverlapRun {
-                                    pixel: pixel as u32,
-                                    len: 1,
-                                    area: 1.0,
-                                })
-                                .collect();
-                            *geometry = overlap_cache::CellGeometry::PoleRuns(runs);
+                            let by_cell = pole_runs.get_or_insert_with(|| {
+                                let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                                owner_runs(owners, block.cols.clone(), band_width)
+                            });
+                            let runs = by_cell.remove(&cell).unwrap_or_default();
+                            *geometry = overlap_cache::CellGeometry::PoleRuns(runs.into());
                         }
                     }
                     let overlaps = Arc::new(overlaps);
@@ -1610,6 +1607,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
             let filters = self.filters;
             let mut cov_map = self.coverage_filter.as_mut().map(|f| &mut f.cells[res_idx]);
             let mut skipped = 0u64;
+            let mut held_pole_runs: Option<HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher>> = None;
             let mut apply_outcome = |cell: u64, outcome: CellOutcome<A>| -> Result<()> {
                 match outcome {
                     CellOutcome::Skipped {
@@ -1627,21 +1625,48 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     }
                     CellOutcome::Failed => failures += 1,
                     CellOutcome::Invalid(err) => return Err(err),
+                    CellOutcome::PoleAccumulated { acc, touched } => {
+                        let end_row = i64::from(tile.reader.metadata.height);
+                        let last_tile = if several_tiles {
+                            last_overlapping_tile(&mosaic, grid, cell, block.tile)
+                        } else {
+                            block.tile
+                        };
+                        match pending_map.entry(cell) {
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                let here = block.tile == last_tile;
+                                slot.insert(Pending {
+                                    acc,
+                                    touched,
+                                    end_row: here.then_some(end_row),
+                                    cols: None,
+                                    last_tile,
+                                });
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                let pending = slot.get_mut();
+                                pending.acc.merge_from(&acc);
+                                pending.acc.check_finite()?;
+                                pending.touched |= touched;
+                                pending.cols = None;
+                                if block.tile == pending.last_tile {
+                                    pending.end_row = Some(end_row);
+                                }
+                            }
+                        }
+                    }
                     outcome @ (CellOutcome::Pole | CellOutcome::PoleRuns(_)) => {
                         let before = overlaps.len();
                         let end_row = i64::from(tile.reader.metadata.height);
                         if let CellOutcome::PoleRuns(runs) = outcome {
                             overlaps.extend(runs);
                         } else {
-                            let owners = pixel_cells.get_or_insert_with(&owners_of_block);
-                            for (pixel, owner) in owners.iter().enumerate() {
-                                if *owner == Some(cell) {
-                                    overlaps.push(OverlapRun {
-                                        pixel: pixel as u32,
-                                        len: 1,
-                                        area: 1.0,
-                                    });
-                                }
+                            let by_cell = held_pole_runs.get_or_insert_with(|| {
+                                let owners = pixel_cells.get_or_insert_with(&owners_of_block);
+                                owner_runs(owners, block.cols.clone(), band_width)
+                            });
+                            if let Some(runs) = by_cell.remove(&cell) {
+                                overlaps.extend(runs);
                             }
                         }
                         if overlaps.len() > before || pending_map.contains_key(&cell) {
@@ -1892,7 +1917,11 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 // takes the pixels whose centers it holds.
                 end_row = i64::from(tile.reader.metadata.height);
                 let held = held_runs.get_or_insert_with(|| {
-                    owner_runs(pixel_cells.get_or_insert_with(&owners_of_block), band_width)
+                    owner_runs(
+                        pixel_cells.get_or_insert_with(&owners_of_block),
+                        block.cols.clone(),
+                        band_width,
+                    )
                 });
                 if let Some(runs) = held.remove(&cell) {
                     overlaps.extend(runs);
@@ -2204,22 +2233,29 @@ impl TransferStream<super::OverlayPartial> {
     }
 }
 
-/// The pixels of a block whose centers each cell holds (`owners`, row-major with
-/// `band_width` pixels a row), as runs in pixel order. A run extends along its row so
+/// The pixels of `cols` whose centers each cell holds (`owners`, row-major over `cols`),
+/// as runs in window pixel order (row stride `band_width`). A run extends along its row so
 /// whole-pixel stretches reach the slice accumulator.
 fn owner_runs(
     owners: &[Option<u64>],
+    cols: Range<u32>,
     band_width: usize,
 ) -> HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher> {
     let mut runs: HashMap<u64, Vec<OverlapRun>, CellIdBuildHasher> =
         HashMap::with_hasher(CellIdBuildHasher);
-    for (pixel, owner) in owners.iter().enumerate() {
+    let cols_start = cols.start as usize;
+    let cols_len = cols.len();
+    if cols_len == 0 {
+        return runs;
+    }
+    for (idx, owner) in owners.iter().enumerate() {
         let Some(cell) = *owner else { continue };
+        let row_off = idx / cols_len;
+        let local_col = idx % cols_len;
+        let pixel = row_off * band_width + cols_start + local_col;
         let cell_runs = runs.entry(cell).or_default();
         match cell_runs.last_mut() {
-            Some(last)
-                if last.pixel as usize + last.len as usize == pixel && pixel % band_width != 0 =>
-            {
+            Some(last) if last.pixel as usize + last.len as usize == pixel && local_col != 0 => {
                 last.len += 1;
             }
             _ => cell_runs.push(OverlapRun {
