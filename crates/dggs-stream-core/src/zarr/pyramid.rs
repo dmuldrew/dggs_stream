@@ -5,7 +5,9 @@ use std::fs;
 use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
@@ -30,6 +32,14 @@ const BUFFER_VALUES: usize = 1 << 24;
 const MIN_CELL_CHUNK: usize = 1 << 12;
 /// Integers beyond this are not all exact in an `f64`.
 const EXACT_INT: f64 = 9_007_199_254_740_992.0;
+
+/// Time between saves of a pyramid that can be resumed: the most a killed process loses.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// What an unfinished pyramid holds beside its levels: where it stopped, the lock of the
+/// process writing it, and files being written.
+const STATE: &str = "resume.json";
+const LOCK: &str = "resume.lock";
+const STAGING: &str = "resume.tmp";
 
 const CELL: &str = "cell";
 const TIME: &str = "time";
@@ -89,6 +99,8 @@ pub struct ZarrPyramidConfig {
     pub dtype: PyramidDtype,
     /// Time steps and cells per chunk, for every level. `None` picks them by level.
     pub chunks: Option<(usize, usize)>,
+    /// Keep an unfinished pyramid in `<output>.partial`, and continue the one there.
+    pub resume: bool,
     /// How to scan each variable. Its grid and resolutions are ignored, `statistics`
     /// defaults to the mean and `transfer: Auto` means weighted overlay.
     pub scan: ZarrScanConfig,
@@ -103,6 +115,7 @@ impl ZarrPyramidConfig {
             max_level,
             dtype: PyramidDtype::default(),
             chunks: None,
+            resume: false,
             scan: ZarrScanConfig {
                 rollup: Rollup::EqualArea,
                 ..Default::default()
@@ -133,6 +146,22 @@ struct ArrayWriter {
     dir: PathBuf,
     array: Array<MemoryStore>,
     chunk: Vec<NonZeroU64>,
+    /// Directory where each chunk is written before it replaces the one there. `None`
+    /// writes in place.
+    staging: Option<PathBuf>,
+}
+
+/// Write `bytes` to `path` so that a process killed meanwhile leaves the old file or the
+/// new one, whole.
+fn replace_file(staging: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let staged = staging.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+    let mut file = fs::File::create(&staged)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&staged, path)?;
+    Ok(())
 }
 
 impl ArrayWriter {
@@ -170,7 +199,47 @@ impl ArrayWriter {
             .iter()
             .map(|&n| NonZeroU64::new(n as u64).ok_or_else(|| invalid("chunks must be positive")))
             .collect::<Result<_>>()?;
-        Ok(Self { dir, array, chunk })
+        Ok(Self {
+            dir,
+            array,
+            chunk,
+            staging: None,
+        })
+    }
+
+    fn chunk_path(&self, index: &[usize]) -> PathBuf {
+        let mut path = self.dir.clone();
+        if index.is_empty() {
+            path.push("0");
+        }
+        path.extend(index.iter().map(usize::to_string));
+        path
+    }
+
+    /// The bytes given to [`write`](Self::write) for the chunk at `index`, if it is there.
+    fn read(&self, index: &[usize]) -> Result<Option<Vec<u8>>> {
+        let encoded = match fs::read(self.chunk_path(index)) {
+            Ok(encoded) => encoded,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let decode_error = |err: &dyn std::fmt::Display| {
+            DggsStreamError::StreamFailed(format!("cannot decode Zarr chunk: {err}"))
+        };
+        let bytes = self
+            .array
+            .codecs()
+            .decode(
+                encoded.into(),
+                &self.chunk,
+                self.array.data_type(),
+                self.array.fill_value(),
+                &CodecOptions::default(),
+            )
+            .map_err(|err| decode_error(&err))?
+            .into_fixed()
+            .map_err(|err| decode_error(&err))?;
+        Ok(Some(bytes.into_owned()))
     }
 
     /// Compress and write the chunk at `index`, whose `bytes` include any padding.
@@ -186,13 +255,12 @@ impl ArrayWriter {
                 &CodecOptions::default(),
             )
             .map_err(encode_error)?;
-        let mut path = self.dir.clone();
-        if index.is_empty() {
-            path.push("0");
-        }
-        path.extend(index.iter().map(usize::to_string));
+        let path = self.chunk_path(index);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
+        }
+        if let Some(staging) = &self.staging {
+            return replace_file(staging, &path, &encoded);
         }
         let mut file = fs::File::create(path)?;
         file.write_all(&encoded)?;
@@ -290,12 +358,140 @@ impl Level {
             })
             .try_for_each(|(stat, cell, chunk)| arrays[stat].write(&[current, cell], chunk))
     }
+
+    /// Write the current time chunk as far as it is filled, and keep it.
+    fn save(&self) -> Result<()> {
+        self.buffers
+            .par_iter()
+            .zip(&self.arrays)
+            .flat_map(|(chunks, array)| {
+                chunks
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(move |(cell, chunk)| Some((array, cell, chunk.as_ref()?)))
+            })
+            .try_for_each(|(array, cell, chunk)| array.write(&[self.current, cell], chunk.clone()))
+    }
+
+    /// Continue at `step`, reading back the part of its time chunk before it.
+    fn restore(&mut self, step: usize) -> Result<()> {
+        self.current = step / self.time_chunk;
+        if step.is_multiple_of(self.time_chunk) {
+            return Ok(());
+        }
+        let current = self.current;
+        self.buffers
+            .par_iter_mut()
+            .zip(&self.arrays)
+            .flat_map(|(chunks, array)| {
+                chunks
+                    .par_iter_mut()
+                    .enumerate()
+                    .map(move |(cell, chunk)| (array, cell, chunk))
+            })
+            .try_for_each(|(array, cell, chunk)| {
+                *chunk = array.read(&[current, cell])?;
+                Ok(())
+            })
+    }
+}
+
+/// Where a pyramid is built before it gets its name.
+enum Partial {
+    /// Removed when dropped.
+    Temporary(TempDir),
+    /// Stays until the pyramid is complete, locked by the process writing it.
+    Resumable { dir: PathBuf, lock: fs::File },
+}
+
+impl Partial {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(dir) => dir.path(),
+            Self::Resumable { dir, .. } => dir,
+        }
+    }
+
+    /// Lock `dir`, which must hold an unfinished pyramid or nothing.
+    fn resumable(dir: PathBuf) -> Result<Self> {
+        for entry in fs::read_dir(&dir)? {
+            let name = entry?.file_name();
+            if !dir.join(STATE).exists() && name != LOCK && name != STAGING {
+                return Err(invalid(format!(
+                    "'{}' exists but is no unfinished pyramid; remove it or choose another output",
+                    dir.display()
+                )));
+            }
+        }
+        let lock = fs::File::create(dir.join(LOCK))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(invalid(format!(
+                    "another process is writing '{}'",
+                    dir.display()
+                )))
+            }
+            // Some network file systems have no locks.
+            Err(fs::TryLockError::Error(err)) if err.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+        }
+        let staging = dir.join(STAGING);
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        fs::create_dir(&staging)?;
+        Ok(Self::Resumable { dir, lock })
+    }
+
+    /// The variable and step an unfinished pyramid stopped at; none if it had not begun.
+    /// Refuses one begun by another `request`.
+    fn stopped_at(&self, request: &Map<String, Value>) -> Result<Option<(usize, usize)>> {
+        let dir = self.path();
+        let state = match fs::read(dir.join(STATE)) {
+            Ok(state) => state,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let state: Value = serde_json::from_slice(&state).unwrap_or_default();
+        let position = |key: &str| state[key].as_u64().map(|n| n as usize);
+        let (Some(variable), Some(step), Some(begun)) = (
+            position("variable"),
+            position("step"),
+            state["request"].as_object(),
+        ) else {
+            return Err(invalid(format!(
+                "cannot read '{}'; remove the directory to start again",
+                dir.join(STATE).display()
+            )));
+        };
+        let mut changed: Vec<&str> = request
+            .iter()
+            .filter(|(key, value)| begun.get(*key) != Some(value))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        changed.extend(
+            begun
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !request.contains_key(*key)),
+        );
+        if !changed.is_empty() {
+            return Err(invalid(format!(
+                "cannot resume '{}': it was begun with another {}; remove it to start again",
+                dir.display(),
+                changed.join(", ")
+            )));
+        }
+        Ok(Some((variable, step)))
+    }
 }
 
 /// Regrids variables of a Zarr cube to HEALPix and writes a pyramid of Zarr v2 stores.
 ///
 /// Call [`advance`](Self::advance) until it returns true. The output appears under its
-/// final name only then; dropping the writer earlier removes what it wrote.
+/// final name only then; dropping the writer earlier removes what it wrote, or with
+/// [`resume`](ZarrPyramidConfig::resume) saves it for the next writer to continue.
 pub struct ZarrPyramidWriter {
     source: String,
     output: PathBuf,
@@ -311,12 +507,18 @@ pub struct ZarrPyramidWriter {
     /// Overlaps shared by variables of one raster geometry, named by it.
     overlaps: Option<(String, Arc<OverlapCache>)>,
     levels: Vec<Level>,
-    /// Variables begun, and steps of the current one seen.
+    /// Variables begun, the step the current one's scan began at and the steps of it seen.
     begun: usize,
+    resumed_at: usize,
     steps_seen: usize,
+    /// `None` between variables, and after an error.
     scan: Option<ZarrBatchReader>,
     /// `None` once the pyramid has its final name.
-    partial: Option<TempDir>,
+    partial: Option<Partial>,
+    /// What a pyramid must have been begun with to be resumed.
+    request: Map<String, Value>,
+    save_every: Duration,
+    last_save: Instant,
 }
 
 impl ZarrPyramidWriter {
@@ -410,10 +612,6 @@ impl ZarrPyramidWriter {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
         };
-        fs::create_dir_all(parent)?;
-        let partial = tempfile::Builder::new()
-            .prefix(".dggs-stream-pyramid-")
-            .tempdir_in(parent)?;
         let mut writer = Self {
             source: source.to_string(),
             output: output.to_path_buf(),
@@ -427,15 +625,65 @@ impl ZarrPyramidWriter {
             overlaps: None,
             levels: Vec::new(),
             begun: 0,
+            resumed_at: 0,
             steps_seen: 0,
             scan: None,
-            partial: Some(partial),
+            partial: None,
+            request: Map::new(),
+            save_every: SAVE_EVERY,
+            last_save: Instant::now(),
         };
+        let mut start = (0, 0);
+        let mut kept = None;
+        if config.resume {
+            let Some(name) = output.file_name() else {
+                return Err(invalid(format!(
+                    "output '{}' has no name",
+                    output.display()
+                )));
+            };
+            let mut name = name.to_os_string();
+            name.push(".partial");
+            let dir = parent.join(name);
+            writer.request = writer.describe_request();
+            if dir.exists() {
+                let partial = Partial::resumable(dir.clone())?;
+                start = partial.stopped_at(&writer.request)?.unwrap_or_default();
+                if start.0 >= writer.variables.len() || start.1 >= writer.steps {
+                    return Err(invalid(format!(
+                        "cannot read '{}'; remove the directory to start again",
+                        dir.join(STATE).display()
+                    )));
+                }
+                writer.partial = Some(partial);
+            }
+            kept = Some(dir);
+        }
         // Opening the first scan checks the rest of the request before anything is written.
-        writer.open_scan()?;
+        writer.begun = start.0;
+        writer.open_scan(start.1)?;
+        if writer.partial.is_none() {
+            fs::create_dir_all(parent)?;
+            writer.partial = Some(match kept {
+                Some(dir) => {
+                    fs::create_dir_all(&dir)?;
+                    Partial::resumable(dir)?
+                }
+                None => Partial::Temporary(
+                    tempfile::Builder::new()
+                        .prefix(".dggs-stream-pyramid-")
+                        .tempdir_in(parent)?,
+                ),
+            });
+            writer.save_state(start.0, start.1)?;
+        }
         for depth in config.min_level..=config.max_level {
             let level = writer.create_level(depth)?;
             writer.levels.push(level);
+        }
+        // Earlier variables are complete; this lists them in the metadata again.
+        for variable in 0..start.0 {
+            writer.create_arrays(variable)?;
         }
         writer.begin_arrays()?;
         Ok(writer)
@@ -452,9 +700,103 @@ impl ZarrPyramidWriter {
         if self.partial.is_none() {
             return (total, total);
         }
+        (
+            self.begun.saturating_sub(1) * self.steps + self.complete_steps(),
+            total,
+        )
+    }
+
+    /// Steps of the current variable whose rows are all here.
+    fn complete_steps(&self) -> usize {
         // Rows of the last step seen may still follow.
-        let current = self.steps_seen.saturating_sub(1);
-        (self.begun.saturating_sub(1) * self.steps + current, total)
+        self.steps_seen.saturating_sub(1).max(self.resumed_at)
+    }
+
+    /// What decides the values and layout of the pyramid, as text by topic.
+    fn describe_request(&self) -> Map<String, Value> {
+        let (scan, raster) = (&self.cfg.scan, &self.cfg.scan.raster);
+        let source = match url::Url::parse(&self.source) {
+            Ok(url) if url.has_host() => self.source_label(),
+            _ => fs::canonicalize(&self.source).map_or_else(
+                |_| self.source.clone(),
+                |path| path.to_string_lossy().into_owned(),
+            ),
+        };
+        let steps = &self.time.raw_values[self.first_step..][..self.steps];
+        // FNV-1a.
+        let times = steps.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, t| {
+            (hash ^ t.to_bits()).wrapping_mul(0x0100_0000_01b3)
+        });
+        let cubes: Vec<_> = self
+            .variables
+            .iter()
+            .map(|(name, cube)| {
+                let (array, time_axis) = (&cube.array, cube.axes.time_axis);
+                // More time steps may have been added since.
+                let shape: Vec<_> = (0..array.shape.len())
+                    .filter(|&axis| Some(axis) != time_axis)
+                    .map(|axis| array.shape[axis])
+                    .collect();
+                format!(
+                    "{name} {shape:?} {:?} {:?} {:?} {:?} {:?} {}",
+                    array.scalar,
+                    cube.geotransform,
+                    cube.crs_label,
+                    cube.nodata,
+                    array.fill_value,
+                    Value::from(array.attrs.clone()),
+                )
+            })
+            .collect();
+        let names: Vec<_> = self.variables.iter().map(|(name, _)| name).collect();
+        attributes(json!({
+            "version of dggs_stream": env!("CARGO_PKG_VERSION"),
+            "source": source,
+            "variables": names,
+            "source metadata": cubes,
+            "time_slice": format!(
+                "{}..{} {times:x} {:?} {:?}",
+                self.first_step, self.first_step + self.steps, self.time.units, self.time.calendar
+            ),
+            "min_level": self.cfg.min_level,
+            "max_level": self.cfg.max_level,
+            "statistics": self.statistics,
+            "rollup": format!("{:?}", scan.rollup),
+            "dtype": self.cfg.dtype.code(),
+            "chunks": self.cfg.chunks,
+            "sel": self.open_opts.sel,
+            "bbox": raster.bbox.map(|bbox| format!("{bbox:?}")),
+            "other options": format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                self.open_opts.scale_offset, self.open_opts.nodata, raster.transfer,
+                raster.sampling, raster.custom_nodata, raster.apply_scale_offset,
+                raster.min_count, raster.min_mean, raster.max_mean
+            ),
+        }))
+    }
+
+    /// Record that the pyramid holds everything before `step` of `variable`.
+    fn save_state(&mut self, variable: usize, step: usize) -> Result<()> {
+        if let Some(Partial::Resumable { dir, .. }) = &self.partial {
+            let state = json!({"variable": variable, "step": step, "request": self.request});
+            replace_file(
+                &dir.join(STAGING),
+                &dir.join(STATE),
+                state.to_string().as_bytes(),
+            )?;
+        }
+        self.last_save = Instant::now();
+        Ok(())
+    }
+
+    /// Save the first `step` steps of the current variable, all of whose rows are here.
+    fn save(&mut self, step: usize) -> Result<()> {
+        if matches!(self.partial, Some(Partial::Resumable { .. })) {
+            // The state last: it must not promise chunks that are not there.
+            self.levels.iter().try_for_each(Level::save)?;
+            self.save_state(self.begun - 1, step)?;
+        }
+        Ok(())
     }
 
     /// Regrid and write some more; true once the pyramid is complete.
@@ -482,7 +824,8 @@ impl ZarrPyramidWriter {
                     level.flush()?;
                 }
                 if self.begun < self.variables.len() {
-                    self.open_scan()?;
+                    self.save_state(self.begun, 0)?;
+                    self.open_scan(0)?;
                     self.begin_arrays()?;
                     return Ok(false);
                 }
@@ -490,15 +833,17 @@ impl ZarrPyramidWriter {
                 Ok(true)
             }
             Err(err) => {
+                // The error matters more than one saving what came before it.
+                let _ = self.save(self.complete_steps());
                 self.scan = None;
                 Err(err)
             }
         }
     }
 
-    /// Open the next variable's scan, whose rows come step by step with their step index
-    /// as time.
-    fn open_scan(&mut self) -> Result<()> {
+    /// Open the next variable's scan from `step` on, whose rows come step by step with
+    /// their step index as time.
+    fn open_scan(&mut self, step: usize) -> Result<()> {
         let (name, cube) = &self.variables[self.begun];
         let mut cube = cube.clone();
         let steps = self.time.raw_values.len();
@@ -523,6 +868,7 @@ impl ZarrPyramidWriter {
         cfg.kind = crate::kind::KindSpec::Continuous;
         cfg.statistics = Some(self.statistics.clone());
         cfg.res_spec = None;
+        cfg.time_range = Some((self.first_step + step, self.first_step + self.steps));
         cfg.raster.grid = GridKind::Healpix;
         cfg.raster.resolutions = (self.cfg.min_level..=self.cfg.max_level).collect();
         if cfg.raster.transfer == TransferMode::Auto {
@@ -544,7 +890,8 @@ impl ZarrPyramidWriter {
         )?;
         self.scan = Some(reader);
         self.begun += 1;
-        self.steps_seen = 0;
+        self.resumed_at = step;
+        self.steps_seen = step;
         Ok(())
     }
 
@@ -666,14 +1013,18 @@ impl ZarrPyramidWriter {
         }
     }
 
-    /// Create the current variable's arrays in every level.
-    fn begin_arrays(&mut self) -> Result<()> {
-        let (name, cube) = &self.variables[self.begun - 1];
+    /// Create the arrays of `variable` in every level.
+    fn create_arrays(&mut self, variable: usize) -> Result<()> {
+        let staging = match &self.partial {
+            Some(Partial::Resumable { dir, .. }) => Some(dir.join(STAGING)),
+            _ => None,
+        };
+        let (name, cube) = &self.variables[variable];
         for level in &mut self.levels {
             let cells = level.cells();
             level.arrays.clear();
             for stat in &self.statistics {
-                level.arrays.push(ArrayWriter::create(
+                let mut array = ArrayWriter::create(
                     &level.dir,
                     &mut level.consolidated,
                     &array_name(name, stat),
@@ -681,11 +1032,21 @@ impl ZarrPyramidWriter {
                     &[self.steps, cells],
                     &[level.time_chunk, level.cell_chunk],
                     variable_attributes(&cube.array.attrs, stat),
-                )?);
+                )?;
+                array.staging.clone_from(&staging);
+                level.arrays.push(array);
             }
-            level.current = 0;
+        }
+        Ok(())
+    }
+
+    /// Create the current variable's arrays and the buffers its scan continues with.
+    fn begin_arrays(&mut self) -> Result<()> {
+        self.create_arrays(self.begun - 1)?;
+        for level in &mut self.levels {
             level.buffers =
-                vec![vec![None; cells.div_ceil(level.cell_chunk)]; self.statistics.len()];
+                vec![vec![None; level.cells().div_ceil(level.cell_chunk)]; self.statistics.len()];
+            level.restore(self.resumed_at)?;
         }
         Ok(())
     }
@@ -713,7 +1074,13 @@ impl ZarrPyramidWriter {
             .collect::<Result<_>>()?;
         for (row, (&id, &time)) in cells.iter().zip(times).enumerate() {
             let step = time as usize - self.first_step;
-            self.steps_seen = step + 1;
+            if step >= self.steps_seen {
+                // Rows come step by step: those of every step before this one are here.
+                if self.last_save.elapsed() >= self.save_every {
+                    self.save(step)?;
+                }
+                self.steps_seen = step + 1;
+            }
             let Some((depth, pixel)) = healpix_decode(id) else {
                 return Err(DggsStreamError::StreamFailed(format!(
                     "'{id}' is not a HEALPix cell"
@@ -753,12 +1120,32 @@ impl ZarrPyramidWriter {
         if self.output.exists() {
             fs::remove_dir(&self.output)?; // Empty, or this fails.
         }
-        let partial = self.partial.as_ref().expect("unfinished pyramid");
-        make_listable(partial.path())?;
-        fs::rename(partial.path(), &self.output)?;
-        // Moved away: nothing is left to remove.
-        let _ = self.partial.take().map(TempDir::keep);
+        match self.partial.take().expect("unfinished pyramid") {
+            Partial::Temporary(dir) => {
+                make_listable(dir.path())?;
+                fs::rename(dir.path(), &self.output)?;
+                // Moved away: nothing is left to remove.
+                let _ = dir.keep();
+            }
+            Partial::Resumable { dir, lock } => {
+                drop(lock); // Windows moves no directory with an open file.
+                fs::rename(&dir, &self.output)?;
+                // The pyramid is whole with or without these.
+                let _ = fs::remove_file(self.output.join(STATE));
+                let _ = fs::remove_file(self.output.join(LOCK));
+                let _ = fs::remove_dir_all(self.output.join(STAGING));
+            }
+        }
         Ok(())
+    }
+}
+
+impl Drop for ZarrPyramidWriter {
+    /// Save an interrupted pyramid that can be resumed. After an error there is no scan.
+    fn drop(&mut self) {
+        if self.scan.is_some() && self.partial.is_some() && !std::thread::panicking() {
+            let _ = self.save(self.complete_steps());
+        }
     }
 }
 
@@ -1161,6 +1548,159 @@ mod tests {
         write(&source, &output, &cfg).unwrap();
         let err = write(&source, &output, &cfg).unwrap_err().to_string();
         assert!(err.contains("already exists"), "{err}");
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn files(dir: &Path) -> HashMap<PathBuf, Vec<u8>> {
+        let (mut found, mut dirs) = (HashMap::new(), vec![dir.to_path_buf()]);
+        while let Some(next) = dirs.pop() {
+            for entry in fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(dir).unwrap().to_path_buf();
+                    found.insert(name, fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_resumed_pyramid_equals_one_written_at_once() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("cube.zarr");
+        fs::create_dir(&source).unwrap();
+        cube(&source, 9);
+        let path = source.to_str().unwrap();
+        let mut cfg = ZarrPyramidConfig::new(4);
+        cfg.min_level = 2;
+        cfg.variables = vec!["a".into(), "b".into()];
+        cfg.scan.statistics = Some(vec!["mean".into(), "max".into()]);
+        cfg.scan.time_range = Some((1, 9));
+        cfg.scan.batch_size = 11;
+        // The second keeps every step of a variable in one chunk.
+        for (i, chunks) in [(3, 50), (50, 16)].into_iter().enumerate() {
+            cfg.chunks = Some(chunks);
+            cfg.resume = false;
+            let whole = dir.path().join(format!("whole{i}"));
+            write(&source, &whole, &cfg).unwrap();
+            let whole = files(&whole);
+
+            cfg.resume = true;
+            let output = dir.path().join(format!("resumed{i}"));
+            let killed = dir.path().join(format!("killed{i}"));
+            let partial = |output: &Path| output.with_extension("partial");
+            let (mut runs, mut last, mut kills) = (0, 0, 0);
+            loop {
+                let mut writer =
+                    ZarrPyramidWriter::create(path, &output, &ZarrOpenOptions::new(), &cfg)
+                        .unwrap();
+                assert_eq!(writer.progress().0, last, "nothing is done twice");
+                // Every other run saves at each step, the others only when dropped.
+                if runs % 2 == 0 {
+                    writer.save_every = Duration::ZERO;
+                }
+                let mut complete = false;
+                for _ in 0..7 {
+                    complete = writer.advance().unwrap();
+                    if complete {
+                        break;
+                    }
+                }
+                if !complete && runs % 2 == 0 {
+                    // A killed process saves nothing at its end: finish what it leaves.
+                    for (name, bytes) in files(&partial(&output)) {
+                        let to = partial(&killed).join(name);
+                        fs::create_dir_all(to.parent().unwrap()).unwrap();
+                        fs::write(to, bytes).unwrap();
+                    }
+                    fs::create_dir_all(partial(&killed).join(STAGING)).unwrap();
+                    fs::write(partial(&killed).join(STAGING).join("7"), b"torn").unwrap();
+                    write(&source, &killed, &cfg).unwrap();
+                    assert!(files(&killed) == whole, "killed in run {runs}");
+                    fs::remove_dir_all(&killed).unwrap();
+                    kills += 1;
+                }
+                last = writer.progress().0;
+                drop(writer);
+                runs += 1;
+                assert_eq!(output.exists(), complete);
+                assert_eq!(partial(&output).exists(), !complete);
+                if complete {
+                    break;
+                }
+            }
+            assert!(runs > 4 && kills > 2, "{runs} runs, {kills} kills");
+            assert!(files(&output) == whole);
+            assert!(!output.join(STAGING).exists());
+        }
+    }
+
+    #[test]
+    fn resume_continues_after_a_failed_read_and_refuses_another_request() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("cube.zarr");
+        fs::create_dir(&source).unwrap();
+        cube(&source, 8);
+        let path = source.to_str().unwrap();
+        let (whole, output) = (dir.path().join("whole"), dir.path().join("out"));
+        let partial = dir.path().join("out.partial");
+        let mut cfg = ZarrPyramidConfig::new(3);
+        cfg.variables = vec!["a".into()];
+        cfg.scan.raster.aggregation_workers = Some(1);
+        write(&source, &whole, &cfg).unwrap();
+        cfg.resume = true;
+
+        // A refused request makes no directory.
+        let mut bad = cfg.clone();
+        bad.scan.statistics = Some(vec!["sum".into()]);
+        assert!(write(&source, &output, &bad).is_err());
+        assert!(!partial.exists());
+
+        let chunk = source.join("a/2.0.0");
+        let good = fs::read(&chunk).unwrap();
+        fs::write(&chunk, b"short").unwrap();
+        cfg.scan.batch_size = 5;
+        assert!(write(&source, &output, &cfg).is_err());
+        assert!(!output.exists());
+        fs::write(&chunk, good).unwrap();
+
+        let refused = |change: &dyn Fn(&mut ZarrPyramidConfig), why: &str| {
+            let mut cfg = cfg.clone();
+            change(&mut cfg);
+            let err = write(&source, &output, &cfg).unwrap_err().to_string();
+            assert!(err.contains("cannot resume") && err.contains(why), "{err}");
+        };
+        refused(&|cfg| cfg.dtype = PyramidDtype::Float64, "dtype");
+        refused(&|cfg| cfg.max_level = 4, "max_level");
+        refused(&|cfg| cfg.scan.rollup = Rollup::Off, "rollup");
+        refused(&|cfg| cfg.scan.time_range = Some((0, 7)), "time_slice");
+        refused(&|cfg| cfg.variables.push("b".into()), "variables");
+
+        let opts = ZarrOpenOptions::new();
+        let writer = ZarrPyramidWriter::create(path, &output, &opts, &cfg).unwrap();
+        assert!(
+            writer.progress().0 > 0,
+            "steps before the bad chunk are kept"
+        );
+        let err = write(&source, &output, &cfg).unwrap_err().to_string();
+        assert!(err.contains("another process"), "{err}");
+        drop(writer);
+
+        cfg.scan.raster.aggregation_workers = Some(2);
+        write(&source, &output, &cfg).unwrap();
+        assert!(files(&output) == files(&whole));
+        assert!(!partial.exists());
+
+        // Someone's own directory of that name is left alone.
+        fs::remove_dir_all(&output).unwrap();
+        fs::create_dir(&partial).unwrap();
+        fs::write(partial.join("notes.txt"), b"mine").unwrap();
+        let err = write(&source, &output, &cfg).unwrap_err().to_string();
+        assert!(err.contains("no unfinished pyramid"), "{err}");
+        assert_eq!(files(&partial).len(), 1);
     }
 
     #[test]

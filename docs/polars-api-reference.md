@@ -1375,7 +1375,7 @@ write_zarr_pyramid(
     source, output, max_level, *, min_level=0, variables=None,
     statistics=("mean",), rollup="equal_area", dtype="float32", chunks=None,
     time_slice=None, x_dim=None, y_dim=None, time_dim=None, sel=None,
-    crs=None, nodata=None, bbox=None, progress=None,
+    crs=None, nodata=None, bbox=None, resume=False, progress=None,
 )
 ```
 
@@ -1415,7 +1415,10 @@ xarray.open_zarr(levels[7])["2m_temperature"]  # (time, cell)
 * `statistics` are those of `scan_zarr`. The mean keeps the variable's name; the others are added to it, such as `2m_temperature_max`. Units, names and other attributes are copied from the source where they still hold.
 * `rollup` is that of `scan_zarr`, but `"equal_area"` by default: the finest level is overlaid and the coarser ones are area means of it. Use `rollup=False` for statistics that do not merge, such as `stddev`.
 * `chunks=(time steps, cells)` applies to every level. By default a chunk holds up to 2 million values, with more time steps on coarser levels (85 steps by 16,384 cells at level 7, for a long series). The writer keeps one time chunk per level and statistic in memory, by default up to 16 million values (64 MB as `float32`) each, or a single step where that is larger.
-* The output appears under its name only once complete, and an existing one is never overwritten. An error or Ctrl-C removes what was written; a killed process leaves a `.dggs-stream-pyramid-*` directory beside the output. A pyramid cannot be resumed or extended, so split a very long series with `time_slice` into pyramids of, say, one year each.
+* The output appears under its name only once complete, and an existing one is never overwritten. An error or Ctrl-C removes what was written; a killed process leaves a `.dggs-stream-pyramid-*` directory beside the output.
+* `resume=True` makes a long run restartable. It builds the pyramid in `<output>.partial`, saves its progress there every minute, and also after an error or Ctrl-C. Repeat the same call to continue: a killed process redoes at most about the last minute, and the result is the same as that of an uninterrupted run.
+  * Another source or other options, time steps or version of dggs_stream are refused, as is a directory another process is writing. Delete `<output>.partial` to start again. Changes to values already read from the source are not noticed.
+  * Once the pyramid is complete, repeating the call fails because `output` exists. A finished pyramid cannot be extended with more time steps, so write a growing series as pyramids of, say, one year each with `time_slice`.
 * `progress(done, total)` is called as time steps are written, counted over all variables.
 
 ---

@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   levels are area means of the finest. The output appears once it is complete, and an existing
   one is never overwritten. Regridding and writing levels 0-7 of 48 hourly ERA5 steps of two
   variables takes 3.4 s and 330 MB of memory with 4 CPUs.
+  `resume=True` (`ZarrPyramidConfig::resume`) keeps an interrupted pyramid in
+  `<output>.partial`, saved every minute, and the same call continues it.
 - **`scan_zarr(rollup=True)`** overlays only the finest HEALPix or S2 resolution of a
   continuous time series and merges its cells into the coarser ones (`ZarrScanConfig::rollup`
   in Rust). It takes `statistics` that merge exactly: `count`, `sum`, `mean`, `min`, `max`,

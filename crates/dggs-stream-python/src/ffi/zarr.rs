@@ -69,7 +69,14 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
     open_and_scan_options(&parse_options(json)?)
 }
 
-const KNOWN_PYRAMID_OPTIONS: &[&str] = &["min_level", "max_level", "variables", "chunks", "dtype"];
+const KNOWN_PYRAMID_OPTIONS: &[&str] = &[
+    "min_level",
+    "max_level",
+    "variables",
+    "chunks",
+    "dtype",
+    "resume",
+];
 
 /// Options of a pyramid: its own under `pyramid`, and those of its scans.
 fn parse_pyramid_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrPyramidConfig)> {
@@ -107,6 +114,12 @@ fn parse_pyramid_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrPyr
     .map_err(|_| invalid("variables must be a list of names"))?;
     cfg.chunks = serde_json::from_value(own_obj.get("chunks").cloned().unwrap_or(Value::Null))
         .map_err(|_| invalid("chunks must be (time steps, cells)"))?;
+    cfg.resume = match own_obj.get("resume") {
+        None => false,
+        Some(resume) => resume
+            .as_bool()
+            .ok_or_else(|| invalid("resume must be true or false"))?,
+    };
     cfg.dtype = PyramidDtype::parse(
         own_obj
             .get("dtype")

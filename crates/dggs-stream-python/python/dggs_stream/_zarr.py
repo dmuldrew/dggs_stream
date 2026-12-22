@@ -356,6 +356,7 @@ def write_zarr_pyramid(
     crs: Optional[str] = None,
     nodata: Optional[float] = None,
     bbox: Optional[Union[str, Sequence[float]]] = None,
+    resume: bool = False,
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[int, Path]:
     """Regrid variables of a Zarr cube to HEALPix and write them as a Zarr pyramid.
@@ -374,6 +375,10 @@ def write_zarr_pyramid(
     `progress` is called with the time steps written and in total, over all variables.
     `output` must not exist. It appears once complete: an error or interrupt before that
     leaves nothing behind.
+
+    With `resume` it leaves `<output>.partial` instead, and the same call continues from
+    there. A killed process loses the last minute at most. Other options or another source
+    are refused; delete the directory to start again.
     """
     lib = _require_zarr_lib()
     if not hasattr(lib, "dggs_stream_py_zarr_pyramid_open"):
@@ -410,6 +415,7 @@ def write_zarr_pyramid(
         "variables": names,
         "dtype": dtype,
         "chunks": [int(n) for n in chunks] if chunks is not None else None,
+        "resume": bool(resume),
     }
     err = ctypes.c_void_p(0)
     handle = lib.dggs_stream_py_zarr_pyramid_open(

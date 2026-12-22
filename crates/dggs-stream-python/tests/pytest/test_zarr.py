@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
+import sys
 import zlib
 from pathlib import Path
 from typing import Any, Dict, Sequence, Tuple
@@ -397,6 +399,50 @@ def test_write_zarr_pyramid_leaves_nothing_behind(tmp_path: Path) -> None:
     dggs_stream.write_zarr_pyramid(store, out, 3, statistics=["stddev"], rollup=False)
     with pytest.raises(RuntimeError, match="already exists"):
         dggs_stream.write_zarr_pyramid(store, out, 3)
+
+
+def test_write_zarr_pyramid_resumes(tmp_path: Path) -> None:
+    store = tmp_path / "cube.zarr"
+    _write_v2_cube(
+        store,
+        times=[float(t) for t in range(6)],
+        lats=[53.0, 52.0, 51.0, 50.0],
+        lons=[1.0, 2.0, 3.0, 4.0],
+        chunks=(1, 4, 4),
+        values=[float(i * 7 % 11) for i in range(96)],
+    )
+    whole, out, partial = (tmp_path / name for name in ("whole", "out", "out.partial"))
+    dggs_stream.write_zarr_pyramid(store, whole, 4)
+
+    def interrupt(done: int, total: int) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        dggs_stream.write_zarr_pyramid(store, out, 4, resume=True, progress=interrupt)
+    assert partial.is_dir() and not out.exists()
+
+    # A process that dies leaves its lock and what it saved.
+    script = (
+        "import os, sys, dggs_stream\n"
+        "dggs_stream.write_zarr_pyramid(sys.argv[1], sys.argv[2], 4, resume=True,\n"
+        "    progress=lambda done, total: os._exit(7))\n"
+    )
+    died = subprocess.run([sys.executable, "-c", script, str(store), str(out)], check=False)
+    assert died.returncode == 7
+    assert partial.is_dir() and not out.exists()
+
+    with pytest.raises(RuntimeError, match="another dtype"):
+        dggs_stream.write_zarr_pyramid(store, out, 4, dtype="float64", resume=True)
+    levels = dggs_stream.write_zarr_pyramid(store, out, 4, resume=True)
+    assert levels[4] == out / "level_4.zarr"
+    assert not partial.exists()
+
+    def files(root: Path) -> dict:
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    assert files(out) == files(whole)
+    with pytest.raises(RuntimeError, match="already exists"):
+        dggs_stream.write_zarr_pyramid(store, out, 4, resume=True)
 
 
 def test_zarr_projected_statistics(tmp_path: Path) -> None:
