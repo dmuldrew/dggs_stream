@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn a5_near_pole_flags_only_the_guard_band() {
+    // Exactly at the poles: always inside the guard band.
+    assert!(a5_near_pole(90.0));
+    assert!(a5_near_pole(-90.0));
+    // Just inside the 1e-3 degree guard band (89.999 is exactly the threshold).
+    assert!(a5_near_pole(89.9991));
+    assert!(a5_near_pole(-89.9991));
+    // Just outside the guard band.
+    assert!(!a5_near_pole(89.9989));
+    assert!(!a5_near_pole(-89.9989));
+    // Equator and mid-latitudes are never flagged.
+    assert!(!a5_near_pole(0.0));
+    assert!(!a5_near_pole(45.0));
+    assert!(!a5_near_pole(-45.0));
+}
+
+#[test]
 fn test_grid_kind_basics() {
     assert_eq!(GridKind::parse("h3"), Some(GridKind::H3));
     assert_eq!(GridKind::parse("A5"), Some(GridKind::A5));

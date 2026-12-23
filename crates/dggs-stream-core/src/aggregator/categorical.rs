@@ -1000,6 +1000,33 @@ mod tests {
     }
 
     #[test]
+    fn test_u64_to_category_vs_to_category_exact_diverges_above_2pow53() {
+        // Values exactly representable in f64: both paths agree.
+        assert_eq!(u64::to_category(0), Some(0));
+        assert_eq!(u64::to_category(1), Some(1));
+        assert_eq!(u64::to_category(1 << 53), Some(1 << 53));
+        assert_eq!(u64::to_category_exact(1 << 53), Some(1 << 53));
+
+        // Above 2^53: to_category rounds through f64 (nearest representable),
+        // while to_category_exact keeps the full integer (saturating at i64::MAX).
+        let v = 1u64 << 53;
+        // 2^53 + 1 is not representable in f64; it rounds to 2^53.
+        assert_eq!(u64::to_category(v + 1), Some(1 << 53));
+        // to_category_exact preserves the exact value (it fits in i64).
+        assert_eq!(u64::to_category_exact(v + 1), Some((v + 1) as i64));
+
+        // A large u64 that exceeds i64::MAX: to_category saturates at i64::MAX,
+        // to_category_exact also saturates at i64::MAX.
+        let big = i64::MAX as u64 + 1; // i64::MAX + 1 as u64
+        assert_eq!(u64::to_category(big), Some(i64::MAX));
+        assert_eq!(u64::to_category_exact(big), Some(i64::MAX));
+
+        // Negative-safe: small values stay exact through both paths.
+        assert_eq!(u64::to_category(42), Some(42));
+        assert_eq!(u64::to_category_exact(42), Some(42));
+    }
+
+    #[test]
     fn test_categorical_histogram_json_formatting() {
         let mut acc = CategoricalAccumulator::new();
         acc.update_weighted(3, 25.0);
