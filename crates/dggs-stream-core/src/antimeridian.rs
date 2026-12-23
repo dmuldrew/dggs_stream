@@ -867,4 +867,82 @@ mod tests {
             "active winding of 3 must be rejected"
         );
     }
+
+    #[test]
+    fn rejoin_antimeridian_rejoins_split_rectangle_and_reports_source_bounds() {
+        // West half: x in [175, 180], seam edge at x=180 going up (y 10→15).
+        let west = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 15.0 },
+                Coord { x: 175.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        // East half: x in [-180, -175] (RFC 7946-style, negative longitudes).
+        let east = Polygon::new(
+            LineString::new(vec![
+                Coord { x: -180.0, y: 10.0 },
+                Coord { x: -175.0, y: 10.0 },
+                Coord { x: -175.0, y: 15.0 },
+                Coord { x: -180.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+
+        let mut multi = MultiPolygon::new(vec![west, east]);
+        let joined = rejoin_antimeridian(&mut multi).expect("split rectangle should be rejoined");
+
+        // The two parts were merged into one polygon; the other vector is empty.
+        assert_eq!(multi.0.len(), 1);
+        // The single joined polygon should have the union of both halves' bounds:
+        // after shifting east by +360, the combined extent is [175, 10, 185, 15].
+        let rect = multi.0[0].bounding_rect().unwrap();
+        assert_eq!(rect.min().x, 175.0);
+        assert_eq!(rect.min().y, 10.0);
+        assert_eq!(rect.max().x, 185.0);
+        assert_eq!(rect.max().y, 15.0);
+
+        // source_bounds_for returns the original (pre-shift) bounds for each part.
+        // first_polygon == 0 (no non-seam parts), so polygon index 0 maps to group 0.
+        assert_eq!(joined.first_polygon, 0);
+        let bounds = joined
+            .source_bounds_for(0)
+            .expect("bounds for joined polygon");
+        assert_eq!(bounds.len(), 2, "two source parts");
+        // Source bounds are recorded after the east-side +360 shift, so both
+        // parts live in the same longitude space [175..185].
+        let w = bounds[0];
+        let e = bounds[1];
+        assert_eq!(w, [175.0, 10.0, 180.0, 15.0]);
+        assert_eq!(e, [180.0, 10.0, 185.0, 15.0]);
+    }
+
+    #[test]
+    fn rejoin_antimeridian_returns_none_when_no_seam_parts() {
+        // Two polygons that do not touch the antimeridian at all.
+        let a = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 10.0, y: 10.0 },
+                Coord { x: 20.0, y: 10.0 },
+                Coord { x: 20.0, y: 20.0 },
+                Coord { x: 10.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        let b = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 30.0, y: 10.0 },
+                Coord { x: 40.0, y: 10.0 },
+                Coord { x: 40.0, y: 20.0 },
+                Coord { x: 30.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        let mut multi = MultiPolygon::new(vec![a, b]);
+        assert!(rejoin_antimeridian(&mut multi).is_none());
+        // No change: both polygons remain untouched.
+        assert_eq!(multi.0.len(), 2);
+    }
 }
