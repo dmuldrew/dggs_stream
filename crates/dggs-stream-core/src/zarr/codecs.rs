@@ -8,6 +8,7 @@ use zarrs::array::data_type::{
 };
 use zarrs::array::DataType;
 
+use crate::aggregator::nodata::{NativeNoData, NodataCast};
 use crate::error::{DggsStreamError, Result};
 
 /// Scalar element types supported by the DGGS Zarr streaming engine.
@@ -58,6 +59,45 @@ impl ScalarType {
             Err(DggsStreamError::InvalidParameter(format!(
                 "Unsupported Zarr data type '{dt}'"
             )))
+        }
+    }
+
+    /// The same-width integer type with the requested signedness, for the netCDF
+    /// `_Unsigned` convention. Other types are returned unchanged.
+    pub(crate) fn with_signedness(self, unsigned: bool) -> Self {
+        match (self, unsigned) {
+            (Self::I8, true) => Self::U8,
+            (Self::I16, true) => Self::U16,
+            (Self::I32, true) => Self::U32,
+            (Self::I64, true) => Self::U64,
+            (Self::U8, false) => Self::I8,
+            (Self::U16, false) => Self::I16,
+            (Self::U32, false) => Self::I32,
+            (Self::U64, false) => Self::I64,
+            (other, _) => other,
+        }
+    }
+
+    /// `value`, written for the other signedness of this integer type, as the value
+    /// with the same bits: an unsigned byte's fill of `-1` is `255`.
+    pub(crate) fn reinterpret(self, value: f64) -> f64 {
+        let modulus = 2.0_f64.powi(8 * self.byte_width() as i32);
+        match self.sample_format() {
+            SampleFormat::Uint if value < 0.0 && value >= -modulus / 2.0 => value + modulus,
+            SampleFormat::Int if value >= modulus / 2.0 && value < modulus => value - modulus,
+            _ => value,
+        }
+    }
+
+    /// Whether a sample of this type can equal `value`, so it can mark missing data.
+    pub(crate) fn holds(self, value: f64) -> bool {
+        let modulus = 2.0_f64.powi(8 * self.byte_width() as i32);
+        match self.sample_format() {
+            SampleFormat::Uint => value.fract() == 0.0 && value >= 0.0 && value < modulus,
+            SampleFormat::Int => {
+                value.fract() == 0.0 && value >= -modulus / 2.0 && value < modulus / 2.0
+            }
+            _ => true,
         }
     }
 
@@ -293,6 +333,41 @@ pub(crate) fn fill_decoding_result(
         ScalarType::F64 => fill_val!(F64, fill_value.unwrap_or(f64::NAN)),
         ScalarType::U64 => fill_val!(U64, fill_value.map_or(0, |v| v as u64)),
         ScalarType::I64 => fill_val!(I64, fill_value.map_or(0, |v| v as i64)),
+    }
+}
+
+/// Replace every sample equal to one of `markers` by `nodata`, so a variable with several
+/// missing-value markers reaches the kernels with one.
+pub(crate) fn unify_markers(data: &mut DecodingResult, markers: &[f64], nodata: Option<f64>) {
+    fn replace<T: NodataCast + NativeNoData>(data: &mut [T], markers: &[f64], nodata: Option<f64>) {
+        let Some(nodata) = T::from_nodata_f64(nodata) else {
+            return;
+        };
+        for &marker in markers {
+            let marker = T::from_nodata_f64(Some(marker));
+            if marker.is_some() {
+                for v in data.iter_mut().filter(|v| !v.is_valid_pixel(marker)) {
+                    *v = nodata;
+                }
+            }
+        }
+    }
+    if markers.is_empty() {
+        return;
+    }
+    match data {
+        DecodingResult::U8(v) => replace(v, markers, nodata),
+        DecodingResult::U16(v) => replace(v, markers, nodata),
+        DecodingResult::U32(v) => replace(v, markers, nodata),
+        DecodingResult::U64(v) => replace(v, markers, nodata),
+        DecodingResult::I8(v) => replace(v, markers, nodata),
+        DecodingResult::I16(v) => replace(v, markers, nodata),
+        DecodingResult::I32(v) => replace(v, markers, nodata),
+        DecodingResult::I64(v) => replace(v, markers, nodata),
+        DecodingResult::F32(v) => replace(v, markers, nodata),
+        DecodingResult::F64(v) => replace(v, markers, nodata),
+        // `pack_native_with` widens half floats, so no reader produces them.
+        DecodingResult::F16(_) => {}
     }
 }
 

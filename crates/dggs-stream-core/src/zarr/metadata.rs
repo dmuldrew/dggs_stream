@@ -11,7 +11,7 @@ use zarrs::metadata::v2::ArrayMetadataV2;
 use zarrs::metadata::FillValueMetadata;
 
 use super::codecs::{unpack_native_to_f64, ScalarType};
-use super::store::{open_zarr_store, ZarrStore, ZarrsStoreAdapter};
+use super::store::{decode_base64, open_zarr_store, ZarrStore, ZarrsStoreAdapter};
 use crate::crs::transformer::{wrap_lon, CrsTransformer};
 use crate::error::{DggsStreamError, Result};
 use crate::raster::metadata::{parse_wkt_or_ascii_to_proj, BandScaling};
@@ -76,6 +76,8 @@ pub struct ZarrArrayMeta {
     /// Storage value for absent chunks.
     pub fill_value: Option<f64>,
     pub nodata: Option<f64>,
+    /// Missing-value markers besides `nodata`.
+    pub(crate) other_nodata: Vec<f64>,
     pub dims: Vec<String>,
     pub attrs: Map<String, Value>,
     pub(crate) handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
@@ -157,6 +159,8 @@ pub struct ZarrCubeMetadata {
     pub epsg: Option<u32>,
     pub proj_string: Option<String>,
     pub nodata: Option<f64>,
+    /// Missing-value markers besides `nodata`, which chunk readers replace by it.
+    pub(crate) other_nodata: Vec<f64>,
     pub scaling: BandScaling,
     pub time: Option<TimeAxis>,
 }
@@ -465,6 +469,29 @@ fn parse_fill_value_json(val: Option<&Value>) -> Option<f64> {
     None
 }
 
+/// The `_FillValue` attribute. xarray writes the one of a Zarr v3 float array as the base64
+/// of a little-endian `f64`.
+fn parse_fill_value_attr(val: Option<&Value>, scalar: ScalarType) -> Option<f64> {
+    parse_fill_value_json(val).or_else(|| {
+        if !matches!(scalar, ScalarType::F16 | ScalarType::F32 | ScalarType::F64) {
+            return None;
+        }
+        let bytes = decode_base64(val?.as_str()?).ok()?;
+        Some(f64::from_le_bytes(bytes.try_into().ok()?))
+    })
+}
+
+/// The netCDF `_Unsigned` attribute, which gives the signedness of integers stored in a
+/// format without unsigned types.
+fn unsigned_attr(attrs: &Map<String, Value>) -> Option<bool> {
+    let value = attrs.get("_Unsigned")?;
+    value.as_bool().or_else(|| match value.as_str()? {
+        s if s.eq_ignore_ascii_case("true") => Some(true),
+        s if s.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    })
+}
+
 fn parse_fill_value_meta(fv: &FillValueMetadata) -> Option<f64> {
     match fv {
         FillValueMetadata::Null => None,
@@ -527,7 +554,9 @@ fn array_meta_from_zarrs(
         })
         .collect::<Result<Vec<_>>>()?;
     let ndim = shape.len();
-    let scalar = ScalarType::from_zarrs(handle.data_type())?;
+    let attrs = handle.attributes().clone();
+    let stored = ScalarType::from_zarrs(handle.data_type())?;
+    let scalar = unsigned_attr(&attrs).map_or(stored, |u| stored.with_signedness(u));
 
     let (format, is_sharded, chunks) = {
         let fmt = match handle.metadata() {
@@ -563,7 +592,6 @@ fn array_meta_from_zarrs(
         }
     };
 
-    let attrs = handle.attributes().clone();
     // Preserve Zarr v2 `fill_value: null` as None (zarrs converts null -> 0.0 internally).
     let raw_fill = match handle.metadata() {
         ArrayMetadata::V2(v2) => parse_fill_value_meta(&v2.fill_value),
@@ -572,13 +600,34 @@ fn array_meta_from_zarrs(
                 .ok()
                 .and_then(|v| v.first().copied())
         }),
-    };
-    let nodata = parse_fill_value_json(attrs.get("_FillValue"))
-        .or_else(|| parse_fill_value_json(attrs.get("missing_value")))
-        .or(match format {
-            ZarrFormat::V2 => raw_fill,
-            ZarrFormat::V3 => None,
-        });
+    }
+    .map(|v| scalar.reinterpret(v));
+    // Samples equal to `_FillValue` or to any `missing_value` are missing. xarray keeps
+    // the `_FillValue` of a v2 array in its storage fill value.
+    let mut markers: Vec<f64> = Vec::new();
+    let fill = parse_fill_value_attr(attrs.get("_FillValue"), scalar).or(match format {
+        ZarrFormat::V2 => raw_fill,
+        ZarrFormat::V3 => None,
+    });
+    let missing = attrs.get("missing_value").map_or(&[][..], |v| {
+        v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice)
+    });
+    for marker in fill
+        .into_iter()
+        .chain(
+            missing
+                .iter()
+                .filter_map(|v| parse_fill_value_json(Some(v))),
+        )
+        .map(|v| scalar.reinterpret(v))
+    {
+        if scalar.holds(marker) && !markers.iter().any(|m| m.total_cmp(&marker).is_eq()) {
+            markers.push(marker);
+        }
+    }
+    let mut markers = markers.into_iter();
+    let nodata = markers.next();
+    let other_nodata = markers.collect();
     let attr_dims = parse_dims_list(&attrs, ndim);
     let dims = match handle.dimension_names() {
         Some(names) if names.len() == ndim => names
@@ -598,6 +647,7 @@ fn array_meta_from_zarrs(
         scalar,
         fill_value: raw_fill,
         nodata,
+        other_nodata,
         dims,
         attrs,
         handle,
@@ -962,7 +1012,106 @@ fn supports_geographic_fallback(attrs: &Map<String, Value>, wkt: &str) -> bool {
             || attr_f64(attrs, "north_pole_grid_longitude").is_some())
 }
 
-fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<String>> {
+/// Meters per unit of a projected coordinate's `units` attribute, such as `km` or `1000 m`.
+/// `None` for angles, unknown units and a missing attribute.
+fn length_unit_m(attrs: &Map<String, Value>) -> Result<Option<f64>> {
+    let Some(units) = attrs.get("units").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let units = units.trim();
+    let (count, name) = match units.split_once(char::is_whitespace) {
+        Some((count, name)) if count.parse::<f64>().is_ok() => {
+            (count.parse::<f64>().unwrap_or(1.0), name.trim())
+        }
+        _ => (1.0, units),
+    };
+    let meters = match name.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "m" | "metre" | "metres" | "meter" | "meters" => 1.0,
+        "km" | "kilometre" | "kilometres" | "kilometer" | "kilometers" => 1000.0,
+        "ft" | "foot" | "feet" | "international_foot" | "international_feet" => 0.3048,
+        "us_ft" | "us_survey_foot" | "us_survey_feet" => 1200.0 / 3937.0,
+        _ => return Ok(None),
+    };
+    if !(count.is_finite() && count > 0.0) {
+        return Err(DggsStreamError::InvalidMetadata(format!(
+            "Invalid projected coordinate units '{units}'"
+        )));
+    }
+    Ok(Some(count * meters))
+}
+
+/// Meters per coordinate unit of a CRS: meters unless its PROJ string says otherwise.
+/// `None` for a unit this reader does not know.
+fn crs_unit_m(crs: &str) -> Option<f64> {
+    let value = |key: &str| crs.split_whitespace().find_map(|t| t.strip_prefix(key));
+    if let Some(factor) = value("+to_meter=") {
+        return factor
+            .parse()
+            .ok()
+            .filter(|f: &f64| f.is_finite() && *f > 0.0);
+    }
+    match value("+units=") {
+        None | Some("m") => Some(1.0),
+        Some("km") => Some(1000.0),
+        Some("ft") => Some(0.3048),
+        Some("us-ft") => Some(1200.0 / 3937.0),
+        Some(_) => None,
+    }
+}
+
+/// The PROJ datum or ellipsoid of a CF grid mapping: WGS84 when it names none. Weather
+/// models often use a sphere (`earth_radius`), whose latitudes are taken as they are.
+fn cf_ellipsoid(gm_attrs: &Map<String, Value>) -> Result<String> {
+    let number = |key: &str| {
+        if !gm_attrs.contains_key(key) {
+            return Ok(None);
+        }
+        attr_f64(gm_attrs, key)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                DggsStreamError::InvalidMetadata(format!("Invalid CF grid mapping {key}"))
+            })
+    };
+    let radius = number("earth_radius")?;
+    let major = number("semi_major_axis")?;
+    let minor = number("semi_minor_axis")?;
+    let inverse = number("inverse_flattening")?;
+    if [radius, major, minor].contains(&Some(0.0)) {
+        return Err(DggsStreamError::InvalidMetadata(
+            "CF grid mapping has an ellipsoid axis of zero length".into(),
+        ));
+    }
+    let a = match (major, radius) {
+        (Some(a), _) | (None, Some(a)) => a,
+        (None, None) if minor.is_none() && inverse.is_none() => {
+            return Ok("+datum=WGS84".to_string())
+        }
+        (None, None) => 6_378_137.0,
+    };
+    // Zero inverse flattening means a sphere.
+    let rf = match (inverse, minor) {
+        (Some(rf), _) => rf,
+        (None, Some(b)) if b != a => a / (a - b),
+        _ => 0.0,
+    };
+    Ok(if rf == 0.0 {
+        format!("+R={a}")
+    } else if (a - 6_378_137.0).abs() < 1e-3 && (rf - 298.257_223_563).abs() < 1e-6 {
+        "+datum=WGS84".to_string()
+    } else if (a - 6_378_137.0).abs() < 1e-3 && (rf - 298.257_222_101).abs() < 1e-6 {
+        "+ellps=GRS80".to_string()
+    } else {
+        format!("+a={a} +rf={rf}")
+    })
+}
+
+/// The CRS of a CF grid mapping. `units` are the meters per unit of the x and y
+/// coordinates, in which CF gives the false easting and northing.
+fn crs_from_cf_grid_mapping(
+    gm_attrs: &Map<String, Value>,
+    units: (f64, f64),
+) -> Result<Option<String>> {
     if let Some(code) = gm_attrs.get("epsg_code").and_then(|v| v.as_u64()) {
         return Ok(Some(format!("EPSG:{code}")));
     }
@@ -986,6 +1135,10 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
     let Some(name) = gm_attrs.get("grid_mapping_name").and_then(|v| v.as_str()) else {
         return Ok(None);
     };
+    // Read only where a projection needs it.
+    let ellipsoid = || cf_ellipsoid(gm_attrs);
+    let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0) * units.0;
+    let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0) * units.1;
     let crs = match name {
         "latitude_longitude" => "EPSG:4326".to_string(),
         "rotated_latitude_longitude" => {
@@ -1009,20 +1162,18 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let (sp1, sp2) = attr_f64_pair(gm_attrs, "standard_parallel").unwrap_or((29.5, 45.5));
             let lat_0 = attr_f64(gm_attrs, "latitude_of_projection_origin").unwrap_or(0.0);
             let lon_0 = attr_f64(gm_attrs, "longitude_of_central_meridian").unwrap_or(0.0);
-            let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
-            let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
             format!(
-                "+proj=aea +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=aea +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                ellipsoid()?
             )
         }
         "lambert_conformal_conic" => {
             let (sp1, sp2) = attr_f64_pair(gm_attrs, "standard_parallel").unwrap_or((33.0, 45.0));
             let lat_0 = attr_f64(gm_attrs, "latitude_of_projection_origin").unwrap_or(0.0);
             let lon_0 = attr_f64(gm_attrs, "longitude_of_central_meridian").unwrap_or(0.0);
-            let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
-            let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
             format!(
-                "+proj=lcc +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=lcc +lat_0={lat_0} +lon_0={lon_0} +lat_1={sp1} +lat_2={sp2} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                ellipsoid()?
             )
         }
         "polar_stereographic" => {
@@ -1030,29 +1181,27 @@ fn crs_from_cf_grid_mapping(gm_attrs: &Map<String, Value>) -> Result<Option<Stri
             let lon_0 = attr_f64(gm_attrs, "straight_vertical_longitude_from_pole").unwrap_or(0.0);
             let lat_ts = attr_f64(gm_attrs, "standard_parallel").unwrap_or(lat_0);
             let k = attr_f64(gm_attrs, "scale_factor_at_projection_origin").unwrap_or(1.0);
-            let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
-            let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
             format!(
-                "+proj=stere +lat_0={lat_0} +lat_ts={lat_ts} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=stere +lat_0={lat_0} +lat_ts={lat_ts} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                ellipsoid()?
             )
         }
         "mercator" => {
             let lon_0 = attr_f64(gm_attrs, "longitude_of_projection_origin").unwrap_or(0.0);
             let lat_ts = attr_f64(gm_attrs, "standard_parallel").unwrap_or(0.0);
-            let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
-            let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
+            let k = attr_f64(gm_attrs, "scale_factor_at_projection_origin").unwrap_or(1.0);
             format!(
-                "+proj=merc +lon_0={lon_0} +lat_ts={lat_ts} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=merc +lon_0={lon_0} +lat_ts={lat_ts} +k={k} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                ellipsoid()?
             )
         }
         "transverse_mercator" => {
             let lat_0 = attr_f64(gm_attrs, "latitude_of_projection_origin").unwrap_or(0.0);
             let lon_0 = attr_f64(gm_attrs, "longitude_of_central_meridian").unwrap_or(0.0);
             let k = attr_f64(gm_attrs, "scale_factor_at_central_meridian").unwrap_or(1.0);
-            let x_0 = attr_f64(gm_attrs, "false_easting").unwrap_or(0.0);
-            let y_0 = attr_f64(gm_attrs, "false_northing").unwrap_or(0.0);
             format!(
-                "+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} +datum=WGS84 +units=m +no_defs"
+                "+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k={k} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                ellipsoid()?
             )
         }
         other => {
@@ -1076,7 +1225,17 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn parse_cf_time_units(units: &str) -> Option<(i128, i128)> {
+/// Days from `1970-01-01` to a date of the Julian calendar.
+fn days_from_julian(y: i64, m: u32, d: u32) -> i64 {
+    // Count years from March, so a leap day ends its year.
+    let y = y - i64::from(m <= 2);
+    let doy = (153 * (m as i64 + if m > 2 { -3 } else { 9 }) + 2) / 5 + d as i64 - 1;
+    y * 365 + y.div_euclid(4) + doy - 719_470
+}
+
+/// Parse CF time units. In the `mixed` (`standard`) calendar, dates before 1582-10-15 are
+/// Julian; otherwise every date is Gregorian.
+fn parse_cf_time_units(units: &str, mixed: bool) -> Option<(i128, i128)> {
     // Returns (unit_microseconds, epoch_offset_microseconds).
     let lower = units.trim().to_ascii_lowercase();
     let (unit_str, since_rest) = lower.split_once(" since ")?;
@@ -1144,7 +1303,11 @@ fn parse_cf_time_units(units: &str) -> Option<(i128, i128)> {
         }
     }
 
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let julian = mixed && (year, month, day) < (1582, 10, 15);
+    if julian && (year, month, day) > (1582, 10, 4) {
+        return None; // The ten days the reform skipped.
+    }
+    let leap = year % 4 == 0 && (julian || year % 100 != 0 || year % 400 == 0);
     let last_day = match month {
         2 if leap => 29,
         2 => 28,
@@ -1161,7 +1324,11 @@ fn parse_cf_time_units(units: &str) -> Option<(i128, i128)> {
     {
         return None;
     }
-    let days = days_from_civil(year, month, day) as i128;
+    let days = if julian {
+        days_from_julian(year, month, day)
+    } else {
+        days_from_civil(year, month, day)
+    } as i128;
     let total_secs = days * 86_400
         + i128::from(hh) * 3_600
         + i128::from(mm - offset_minutes) * 60
@@ -1202,12 +1369,17 @@ fn build_time_axis(
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
-    let gregorian = match calendar.as_deref().map(str::to_ascii_lowercase).as_deref() {
-        None | Some("standard") | Some("gregorian") | Some("proleptic_gregorian") => true,
-        Some(_) => false,
+    // Whether the calendar is the mixed Julian/Gregorian one; `None` for calendars whose
+    // dates are not UTC timestamps.
+    let mixed = match calendar.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None | Some("standard") | Some("gregorian") => Some(true),
+        Some("proleptic_gregorian") => Some(false),
+        Some(_) => None,
     };
-    if gregorian {
-        if let Some((unit_us, epoch_us)) = units.as_deref().and_then(parse_cf_time_units) {
+    if let Some(mixed) = mixed {
+        if let Some((unit_us, epoch_us)) =
+            units.as_deref().and_then(|u| parse_cf_time_units(u, mixed))
+        {
             let mut values = Vec::with_capacity(raw_values.len());
             let mut ok = true;
             for &rv in &raw_values {
@@ -1391,16 +1563,11 @@ impl ZarrCubeMetadata {
             y_coords[0]
         };
         let abs_dy = dy.abs();
-        let geotransform = GeoTransform {
-            c0: x_coords[0] - 0.5 * dx,
-            a: dx,
-            b: 0.0,
-            f0: y_north + 0.5 * abs_dy,
-            d: 0.0,
-            e: -abs_dy,
-        };
 
         // Determine CRS: explicit override -> grid_mapping variable -> group/var crs -> WGS84 default for geographic axes.
+        let x_unit = length_unit_m(&x_meta.attrs)?;
+        let y_unit = length_unit_m(&y_meta.attrs)?;
+        let units = (x_unit.unwrap_or(1.0), y_unit.unwrap_or(1.0));
         let mut crs_str = opts.crs.clone();
         if crs_str.is_none() {
             if let Some(gm_name) = array
@@ -1410,18 +1577,18 @@ impl ZarrCubeMetadata {
                 .and_then(|v| v.as_str())
             {
                 if let Some(gm_arr) = cache.read_array(store.as_ref(), gm_name)? {
-                    crs_str = crs_from_cf_grid_mapping(&gm_arr.attrs)?;
+                    crs_str = crs_from_cf_grid_mapping(&gm_arr.attrs, units)?;
                 } else if let Some(gm_zattrs) =
                     cache.get_json(store.as_ref(), &format!("{gm_name}/.zattrs"))?
                 {
                     if let Some(obj) = gm_zattrs.as_object() {
-                        crs_str = crs_from_cf_grid_mapping(obj)?;
+                        crs_str = crs_from_cf_grid_mapping(obj, units)?;
                     }
                 } else if let Some(gm_v3) =
                     cache.get_json(store.as_ref(), &format!("{gm_name}/zarr.json"))?
                 {
                     if let Some(obj) = gm_v3.get("attributes").and_then(|a| a.as_object()) {
-                        crs_str = crs_from_cf_grid_mapping(obj)?;
+                        crs_str = crs_from_cf_grid_mapping(obj, units)?;
                     }
                 }
             }
@@ -1452,6 +1619,18 @@ impl ZarrCubeMetadata {
                 "Could not infer CRS for Zarr variable '{variable_name}'; pass `crs=...`"
             ))
         })?;
+        // Coordinates may be stored in another length unit than the CRS's, such as km.
+        let crs_unit = crs_unit_m(&crs_label);
+        let to_crs = |unit: Option<f64>| unit.zip(crs_unit).map_or(1.0, |(u, crs)| u / crs);
+        let (sx, sy) = (to_crs(x_unit), to_crs(y_unit));
+        let geotransform = GeoTransform {
+            c0: (x_coords[0] - 0.5 * dx) * sx,
+            a: dx * sx,
+            b: 0.0,
+            f0: (y_north + 0.5 * abs_dy) * sy,
+            d: 0.0,
+            e: -abs_dy * sy,
+        };
         // Validate CRS immediately so invalid proj/epsg strings fail at open time.
         let _ = CrsTransformer::from_crs_or_epsg(None, Some(&crs_label))?;
         let epsg = crate::crs::transformer::parse_epsg_code(&crs_label);
@@ -1461,7 +1640,10 @@ impl ZarrCubeMetadata {
             Some(crs_label.clone())
         };
 
-        let nodata = opts.nodata.or(array.nodata);
+        let (nodata, other_nodata) = match opts.nodata {
+            Some(nodata) => (Some(nodata), Vec::new()),
+            None => (array.nodata, array.other_nodata.clone()),
+        };
         let scaling = if opts.scale_offset {
             cf_packing(&array)?
         } else {
@@ -1495,6 +1677,7 @@ impl ZarrCubeMetadata {
             epsg,
             proj_string,
             nodata,
+            other_nodata,
             scaling,
             time,
         })
@@ -1535,17 +1718,19 @@ mod tests {
         for (zone, minutes) in [("+02:00", -120), ("-05:00", 300), ("+0530", -330), ("Z", 0)] {
             let units = format!("hours since 1970-01-01 00:00:00.125 {zone}");
             assert_eq!(
-                parse_cf_time_units(&units).unwrap().1,
+                parse_cf_time_units(&units, true).unwrap().1,
                 minutes * 60_000_000 + 125_000
             );
         }
-        assert!(parse_cf_time_units("days since 2025-02-29").is_none());
-        assert!(parse_cf_time_units("days since 2024-02-29").is_some());
-        let (unit_us, epoch_us) = parse_cf_time_units("days since 1970-01-01 00:00:00").unwrap();
+        assert!(parse_cf_time_units("days since 2025-02-29", true).is_none());
+        assert!(parse_cf_time_units("days since 2024-02-29", true).is_some());
+        let (unit_us, epoch_us) =
+            parse_cf_time_units("days since 1970-01-01 00:00:00", true).unwrap();
         assert_eq!(unit_us, 86_400 * 1_000_000);
         assert_eq!(epoch_us, 0);
 
-        let (h_us, h_epoch) = parse_cf_time_units("hours since 2025-01-01T12:30:00Z").unwrap();
+        let (h_us, h_epoch) =
+            parse_cf_time_units("hours since 2025-01-01T12:30:00Z", true).unwrap();
         assert_eq!(h_us, 3_600 * 1_000_000);
         let exp_days = days_from_civil(2025, 1, 1) as i128;
         assert_eq!(
@@ -1561,12 +1746,12 @@ mod tests {
             "grid_north_pole_latitude":39.25,
             "grid_north_pole_longitude":-162.0
         });
-        let expected = crs_from_cf_grid_mapping(gm.as_object().unwrap()).unwrap();
+        let expected = crs_from_cf_grid_mapping(gm.as_object().unwrap(), (1.0, 1.0)).unwrap();
         gm["crs_wkt"] = serde_json::json!(
             r#"GEOGCRS["Rotated",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0]],CS[ellipsoidal,2],ANGLEUNIT["degree",0.0174532925199433]]"#
         );
         assert_eq!(
-            crs_from_cf_grid_mapping(gm.as_object().unwrap()).unwrap(),
+            crs_from_cf_grid_mapping(gm.as_object().unwrap(), (1.0, 1.0)).unwrap(),
             expected
         );
         let mut incomplete = gm.clone();
@@ -1574,7 +1759,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("grid_north_pole_longitude");
-        assert!(crs_from_cf_grid_mapping(incomplete.as_object().unwrap()).is_err());
+        assert!(crs_from_cf_grid_mapping(incomplete.as_object().unwrap(), (1.0, 1.0)).is_err());
         for wkt in [
             r#"GEOGCRS["x",DATUM["NAD27"]]"#,
             r#"GEOGCRS["x",PRIMEM["Paris",2.337]]"#,
@@ -1582,8 +1767,239 @@ mod tests {
             "garbage",
         ] {
             gm["crs_wkt"] = serde_json::json!(wkt);
-            assert!(crs_from_cf_grid_mapping(gm.as_object().unwrap()).is_err());
+            assert!(crs_from_cf_grid_mapping(gm.as_object().unwrap(), (1.0, 1.0)).is_err());
         }
+    }
+
+    #[test]
+    fn standard_calendar_dates_before_the_reform_are_julian() {
+        // Days to 1970-01-01, from cftime 1.6 `date2num` with calendar="standard".
+        for (date, days) in [
+            ("0001-01-01", 719_164),
+            ("1500-02-29", 171_596),
+            ("1582-10-04", 141_428),
+            ("1582-10-15", 141_427),
+        ] {
+            let (_, epoch) = parse_cf_time_units(&format!("days since {date}"), true).unwrap();
+            assert_eq!(epoch, -days * 86_400_000_000, "{date}");
+        }
+        assert!(parse_cf_time_units("days since 1582-10-10", true).is_none());
+        // Every proleptic Gregorian date is Gregorian: 1500 is not a leap year.
+        let (_, epoch) = parse_cf_time_units("days since 0001-01-01", false).unwrap();
+        assert_eq!(epoch, -719_162 * 86_400_000_000);
+        assert!(parse_cf_time_units("days since 1500-02-29", false).is_none());
+    }
+
+    #[test]
+    fn grid_mapping_ellipsoids_match_proj() {
+        // (700000, 1500000) with a false origin of (1000, 2000), from PROJ 9 to
+        // longitude/latitude on the same ellipsoid.
+        let bessel = serde_json::json!({
+            "semi_major_axis":6377397.155,"inverse_flattening":299.1528128
+        });
+        let sphere = serde_json::json!({"earth_radius":6371229.0});
+        for (projection, ellipsoid, expected) in [
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"lambert_conformal_conic","standard_parallel":38.5,
+                    "latitude_of_projection_origin":38.5,"longitude_of_central_meridian":-97.5
+                }),
+                &sphere,
+                (-87.657_762_408_009_48, 51.515_619_207_239_126),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"polar_stereographic","standard_parallel":60.0,
+                    "latitude_of_projection_origin":90.0,
+                    "straight_vertical_longitude_from_pole":-105.0
+                }),
+                &sphere,
+                (49.985_200_436_291_21, 74.168_402_147_403_97),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"mercator","longitude_of_projection_origin":0.0,
+                    "scale_factor_at_projection_origin":0.9
+                }),
+                &bessel,
+                (6.279_952_291_860_133, 13.422_616_732_476_195),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"transverse_mercator","latitude_of_projection_origin":0.0,
+                    "longitude_of_central_meridian":9.0,"scale_factor_at_central_meridian":0.9996
+                }),
+                &bessel,
+                (15.446_724_096_274_574, 13.468_586_738_708_156),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"albers_conical_equal_area",
+                    "standard_parallel":[29.5,45.5],"latitude_of_projection_origin":23.0,
+                    "longitude_of_central_meridian":-96.0
+                }),
+                &serde_json::json!({
+                    "semi_major_axis":6378206.4,"semi_minor_axis":6356583.8
+                }),
+                (-88.139_019_795_901_87, 36.271_346_680_936_75),
+            ),
+        ] {
+            let mut gm = projection.as_object().unwrap().clone();
+            gm.extend(ellipsoid.as_object().unwrap().clone());
+            // CF gives the false origin in the coordinates' unit, here km.
+            gm.insert("false_easting".into(), serde_json::json!(1.0));
+            gm.insert("false_northing".into(), serde_json::json!(2.0));
+            let crs = crs_from_cf_grid_mapping(&gm, (1000.0, 1000.0))
+                .unwrap()
+                .unwrap();
+            let (lon, lat) = CrsTransformer::from_proj_string(&crs)
+                .unwrap()
+                .transform_point(700_000.0, 1_500_000.0)
+                .unwrap();
+            assert!(
+                (lon - expected.0).abs() < 1e-7 && (lat - expected.1).abs() < 1e-7,
+                "{crs}: ({lon}, {lat}) vs {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cf_ellipsoid_names_the_datum_only_when_it_matches() {
+        let ellipsoid = |v: Value| cf_ellipsoid(v.as_object().unwrap());
+        for (attrs, expected) in [
+            (serde_json::json!({}), "+datum=WGS84"),
+            (
+                serde_json::json!({"semi_major_axis":6378137.0,"inverse_flattening":298.257223563}),
+                "+datum=WGS84",
+            ),
+            (
+                serde_json::json!({"semi_major_axis":6378137.0,"semi_minor_axis":6356752.314245179}),
+                "+datum=WGS84",
+            ),
+            (
+                serde_json::json!({"semi_major_axis":6378137.0,"inverse_flattening":298.257222101}),
+                "+ellps=GRS80",
+            ),
+            (
+                serde_json::json!({"semi_major_axis":6370000.0,"inverse_flattening":0.0}),
+                "+R=6370000",
+            ),
+            (
+                serde_json::json!({"semi_major_axis":6370000.0}),
+                "+R=6370000",
+            ),
+        ] {
+            assert_eq!(ellipsoid(attrs.clone()).unwrap(), expected, "{attrs}");
+        }
+        for attrs in [
+            serde_json::json!({"earth_radius":0.0}),
+            serde_json::json!({"semi_major_axis":"big"}),
+        ] {
+            assert!(ellipsoid(attrs).is_err());
+        }
+    }
+
+    #[test]
+    fn projected_coordinates_convert_to_the_crs_unit() {
+        let dir = rotated_cube();
+        let root = dir.path();
+        let set = |name: &str, attrs: Value| {
+            fs::write(
+                root.join(name).join(".zattrs"),
+                serde_json::to_vec(&attrs).unwrap(),
+            )
+            .unwrap();
+        };
+        set(
+            "rotated_pole",
+            serde_json::json!({
+                "grid_mapping_name":"lambert_conformal_conic","standard_parallel":38.5,
+                "latitude_of_projection_origin":38.5,"longitude_of_central_meridian":-97.5
+            }),
+        );
+        let open = |x_unit: Option<&str>, y_unit: Option<&str>, crs: Option<&str>| {
+            for (name, unit) in [("rlon", x_unit), ("rlat", y_unit)] {
+                let mut attrs = serde_json::json!({"_ARRAY_DIMENSIONS":[name]});
+                if let Some(unit) = unit {
+                    attrs["units"] = serde_json::json!(unit);
+                }
+                set(name, attrs);
+            }
+            let mut opts = ZarrOpenOptions::new();
+            opts.crs = crs.map(String::from);
+            let gt = ZarrCubeMetadata::open(root.to_str().unwrap(), &opts)
+                .unwrap()
+                .geotransform;
+            [gt.c0, gt.a, gt.f0, gt.e]
+        };
+        // rlon steps by 2 from -4, rlat by 1 up to 1.
+        let km = [-5000.0, 2000.0, 1500.0, -1000.0];
+        let plain = [-5.0, 2.0, 1.5, -1.0];
+        assert_eq!(open(Some("km"), Some("kilometers"), None), km);
+        assert_eq!(open(Some("1000 m"), Some("km"), None), km);
+        assert_eq!(open(Some("km"), Some("km"), Some("EPSG:3413")), km);
+        assert_eq!(open(Some("m"), None, None), plain);
+        // A CRS already in km takes the coordinates as they are.
+        assert_eq!(
+            open(
+                Some("km"),
+                Some("km"),
+                Some("+proj=lcc +lat_1=38.5 +lat_0=38.5 +lon_0=-97.5 +units=km")
+            ),
+            plain
+        );
+    }
+
+    #[test]
+    fn missing_value_markers_and_signedness_follow_the_attributes() {
+        let dir = rotated_cube();
+        let root = dir.path();
+        let file = root.join("tas/.zattrs");
+        let base: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let open = |extra: Value, nodata: Option<f64>| {
+            let mut attrs = base.as_object().unwrap().clone();
+            attrs.extend(extra.as_object().unwrap().clone());
+            fs::write(&file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+            let mut opts = ZarrOpenOptions::new();
+            opts.nodata = nodata;
+            let cube = ZarrCubeMetadata::open(root.to_str().unwrap(), &opts).unwrap();
+            (cube.array.scalar, cube.nodata, cube.other_nodata)
+        };
+        let i16 = ScalarType::I16;
+        // The storage fill value of the v2 array is -9999.
+        assert_eq!(
+            open(serde_json::json!({"missing_value":[-999, -9999, 5]}), None),
+            (i16, Some(-9999.0), vec![-999.0, 5.0])
+        );
+        assert_eq!(
+            open(
+                serde_json::json!({"_FillValue":-1,"missing_value":-2}),
+                None
+            ),
+            (i16, Some(-1.0), vec![-2.0])
+        );
+        assert_eq!(
+            open(serde_json::json!({"missing_value":-2}), Some(7.0)),
+            (i16, Some(7.0), vec![])
+        );
+        assert_eq!(
+            open(
+                serde_json::json!({"_Unsigned":"true","_FillValue":-1}),
+                None
+            ),
+            (ScalarType::U16, Some(65_535.0), vec![])
+        );
+        assert_eq!(open(serde_json::json!({"_Unsigned":"false"}), None).0, i16);
+        // Markers no sample can equal give way to those one can.
+        assert_eq!(
+            open(
+                serde_json::json!({"_FillValue":"NaN","missing_value":[1e9, -2]}),
+                None
+            ),
+            (i16, Some(-2.0), vec![])
+        );
+        assert_eq!(ScalarType::U8.with_signedness(false), ScalarType::I8);
+        assert_eq!(ScalarType::I8.reinterpret(255.0), -1.0);
     }
 
     fn rotated_cube() -> TempDir {

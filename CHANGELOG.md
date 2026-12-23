@@ -76,6 +76,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
   `CrsTransformer::wgs84_to_source` now refuses it.
+- **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
+  - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
+  - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as
+    missing, where only one of them was used;
+  - apply `_Unsigned`, which was ignored;
+  - convert projected coordinates in km or feet, which were read as meters;
+  - use a `grid_mapping`'s ellipsoid or `earth_radius` instead of always WGS84, which moved
+    HRRR's corners by about 7 km, and a Mercator `scale_factor_at_projection_origin`;
+  - read `standard`-calendar unit dates before 1582-10-15 as Julian, so times counted from
+    `0001-01-01` are no longer two days late.
 - **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
   their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
   (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser
