@@ -837,11 +837,15 @@ mod wkt_tests {
 
     #[test]
     fn extract_top_level_epsg_ignores_deeper_nested_authority() {
-        // A DATUM's SPHEROID carries its own AUTHORITY["EPSG","7019"] at depth > 1.
-        // extract_top_level_epsg must return the projection's code (2227), not the
-        // datum's (7019) or the geogcs code (6269).
-        let block = r#"PROJCS["NAD83 / California zone 3",GEOGCS["NAD83",DATUM["NAD83",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],AUTHORITY["EPSG","4269"]],AUTHORITY["EPSG","2227"]]"#;
-        assert_eq!(extract_top_level_epsg(block), Some(2227));
+        // The spheroid (7019), datum (6269) and GEOGCS (4269) codes are all nested. The
+        // last match wins, so the projection's own code comes first here: a nested code
+        // that wrongly matched would replace it.
+        let geogcs = r#"GEOGCS["NAD83",DATUM["NAD83",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],AUTHORITY["EPSG","4269"]]"#;
+        let own_code = format!(r#"PROJCS["zone 3",AUTHORITY["EPSG","2227"],{geogcs}]"#);
+        assert_eq!(extract_top_level_epsg(&own_code), Some(2227));
+        // Without a code of its own, the projection must not take a nested one.
+        let nested_only = format!(r#"PROJCS["zone 3",{geogcs}]"#);
+        assert_eq!(extract_top_level_epsg(&nested_only), None);
     }
 
     #[test]

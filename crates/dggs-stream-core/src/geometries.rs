@@ -1393,13 +1393,14 @@ mod tests {
         split_onto_clip_edge(flat_a, flat_b, 1e-6, 0, &mut flat);
         assert!(flat.is_empty(), "straight edge should not subdivide");
 
-        // Non-finite input must bail without panicking or pushing.
+        // A NaN latitude makes the bend NaN, which must stop the splitting at once.
+        // Start near the depth bound, so a missing check fails instead of running away.
         let nan = Coord {
-            x: f64::NAN,
-            y: 10.0,
+            x: 0.0,
+            y: f64::NAN,
         };
         let mut with_nan = Vec::new();
-        split_onto_clip_edge(nan, flat_b, 1e-6, 0, &mut with_nan);
+        split_onto_clip_edge(nan, flat_b, 1e-6, 38, &mut with_nan);
         assert!(with_nan.is_empty(), "NaN endpoint must not push points");
     }
 }
