@@ -862,79 +862,59 @@ mod tests {
     }
 
     #[test]
-    fn rejoin_antimeridian_rejoins_split_rectangle_and_reports_source_bounds() {
-        // West half: x in [175, 180], seam edge at x=180 going up (y 10->15).
-        let west = Polygon::new(
-            LineString::new(vec![
-                Coord { x: 175.0, y: 10.0 },
-                Coord { x: 180.0, y: 10.0 },
-                Coord { x: 180.0, y: 15.0 },
-                Coord { x: 175.0, y: 15.0 },
-            ]),
-            vec![],
+    fn rejoin_antimeridian_reports_source_bounds_for_each_group() {
+        // Two split rectangles at separate latitudes around an inland polygon.
+        let inland = rectangle(0.0, 0.0, 5.0, 5.0).polygon;
+        let mut multi = MultiPolygon::new(vec![
+            rectangle(175.0, 10.0, 180.0, 15.0).polygon,
+            inland.clone(),
+            rectangle(-180.0, 10.0, -175.0, 15.0).polygon,
+            rectangle(170.0, 30.0, 180.0, 35.0).polygon,
+            rectangle(-180.0, 30.0, -170.0, 35.0).polygon,
+        ]);
+        let seam = rejoin_antimeridian(&mut multi).expect("split rectangles should be rejoined");
+
+        // Polygons away from the seam come first and have no source bounds.
+        assert_eq!(multi.0.len(), 3);
+        assert_eq!(multi.0[0], inland);
+        assert!(seam.source_bounds_for(0).is_none());
+
+        // Eastern parts are shifted by +360 to sit next to the western ones.
+        assert_eq!(
+            sorted_vertices(multi.0[1].exterior()),
+            [(175.0, 10.0), (175.0, 15.0), (185.0, 10.0), (185.0, 15.0)]
         );
-        // East half: x in [-180, -175] (RFC 7946-style, negative longitudes).
-        let east = Polygon::new(
-            LineString::new(vec![
-                Coord { x: -180.0, y: 10.0 },
-                Coord { x: -175.0, y: 10.0 },
-                Coord { x: -175.0, y: 15.0 },
-                Coord { x: -180.0, y: 15.0 },
-            ]),
-            vec![],
+        assert_eq!(
+            seam.source_bounds_for(1).unwrap(),
+            [[175.0, 10.0, 180.0, 15.0], [180.0, 10.0, 185.0, 15.0]]
         );
-
-        let mut multi = MultiPolygon::new(vec![west, east]);
-        let joined = rejoin_antimeridian(&mut multi).expect("split rectangle should be rejoined");
-
-        // The two parts were merged into one polygon; the other vector is empty.
-        assert_eq!(multi.0.len(), 1);
-        // The single joined polygon should have the union of both halves' bounds:
-        // after shifting east by +360, the combined extent is [175, 10, 185, 15].
-        let rect = multi.0[0].bounding_rect().unwrap();
-        assert_eq!(rect.min().x, 175.0);
-        assert_eq!(rect.min().y, 10.0);
-        assert_eq!(rect.max().x, 185.0);
-        assert_eq!(rect.max().y, 15.0);
-
-        // first_polygon == 0 (no non-seam parts), so polygon index 0 maps to group 0.
-        assert_eq!(joined.first_polygon, 0);
-        let bounds = joined
-            .source_bounds_for(0)
-            .expect("bounds for joined polygon");
-        assert_eq!(bounds.len(), 2, "two source parts");
-        // Source bounds are recorded after the east-side +360 shift, so both
-        // parts live in the same longitude space [175..185].
-        let w = bounds[0];
-        let e = bounds[1];
-        assert_eq!(w, [175.0, 10.0, 180.0, 15.0]);
-        assert_eq!(e, [180.0, 10.0, 185.0, 15.0]);
+        assert_eq!(
+            sorted_vertices(multi.0[2].exterior()),
+            [(170.0, 30.0), (170.0, 35.0), (190.0, 30.0), (190.0, 35.0)]
+        );
+        assert_eq!(
+            seam.source_bounds_for(2).unwrap(),
+            [[170.0, 30.0, 180.0, 35.0], [180.0, 30.0, 190.0, 35.0]]
+        );
+        assert!(seam.source_bounds_for(3).is_none());
     }
 
     #[test]
-    fn rejoin_antimeridian_returns_none_when_no_seam_parts() {
-        // Two polygons that do not touch the antimeridian at all.
-        let a = Polygon::new(
-            LineString::new(vec![
-                Coord { x: 10.0, y: 10.0 },
-                Coord { x: 20.0, y: 10.0 },
-                Coord { x: 20.0, y: 20.0 },
-                Coord { x: 10.0, y: 20.0 },
-            ]),
-            vec![],
-        );
-        let b = Polygon::new(
-            LineString::new(vec![
-                Coord { x: 30.0, y: 10.0 },
-                Coord { x: 40.0, y: 10.0 },
-                Coord { x: 40.0, y: 20.0 },
-                Coord { x: 30.0, y: 20.0 },
-            ]),
-            vec![],
-        );
-        let mut multi = MultiPolygon::new(vec![a, b]);
-        assert!(rejoin_antimeridian(&mut multi).is_none());
-        // No change: both polygons remain untouched.
-        assert_eq!(multi.0.len(), 2);
+    fn rejoin_antimeridian_leaves_unconnected_parts_untouched() {
+        let inland = [
+            rectangle(10.0, 10.0, 20.0, 20.0),
+            rectangle(30.0, 10.0, 40.0, 20.0),
+        ];
+        // Both sides reach the seam, but at latitudes that do not overlap.
+        let disjoint = [
+            rectangle(175.0, 10.0, 180.0, 15.0),
+            rectangle(-180.0, 20.0, -175.0, 25.0),
+        ];
+        for parts in [inland, disjoint] {
+            let original = MultiPolygon::new(parts.map(|part| part.polygon).to_vec());
+            let mut multi = original.clone();
+            assert!(rejoin_antimeridian(&mut multi).is_none());
+            assert_eq!(multi, original);
+        }
     }
 }
