@@ -917,4 +917,228 @@ mod tests {
             assert_eq!(multi, original);
         }
     }
+
+    // ── antimeridian_side ──────────────────────────────────────────────────
+
+    /// A polygon whose exterior has an edge exactly at x = 180 returns the seam.
+    #[test]
+    fn antimeridian_side_detects_positive_seam() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(180.0));
+    }
+
+    /// A polygon whose exterior has an edge exactly at x = -180 returns the seam.
+    #[test]
+    fn antimeridian_side_detects_negative_seam() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: -180.0, y: 10.0 },
+                Coord { x: -175.0, y: 10.0 },
+                Coord { x: -175.0, y: 20.0 },
+                Coord { x: -180.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(-180.0));
+    }
+
+    /// A polygon with no edge on the antimeridian returns None.
+    #[test]
+    fn antimeridian_side_returns_none_for_interior_polygon() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 10.0, y: 10.0 },
+                Coord { x: 20.0, y: 10.0 },
+                Coord { x: 20.0, y: 20.0 },
+                Coord { x: 10.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon with a vertex on the antimeridian but no full vertical edge
+    /// should return None (the edge must be vertical, i.e., start.x == end.x).
+    #[test]
+    fn antimeridian_side_requires_full_vertical_edge() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 15.0 },
+                Coord { x: 175.0, y: 20.0 },
+                Coord { x: 170.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon with a hole that extends to the opposite side of the cut is rejected.
+    #[test]
+    fn antimeridian_side_rejects_hole_on_opposite_side() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![LineString::new(vec![
+                Coord { x: -180.0, y: 12.0 },
+                Coord { x: -175.0, y: 12.0 },
+                Coord { x: -175.0, y: 18.0 },
+                Coord { x: -180.0, y: 18.0 },
+            ])],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon entirely within valid latitude bounds passes validation.
+    #[test]
+    fn antimeridian_side_accepts_valid_range() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 0.0, y: 0.0 },
+                Coord { x: 180.0, y: 0.0 },
+                Coord { x: 180.0, y: 90.0 },
+                Coord { x: 0.0, y: 90.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(180.0));
+    }
+
+    /// A polygon with a vertex outside [-90, 90] latitude is rejected.
+    #[test]
+    fn antimeridian_side_rejects_out_of_range_latitude() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 91.0 },
+                Coord { x: 180.0, y: 91.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    // ── group_seam_edges ───────────────────────────────────────────────────
+
+    /// Two edges from different polygons that overlap in latitude are merged.
+    #[test]
+    fn group_seam_edges_merges_overlapping_intervals() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 25.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        // Both polygons should be in the same parent group after merging.
+        assert_eq!(parents[0], parents[1], "overlapping intervals should merge");
+    }
+
+    /// Two edges that only touch at a single point are NOT merged.
+    #[test]
+    fn group_seam_edges_does_not_merge_point_touch() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        assert_eq!(parents[0], 0);
+        assert_eq!(parents[1], 1);
+    }
+
+    /// Disjoint intervals remain in separate groups.
+    #[test]
+    fn group_seam_edges_keeps_disjoint_intervals_apart() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        assert_eq!(parents[0], 0);
+        assert_eq!(parents[1], 1);
+    }
+
+    /// Transitive merging: A overlaps B, B overlaps C, so all three merge.
+    #[test]
+    fn group_seam_edges_transitive_merge() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 30.0,
+                polygon: 1,
+            },
+            SeamEdge {
+                south: 25.0,
+                north: 40.0,
+                polygon: 2,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 3);
+        assert_eq!(parents[0], parents[1], "A-B overlap should merge");
+        assert_eq!(parents[1], parents[2], "B-C overlap should merge");
+    }
+
+    /// A polygon with two disjoint seam edges connects through itself.
+    #[test]
+    fn group_seam_edges_single_polygon_with_two_edges() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 20.0,
+                north: 25.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 12.0,
+                north: 22.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        assert_eq!(parents[0], parents[1], "should all merge through overlap");
+    }
 }
