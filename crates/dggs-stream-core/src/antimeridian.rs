@@ -763,4 +763,108 @@ mod tests {
         }
         assert!(valid_with_contacts > 100 && invalid > 100);
     }
+
+    fn part(polygon: Polygon<f64>) -> AlignedPart {
+        let rect = polygon.bounding_rect().unwrap();
+        AlignedPart {
+            polygon,
+            bounds: [rect.min().x, rect.min().y, rect.max().x, rect.max().y],
+        }
+    }
+
+    #[test]
+    fn join_seam_edges_rejoins_split_rectangles_and_rejects_ambiguous_junctions() {
+        // West half of a rectangle crossing the antimeridian (seam edge goes up).
+        let west = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 15.0 },
+                Coord { x: 175.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        // East half, shifted by +360 as rejoin_antimeridian does (seam edge goes down).
+        let east = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 185.0, y: 10.0 },
+                Coord { x: 185.0, y: 15.0 },
+                Coord { x: 180.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+
+        let parts = vec![part(west), part(east)];
+        let joined = join_seam_edges(&parts).expect("should rejoin split rectangle");
+        assert_eq!(joined.len(), 1);
+        let ring = &joined[0].exterior();
+        // remove_cut_vertices strips the collinear seam vertices at x=180.
+        // The ring may start at any vertex; compare the set of unique points.
+        let points: Vec<_> = ring.0.iter().copied().collect();
+        assert_eq!(
+            points.len(),
+            5,
+            "expected closed ring with 4 unique vertices"
+        );
+        assert_eq!(points[0], points[4], "ring must be closed");
+        let mut unique: Vec<_> = points[..4].to_vec();
+        unique.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        assert_eq!(
+            unique,
+            vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 175.0, y: 15.0 },
+                Coord { x: 185.0, y: 10.0 },
+                Coord { x: 185.0, y: 15.0 },
+            ]
+        );
+
+        // Ambiguous junction: two parts share a non-seam start vertex (175, 10).
+        let triangle_a = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 175.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        let triangle_b = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 176.0, y: 10.0 },
+                Coord { x: 175.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        let ambiguous = vec![part(triangle_a), part(triangle_b)];
+        assert!(
+            join_seam_edges(&ambiguous).is_none(),
+            "shared non-seam vertex must be rejected"
+        );
+
+        // Active != ±1: three parts all opening the same direction on the seam
+        // (all seam edges go up), producing active == 3 in the gap between
+        // latitude 10 and 15.
+        let make_part = |min_x: f64| {
+            Polygon::new(
+                LineString::new(vec![
+                    Coord { x: min_x, y: 10.0 },
+                    Coord { x: 180.0, y: 10.0 },
+                    Coord { x: 180.0, y: 15.0 },
+                    Coord { x: min_x, y: 15.0 },
+                ]),
+                vec![],
+            )
+        };
+        let overlapping = vec![
+            part(make_part(175.0)),
+            part(make_part(174.0)),
+            part(make_part(173.0)),
+        ];
+        assert!(
+            join_seam_edges(&overlapping).is_none(),
+            "active winding of 3 must be rejected"
+        );
+    }
 }
