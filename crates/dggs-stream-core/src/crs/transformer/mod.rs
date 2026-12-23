@@ -665,7 +665,13 @@ impl CrsTransformer {
                     }
                     None => (point_3d.0, point_3d.1),
                 };
-                if x.is_finite() && y.is_finite() {
+                // A stereographic projection sends the pole opposite its center to
+                // infinity, but proj4rs returns the center itself.
+                let opposite_pole = lat.abs() > 90.0 - 1e-8
+                    && self
+                        .transform_point_ungridded(x, y)
+                        .is_ok_and(|(_, back)| back * lat < 0.0);
+                if x.is_finite() && y.is_finite() && !opposite_pole {
                     Ok((x, y))
                 } else {
                     Err(DggsStreamError::CrsError(format!(

@@ -1914,3 +1914,19 @@ fn ground_area_batch_reader_reusing_a_prepared_mosaic_matches_a_direct_open() {
         assert!(pair[1].2 < pair[0].2, "{pair:?}");
     }
 }
+
+#[test]
+fn stereographic_inverse_rejects_only_the_opposite_pole() {
+    for (code, sign) in [(3413, 1.0), (3031, -1.0)] {
+        let tf = CrsTransformer::from_crs_or_epsg(Some(code), None).unwrap();
+        let (x, y) = tf.wgs84_to_source(0.0, 90.0 * sign).unwrap();
+        assert!(x.hypot(y) < 1e-6);
+        assert!(tf.wgs84_to_source(0.0, -90.0 * sign).is_err());
+        assert!(tf.wgs84_to_source(0.0, -89.0 * sign).is_ok());
+    }
+    // Projections that show both poles keep both.
+    let utm = CrsTransformer::from_crs_or_epsg(Some(32633), None).unwrap();
+    for lat in [90.0, -90.0] {
+        assert!(utm.wgs84_to_source(15.0, lat).unwrap().1 * lat > 0.0);
+    }
+}

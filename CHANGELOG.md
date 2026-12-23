@@ -72,6 +72,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
+  count every pixel twice, the second time in cells around the other pole, and took far longer
+  than needed. proj4rs maps the opposite pole to the projection center;
+  `CrsTransformer::wgs84_to_source` now refuses it.
 - **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
   their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
   (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser
