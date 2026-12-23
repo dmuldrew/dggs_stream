@@ -1118,27 +1118,72 @@ mod tests {
         assert_eq!(parents[1], parents[2], "B-C overlap should merge");
     }
 
-    /// A polygon with two disjoint seam edges connects through itself.
+    /// Polygons 1 and 2 are far apart, but polygon 0 has a seam edge along each.
     #[test]
-    fn group_seam_edges_single_polygon_with_two_edges() {
+    fn group_seam_edges_connects_groups_through_a_polygon_with_two_edges() {
         let mut edges = vec![
             SeamEdge {
                 south: 10.0,
                 north: 15.0,
-                polygon: 0,
-            },
-            SeamEdge {
-                south: 20.0,
-                north: 25.0,
-                polygon: 0,
+                polygon: 1,
             },
             SeamEdge {
                 south: 12.0,
-                north: 22.0,
+                north: 17.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 30.0,
+                north: 35.0,
+                polygon: 2,
+            },
+            SeamEdge {
+                south: 32.0,
+                north: 37.0,
+                polygon: 0,
+            },
+        ];
+        assert_eq!(group_seam_edges(&mut edges, 3), [0, 0, 0]);
+    }
+
+    /// The third edge overlaps only the first, not the shorter one in between.
+    #[test]
+    fn group_seam_edges_compares_with_the_edge_reaching_farthest_north() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 40.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 20.0,
+                polygon: 1,
+            },
+            SeamEdge {
+                south: 25.0,
+                north: 30.0,
+                polygon: 2,
+            },
+        ];
+        assert_eq!(group_seam_edges(&mut edges, 3), [0, 0, 0]);
+    }
+
+    /// Edges arrive in polygon order, so a northern one can come first.
+    #[test]
+    fn group_seam_edges_sorts_its_input() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
                 polygon: 1,
             },
         ];
-        let parents = group_seam_edges(&mut edges, 2);
-        assert_eq!(parents[0], parents[1], "should all merge through overlap");
+        assert_eq!(group_seam_edges(&mut edges, 2), [0, 1]);
     }
 }
