@@ -683,6 +683,7 @@ impl ParquetWriter {
 mod tests {
     use super::*;
     use crate::aggregator::output_policy::{NodataPolicy, OutputPolicy};
+    use crate::aggregator::ContinuousAccumulator;
 
     /// `check_output_policy` must reject a categorical export that emits NoData cells but has no
     /// integer NoData value to stand in for them: the `majority_class` column is `INT64` and cannot
@@ -811,5 +812,98 @@ mod tests {
         assert!(h3_full.contains("DOUBLE lng"));
         // No UINT_64 for H3.
         assert!(!h3_full.contains("(UINT_64)"));
+    }
+
+    /// `ContinuousRowGroupBuffer::schema_message` routes H3 through the shared `h3_schema` cache,
+    /// indexed by `usize::from(compact) * 2 + usize::from(geoparquet)`. If that indexing were wrong,
+    /// a compact export would get the non-compact schema (and vice versa), or a geoparquet export
+    /// would get the non-geoparquet schema, so the written file's schema would not match its data
+    /// columns. All four `(compact, geoparquet)` combinations must return distinct, correct schemas.
+    #[test]
+    fn h3_schema_cache_returns_correct_schema_for_each_combination() {
+        let compact_no_geo = ContinuousRowGroupBuffer::schema_message(true, false);
+        let compact_geo = ContinuousRowGroupBuffer::schema_message(true, true);
+        let noncompact_no_geo = ContinuousRowGroupBuffer::schema_message(false, false);
+        let noncompact_geo = ContinuousRowGroupBuffer::schema_message(false, true);
+
+        // Compact omits the hex and lat/lng columns; non-compact keeps them.
+        assert!(
+            !compact_no_geo.contains("h3_hex"),
+            "compact omits the hex column"
+        );
+        assert!(
+            !compact_no_geo.contains("DOUBLE lat"),
+            "compact omits the lat column"
+        );
+        assert!(!noncompact_no_geo.is_empty());
+        assert!(
+            noncompact_no_geo.contains("h3_hex"),
+            "non-compact keeps the hex column"
+        );
+        assert!(
+            noncompact_no_geo.contains("DOUBLE lat"),
+            "non-compact keeps the lat column"
+        );
+
+        // Geoparquet adds the geometry column; non-geoparquet does not.
+        assert!(
+            compact_geo.contains("BYTE_ARRAY geometry"),
+            "geoparquet adds the geometry column"
+        );
+        assert!(
+            !compact_no_geo.contains("BYTE_ARRAY geometry"),
+            "non-geoparquet has no geometry column"
+        );
+        assert!(
+            noncompact_geo.contains("BYTE_ARRAY geometry"),
+            "geoparquet adds the geometry column"
+        );
+        assert!(
+            !noncompact_no_geo.contains("BYTE_ARRAY geometry"),
+            "non-geoparquet has no geometry column"
+        );
+
+        // All four combinations are distinct (the cache holds four separate entries).
+        assert_ne!(compact_no_geo, compact_geo);
+        assert_ne!(compact_no_geo, noncompact_no_geo);
+        assert_ne!(compact_no_geo, noncompact_geo);
+        assert_ne!(compact_geo, noncompact_no_geo);
+        assert_ne!(compact_geo, noncompact_geo);
+        assert_ne!(noncompact_no_geo, noncompact_geo);
+    }
+
+    /// `geometry_bounds` must report `None` while no geometry has been pushed (the initial
+    /// `EMPTY_BOUNDS` state has `min_x > max_x`) and then return the accumulated `[min_x,
+    /// min_y, max_x, max_y]` once at least one cell's WKB bounding box has been folded in via
+    /// `push_record`. The row-group writer relies on this to decide whether to emit a valid
+    /// `bounds` column; an empty buffer must not claim bounds.
+    #[test]
+    fn geometry_bounds_none_until_first_point_then_populated() {
+        let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, true);
+
+        // No records yet: bounds are the EMPTY sentinel, so `geometry_bounds` is None.
+        assert_eq!(buf.geometry_bounds(), None);
+
+        // Push a single H3 record (a known valid res-7 cell). Its cell polygon populates the bounds.
+        let rec = MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        };
+        buf.push_record(rec);
+
+        // After one point the bounds are present and well-formed (min <= max), and differ from
+        // the EMPTY sentinel (which is [inf, inf, -inf, -inf]).
+        let bounds = buf
+            .geometry_bounds()
+            .expect("bounds must be Some after pushing a geometry")
+            .to_vec();
+        assert!(bounds[0] <= bounds[2], "min_x must be <= max_x");
+        assert!(bounds[1] <= bounds[3], "min_y must be <= max_y");
+        assert!(!bounds[0].is_infinite() && !bounds[2].is_infinite());
+
+        // Clearing resets to the empty sentinel, so bounds become None again.
+        buf.clear();
+        assert_eq!(buf.geometry_bounds(), None);
     }
 }
