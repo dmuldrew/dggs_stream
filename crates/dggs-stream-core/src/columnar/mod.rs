@@ -1648,7 +1648,7 @@ mod tests {
     #[test]
     fn optional_f64_column_validity_bitmap() {
         // No None values: validity must be None (no bitmap).
-        let col = optional_f64_column(vec![1.0, 2.0, 3.0].into_iter());
+        let col = optional_f64_column(vec![Some(1.0), Some(2.0), Some(3.0)].into_iter());
         match &col {
             ColumnArray::Float64 { values, validity } => {
                 assert_eq!(values, &[1.0, 2.0, 3.0]);

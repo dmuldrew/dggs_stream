@@ -1359,8 +1359,8 @@ mod tests {
         // A chord spanning widely different latitudes bends: the sin-lat midpoint
         // diverges from the linear midpoint, so it is subdivided. Pushed mids must
         // lie on the chord (between the endpoint bounds) in increasing-longitude order.
-        let a = geo_types::Coord { x: 0.0, y: 80.0 };
-        let b = geo_types::Coord { x: 10.0, y: 40.0 };
+        let a = Coord { x: 0.0, y: 80.0 };
+        let b = Coord { x: 10.0, y: 40.0 };
         let mut out = Vec::new();
         split_onto_clip_edge(a, b, 1e-9, 0, &mut out);
         assert!(!out.is_empty(), "bent edge should be subdivided");
@@ -1387,14 +1387,14 @@ mod tests {
         }
 
         // A perfectly straight edge (equal lats, small bend) adds nothing.
-        let flat_a = geo_types::Coord { x: 0.0, y: 10.0 };
-        let flat_b = geo_types::Coord { x: 5.0, y: 10.0 };
+        let flat_a = Coord { x: 0.0, y: 10.0 };
+        let flat_b = Coord { x: 5.0, y: 10.0 };
         let mut flat = Vec::new();
         split_onto_clip_edge(flat_a, flat_b, 1e-6, 0, &mut flat);
         assert!(flat.is_empty(), "straight edge should not subdivide");
 
         // Non-finite input must bail without panicking or pushing.
-        let nan = geo_types::Coord {
+        let nan = Coord {
             x: f64::NAN,
             y: 10.0,
         };
