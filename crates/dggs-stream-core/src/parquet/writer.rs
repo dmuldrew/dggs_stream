@@ -678,3 +678,138 @@ impl ParquetWriter {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aggregator::output_policy::{NodataPolicy, OutputPolicy};
+
+    /// `check_output_policy` must reject a categorical export that emits NoData cells but has no
+    /// integer NoData value to stand in for them: the `majority_class` column is `INT64` and cannot
+    /// hold NULL, so without this guard empty cells would silently be written as class `0`.
+    #[test]
+    fn check_output_policy_rejects_emit_without_integer_nodata() {
+        // Emit with no nodata value at all -> rejected.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            ..Default::default()
+        };
+        assert_eq!(
+            CategoricalRowGroupBuffer::check_output_policy(&policy),
+            Err("a categorical Parquet export with nodata_policy 'emit' needs an integer emit_nodata_value: its majority column cannot hold NULL".into())
+        );
+
+        // Emit with a non-integer nodata value -> rejected (not a valid class).
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(-9999.5),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_err());
+
+        // Emit with a large non-fitting integer nodata value -> rejected.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(9.0e15),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_err());
+
+        // Omit policy with any nodata value -> accepted (NoData cells are not emitted).
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Omit,
+            nodata_value: Some(255.0),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_ok());
+
+        // Emit with a valid integer nodata value -> accepted.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(255.0),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_ok());
+    }
+
+    /// `cell_schema_message` builds the Parquet schema string for every grid kind and the
+    /// compact/geoparquet combinations. It must annotate the index column `UINT_64` only for
+    /// grids whose spec sets `parquet_index_unsigned` (A5/S2/Healpix), keep H3 as plain `INT64`, and
+    /// include the hex, geometry, and lat/lng columns exactly when they are not omitted by `compact`.
+    #[test]
+    fn cell_schema_message_matches_grid_spec_and_options() {
+        // H3, compact, no geoparquet: only the index column plus the value columns.
+        let h3_compact = cell_schema_message(GridKind::H3, &CONTINUOUS_VALUE_COLUMNS, true, false);
+        assert_eq!(
+            h3_compact,
+            "message schema {\n    REQUIRED INT64 h3_index;\n    REQUIRED DOUBLE min;\n    REQUIRED DOUBLE max;\n    REQUIRED DOUBLE sum;\n    REQUIRED DOUBLE mean;\n    REQUIRED DOUBLE count;\n}\n"
+        );
+
+        // A5, compact, geoparquet: index is UINT_64, geometry present, no hex/lat/lng.
+        let a5_geo = cell_schema_message(GridKind::A5, &CATEGORICAL_VALUE_COLUMNS, true, true);
+        assert!(a5_geo.contains("REQUIRED INT64 a5_index"));
+        assert!(
+            a5_geo.contains("(UINT_64)"),
+            "A5 index must be annotated UINT_64"
+        );
+        assert!(
+            a5_geo.contains("BYTE_ARRAY geometry"),
+            "geoparquet adds the geometry column"
+        );
+        assert!(!a5_geo.contains("a5_hex"), "compact omits the hex column");
+        assert!(
+            !a5_geo.contains("DOUBLE lat"),
+            "compact omits the lat column"
+        );
+        assert!(
+            !a5_geo.contains("DOUBLE lng"),
+            "compact omits the lng column"
+        );
+
+        // S2, non-compact, no geoparquet: index is UINT_64, hex + lat + lng present.
+        let s2_full = cell_schema_message(GridKind::S2, &CONTINUOUS_VALUE_COLUMNS, false, false);
+        assert!(s2_full.contains("REQUIRED INT64 s2_index"));
+        assert!(
+            s2_full.contains("(UINT_64)"),
+            "S2 index must be annotated UINT_64"
+        );
+        assert!(
+            s2_full.contains("BYTE_ARRAY s2_hex (UTF8)"),
+            "non-compact keeps the hex column"
+        );
+        assert!(
+            s2_full.contains("DOUBLE lat"),
+            "non-compact keeps the lat column"
+        );
+        assert!(
+            s2_full.contains("DOUBLE lng"),
+            "non-compact keeps the lng column"
+        );
+        assert!(
+            !s2_full.contains("BYTE_ARRAY geometry"),
+            "no geoparquet means no geometry column"
+        );
+
+        // Healpix, non-compact, geoparquet: all optional columns present, index UINT_64.
+        let hp_full =
+            cell_schema_message(GridKind::Healpix, &CATEGORICAL_VALUE_COLUMNS, false, true);
+        assert!(hp_full.contains("REQUIRED INT64 healpix_index"));
+        assert!(
+            hp_full.contains("(UINT_64)"),
+            "Healpix index must be annotated UINT_64"
+        );
+        assert!(hp_full.contains("BYTE_ARRAY healpix_hex (UTF8)"));
+        assert!(hp_full.contains("BYTE_ARRAY geometry"));
+        assert!(hp_full.contains("DOUBLE lat"));
+        assert!(hp_full.contains("DOUBLE lng"));
+
+        // The full non-compact, non-geoparquet H3 schema includes every expected column in order.
+        let h3_full = cell_schema_message(GridKind::H3, &CONTINUOUS_VALUE_COLUMNS, false, false);
+        assert!(h3_full.contains("REQUIRED INT64 h3_index;"));
+        assert!(h3_full.contains("BYTE_ARRAY h3_hex (UTF8)"));
+        assert!(h3_full.contains("DOUBLE lat"));
+        assert!(h3_full.contains("DOUBLE lng"));
+        // No UINT_64 for H3.
+        assert!(!h3_full.contains("(UINT_64)"));
+    }
+}

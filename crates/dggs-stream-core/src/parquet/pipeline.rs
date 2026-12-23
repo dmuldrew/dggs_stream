@@ -456,3 +456,47 @@ where
         |_| {},
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `compute_sort_permutation` returns the index permutation that sorts `cell_indices` in
+    /// ascending order, and `None` when no reordering is needed (already sorted, or a single
+    /// element). A wrong permutation would reorder row-group columns inconsistently, misaligning
+    /// rows in the written Parquet file.
+    #[test]
+    fn compute_sort_permutation_sorts_and_detects_sorted() {
+        // Empty input -> no permutation needed.
+        assert_eq!(compute_sort_permutation(&[]), None);
+
+        // Single element -> no permutation needed.
+        assert_eq!(compute_sort_permutation(&[42]), None);
+
+        // Already sorted -> no permutation needed.
+        assert_eq!(compute_sort_permutation(&[1, 2, 3, 4]), None);
+
+        // Unsorted -> permutation that maps positions to sorted order.
+        // [3, 1, 2] sorted is [1, 2, 3]; the values live at indices 1, 2, 0 respectively.
+        assert_eq!(compute_sort_permutation(&[3, 1, 2]), Some(vec![1, 2, 0]));
+
+        // Reverse-ordered -> permutation reverses.
+        assert_eq!(compute_sort_permutation(&[3, 2, 1]), Some(vec![2, 1, 0]));
+
+        // Duplicates preserve relative stability of first-occurrence ordering (sort_unstable_by_key
+        // is not stable, so we only check the resulting multiset is correct).
+        let perm = compute_sort_permutation(&[5, 5, 1]).unwrap();
+        assert_eq!(perm.len(), 3);
+        // The smallest value (index 2) must come first.
+        assert_eq!(perm[0], 2);
+
+        // Larger unsorted case: verify applying the permutation yields sorted output.
+        let indices = vec![7, 2, 9, 1, 5];
+        let perm = compute_sort_permutation(&indices).expect("unsorted input needs a permutation");
+        let mut reordered = Vec::with_capacity(indices.len());
+        for &i in &perm {
+            reordered.push(indices[i]);
+        }
+        assert_eq!(reordered, vec![1, 2, 5, 7, 9]);
+    }
+}
