@@ -739,14 +739,14 @@ mod tests {
     #[test]
     fn cell_schema_message_matches_grid_spec_and_options() {
         // H3, compact, no geoparquet: only the index column plus the value columns.
-        let h3_compact = cell_schema_message(GridKind::H3, &CONTINUOUS_VALUE_COLUMNS, true, false);
+        let h3_compact = cell_schema_message(GridKind::H3, CONTINUOUS_VALUE_COLUMNS, true, false);
         assert_eq!(
             h3_compact,
             "message schema {\n    REQUIRED INT64 h3_index;\n    REQUIRED DOUBLE min;\n    REQUIRED DOUBLE max;\n    REQUIRED DOUBLE sum;\n    REQUIRED DOUBLE mean;\n    REQUIRED DOUBLE count;\n}\n"
         );
 
         // A5, compact, geoparquet: index is UINT_64, geometry present, no hex/lat/lng.
-        let a5_geo = cell_schema_message(GridKind::A5, &CATEGORICAL_VALUE_COLUMNS, true, true);
+        let a5_geo = cell_schema_message(GridKind::A5, CATEGORICAL_VALUE_COLUMNS, true, true);
         assert!(a5_geo.contains("REQUIRED INT64 a5_index"));
         assert!(
             a5_geo.contains("(UINT_64)"),
@@ -767,7 +767,7 @@ mod tests {
         );
 
         // S2, non-compact, no geoparquet: index is UINT_64, hex + lat + lng present.
-        let s2_full = cell_schema_message(GridKind::S2, &CONTINUOUS_VALUE_COLUMNS, false, false);
+        let s2_full = cell_schema_message(GridKind::S2, CONTINUOUS_VALUE_COLUMNS, false, false);
         assert!(s2_full.contains("REQUIRED INT64 s2_index"));
         assert!(
             s2_full.contains("(UINT_64)"),
@@ -792,7 +792,7 @@ mod tests {
 
         // Healpix, non-compact, geoparquet: all optional columns present, index UINT_64.
         let hp_full =
-            cell_schema_message(GridKind::Healpix, &CATEGORICAL_VALUE_COLUMNS, false, true);
+            cell_schema_message(GridKind::Healpix, CATEGORICAL_VALUE_COLUMNS, false, true);
         assert!(hp_full.contains("REQUIRED INT64 healpix_index"));
         assert!(
             hp_full.contains("(UINT_64)"),
@@ -804,7 +804,7 @@ mod tests {
         assert!(hp_full.contains("DOUBLE lng"));
 
         // The full non-compact, non-geoparquet H3 schema includes every expected column in order.
-        let h3_full = cell_schema_message(GridKind::H3, &CONTINUOUS_VALUE_COLUMNS, false, false);
+        let h3_full = cell_schema_message(GridKind::H3, CONTINUOUS_VALUE_COLUMNS, false, false);
         assert!(h3_full.contains("REQUIRED INT64 h3_index;"));
         assert!(h3_full.contains("BYTE_ARRAY h3_hex (UTF8)"));
         assert!(h3_full.contains("DOUBLE lat"));
