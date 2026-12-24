@@ -951,4 +951,54 @@ mod tests {
         assert!(!buf.lats.is_empty());
         assert!(!buf.lngs.is_empty());
     }
+
+    /// `ContinuousRowGroupBuffer::push_record` writes REQUIRED statistic columns, so a cell with
+    /// no valid samples must still produce a row: under `NodataPolicy::Emit` without a configured
+    /// NoData value, `min`/`max`/`mean` are NULL (`None`) and are written as NaN, while `sum` is
+    /// 0.0 and `pixel_counts` is 0.0. An all-NoData cell must not be silently dropped.
+    #[test]
+    fn push_record_all_nodata_cell_writes_nan_stats_and_zero_count() {
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            ..Default::default()
+        };
+        let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf.set_output_policy(policy);
+
+        // An empty accumulator has count 0.0 (no valid samples).
+        let rec = MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        };
+        buf.push_record(rec);
+
+        assert_eq!(buf.len(), 1);
+        // min/max/mean have no value -> written as NaN.
+        assert!(buf.min_values[0].is_nan());
+        assert!(buf.max_values[0].is_nan());
+        assert!(buf.avg_values[0].is_nan());
+        // sum is always 0.0 for an empty cell; pixel_counts reflects the zero valid samples.
+        assert_eq!(buf.sum_values[0], 0.0);
+        assert_eq!(buf.pixel_counts[0], 0.0);
+
+        // With a configured NoData value, the same empty cell carries that value instead of NaN.
+        let policy2 = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(-9999.0),
+            ..Default::default()
+        };
+        let mut buf2 = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf2.set_output_policy(policy2);
+        buf2.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        assert_eq!(buf2.min_values[0], -9999.0);
+        assert_eq!(buf2.max_values[0], -9999.0);
+        assert_eq!(buf2.avg_values[0], -9999.0);
+        assert_eq!(buf2.sum_values[0], 0.0);
+        assert_eq!(buf2.pixel_counts[0], 0.0);
+    }
 }

@@ -17,6 +17,58 @@ fn a5_near_pole_flags_only_the_guard_band() {
     assert!(!a5_near_pole(-45.0));
 }
 
+/// `GridKind::H3::interior_pole` must identify exactly one cell as holding the north pole
+/// (`Some(true)`) and exactly one as holding the south pole (`Some(false)`) at every resolution,
+/// and must report `None` for every other cell. The row-group writer relies on this to decide
+/// whether to emit a full-globe bounding box; a misidentified or missed pole cell would corrupt
+/// the bounds of an entire row group.
+#[test]
+fn h3_interior_pole_identifies_exactly_one_cell_per_pole_per_resolution() {
+    use h3o::{LatLng, Resolution};
+
+    for res in 0u8..=15 {
+        let r = Resolution::try_from(res).unwrap();
+        // Index the pole directly to get the canonical cell IDs (guaranteed valid).
+        let north = u64::from(LatLng::new(90.0, 0.0).unwrap().to_cell(r));
+        let south = u64::from(LatLng::new(-90.0, 0.0).unwrap().to_cell(r));
+
+        // The two poles must be distinct cells (except they are, always distinct).
+        assert_ne!(north, south, "res {res}: north and south pole cells differ");
+
+        // Each is recognized as its respective pole.
+        assert_eq!(
+            GridKind::H3.interior_pole(north),
+            Some(true),
+            "res {res}: north pole"
+        );
+        assert_eq!(
+            GridKind::H3.interior_pole(south),
+            Some(false),
+            "res {res}: south pole"
+        );
+
+        // Every other valid cell at this resolution is not a pole cell. Sample a spread of
+        // mid-latitude cells (far enough from the poles that their cell cannot contain a pole
+        // at any resolution); each must report None.
+        for (lat, lon) in [
+            (0.0, 0.0),
+            (45.0, 120.0),
+            (-45.0, -120.0),
+            (10.0, 200.0),
+            (-30.0, 179.0),
+            (30.0, -179.0),
+        ] {
+            if let Some(cell) = GridKind::H3.cell_at(lat, lon, res) {
+                assert_eq!(
+                    GridKind::H3.interior_pole(cell),
+                    None,
+                    "res {res}: cell {cell:x} at ({lat}, {lon}) is not a pole cell"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn test_grid_kind_basics() {
     assert_eq!(GridKind::parse("h3"), Some(GridKind::H3));

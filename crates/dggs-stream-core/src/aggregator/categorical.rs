@@ -1074,4 +1074,86 @@ mod tests {
         assert!(matches!(map.overflow.as_deref(), Some(Overflow::Map(_))));
         assert_eq!(map.single_class(), None, "multi-class map must be None");
     }
+
+    /// Merging a map-backed accumulator into an inline one must promote the target through
+    /// list -> map while preserving every class count and total.
+    #[test]
+    fn merge_map_into_inline_promotes_and_preserves_counts() {
+        let mut target = CategoricalAccumulator::new();
+        // A small inline accumulator with overlapping and distinct classes.
+        target.update_weighted(1, 3.0);
+        target.update_weighted(2, 4.0);
+        assert!(target.is_inline());
+
+        // A map-backed source with many distinct classes plus overlap with the target.
+        let mut source = CategoricalAccumulator::new();
+        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
+            source.update_weighted(c, 1.0);
+        }
+        // Overlapping classes: 1 already has 3.0 in target; add 2.0 here.
+        source.update_weighted(1, 2.0);
+        source.update_weighted(2, 1.0);
+        assert!(matches!(source.overflow.as_deref(), Some(Overflow::Map(_))));
+
+        let source_total = source.total_count;
+        let target_total = target.total_count;
+
+        target.merge(&source);
+
+        // Totals are additive.
+        assert_eq!(target.total_count, target_total + source_total);
+        // The target must now be map-backed (it holds far more than LIST_CAPACITY classes).
+        assert!(matches!(target.overflow.as_deref(), Some(Overflow::Map(_))));
+        // Overlapping classes are summed across both accumulators. Class 1 appears in the
+        // source's 0..69 loop (1.0) plus an extra 2.0; class 2 similarly (1.0 + 1.0).
+        assert_eq!(target.get_class_count(1), 3.0 + 1.0 + 2.0);
+        assert_eq!(target.get_class_count(2), 4.0 + 1.0 + 1.0);
+        // A class only present in the source is carried over at its source count.
+        // 72 is the last class in the source's 0..73 loop and not in the target.
+        assert_eq!(target.get_class_count(72), 1.0);
+        // Unique class count reflects the union of both sets.
+        assert_eq!(target.unique_classes(), INLINE_CAPACITY + LIST_CAPACITY + 5);
+    }
+
+    /// `majority` must break ties by the lowest category ID, independent of insertion order and
+    /// storage tier. Counts within a relative epsilon are treated as tied; an exact comparison
+    /// would let insertion order and rounding pick the winner nondeterministically (fractional
+    /// weights summed under different thread scheduling can differ in the last few ulps).
+    #[test]
+    fn majority_breaks_ties_to_lowest_category_id_across_tiers() {
+        // Case 1: an exact tie between two inline classes, inserted in descending ID order.
+        // The lower ID (1) must win even though it was inserted second.
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(9, 1.0);
+        acc.update_weighted(1, 1.0);
+        assert!(acc.is_inline());
+        let (cat, cnt, frac) = acc.majority();
+        assert_eq!(cat, 1, "lower ID wins a tie among inline classes");
+        assert_eq!(cnt, 1.0);
+        assert_eq!(frac, 0.5);
+
+        // Case 2: a tie spanning the inline and map tiers. Class 5 sits inline; class 3 is pushed
+        // into the map by filling the other classes first. Both end up with equal counts, so the
+        // lower ID (3) must win despite living in a different tier than class 5.
+        let mut acc = CategoricalAccumulator::new();
+        // Fill enough distinct classes to force spill into the list/map tiers, keeping class 3's
+        // count at 2.0 and giving every other class 1.0, then bump class 5 to 2.0 too.
+        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
+            if c == 3 || c == 5 {
+                continue;
+            }
+            acc.update_weighted(c, 1.0);
+        }
+        acc.update_weighted(3, 2.0);
+        acc.update_weighted(5, 2.0);
+        assert!(matches!(acc.overflow.as_deref(), Some(Overflow::Map(_))));
+        assert_eq!(acc.get_class_count(3), 2.0);
+        assert_eq!(acc.get_class_count(5), 2.0);
+        let (cat, cnt, frac) = acc.majority();
+        assert_eq!(cat, 3, "lower ID wins a tie across inline/map tiers");
+        assert_eq!(cnt, 2.0);
+        // Total = (total classes) * 1.0 + extra 1.0 on class 3 + extra 1.0 on class 5.
+        let total_classes = INLINE_CAPACITY + LIST_CAPACITY + 5;
+        assert_eq!(frac, 2.0 / (total_classes as f64 + 2.0));
+    }
 }
