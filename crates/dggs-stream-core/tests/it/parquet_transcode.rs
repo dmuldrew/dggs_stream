@@ -12,7 +12,7 @@ use dggs_stream_core::pmtiles::PmtilesExportSummary;
 use parquet::basic::Compression;
 use parquet::data_type::{
     BoolType, ByteArray, ByteArrayType, DoubleType, FixedLenByteArray, FixedLenByteArrayType,
-    Int32Type, Int64Type,
+    Int32Type, Int64Type, Int96, Int96Type,
 };
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -36,6 +36,10 @@ enum Leaf {
     Bool(Vec<bool>),
     Bytes(Vec<ByteArray>),
     Fixed(Vec<Vec<u8>>),
+    /// Nanoseconds of the day and Julian day; `None` is a null.
+    Int96(Vec<Option<(u64, u32)>>),
+    /// A nullable column without a single value.
+    Nulls(usize),
     /// One list element per row.
     List(Vec<i64>),
 }
@@ -71,6 +75,22 @@ fn write_parquet(path: &Path, fields: &str, leaves: &[Leaf], row_groups: usize) 
                     column
                         .typed::<FixedLenByteArrayType>()
                         .write_batch(&v, None, None)
+                }
+                Leaf::Int96(v) => {
+                    let levels: Vec<i16> = v.iter().map(|t| i16::from(t.is_some())).collect();
+                    let v: Vec<Int96> = v
+                        .iter()
+                        .flatten()
+                        .map(|&(ns, day)| vec![ns as u32, (ns >> 32) as u32, day].into())
+                        .collect();
+                    column
+                        .typed::<Int96Type>()
+                        .write_batch(&v, Some(&levels), None)
+                }
+                Leaf::Nulls(n) => {
+                    column
+                        .typed::<Int64Type>()
+                        .write_batch(&[], Some(&vec![0; *n]), None)
                 }
                 Leaf::List(v) => column.typed::<Int64Type>().write_batch(
                     v,
@@ -269,7 +289,7 @@ fn unusable_cell_columns_are_errors() {
         (
             "REQUIRED BYTE_ARRAY h3_index (UTF8);",
             Leaf::Bytes(vec!["x".into(); 3]),
-            "None of the 3 values",
+            "None of the 3 rows",
         ),
         (
             "REQUIRED GROUP nested { REQUIRED INT64 h3_index; }",
@@ -281,6 +301,10 @@ fn unusable_cell_columns_are_errors() {
         let error = transcode(&input).err().expect(field);
         assert!(error.contains(message), "{field}: {error}");
     }
+
+    write_parquet(&input, "OPTIONAL INT64 h3_index;", &[Leaf::Nulls(3)], 1);
+    let error = transcode(&input).err().unwrap();
+    assert!(error.contains("None of the 3 rows"), "{error}");
 
     // A file without rows is not damaged: it gives an empty archive.
     write_parquet(&input, "REQUIRED INT64 h3_index;", &[], 0);
@@ -310,4 +334,86 @@ fn damaged_row_groups_are_errors() {
         std::fs::write(&input, bytes).unwrap();
         assert!(transcode(&input).is_err(), "column {column}");
     }
+}
+
+/// Spark writes `INT96` timestamps by default, usually with microseconds.
+#[test]
+fn int96_timestamps_keep_their_nanoseconds_and_nulls() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("int96.parquet");
+    // 2020-01-01 is Julian day 2458850.
+    let noon = 12 * 3600 * 1_000_000_000_u64;
+    let times = vec![
+        Some((noon + 123_456_000, 2_458_850)),
+        None,
+        Some((noon + 123_789_001, 2_458_850)),
+    ];
+    write_parquet(
+        &input,
+        "REQUIRED INT64 h3_index; OPTIONAL INT96 seen; REQUIRED INT64 pop;",
+        &[
+            Leaf::I64(CELLS.to_vec()),
+            Leaf::Int96(times),
+            Leaf::I64(vec![1, 2, 3]),
+        ],
+        1,
+    );
+    let archive = transcode(&input).unwrap();
+    let seen: Vec<_> = CELLS
+        .iter()
+        .map(|&cell| archive.cells[&(cell as u64)].get("seen").cloned())
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            Some(text("2020-01-01T12:00:00.123456")),
+            None,
+            Some(text("2020-01-01T12:00:00.123789001")),
+        ]
+    );
+    assert_eq!(archive.cells[&(CELLS[2] as u64)]["pop"], MvtValue::Int(3));
+}
+
+#[test]
+fn a_nested_column_with_a_cell_name_does_not_hide_the_cell_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("hidden.parquet");
+    let hex = CELLS.iter().map(|c| format!("{c:x}").into_bytes().into());
+    write_parquet(
+        &input,
+        "REQUIRED GROUP h3_index { REQUIRED INT64 value; }
+         REQUIRED BYTE_ARRAY h3_hex (UTF8);",
+        &[Leaf::I64(vec![1, 2, 3]), Leaf::Bytes(hex.collect())],
+        1,
+    );
+    assert_eq!(transcode(&input).unwrap().cells.len(), 3);
+}
+
+/// Row groups without a valid cell are not read twice, but their rows are still counted.
+#[test]
+fn rows_of_groups_without_cells_are_reported_as_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("groups.parquet");
+    let schema = parse_message_type("message schema { REQUIRED INT64 h3_index; }").unwrap();
+    let mut writer = SerializedFileWriter::new(
+        File::create(&input).unwrap(),
+        schema.into(),
+        Default::default(),
+    )
+    .unwrap();
+    for cells in [&CELLS[..], &[1, 2]] {
+        let mut group = writer.next_row_group().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        column
+            .typed::<Int64Type>()
+            .write_batch(cells, None, None)
+            .unwrap();
+        column.close().unwrap();
+        group.close().unwrap();
+    }
+    writer.close().unwrap();
+    let summary = transcode(&input).unwrap().summary;
+    assert_eq!(summary.total_features, 5);
+    assert_eq!(summary.valid_features, 3);
+    assert_eq!(summary.invalid_features_dropped, 2);
 }

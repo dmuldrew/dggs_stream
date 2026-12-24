@@ -1,6 +1,9 @@
 //! The Parquet columns a transcode reads, and how their values become tile properties.
 
 use parquet::basic::{ConvertedType, LogicalType, TimeUnit, Type as PhysicalType};
+use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
+use parquet::data_type::{Int96, Int96Type};
+use parquet::file::reader::RowGroupReader;
 use parquet::record::Field;
 use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 use std::borrow::Cow;
@@ -41,7 +44,7 @@ pub(super) fn parse_cell_text(text: &str) -> Option<u64> {
 }
 
 /// Whether a column can hold cell ids: a plain integer or text column at the top level.
-fn holds_cell_ids(field: &Type) -> bool {
+pub(super) fn holds_cell_ids(field: &Type) -> bool {
     if !field.is_primitive() {
         return false;
     }
@@ -122,6 +125,9 @@ enum Kind {
     Timestamp {
         utc: bool,
     },
+    /// `INT96` timestamps, which the row reader cuts to milliseconds. An [`Int96Column`]
+    /// reads them instead.
+    Int96,
     /// Nanosecond times reach the row reader as bare integers.
     TimestampNanos {
         utc: bool,
@@ -154,7 +160,7 @@ impl PropertyColumn {
             PhysicalType::BOOLEAN => "Boolean",
             PhysicalType::FLOAT | PhysicalType::DOUBLE => "Number",
             PhysicalType::INT96 => {
-                kind = Kind::Timestamp { utc: false };
+                kind = Kind::Int96;
                 "String"
             }
             PhysicalType::INT32 | PhysicalType::INT64 => match (logical, converted) {
@@ -199,6 +205,9 @@ impl PropertyColumn {
 
     /// The tile value of a row's field; `None` for null.
     pub(super) fn value(&self, field: &Field) -> Option<MvtValue> {
+        if self.kind == Kind::Int96 {
+            return None;
+        }
         Some(match field {
             Field::Double(d) => MvtValue::Double(*d),
             Field::Float(f) => MvtValue::Float(*f),
@@ -275,6 +284,8 @@ fn timestamp_text(value: i64, per_second: i64, utc: bool) -> String {
 
 /// The columns read from the file: the cell column, then one per tile property.
 pub(super) struct TranscodeColumns {
+    /// Name and leaf index of the `INT96` properties.
+    int96: Vec<(Cow<'static, str>, usize)>,
     pub(super) properties: Vec<PropertyColumn>,
     /// Columns no tile property can hold: nested ones and raw bytes.
     pub(super) omitted: Vec<String>,
@@ -295,11 +306,17 @@ impl TranscodeColumns {
         let mut kept: Vec<TypePtr> = vec![Arc::clone(&fields[cell_field])];
         let mut properties = Vec::new();
         let mut omitted = Vec::new();
+        let mut int96 = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             if i == cell_field {
                 continue;
             }
             if let Some(property) = PropertyColumn::new(field, &names) {
+                if property.kind == Kind::Int96 {
+                    let leaf = (0..schema.num_columns())
+                        .find(|&leaf| schema.get_column_root_idx(leaf) == i);
+                    int96.extend(leaf.map(|leaf| (property.name.clone(), leaf)));
+                }
                 properties.push(property);
                 kept.push(Arc::clone(field));
             } else if field.is_group()
@@ -314,11 +331,94 @@ impl TranscodeColumns {
             .with_fields(kept)
             .build()?;
         Ok(Self {
+            int96,
             properties,
             omitted,
             projection,
         })
     }
+
+    /// Readers of the `INT96` properties of a row group, to advance once per row.
+    pub(super) fn int96_readers(
+        &self,
+        rg: &dyn RowGroupReader,
+    ) -> parquet::errors::Result<Vec<Int96Column>> {
+        let mut readers = Vec::with_capacity(self.int96.len());
+        for (name, leaf) in &self.int96 {
+            if let ColumnReader::Int96ColumnReader(reader) = rg.get_column_reader(*leaf)? {
+                readers.push(Int96Column {
+                    name: name.clone(),
+                    nullable: rg.metadata().schema_descr().column(*leaf).max_def_level() > 0,
+                    reader,
+                    levels: Vec::new(),
+                    values: Vec::new(),
+                    row: 0,
+                    value: 0,
+                    current: None,
+                });
+            }
+        }
+        Ok(readers)
+    }
+}
+
+/// An `INT96` timestamp column read beside the rows, with its nanoseconds.
+pub(super) struct Int96Column {
+    pub(super) name: Cow<'static, str>,
+    nullable: bool,
+    reader: ColumnReaderImpl<Int96Type>,
+    /// The definition level of each buffered row, when the column is nullable.
+    levels: Vec<i16>,
+    /// The buffered values that are not null.
+    values: Vec<Int96>,
+    row: usize,
+    value: usize,
+    current: Option<Int96>,
+}
+
+impl Int96Column {
+    /// Move to the next row.
+    pub(super) fn advance(&mut self) -> parquet::errors::Result<()> {
+        let buffered = if self.nullable {
+            self.levels.len()
+        } else {
+            self.values.len()
+        };
+        if self.row == buffered {
+            self.levels.clear();
+            self.values.clear();
+            (self.row, self.value) = (0, 0);
+            let levels = self.nullable.then_some(&mut self.levels);
+            let (rows, _, _) = self
+                .reader
+                .read_records(8192, levels, None, &mut self.values)?;
+            if rows == 0 {
+                return Err(parquet::errors::ParquetError::EOF(format!(
+                    "column '{}' has fewer values than rows",
+                    self.name
+                )));
+            }
+        }
+        let present = !self.nullable || self.levels[self.row] > 0;
+        self.row += 1;
+        self.current = present.then(|| self.values[self.value]);
+        self.value += usize::from(present);
+        Ok(())
+    }
+
+    /// The current row's timestamp. `INT96` does not say whether it is UTC.
+    pub(super) fn text(&self) -> Option<String> {
+        self.current.as_ref().map(int96_text)
+    }
+}
+
+/// ISO 8601 text of an `INT96` timestamp: nanoseconds of the day, then the Julian day.
+fn int96_text(value: &Int96) -> String {
+    const JULIAN_DAY_OF_EPOCH: i64 = 2_440_588;
+    let words = value.data();
+    let nanos = (u64::from(words[1]) << 32 | u64::from(words[0])) as i64;
+    let days = i64::from(words[2] as i32) - JULIAN_DAY_OF_EPOCH;
+    format!("{}T{}", date_text(days), time_text(nanos, 1_000_000_000))
 }
 
 #[cfg(test)]

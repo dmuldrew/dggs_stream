@@ -6,6 +6,7 @@
 
 use parquet::basic::ConvertedType;
 use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
+use parquet::schema::types::Type;
 use serde_json::json;
 use std::borrow::Cow;
 use std::fs::File;
@@ -20,7 +21,9 @@ use crate::pmtiles::pyramid::{
 };
 use crate::pmtiles::writer::PmtilesWriter;
 
-use super::columns::{cell_id, check_cell_column, parse_cell_text, TranscodeColumns};
+use super::columns::{
+    cell_id, check_cell_column, holds_cell_ids, parse_cell_text, TranscodeColumns,
+};
 
 /// Extent and statistics for a Parquet row group discovered during pre-scan
 #[derive(Debug, Clone, Copy)]
@@ -54,19 +57,7 @@ pub fn scan_row_group_grid_extent(
     cell_col_idx: usize,
     rg_idx: usize,
 ) -> Result<Option<RowGroupExtent>, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(scan_row_group(grid, rg, cell_col_idx, rg_idx)?.0)
-}
-
-/// [`scan_row_group_grid_extent`] and the number of values in the cell column that are not
-/// null, valid or not.
-fn scan_row_group(
-    grid: GridKind,
-    rg: &dyn RowGroupReader,
-    cell_col_idx: usize,
-    rg_idx: usize,
-) -> Result<(Option<RowGroupExtent>, usize), Box<dyn std::error::Error + Send + Sync>> {
     let col_reader = rg.get_column_reader(cell_col_idx)?;
-    let mut values = 0usize;
 
     let mut bounds = Wgs84BoundsAccumulator::new();
     let mut min_res = 255u8;
@@ -96,7 +87,6 @@ fn scan_row_group(
                 if read == 0 {
                     break;
                 }
-                values += vals.len();
                 for &v in &vals {
                     record_cell(v as u64);
                 }
@@ -117,7 +107,6 @@ fn scan_row_group(
                 if read == 0 {
                     break;
                 }
-                values += vals.len();
                 for &v in &vals {
                     record_cell(if unsigned {
                         u64::from(v as u32)
@@ -136,7 +125,6 @@ fn scan_row_group(
                 if read == 0 {
                     break;
                 }
-                values += vals.len();
                 for v in &vals {
                     if let Ok(s) = std::str::from_utf8(v.data()) {
                         if let Some(cell_id) = parse_cell_text(s) {
@@ -155,7 +143,6 @@ fn scan_row_group(
                 if read == 0 {
                     break;
                 }
-                values += vals.len();
                 for v in &vals {
                     if let Ok(s) = std::str::from_utf8(v.data()) {
                         if let Some(cell_id) = parse_cell_text(s) {
@@ -172,12 +159,12 @@ fn scan_row_group(
     }
 
     if bounds.count == 0 {
-        Ok((None, values))
+        Ok(None)
     } else {
         let resolved = bounds.finish([-180.0, -85.0, 180.0, 85.0]);
         let (min_zoom, max_zoom) =
             zoom_extent_for_grid_resolutions(grid, resolutions).unwrap_or((0, 0));
-        let extent = RowGroupExtent {
+        Ok(Some(RowGroupExtent {
             rg_idx,
             min_lat: resolved[1],
             max_lat: resolved[3],
@@ -188,8 +175,7 @@ fn scan_row_group(
             min_res,
             resolutions,
             bounds,
-        };
-        Ok((Some(extent), values))
+        }))
     }
 }
 
@@ -238,26 +224,22 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 )
             })?
     } else {
-        let generic = || {
-            fields.iter().position(|field| {
-                matches!(field.name().to_ascii_lowercase().as_str(), "cell" | "hex")
+        let detect = |usable: fn(&Type) -> bool| {
+            let named = |matches: &dyn Fn(&str) -> bool| {
+                fields.iter().position(|f| matches(f.name()) && usable(f))
+            };
+            // With a grid given, prefer its own columns, then generic columns; never choose
+            // another grid's named column or an unrelated property. Without one, a
+            // grid-specific name anywhere is unambiguous evidence; use it before generic
+            // names, which will fail below without an override.
+            named(&|name| {
+                GridKind::from_cell_column_name(name)
+                    .is_some_and(|g| grid_override.is_none_or(|wanted| g == wanted))
             })
+            .or_else(|| named(&|name| matches!(name.to_ascii_lowercase().as_str(), "cell" | "hex")))
         };
-        let selected = if let Some(g) = grid_override {
-            // With a grid given, prefer its own columns, then generic columns;
-            // never choose another grid's named column or an unrelated property.
-            fields
-                .iter()
-                .position(|field| GridKind::from_cell_column_name(field.name()) == Some(g))
-                .or_else(generic)
-        } else {
-            // Without one, a grid-specific name anywhere is unambiguous evidence;
-            // use it before generic names, which will fail below without an override.
-            fields
-                .iter()
-                .position(|field| GridKind::from_cell_column_name(field.name()).is_some())
-                .or_else(generic)
-        };
+        // A column that cannot hold cells is chosen only to say so.
+        let selected = detect(holds_cell_ids).or_else(|| detect(|_| true));
         selected.ok_or_else(|| {
             let available = fields
                 .iter()
@@ -299,25 +281,27 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
 
     // Pre-scan row group extents to compute global bounds and row group horizons
     let mut rg_extents = Vec::with_capacity(num_rgs);
-    let mut cell_values = 0usize;
+    // Rows of the row groups that hold no valid cell, which are not read again.
+    let mut rows_without_cells = 0usize;
     for rg_i in 0..num_rgs {
         let rg = reader.get_row_group(rg_i)?;
-        let (extent, values) = scan_row_group(grid, &*rg, cell_col_idx, rg_i)?;
-        rg_extents.extend(extent);
-        cell_values += values;
+        match scan_row_group_grid_extent(grid, &*rg, cell_col_idx, rg_i)? {
+            Some(extent) => rg_extents.push(extent),
+            None => rows_without_cells += usize::try_from(rg.metadata().num_rows())?,
+        }
     }
-    if rg_extents.is_empty() && cell_values > 0 {
+    if rg_extents.is_empty() && rows_without_cells > 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
-                "None of the {cell_values} values in cell column '{column_name}' is a valid \
-                 {grid} cell"
+                "None of the {rows_without_cells} rows has a valid {grid} cell in column \
+                 '{column_name}'"
             ),
         )
         .into());
     }
 
-    // A file without cells gives an empty archive.
+    // A file without rows gives an empty archive.
     if rg_extents.is_empty() {
         let metadata = indexed_metadata(grid, 0, 0, json!({}), 0);
         let writer = PmtilesWriter::new(0, 0, [-180.0, -85.0, 180.0, 85.0], metadata.to_string())?;
@@ -377,18 +361,23 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
 
     let mut accumulator = TilePyramidAccumulator::new(safety_margin);
 
-    let mut total_features = 0usize;
+    let mut total_features = rows_without_cells;
     let mut valid_features = 0usize;
-    let mut invalid_dropped = 0usize;
+    let mut invalid_dropped = rows_without_cells;
 
     for (k, rg_ext) in scheduled_rgs.iter().enumerate() {
         let rg = reader.get_row_group(rg_ext.rg_idx)?;
         let row_iter = rg.get_row_iter(Some(columns.projection.clone()))?;
 
+        let mut int96_columns = columns.int96_readers(&*rg)?;
+
         for row_result in row_iter {
             total_features += 1;
             // A row that cannot be decoded is a damaged file, not a row without a cell.
             let row = row_result?;
+            for column in &mut int96_columns {
+                column.advance()?;
+            }
             let mut row_fields = row.get_column_iter().map(|(_, field)| field);
             let Some(cell_id) = row_fields.next().and_then(cell_id) else {
                 invalid_dropped += 1;
@@ -421,6 +410,11 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
             for (column, field) in columns.properties.iter().zip(row_fields) {
                 if let Some(value) = column.value(field) {
                     properties.push((column.name.clone(), value));
+                }
+            }
+            for column in &int96_columns {
+                if let Some(text) = column.text() {
+                    properties.push((column.name.clone(), MvtValue::String(text)));
                 }
             }
 
