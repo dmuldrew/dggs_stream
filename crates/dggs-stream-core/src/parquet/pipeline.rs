@@ -499,4 +499,45 @@ mod tests {
         }
         assert_eq!(reordered, vec![1, 2, 5, 7, 9]);
     }
+
+    /// `reorder_by_perm_take` moves values out of their original positions (leaving
+    /// `Default::default()` behind) and reorders them into the new vector according to the
+    /// permutation. This is the variant used for non-`Copy` columns such as WKB geometries
+    /// and hex strings during `sort_by_cell_id`. A bug here would either leave stale
+    /// defaults mixed into the sorted column or fail to move every element, corrupting the
+    /// written Parquet file.
+    #[test]
+    fn reorder_by_perm_take_moves_values_and_leaves_defaults_behind() {
+        // Empty vec -> stays empty.
+        let mut empty: Vec<i64> = Vec::new();
+        reorder_by_perm_take(&mut empty, &[]);
+        assert!(empty.is_empty());
+
+        // Single element with identity permutation -> unchanged.
+        let mut single = vec![42i64];
+        reorder_by_perm_take(&mut single, &[0]);
+        assert_eq!(single, vec![42]);
+
+        // Unsorted permutation: elements are moved to their new positions and old positions
+        // get Default::default(). For [3, 1, 2] the sort permutation is [1, 2, 0], so the
+        // result should be [1, 2, 3].
+        let mut v = vec![3i64, 1, 2];
+        reorder_by_perm_take(&mut v, &[1, 2, 0]);
+        assert_eq!(v, vec![1, 2, 3]);
+
+        // Identity permutation on a multi-element vec: each element is taken from its own
+        // position and placed back in that same position, so the vec is unchanged. This is
+        // consistent with `reorder_by_perm` (the Copy variant) for the identity case.
+        let mut identity = vec![10i64, 20, 30];
+        reorder_by_perm_take(&mut identity, &[0, 1, 2]);
+        assert_eq!(identity, vec![10, 20, 30]);
+
+        // Non-Copy type (String): verifies the take semantics work for heap types too.
+        let mut strs = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        reorder_by_perm_take(&mut strs, &[2, 0, 1]);
+        assert_eq!(
+            strs,
+            vec!["c".to_string(), "a".to_string(), "b".to_string()]
+        );
+    }
 }

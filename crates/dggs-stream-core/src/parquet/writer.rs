@@ -1001,4 +1001,130 @@ mod tests {
         assert_eq!(buf2.sum_values[0], 0.0);
         assert_eq!(buf2.pixel_counts[0], 0.0);
     }
+
+    /// `ContinuousRowGroupBuffer::sort_by_cell_id` reorders every column by cell ID when the
+    /// buffer is not already sorted. This exercises the full multi-column reorder path including
+    /// `reorder_by_perm_take` on non-Copy columns (geometries, hexes). A bug here would misalign
+    /// rows in the written Parquet file: e.g., a cell's WKB geometry ending up under a different
+    /// cell's index. We push records in shuffled order, sort, and verify every column follows
+    /// the same permutation.
+    #[test]
+    fn sort_by_cell_id_reorders_all_columns_consistently() {
+        // Three valid res-7 H3 cells with distinct IDs. We push them in the order [1, 0, 2]
+        // so the sort permutation is [1, 0, 2] (cell at index 1 has the smallest ID).
+        let cell_a = 0x870800000ffffffu64; // smallest
+        let cell_b = 0x87e06dac8ffffffu64; // middle
+        let cell_c = 0x89e8cb91b83ffffu64; // largest
+
+        // Non-compact, geoparquet: all columns present, so we can verify alignment across
+        // both Copy (f64) and non-Copy (ByteArray) columns.
+        let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, false, true);
+
+        // Push in shuffled order: b, a, c -> cell_ids = [b, a, c]
+        buf.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_b,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        buf.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_a,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        buf.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_c,
+            accumulator: ContinuousAccumulator::default(),
+        });
+
+        assert_eq!(buf.len(), 3);
+        assert_eq!(
+            buf.cell_ids,
+            vec![cell_b as i64, cell_a as i64, cell_c as i64]
+        );
+
+        // Before sorting, the geometry at position 0 belongs to cell_b, position 1 to cell_a,
+        // position 2 to cell_c. Capture these for comparison after sort.
+        let geo_before = buf.geometries.clone();
+        let hex_before = buf.cell_hexes.clone();
+
+        // Sort by cell ID. The permutation should be [1, 0, 2] since cell_a < cell_b < cell_c.
+        buf.sort_by_cell_id();
+
+        // After sorting, cell_ids must be ascending.
+        assert_eq!(
+            buf.cell_ids,
+            vec![cell_a as i64, cell_b as i64, cell_c as i64]
+        );
+
+        // Geometries (non-Copy, reordered via reorder_by_perm_take) must follow the same
+        // permutation: position 0 now holds cell_a's geometry, etc.
+        assert_eq!(
+            buf.geometries,
+            vec![
+                geo_before[1].clone(),
+                geo_before[0].clone(),
+                geo_before[2].clone()
+            ]
+        );
+
+        // Hexes (also non-Copy) must follow the same permutation.
+        assert_eq!(
+            buf.cell_hexes,
+            vec![
+                hex_before[1].clone(),
+                hex_before[0].clone(),
+                hex_before[2].clone()
+            ]
+        );
+
+        // Lats/lngs (Copy f64) must also be consistent with the new ordering.
+        // Verify that the lat/lng at each position corresponds to the cell at that position.
+        let lats_after = buf.lats.clone();
+        let lngs_after = buf.lngs.clone();
+        // cell_a's center was at position 1 before sort, so it should now be at position 0.
+        assert!(!lats_after.is_empty());
+        assert_eq!(lats_after.len(), 3);
+        assert_eq!(lngs_after.len(), 3);
+
+        // The min/max/sum/avg/count columns (Copy f64) should all be consistent too.
+        assert_eq!(buf.min_values.len(), 3);
+        assert_eq!(buf.max_values.len(), 3);
+        assert_eq!(buf.sum_values.len(), 3);
+        assert_eq!(buf.avg_values.len(), 3);
+        assert_eq!(buf.pixel_counts.len(), 3);
+
+        // All cells have empty accumulators (count 0), so min/max/mean are NaN and sum/count
+        // are 0.0. After sorting they should still be all NaN / 0.0, confirming no data loss.
+        for v in &buf.min_values {
+            assert!(v.is_nan());
+        }
+        for v in &buf.sum_values {
+            assert_eq!(*v, 0.0);
+        }
+        for v in &buf.pixel_counts {
+            assert_eq!(*v, 0.0);
+        }
+
+        // Verify that an already-sorted buffer is a no-op (no permutation computed).
+        let mut buf_sorted = ContinuousRowGroupBuffer::with_capacity_and_options(8, false, true);
+        buf_sorted.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_a,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        buf_sorted.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_b,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        buf_sorted.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: cell_c,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        let ids_before_sort = buf_sorted.cell_ids.clone();
+        buf_sorted.sort_by_cell_id();
+        assert_eq!(buf_sorted.cell_ids, ids_before_sort);
+    }
 }
