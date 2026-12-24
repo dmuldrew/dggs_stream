@@ -1,0 +1,99 @@
+{
+  "meta": {
+    "start": "2023-07-15T00",
+    "steps": 6,
+    "cpus": 4
+  },
+  "rows": [
+    {
+      "seconds": 35.848255494000114,
+      "peak_mb": 2529.2578125,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "weights",
+      "field_hours": 12,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 1.882696725999267,
+      "peak_mb": 452.90234375,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "apply",
+      "field_hours": 12,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 2.1006341259999317,
+      "peak_mb": 454.828125,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "pyramid",
+      "field_hours": 12,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 39.49426844400023,
+      "peak_mb": 2061.05078125,
+      "tool": "grid_doctor",
+      "input": "n320",
+      "step": "weights",
+      "field_hours": 6,
+      "mae_vs_ref": 0.0004140581755436969,
+      "max_vs_ref": 0.12076283292137191,
+      "mae_vs_waterpark": 8.162908997081525e-05,
+      "max_vs_waterpark": 0.023772133504280646
+    },
+    {
+      "seconds": 2.4515708839999206,
+      "peak_mb": 401.67578125,
+      "tool": "grid_doctor",
+      "input": "n320",
+      "step": "apply",
+      "field_hours": 6,
+      "mae_vs_ref": 0.0004140581755436969,
+      "max_vs_ref": 0.12076283292137191,
+      "mae_vs_waterpark": 8.162908997081525e-05,
+      "max_vs_waterpark": 0.023772133504280646
+    },
+    {
+      "seconds": 2.229082462000406,
+      "peak_mb": 402.14453125,
+      "tool": "grid_doctor",
+      "input": "n320",
+      "step": "pyramid",
+      "field_hours": 6,
+      "mae_vs_ref": 0.0004140581755436969,
+      "max_vs_ref": 0.12076283292137191,
+      "mae_vs_waterpark": 8.162908997081525e-05,
+      "max_vs_waterpark": 0.023772133504280646
+    },
+    {
+      "seconds": 2.3166989170003944,
+      "peak_mb": 166.76171875,
+      "rows": 2359296,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "level 7",
+      "field_hours": 12
+    },
+    {
+      "seconds": 3.471018203999847,
+      "peak_mb": 180.66015625,
+      "rows": 3145680,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7",
+      "field_hours": 12
+    }
+  ]
+}

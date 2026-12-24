@@ -28,9 +28,10 @@ Because the library never links against `libpython`, one wheel per platform
 
 ## Install
 
-The package is not on PyPI yet. Install a wheel from the
-[Python Wheels workflow](../../.github/workflows/wheels.yml) artifacts, or build from a
-checkout (needs a Rust toolchain):
+The package is not on PyPI yet. Install the wheel for your platform from the
+[latest release](https://github.com/dmuldrew/dggs_stream/releases/latest), for example
+`pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.9.0/dggs_stream-0.9.0-py3-none-manylinux_2_28_x86_64.whl"`
+on Linux x86_64, or build from a checkout (needs a Rust toolchain):
 
 ```bash
 pip install "./crates/dggs-stream-python[polars]"   # builds via the hatch hook; extras: polars, pyarrow
@@ -74,7 +75,7 @@ dggs_stream.raster_to_pmtiles("dem.tif", "dem.pmtiles", resolutions=[6, 7, 8])
 
 | Argument | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `path` | `str \| Path` | — | Raster path, glob, comma-separated list or VRT |
+| `path` | `str \| Path` | — | Raster path, folder, glob, comma-separated list or VRT |
 | `grid` | `str` | `"h3"` | `"h3"`, `"a5"`, `"s2"` or `"healpix"`; the cell columns are `{grid}_index` / `{grid}_hex` ([Grids](../grids.md)) |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | `8`, `"7,8"` or `[7, 8]`, within the grid's range (`dggs_stream.GRIDS[grid]` is the finest); or `"auto"`, `"auto+1"`, `"auto-2"` for pixel-sized cells, `"auto-finer"` for the largest cells at most a pixel and `"auto-coarser"` for the smallest at least a pixel ([Grids](../grids.md#automatic-resolution)) |
 | `categorical` | `bool` | `False` | Categorical instead of continuous aggregation |

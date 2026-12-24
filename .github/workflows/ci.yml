@@ -4,8 +4,9 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+  # Every base branch: a pull request stacked on another pull request's branch is
+  # tested from its first push, not only once its base becomes main (#372).
   pull_request:
-    branches: [ main ]
     # `labeled` lets the `run-full-ci` label start a full cross-OS run on a PR.
     types: [ opened, synchronize, reopened, labeled ]
 
@@ -665,21 +666,29 @@ jobs:
           run_suite min "polars==1.0.*" "pyarrow==14.*" "numpy<2"
           run_suite io-source-min "polars==1.4.*" "pyarrow==14.*" "numpy<2"
 
-      # The Structured Streaming point functions of dggs_stream.spark on PySpark 3.5 (Java 17,
-      # preinstalled on the runner); the sedona-spark job runs the same suite on Spark 4.0.
+      # The Structured Streaming point functions of dggs_stream.spark on PySpark 3.5 and the
+      # latest 4.x (Java 17, preinstalled on the runner); the sedona-spark job runs the same
+      # suite on Spark 4.0. PySpark 4.2 changed functions they use.
       # stream_points_to_cells needs Spark 4.0, so on 3.5 its tests check that it refuses.
-      - name: Run Spark 3.5 streaming tests
+      - name: Run Spark 3.5 and latest 4.x streaming tests
         env:
           DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
           PYTHONPATH: ${{ github.workspace }}/crates/dggs-stream-python/python
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
-          python -m venv .venv-spark35
-          .venv-spark35/bin/python -m pip install --upgrade pip
-          .venv-spark35/bin/python -m pip install pytest "pyspark==3.5.*" pandas pyarrow numpy
-          .venv-spark35/bin/python -m pip list | grep -iE '^(pyspark|pandas|pyarrow|numpy) '
-          PYSPARK_PYTHON="$PWD/.venv-spark35/bin/python" \
-            .venv-spark35/bin/python -m pytest crates/dggs-stream-python/tests/spark_streaming -ra -p no:cacheprovider
+          run_suite() {
+            local name="$1"; shift
+            echo "::group::$name"
+            python -m venv ".venv-$name"
+            ".venv-$name/bin/python" -m pip install --upgrade pip
+            ".venv-$name/bin/python" -m pip install pytest pandas pyarrow numpy "$@"
+            ".venv-$name/bin/python" -m pip list | grep -iE '^(pyspark|pandas|pyarrow|numpy) '
+            PYSPARK_PYTHON="$PWD/.venv-$name/bin/python" \
+              ".venv-$name/bin/python" -m pytest crates/dggs-stream-python/tests/spark_streaming -ra -p no:cacheprovider
+            echo "::endgroup::"
+          }
+          run_suite spark35 "pyspark==3.5.*"
+          run_suite spark-latest "pyspark>=4.2,<5"
 
       - name: Set up Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1016,7 +1025,7 @@ jobs:
           subject-path: release-assets/*
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: release-assets/*
           generate_release_notes: true

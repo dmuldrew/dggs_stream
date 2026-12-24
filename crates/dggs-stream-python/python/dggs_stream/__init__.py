@@ -74,7 +74,7 @@ from ._sorting import parquet_point_order, sort_points
 from ._stays import stay_points
 from ._swath import SwathCellsReader, swath_to_cells
 from ._tracks import track_cells
-from ._zarr import ZarrCellsReader, scan_zarr, zarr_info
+from ._zarr import ZarrCellsReader, scan_zarr, write_zarr_pyramid, zarr_info
 
 __all__ = [
     "ENTITY_STATE_COLUMN",
@@ -107,6 +107,7 @@ __all__ = [
     "read_raster",
     "raster_to_cells",
     "scan_zarr",
+    "write_zarr_pyramid",
     "zarr_info",
     "ZarrCellsReader",
     "KINDS",

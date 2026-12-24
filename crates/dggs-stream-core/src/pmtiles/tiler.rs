@@ -25,6 +25,7 @@ use crate::pmtiles::mvt::{
     PROP_SUM,
 };
 use crate::pmtiles::overview::Overview;
+use crate::pmtiles::pyramid::{zoom_band_extent, zoom_bands_for_grid_resolutions};
 use crate::pmtiles::writer::PmtilesWriter;
 use crate::raster::geotiff::GeoTiffStreamReader;
 
@@ -93,7 +94,12 @@ trait TileKind: Sync {
     fn record(stats: &mut Self::Stats, resolution: u8, acc: &Self::Acc, summary: &Self::Summary);
     /// Name, description, `fields` JSON and extra metadata (including
     /// `resolution_stats`) of the archive.
-    fn describe(&self, stats: Self::Stats, filter: &PropertyFilter) -> ArchiveDescription;
+    fn describe(
+        &self,
+        stats: Self::Stats,
+        filter: &PropertyFilter,
+        bands: &ZoomBands,
+    ) -> ArchiveDescription;
 }
 
 struct ContinuousTiles {
@@ -144,16 +150,20 @@ impl TileKind for ContinuousTiles {
         stats.entry(resolution).or_default().record(acc);
     }
 
-    fn describe(&self, stats: Self::Stats, filter: &PropertyFilter) -> ArchiveDescription {
+    fn describe(
+        &self,
+        stats: Self::Stats,
+        filter: &PropertyFilter,
+        bands: &ZoomBands,
+    ) -> ArchiveDescription {
         let grid = filter.grid;
         let mut sorted_res: Vec<u8> = stats.keys().copied().collect();
         sorted_res.sort_unstable();
-        let min_res_val = sorted_res.first().copied().unwrap_or(0);
 
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
             if let Some(st) = stats.get(&res) {
-                let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
+                let zooms = bands.served(res);
                 res_stats_json.insert(res.to_string(), st.to_json(&zooms));
             }
         }
@@ -228,8 +238,10 @@ struct CategoricalSummary {
 #[derive(Default)]
 struct CategoricalTileStats {
     cell_counts: HashMap<u8, usize, FxBuildHasher>,
+    /// Cells with at least one valid sample, which the averages describe.
+    valid_cell_counts: HashMap<u8, usize, FxBuildHasher>,
     purity_sums: HashMap<u8, f64, FxBuildHasher>,
-    class_counts: HashMap<u8, HashMap<i64, u64, FxBuildHasher>, FxBuildHasher>,
+    class_counts: HashMap<u8, HashMap<i64, f64, FxBuildHasher>, FxBuildHasher>,
     entropy_sums: HashMap<u8, f64, FxBuildHasher>,
     distinct_sums: HashMap<u8, f64, FxBuildHasher>,
     pixel_sums: HashMap<u8, f64, FxBuildHasher>,
@@ -290,6 +302,11 @@ impl TileKind for CategoricalTiles {
 
     fn record(stats: &mut Self::Stats, resolution: u8, acc: &Self::Acc, summary: &Self::Summary) {
         *stats.cell_counts.entry(resolution).or_insert(0) += 1;
+        // An all-NoData cell (`nodata_policy = emit`) has no classes to describe.
+        if summary.pixel_count <= 0.0 {
+            return;
+        }
+        *stats.valid_cell_counts.entry(resolution).or_insert(0) += 1;
         *stats.purity_sums.entry(resolution).or_insert(0.0) += summary.majority_fraction;
         *stats.entropy_sums.entry(resolution).or_insert(0.0) += summary.entropy;
         *stats.distinct_sums.entry(resolution).or_insert(0.0) += summary.distinct_classes as f64;
@@ -299,64 +316,60 @@ impl TileKind for CategoricalTiles {
             .entry(resolution)
             .or_insert_with(|| HashMap::with_hasher(FxBuildHasher));
         acc.for_each_class(|cls, cnt| {
-            *class_map.entry(cls).or_insert(0) += cnt as u64;
+            *class_map.entry(cls).or_insert(0.0) += cnt;
         });
     }
 
-    fn describe(&self, stats: Self::Stats, filter: &PropertyFilter) -> ArchiveDescription {
+    fn describe(
+        &self,
+        stats: Self::Stats,
+        filter: &PropertyFilter,
+        bands: &ZoomBands,
+    ) -> ArchiveDescription {
         let grid = filter.grid;
         let mut sorted_res: Vec<u8> = stats.cell_counts.keys().copied().collect();
         sorted_res.sort_unstable();
-        let min_res_val = sorted_res.first().copied().unwrap_or(0);
 
         let mut res_stats_json = serde_json::Map::new();
         for res in sorted_res {
-            let zooms = served_zooms_for_grid_res(grid, res, min_res_val);
+            let zooms = bands.served(res);
             let cell_count = stats.cell_counts.get(&res).copied().unwrap_or(0);
             let purity_sum = stats.purity_sums.get(&res).copied().unwrap_or(0.0);
             let entropy_sum = stats.entropy_sums.get(&res).copied().unwrap_or(0.0);
             let distinct_sum = stats.distinct_sums.get(&res).copied().unwrap_or(0.0);
             let pixel_sum = stats.pixel_sums.get(&res).copied().unwrap_or(0.0);
 
-            let avg_purity = if cell_count > 0 {
-                purity_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_entropy = if cell_count > 0 {
-                entropy_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_distinct = if cell_count > 0 {
-                distinct_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_pixels = if cell_count > 0 {
-                pixel_sum / cell_count as f64
-            } else {
-                0.0
-            };
+            let valid_cells = stats.valid_cell_counts.get(&res).copied().unwrap_or(0);
+            let average = |sum: f64| sum / valid_cells.max(1) as f64;
 
             let mut class_freq_json = serde_json::Map::new();
             if let Some(cmap) = stats.class_counts.get(&res) {
-                let mut sorted_classes: Vec<(&i64, &u64)> = cmap.iter().collect();
-                sorted_classes.sort_by(|a, b| b.1.cmp(a.1));
+                let mut sorted_classes: Vec<(i64, f64)> =
+                    cmap.iter().map(|(&cls, &cnt)| (cls, cnt)).collect();
+                sorted_classes.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
                 for (cls, cnt) in sorted_classes.into_iter().take(256) {
-                    class_freq_json.insert(cls.to_string(), json!(cnt));
+                    // Whole pixel counts stay integers; overlay weights are fractions.
+                    let weight = if cnt.fract() == 0.0 {
+                        json!(cnt as u64)
+                    } else {
+                        json!(cnt)
+                    };
+                    class_freq_json.insert(cls.to_string(), weight);
                 }
             }
 
-            let stat_entry = json!({
+            let mut stat_entry = json!({
                 "zooms": zooms,
                 "cell_count": cell_count,
-                "avg_purity": avg_purity,
-                "entropy": { "avg": avg_entropy },
-                "distinct_classes": { "avg": avg_distinct },
-                "count": { "avg": avg_pixels },
+                "avg_purity": average(purity_sum),
+                "entropy": { "avg": average(entropy_sum) },
+                "distinct_classes": { "avg": average(distinct_sum) },
+                "count": { "avg": average(pixel_sum) },
                 "class_frequencies": class_freq_json
             });
+            if valid_cells < cell_count {
+                stat_entry["valid_cell_count"] = json!(valid_cells);
+            }
             res_stats_json.insert(res.to_string(), stat_entry);
         }
 
@@ -473,15 +486,61 @@ fn bbox_center([min_lon, min_lat, max_lon, max_lat]: [f64; 4]) -> (f64, f64) {
     (lon, (min_lat + max_lat) / 2.0)
 }
 
-/// The zooms whose tiles hold `res` cells themselves. The coarsest resolution's
-/// band extends to zoom 0, but zooms whose optimal resolution is coarser than
-/// `res` hold its aggregated parents instead (see `Overview`), so they are
-/// left out.
-fn served_zooms_for_grid_res(grid: crate::grid::GridKind, res: u8, min_res: u8) -> Vec<u8> {
-    zooms_for_grid_res(grid, res, min_res)
-        .into_iter()
-        .filter(|&z| grid_res_for_zoom(grid, z) >= res)
-        .collect()
+/// The zooms that each requested resolution fills. They leave no zoom empty between
+/// resolutions (see [`zoom_bands_for_grid_resolutions`]), and the coarsest resolution's
+/// extend to zoom 0.
+struct ZoomBands {
+    grid: crate::grid::GridKind,
+    bands: Vec<Option<(u8, u8)>>,
+}
+
+impl ZoomBands {
+    fn new(grid: crate::grid::GridKind, resolutions: &[u8]) -> Self {
+        let mask = resolutions.iter().fold(0u32, |mask, &r| mask | (1 << r));
+        let mut bands = zoom_bands_for_grid_resolutions(grid, mask);
+        let mut coarser: Option<usize> = None;
+        for res in 0..bands.len() {
+            let Some((start, end)) = bands[res] else {
+                continue;
+            };
+            let Some(previous) = coarser else {
+                bands[res] = Some((0, end));
+                coarser = Some(res);
+                continue;
+            };
+            // Tiles hold no cells finer than their zoom is meant for (levels past the last
+            // zoom), so a coarser resolution keeps those zooms.
+            let own_start = (start..=end).find(|&z| usize::from(grid_res_for_zoom(grid, z)) >= res);
+            let kept_until = own_start.map_or(end, |z| z.saturating_sub(1));
+            if let Some((_, previous_end)) = &mut bands[previous] {
+                *previous_end = (*previous_end).max(kept_until);
+            }
+            bands[res] = own_start.map(|z| (z, end));
+            if own_start.is_some() {
+                coarser = Some(res);
+            }
+        }
+        Self { grid, bands }
+    }
+
+    fn zooms(&self, res: u8) -> std::ops::RangeInclusive<u8> {
+        let (start, end) = self
+            .bands
+            .get(usize::from(res))
+            .copied()
+            .flatten()
+            .unwrap_or((1, 0));
+        start..=end
+    }
+
+    /// The zooms whose tiles hold `res` cells themselves. Those of the coarsest resolution's
+    /// band whose optimal resolution is coarser than `res` hold its aggregated parents
+    /// instead (see `Overview`), so they are left out.
+    fn served(&self, res: u8) -> Vec<u8> {
+        self.zooms(res)
+            .filter(|&z| grid_res_for_zoom(self.grid, z) >= res)
+            .collect()
+    }
 }
 
 /// PMTiles tiling assumes every record is at a requested resolution: zooms and
@@ -548,9 +607,7 @@ impl PmtilesTiler {
     where
         S: RecordStreamer<Record = MultiContinuousRecord> + Send + 'static,
     {
-        let property_filter = properties
-            .map(PropertyFilter::parse)
-            .unwrap_or_else(PropertyFilter::all);
+        let property_filter = PropertyFilter::for_raster(properties, false)?;
         let kind = ContinuousTiles {
             needs_stddev: property_filter.needs_stddev(),
             policy: streamer.output_policy(),
@@ -578,9 +635,7 @@ impl PmtilesTiler {
     where
         S: RecordStreamer<Record = MultiCategoricalRecord> + Send + 'static,
     {
-        let property_filter = properties
-            .map(PropertyFilter::parse)
-            .unwrap_or_else(PropertyFilter::all);
+        let property_filter = PropertyFilter::for_raster(properties, true)?;
         let kind = CategoricalTiles {
             needs_entropy: property_filter.needs_entropy(),
             policy: streamer.output_policy(),
@@ -604,20 +659,8 @@ impl PmtilesTiler {
 
         let resolutions = streamer.resolution_u8s().to_vec();
         let min_res = resolutions.iter().copied().min().unwrap_or(0);
-        let mut min_zoom = 255u8;
-        let mut max_zoom = 0u8;
-
-        for &res in &resolutions {
-            let zooms = zooms_for_grid_res(grid, res, min_res);
-            for &z in &zooms {
-                if z < min_zoom {
-                    min_zoom = z;
-                }
-                if z > max_zoom {
-                    max_zoom = z;
-                }
-            }
-        }
+        let bands = ZoomBands::new(grid, &resolutions);
+        let (mut min_zoom, mut max_zoom) = zoom_band_extent(&bands.bands).unwrap_or((255, 0));
 
         // Records arrive only at the requested resolutions; reject_compaction
         // rules out coarser parent records that would exceed this margin.
@@ -639,7 +682,7 @@ impl PmtilesTiler {
         // Cells whose per-zoom tile range exceeded the enumeration cap
         // (polar-cap cells at fine zooms); surfaced in the archive metadata.
         let capped_cells = AtomicUsize::new(0);
-        let min_res_zooms = zooms_for_grid_res(grid, min_res, min_res);
+        let min_res_zooms: Vec<u8> = bands.zooms(min_res).collect();
         let mut coarse_res_list: Vec<u8> = min_res_zooms
             .iter()
             .map(|&z| grid_res_for_zoom(grid, z))
@@ -699,11 +742,10 @@ impl PmtilesTiler {
 
                     let properties = kind.properties(cell_id, resolution, &accumulator, &summary);
 
-                    let zooms = zooms_for_grid_res(grid, resolution, min_res);
-                    let num_zooms = zooms.len();
-                    let mut ops = Vec::with_capacity(num_zooms);
+                    let zooms = bands.zooms(resolution);
+                    let mut ops = Vec::with_capacity(zooms.len());
 
-                    for &zoom in &zooms {
+                    for zoom in zooms {
                         let optimal_res = grid_res_for_zoom(grid, zoom);
                         if optimal_res < resolution {
                             // Coarse overview parents are aggregated across all
@@ -797,7 +839,7 @@ impl PmtilesTiler {
         let data_bbox = (data_bounds.count > 0).then(|| data_bounds.finish(bbox));
 
         // Build vector layer JSON metadata for MapLibre / Web Vector Clients
-        let desc = kind.describe(stats, &property_filter);
+        let desc = kind.describe(stats, &property_filter, &bands);
         let metadata = build_pmtiles_metadata(
             desc.name,
             &desc.description,
@@ -827,6 +869,10 @@ impl PmtilesTiler {
         if let Some(b) = data_bbox {
             let (lon, lat) = bbox_center(b);
             writer.set_center(lon, lat);
+            // Open on the requested cells, not the coarser overview parents.
+            if let Some(&zoom) = bands.served(min_res).first() {
+                writer.set_center_zoom(zoom);
+            }
         }
 
         writer.finish(output_path)?;
@@ -841,7 +887,11 @@ impl PmtilesTiler {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
-        let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        let resolved_paths = crate::raster::mosaic::resolve_raster_sources_with(
+            &source_str,
+            config.remote_source_factory.as_ref(),
+        )?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1
@@ -890,7 +940,11 @@ impl PmtilesTiler {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
-        let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        let resolved_paths = crate::raster::mosaic::resolve_raster_sources_with(
+            &source_str,
+            config.remote_source_factory.as_ref(),
+        )?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1

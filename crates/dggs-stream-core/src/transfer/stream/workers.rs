@@ -1,5 +1,6 @@
 //! Interpolation and overlay cell workers used by transfer streams.
 
+use super::overlap_cache::CellGeometry;
 use super::*;
 
 /// A contiguous horizontal run of pixels within one row sharing the same overlap area.
@@ -46,6 +47,13 @@ pub(super) enum CellOutcome<A> {
     #[default]
     Failed,
     Pole,
+    /// A pole or coarse cell whose pixels an [`OverlapCache`] holds.
+    PoleRuns(Vec<OverlapRun>),
+    /// A pole or coarse cell accumulated directly by a worker from cached runs.
+    PoleAccumulated {
+        acc: A,
+        touched: bool,
+    },
     Accumulated {
         start_row: i64,
         end_row: i64,
@@ -783,6 +791,7 @@ struct DirectState<A> {
 }
 
 pub(super) struct OverlayBlockCtx<'a> {
+    pub(super) flat: Option<accumulators::FlatInput<'a>>,
     pub(super) grid: GridKind,
     pub(super) mosaic: &'a MosaicReader,
     pub(super) tile: &'a TileDescriptor,
@@ -803,6 +812,7 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) histogram_bins: Option<&'a crate::histogram::HistogramBins>,
     pub(super) remapper: Option<&'a CategoryRemapper>,
     pub(super) mean_filtered: bool,
+    pub(super) skip_variance: bool,
     /// Ground-area overlay: the full pixel area of each window row, in m².
     pub(super) ground_row_areas: &'a [f64],
 }
@@ -952,7 +962,86 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
             CellRings::Failed => return CellOutcome::Failed,
         };
 
-    if A::SUPPORTS_TYPED_FAST_PATH
+    let source = SpanSource::Clip {
+        rings: &scratch.rings,
+        copies,
+        scratch: &mut scratch.clip,
+        seam: &mut scratch.seam_runs,
+    };
+    let bounds = CellBounds {
+        start_row,
+        end_row,
+        start_col,
+        end_col,
+        clipped_cols,
+        clipped_rows,
+    };
+    accumulate_cell_spans(ctx, bounds, check_data, source)
+}
+
+/// The spans of one cell: clipped from its rings, or kept by an [`OverlapCache`].
+enum SpanSource<'a> {
+    Clip {
+        rings: &'a ProjectedRings,
+        copies: usize,
+        scratch: &'a mut ClipScratch,
+        seam: &'a mut Vec<SeamRun<f64>>,
+    },
+    Replay(&'a [OverlapRun]),
+}
+
+impl SpanSource<'_> {
+    fn driver(&mut self, ctx: &OverlayBlockCtx<'_>) -> cell_clip::DirectSpanDriver<'_> {
+        match self {
+            Self::Clip {
+                rings,
+                copies,
+                scratch,
+                seam,
+            } => cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Clip {
+                rows: ctx.rows,
+                width: ctx.width,
+                rings,
+                copies: *copies,
+                scratch,
+                seam,
+            }),
+            Self::Replay(spans) => cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Replay {
+                runs: spans,
+                first_row: ctx.rows.0,
+                width: ctx.width,
+                skip_variance: ctx.skip_variance,
+            }),
+        }
+    }
+}
+
+/// Where a cell lies on the tile (see [`CellRings::Ready`]).
+struct CellBounds {
+    start_row: i64,
+    end_row: i64,
+    start_col: i64,
+    end_col: i64,
+    clipped_cols: Range<u32>,
+    clipped_rows: Range<u32>,
+}
+
+/// Accumulates the window samples under the spans `driver` visits.
+fn accumulate_cell_spans<A: TransferAccumulator>(
+    ctx: &OverlayBlockCtx<'_>,
+    bounds: CellBounds,
+    check_data: bool,
+    mut source: SpanSource<'_>,
+) -> CellOutcome<A> {
+    let CellBounds {
+        start_row,
+        end_row,
+        start_col,
+        end_col,
+        clipped_cols,
+        clipped_rows,
+    } = bounds;
+    let typed_chunk = (A::SUPPORTS_TYPED_FAST_PATH
         && ctx.band_count == 1
         && !ctx.need_coverage
         && !ctx.mean_filtered
@@ -961,60 +1050,53 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         && !ctx.several_tiles
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none())
-        && !A::NEEDS_COVER
-    {
-        if let Some((chunk_bounds, row_stride, samples, nodata)) =
-            ctx.window.single_native_chunk_for(
-                clipped_cols.start,
-                clipped_cols.end,
-                clipped_rows.start,
-                clipped_rows.end,
+        && (!A::NEEDS_COVER || matches!(source, SpanSource::Replay(_))))
+    .then(|| {
+        ctx.window.single_native_chunk_for(
+            clipped_cols.start,
+            clipped_cols.end,
+            clipped_rows.start,
+            clipped_rows.end,
+        )
+    })
+    .flatten();
+    if let Some((chunk_bounds, row_stride, samples, nodata)) = typed_chunk {
+        let mut acc = A::empty_bands(false, 1);
+        let cols = i64::from(ctx.cols.start)..i64::from(ctx.cols.end);
+        let chunk_row_offset = i64::from(chunk_bounds.row_offset);
+        let chunk_col_offset = i64::from(chunk_bounds.col_offset);
+        let fast = crate::dispatch_samples!(samples, nodata, |slice, nd| {
+            acc.accumulate_typed_single_chunk(
+                slice,
+                nd,
+                row_stride,
+                chunk_row_offset,
+                chunk_col_offset,
+                cols,
+                ctx.weighted,
+                source.driver(ctx),
             )
-        {
-            let mut acc = A::empty_bands(false, 1);
-            let driver = cell_clip::DirectSpanDriver {
-                rows: ctx.rows,
-                width: ctx.width,
-                rings: &scratch.rings,
-                copies,
-                scratch: &mut scratch.clip,
-                seam: &mut scratch.seam_runs,
-            };
-            let cols = i64::from(ctx.cols.start)..i64::from(ctx.cols.end);
-            let chunk_row_offset = i64::from(chunk_bounds.row_offset);
-            let chunk_col_offset = i64::from(chunk_bounds.col_offset);
-            let fast = crate::dispatch_samples!(samples, nodata, |slice, nd| {
-                acc.accumulate_typed_single_chunk(
-                    slice,
-                    nd,
-                    row_stride,
-                    chunk_row_offset,
-                    chunk_col_offset,
-                    cols,
-                    ctx.weighted,
-                    driver,
-                )
-            });
-            if let Some((completed, touched)) = fast {
-                if !completed {
-                    return CellOutcome::Failed;
-                }
-                if !touched || (check_data && !acc.has_samples()) {
-                    return CellOutcome::Skipped {
-                        end_row,
-                        nodata_fast_path: false,
-                    };
-                }
-                return CellOutcome::Accumulated {
-                    start_row,
+        });
+        // `None` leaves the cell to the general path below.
+        if let Some((completed, touched)) = fast {
+            if !completed {
+                return CellOutcome::Failed;
+            }
+            if !touched || (check_data && !acc.has_samples()) {
+                return CellOutcome::Skipped {
                     end_row,
-                    start_col,
-                    end_col,
-                    acc,
-                    touched,
-                    coverage: None,
+                    nodata_fast_path: false,
                 };
             }
+            return CellOutcome::Accumulated {
+                start_row,
+                end_row,
+                start_col,
+                end_col,
+                acc,
+                touched,
+                coverage: None,
+            };
         }
     }
 
@@ -1026,23 +1108,11 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
             covered_area: 0.0,
         }),
     };
-    let mut clipper = OverlapClipper {
-        rows: ctx.rows,
-        width: ctx.width,
-        scratch: &mut scratch.clip,
-    };
-    let completed = visit_cell_spans(
-        &mut clipper,
-        &scratch.rings,
-        copies,
-        ctx.rows.0,
-        &mut scratch.seam_runs,
-        |r, c0, c1, area| {
-            let weight = if ctx.weighted { area } else { 1.0 };
-            accumulate_span_direct(ctx, r, c0, c1, area, weight, &mut state);
-            true
-        },
-    );
+    let completed = source.driver(ctx).drive(|r, c0, c1, area| {
+        let weight = if ctx.weighted { area } else { 1.0 };
+        accumulate_span_direct(ctx, r, c0, c1, area, weight, &mut state);
+        true
+    });
     if !completed {
         return CellOutcome::Failed;
     }
@@ -1061,6 +1131,176 @@ pub(super) fn clip_and_accumulate_cell<A: TransferAccumulator>(
         acc: state.acc,
         touched: state.touched,
         coverage: state.coverage,
+    }
+}
+
+/// Projects `cell` and clips it against the block, for an [`OverlapCache`]. Unlike
+/// [`clip_and_accumulate_cell`] this ignores the window's data, so the result holds
+/// for any samples.
+pub(super) fn cell_geometry(
+    cell: u64,
+    ctx: &OverlayBlockCtx<'_>,
+    scratch: &mut CellWorkerScratch,
+    runs: &mut Vec<OverlapRun>,
+) -> CellGeometry {
+    let view = CellView {
+        grid: ctx.grid,
+        tile: ctx.tile,
+        window: ctx.window,
+        longitude_bounds: ctx.longitude_bounds,
+        corners_always_suffice: ctx.corners_always_suffice,
+        rows: ctx.rows,
+        cols: ctx.cols.clone(),
+    };
+    match project_cell(&view, cell, false, &mut scratch.rings) {
+        CellRings::Ready {
+            copies,
+            start_row,
+            end_row,
+            start_col,
+            end_col,
+            clipped_cols,
+            clipped_rows,
+        } => {
+            let mut fits = true;
+            let driver = cell_clip::DirectSpanDriver(cell_clip::SpanDriver::Clip {
+                rows: ctx.rows,
+                width: ctx.width,
+                rings: &scratch.rings,
+                copies,
+                scratch: &mut scratch.clip,
+                seam: &mut scratch.seam_runs,
+            });
+            let completed = driver.drive(|row, c0, c1, area| {
+                // The block already fixes the column range. Clip once here and
+                // make the pixel index relative to the first row of the window.
+                let lo = c0.max(i64::from(ctx.cols.start));
+                let hi = c1.min(i64::from(ctx.cols.end));
+                if lo < hi {
+                    let pixel = (row - ctx.rows.0) as u64 * ctx.width as u64 + lo as u64;
+                    if let Ok(pixel) = u32::try_from(pixel) {
+                        runs.push(OverlapRun {
+                            pixel,
+                            len: (hi - lo) as u32,
+                            area,
+                        });
+                    } else {
+                        fits = false;
+                    }
+                }
+                true
+            });
+            if !completed {
+                CellGeometry::Failed
+            } else if !fits {
+                CellGeometry::Clip
+            } else {
+                CellGeometry::Ready {
+                    start_row,
+                    end_row,
+                    start_col,
+                    end_col,
+                    clipped_cols,
+                    clipped_rows,
+                }
+            }
+        }
+        // Not reported without a data check.
+        CellRings::NoData { .. } => CellGeometry::Clip,
+        CellRings::Empty { end_row } => CellGeometry::Empty { end_row },
+        CellRings::Pole => CellGeometry::Pole,
+        CellRings::Failed => CellGeometry::Failed,
+    }
+}
+
+/// [`clip_and_accumulate_cell`] for a cell whose overlaps an [`OverlapCache`] holds.
+/// Equal to it, but for the `nodata_fast_path` flag of a skipped cell: the data check
+/// here covers the cell's whole clipped extent, not each of its rings.
+pub(super) fn accumulate_cell_geometry<A: TransferAccumulator>(
+    cell: u64,
+    geometry: &CellGeometry,
+    spans: &[OverlapRun],
+    ctx: &OverlayBlockCtx<'_>,
+    scratch: &mut CellWorkerScratch,
+) -> CellOutcome<A> {
+    match geometry {
+        CellGeometry::Ready {
+            start_row,
+            end_row,
+            start_col,
+            end_col,
+            clipped_cols,
+            clipped_rows,
+        } => {
+            let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
+            if let Some(acc) = ctx
+                .flat
+                .as_ref()
+                .and_then(|input| input.apply::<A>(spans, ctx.band_count, ctx.skip_variance))
+            {
+                if spans.is_empty() || (check_data && !acc.has_samples()) {
+                    return CellOutcome::Skipped {
+                        end_row: *end_row,
+                        nodata_fast_path: false,
+                    };
+                }
+                return CellOutcome::Accumulated {
+                    start_row: *start_row,
+                    end_row: *end_row,
+                    start_col: *start_col,
+                    end_col: *end_col,
+                    acc,
+                    touched: true,
+                    coverage: None,
+                };
+            }
+            if check_data
+                && !ctx.window.bbox_has_any_data(
+                    f64::from(clipped_cols.start),
+                    f64::from(clipped_cols.end),
+                    f64::from(clipped_rows.start),
+                    f64::from(clipped_rows.end),
+                )
+            {
+                return CellOutcome::Skipped {
+                    end_row: *end_row,
+                    nodata_fast_path: true,
+                };
+            }
+            let bounds = CellBounds {
+                start_row: *start_row,
+                end_row: *end_row,
+                start_col: *start_col,
+                end_col: *end_col,
+                clipped_cols: clipped_cols.clone(),
+                clipped_rows: clipped_rows.clone(),
+            };
+            accumulate_cell_spans(ctx, bounds, check_data, SpanSource::Replay(spans))
+        }
+        CellGeometry::Empty { end_row } => CellOutcome::Skipped {
+            end_row: *end_row,
+            nodata_fast_path: false,
+        },
+        CellGeometry::Pole => CellOutcome::Pole,
+        CellGeometry::PoleRuns(runs) => {
+            if let Some(acc) = ctx
+                .flat
+                .as_ref()
+                .and_then(|input| input.apply::<A>(runs, ctx.band_count, ctx.skip_variance))
+            {
+                let check_data = !ctx.emit_nodata && !ctx.need_coverage && !A::NEEDS_COVER;
+                if runs.is_empty() || (check_data && !acc.has_samples()) {
+                    return CellOutcome::Skipped {
+                        end_row: i64::from(ctx.tile.reader.metadata.height),
+                        nodata_fast_path: false,
+                    };
+                }
+                return CellOutcome::PoleAccumulated { acc, touched: true };
+            }
+            CellOutcome::PoleRuns(runs.to_vec())
+        }
+        CellGeometry::Failed => CellOutcome::Failed,
+        CellGeometry::Clip => clip_and_accumulate_cell(cell, ctx, scratch),
     }
 }
 

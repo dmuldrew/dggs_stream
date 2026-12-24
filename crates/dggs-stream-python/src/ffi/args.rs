@@ -293,22 +293,8 @@ pub(crate) fn output_policy_of(
     Ok(policy)
 }
 
-/// Names accepted for `overlap_rule`, as in DuckDB's `overlap_rule :=`.
-const OVERLAP_RULE_NAMES: &str = "cutline, first, average";
 /// Names accepted for `spectral_formula`.
 const SPECTRAL_FORMULA_NAMES: &str = "ndvi, ndwi, nbr, evi";
-
-/// Core's [`OverlapRule::parse`] falls back to `Cutline` for unknown names; reject them
-/// instead.
-pub(crate) fn parse_overlap_rule_strict(name: &str) -> Result<OverlapRule> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "cutline" | "voronoi" | "nearest" | "first" | "priority" | "painter" | "average"
-        | "mean" | "all" | "multi_temporal" => Ok(OverlapRule::parse(name)),
-        _ => Err(DggsStreamError::InvalidParameter(format!(
-            "Invalid overlap_rule '{name}': expected one of {OVERLAP_RULE_NAMES}"
-        ))),
-    }
-}
 
 /// Quantile targets in DuckDB's `quantiles :=` syntax (repeated targets are dropped).
 pub(crate) fn parse_quantiles(spec: &str) -> Result<Vec<QuantileTarget>> {
@@ -382,7 +368,7 @@ fn apply_scan_options(cfg: &mut PyScanConfig, options: Option<&str>) -> Result<(
         cfg.sampling = SamplingPattern::parse(name)?;
     }
     if let Some(name) = &opts.overlap_rule {
-        cfg.overlap_rule = parse_overlap_rule_strict(name)?;
+        cfg.overlap_rule = OverlapRule::parse(name)?;
     }
     if let Some(frac) = opts.min_majority_fraction {
         if !cfg.categorical {

@@ -99,6 +99,27 @@ fn test_export_table_functions_with_crs_override() {
         MockVal::Str("mean,count".to_string()),
     );
 
+    // A property the tiles never have is refused before anything runs.
+    let mut typo = pm_named.clone();
+    typo.insert(
+        "properties".to_string(),
+        MockVal::Str("mean,cuont".to_string()),
+    );
+    let mut typo_bind = MockBindContext::new(
+        vec![
+            MockVal::Str(tif_path.to_string_lossy().into_owned()),
+            MockVal::Str(pmtiles_path.to_string_lossy().into_owned()),
+        ],
+        typo,
+    );
+    // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
+    // treats as the bind info.
+    unsafe {
+        pmtiles_bind(&mut typo_bind as *mut MockBindContext as duckdb_bind_info);
+    }
+    let error = typo_bind.error.take().expect("an unknown property");
+    assert!(error.contains("cuont"), "{error}");
+
     let mut pm_bind = MockBindContext::new(
         vec![
             MockVal::Str(tif_path.to_string_lossy().into_owned()),
@@ -451,6 +472,29 @@ fn wide_export_reads_the_raster_present_at_execution() {
     let replaced = wide_summary(&out);
     assert_eq!(rows, replaced.0);
     assert_eq!((replaced.0, replaced.2), (fresh.0, fresh.2));
+}
+
+#[test]
+fn wide_export_checks_the_vrt_present_at_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vrt, out) = (dir.path().join("m.vrt"), dir.path().join("out.parquet"));
+    let file = multiband_fixture("multiband-12-planar.tif");
+    let write = |bands: usize| {
+        let bands: String = (1..=bands)
+            .map(|b| {
+                format!(
+                    r#"<VRTRasterBand band="{b}"><NoDataValue>250</NoDataValue><SimpleSource><SourceFilename>{}</SourceFilename><SourceBand>{b}</SourceBand></SimpleSource></VRTRasterBand>"#,
+                    file.display()
+                )
+            })
+            .collect();
+        std::fs::write(&vrt, format!("<VRTDataset>{bands}</VRTDataset>")).unwrap();
+    };
+    write(3);
+    let (status, _) = export_parquet_with(&vrt, &out, wide_options("zstd"), || {});
+    assert_eq!(status, "SUCCESS");
+    let (status, _) = export_parquet_with(&vrt, &out, wide_options("zstd"), || write(1));
+    assert!(status.contains("The VRT has no band 3"), "{status}");
 }
 
 #[test]

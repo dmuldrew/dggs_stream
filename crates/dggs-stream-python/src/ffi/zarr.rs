@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CString};
+use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
@@ -14,8 +15,8 @@ use dggs_stream_core::resolution::ResolutionSpec;
 use dggs_stream_core::scalar_ops::parse_bbox_str;
 use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_core::zarr::{
-    inspect_zarr_cube, scan_zarr, TimeAgg, ZarrBatchReader, ZarrOpenOptions, ZarrScanConfig,
-    ZarrTraversal,
+    inspect_zarr_cube, scan_zarr, PyramidDtype, Rollup, TimeAgg, ZarrBatchReader, ZarrOpenOptions,
+    ZarrPyramidConfig, ZarrPyramidWriter, ZarrScanConfig, ZarrTraversal,
 };
 use serde_json::{json, Value};
 
@@ -43,6 +44,8 @@ const KNOWN_OPTIONS: &[&str] = &[
     "mass_preserve",
     "ground_area",
     "bbox",
+    "statistics",
+    "rollup",
     "time_agg",
     "time_slice",
     "traversal",
@@ -55,11 +58,78 @@ const KNOWN_OPTIONS: &[&str] = &[
     "decimals",
 ];
 
+fn parse_options(json: Option<&str>) -> Result<Value> {
+    match json {
+        Some(s) => serde_json::from_str(s).map_err(|e| invalid(format!("invalid options: {e}"))),
+        None => Ok(Value::Object(Default::default())),
+    }
+}
+
 fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrScanConfig)> {
-    let val: Value = match json {
-        Some(s) => serde_json::from_str(s).map_err(|e| invalid(format!("invalid options: {e}")))?,
-        None => Value::Object(Default::default()),
+    open_and_scan_options(&parse_options(json)?)
+}
+
+const KNOWN_PYRAMID_OPTIONS: &[&str] = &[
+    "min_level",
+    "max_level",
+    "variables",
+    "chunks",
+    "dtype",
+    "resume",
+];
+
+/// Options of a pyramid: its own under `pyramid`, and those of its scans.
+fn parse_pyramid_options(json: Option<&str>) -> Result<(ZarrOpenOptions, ZarrPyramidConfig)> {
+    let mut val = parse_options(json)?;
+    let own = val
+        .as_object_mut()
+        .and_then(|obj| obj.remove("pyramid"))
+        .ok_or_else(|| invalid("options must hold a 'pyramid' object"))?;
+    let own_obj = own
+        .as_object()
+        .ok_or_else(|| invalid("'pyramid' must be a JSON object"))?;
+    if let Some(bad) = own_obj
+        .keys()
+        .find(|k| !KNOWN_PYRAMID_OPTIONS.contains(&k.as_str()))
+    {
+        return Err(invalid(format!("unknown pyramid option '{bad}'")));
+    }
+    let (open_opts, scan) = open_and_scan_options(&val)?;
+    let level = |key: &str| {
+        own_obj
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| invalid(format!("{key} must be a small non-negative integer")))
     };
+    let mut cfg = ZarrPyramidConfig::new(level("max_level")?);
+    cfg.min_level = level("min_level")?;
+    cfg.scan = scan;
+    cfg.variables = serde_json::from_value(
+        own_obj
+            .get("variables")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .map_err(|_| invalid("variables must be a list of names"))?;
+    cfg.chunks = serde_json::from_value(own_obj.get("chunks").cloned().unwrap_or(Value::Null))
+        .map_err(|_| invalid("chunks must be (time steps, cells)"))?;
+    cfg.resume = match own_obj.get("resume") {
+        None => false,
+        Some(resume) => resume
+            .as_bool()
+            .ok_or_else(|| invalid("resume must be true or false"))?,
+    };
+    cfg.dtype = PyramidDtype::parse(
+        own_obj
+            .get("dtype")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    Ok((open_opts, cfg))
+}
+
+fn open_and_scan_options(val: &Value) -> Result<(ZarrOpenOptions, ZarrScanConfig)> {
     let obj = val
         .as_object()
         .ok_or_else(|| invalid("options must be a JSON object"))?;
@@ -141,6 +211,15 @@ fn parse_open_and_scan_options(json: Option<&str>) -> Result<(ZarrOpenOptions, Z
     };
 
     let mut cfg = ZarrScanConfig::default();
+    if let Some(names) = obj.get("statistics").filter(|v| !v.is_null()) {
+        cfg.statistics = Some(
+            serde_json::from_value(names.clone())
+                .map_err(|_| invalid("statistics must be a list of names"))?,
+        );
+    }
+    if let Some(rollup) = opt_str("rollup")? {
+        cfg.rollup = Rollup::parse(&rollup)?;
+    }
     let grid_name = opt_str("grid")?.unwrap_or_else(|| "h3".into());
     cfg.raster.grid = GridKind::parse(&grid_name)
         .ok_or_else(|| invalid(format!("unknown grid '{grid_name}'")))?;
@@ -414,6 +493,80 @@ pub unsafe extern "C" fn dggs_stream_py_zarr_free(reader: *mut PyZarrReader) {
     unsafe {
         if !reader.is_null() {
             drop(Box::from_raw(reader));
+        }
+    }
+}
+
+/// Start a HEALPix Zarr pyramid (`dggs_stream_py_zarr_pyramid_free`).
+///
+/// # Safety
+/// `path_ptr` and `output_ptr` must be valid NUL-terminated UTF-8; `options_json` may be null;
+/// `out_err` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_zarr_pyramid_open(
+    path_ptr: *const c_char,
+    output_ptr: *const c_char,
+    options_json: *const c_char,
+    out_err: *mut *mut c_char,
+) -> *mut ZarrPyramidWriter {
+    // SAFETY: the pointers satisfy the C-ABI contracts above.
+    unsafe {
+        ffi_call("zarr_pyramid_open", out_err, || {
+            let path = opt_cstr(path_ptr).ok_or_else(|| invalid("zarr path is NULL"))?;
+            let output = opt_cstr(output_ptr).ok_or_else(|| invalid("output path is NULL"))?;
+            let options = opt_cstr(options_json);
+            let (open_opts, cfg) = parse_pyramid_options(options.as_deref())?;
+            let writer = ZarrPyramidWriter::create(&path, Path::new(&*output), &open_opts, &cfg)?;
+            Ok(Box::into_raw(Box::new(writer)))
+        })
+        .unwrap_or(ptr::null_mut())
+    }
+}
+
+/// Write some more of the pyramid. Returns 1 once it is complete, 0 before and -1 on error.
+/// `out_done` and `out_total` receive the time steps written and to write.
+///
+/// # Safety
+/// `writer` must be null or returned by `dggs_stream_py_zarr_pyramid_open` and used exclusively
+/// by one caller; `out_done` and `out_total` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_zarr_pyramid_advance(
+    writer: *mut ZarrPyramidWriter,
+    out_done: *mut u64,
+    out_total: *mut u64,
+    out_err: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: `writer` is null or uniquely borrowed for this call; the others are checked.
+    unsafe {
+        let Some(writer) = writer.as_mut() else {
+            set_c_err(out_err, "zarr pyramid is NULL");
+            return -1;
+        };
+        ffi_call("zarr_pyramid_advance", out_err, || {
+            let complete = writer.advance()?;
+            let (done, total) = writer.progress();
+            if let Some(out) = out_done.as_mut() {
+                *out = done as u64;
+            }
+            if let Some(out) = out_total.as_mut() {
+                *out = total as u64;
+            }
+            Ok(i32::from(complete))
+        })
+        .unwrap_or(-1)
+    }
+}
+
+/// Free a pyramid, removing what an unfinished one wrote.
+///
+/// # Safety
+/// `writer` must be null or returned by `dggs_stream_py_zarr_pyramid_open` and freed once.
+#[no_mangle]
+pub unsafe extern "C" fn dggs_stream_py_zarr_pyramid_free(writer: *mut ZarrPyramidWriter) {
+    // SAFETY: non-null `writer` came from `Box::into_raw` in `dggs_stream_py_zarr_pyramid_open`.
+    unsafe {
+        if !writer.is_null() {
+            drop(Box::from_raw(writer));
         }
     }
 }

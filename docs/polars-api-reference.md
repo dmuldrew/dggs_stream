@@ -76,7 +76,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
-| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; multiple files are read as one mosaic. |
+| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a folder (the `.tif` and `.tiff` files in it), a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; folders and globs leave subfolders out; multiple files are read as one mosaic. A VRT must use whole files with their own band numbers, values, NoData and CRS. |
 | `resolutions` | `int \| str \| Sequence[int]` | No | `8` | One or more H3 resolutions (0 to 15), aggregated in a single pass: `8`, `"7,8"`, `"7 8"` or `[7, 8]`. An empty string or empty sequence raises an error. |
 
 ### Keyword parameters
@@ -392,7 +392,7 @@ together).
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT, as for [`path`](#positional-parameters). |
+| `input_path` | `str \| Path` | — | Raster path, URL, folder, glob, comma-separated list or VRT, as for [`path`](#positional-parameters). |
 | `output_path` | `str \| Path` | — | Destination `.parquet` file; overwritten if it exists. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | One or more H3 resolutions, written to the same file. |
 | `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
@@ -445,7 +445,7 @@ all resolutions.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT. |
+| `input_path` | `str \| Path` | — | Raster path, URL, folder, glob, comma-separated list or VRT. |
 | `output_path` | `str \| Path` | — | Destination `.pmtiles` file. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | H3 resolutions to include, e.g. `[5, 6, 7, 8]`. |
 | `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
@@ -465,7 +465,9 @@ Transcodes a cell-indexed Parquet file (for example the output of
 archive with one cell feature per row and the other columns as properties, as DuckDB's
 [`h3_parquet_to_pmtiles`](sql-api-reference.md#parquet-pmtiles-v3-export-h3_parquet_to_pmtilesparquet_path-output_pmtiles-)
 does. Returns the number of cell features written; rows whose cell value is null or invalid
-for the selected grid are skipped.
+for the selected grid are skipped. A file with no valid cell, or one that cannot be read in
+full, raises `RuntimeError`. Nested and binary columns are left out and listed in the
+archive metadata as `omitted_columns`.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -1367,24 +1369,61 @@ scan_zarr(
     grid="h3", kind=None, transfer=None, interpolation=None,
     overlay_weighted=None, mass_preserve=None, ground_area=False,
     crs=None, nodata=None, bbox=None, scale_offset=True,
-    time_agg=None, time_slice=None, traversal="auto",
+    statistics=None, rollup=False, time_agg=None, time_slice=None, traversal="auto",
     batch_size=65536, min_count=None, min_mean=None, max_mean=None,
     nodata_policy=None, emit_nodata_value=None, decimals=None, stream=False,
 )
+write_zarr_pyramid(
+    source, output, max_level, *, min_level=0, variables=None,
+    statistics=("mean",), rollup="equal_area", dtype="float32", chunks=None,
+    time_slice=None, x_dim=None, y_dim=None, time_dim=None, sel=None,
+    crs=None, nodata=None, bbox=None, resume=False, progress=None,
+)
 ```
 
-Streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
+`scan_zarr` streams a Zarr v2 directory, Zarr v3 directory (including `sharding_indexed`), remote HTTP/S3 Zarr store, or Kerchunk v1 / VirtualiZarr JSON reference file onto DGGS cells via `zarrs` without Python `zarr`, `xarray`, or C NetCDF/HDF5 libraries.
 
 * **Transfer, resolution & CRS:** Supports `"auto"` / explicit resolutions, `assign_centers`, `interpolate`, `overlay` (`mass_preserve=True`), `ground_area=True` (ellipsoidal WGS84 pixel area weighting), CF `scale_factor`/`add_offset`, and CF `grid_mapping` including analytical rotated-pole (`rotated_latitude_longitude` / `+proj=ob_tran +o_proj=longlat`).
 * Use `variable` to open one array directly. Unsupported sibling arrays are omitted from the inspection listing. Errors in the selected array or its required coordinates still stop the scan.
 * `scale_offset=False` returns raw measurement values. Spatial and time coordinates always use their CF scale and offset.
 * For geographic WKT2 (`GEOGCRS`), the reader can use compatible CF latitude/longitude or rotated-pole parameters. Supply `crs` explicitly for a datum or unit conversion the reader cannot represent.
-* The `nodata` argument overrides CF `_FillValue` and `missing_value`. Zarr v2 falls back to its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
+* A projected `grid_mapping` keeps its ellipsoid (`earth_radius`, `semi_major_axis` with `semi_minor_axis` or `inverse_flattening`), and WGS84 is assumed when it names none. Latitudes on a sphere are used as they are, as PROJ does. Projected coordinates in `km`, `m` or feet are converted to the CRS's unit.
+* Samples equal to `_FillValue` or to any `missing_value` are missing, as in xarray; the `nodata` argument replaces them all. A Zarr v2 array without `_FillValue` uses its storage fill value. In v3 the storage fill supplies absent chunks and can be a valid observation.
+* `_Unsigned` reads signed integers as unsigned, or the reverse.
+* For continuous time series with `time_agg=None` and `ground_area=False`, use `statistics=["mean", "stddev", "p95"]` to select columns in that order. The grid index, resolution, time and hex identifier remain. Omitting `statistics` keeps the default schema.
+  * Choose from `count`, `sum`, `mean`, `min`, `max`, `variance`, `stddev`, `rms`, `coverage`, `median`, `iqr` and percentiles such as `p90` and `p99.5`. Each name may appear once.
+  * Weighted overlay counts valid pixel fractions. Variance uses the same sample correction as standard deviation. RMS is the square root of the weighted mean of squared values. Derived statistics use unrounded values.
+  * `coverage` is the fraction of overlapping pixel area with valid data. It requires weighted `transfer="overlay"` without mass preservation. A cell containing only NoData has zero coverage when emitted.
+  * `rollup=True` overlays only the finest requested resolution and merges its cells into the coarser ones. It needs `grid="healpix"` or `"s2"`, weighted overlay, no cell filters, and `statistics` chosen from `count`, `sum`, `mean`, `min`, `max`, `rms` and `coverage`; the others cannot be merged exactly or need sketches. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of 2.8 s, about as long as level 7 alone. Coarse cells take the outline of their finest descendants, and levels over 500 km across are area-weighted instead of taking whole pixels by center, so values differ slightly from a scan without it: for 2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4. Against an exact reference the mean error is about the same at levels 5-6 and lower at level 4 (0.029 K against 0.036 K).
+  * `rollup="equal_area"` (HEALPix only) weighs the finest cells equally, each by its fraction of valid data, instead of by the pixels they hold (`rollup=True`, or `"pixels"`). Use it for coarse means of global longitude-latitude grids: their pixels shrink towards the poles, so counting pixels pulls a cell's mean poleward. On ERA5 2 m temperature it lowers the mean error from 0.0084 K to 0.0003 K at level 5 and from 0.029 K to 0.0002 K at level 4, and at level 0 the two differ by 5.8 K on average. It offers `mean`, `min`, `max`, `rms` and `coverage`; `count` and `sum` stay pixel totals, so they are refused. It scans one time step at a time.
+  * Percentiles and IQR use streaming sketches. Coverage and sketch requests process one time step at a time and can reuse decoded chunks.
 * **Time axis (`time_agg`, `traversal`):**
-  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. Other calendars retain numeric coordinates, using Float64 for fractional steps.
+  * `time_agg=None` emits a long `({grid}_index, resolution, time, ...)` table (`time` converted to UTC `timestamp("us", tz="UTC")` when CF units specify a Gregorian datum). Signed timezone offsets are applied. In the `standard` calendar, the default, unit dates before 1582-10-15 are Julian; `proleptic_gregorian` has no such change. Other calendars retain numeric coordinates, using Float64 for fractional steps.
   * `time_agg="mean" | "min" | "max" | "sum"` folds each cell's step value across time steps into `({grid}_index, resolution, value, time_count, {grid}_hex)`; `time_agg="pool"` merges per-step accumulators into the standard continuous schema. Pooling is unavailable with `ground_area=True`. Multi-pass folds and pooling consume all selected steps before returning the first batch and can spill sorted runs to temporary storage.
-  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1` (processing time bands together), or `"time_major"` (one spatial pass per step). Ground-area and interpolation scans report `"time_major"` and can reuse decoded chunks across steps.
+  * `traversal="auto"` picks `"space_major"` when `time_steps > 1` and `chunk_t > 1`, and `"time_major"` (one spatial pass per step) otherwise. Space-major scans runs of consecutive steps as the bands of one pass, so each chunk is decoded once; a run may span time chunks, up to what the decoded-chunk cache holds, and rows then come cell by cell, each cell's steps together. Either way an overlay scan of several steps computes each cell's overlaps with the pixels once and reuses them for every step (up to 1 GiB of overlaps; blocks past that are clipped per step). On hourly 0.25-degree ERA5 this makes overlay 1.6-2.5x faster per step on HEALPix levels 5-7, about 2x on S2 levels 7-8 and 5-12x on H3 resolutions 3-4 than clipping every step, for 20-110 MB more memory. Time-major overlay and interpolation scans run the steps after the first in parallel, one per worker, in the same row order, while their rows and decoded chunks stay within an estimated 512 MB. Ground-area and interpolation scans report `"time_major"` and can reuse decoded chunks across steps.
   * `stream=True` returns a `ZarrCellsReader` implementing `__iter__` and `__arrow_c_stream__`, with `.chunks_read`, `.time_steps`, `.traversal`, and `.transfer`.
+
+### `write_zarr_pyramid`
+
+Regrids variables of a Zarr cube to HEALPix and writes them as a Zarr pyramid, the layout of DKRZ's WaterPark and grid_doctor. No Python `zarr` or `xarray` is needed to write it.
+
+```python
+levels = dggs_stream.write_zarr_pyramid(
+    "era5.zarr", "era5_healpix", 7, variables=["2m_temperature", "total_precipitation"])
+xarray.open_zarr(levels[7])["2m_temperature"]  # (time, cell)
+```
+
+* `output` is a local directory with one Zarr v2 store per level from `min_level` to `max_level` (12 at most): `level_0.zarr`, `level_1.zarr` and so on. The function returns their paths by level. To put a pyramid on S3, copy the finished directory.
+* Each store holds `time`, `cell`, `latitude`, `longitude`, `crs` (CF grid mapping `healpix`) and one array over `(time, cell)` per variable. `cell` is every nested index of the level in order, so a cell's index is its position. Cells without data are NaN, and chunks without any data are not stored. For xdggs, use `xdggs.decode(ds, name="cell")`.
+* `variables` must share one time axis. `None` takes the store's only data variable. A variable without a time dimension is refused.
+* `statistics` are those of `scan_zarr`. The mean keeps the variable's name; the others are added to it, such as `2m_temperature_max`. Units, names and other attributes are copied from the source where they still hold.
+* `rollup` is that of `scan_zarr`, but `"equal_area"` by default: the finest level is overlaid and the coarser ones are area means of it. Use `rollup=False` for statistics that do not merge, such as `stddev`.
+* `chunks=(time steps, cells)` applies to every level. By default a chunk holds up to 2 million values, with more time steps on coarser levels (85 steps by 16,384 cells at level 7, for a long series). The writer keeps one time chunk per level and statistic in memory, by default up to 16 million values (64 MB as `float32`) each, or a single step where that is larger.
+* The output appears under its name only once complete, and an existing one is never overwritten. An error or Ctrl-C removes what was written; a killed process leaves a `.dggs-stream-pyramid-*` directory beside the output.
+* `resume=True` makes a long run restartable. It builds the pyramid in `<output>.partial`, saves its progress there every minute, and also after an error or Ctrl-C. Repeat the same call to continue: a killed process redoes at most about the last minute, and the result is the same as that of an uninterrupted run.
+  * Another source or other options, time steps or version of dggs_stream are refused, as is a directory another process is writing. Delete `<output>.partial` to start again. Changes to values already read from the source are not noticed.
+  * Once the pyramid is complete, repeating the call fails because `output` exists. A finished pyramid cannot be extended with more time steps, so write a growing series as pyramids of, say, one year each with `time_slice`.
+* `progress(done, total)` is called as time steps are written, counted over all variables.
 
 ---
 

@@ -4,6 +4,8 @@
 //! CI runs it explicitly against the DuckDB CLI it downloads (see ci.yml).
 use crate::helpers;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
@@ -133,6 +135,144 @@ impl DuckDbHarness {
     fn path(&self, name: &str) -> PathBuf {
         self.temp.path().join(name)
     }
+}
+
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .expect("gzip section");
+    out
+}
+
+/// The gzipped tiles of a PMTiles archive without leaf directories, by tile id.
+fn archive_tiles(archive: &[u8]) -> BTreeMap<u64, &[u8]> {
+    let header = |at: usize| {
+        usize::try_from(u64::from_le_bytes(archive[at..at + 8].try_into().unwrap())).unwrap()
+    };
+    let (root, root_len, tile_data) = (header(8), header(16), header(56));
+    assert_eq!(header(48), 0, "the archive has leaf directories");
+    let directory = gunzip(&archive[root..root + root_len]);
+    let mut bytes = directory.iter();
+    let mut varint = || {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = *bytes.next().expect("directory entry");
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return value;
+            }
+            shift += 7;
+        }
+    };
+    // Columns: tile id deltas, run lengths (all 1), lengths. The writer lays tiles out
+    // back to back in this order, so the offsets column is not needed.
+    let count = varint();
+    let mut id = 0;
+    let ids: Vec<u64> = (0..count)
+        .map(|_| {
+            id += varint();
+            id
+        })
+        .collect();
+    (0..count).for_each(|_| assert_eq!(varint(), 1));
+    let mut start = tile_data;
+    ids.into_iter()
+        .map(|id| {
+            let end = start + usize::try_from(varint()).unwrap();
+            let tile = &archive[start..end];
+            start = end;
+            (id, tile)
+        })
+        .collect()
+}
+
+/// Where two PMTiles archives differ: which tiles, and whether in their content or only
+/// in how it was compressed.
+fn archive_difference(a: &[u8], b: &[u8]) -> String {
+    let (tiles_a, tiles_b) = (archive_tiles(a), archive_tiles(b));
+    let mut out = format!("{} and {} tiles", tiles_a.len(), tiles_b.len());
+    let ids: BTreeSet<u64> = tiles_a.keys().chain(tiles_b.keys()).copied().collect();
+    let mut differing = 0;
+    for id in ids {
+        let (gz_a, gz_b) = (tiles_a.get(&id), tiles_b.get(&id));
+        if gz_a == gz_b {
+            continue;
+        }
+        differing += 1;
+        if differing > 5 {
+            continue;
+        }
+        let name = dggs_stream_core::pmtiles::writer::tile_id_to_zxy(id);
+        let (Some(gz_a), Some(gz_b)) = (gz_a, gz_b) else {
+            out += &format!("\n  {name:?}: only in one archive");
+            continue;
+        };
+        let (mvt_a, mvt_b) = (gunzip(gz_a), gunzip(gz_b));
+        if mvt_a == mvt_b {
+            out += &format!(
+                "\n  {name:?}: same content, compressed to {} and {} bytes",
+                gz_a.len(),
+                gz_b.len()
+            );
+            continue;
+        }
+        let at = mvt_a.iter().zip(&mvt_b).take_while(|(x, y)| x == y).count();
+        let around = |mvt: &[u8]| {
+            let window = at.saturating_sub(16)..(at + 48).min(mvt.len());
+            format!("{:02x?}", &mvt[window])
+        };
+        out += &format!(
+            "\n  {name:?}: content of {} and {} bytes differs from byte {at}:\n    {}\n    {}",
+            mvt_a.len(),
+            mvt_b.len(),
+            around(&mvt_a),
+            around(&mvt_b)
+        );
+    }
+    out + &format!("\n  {differing} tiles differ in all")
+}
+
+#[test]
+fn archive_difference_tells_content_from_compression() {
+    use dggs_stream_core::pmtiles::PmtilesWriter;
+    let archive = |tiles: &[(u32, Vec<u8>)]| {
+        let mut writer = PmtilesWriter::new(3, 3, [0.0, 0.0, 1.0, 1.0], "{}".into()).unwrap();
+        for (x, gz) in tiles {
+            writer.add_compressed_tile(3, *x, 1, gz).unwrap();
+        }
+        let mut out = Vec::new();
+        writer.finish_into(&mut out).unwrap();
+        out
+    };
+    let gz = |data: &[u8], level| {
+        let mut out = Vec::new();
+        flate2::read::GzEncoder::new(data, flate2::Compression::new(level))
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    };
+    let (one, two) = ([7u8; 200], [[7u8; 100], [8u8; 100]].concat());
+    let base = archive(&[(1, gz(&one, 6)), (2, gz(&one, 6))]);
+    let diff = |tiles: &[(u32, Vec<u8>)]| archive_difference(&base, &archive(tiles));
+    let same = diff(&[(1, gz(&one, 6)), (2, gz(&one, 6))]);
+    assert!(same.contains("0 tiles differ"), "{same}");
+    let compression = diff(&[(1, gz(&one, 6)), (2, gz(&one, 0))]);
+    assert!(
+        compression.contains("(3, 2, 1): same content"),
+        "{compression}"
+    );
+    assert!(compression.contains("1 tiles differ"), "{compression}");
+    let content = diff(&[(1, gz(&two, 6)), (2, gz(&one, 6))]);
+    assert!(
+        content.contains("(3, 1, 1): content of 200 and 200 bytes differs from byte 100"),
+        "{content}"
+    );
+    let missing = diff(&[(1, gz(&one, 6))]);
+    assert!(
+        missing.contains("(3, 2, 1): only in one archive"),
+        "{missing}"
+    );
 }
 
 #[test]
@@ -1023,21 +1163,32 @@ fn real_sql_v156_features() {
         !spill_dir.exists(),
         "a COPY that fits in memory created temp_directory"
     );
-    duckdb.query(&format!(
-        "SET temp_directory = {spill_dir}; \
-         COPY ({cells}) TO {spilled} (FORMAT pmtiles, memory_budget_mb 1);",
-        spill_dir = quoted(&spill_dir),
-        spilled = quoted(&spilled),
-    ));
+    let spill = || {
+        duckdb.query(&format!(
+            "SET temp_directory = {spill_dir}; \
+             COPY ({cells}) TO {spilled} (FORMAT pmtiles, memory_budget_mb 1);",
+            spill_dir = quoted(&spill_dir),
+            spilled = quoted(&spilled),
+        ));
+        std::fs::read(&spilled).unwrap()
+    };
     let unspilled_bytes = std::fs::read(&unspilled).unwrap();
-    let spilled_bytes = std::fs::read(&spilled).unwrap();
+    let spilled_bytes = spill();
     assert_eq!(&spilled_bytes[..7], b"PMTiles");
-    assert!(
-        spilled_bytes == unspilled_bytes,
-        "spilled archive ({} bytes) differs from unspilled ({} bytes)",
-        spilled_bytes.len(),
-        unspilled_bytes.len()
-    );
+    if spilled_bytes != unspilled_bytes {
+        // Seen once, on osx_amd64 under Rosetta, and not reproduced elsewhere: report what
+        // differs, and which archive a second spilling export agrees with.
+        let again = spill();
+        panic!(
+            "spilled archive ({} bytes) differs from unspilled ({} bytes): {}\n\
+             a second spilled export equals the first: {}, the unspilled one: {}",
+            spilled_bytes.len(),
+            unspilled_bytes.len(),
+            archive_difference(&spilled_bytes, &unspilled_bytes),
+            again == spilled_bytes,
+            again == unspilled_bytes,
+        );
+    }
     assert!(
         spill_dir.is_dir(),
         "COPY did not use temp_directory {}",
@@ -1063,28 +1214,34 @@ fn real_sql_v156_features() {
 
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
-fn invalid_sampling_is_a_bind_error_in_all_raster_entry_points() {
+fn invalid_option_names_are_bind_errors_in_all_raster_entry_points() {
     let duckdb = DuckDbHarness::new();
     let (_file, tif) = helpers::TestGeoTiffBuilder::new(4, 4).create_constant_tempfile(42.0_f32);
     let source = quoted(&tif);
     let parquet = quoted(&duckdb.path("invalid.parquet"));
     let pmtiles = quoted(&duckdb.path("invalid.pmtiles"));
-    let queries = [
-        format!("SELECT * FROM h3_raster_continuous_aggregate({source}, sampling := 'rgsss')"),
-        format!("SELECT * FROM h3_raster_categorical_aggregate({source}, sampling := 'rgsss')"),
-        format!("SELECT * FROM h3_raster_to_parquet({source}, {parquet}, sampling := 'rgsss')"),
-        format!("SELECT * FROM h3_raster_to_pmtiles({source}, {pmtiles}, sampling := 'rgsss')"),
-    ];
-    for sql in queries {
-        // The DuckDB CLI can exit 0 after a failed statement, so detect the
-        // failure from stderr as the other negative-path tests do.
-        let error = try_query_cli(
-            &duckdb.cli,
-            &format!("LOAD {}; {sql}", quoted(&duckdb.extension)),
-        )
-        .expect_err(&format!("{sql} unexpectedly succeeded"));
-        assert!(error.contains("Invalid sampling"), "{sql}: {error}");
-        assert!(error.contains("rgsss"), "{sql}: {error}");
+    for (option, value) in [("sampling", "rgsss"), ("overlap_rule", "avrage")] {
+        let option_sql = format!("{option} := '{value}'");
+        let queries = [
+            format!("SELECT * FROM h3_raster_continuous_aggregate({source}, {option_sql})"),
+            format!("SELECT * FROM h3_raster_categorical_aggregate({source}, {option_sql})"),
+            format!("SELECT * FROM h3_raster_to_parquet({source}, {parquet}, {option_sql})"),
+            format!("SELECT * FROM h3_raster_to_pmtiles({source}, {pmtiles}, {option_sql})"),
+        ];
+        for sql in queries {
+            // The DuckDB CLI can exit 0 after a failed statement, so detect the
+            // failure from stderr as the other negative-path tests do.
+            let error = try_query_cli(
+                &duckdb.cli,
+                &format!("LOAD {}; {sql}", quoted(&duckdb.extension)),
+            )
+            .expect_err(&format!("{sql} unexpectedly succeeded"));
+            assert!(
+                error.contains(&format!("Invalid {option}")),
+                "{sql}: {error}"
+            );
+            assert!(error.contains(value), "{sql}: {error}");
+        }
     }
     assert!(!duckdb.path("invalid.parquet").exists());
     assert!(!duckdb.path("invalid.pmtiles").exists());

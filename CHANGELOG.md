@@ -7,6 +7,200 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
+  time series to HEALPix and writes one Zarr v2 store per level, `level_<n>.zarr`, with every
+  cell in nested order: the layout of DKRZ's WaterPark, which xarray and xdggs open. Coarser
+  levels are area means of the finest. The output appears once it is complete, and an existing
+  one is never overwritten. Regridding and writing levels 0-7 of 48 hourly ERA5 steps of two
+  variables takes 3.4 s and 330 MB of memory with 4 CPUs.
+  `resume=True` (`ZarrPyramidConfig::resume`) keeps an interrupted pyramid in
+  `<output>.partial`, saved every minute, and the same call continues it.
+- **`scan_zarr(rollup=True)`** overlays only the finest HEALPix or S2 resolution of a
+  continuous time series and merges its cells into the coarser ones (`ZarrScanConfig::rollup`
+  in Rust). It takes `statistics` that merge exactly: `count`, `sum`, `mean`, `min`, `max`,
+  `rms` and `coverage`. On 48 hourly ERA5 steps, HEALPix levels 0-7 take 1.7 s instead of
+  2.8 s, about as long as level 7 alone. It is off by default because coarse values change
+  slightly (2 m temperature by up to 0.04 K at levels 5-6 and 0.45 K at level 4, where it is
+  closer to an exact reference). `rollup="equal_area"` (`Rollup::EqualArea`, HEALPix only)
+  weighs the finest cells equally, each by its fraction of valid data, instead of by their
+  pixels, which on longitude-latitude grids pull coarse means towards the poles. On ERA5 the
+  mean error falls from 0.0084 K to 0.0003 K at level 5 and from 0.029 K to 0.0002 K at
+  level 4, at the same speed. It offers `mean`, `min`, `max`, `rms` and `coverage`.
+
+### Changed
+
+- **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several
+  steps projects and clips each cell against the pixel grid once, keeps the pixel spans it
+  covers (up to 1 GiB; blocks past that are clipped per step) and accumulates every later
+  step from them, in either traversal. On 0.25-degree hourly ERA5 this makes overlay 1.6-2.5x
+  faster per step on HEALPix levels 5-7, about 2x on S2 levels 7-8 and 5-12x on H3
+  resolutions 3-4, for 20-110 MB more memory. Results are bit-identical. Space-major runs of
+  consecutive steps may now also span Zarr time chunks (up to a quarter of the decoded-chunk
+  cache); `traversal="auto"` still scans step by step when each chunk holds one step, which
+  with the cache is as fast at half the memory. `MultiResolutionConfig::overlap_cache` and
+  `transfer::OverlapCache` share overlaps between other scans of one raster geometry in Rust.
+- **Compact overlay weights.** Each cached block stores cell offsets into one array of
+  pixel runs. A run holds its first pixel, length and overlap weight. Weighted overlays
+  can read these offsets directly from contiguous floating-point windows and reuse a
+  run across a batch of time steps. Other layouts and statistics such as percentiles
+  still use the general accumulator. The output schema and traversal defaults are unchanged.
+- **Zarr time steps run in parallel.** Time-major overlay and interpolation scans that
+  return a time series read the first step alone, then one step per worker, and still
+  return the same rows in the same order and batches. On 48 hourly 0.25-degree ERA5 steps
+  with 4 CPUs, HEALPix level 7 takes 1.4 s instead of 2.4 s, levels 0-7 2.7 s instead of
+  5.2 s and H3 resolution 4 2.5 s instead of 4.4 s, for 110-210 MB more memory. Steps at
+  once are limited to an estimated 512 MB of rows and decoded chunks; larger steps run one
+  at a time. `aggregation_workers` sets the workers, and 1 turns this off. Center
+  assignment, ground-area scans and scans over time (`time_agg`) are unchanged.
+- **Zarr time series write cell ids as text once.** Their hexadecimal id column is now a
+  `ColumnArray::CellHex`, which holds the ids and is formatted straight into Arrow, IPC or
+  JSON output instead of as one string per row, and hexadecimal formatting itself is
+  30-45% faster. ERA5 scans of 48 steps take about 10% less time; the output is the same.
+  Rust code that matches every `ColumnArray` variant, or reads this column as `Utf8`,
+  needs a case for `CellHex`.
+- **`transfer="auto"` overlays mixed coarse and fine resolutions.** A request that mixes
+  resolutions over 500 km across with finer ones, such as HEALPix levels 0-7, used to run
+  center assignment for every level. It now runs overlay, which assigns the coarse levels'
+  pixels by center (to the same values) and clips the finer ones; only scans whose
+  resolutions are all coarse keep center assignment. Overlay now groups the pixels of coarse
+  and pole cells in one pass over each block instead of one pass per cell, and Zarr scans of
+  several steps cache them with the other overlaps. On 48 hourly ERA5 steps, HEALPix levels
+  0-7 take 9.9 s instead of 26.0 s, with levels 5-7 now area-weighted; a single step takes
+  0.49 s instead of 0.27 s.
+
+### Fixed
+
+- **Parquet to PMTiles.**
+  - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
+    written under the wrong names or rows were skipped. Columns are now matched by name.
+  - A row group whose cell column could not be read was left out without a message. It is now
+    an error, as is a row that cannot be decoded.
+  - A cell column of another type (`DOUBLE`, `DECIMAL`, ...), or one without a single valid
+    cell, gave an empty archive. It is now an error. Hexadecimal ids may start with `0x`.
+  - Decimal, date, time, timestamp and half-float columns were dropped while the metadata
+    listed them. They are now written, times as ISO 8601 text. Nested and binary columns are
+    still left out, but are named in the metadata (`omitted_columns`), in
+    `PmtilesExportSummary::omitted_columns` and on the CLI's stderr.
+- **PMTiles `resolution_stats`.** `class_frequencies` cut each cell's weight to a whole number,
+  so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
+  than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
+  they now cover the cells with data, whose number is `valid_cell_count`.
+- **S3 keys with special characters.** `s3://bucket/a#b.tif` requested the object `a`, and
+  keys with `?`, `%`, `+` or a space failed or named another object. Keys are now
+  percent-encoded, and so are the names inside remote Zarr stores. Write them as S3 lists
+  them: a key that is already encoded, or one with a `?versionId=` query, no longer works.
+  Schemes may be written in upper case (`S3://`, `HTTP://`).
+- **Blank zooms in raster PMTiles.** Resolutions that skip some, such as `-r 5,8`, left zooms
+  10-12 without tiles. Each resolution now serves the zooms up to the start of the next finer
+  one, as table exports already did.
+- **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
+  only, also when they replaced a shared file, and a symbolic link given as the output was
+  replaced by the file. New files now get the default permissions, existing ones keep theirs
+  and their group, and links are followed.
+- **Ignored options are errors.** `dggs-stream-cli pmtiles` and `parquet` (without `--bands`)
+  ignored `--limit` and `--columns`, and raster PMTiles exports ignored unknown names in
+  `properties`.
+- **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
+  count every pixel twice, the second time in cells around the other pole, and took far longer
+  than needed. proj4rs maps the opposite pole to the projection center;
+  `CrsTransformer::wgs84_to_source` now refuses it.
+- **Globs read subfolders.** `tiles/*.tif` also read the matching files in every folder below
+  `tiles`, such as older versions of the tiles, and mixed them into the cells. It now matches
+  only files in `tiles`, as a shell does, and a folder that cannot be read is an error.
+- A folder is accepted as a raster input, as the README says: the `.tif` and `.tiff` files in
+  it, without subfolders.
+- **VRT windows and bands.** A VRT that shows only part of a source file, selects or reorders
+  bands, or builds its bands from different files (`gdalbuildvrt -te`, `-b`, `-separate`) is
+  now an error. The windows and bands were ignored and the whole files scanned. Mosaics of
+  whole files still work, and one with several bands no longer lists each file once per
+  band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
+  overviews in a VRT are no longer taken for source files.
+- **VRT values, NoData, CRS, position and left-out bands.** A VRT is now an error if it
+  - changes values (scaling, a lookup table, a kernel filter, a pixel function) or stores them
+    as a type that cannot hold them all (`gdal_translate -scale`, `-ot`);
+  - sets a scale, offset, NoData value or CRS that its source files do not have, or removes
+    their NoData value (`gdal_translate -a_nodata`, `-a_srs`, `gdalbuildvrt -srcnodata`,
+    `-vrtnodata`);
+  - places files elsewhere than their own georeferencing does (`gdal_translate -a_ullr`).
+
+  So is reading a band that the VRT leaves out (`gdalbuildvrt -b 1`, then `band=2`). All of
+  these were ignored and the files read as they are. Settings that match the files still work,
+  as `gdalbuildvrt` copies them. In a mosaic of files with different NoData values, each file is
+  masked by its own value only; GDAL also hides pixels equal to the first file's value in the
+  others. To set `nodata` or the CRS in the scan, pass the source files as a glob or list instead
+  of the VRT. In Rust, `resolve_raster_sources_with` reads the headers of remote files through a
+  `RemoteSourceFactory`, as DuckDB scans do with `dggs_stream_use_duckdb_fs`.
+- **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
+  0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
+- **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were
+  in Python raster scans, instead of meaning `cutline`. `OverlapRule::parse` returns a
+  `Result`.
+- **PMTiles viewer, categorical archives.** The legend and class chips show the colors drawn
+  on the map; they were shifted when a class was hidden as NoData. Class 0 is drawn like any
+  other class instead of being hidden, since exports already leave NoData out. The labels
+  that a Landfire file name selects no longer stay for the next archive, which gets the
+  user's own labels back. Statistics an archive does not have show as `-` instead of made-up
+  values (85.0% purity, 1.4 classes, 0.35 entropy).
+  Applying labels written as `id: label, color`, the form the label editor shows, keeps their
+  names, which it dropped. An archive's labels and colors are escaped, so they cannot run
+  scripts in the page.
+- **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
+  - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
+  - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as
+    missing, where only one of them was used;
+  - apply `_Unsigned`, which was ignored;
+  - convert projected coordinates in km or feet, which were read as meters;
+  - use a `grid_mapping`'s ellipsoid or `earth_radius` instead of always WGS84, which moved
+    HRRR's corners by about 7 km, and a Mercator `scale_factor_at_projection_origin`;
+  - read `standard`-calendar unit dates before 1582-10-15 as Julian, so times counted from
+    `0001-01-01` are no longer two days late.
+- **HEALPix cell diameter bound.** `max_cell_diameter_km` bounded HEALPix cells by four times
+  their north-south reach (240 degrees of arc / 2^level), nearly twice the widest cell
+  (122 / 2^level). `transfer="auto"` therefore took level 5 (cells up to 420 km) for coarser
+  than the 500 km limit and assigned pixels by center; it now uses overlay there. The bound
+  is 128 / 2^level, tested against densely sampled cell edges. On ERA5 at level 5 the mean
+  2 m temperature error against an exact reference falls from 0.026 K to 0.0086 K.
+- **Swath eviction in large composite bins.** The search for the last scanline block that can
+  still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
+  reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
+  daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
+- **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
+  break up an incomplete sibling group once no unread block can reach it by position, not
+  only by latitude. Tiles side by side, and the column bands of one tile, no longer hold
+  each other's incomplete groups until the last of them is read; groups along a shared
+  edge still wait for the tile that completes them (#424).
+- **PMTiles header zoom.** The header center zoom of a raster export is now the coarsest
+  zoom that holds the requested resolutions' own cells, not the middle of the zoom range,
+  so clients that open on the header center without fitting start on the data's cells
+  rather than overview parents (#373). The viewer's browser test gains an archive across
+  the antimeridian, whose wrapped `data_bounds` must open on the data.
+- **CI on stacked pull requests.** The CI and Coverage workflows now run on pull requests
+  to any base branch, so a pull request based on another pull request's branch is tested
+  from its first push (#372).
+- **PMTiles exports release tiles while the scan runs.** The center-assignment stream now
+  publishes a new latitude horizon whenever it has passed a chunk, also while finished
+  records wait to be drained; the horizon covers those records. Large drains used to leave it
+  at the raster's north edge until the end, so the tiler kept every tile in memory (#369).
+- **Reproducible stay centers.** `stay_points` now computes each stay's center in the native
+  library, summing the stay's own fixes in a fixed order, so the `lon` and `lat` of a stay are
+  the same to the last bit in every process, however the fixes are batched. NumPy's vectorized
+  sums and trigonometry could round them differently from run to run (#408). Older native
+  libraries keep the NumPy computation.
+- **Track positions independent of memory layout.** The positions `track_cells` interpolates
+  between fixes could differ in the last bit from one call to the next with NumPy 1.26, whose
+  `arctan2` can switch between its SIMD and scalar loops depending on where the arrays sit in
+  memory. They are now computed from contiguous copies. No change in the returned cells was
+  observed, but a sample almost exactly on a cell boundary could have changed cell.
+
 ## [0.9.0] - 2026-12-18
 
 **In short.** The detailed entries below are written for developers; this is what they mean

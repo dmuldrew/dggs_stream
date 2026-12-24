@@ -19,15 +19,19 @@ pub mod codecs;
 mod decode_guard;
 mod fold;
 pub mod metadata;
+mod pyramid;
+mod rollup;
 pub mod scan;
+mod statistics;
 pub mod store;
 
 pub use metadata::{
     inspect_zarr_cube, TimeAxis, ZarrArrayMeta, ZarrCubeInfo, ZarrCubeMetadata, ZarrFormat,
     ZarrOpenOptions, ZarrVariableInfo,
 };
+pub use pyramid::{PyramidDtype, ZarrPyramidConfig, ZarrPyramidWriter};
 pub use scan::{
-    scan_zarr, TimeAgg, ZarrBatchReader, ZarrChunkCounter, ZarrScanConfig, ZarrScanStats,
+    scan_zarr, Rollup, TimeAgg, ZarrBatchReader, ZarrChunkCounter, ZarrScanConfig, ZarrScanStats,
     ZarrTraversal,
 };
 pub use store::{open_zarr_store, FilesystemStore, HttpStore, KerchunkStore, ZarrStore};

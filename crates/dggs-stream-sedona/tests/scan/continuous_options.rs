@@ -164,6 +164,37 @@ fn with_band_selects_the_band_like_core() {
 }
 
 #[test]
+fn bands_a_vrt_leaves_out_are_refused() {
+    let tif = rgba_tif(32, 32);
+    let dir = tempfile::tempdir().unwrap();
+    let vrt = dir.path().join("one.vrt");
+    let xml = format!(
+        r#"<VRTDataset><VRTRasterBand band="1"><SimpleSource><SourceFilename>{}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#,
+        tif.path().display()
+    );
+    std::fs::write(&vrt, xml).unwrap();
+    let one = || provider(&vrt, vec![8]);
+    one().scan(None, &[], None).unwrap();
+    one()
+        .with_bands("1")
+        .unwrap()
+        .scan(None, &[], None)
+        .unwrap();
+    let ndvi = SpectralFormula::Ndvi {
+        nir_band: 2,
+        red_band: 1,
+    };
+    for scan in [
+        one().with_band(2),
+        one().with_bands("1,2").unwrap(),
+        one().with_spectral_formula(ndvi),
+    ] {
+        let error = scan.scan(None, &[], None).err().unwrap().to_string();
+        assert!(error.contains("no band 2: its bands are [1]"), "{error}");
+    }
+}
+
+#[test]
 fn band_value_filters_and_limits_stay_residual() {
     let tif = rgba_tif(32, 32);
     let path = tif.path().to_path_buf();

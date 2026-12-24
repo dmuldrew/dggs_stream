@@ -116,6 +116,52 @@ pub struct Stays {
     pub pending: Vec<(usize, usize)>,
 }
 
+/// The center of each inclusive row range of `lon`/`lat` (degrees): the normalized sum of
+/// the fixes' unit vectors, falling back to the range's first fix when they cancel out.
+/// Each sum runs over its own rows in row order, so a center depends only on its fixes,
+/// bit for bit, wherever they sit in the input.
+pub fn stay_centers(
+    lon: &[f64],
+    lat: &[f64],
+    ranges: &[(usize, usize)],
+) -> Result<Vec<(f64, f64)>> {
+    if lat.len() != lon.len() {
+        return Err(DggsStreamError::InvalidParameter(
+            "stays: lon and lat differ in length".into(),
+        ));
+    }
+    let unit = |i: usize| {
+        let (lam, phi) = (lon[i].to_radians(), lat[i].to_radians());
+        [phi.cos() * lam.cos(), phi.cos() * lam.sin(), phi.sin()]
+    };
+    ranges
+        .iter()
+        .map(|&(first, last)| {
+            if first > last || last >= lon.len() {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "stays: range {first}..={last} is outside {} fixes",
+                    lon.len()
+                )));
+            }
+            let mut sum = [0.0f64; 3];
+            for i in first..=last {
+                let u = unit(i);
+                sum = [sum[0] + u[0], sum[1] + u[1], sum[2] + u[2]];
+            }
+            let norm = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+            let c = if norm < 1e-12 {
+                unit(first)
+            } else {
+                sum.map(|v| v / norm)
+            };
+            Ok((
+                c[1].atan2(c[0]).to_degrees(),
+                c[2].atan2(c[0].hypot(c[1])).to_degrees(),
+            ))
+        })
+        .collect()
+}
+
 /// Find the stays of tracks laid out one after another: row `i` starts a new track where
 /// `track_start[i]` is true (row 0 always does), and each track's rows are in time order.
 ///
@@ -260,6 +306,28 @@ mod tests {
             min_duration,
             max_gap,
         }
+    }
+
+    #[test]
+    fn stay_centers_depend_only_on_their_own_fixes() {
+        let lon = [4.1, 4.100_03, 4.099_98, 4.100_01, 4.100_02, -170.0];
+        let lat = [52.0, 52.000_02, 51.999_99, 52.000_04, 51.999_97, -10.0];
+        let whole = stay_centers(&lon, &lat, &[(0, 4), (5, 5)]).unwrap();
+        for pad in 1..9 {
+            let mut lon2 = vec![-33.0; pad];
+            let mut lat2 = vec![17.0; pad];
+            lon2.extend_from_slice(&lon[..5]);
+            lat2.extend_from_slice(&lat[..5]);
+            let alone = stay_centers(&lon2, &lat2, &[(pad, pad + 4)]).unwrap();
+            assert_eq!(alone[0], whole[0], "pad {pad}");
+        }
+        assert!((whole[0].0 - 4.1).abs() < 1e-4 && (whole[0].1 - 52.0).abs() < 1e-4);
+        assert!((whole[1].0 + 170.0).abs() < 1e-12 && (whole[1].1 + 10.0).abs() < 1e-12);
+        // Antipodal fixes cancel out: the first fix is the center.
+        let c = stay_centers(&[0.0, 180.0], &[0.0, 0.0], &[(0, 1)]).unwrap();
+        assert_eq!(c[0], (0.0, 0.0));
+        assert!(stay_centers(&lon, &lat, &[(4, 6)]).is_err());
+        assert!(stay_centers(&lon, &lat, &[(3, 2)]).is_err());
     }
 
     fn run(lat_m: &[f64], t: &[i64], starts: &[usize], p: StayParams, pending: bool) -> Stays {

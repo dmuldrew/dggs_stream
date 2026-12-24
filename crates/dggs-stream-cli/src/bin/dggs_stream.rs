@@ -14,6 +14,7 @@ use dggs_stream_cli::{
     RasterExportOptions, StreamOutputFormat,
 };
 use dggs_stream_core::error::Result;
+use dggs_stream_core::io::output::{link_target, OutputFile};
 
 /// Run `f` on a buffered writer for `path`, or stdout when `None`.
 fn with_output<T>(path: Option<String>, f: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
@@ -26,57 +27,13 @@ fn with_output<T>(path: Option<String>, f: impl FnOnce(&mut dyn Write) -> Result
     let Some(path) = path else {
         return buffered(&mut io::stdout().lock());
     };
-    // Replace the target of a link, preserving the link itself (including
-    // relative links to destinations that have not been created yet).
-    let mut target = std::path::PathBuf::from(path);
-    for depth in 0..=40 {
-        match fs::symlink_metadata(&target) {
-            Ok(m) if m.is_symlink() => {
-                if depth == 40 {
-                    return Err(io::Error::other("too many symbolic links in output path").into());
-                }
-                let link = fs::read_link(&target)?;
-                target.set_file_name(link);
-            }
-            Ok(_) => break,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-            Err(e) => return Err(e.into()),
-        }
+    let target = link_target(Path::new(&path))?;
+    if fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
+        return buffered(&mut File::options().write(true).open(target)?);
     }
-    let metadata = match fs::metadata(&target) {
-        Ok(m) if !m.is_file() => return buffered(&mut File::options().write(true).open(target)?),
-        Ok(m) => {
-            // Check the same write permission as an in-place open, without truncation.
-            File::options().write(true).open(&target)?;
-            Some(m)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".dggs-stream-");
-    #[cfg(unix)]
-    if metadata.is_none() {
-        use std::os::unix::fs::PermissionsExt;
-        // Match File::create's permissions for a new file, subject to umask.
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut temp = builder.tempfile_in(parent)?;
-    let value = buffered(temp.as_file_mut())?;
-    if let Some(m) = metadata {
-        let permissions = m.permissions();
-        #[cfg(unix)]
-        let permissions = {
-            use std::os::unix::fs::PermissionsExt;
-            fs::Permissions::from_mode(permissions.mode() & 0o777)
-        };
-        temp.as_file().set_permissions(permissions)?;
-    }
-    temp.persist(target).map_err(|err| err.error)?;
+    let mut file = OutputFile::create(&target)?;
+    let value = buffered(file.as_file_mut())?;
+    file.publish()?;
     Ok(value)
 }
 
@@ -148,8 +105,8 @@ fn print_help() {
           --overview <native|auto>   Read native pixels (default) or use a COG overview for approximate center scans\n  \
           --raw-values               Skip GDAL band scale/offset calibration\n  \
           --bbox <minx,miny,maxx,maxy> WGS84 bounding box filter\n  \
-          --columns <col1,col2,...>  Column projection pushdown\n  \
-          --limit <N>                Maximum number of rows to emit\n  \
+          --columns <col1,col2,...>  Column projection pushdown (ipc, jsonl, and parquet with --bands)\n  \
+          --limit <N>                Maximum number of rows to emit (as --columns)\n  \
           -o, --output <PATH|->      Output file path (default: '-' for stdout on ipc/jsonl/plan/merge)\n  \
           --compression <CODEC>      parquet: snappy (default), zstd, lz4, gzip, brotli or none\n  \
           --partition-by-parent-res <R>  parquet: write a new Hive dataset by H3 parent at resolution R\n  \
@@ -261,6 +218,24 @@ fn reject_stream_only_options(
         return Err(dggs_stream_core::error::DggsStreamError::InvalidParameter(format!(
             "{subcmd} does not take --histogram: its files have no histogram column; use `ipc` or `jsonl`"
         )));
+    }
+    // Wide Parquet exports (`--bands`) support both.
+    for (given, flag) in [
+        (opts.columns.is_some(), "--columns"),
+        (opts.limit.is_some(), "--limit"),
+    ] {
+        if given && opts.bands.is_none() {
+            return Err(dggs_stream_core::error::DggsStreamError::InvalidParameter(
+                format!(
+                    "{subcmd} does not take {flag}{}; use `ipc` or `jsonl`",
+                    if subcmd == "parquet" {
+                        " without --bands"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -386,6 +361,13 @@ fn main() {
                 eprintln!(
                     "dggs-stream-cli: skipped {} of {} rows whose cell value was null or invalid",
                     summary.invalid_features_dropped, summary.total_features
+                );
+            }
+            if !summary.omitted_columns.is_empty() {
+                eprintln!(
+                    "dggs-stream-cli: left out column(s) that tiles cannot hold (nested or \
+                     binary): {}",
+                    summary.omitted_columns.join(", ")
                 );
             }
             Ok(summary.valid_features)

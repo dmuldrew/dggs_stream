@@ -43,8 +43,9 @@ dggs-stream-cli plan    <input> [options]        Print partition specs (JSON Lin
 dggs-stream-cli merge   <part>... [options]      Combine partitioned `ipc` outputs into final cells
 ```
 
-For raster commands, `<input>` can be a path, glob, comma-separated list or VRT (it may also be given with
-`-i/--input`). Mosaic overlaps use the `cutline` rule.
+For raster commands, `<input>` can be a path, folder, glob, comma-separated list or VRT (it may also be
+given with `-i/--input`). A folder means the `.tif` and `.tiff` files in it. Folders and globs leave
+subfolders out. Mosaic overlaps use the `cutline` rule.
 
 `polyfill` reads GeoJSON, not rasters, and takes only `--grid`, `-r/--resolution` (a single
 resolution), `--containment` and `-o`; it rejects every other option. In the table below, "all"
@@ -61,7 +62,7 @@ means the raster commands.
 | `--nodata-policy <omit\|emit>` | all (ground-area scans require `omit`) | `emit` outputs every cell a pixel falls in, with count 0 and null statistics where every sample is NoData |
 | `--emit-nodata-value <NUM>` | all | Under `emit`, the value of those statistics instead of null |
 | `--decimals <N>` | all | Round floating-point statistics to `N` decimals (0–15) |
-| `--transfer <assign_centers\|interpolate\|overlay\|auto>` | all except partitioned `ipc` | How pixels map onto cells ([Transfer Modes](../transfer-modes.md)); defaults to `auto`, which picks bilinear `interpolate` for continuous scans with cells finer than pixels, weighted `overlay` from `1:1` up (and for all categorical scans), and `assign_centers` where required (`--formula`, `--strict-transforms`, `--overview auto`, count histograms, partitioned scans, non-`center` `--sampling`, or `> 500 km` cells). Explicit `--transfer auto` reports the choice on stderr |
+| `--transfer <assign_centers\|interpolate\|overlay\|auto>` | all except partitioned `ipc` | How pixels map onto cells ([Transfer Modes](../transfer-modes.md)); defaults to `auto`, which picks bilinear `interpolate` for continuous scans with cells finer than pixels, weighted `overlay` from `1:1` up (and for all categorical scans), and `assign_centers` where required (`--formula`, `--strict-transforms`, `--overview auto`, count histograms, partitioned scans, non-`center` `--sampling`, or only `> 500 km` cells). Explicit `--transfer auto` reports the choice on stderr |
 | `--overview <native\|auto>` | raster scans and exports | Select native pixels (default) or a reduced COG image for approximate center assignment or interpolation. |
 | `--interpolation <nearest\|bilinear\|bicubic\|lanczos>` | `--transfer interpolate` | Interpolation (default `bilinear`) |
 | `--sampling <center\|rgss\|5point\|gaussian\|hex\|8rooks\|9point\|16point>` | `assign_centers`, `--transfer interpolate`, `--transfer auto` | Quadrature sampling pattern ([Super-Sampling](../super-sampling.md)): sub-pixel for `assign_centers`, sub-cell polygon sampling for `interpolate` (`--transfer overlay` rejects non-`'center'`) |
@@ -345,7 +346,13 @@ joined or aggregated there before tiling. Zoom levels follow the cells' resoluti
 apply and are rejected.
 
 Rows whose cell value is null or invalid for the selected grid are skipped, and their count is reported
-on stderr; nothing is written to stdout.
+on stderr; nothing is written to stdout. A file with no valid cell at all, a cell column that is
+neither an integer nor hexadecimal text (with or without `0x`), and a damaged row group are errors.
+
+Dates and times become ISO 8601 text and decimals become numbers. Nested columns (structs, lists,
+maps) and binary columns have no tile property type: they are left out, named on stderr and listed
+in the archive metadata as `omitted_columns`. A binary `wkb`, `geometry` or `geom` column is left out
+without a message, because tiles draw the cell from its id.
 
 ```bash
 dggs-stream-cli parquet-to-pmtiles census_h3.parquet -o census_h3.pmtiles --cell-column cell_id --grid h3

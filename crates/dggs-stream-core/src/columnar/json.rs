@@ -12,6 +12,7 @@ use std::ops::Range;
 use rayon::prelude::*;
 
 use crate::columnar::{ColumnArray, ColumnSchema, RecordBatch};
+use crate::encoding::{fast_hex_str, fast_hex_u64};
 use crate::error::{DggsStreamError, Result};
 
 /// Most rows of a batch formatted together by one thread in [`write_jsonl_batch`].
@@ -45,6 +46,7 @@ pub fn column_json_value(column: &ColumnArray, row: usize) -> serde_json::Value 
         }
         ColumnArray::Boolean { values, .. } => serde_json::json!(values[row]),
         ColumnArray::Utf8 { values, .. } => serde_json::json!(values[row]),
+        ColumnArray::CellHex(cells) => serde_json::json!(fast_hex_str(cells[row], &mut [0; 16])),
         ColumnArray::Binary { values, .. } => {
             let mut hex = String::with_capacity(values[row].len() * 2);
             for &byte in &values[row] {
@@ -122,6 +124,7 @@ fn write_column_value(out: &mut Vec<u8>, column: &ColumnArray, row: usize) -> Re
             Ok(())
         }
         ColumnArray::Utf8 { values, .. } => write_json(out, values[row].as_str()),
+        ColumnArray::CellHex(cells) => write_json(out, fast_hex_str(cells[row], &mut [0; 16])),
         ColumnArray::Binary { values, .. } => {
             const HEX: &[u8; 16] = b"0123456789abcdef";
             out.reserve(values[row].len() * 2 + 2);
@@ -164,6 +167,7 @@ fn write_json_lines(
 fn variable_json_bytes(column: &ColumnArray, row: usize) -> Option<usize> {
     match column {
         ColumnArray::Utf8 { values, .. } => Some(values[row].len() + 2),
+        ColumnArray::CellHex(cells) => Some(fast_hex_u64(cells[row], &mut [0; 16]).len() + 2),
         ColumnArray::Binary { values, .. } => Some(values[row].len() * 2 + 2),
         ColumnArray::Histogram(histogram) => {
             let entries = histogram.offsets[row + 1].abs_diff(histogram.offsets[row]) as usize;

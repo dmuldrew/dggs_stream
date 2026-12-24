@@ -14,7 +14,10 @@ use crate::pmtiles::writer::PmtilesWriter;
 /// Per-resolution statistics accumulator for multi-resolution pyramids
 #[derive(Debug, Clone)]
 pub struct ResolutionAccumulatorStats {
+    /// Every cell recorded, with data or not.
     pub cell_count: usize,
+    /// Cells with at least one valid sample: the ones the statistics describe.
+    pub valid_cell_count: usize,
     pub min_mean: f64,
     pub max_mean: f64,
     pub total_mean: f64,
@@ -43,6 +46,7 @@ impl ResolutionAccumulatorStats {
     pub fn new() -> Self {
         Self {
             cell_count: 0,
+            valid_cell_count: 0,
             min_mean: f64::INFINITY,
             max_mean: f64::NEG_INFINITY,
             total_mean: 0.0,
@@ -64,6 +68,11 @@ impl ResolutionAccumulatorStats {
 
     pub fn record(&mut self, acc: &ContinuousAccumulator) {
         self.cell_count += 1;
+        // An all-NoData cell (`nodata_policy = emit`) has no statistics to average.
+        if acc.count.is_nan() || acc.count <= 0.0 {
+            return;
+        }
+        self.valid_cell_count += 1;
         let mean = acc.mean();
         let sum = acc.sum;
         let max = acc.max;
@@ -130,9 +139,11 @@ impl ResolutionAccumulatorStats {
         }
     }
 
+    /// The archive's `resolution_stats` entry. Averages and extremes cover the cells with
+    /// data; `valid_cell_count` is present when some cells have none.
     pub fn to_json(&self, zooms: &[u8]) -> serde_json::Value {
-        let n = self.cell_count.max(1) as f64;
-        json!({
+        let n = self.valid_cell_count.max(1) as f64;
+        let mut stats = json!({
             "cell_count": self.cell_count,
             "zooms": zooms,
             "mean": {
@@ -163,7 +174,11 @@ impl ResolutionAccumulatorStats {
                 "max": if self.max_stddev.is_infinite() { 0.0 } else { self.max_stddev },
                 "avg": self.total_stddev / n
             }
-        })
+        });
+        if self.valid_cell_count < self.cell_count {
+            stats["valid_cell_count"] = json!(self.valid_cell_count);
+        }
+        stats
     }
 }
 
@@ -196,6 +211,11 @@ pub struct PmtilesExportSummary {
     /// than the per-cell cap (pole cells at fine zooms). The same count is
     /// written to the archive metadata as `cells_over_tile_cap` when nonzero.
     pub capped_cells: usize,
+    /// Columns of a transcoded Parquet file left out of the tiles, because a tile property
+    /// can hold neither nested values nor raw bytes. The archive metadata lists them as
+    /// `omitted_columns`. The cell's own binary geometry (`wkb`, `geometry`, `geom`) is not
+    /// reported: tiles draw it from the cell id.
+    pub omitted_columns: Vec<String>,
 }
 
 /// Priority queue entry for tile eviction ordered by southernmost latitude

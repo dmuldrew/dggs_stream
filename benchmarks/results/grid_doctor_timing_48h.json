@@ -1,0 +1,117 @@
+{
+  "meta": {
+    "start": "2023-07-15T00",
+    "steps": 48,
+    "cpus": 4
+  },
+  "rows": [
+    {
+      "seconds": 66.991208944,
+      "peak_mb": 3135.46875,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "weights",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 4.035548829000049,
+      "peak_mb": 1696.47265625,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "apply",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 3.5141007469999863,
+      "peak_mb": 1690.46875,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "pyramid",
+      "field_hours": 96,
+      "mae_vs_ref": 0.00047863507892388705,
+      "max_vs_ref": 0.22321256940261947,
+      "mae_vs_waterpark": 0.035836112818276776,
+      "max_vs_waterpark": 2.542395087582861
+    },
+    {
+      "seconds": 3.012199917999965,
+      "peak_mb": 392.83203125,
+      "rows": 18874368,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "level 7",
+      "field_hours": 96
+    },
+    {
+      "seconds": 2.660791306999954,
+      "peak_mb": 373.51953125,
+      "rows": 18874368,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "level 7, mean only",
+      "field_hours": 96
+    },
+    {
+      "seconds": 3.5374088989999564,
+      "peak_mb": 540.9609375,
+      "rows": 24772608,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 5-7, mean only",
+      "field_hours": 96
+    },
+    {
+      "seconds": 5.45162825500006,
+      "peak_mb": 546.35546875,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7",
+      "field_hours": 96
+    },
+    {
+      "seconds": 5.256751964999921,
+      "peak_mb": 539.03125,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7, mean only",
+      "field_hours": 96
+    },
+    {
+      "seconds": 3.0763117079999347,
+      "peak_mb": 409.77734375,
+      "rows": 25165440,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "levels 0-7, mean only, rollup",
+      "field_hours": 96
+    },
+    {
+      "seconds": 5.540496735000033,
+      "peak_mb": 1685.97265625,
+      "disk_mb": 150.93173,
+      "tool": "grid_doctor",
+      "input": "ll",
+      "step": "write",
+      "field_hours": 96
+    },
+    {
+      "seconds": 3.417965976000005,
+      "peak_mb": 328.55078125,
+      "disk_mb": 69.844714,
+      "tool": "dggs_stream",
+      "input": "ll",
+      "step": "write",
+      "field_hours": 96
+    }
+  ]
+}

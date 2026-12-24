@@ -653,3 +653,59 @@ fn test_parallel_categorical_aggregation_hawaii_dataset() {
         assert!(reference.is_empty(), "Missing cells");
     }
 }
+
+/// Drained in large batches, the published horizon moves south while the scan runs,
+/// not only at its end, and never passes a record not yet drained: the PMTiles tiler
+/// releases tiles by it alone (#369). Before, a horizon was published only while the
+/// output buffer was empty, which large drains almost never leave it, so it stayed at
+/// the raster's north edge and every tile stayed in memory.
+#[test]
+fn published_horizon_advances_under_large_drains_and_covers_buffered_records() {
+    use dggs_stream_core::aggregator::horizon_streamer::compute_cell_south_lat_for;
+    use dggs_stream_core::grid::GridKind;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tiled.tif");
+    let crs = helpers::Crs::Geographic {
+        lon: -115.0,
+        lat: 40.0,
+        pixel_deg: 0.01,
+    };
+    helpers::write_tiled(&path, (512, 512), (32, 32), crs, "-9999", |c, r| {
+        (r * 3 + c) as f32
+    });
+    let reader = GeoTiffStreamReader::open(&path).unwrap();
+    // Center assignment: the controller this horizon comes from.
+    let config = MultiResolutionConfig::single(7).with_transfer(TransferMode::AssignCenters);
+    let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
+
+    let (mut strictest, mut batches, mut advanced_at) = (f64::INFINITY, 0, None);
+    loop {
+        let mut records = Vec::new();
+        streamer
+            .drain_completed_into(8192, |_, r| records.push(r))
+            .unwrap();
+        if records.is_empty() {
+            break;
+        }
+        batches += 1;
+        for r in &records {
+            let south = compute_cell_south_lat_for(GridKind::H3, r.cell_id);
+            assert!(
+                south <= strictest,
+                "record {:x} (south {south}) drained north of the published horizon {strictest}",
+                r.cell_id
+            );
+        }
+        let horizon = streamer.current_lat_horizon();
+        if horizon < 39.0 && !streamer.is_finished() && advanced_at.is_none() {
+            advanced_at = Some(batches);
+        }
+        strictest = strictest.min(horizon);
+    }
+    assert!(batches > 8, "{batches} batches");
+    let advanced_at = advanced_at.expect("the horizon never left the north edge mid-scan");
+    assert!(
+        advanced_at * 2 <= batches,
+        "the horizon first moved at batch {advanced_at} of {batches}"
+    );
+}

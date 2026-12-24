@@ -360,8 +360,8 @@ the `dggs_stream_merge` table function and the demo's `mapInArrow` pipeline on l
 [`crates/dggs-stream-python/tests/spark/`](../../crates/dggs-stream-python/tests/spark)
 checks filter pushdown and grid-aware merges on Spark 4.1, and
 [`crates/dggs-stream-python/tests/spark_streaming/`](../../crates/dggs-stream-python/tests/spark_streaming)
-runs Structured Streaming point aggregation on plain PySpark 4.0 and 3.5 (where
-`stream_points_to_cells` is checked to refuse with a clear error). Every result is compared with an
+runs Structured Streaming point aggregation on plain PySpark 4.0, the latest 4.x and 3.5
+(where `stream_points_to_cells` is checked to refuse with a clear error). Every result is compared with an
 unpartitioned scan (`points_to_cells` for point streams).
 
 ## Structured Streaming for points
@@ -383,7 +383,8 @@ Auto Loader, or file sources into Parquet, Delta Lake, or Apache Iceberg:
    `(window_start, merge_shard)` via `merge_partials(..., partial=True)` (keeping
    RocksDB state O(distinct cells) across triggers; the state keeps its earlier
    `batches: array<binary>` schema, now with one element, so queries resume from checkpoints
-   written before compaction), then finalizes and applies filters
+   written before compaction; PySpark 4.2 and later cannot read an array state, so there it
+   is `batch: binary`, and a query needs a new checkpoint when it moves to them), then finalizes and applies filters
    and quantiles once the watermark passes `window_start + window_ms`, emitting in
    `append` mode.
 

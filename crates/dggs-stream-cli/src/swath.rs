@@ -115,7 +115,7 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Option<String>)> {
                     ))
                 })?;
             }
-            "--overlap-rule" => overlap_rule = OverlapRule::parse(value()?),
+            "--overlap-rule" => overlap_rule = OverlapRule::parse(value()?)?,
             "--qa-min" => quality.qa_min = Some(parse_f64(arg, value()?)?),
             "--qa-max" => quality.qa_max = Some(parse_f64(arg, value()?)?),
             "--qa-mask-zero" => quality.qa_mask_zero = Some(parse_u64(arg, value()?)?),
@@ -531,6 +531,17 @@ mod tests {
         rg.close().unwrap();
         writer.close().unwrap();
         file
+    }
+
+    #[test]
+    fn cli_swath_rejects_an_unknown_overlap_rule() {
+        let args = |rule: &str| ["a.parquet", "-r", "4", "--overlap-rule", rule].map(String::from);
+        assert_eq!(
+            parse_args(&args("first")).unwrap().0.config.overlap_rule,
+            OverlapRule::First
+        );
+        let error = parse_args(&args("avrage")).err().unwrap().to_string();
+        assert!(error.contains("Invalid overlap_rule 'avrage'"), "{error}");
     }
 
     #[test]

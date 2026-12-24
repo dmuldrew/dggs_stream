@@ -223,6 +223,73 @@ fn limit_caps_rows_on_ipc_and_jsonl() {
 }
 
 #[test]
+fn exports_refuse_the_row_options_they_cannot_apply() {
+    let (_tmp, path) = gradient_tif();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    for sub in ["parquet", "pmtiles"] {
+        for (flag, value) in [("--limit", "1"), ("--columns", "mean")] {
+            run_err(&[sub, s(&path), flag, value, "-o", s(&out)], flag);
+            assert!(!out.exists(), "{sub} {flag}");
+        }
+    }
+    // Wide Parquet exports apply both.
+    run_ok(&[
+        "parquet",
+        s(&path),
+        "--bands",
+        "1",
+        "--limit",
+        "2",
+        "--columns",
+        "wkb,band_1_mean",
+        "-o",
+        s(&out),
+    ]);
+    let rows = parquet_rows(&out);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get_column_iter().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn exports_keep_links_and_file_permissions() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let (_tmp, path) = gradient_tif();
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let ordinary = dir.path().join("ordinary");
+    File::create(&ordinary).unwrap();
+    for args in [
+        &["ipc"][..],
+        &["parquet"],
+        &["parquet", "--bands", "1"],
+        &["pmtiles"],
+    ] {
+        let export = |out: &Path| {
+            run_ok(&[args, &[s(&path), "-o", s(out)]].concat());
+        };
+        let new = dir.path().join("new");
+        export(&new);
+        assert_eq!(mode(&new), mode(&ordinary), "{args:?}: a new file");
+        let bytes = std::fs::read(&new).unwrap();
+
+        let shared = dir.path().join("shared");
+        std::fs::write(&shared, "old").unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let link = dir.path().join("link");
+        symlink("shared", &link).unwrap();
+        export(&link);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&shared).unwrap().len(), bytes.len());
+        assert_eq!(mode(&shared), 0o664, "{args:?}: a replaced file");
+        for file in [new, shared, link] {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[test]
 fn worker_flags_and_ground_area_overlay_match_the_default_scan() {
     let (_tmp, path) = gradient_tif();
     let default = ipc_map(&run_ok(&["ipc", s(&path), "--transfer", "overlay"]).stdout);

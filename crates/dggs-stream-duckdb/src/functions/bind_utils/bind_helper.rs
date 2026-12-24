@@ -293,7 +293,8 @@ impl BindHelper {
         let factory =
             unsafe { crate::functions::config::raster_source_factory_for_bind(self.info) };
         let resolved = spec.and_then(|spec| {
-            let paths = crate::raster::mosaic::resolve_raster_sources(file_path)?;
+            let paths =
+                crate::raster::mosaic::resolve_raster_sources_with(file_path, factory.as_ref())?;
             spec.resolve_paths_with(grid, &paths, source_crs, factory.as_ref())
         });
         match resolved {
@@ -410,12 +411,18 @@ impl BindHelper {
         }
     }
 
-    /// Parse mosaic overlap rule (`cutline`, `replace`, `highest_resolution`)
-    pub fn parse_overlap_rule(&self) -> OverlapRule {
-        if let Some(s) = self.get_named_string("overlap_rule") {
-            OverlapRule::parse(&s)
-        } else {
-            OverlapRule::default()
+    /// Parse the mosaic overlap rule (`cutline`, `first`, `average`); report unknown names
+    /// as binding errors.
+    pub fn parse_overlap_rule(&self) -> Option<OverlapRule> {
+        match self.get_named_string("overlap_rule") {
+            Some(s) => match OverlapRule::parse(&s) {
+                Ok(rule) => Some(rule),
+                Err(error) => {
+                    self.set_error(&error.to_string());
+                    None
+                }
+            },
+            None => Some(OverlapRule::default()),
         }
     }
 
@@ -564,7 +571,10 @@ impl BindHelper {
         let resolved;
         let paths = if spec.fixed().is_none() && common.resolved_paths.is_empty() {
             // Exporters resolve their sources at execution; `auto` needs the header now.
-            resolved = match crate::raster::mosaic::resolve_raster_sources(&common.file_path) {
+            resolved = match crate::raster::mosaic::resolve_raster_sources_with(
+                &common.file_path,
+                common.remote_source_factory.as_ref(),
+            ) {
                 Ok(paths) => paths,
                 Err(e) => {
                     self.set_error(&format!("Failed to resolve raster source(s): {e}"));
@@ -645,14 +655,23 @@ impl BindHelper {
             }
         }
         let compaction_tolerance = compaction_tolerance.unwrap_or(0.0);
-        let overlap_rule = self.parse_overlap_rule();
+        let overlap_rule = self.parse_overlap_rule()?;
         let emit_geom = self
             .get_named_bool("geom")
             .unwrap_or_else(crate::ffi::is_geometry_available);
         let execution = self.parse_execution()?;
 
+        // SAFETY: `self.info` is the live bind handle (struct invariant).
+        let remote_source_factory =
+            unsafe { crate::functions::config::raster_source_factory_for_bind(self.info) };
         let resolved_paths = if resolve_sources {
-            match crate::raster::mosaic::resolve_raster_sources(&file_path) {
+            let checked = crate::raster::mosaic::check_vrt_bands(&file_path, &[band]);
+            match checked.and_then(|()| {
+                crate::raster::mosaic::resolve_raster_sources_with(
+                    &file_path,
+                    remote_source_factory.as_ref(),
+                )
+            }) {
                 Ok(paths) => paths,
                 Err(e) => {
                     self.set_error(&format!("Failed to resolve raster source(s): {}", e));
@@ -683,10 +702,7 @@ impl BindHelper {
             overlap_rule,
             emit_geom,
             execution,
-            // SAFETY: `self.info` is the live bind handle (struct invariant).
-            remote_source_factory: unsafe {
-                crate::functions::config::raster_source_factory_for_bind(self.info)
-            },
+            remote_source_factory,
         })
     }
 }

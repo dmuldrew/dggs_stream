@@ -22,6 +22,7 @@ use parquet::schema::types::ColumnPath;
 pub use crate::aggregator::multi_horizon::RecordStreamer;
 use crate::aggregator::output_policy::OutputPolicy;
 use crate::grid::GridKind;
+use crate::io::output::OutputFile;
 use crate::parquet::column_order::restore_type_defined_float_orders;
 use crate::parquet::geoparquet_metadata::build_geoparquet_metadata;
 use crate::parquet::writer::ParquetExportConfig;
@@ -322,20 +323,9 @@ where
         .bounds_wgs84()
         .unwrap_or([-180.0, -90.0, 180.0, 90.0]);
 
-    if let Some(parent) = parquet_path.as_ref().parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
     // Publish only a complete export. Failed streams must not replace an existing file
     // with a valid-looking, partial Parquet dataset.
-    let parent = parquet_path
-        .as_ref()
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let output_file = tempfile::NamedTempFile::new_in(parent)?;
+    let output_file = OutputFile::create(parquet_path.as_ref())?;
     let file = output_file.reopen()?;
     let mut footer_file = output_file.reopen()?;
     let mut writer = open_writer::<B>(file, grid, &parquet_config)?;
@@ -434,7 +424,7 @@ where
         Ok(res) => res?,
         Err(_) => return Err("Background Parquet writer thread panicked".into()),
     };
-    output_file.persist(&parquet_path)?;
+    output_file.publish()?;
     Ok(total_cells)
 }
 

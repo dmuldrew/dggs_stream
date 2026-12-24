@@ -3,6 +3,7 @@
 //! Provides direct format-to-format conversion (such as cell-indexed Parquet to PMTiles v3 archives)
 //! with streaming horizon eviction to maintain a strictly bounded memory footprint.
 
+mod columns;
 pub mod parquet_tiler;
 
 pub use parquet_tiler::{
