@@ -87,20 +87,38 @@ pub fn glob_match(pattern: &str, s: &str) -> bool {
     pi == p.len()
 }
 
-/// Recursively collect files matching pattern in a directory
-fn collect_matching_files(dir: &Path, file_pattern: &str, results: &mut Vec<PathBuf>) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_matching_files(&path, file_pattern, results);
-            } else if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                if glob_match(file_pattern, file_name) {
-                    results.push(path);
-                }
-            }
+/// The files directly in `dir` whose name `matches`, sorted by path. Subdirectories are not
+/// searched, as in a shell: they often hold older or unrelated versions of the tiles.
+fn matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let unreadable = |e: std::io::Error| {
+        DggsStreamError::InvalidParameter(format!("Failed to read directory {dir:?}: {e}"))
+    };
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let path = entry.path();
+        if entry.file_name().to_str().is_some_and(&matches) && !path.is_dir() {
+            files.push(path);
         }
     }
+    files.sort();
+    Ok(files)
+}
+
+/// The GeoTIFFs (`.tif` or `.tiff`, in any case) directly in `dir`, without hidden files.
+fn tiffs_in_directory(dir: &Path) -> Result<Vec<PathBuf>> {
+    let files = matching_files(dir, |name| {
+        let extension = Path::new(name).extension().and_then(|e| e.to_str());
+        !name.starts_with('.')
+            && extension
+                .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+    })?;
+    if files.is_empty() {
+        return Err(DggsStreamError::InvalidParameter(format!(
+            "No .tif or .tiff files in directory {dir:?} (subdirectories are not searched)"
+        )));
+    }
+    Ok(files)
 }
 
 /// Resolve the path of a VRT source: a URL, a path relative to the VRT, or a path
@@ -247,9 +265,8 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
         return Ok(vec![PathBuf::from(trimmed)]);
     }
 
-    // 3. Check for glob wildcard pattern (* or ?)
+    // 4. Check for glob wildcard pattern (* or ?) in the file name
     if trimmed.contains('*') || trimmed.contains('?') {
-        let mut results = Vec::new();
         let path_obj = Path::new(trimmed);
 
         let (base_dir, file_pattern) = if let Some(parent) = path_obj.parent() {
@@ -271,18 +288,23 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
             (Path::new("."), trimmed)
         };
 
-        collect_matching_files(base_dir, file_pattern, &mut results);
-        results.sort();
+        let results = matching_files(base_dir, |name| glob_match(file_pattern, name))?;
         if results.is_empty() {
             return Err(DggsStreamError::InvalidParameter(format!(
-                "No files matched glob pattern: {}",
+                "No files matched glob pattern: {} (wildcards match file names, not directories, \
+                 and subdirectories are not searched)",
                 trimmed
             )));
         }
         return Ok(results);
     }
 
-    // 4. Single file
+    // 5. Directory: every GeoTIFF in it
+    if path.is_dir() {
+        return tiffs_in_directory(path);
+    }
+
+    // 6. Single file
     if path.exists() {
         Ok(vec![path.to_path_buf()])
     } else {

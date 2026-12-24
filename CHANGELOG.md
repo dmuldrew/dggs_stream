@@ -72,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Globs read subfolders.** `tiles/*.tif` also read the matching files in every folder below
+  `tiles`, such as older versions of the tiles, and mixed them into the cells. It now matches
+  only files in `tiles`, as a shell does, and a folder that cannot be read is an error.
+- A folder is accepted as a raster input, as the README says: the `.tif` and `.tiff` files in
+  it, without subfolders.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
