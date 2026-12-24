@@ -106,6 +106,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
   `CrsTransformer::wgs84_to_source` now refuses it.
+- **Globs read subfolders.** `tiles/*.tif` also read the matching files in every folder below
+  `tiles`, such as older versions of the tiles, and mixed them into the cells. It now matches
+  only files in `tiles`, as a shell does, and a folder that cannot be read is an error.
+- A folder is accepted as a raster input, as the README says: the `.tif` and `.tiff` files in
+  it, without subfolders.
 - **VRT windows and bands.** A VRT that shows only part of a source file, selects or reorders
   bands, or builds its bands from different files (`gdalbuildvrt -te`, `-b`, `-separate`) is
   now an error. The windows and bands were ignored and the whole files scanned. Mosaics of
@@ -132,6 +137,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were
   in Python raster scans, instead of meaning `cutline`. `OverlapRule::parse` returns a
   `Result`.
+- **PMTiles viewer, categorical archives.** The legend and class chips show the colors drawn
+  on the map; they were shifted when a class was hidden as NoData. Class 0 is drawn like any
+  other class instead of being hidden, since exports already leave NoData out. The labels
+  that a Landfire file name selects no longer stay for the next archive, which gets the
+  user's own labels back. Statistics an archive does not have show as `-` instead of made-up
+  values (85.0% purity, 1.4 classes, 0.35 entropy).
+  Applying labels written as `id: label, color`, the form the label editor shows, keeps their
+  names, which it dropped. An archive's labels and colors are escaped, so they cannot run
+  scripts in the page.
 - **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
   - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
   - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as
@@ -152,6 +166,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
   daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
 - **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
   break up an incomplete sibling group once no unread block can reach it by position, not
   only by latitude. Tiles side by side, and the column bands of one tile, no longer hold

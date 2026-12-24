@@ -47,7 +47,7 @@ let stream = plan.execute_arrow_c_stream()?;
 ```
 
 `try_new(source, resolutions)` accepts anything `resolve_raster_sources` accepts (a path,
-glob, comma-separated list or VRT). An empty `resolutions` vector defaults to `[8]`.
+folder, glob, comma-separated list or VRT). An empty `resolutions` vector defaults to `[8]`.
 
 ## Table Providers
 

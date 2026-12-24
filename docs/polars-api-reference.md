@@ -76,7 +76,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
-| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; multiple files are read as one mosaic. A VRT must use whole files with their own band numbers, values, NoData and CRS. |
+| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a folder (the `.tif` and `.tiff` files in it), a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; folders and globs leave subfolders out; multiple files are read as one mosaic. A VRT must use whole files with their own band numbers, values, NoData and CRS. |
 | `resolutions` | `int \| str \| Sequence[int]` | No | `8` | One or more H3 resolutions (0 to 15), aggregated in a single pass: `8`, `"7,8"`, `"7 8"` or `[7, 8]`. An empty string or empty sequence raises an error. |
 
 ### Keyword parameters
@@ -392,7 +392,7 @@ together).
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT, as for [`path`](#positional-parameters). |
+| `input_path` | `str \| Path` | — | Raster path, URL, folder, glob, comma-separated list or VRT, as for [`path`](#positional-parameters). |
 | `output_path` | `str \| Path` | — | Destination `.parquet` file; overwritten if it exists. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | One or more H3 resolutions, written to the same file. |
 | `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
@@ -445,7 +445,7 @@ all resolutions.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `input_path` | `str \| Path` | — | Raster path, URL, glob, comma-separated list or VRT. |
+| `input_path` | `str \| Path` | — | Raster path, URL, folder, glob, comma-separated list or VRT. |
 | `output_path` | `str \| Path` | — | Destination `.pmtiles` file. |
 | `resolutions` | `int \| str \| Sequence[int]` | `8` | H3 resolutions to include, e.g. `[5, 6, 7, 8]`. |
 | `kind` | `str \| None` | `None` (`"continuous"`) | `"continuous"`, `"categorical"` or `"auto"`, as in [`scan_raster`](#keyword-parameters). |
