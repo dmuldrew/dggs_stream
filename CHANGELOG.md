@@ -103,7 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `min_lon`, `min_lat`, `max_lon` and `max_lat`, or an invalid `h3_cell`, `h3_hex` or other
   grid's cell scanned the whole raster. An out-of-range `resolution` and a lone `min_resolution`
   scanned at resolution 8, an unknown `formula` returned the raw band, `band := 0` read band 1 and
-  an unknown `format` was wide. All are now errors, in the exports too. Lists
+  an unknown `format` was wide. All are now errors, in the exports too, and so is a box whose
+  `min_lat` is greater than its `max_lat`, which returned no rows. Lists
   (`bbox := [-119, 36, -118, 37]`, `resolutions := [3, 5]`) now work, and a `NULL` argument
   counts as not passed instead of aborting the process.
 - **DuckDB returns NULL, not NaN, for `stddev` and quantiles of cells without data** under
