@@ -498,6 +498,7 @@ impl ExternalFeatureExport {
             min_zoom,
             max_zoom,
             capped_cells,
+            omitted_columns: Vec::new(),
         };
         Ok((summary, writer))
     }

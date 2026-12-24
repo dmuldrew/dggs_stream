@@ -72,6 +72,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Parquet to PMTiles.**
+  - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
+    written under the wrong names or rows were skipped. Columns are now matched by name.
+  - A row group whose cell column could not be read was left out without a message. It is now
+    an error, as is a row that cannot be decoded.
+  - A cell column of another type (`DOUBLE`, `DECIMAL`, ...), or one without a single valid
+    cell, gave an empty archive. It is now an error. Hexadecimal ids may start with `0x`.
+  - Decimal, date, time, timestamp and half-float columns were dropped while the metadata
+    listed them. They are now written, times as ISO 8601 text. Nested and binary columns are
+    still left out, but are named in the metadata (`omitted_columns`), in
+    `PmtilesExportSummary::omitted_columns` and on the CLI's stderr.
+- **PMTiles `resolution_stats`.** `class_frequencies` cut each cell's weight to a whole number,
+  so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
+  than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
+  they now cover the cells with data, whose number is `valid_cell_count`.
 - **Failed remote Zarr chunks are errors.** A chunk or metadata request that failed, for example
   with HTTP 403 or 503, was read as missing data when its URL contained "404". Only an HTTP 404
   response now means that an object is missing.
