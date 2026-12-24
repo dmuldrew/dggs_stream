@@ -2205,3 +2205,149 @@ fn archive_metadata(archive: &[u8]) -> serde_json::Value {
         .unwrap();
     serde_json::from_str(&json).unwrap()
 }
+
+#[test]
+fn raster_exports_fill_every_zoom_between_resolutions() {
+    let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(64, 64)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.0016)
+        .create_f32_tempfile(|col, row| (row * 64 + col) as f32);
+    for (grid, resolutions, max_zoom, served) in [
+        // Resolution 5 starts at zoom 8 and stretches up to 8's, below zoom 13.
+        (
+            GridKind::H3,
+            vec![5, 8],
+            13,
+            [("5", vec![8, 9, 10, 11, 12]), ("8", vec![13])],
+        ),
+        // Without a gap the bands are the standard ones.
+        (
+            GridKind::H3,
+            vec![6, 7],
+            12,
+            [("6", vec![10]), ("7", vec![11, 12])],
+        ),
+        (
+            GridKind::S2,
+            vec![9, 12],
+            12,
+            [("9", vec![9, 10, 11]), ("12", vec![12])],
+        ),
+    ] {
+        for categorical in [false, true] {
+            let out = NamedTempFile::new().unwrap().into_temp_path();
+            let mut config = MultiResolutionConfig::new(resolutions.clone());
+            config.grid = grid;
+            if categorical {
+                PmtilesTiler::process_categorical_geotiff_to_pmtiles(&tiff_path, &out, config)
+            } else {
+                PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &out, config)
+            }
+            .unwrap();
+            let archive = std::fs::read(&out).unwrap();
+            assert_eq!((archive[100], archive[101]), (0, max_zoom), "{grid}");
+            assert_eq!(
+                tiles_per_zoom(&archive).into_keys().collect::<Vec<_>>(),
+                (0..=max_zoom).collect::<Vec<_>>(),
+                "{grid} {resolutions:?}: every zoom holds a tile"
+            );
+            let meta = archive_metadata(&archive);
+            for (res, zooms) in &served {
+                assert_eq!(
+                    meta["resolution_stats"][res]["zooms"],
+                    serde_json::json!(zooms),
+                    "{grid} {res}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn resolution_stats_average_only_cells_with_data() {
+    use dggs_stream_core::aggregator::NodataPolicy;
+
+    // The western half is 10 or 30 by row, the eastern half NoData.
+    let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(64, 64)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.0016)
+        .create_f32_tempfile(|col, row| match (col < 32, row % 2) {
+            (false, _) => -9999.0,
+            (true, 0) => 10.0,
+            (true, _) => 30.0,
+        });
+    for categorical in [false, true] {
+        let stats = |policy| {
+            let out = NamedTempFile::new().unwrap().into_temp_path();
+            let mut config = MultiResolutionConfig::single(7);
+            config.nodata_policy = policy;
+            config.custom_nodata = Some(-9999.0);
+            if categorical {
+                PmtilesTiler::process_categorical_geotiff_to_pmtiles(&tiff_path, &out, config)
+            } else {
+                PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &out, config)
+            }
+            .unwrap();
+            archive_metadata(&std::fs::read(&out).unwrap())["resolution_stats"]["7"].clone()
+        };
+        let (omit, emit) = (stats(NodataPolicy::Omit), stats(NodataPolicy::Emit));
+        let cells = |s: &serde_json::Value| s["cell_count"].as_u64().unwrap();
+        assert!(cells(&emit) > cells(&omit), "the fixture has empty cells");
+        let close = |key: &str, field: &str| {
+            let at = |s: &serde_json::Value| s[key][field].as_f64().unwrap();
+            assert!(
+                (at(&emit) - at(&omit)).abs() < 1e-9 * at(&omit).abs().max(1.0),
+                "{key}.{field}: {} with empty cells, {} without",
+                at(&emit),
+                at(&omit)
+            );
+        };
+        if categorical {
+            assert!(omit["avg_purity"].as_f64().unwrap() > 0.0);
+            assert_eq!(
+                (emit["avg_purity"].as_f64(), emit["entropy"]["avg"].as_f64()),
+                (omit["avg_purity"].as_f64(), omit["entropy"]["avg"].as_f64())
+            );
+        } else {
+            for key in ["mean", "stddev"] {
+                for field in ["min", "max", "avg"] {
+                    close(key, field);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unknown_raster_tile_properties_are_errors() {
+    for (names, categorical, ok) in [
+        ("mean,count", false, true),
+        (" Mean , COUNT ", false, true),
+        ("majority,entropy", true, true),
+        // One list may serve both kinds, but must give these tiles something.
+        ("mean,majority", false, true),
+        ("mean,majority", true, true),
+        ("mean", true, false),
+        ("entropy", false, false),
+        ("mean,typo", false, false),
+        ("typo", true, false),
+    ] {
+        let filter = PropertyFilter::for_raster(Some(names), categorical);
+        assert_eq!(filter.is_ok(), ok, "{names:?}, categorical: {categorical}");
+        if let Err(e) = filter {
+            assert!(e.to_string().contains("expected some of"), "{e}");
+        }
+    }
+    assert!(!PropertyFilter::for_raster(None, false).unwrap().is_custom);
+
+    // The export itself refuses them, and writes nothing.
+    let (_tiff, tiff_path) =
+        helpers::TestGeoTiffBuilder::new(8, 8).create_f32_tempfile(|col, _| col as f32);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.pmtiles");
+    let mut config = MultiResolutionConfig::single(5);
+    config.properties = Some("mean,typo".into());
+    let err = PmtilesTiler::process_geotiff_to_pmtiles(&tiff_path, &out, config).unwrap_err();
+    assert!(err.to_string().contains("typo"), "{err}");
+    assert!(!out.exists());
+}

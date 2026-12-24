@@ -72,6 +72,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **S3 keys with special characters.** `s3://bucket/a#b.tif` requested the object `a`, and
+  keys with `?`, `%`, `+` or a space failed or named another object. Keys are now
+  percent-encoded, and so are the names inside remote Zarr stores. Write them as S3 lists
+  them: a key that is already encoded, or one with a `?versionId=` query, is no longer understood. Schemes may be written in
+  upper case (`S3://`, `HTTP://`).
+- **Blank zooms in raster PMTiles.** Resolutions that skip some, such as `-r 5,8`, left zooms
+  10-12 without tiles. Each resolution now serves the zooms up to the start of the next finer
+  one, as table exports already did.
+- **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
+  only, also when they replaced a shared file, and a symbolic link given as the output was
+  replaced by the file. New files now get the default permissions, existing ones keep theirs,
+  and links are followed.
+- **`resolution_stats` averages** in PMTiles metadata counted the empty cells that
+  `nodata_policy="emit"` adds.
+- **Ignored options are errors.** `dggs-stream-cli pmtiles` and `parquet` (without `--bands`)
+  ignored `--limit` and `--columns`, and raster PMTiles exports ignored unknown names in
+  `properties`.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;

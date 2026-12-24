@@ -15,6 +15,8 @@ use crate::pmtiles::writer::PmtilesWriter;
 #[derive(Debug, Clone)]
 pub struct ResolutionAccumulatorStats {
     pub cell_count: usize,
+    /// Cells with a sample, which have a mean, minimum, maximum and standard deviation.
+    pub valued_cells: usize,
     pub min_mean: f64,
     pub max_mean: f64,
     pub total_mean: f64,
@@ -43,6 +45,7 @@ impl ResolutionAccumulatorStats {
     pub fn new() -> Self {
         Self {
             cell_count: 0,
+            valued_cells: 0,
             min_mean: f64::INFINITY,
             max_mean: f64::NEG_INFINITY,
             total_mean: 0.0,
@@ -71,7 +74,10 @@ impl ResolutionAccumulatorStats {
         let count = acc.count;
         let stddev = acc.stddev();
 
-        if !mean.is_nan() {
+        let valued = count > 0.0;
+        self.valued_cells += usize::from(valued);
+
+        if valued && !mean.is_nan() {
             if mean < self.min_mean {
                 self.min_mean = mean;
             }
@@ -91,7 +97,7 @@ impl ResolutionAccumulatorStats {
             self.total_sum += sum;
         }
 
-        if !max.is_nan() {
+        if valued && !max.is_nan() {
             if max < self.min_max {
                 self.min_max = max;
             }
@@ -100,7 +106,7 @@ impl ResolutionAccumulatorStats {
             }
         }
 
-        if !min.is_nan() {
+        if valued && !min.is_nan() {
             if min < self.min_min {
                 self.min_min = min;
             }
@@ -119,7 +125,7 @@ impl ResolutionAccumulatorStats {
             self.total_pixel_count += count;
         }
 
-        if !stddev.is_nan() {
+        if valued && !stddev.is_nan() {
             if stddev < self.min_stddev {
                 self.min_stddev = stddev;
             }
@@ -132,13 +138,14 @@ impl ResolutionAccumulatorStats {
 
     pub fn to_json(&self, zooms: &[u8]) -> serde_json::Value {
         let n = self.cell_count.max(1) as f64;
+        let valued = self.valued_cells.max(1) as f64;
         json!({
             "cell_count": self.cell_count,
             "zooms": zooms,
             "mean": {
                 "min": if self.min_mean.is_infinite() { 0.0 } else { self.min_mean },
                 "max": if self.max_mean.is_infinite() { 0.0 } else { self.max_mean },
-                "avg": self.total_mean / n
+                "avg": self.total_mean / valued
             },
             "sum": {
                 "min": if self.min_sum.is_infinite() { 0.0 } else { self.min_sum },
@@ -161,7 +168,7 @@ impl ResolutionAccumulatorStats {
             "stddev": {
                 "min": if self.min_stddev.is_infinite() { 0.0 } else { self.min_stddev },
                 "max": if self.max_stddev.is_infinite() { 0.0 } else { self.max_stddev },
-                "avg": self.total_stddev / n
+                "avg": self.total_stddev / valued
             }
         })
     }

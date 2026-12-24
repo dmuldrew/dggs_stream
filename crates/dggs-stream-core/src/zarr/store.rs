@@ -17,7 +17,7 @@ use super::decode_guard::{
     check_decoded_size, DECODED_CHUNK_SLACK_BYTES, DEFAULT_MAX_DECODED_CHUNK_BYTES,
 };
 use crate::error::{DggsStreamError, Result};
-use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
+use crate::io::http_range::{encode_key, is_remote_url, normalize_url, RemoteHttpSource};
 
 /// Key-value store backing a Zarr hierarchy or Kerchunk virtual reference table.
 pub trait ZarrStore: Send + Sync {
@@ -291,7 +291,7 @@ impl HttpStore {
 
     fn source_for(&self, key: &str) -> Result<Option<Arc<RemoteHttpSource>>> {
         let norm = normalize_key(key)?;
-        let url = format!("{}/{}", self.base_url, norm);
+        let url = format!("{}/{}", self.base_url, encode_key(&norm));
         self.sources.get_or_open(norm, || {
             Ok(match RemoteHttpSource::open(&url) {
                 Ok(src) => Some(Arc::new(src)),
