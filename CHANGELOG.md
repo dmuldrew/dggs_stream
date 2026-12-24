@@ -72,13 +72,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
-  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
-  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
-  binary state on those versions, so a query needs a new checkpoint when it moves to them;
-  up to 4.1 its checkpoints are unchanged.
-- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
-  streams with relative times use, because Spark reports a watermark of 0 before it has one.
+- **Parquet to PMTiles.**
+  - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
+    written under the wrong names or rows were skipped. Columns are now matched by name.
+  - A row group whose cell column could not be read was left out without a message. It is now
+    an error, as is a row that cannot be decoded.
+  - A cell column of another type (`DOUBLE`, `DECIMAL`, ...), or one without a single valid
+    cell, gave an empty archive. It is now an error. Hexadecimal ids may start with `0x`.
+  - Decimal, date, time, timestamp and half-float columns were dropped while the metadata
+    listed them. They are now written, times as ISO 8601 text. Nested and binary columns are
+    still left out, but are named in the metadata (`omitted_columns`), in
+    `PmtilesExportSummary::omitted_columns` and on the CLI's stderr.
+- **PMTiles `resolution_stats`.** `class_frequencies` cut each cell's weight to a whole number,
+  so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
+  than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
+  they now cover the cells with data, whose number is `valid_cell_count`.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
@@ -114,6 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
   daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
 - **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
   break up an incomplete sibling group once no unread block can reach it by position, not
   only by latitude. Tiles side by side, and the column bands of one tile, no longer hold

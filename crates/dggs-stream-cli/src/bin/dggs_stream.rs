@@ -388,6 +388,13 @@ fn main() {
                     summary.invalid_features_dropped, summary.total_features
                 );
             }
+            if !summary.omitted_columns.is_empty() {
+                eprintln!(
+                    "dggs-stream-cli: left out column(s) that tiles cannot hold (nested or \
+                     binary): {}",
+                    summary.omitted_columns.join(", ")
+                );
+            }
             Ok(summary.valid_features)
         }),
         other => {

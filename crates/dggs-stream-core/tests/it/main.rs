@@ -36,6 +36,7 @@ mod nodata_policy;
 mod ntv2_grid_shifts;
 mod output_columns;
 mod overview_masks;
+mod parquet_transcode;
 mod partitioned_scan;
 mod performance;
 mod pmtiles;
