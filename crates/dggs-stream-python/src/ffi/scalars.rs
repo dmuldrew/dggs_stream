@@ -243,7 +243,7 @@ pub unsafe extern "C" fn dggs_stream_py_resolve_kind(
 ) -> c_int {
     use dggs_stream_core::error::DggsStreamError;
     use dggs_stream_core::kind::{check_options_for, KindSpec, RasterKind};
-    use dggs_stream_core::raster::mosaic::resolve_raster_sources;
+    use dggs_stream_core::raster::mosaic::{check_vrt_bands, resolve_raster_sources};
     // SAFETY: the C string arguments are null or NUL-terminated and `out_err` is null or
     // a writable `char **` (caller contract), as `opt_cstr` and `ffi_call` require.
     unsafe {
@@ -259,6 +259,9 @@ pub unsafe extern "C" fn dggs_stream_py_resolve_kind(
                 _ => Vec::new(),
             };
             let band = usize::try_from(band).ok().filter(|&b| b > 0).unwrap_or(1);
+            if let (KindSpec::Auto, Some(path)) = (spec, opt_cstr(path)) {
+                check_vrt_bands(&path, &[band])?;
+            }
             let resolved = spec.resolve(&paths, band, None)?;
             let names = opt_cstr(options).unwrap_or_default();
             check_options_for(resolved, names.split(',').map(str::trim))?;
