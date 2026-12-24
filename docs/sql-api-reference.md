@@ -370,7 +370,7 @@ SELECT * FROM h3_raster_to_parquet(
 | `scale_offset` | `BOOLEAN` | `true` | Calibrate continuous values with GDAL band `SCALE`/`OFFSET`; ignored for categorical exports. |
 | `kind` | `VARCHAR` | `'continuous'` | `'continuous'`, `'categorical'` or `'auto'`, as in [`raster_to_cells`](#any-grid-either-kind-raster_to_cellsfile_path-). |
 | `categorical` | `BOOLEAN` | `false` | Older spelling of `kind := 'categorical'`; contradicting `kind` is an error. |
-| `properties` | `VARCHAR` | `None` (all) | Selective property whitelist (e.g. `'mean,count'` or `'majority,entropy'`). Reduces MVT protobuf encoding overhead and shrinks `.pmtiles` archive size by 15–30%. |
+| `properties` | `VARCHAR` | `None` (all) | Selective property whitelist (e.g. `'mean,count'` or `'majority,entropy'`). Reduces MVT protobuf encoding overhead and shrinks `.pmtiles` archive size by 15–30%. A name that raster tiles never have is an error, and so is a list with none of the properties of this `kind`. |
 | `strict_transforms` | `BOOLEAN` | `false` | Stop the export when a valid sample point cannot be transformed to WGS84; `status` then reads `'ERROR: strict_transforms: ...'` and `transform_failures` holds the count so far. |
 
 ### Output Schema (1 Summary Row)

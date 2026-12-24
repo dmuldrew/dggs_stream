@@ -3,9 +3,10 @@
 //! Nothing here knows about a file format. [`http_range`](crate::io::http_range) reads byte ranges of remote
 //! objects (HTTP, HTTPS and S3 URLs) with retries, consistency checks and a block cache;
 //! format readers (GeoTIFF today) and other remote inputs (NTv2 grid files, output
-//! staging) build on it.
+//! staging) build on it. [`output`](crate::io::output) writes local files that appear once complete.
 
 pub mod http_range;
+pub mod output;
 
 pub use http_range::{
     is_remote_url, normalize_url, ByteCache, HttpRangeReader, HttpTransport, ProbeResult,

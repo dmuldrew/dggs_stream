@@ -87,16 +87,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
   than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
   they now cover the cells with data, whose number is `valid_cell_count`.
+- **S3 keys with special characters.** `s3://bucket/a#b.tif` requested the object `a`, and
+  keys with `?`, `%`, `+` or a space failed or named another object. Keys are now
+  percent-encoded, and so are the names inside remote Zarr stores. Write them as S3 lists
+  them: a key that is already encoded, or one with a `?versionId=` query, no longer works.
+  Schemes may be written in upper case (`S3://`, `HTTP://`).
+- **Blank zooms in raster PMTiles.** Resolutions that skip some, such as `-r 5,8`, left zooms
+  10-12 without tiles. Each resolution now serves the zooms up to the start of the next finer
+  one, as table exports already did.
+- **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
+  only, also when they replaced a shared file, and a symbolic link given as the output was
+  replaced by the file. New files now get the default permissions, existing ones keep theirs
+  and their group, and links are followed.
+- **Ignored options are errors.** `dggs-stream-cli pmtiles` and `parquet` (without `--bands`)
+  ignored `--limit` and `--columns`, and raster PMTiles exports ignored unknown names in
+  `properties`.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
   `CrsTransformer::wgs84_to_source` now refuses it.
+- **Globs read subfolders.** `tiles/*.tif` also read the matching files in every folder below
+  `tiles`, such as older versions of the tiles, and mixed them into the cells. It now matches
+  only files in `tiles`, as a shell does, and a folder that cannot be read is an error.
+- A folder is accepted as a raster input, as the README says: the `.tif` and `.tiff` files in
+  it, without subfolders.
 - **VRT windows and bands.** A VRT that shows only part of a source file, selects or reorders
   bands, or builds its bands from different files (`gdalbuildvrt -te`, `-b`, `-separate`) is
   now an error. The windows and bands were ignored and the whole files scanned. Mosaics of
   whole files still work, and one with several bands no longer lists each file once per
   band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
   overviews in a VRT are no longer taken for source files.
+- **VRT values, NoData, CRS, position and left-out bands.** A VRT is now an error if it
+  - changes values (scaling, a lookup table, a kernel filter, a pixel function) or stores them
+    as a type that cannot hold them all (`gdal_translate -scale`, `-ot`);
+  - sets a scale, offset, NoData value or CRS that its source files do not have, or removes
+    their NoData value (`gdal_translate -a_nodata`, `-a_srs`, `gdalbuildvrt -srcnodata`,
+    `-vrtnodata`);
+  - places files elsewhere than their own georeferencing does (`gdal_translate -a_ullr`).
+
+  So is reading a band that the VRT leaves out (`gdalbuildvrt -b 1`, then `band=2`). All of
+  these were ignored and the files read as they are. Settings that match the files still work,
+  as `gdalbuildvrt` copies them. In a mosaic of files with different NoData values, each file is
+  masked by its own value only; GDAL also hides pixels equal to the first file's value in the
+  others. To set `nodata` or the CRS in the scan, pass the source files as a glob or list instead
+  of the VRT. In Rust, `resolve_raster_sources_with` reads the headers of remote files through a
+  `RemoteSourceFactory`, as DuckDB scans do with `dggs_stream_use_duckdb_fs`.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
 - **DuckDB no longer ignores scan parameters it cannot use.** A malformed `bbox`, some but not all
@@ -113,6 +148,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were
   in Python raster scans, instead of meaning `cutline`. `OverlapRule::parse` returns a
   `Result`.
+- **PMTiles viewer, categorical archives.** The legend and class chips show the colors drawn
+  on the map; they were shifted when a class was hidden as NoData. Class 0 is drawn like any
+  other class instead of being hidden, since exports already leave NoData out. The labels
+  that a Landfire file name selects no longer stay for the next archive, which gets the
+  user's own labels back. Statistics an archive does not have show as `-` instead of made-up
+  values (85.0% purity, 1.4 classes, 0.35 entropy).
+  Applying labels written as `id: label, color`, the form the label editor shows, keeps their
+  names, which it dropped. An archive's labels and colors are escaped, so they cannot run
+  scripts in the page.
 - **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
   - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
   - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as
@@ -133,6 +177,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
   daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
 - **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
   break up an incomplete sibling group once no unread block can reach it by position, not
   only by latitude. Tiles side by side, and the column bands of one tile, no longer hold

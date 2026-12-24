@@ -1179,12 +1179,55 @@
     };
 
     // User-pasted custom category mapping: { [classId]: { label: string, color?: string } }
-    let userCategorySchema = {};
+    // `savedCategorySchema` is the user's own choice, kept across archives and page loads;
+    // `userCategorySchema` differs from it only while an archive's file name selects a preset.
+    let savedCategorySchema = {};
     try {
       const savedSchema = localStorage.getItem('pmtiles_user_cat_schema');
-      if (savedSchema) userCategorySchema = JSON.parse(savedSchema);
+      if (savedSchema) savedCategorySchema = JSON.parse(savedSchema);
     } catch (e) {
       console.warn("Could not load user category schema from storage:", e);
+    }
+    let userCategorySchema = savedCategorySchema;
+
+    function saveCategorySchema(schema) {
+      userCategorySchema = savedCategorySchema = schema;
+      try {
+        if (Object.keys(schema).length > 0) {
+          localStorage.setItem('pmtiles_user_cat_schema', JSON.stringify(schema));
+        } else {
+          localStorage.removeItem('pmtiles_user_cat_schema');
+        }
+      } catch (e) {}
+    }
+
+    function categorySchemaText(schema) {
+      return Object.entries(schema)
+        .map(([k, v]) => (v.color ? `${k}: ${v.label}, ${v.color}` : `${k}: ${v.label}`))
+        .join('\n');
+    }
+
+    // Landfire FBFM40 archives get their preset's labels; any other archive gets the
+    // user's own labels back, not those of the archive opened before it.
+    function selectCategorySchemaForFile(fileName) {
+      const isLandfire = /fbfm40|lf2024|landfire/i.test(fileName);
+      const schema = isLandfire ? { ...LABEL_PRESETS['landfire_fbfm40'].data } : savedCategorySchema;
+      if (schema === userCategorySchema) return;
+      userCategorySchema = schema;
+      const textarea = document.getElementById('custom-labels-textarea');
+      if (textarea) textarea.value = categorySchemaText(schema);
+      const presetSelect = document.getElementById('preset-labels-select');
+      if (presetSelect) presetSelect.value = isLandfire ? 'landfire_fbfm40' : '';
+    }
+
+    // Codes that rasters commonly use for NoData. 0 is not one of them: exports leave
+    // NoData out, so a class 0 in an archive is a class of the data.
+    const NODATA_CODES = [-9999, -32768, 32767];
+
+    // Labels and colors come from the archive and from pasted text, so they are escaped
+    // wherever they go into HTML.
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     }
 
     function getClassLabel(classId) {
@@ -1207,9 +1250,22 @@
       if (userCategorySchema[strId]?.color) return userCategorySchema[strId].color;
       if (userCategorySchema[parseInt(strId, 10)]?.color) return userCategorySchema[parseInt(strId, 10)].color;
       if (currentMetadata?.category_schema?.[strId]?.color) return currentMetadata.category_schema[strId].color;
-      if (strId === '-9999' || strId === '32767' || strId === '-32768') return '#475569'; // Slate slate gray for NoData
+      if (NODATA_CODES.includes(Number(strId))) return '#475569'; // Slate slate gray for NoData
       if (strId === '0') return '#334155';
       return defaultColor;
+    }
+
+    // The color of a class on the map, in the legend, the chips and the tooltip: its own, or
+    // the palette's by its position among all classes, hidden ones included.
+    function getPaletteClassColor(classId) {
+      const colors = getActiveColors();
+      const idx = detectedClasses.indexOf(Number(classId));
+      return getClassColor(classId, idx >= 0 ? colors[idx % colors.length] : colors[0] || '#1fbdbd');
+    }
+
+    function displayedClasses() {
+      const hideNoData = document.getElementById('hide-nodata-toggle')?.checked ?? true;
+      return hideNoData ? detectedClasses.filter(c => !NODATA_CODES.includes(c)) : detectedClasses;
     }
 
     function parseUserCategoryLabels(text) {
@@ -1245,9 +1301,15 @@
         const line = rawLine.trim();
         if (!line || line.startsWith('#') || line.startsWith('//')) continue;
 
+        // "id: label, color", as this editor writes labels; the label may hold commas.
+        const labelled = line.match(
+          /^["']?(-?\d+)["']?\s*[:=]\s*(.+?)(?:\s*,\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)))?\s*,?$/
+        );
         let parts = [];
         if (line.includes('\t')) {
           parts = line.split('\t');
+        } else if (labelled) {
+          parts = labelled.slice(1).filter((part) => part !== undefined);
         } else if (line.includes(',')) {
           parts = line.split(',');
         } else if (line.includes(':')) {
@@ -1496,18 +1558,12 @@
       if (!container) return;
       container.innerHTML = '';
 
-      const colors = getActiveColors();
       const clearBtn = document.getElementById('clear-cat-filter-btn');
       if (clearBtn) clearBtn.style.display = categoricalFilter !== null ? 'inline-block' : 'none';
 
-      const hideNoData = document.getElementById('hide-nodata-toggle')?.checked ?? true;
-      const displayClasses = hideNoData
-        ? detectedClasses.filter(c => c !== -9999 && c !== 0 && c !== -32768 && c !== 32767)
-        : detectedClasses;
-
-      displayClasses.forEach((cls, idx) => {
-        const label = getClassLabel(cls);
-        const color = getClassColor(cls, colors[idx % colors.length]);
+      displayedClasses().forEach((cls) => {
+        const label = escapeHtml(getClassLabel(cls));
+        const color = escapeHtml(getPaletteClassColor(cls));
 
         const chip = document.createElement('div');
         chip.className = `category-chip ${categoricalFilter === cls ? 'active-filter' : ''}`;
@@ -1536,15 +1592,9 @@
       if (!swatchesEl) return;
       swatchesEl.innerHTML = '';
 
-      const colors = getActiveColors();
-      const hideNoData = document.getElementById('hide-nodata-toggle')?.checked ?? true;
-      const displayClasses = hideNoData
-        ? detectedClasses.filter(c => c !== -9999 && c !== 0 && c !== -32768 && c !== 32767)
-        : detectedClasses;
-
-      displayClasses.slice(0, 12).forEach((cls, idx) => {
-        const label = getClassLabel(cls);
-        const color = getClassColor(cls, colors[idx % colors.length]);
+      displayedClasses().slice(0, 12).forEach((cls) => {
+        const label = escapeHtml(getClassLabel(cls));
+        const color = escapeHtml(getPaletteClassColor(cls));
 
         const item = document.createElement('div');
         item.className = 'legend-swatch-item';
@@ -1680,23 +1730,30 @@
         return;
       }
 
+      // A statistic the archive does not have is shown as '-', never as a number.
+      const stat = (value, digits) => (Number.isFinite(value)
+        ? value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
+        : '-');
+      const range = (s, format) => (Number.isFinite(s?.min) && Number.isFinite(s?.max)
+        ? `${format(s.min)} – ${format(s.max)}`
+        : '-');
       let html = '';
       const sortedKeys = Object.keys(resStats).sort((a, b) => parseInt(a) - parseInt(b));
 
       for (const resKey of sortedKeys) {
         const s = resStats[resKey];
-        const zoomsStr = Array.isArray(s.zooms) ? s.zooms.join(', ') : '-';
+        const zoomsStr = Array.isArray(s.zooms) ? escapeHtml(s.zooms.join(', ')) : '-';
 
         if (currentMode === 'categorical') {
-          const avgPurity = s.avg_purity !== undefined ? `${(s.avg_purity * 100).toFixed(1)}%` : 
-                           (s.majority_fraction?.avg !== undefined ? `${(s.majority_fraction.avg * 100).toFixed(1)}%` : '85.0%');
-          const distinctCls = s.distinct_classes?.avg !== undefined ? Number(s.distinct_classes.avg).toFixed(1) : '1.4';
-          const avgEntropy = s.entropy?.avg !== undefined ? Number(s.entropy.avg).toFixed(2) : '0.35';
+          const purity = s.avg_purity ?? s.majority_fraction?.avg;
+          const avgPurity = Number.isFinite(purity) ? `${stat(purity * 100, 1)}%` : '-';
+          const distinctCls = stat(s.distinct_classes?.avg, 1);
+          const avgEntropy = stat(s.entropy?.avg, 2);
 
           html += `
-            <div class="stat-card" id="stat-card-res-${resKey}">
+            <div class="stat-card" id="stat-card-res-${escapeHtml(resKey)}">
               <div class="stat-card-head">
-                <span class="stat-res-badge">Res ${resKey}</span>
+                <span class="stat-res-badge">Res ${escapeHtml(resKey)}</span>
                 <span class="stat-zoom-badge">Zooms: ${zoomsStr}</span>
               </div>
               <div style="font-size: 11px; color: var(--theme-text); font-weight: 600;">
@@ -1717,16 +1774,16 @@
                 </div>
                 <div class="stat-item">
                   <div class="stat-item-label">Avg Pixels/Hex</div>
-                  <div class="stat-item-val">${Number(s.count?.avg || 0).toLocaleString(undefined, {maximumFractionDigits: 0})}</div>
+                  <div class="stat-item-val">${stat(s.count?.avg, 0)}</div>
                 </div>
               </div>
             </div>
           `;
         } else {
           html += `
-            <div class="stat-card" id="stat-card-res-${resKey}">
+            <div class="stat-card" id="stat-card-res-${escapeHtml(resKey)}">
               <div class="stat-card-head">
-                <span class="stat-res-badge">Res ${resKey}</span>
+                <span class="stat-res-badge">Res ${escapeHtml(resKey)}</span>
                 <span class="stat-zoom-badge">Zooms: ${zoomsStr}</span>
               </div>
               <div style="font-size: 11px; color: var(--theme-text); font-weight: 600;">
@@ -1735,19 +1792,19 @@
               <div class="stat-grid">
                 <div class="stat-item">
                   <div class="stat-item-label">Sum Range</div>
-                  <div class="stat-item-val">${Number(s.sum?.min || 0).toLocaleString()} – ${Number(s.sum?.max || 0).toLocaleString()}</div>
+                  <div class="stat-item-val">${range(s.sum, (v) => v.toLocaleString())}</div>
                 </div>
                 <div class="stat-item">
                   <div class="stat-item-label">Mean Range</div>
-                  <div class="stat-item-val">${Number(s.mean?.min || 0).toFixed(1)} – ${Number(s.mean?.max || 0).toFixed(1)}</div>
+                  <div class="stat-item-val">${range(s.mean, (v) => v.toFixed(1))}</div>
                 </div>
                 <div class="stat-item">
                   <div class="stat-item-label">Avg Pixels/Hex</div>
-                  <div class="stat-item-val">${Number(s.count?.avg || 0).toLocaleString(undefined, {maximumFractionDigits: 0})}</div>
+                  <div class="stat-item-val">${stat(s.count?.avg, 0)}</div>
                 </div>
                 <div class="stat-item">
                   <div class="stat-item-label">Avg StdDev</div>
-                  <div class="stat-item-val">${Number(s.stddev?.avg || 0).toFixed(2)}</div>
+                  <div class="stat-item-val">${stat(s.stddev?.avg, 2)}</div>
                 </div>
               </div>
             </div>
@@ -1804,19 +1861,7 @@
 
       removeHexSourceAndLayers();
 
-      // Auto-load Landfire preset if filename indicates Landfire FBFM40
-      const lower = fileName.toLowerCase();
-      if (lower.includes('fbfm40') || lower.includes('lf2024') || lower.includes('landfire')) {
-        if (LABEL_PRESETS['landfire_fbfm40']) {
-          userCategorySchema = { ...LABEL_PRESETS['landfire_fbfm40'].data };
-          const textarea = document.getElementById('custom-labels-textarea');
-          if (textarea) {
-            textarea.value = Object.entries(userCategorySchema).map(([k, v]) => `${k}: ${v.label}, ${v.color}`).join('\n');
-          }
-          const presetSelect = document.getElementById('preset-labels-select');
-          if (presetSelect) presetSelect.value = 'landfire_fbfm40';
-        }
-      }
+      selectCategorySchemaForFile(fileName);
 
       Promise.all([
         pmtilesInstance.getMetadata().catch(err => {
@@ -1965,15 +2010,15 @@
         const hideNoData = document.getElementById('hide-nodata-toggle')?.checked ?? true;
         const matchExpr = ['match', ['to-number', ['get', 'majority'], 0]];
         const addedClasses = new Set();
-        detectedClasses.forEach((cls, idx) => {
+        detectedClasses.forEach((cls) => {
           const numId = parseInt(cls, 10);
           if (isNaN(numId) || addedClasses.has(numId)) return;
           addedClasses.add(numId);
 
-          if (hideNoData && (numId === -9999 || numId === 0 || numId === -32768 || numId === 32767)) {
+          if (hideNoData && NODATA_CODES.includes(numId)) {
             matchExpr.push(numId, 'rgba(0,0,0,0)');
           } else {
-            const color = getClassColor(cls, colors[idx % colors.length]);
+            const color = getPaletteClassColor(cls);
             matchExpr.push(numId, color);
           }
         });
@@ -1981,7 +2026,8 @@
           matchExpr.push(0, 'rgba(0,0,0,0)');
         }
         matchExpr.push(colors[0] || '#1fbdbd'); // Visible fallback for any unknown/unlisted class
-        return matchExpr;
+        // `to-number` turns a missing class into 0, which may be a class.
+        return ['case', ['has', 'majority'], matchExpr, '#475569'];
       }
 
       const isAdaptive = document.getElementById('adaptive-color-toggle')?.checked;
@@ -2049,10 +2095,10 @@
 
       if (hideNoData) {
         if (currentMode === 'categorical') {
-          filterConditions.push(['!=', ['to-number', ['get', 'majority'], 0], -9999]);
-          filterConditions.push(['!=', ['to-number', ['get', 'majority'], 0], -32768]);
-          filterConditions.push(['!=', ['to-number', ['get', 'majority'], 0], 32767]);
-          filterConditions.push(['!=', ['to-number', ['get', 'majority'], 0], 0]);
+          filterConditions.push(['has', 'majority']);
+          for (const code of NODATA_CODES) {
+            filterConditions.push(['!=', ['to-number', ['get', 'majority'], 0], code]);
+          }
         } else {
           const mean = ['to-number', ['get', 'mean'], -9999];
           filterConditions.push(['any', ['!', ['has', 'mean']],
@@ -2062,6 +2108,7 @@
       }
 
       if (currentMode === 'categorical' && categoricalFilter !== null) {
+        filterConditions.push(['has', 'majority']);
         filterConditions.push(['==', ['to-number', ['get', 'majority']], categoricalFilter]);
       }
 
@@ -2211,7 +2258,7 @@
         const maj = parseInt(p.majority, 10);
         const mean = parseFloat(p.mean);
         const cnt = parseFloat(p.count);
-        if (maj === -9999 || maj === 0 || maj === -32768 || maj === 32767 || mean === -9999 || mean === -32768 || mean === 32767 || (p.count != null && (!Number.isFinite(cnt) || cnt <= 0))) {
+        if (NODATA_CODES.includes(maj) || NODATA_CODES.includes(mean) || (p.count != null && (!Number.isFinite(cnt) || cnt <= 0))) {
           map.getCanvas().style.cursor = '';
           popup.remove();
           return;
@@ -2219,11 +2266,9 @@
       }
 
       if (currentMode === 'categorical') {
-        const majorityId = p.majority ?? '-';
-        const className = getClassLabel(majorityId);
-        const classIdx = detectedClasses.indexOf(parseInt(majorityId, 10));
-        const colors = getActiveColors();
-        const classColor = getClassColor(majorityId, classIdx >= 0 ? colors[classIdx % colors.length] : '#1fbdbd');
+        const majorityId = escapeHtml(p.majority ?? '-');
+        const className = escapeHtml(getClassLabel(p.majority));
+        const classColor = p.majority === undefined ? '#475569' : escapeHtml(getPaletteClassColor(p.majority));
         const purityPct = p.majority_fraction !== undefined ? (p.majority_fraction * 100).toFixed(1) + '%' : '-';
         const entropyVal = p.entropy !== undefined ? Number(p.entropy).toFixed(2) : '-';
         const countVal = p.count !== undefined ? Number(p.count).toLocaleString() : '-';
@@ -2231,7 +2276,7 @@
         const html = `
           <div class="tip-header">
             <span class="tip-hex">${cellLabel(p, currentMetadata)}</span>
-            <span class="tip-res">Res ${p.resolution ?? '?'}</span>
+            <span class="tip-res">Res ${escapeHtml(p.resolution ?? '?')}</span>
           </div>
           <div class="tip-grid">
             <div class="tip-cell" style="grid-column: span 2;">
@@ -2248,7 +2293,7 @@
             </div>
             <div class="tip-cell">
               <div class="tip-cell-title">Distinct Classes</div>
-              <div class="tip-cell-val">${p.distinct_classes ?? '-'}</div>
+              <div class="tip-cell-val">${escapeHtml(p.distinct_classes ?? '-')}</div>
             </div>
             <div class="tip-cell">
               <div class="tip-cell-title">Shannon Entropy</div>
@@ -2267,7 +2312,7 @@
       const html = `
         <div class="tip-header">
           <span class="tip-hex">${cellLabel(p, currentMetadata)}</span>
-          <span class="tip-res">Res ${p.resolution ?? '?'}</span>
+          <span class="tip-res">Res ${escapeHtml(p.resolution ?? '?')}</span>
         </div>
         <div class="tip-grid">
           <div class="tip-cell">
@@ -2465,11 +2510,7 @@
       if (panel) {
         panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
         if (panel.style.display === 'flex' && Object.keys(userCategorySchema).length > 0) {
-          const lines = Object.entries(userCategorySchema).map(([k, v]) => {
-            if (v.color) return `${k}: ${v.label}, ${v.color}`;
-            return `${k}: ${v.label}`;
-          });
-          document.getElementById('custom-labels-textarea').value = lines.join('\n');
+          document.getElementById('custom-labels-textarea').value = categorySchemaText(userCategorySchema);
         }
       }
     });
@@ -2483,14 +2524,10 @@
       const key = e.target.value;
       if (!key || !LABEL_PRESETS[key]) return;
       const preset = LABEL_PRESETS[key];
-      userCategorySchema = { ...preset.data };
-      try {
-        localStorage.setItem('pmtiles_user_cat_schema', JSON.stringify(userCategorySchema));
-      } catch (e) {}
+      saveCategorySchema({ ...preset.data });
 
-      const lines = Object.entries(preset.data).map(([k, v]) => `${k}: ${v.label}, ${v.color}`);
       const textarea = document.getElementById('custom-labels-textarea');
-      if (textarea) textarea.value = lines.join('\n');
+      if (textarea) textarea.value = categorySchemaText(preset.data);
 
       detectedClasses = extractDetectedClasses(currentMetadata);
       renderCategoryChips();
@@ -2500,10 +2537,7 @@
 
     document.getElementById('apply-custom-labels-btn')?.addEventListener('click', () => {
       const text = document.getElementById('custom-labels-textarea')?.value || '';
-      userCategorySchema = parseUserCategoryLabels(text);
-      try {
-        localStorage.setItem('pmtiles_user_cat_schema', JSON.stringify(userCategorySchema));
-      } catch (e) {}
+      saveCategorySchema(parseUserCategoryLabels(text));
 
       detectedClasses = extractDetectedClasses(currentMetadata);
       renderCategoryChips();
@@ -2515,10 +2549,7 @@
     });
 
     document.getElementById('clear-custom-labels-btn')?.addEventListener('click', () => {
-      userCategorySchema = {};
-      try {
-        localStorage.removeItem('pmtiles_user_cat_schema');
-      } catch (e) {}
+      saveCategorySchema({});
       document.getElementById('custom-labels-textarea').value = '';
       document.getElementById('preset-labels-select').value = '';
       detectedClasses = extractDetectedClasses(currentMetadata);
@@ -2725,19 +2756,7 @@
 
       removeHexSourceAndLayers();
 
-      // Auto-load Landfire preset if filename indicates Landfire FBFM40
-      const lower = file.name.toLowerCase();
-      if (lower.includes('fbfm40') || lower.includes('lf2024') || lower.includes('landfire')) {
-        if (LABEL_PRESETS['landfire_fbfm40']) {
-          userCategorySchema = { ...LABEL_PRESETS['landfire_fbfm40'].data };
-          const textarea = document.getElementById('custom-labels-textarea');
-          if (textarea) {
-            textarea.value = Object.entries(userCategorySchema).map(([k, v]) => `${k}: ${v.label}, ${v.color}`).join('\n');
-          }
-          const presetSelect = document.getElementById('preset-labels-select');
-          if (presetSelect) presetSelect.value = 'landfire_fbfm40';
-        }
-      }
+      selectCategorySchemaForFile(file.name);
 
       Promise.all([
         customPmtiles.getMetadata().catch(err => {

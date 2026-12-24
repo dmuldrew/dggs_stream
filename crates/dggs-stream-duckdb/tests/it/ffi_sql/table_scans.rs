@@ -1651,7 +1651,9 @@ fn scan_row_count(
     unsafe {
         h3_continuous_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
     }
-    assert!(bind_ctx.error.is_none(), "{:?}", bind_ctx.error);
+    if let Some(error) = bind_ctx.error.take() {
+        return Err(error);
+    }
     let width = projection.len().max(1);
     let mut init_ctx = MockInitContext::new(bind_ctx.bind_data, projection);
     let mut local_ctx = MockInitContext::new(bind_ctx.bind_data, Vec::new());
@@ -1721,6 +1723,36 @@ fn band_selection_count_star_accepts_the_row_id_projection() {
     assert!(expected > 0);
     let row_id = u64::MAX as usize;
     assert_eq!(scan_row_count(&path, named(), vec![row_id]), Ok(expected));
+}
+
+#[test]
+fn bands_a_vrt_leaves_out_are_refused() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dggs-stream-core/tests/fixtures/multiband-12-planar.tif");
+    let dir = tempfile::tempdir().unwrap();
+    let vrt = dir.path().join("one.vrt");
+    let xml = format!(
+        r#"<VRTDataset><VRTRasterBand band="1"><NoDataValue>250</NoDataValue><SimpleSource><SourceFilename>{}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#,
+        file.display()
+    );
+    std::fs::write(&vrt, xml).unwrap();
+    let scan = |name: &str, value: MockVal| {
+        let named = HashMap::from([
+            ("resolution".to_string(), MockVal::Int(12)),
+            (name.to_string(), value),
+        ]);
+        scan_row_count(&vrt, named, vec![0])
+    };
+    assert!(scan("band", MockVal::Int(1)).unwrap() > 0);
+    assert!(scan("bands", MockVal::Str("1".into())).unwrap() > 0);
+    for (name, value) in [
+        ("band", MockVal::Int(2)),
+        ("bands", MockVal::Str("1,2".into())),
+        ("formula", MockVal::Str("ndvi".into())),
+    ] {
+        let error = scan(name, value).unwrap_err();
+        assert!(error.contains("The VRT has no band"), "{name}: {error}");
+    }
 }
 
 #[test]

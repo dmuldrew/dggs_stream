@@ -17,7 +17,7 @@ use super::decode_guard::{
     check_decoded_size, DECODED_CHUNK_SLACK_BYTES, DEFAULT_MAX_DECODED_CHUNK_BYTES,
 };
 use crate::error::{DggsStreamError, Result};
-use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
+use crate::io::http_range::{encode_key, is_remote_url, normalize_url, RemoteHttpSource};
 
 /// Key-value store backing a Zarr hierarchy or Kerchunk virtual reference table.
 pub trait ZarrStore: Send + Sync {
@@ -291,7 +291,7 @@ impl HttpStore {
 
     fn source_for(&self, key: &str) -> Result<Option<Arc<RemoteHttpSource>>> {
         let norm = normalize_key(key)?;
-        let url = format!("{}/{}", self.base_url, norm);
+        let url = format!("{}/{}", self.base_url, encode_key(&norm));
         self.sources.get_or_open(norm, || {
             Ok(match RemoteHttpSource::open(&url) {
                 Ok(src) => Some(Arc::new(src)),
@@ -923,13 +923,22 @@ impl ReadableStorageTraits for ZarrsStoreAdapter {
     }
 }
 
+/// Whether a remote URL names a Kerchunk JSON file. An HTTP URL may end in a query; an S3 key
+/// is a plain name, which may hold a `?`.
+fn is_kerchunk_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let path = match lower.split_once('?') {
+        Some((path, _)) if !lower.starts_with("s3://") => path,
+        _ => &lower,
+    };
+    path.ends_with(".json")
+}
+
 /// Open a local Zarr directory, remote Zarr URL, or local/remote Kerchunk v1 `.json` store.
 pub fn open_zarr_store(path_or_url: &str) -> Result<Arc<dyn ZarrStore>> {
     let trimmed = path_or_url.trim();
     if is_remote_url(trimmed) {
-        let lower = trimmed.to_ascii_lowercase();
-        let path_part = lower.split('?').next().unwrap_or(&lower);
-        if path_part.ends_with(".json") {
+        if is_kerchunk_url(trimmed) {
             return Ok(Arc::new(KerchunkStore::open_url(trimmed)?));
         }
         return Ok(Arc::new(HttpStore::open(trimmed)?));
@@ -1117,6 +1126,25 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kerchunk_urls_are_told_by_their_name() {
+        for url in [
+            "s3://b/refs.json",
+            "S3://b/refs?west.JSON",
+            "https://h/refs.json",
+            "https://h/refs.json?token=x",
+        ] {
+            assert!(is_kerchunk_url(url), "{url}");
+        }
+        for url in [
+            "s3://b/refs.json?west",
+            "s3://b/a.zarr",
+            "https://h/a?b=c.json",
+        ] {
+            assert!(!is_kerchunk_url(url), "{url}");
+        }
+    }
 
     #[test]
     fn adapter_bounds_chunk_decompression_by_registered_chunk_size() {

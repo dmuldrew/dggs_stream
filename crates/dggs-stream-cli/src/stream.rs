@@ -21,7 +21,7 @@ use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::histogram::HistogramSpec;
 use dggs_stream_core::parquet::ParquetExportConfig;
-use dggs_stream_core::raster::mosaic::{resolve_raster_sources, OverlapRule};
+use dggs_stream_core::raster::mosaic::{check_vrt_bands, resolve_raster_sources, OverlapRule};
 use dggs_stream_core::run_profile::RunProfile;
 use dggs_stream_core::transfer::TransferMode;
 use parquet::basic::Compression;
@@ -205,6 +205,7 @@ fn open_multiband(
     };
     let raster = dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open(path)?;
     let bands = parse_bands(selector, raster.metadata.samples_per_pixel)?;
+    check_vrt_bands(&opts.input_path, &bands)?;
     let projection = resolve_projection_indices(
         &wide_schema(opts.grid, &bands, &config.quantiles),
         &opts.columns,
@@ -280,6 +281,9 @@ pub fn export_parquet(opts: &CliStreamOptions, path: &Path) -> Result<usize> {
 fn stream_raster<W: Write>(opts: &CliStreamOptions, writer: &mut W) -> Result<usize> {
     let paths = resolve_raster_sources(&opts.input_path)?;
     let mut config = opts.scan_config();
+    if opts.bands.is_none() {
+        check_vrt_bands(&opts.input_path, &config.input_bands())?;
+    }
     if opts.ground_area {
         return ground_area::stream(opts, &paths, &config, writer);
     }

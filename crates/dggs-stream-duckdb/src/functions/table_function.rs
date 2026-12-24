@@ -23,6 +23,7 @@ use dggs_stream_core::columnar::multiband::{resolve_bands, wide_schema, MultiBan
 use dggs_stream_core::columnar::{
     continuous_output_columns, ArrowDataType, ColumnArray, OutputColumn,
 };
+use dggs_stream_core::raster::mosaic::check_vrt_bands;
 
 /// User-data bound during table function query compilation
 pub struct ContinuousRasterBindData {
@@ -190,6 +191,12 @@ impl RasterTable for ContinuousTable {
                 formula
             }
         };
+        if let Some(formula) = spectral_formula {
+            if let Err(e) = check_vrt_bands(&common.file_path, &formula.bands()) {
+                bind.set_error(&e.to_string());
+                return None;
+            }
+        }
 
         let min_count = bind.get_named_double("min_count");
         let min_mean = bind.get_named_double("min_mean");
@@ -278,7 +285,9 @@ impl RasterTable for ContinuousTable {
                 &common.resolved_paths,
                 &selector,
                 common.remote_source_factory.as_ref(),
-            ) {
+            )
+            .and_then(|bands| check_vrt_bands(&common.file_path, &bands).map(|()| bands))
+            {
                 Ok(bands) => bands,
                 Err(e) => {
                     bind.set_error(&e.to_string());
