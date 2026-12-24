@@ -19,6 +19,7 @@ use std::sync::Arc;
 use tiff::decoder::{ChunkType, Decoder, DecodingResult};
 use tiff::tags::{CompressionMethod, PhotometricInterpretation, Predictor, SampleFormat, Tag};
 
+use crate::aggregator::nodata::round_to_f16;
 use crate::error::{DggsStreamError, Result};
 use crate::io::http_range::{
     is_remote_url, HttpRangeReader, ReadOverlay, RemoteHttpSource, RemoteSourceFactory,
@@ -1284,6 +1285,16 @@ std::thread_local! {
 }
 
 impl GeoTiffStreamReader {
+    /// The NoData marker of this raster's samples, `custom` taking the place of the file's
+    /// own, rounded as its samples are.
+    pub(crate) fn nodata_marker(&self, custom: Option<f64>) -> Option<f64> {
+        let nodata = custom.or(self.metadata.nodata)?;
+        Some(match self.sample_format_and_bits() {
+            Some((SampleFormat::IEEEFP, 16)) => round_to_f16(nodata),
+            _ => nodata,
+        })
+    }
+
     /// Sample format and bits per sample, if known from TIFF tags or an external source.
     pub fn sample_format_and_bits(&self) -> Option<(SampleFormat, u8)> {
         if let Some(info) = self.chunk_info.as_deref() {
@@ -1773,7 +1784,7 @@ impl GeoTiffStreamReader {
             } else {
                 self.metadata.samples_per_pixel
             },
-            nodata: self.metadata.nodata,
+            nodata: self.nodata_marker(None),
             chunk_info: self.chunk_info.clone(),
             source,
             local_identity: self.local_identity,

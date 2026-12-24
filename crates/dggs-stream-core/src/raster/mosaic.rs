@@ -16,6 +16,7 @@ use crate::error::{DggsStreamError, Result};
 use crate::io::http_range::is_remote_url;
 use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::geotransform::GeoTransform;
+use crate::raster::vrt::parse_vrt;
 
 /// Overlap resolution strategy for overlapping tiles
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,14 +41,18 @@ impl OverlapRule {
     /// - `"first"`, `"priority"`, `"painter"` -> [`OverlapRule::First`]
     /// - `"average"`, `"mean"`, `"all"`, `"multi_temporal"` -> [`OverlapRule::Average`]
     ///
-    /// Any unrecognized value defaults to [`OverlapRule::Cutline`].
-    pub fn parse(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
+    /// Any other value is an error.
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s.trim().to_lowercase().as_str() {
             "cutline" | "voronoi" | "nearest" => Self::Cutline,
             "first" | "priority" | "painter" => Self::First,
             "average" | "mean" | "all" | "multi_temporal" => Self::Average,
-            _ => Self::Cutline,
-        }
+            _ => {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "Invalid overlap_rule '{s}': expected one of cutline, first, average"
+                )))
+            }
+        })
     }
 }
 
@@ -98,49 +103,108 @@ fn collect_matching_files(dir: &Path, file_pattern: &str, results: &mut Vec<Path
     }
 }
 
-/// Parse GDAL VRT XML file and extract source file paths
+/// Resolve the path of a VRT source: a URL, a path relative to the VRT, or a path
+/// relative to the working directory.
+fn vrt_source_path(vrt_path: &Path, name: &str) -> PathBuf {
+    let direct = PathBuf::from(name);
+    if is_remote_url(name) {
+        return direct;
+    }
+    let beside = vrt_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(name);
+    if !beside.exists() && direct.exists() {
+        direct
+    } else {
+        beside
+    }
+}
+
+/// Whether the span `offset..offset + size` covers `0..len`, but for rounding errors and
+/// `slack` at its end.
+fn spans_whole(offset: f64, size: f64, len: f64, slack: f64) -> bool {
+    const EPS: f64 = 1e-3;
+    offset <= EPS && offset + size >= len - slack - EPS
+}
+
+/// Source files of a VRT mosaic. The files are scanned themselves, whole and by their own
+/// band numbers, so a VRT that shows only part of a file or renumbers its bands is refused.
 fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
     let content = fs::read_to_string(vrt_path).map_err(|e| {
-        DggsStreamError::InvalidParameter(format!("Failed to read VRT file {:?}: {}", vrt_path, e))
+        DggsStreamError::InvalidParameter(format!("Failed to read VRT file {vrt_path:?}: {e}"))
     })?;
+    let vrt = parse_vrt(&content).ok_or_else(|| {
+        DggsStreamError::InvalidParameter(format!("Malformed XML in VRT file {vrt_path:?}"))
+    })?;
+    let unsupported = |what: String| {
+        DggsStreamError::InvalidParameter(format!(
+            "Unsupported VRT {vrt_path:?}: {what}. Convert it to a GeoTIFF first, for example \
+             with gdal_translate"
+        ))
+    };
 
-    let parent_dir = vrt_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut sources = Vec::new();
-
-    let mut start_pos = 0;
-    while let Some(tag_open) = content[start_pos..].find("<SourceFilename") {
-        let tag_start = start_pos + tag_open;
-        if let Some(tag_close) = content[tag_start..].find('>') {
-            let content_start = tag_start + tag_close + 1;
-            if let Some(end_tag) = content[content_start..].find("</SourceFilename>") {
-                let filename_raw = content[content_start..content_start + end_tag].trim();
-                if is_remote_url(filename_raw) {
-                    sources.push(PathBuf::from(filename_raw));
-                } else {
-                    let full_path = parent_dir.join(filename_raw);
-                    if full_path.exists() {
-                        sources.push(full_path);
-                    } else if Path::new(filename_raw).exists() {
-                        sources.push(PathBuf::from(filename_raw));
-                    } else {
-                        sources.push(full_path);
-                    }
-                }
-                start_pos = content_start + end_tag + 17;
-                continue;
+    // The files of the first band; every other band must list the same ones.
+    let mut files: Option<Vec<PathBuf>> = None;
+    for (index, band) in vrt.bands.iter().enumerate() {
+        let number = band.number.unwrap_or(index + 1);
+        let mut band_files = Vec::with_capacity(band.sources.len());
+        for source in &band.sources {
+            let path = vrt_source_path(vrt_path, &source.file);
+            let source_band = source.band.as_deref().unwrap_or("1");
+            if source_band.parse() != Ok(number) {
+                return Err(unsupported(format!(
+                    "its band {number} reads band {source_band} of {path:?}, and selecting \
+                     or reordering bands is not supported"
+                )));
             }
+            // GDAL writes negative sizes for a window that is not set.
+            if let Some([x, y, w, h]) = source.src_rect.filter(|r| r[2] >= 0.0 && r[3] >= 0.0) {
+                let (width, height) = match source.size {
+                    Some(size) => size,
+                    None => {
+                        let metadata = GeoTiffStreamReader::open(&path)?.metadata;
+                        (f64::from(metadata.width), f64::from(metadata.height))
+                    }
+                };
+                if !(spans_whole(x, w, width, 0.0) && spans_whole(y, h, height, 0.0)) {
+                    return Err(unsupported(format!(
+                        "it reads only the window {w}x{h} at ({x}, {y}) of the {width}x{height} \
+                         pixels of {path:?}, and source windows are not supported"
+                    )));
+                }
+            }
+            if let (Some([x, y, w, h]), Some((width, height))) = (
+                source.dst_rect.filter(|r| r[2] >= 0.0 && r[3] >= 0.0),
+                vrt.size,
+            ) {
+                // The size of a mosaic is rounded, so its last source may reach half a pixel
+                // past it.
+                if !(spans_whole(-x, width, w, 0.5) && spans_whole(-y, height, h, 0.5)) {
+                    return Err(unsupported(format!(
+                        "its {width}x{height} pixels cut off part of {path:?}, and source \
+                         windows are not supported"
+                    )));
+                }
+            }
+            band_files.push(path);
         }
-        break;
+        match &files {
+            None => files = Some(band_files),
+            Some(first) if *first != band_files => {
+                return Err(unsupported(
+                    "its bands are made of different files, which is not supported".into(),
+                ));
+            }
+            Some(_) => {}
+        }
     }
 
-    if sources.is_empty() {
-        return Err(DggsStreamError::InvalidParameter(format!(
-            "No valid <SourceFilename> entries found in VRT: {:?}",
-            vrt_path
-        )));
-    }
-
-    Ok(sources)
+    files.filter(|files| !files.is_empty()).ok_or_else(|| {
+        DggsStreamError::InvalidParameter(format!(
+            "No valid <SourceFilename> entries found in VRT: {vrt_path:?}"
+        ))
+    })
 }
 
 /// Resolve input string to a sorted list of GeoTIFF file paths or remote URLs

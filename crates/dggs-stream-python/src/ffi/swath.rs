@@ -144,7 +144,7 @@ fn parse_swath_options(json: Option<&str>) -> Result<SwathOptions> {
         })?;
     }
     if let Some(orule) = text("overlap_rule")? {
-        config.overlap_rule = OverlapRule::parse(&orule);
+        config.overlap_rule = OverlapRule::parse(&orule)?;
     }
     config.quality = QualityFilter {
         qa_min: opt_f64("qa_min")?,

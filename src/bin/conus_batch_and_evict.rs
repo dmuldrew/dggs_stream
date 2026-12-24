@@ -517,7 +517,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--overlap-rule" => {
                 if i + 1 < args.len() {
-                    overlap_rule = OverlapRule::parse(&args[i + 1]);
+                    overlap_rule = OverlapRule::parse(&args[i + 1])?;
                     i += 1;
                 }
             }

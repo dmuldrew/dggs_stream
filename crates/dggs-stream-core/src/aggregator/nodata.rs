@@ -7,10 +7,9 @@
 //!
 //! - **Floating-Point Values (`f32`, `f64`)**:
 //!   NaN and infinite values are unconditionally invalid regardless of metadata.
-//!   When an optional NoData marker is present, values are compared using an epsilon
-//!   tolerance (`(val - nd).abs() < 1e-6` or exact equality `val == nd`) to account
-//!   for slight IEEE 754 precision discrepancies between metadata representations
-//!   and decoded raster buffers.
+//!   An optional NoData marker is first rounded to the raster's own type
+//!   ([`NodataCast`]), as writing it into a pixel does, and then compared exactly: a
+//!   tolerance would drop small valid values beside a marker of zero.
 //!
 //! - **Integer Values (`u8`..`u64`, `i8`..`i64`)**:
 //!   Values are discrete and exact. Validity is evaluated strictly in native integer
@@ -62,6 +61,26 @@ impl NodataCast for f64 {
     #[inline(always)]
     fn from_nodata_f64(nodata: Option<f64>) -> Option<Self> {
         nodata
+    }
+}
+
+/// `value` rounded to half precision (ties to even), as storing it in a `float16` raster does.
+/// Those samples are widened to `f32` before kernels see them, so their marker needs the same.
+pub(crate) fn round_to_f16(value: f64) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    // Ten fraction bits below the leading one, and subnormals below 2^-14.
+    let mut exponent = -14;
+    while exponent < 16 && value.abs() >= 2.0_f64.powi(exponent + 1) {
+        exponent += 1;
+    }
+    let step = 2.0_f64.powi(exponent - 10);
+    let rounded = (value / step).round_ties_even() * step;
+    if rounded.abs() >= 65_536.0 {
+        f64::INFINITY.copysign(value)
+    } else {
+        rounded
     }
 }
 
@@ -143,8 +162,8 @@ impl NativeNoData for f32 {
     #[inline(always)]
     fn is_valid_pixel(self, marker: Option<Self>) -> bool {
         match marker {
-            Some(nd) if nd.is_finite() => self.is_finite() & ((self - nd).abs() >= 1e-6),
-            _ => self.is_finite(),
+            Some(nd) => self.is_finite() & (self != nd),
+            None => self.is_finite(),
         }
     }
 
@@ -156,7 +175,7 @@ impl NativeNoData for f32 {
         match marker {
             Some(nd) => {
                 let len = slice.len();
-                let is_nd = |v: f32| !v.is_finite() || v == nd || (v - nd).abs() < 1e-6;
+                let is_nd = |v: f32| !v.is_finite() || v == nd;
                 if !is_nd(slice[0]) || !is_nd(slice[len / 2]) || !is_nd(slice[len - 1]) {
                     return false;
                 }
@@ -198,8 +217,8 @@ impl NativeNoData for f64 {
     #[inline(always)]
     fn is_valid_pixel(self, marker: Option<Self>) -> bool {
         match marker {
-            Some(nd) if nd.is_finite() => self.is_finite() & ((self - nd).abs() >= 1e-6),
-            _ => self.is_finite(),
+            Some(nd) => self.is_finite() & (self != nd),
+            None => self.is_finite(),
         }
     }
 
@@ -211,7 +230,7 @@ impl NativeNoData for f64 {
         match marker {
             Some(nd) => {
                 let len = slice.len();
-                let is_nd = |v: f64| !v.is_finite() || v == nd || (v - nd).abs() < 1e-6;
+                let is_nd = |v: f64| !v.is_finite() || v == nd;
                 if !is_nd(slice[0]) || !is_nd(slice[len / 2]) || !is_nd(slice[len - 1]) {
                     return false;
                 }
@@ -297,7 +316,7 @@ where
             let s_mid = to_f64(slice[mid]);
             let s_last = to_f64(slice[last]);
 
-            let is_nd = |v: f64| !v.is_finite() || (v - nd).abs() < 1e-6;
+            let is_nd = |v: f64| !v.is_finite() || v == nd;
             if !is_nd(s0) || !is_nd(s_mid) || !is_nd(s_last) {
                 return false;
             }
@@ -430,6 +449,27 @@ mod tests {
     }
 
     #[test]
+    fn half_precision_rounding_matches_numpy() {
+        // From NumPy's `np.float16(x)`.
+        for (value, expected) in [
+            (0.001, 0.001_000_404_357_910_156_2),
+            (-9999.0, -10_000.0),
+            (0.1, 0.099_975_585_937_5),
+            (65_504.0, 65_504.0),
+            (65_519.0, 65_504.0),
+            (65_520.0, f64::INFINITY),
+            (-1e20, f64::NEG_INFINITY),
+            (6e-8, 2.0_f64.powi(-24)),
+            (2.0_f64.powi(-25), 0.0),
+            (2049.0, 2048.0),
+            (2051.0, 2052.0),
+        ] {
+            assert_eq!(round_to_f16(value), expected, "{value}");
+        }
+        assert!(round_to_f16(f64::NAN).is_nan());
+    }
+
+    #[test]
     fn test_is_decoding_result_all_nodata() {
         let dr_u8 = DecodingResult::U8(vec![255, 255, 255]);
         assert!(is_decoding_result_all_nodata(&dr_u8, Some(255.0)));
@@ -465,13 +505,24 @@ mod tests {
     }
 
     #[test]
-    fn test_pixel_validity_floats_epsilon_and_nonfinite() {
+    fn test_pixel_validity_floats_exact_and_nonfinite() {
         let rule = PixelValidity::new(Some(-9999.0f32));
         assert!(!rule.is_valid(f32::NAN));
         assert!(!rule.is_valid(f32::INFINITY));
         assert!(!rule.is_valid(f32::NEG_INFINITY));
         assert!(!rule.is_valid(-9999.0f32));
-        assert!(!rule.is_valid(-9999.0000001f32));
+        // The marker is rounded to the raster's precision, not compared loosely.
+        let rounded = PixelValidity::new(f32::from_nodata_f64(Some(-9_999.000_000_1)));
+        assert!(!rounded.is_valid(-9999.0f32));
+        for v in [1e-7f32, -1e-7, f32::MIN_POSITIVE] {
+            let zero = PixelValidity::new(Some(0.0f32));
+            assert!(zero.is_valid(v) && !zero.is_valid(-0.0));
+            assert!(!zero.is_slice_all_nodata(&[v; 40]));
+            let zero = PixelValidity::new(Some(0.0f64));
+            assert!(zero.is_valid(f64::from(v)) && !zero.is_valid(-0.0));
+            assert!(!zero.is_slice_all_nodata(&[f64::from(v); 40]));
+            assert!(!is_chunk_all_nodata(&[v; 40], Some(0.0), f64::from));
+        }
         assert!(rule.is_valid(0.0f32));
         assert!(rule.is_valid(42.5f32));
 

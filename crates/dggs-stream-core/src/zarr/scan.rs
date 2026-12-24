@@ -18,8 +18,8 @@ use zarrs::array::{
 };
 
 use super::codecs::{
-    c_order_strides, fill_decoding_result, pack_native_contiguous_into_decoding_result,
-    pack_native_elements_into_decoding_result, raw_native_fill_bytes, ScalarType,
+    c_order_strides, pack_native_contiguous_into_decoding_result,
+    pack_native_elements_into_decoding_result, unify_markers, ExtraMarkers,
 };
 use super::metadata::{AxisLayout, TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
 use super::store::ZarrStore;
@@ -455,22 +455,12 @@ impl ZarrSliceBackend {
         }
         coords
     }
-
-    fn fill_missing_bytes(&self) -> Vec<u8> {
-        let fv = self.cube.array.fill_value.or(self.cube.nodata).unwrap_or(
-            match self.cube.array.scalar {
-                ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => f64::NAN,
-                _ => 0.0,
-            },
-        );
-        raw_native_fill_bytes(self.cube.array.scalar, Some(fv))
-    }
 }
 
-impl ExternalChunkSource for ZarrSliceBackend {
-    fn read_chunk(
+impl ZarrSliceBackend {
+    /// The stored samples of a window, before missing-value markers are unified.
+    fn read_window(
         &self,
-        _chunk_index: u32,
         bounds: RasterChunk,
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
@@ -491,12 +481,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
         let img_h = self.cube.height as usize;
 
         if h == 0 || w == 0 {
-            return Ok(fill_decoding_result(
-                0,
-                arr.scalar,
-                arr.fill_value.or(self.cube.nodata),
-                target_buffer,
-            ));
+            return Ok(self.cube.absent_samples(0, target_buffer));
         }
 
         let z_y_first = if self.cube.flip_y {
@@ -516,12 +501,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
         if yc_min == yc_max {
             let coords = self.coords_for(t_chunk, yc_min, xc);
             let Some((chunk_bytes, chunk_shape)) = self.cache.get_chunk(&coords)? else {
-                return Ok(fill_decoding_result(
-                    total,
-                    arr.scalar,
-                    arr.fill_value.or(self.cube.nodata),
-                    target_buffer,
-                ));
+                return Ok(self.cube.absent_samples(total, target_buffer));
             };
             let strides = c_order_strides(&chunk_shape);
             let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
@@ -562,7 +542,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
         // boundaries): stitch its rows in order, each from its own chunk.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
-        let fill_bytes = self.fill_missing_bytes();
+        let fill_bytes = self.cube.absent_bytes();
         let mut raw_window = vec![0u8; total * bw];
         let mut prepared: Vec<Option<PreparedStitchChunk>> = Vec::new();
         for yc in yc_min..=yc_max {
@@ -609,6 +589,19 @@ impl ExternalChunkSource for ZarrSliceBackend {
             target_buffer,
         ))
     }
+}
+
+impl ExternalChunkSource for ZarrSliceBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let mut data = self.read_window(bounds, target_buffer)?;
+        unify_markers(&mut data, &self.cube.extra_nodata, self.cube.nodata);
+        Ok(data)
+    }
 
     fn sample_format(&self) -> SampleFormat {
         self.cube.array.scalar.sample_format()
@@ -634,10 +627,10 @@ struct ZarrTimeChunkBackend {
     t_len: usize,
 }
 
-impl ExternalChunkSource for ZarrTimeChunkBackend {
-    fn read_chunk(
+impl ZarrTimeChunkBackend {
+    /// The stored samples of a window, before missing-value markers are unified.
+    fn read_window(
         &self,
-        _chunk_index: u32,
         bounds: RasterChunk,
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
@@ -654,12 +647,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         let img_h = self.cube.height as usize;
         let total = w * h * self.t_len;
         if total == 0 {
-            return Ok(fill_decoding_result(
-                0,
-                arr.scalar,
-                arr.fill_value.or(self.cube.nodata),
-                target_buffer,
-            ));
+            return Ok(self.cube.absent_samples(0, target_buffer));
         }
 
         let z_y_first = if self.cube.flip_y {
@@ -694,12 +682,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             let Some((chunk_bytes, chunk_shape)) =
                 self.cache.get_chunk(&make_coords(yc_min, t_chunk))?
             else {
-                return Ok(fill_decoding_result(
-                    total,
-                    arr.scalar,
-                    arr.fill_value.or(self.cube.nodata),
-                    target_buffer,
-                ));
+                return Ok(self.cube.absent_samples(total, target_buffer));
             };
             // The window is one run of the chunk when north-up rows of full chunk width hold
             // each pixel's steps together: one step, or time as the innermost axis. Checks
@@ -728,7 +711,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         // step's row of the window at a time.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
-        let fill_bytes = raw_native_fill_bytes(arr.scalar, arr.fill_value.or(self.cube.nodata));
+        let fill_bytes = self.cube.absent_bytes();
         let prep = |yc: usize, tc: usize| -> Result<Option<PreparedStitchChunk>> {
             Ok(self
                 .cache
@@ -809,6 +792,19 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
             arr.scalar,
             target_buffer,
         ))
+    }
+}
+
+impl ExternalChunkSource for ZarrTimeChunkBackend {
+    fn read_chunk(
+        &self,
+        _chunk_index: u32,
+        bounds: RasterChunk,
+        target_buffer: Option<DecodingResult>,
+    ) -> Result<DecodingResult> {
+        let mut data = self.read_window(bounds, target_buffer)?;
+        unify_markers(&mut data, &self.cube.extra_nodata, self.cube.nodata);
+        Ok(data)
     }
 
     fn sample_format(&self) -> SampleFormat {
@@ -1261,7 +1257,11 @@ impl ZarrBatchReader {
         step_by_step: bool,
     ) -> Result<Self> {
         if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
-            cube.nodata = config.raster.custom_nodata;
+            cube.nodata = config
+                .raster
+                .custom_nodata
+                .map(|v| cube.array.scalar.round(v));
+            cube.extra_nodata = ExtraMarkers::default();
         }
         let cube = Arc::new(cube);
         let counter = Arc::new(ZarrChunkCounter::new());
@@ -3405,6 +3405,140 @@ mod tests {
     }
 
     #[test]
+    fn every_missing_value_marker_and_unsigned_sample_is_decoded() {
+        let times = [0.0, 1.0];
+        let lats: Vec<f64> = (0..8).map(|i| 50.0 - 0.1 * f64::from(i)).collect();
+        let lons: Vec<f64> = (0..8).map(|i| 10.0 + 0.1 * f64::from(i)).collect();
+        let mut data = vec![5.0f32; 128];
+        for (i, v) in data.iter_mut().enumerate() {
+            match i % 4 {
+                0 => *v = -999.0,
+                1 => *v = -9999.0,
+                _ => {}
+            }
+        }
+        let dir = TempDir::new().unwrap();
+        let chunks = [2, 4, 4];
+        build_v2_cube(
+            dir.path(),
+            &times,
+            &lats,
+            &lons,
+            chunks,
+            &data,
+            Some(-9999.0),
+            None,
+        );
+        let file = dir.path().join("t2m/.zattrs");
+        let mut attrs: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        attrs["missing_value"] = serde_json::json!(-999.0);
+        fs::write(&file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+        // Total valid samples and the means seen, in both traversals.
+        let check = |expected_mean: f64, expected_count: f64| {
+            for traversal in [ZarrTraversal::TimeMajor, ZarrTraversal::SpaceMajor] {
+                let mut raster = MultiResolutionConfig::single(4);
+                raster.transfer = TransferMode::AssignCenters;
+                let cfg = ZarrScanConfig {
+                    raster,
+                    traversal,
+                    kind: KindSpec::Continuous,
+                    ..Default::default()
+                };
+                let (mut count, mut rows) = (0.0, 0);
+                for batch in
+                    scan_zarr(dir.path().to_str().unwrap(), &ZarrOpenOptions::new(), &cfg).unwrap()
+                {
+                    let batch = batch.unwrap();
+                    for name in ["mean", "count"] {
+                        let Some(ColumnArray::Float64 { values, .. }) = batch.column_by_name(name)
+                        else {
+                            panic!("no {name}")
+                        };
+                        if name == "count" {
+                            count += values.iter().sum::<f64>();
+                        } else {
+                            rows += values.len();
+                            assert!(
+                                values.iter().all(|&v| v == expected_mean),
+                                "{traversal:?}: {values:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(rows > 0);
+                assert_eq!(count, expected_count, "{traversal:?}");
+            }
+        };
+        check(5.0, 64.0);
+
+        // The same cube as netCDF-style unsigned bytes: 200 is stored as -56, and the
+        // fill of 255 as -1.
+        let zarray = dir.path().join("t2m/.zarray");
+        let mut array: serde_json::Value =
+            serde_json::from_slice(&fs::read(&zarray).unwrap()).unwrap();
+        array["dtype"] = serde_json::json!("|i1");
+        array["fill_value"] = serde_json::json!(-1);
+        fs::write(&zarray, serde_json::to_vec(&array).unwrap()).unwrap();
+        attrs["_Unsigned"] = serde_json::json!("true");
+        attrs["missing_value"] = serde_json::json!(-1);
+        fs::write(&file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+        for y in 0..2 {
+            for x in 0..2 {
+                let raw: Vec<u8> = (0..32)
+                    .map(|i| if i % 2 == 0 { 255 } else { 200 })
+                    .collect();
+                let path = dir.path().join(format!("t2m/0.{y}.{x}"));
+                fs::write(path, zlib_compress(&raw)).unwrap();
+            }
+        }
+        check(200.0, 64.0);
+
+        let mut store = |dtype: &str, fill: serde_json::Value, unsigned: bool, pair: [&[u8]; 2]| {
+            array["dtype"] = serde_json::json!(dtype);
+            array["fill_value"] = fill.clone();
+            fs::write(&zarray, serde_json::to_vec(&array).unwrap()).unwrap();
+            attrs["_Unsigned"] = serde_json::json!(unsigned.to_string());
+            attrs["missing_value"] = fill;
+            fs::write(&file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+            for y in 0..2 {
+                for x in 0..2 {
+                    let path = dir.path().join(format!("t2m/0.{y}.{x}"));
+                    fs::write(path, zlib_compress(&pair.concat().repeat(16))).unwrap();
+                }
+            }
+        };
+        // 64-bit markers that `f64` cannot represent, also as the value of an absent chunk.
+        let minus_one = (-1i64).to_le_bytes();
+        let five = 5i64.to_le_bytes();
+        for (dtype, fill, unsigned, bytes) in [
+            ("<i8", serde_json::json!(-1), true, minus_one),
+            ("<u8", serde_json::json!(u64::MAX), true, minus_one),
+            (
+                "<i8",
+                serde_json::json!(i64::MAX),
+                false,
+                i64::MAX.to_le_bytes(),
+            ),
+        ] {
+            store(dtype, fill, unsigned, [&bytes, &five]);
+            check(5.0, 64.0);
+            fs::remove_file(dir.path().join("t2m/0.0.0")).unwrap();
+            check(5.0, 48.0);
+        }
+        // Half floats store 0.001 as 0.0010004.
+        store(
+            "<f2",
+            serde_json::json!(0.001),
+            false,
+            [&0x1419u16.to_le_bytes(), &0x4500u16.to_le_bytes()],
+        );
+        check(5.0, 64.0);
+        fs::remove_file(dir.path().join("t2m/0.0.0")).unwrap();
+        check(5.0, 48.0);
+    }
+
+    #[test]
     fn north_up_slice_respects_time_row_and_padded_width() {
         let data: Vec<f32> = (0..24).map(|v| v as f32).collect();
         // The second layout pads each row and must use the strided path.
@@ -4534,6 +4668,11 @@ mod tests {
         let cube = ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &opts).unwrap();
         assert_eq!(cube.nodata, Some(-9999.));
         assert_eq!(cube.array.fill_value, Some(0.));
+        // xarray writes the `_FillValue` of a v3 float array as base64.
+        doc["attributes"]["_FillValue"] = serde_json::json!("AAAAAICHw8A=");
+        fs::write(&meta_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let cube = ZarrCubeMetadata::open(dir.path().to_str().unwrap(), &opts).unwrap();
+        assert_eq!(cube.nodata, Some(-9999.));
         cfg.raster.decode_budget_bytes = cube.array.chunk_raw_byte_len() * 2;
         assert_eq!(default_cache_cap(&cfg.raster, &cube.array), 2);
     }

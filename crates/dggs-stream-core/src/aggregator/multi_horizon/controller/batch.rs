@@ -180,12 +180,7 @@ impl<K: HorizonStreamKernel> MultiHorizonStreamer<K> {
                 emit_nodata: *emit_nodata,
                 histogram_bins: histogram_bins.as_deref(),
             };
-            kernel.process_window(
-                &window,
-                *samples,
-                nodata.or(tile.reader.metadata.nodata),
-                maps,
-            );
+            kernel.process_window(&window, *samples, tile.reader.nodata_marker(*nodata), maps);
             active.fetch_sub(1, Ordering::Relaxed);
             if let (Some(profile), Some(timer)) = (run_profile, timer) {
                 use crate::run_profile::{Counter, Phase};

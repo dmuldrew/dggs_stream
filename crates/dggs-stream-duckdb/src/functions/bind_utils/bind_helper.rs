@@ -410,12 +410,18 @@ impl BindHelper {
         }
     }
 
-    /// Parse mosaic overlap rule (`cutline`, `replace`, `highest_resolution`)
-    pub fn parse_overlap_rule(&self) -> OverlapRule {
-        if let Some(s) = self.get_named_string("overlap_rule") {
-            OverlapRule::parse(&s)
-        } else {
-            OverlapRule::default()
+    /// Parse the mosaic overlap rule (`cutline`, `first`, `average`); report unknown names
+    /// as binding errors.
+    pub fn parse_overlap_rule(&self) -> Option<OverlapRule> {
+        match self.get_named_string("overlap_rule") {
+            Some(s) => match OverlapRule::parse(&s) {
+                Ok(rule) => Some(rule),
+                Err(error) => {
+                    self.set_error(&error.to_string());
+                    None
+                }
+            },
+            None => Some(OverlapRule::default()),
         }
     }
 
@@ -645,7 +651,7 @@ impl BindHelper {
             }
         }
         let compaction_tolerance = compaction_tolerance.unwrap_or(0.0);
-        let overlap_rule = self.parse_overlap_rule();
+        let overlap_rule = self.parse_overlap_rule()?;
         let emit_geom = self
             .get_named_bool("geom")
             .unwrap_or_else(crate::ffi::is_geometry_available);

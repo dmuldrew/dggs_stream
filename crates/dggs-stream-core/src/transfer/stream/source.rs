@@ -328,7 +328,7 @@ impl TransferBlocks {
                 prefetch_chunks: self.prefetch_chunks,
                 profile: self.profile.as_ref(),
                 skip_all_nodata: supports_native_tiled_window(tile, self.bands.len())
-                    .then(|| self.selection.nodata.or(tile.reader.metadata.nodata)),
+                    .then(|| tile.reader.nodata_marker(self.selection.nodata)),
             },
         );
     }

@@ -8,6 +8,7 @@ use zarrs::array::data_type::{
 };
 use zarrs::array::DataType;
 
+use crate::aggregator::nodata::{round_to_f16, NativeNoData, NodataCast};
 use crate::error::{DggsStreamError, Result};
 
 /// Scalar element types supported by the DGGS Zarr streaming engine.
@@ -58,6 +59,68 @@ impl ScalarType {
             Err(DggsStreamError::InvalidParameter(format!(
                 "Unsupported Zarr data type '{dt}'"
             )))
+        }
+    }
+
+    /// The same-width integer type with the requested signedness, for the netCDF
+    /// `_Unsigned` convention. Other types are returned unchanged.
+    pub(crate) fn with_signedness(self, unsigned: bool) -> Self {
+        match (self, unsigned) {
+            (Self::I8, true) => Self::U8,
+            (Self::I16, true) => Self::U16,
+            (Self::I32, true) => Self::U32,
+            (Self::I64, true) => Self::U64,
+            (Self::U8, false) => Self::I8,
+            (Self::U16, false) => Self::I16,
+            (Self::U32, false) => Self::I32,
+            (Self::U64, false) => Self::I64,
+            (other, _) => other,
+        }
+    }
+
+    /// `value`, written for the other signedness of this integer type, as the value
+    /// with the same bits: an unsigned byte's fill of `-1` is `255`.
+    pub(crate) fn reinterpret(self, value: f64) -> f64 {
+        let modulus = 2.0_f64.powi(8 * self.byte_width() as i32);
+        match self.sample_format() {
+            SampleFormat::Uint if value < 0.0 && value >= -modulus / 2.0 => value + modulus,
+            SampleFormat::Int if value >= modulus / 2.0 && value < modulus => value - modulus,
+            _ => value,
+        }
+    }
+
+    /// `value` as a floating-point sample of this type stores it.
+    pub(crate) fn round(self, value: f64) -> f64 {
+        match self {
+            Self::F16 => round_to_f16(value),
+            _ => value,
+        }
+    }
+
+    /// The value of a 64-bit integer sample with these bits, or `None` if `f64` cannot
+    /// represent it exactly.
+    pub(crate) fn exact_f64(self, bits: u64) -> Option<f64> {
+        let value = match self {
+            Self::U64 => bits as f64,
+            Self::I64 => bits as i64 as f64,
+            _ => return None,
+        };
+        let back = match self {
+            Self::U64 => u64::from_nodata_f64(Some(value)),
+            _ => i64::from_nodata_f64(Some(value)).map(|v| v as u64),
+        };
+        (back == Some(bits)).then_some(value)
+    }
+
+    /// Whether a sample of this type can equal `value`, so it can mark missing data.
+    pub(crate) fn holds(self, value: f64) -> bool {
+        let modulus = 2.0_f64.powi(8 * self.byte_width() as i32);
+        match self.sample_format() {
+            SampleFormat::Uint => value.fract() == 0.0 && value >= 0.0 && value < modulus,
+            SampleFormat::Int => {
+                value.fract() == 0.0 && value >= -modulus / 2.0 && value < modulus / 2.0
+            }
+            _ => true,
         }
     }
 
@@ -296,6 +359,95 @@ pub(crate) fn fill_decoding_result(
     }
 }
 
+/// Missing-value markers of a variable besides its `nodata`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ExtraMarkers {
+    pub values: Vec<f64>,
+    /// Bits of 64-bit integer markers that `f64` cannot represent, such as the largest `u64`.
+    pub wide: Vec<u64>,
+    /// `nodata` only stands in for `wide` markers and does not itself mark missing samples.
+    pub stand_in: bool,
+    /// The one of the `wide` markers that absent chunks hold.
+    pub wide_fill: Option<u64>,
+}
+
+impl ExtraMarkers {
+    /// The largest value of a 64-bit integer type that `f64` represents.
+    pub(crate) fn stand_in_value(scalar: ScalarType) -> f64 {
+        match scalar {
+            ScalarType::I64 => 2.0_f64.powi(63) - 1024.0,
+            _ => 2.0_f64.powi(64) - 2048.0,
+        }
+    }
+
+    /// Replace `wide` markers by `nodata`. A valid sample equal to a stand-in moves to a
+    /// neighbor that is the same number once aggregated as `f64`.
+    fn unify_wide(&self, v: &mut u64, nodata: u64) {
+        if self.wide.contains(v) {
+            *v = nodata;
+        } else if self.stand_in && *v == nodata {
+            while *v == nodata || self.wide.contains(v) {
+                *v += 1;
+            }
+        }
+    }
+}
+
+/// Replace every sample equal to one of `extra` by `nodata`, so a variable with several
+/// missing-value markers reaches the kernels with one.
+pub(crate) fn unify_markers(data: &mut DecodingResult, extra: &ExtraMarkers, nodata: Option<f64>) {
+    fn replace<T: NodataCast + NativeNoData>(data: &mut [T], markers: &[f64], nodata: Option<f64>) {
+        let Some(nodata) = T::from_nodata_f64(nodata) else {
+            return;
+        };
+        for &marker in markers {
+            let marker = T::from_nodata_f64(Some(marker));
+            if marker.is_some() {
+                for v in data.iter_mut().filter(|v| !v.is_valid_pixel(marker)) {
+                    *v = nodata;
+                }
+            }
+        }
+    }
+    if !extra.wide.is_empty() {
+        match data {
+            DecodingResult::U64(v) => {
+                if let Some(nodata) = u64::from_nodata_f64(nodata) {
+                    v.iter_mut().for_each(|v| extra.unify_wide(v, nodata));
+                }
+            }
+            DecodingResult::I64(v) => {
+                if let Some(nodata) = i64::from_nodata_f64(nodata) {
+                    for v in v {
+                        let mut bits = *v as u64;
+                        extra.unify_wide(&mut bits, nodata as u64);
+                        *v = bits as i64;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let markers = extra.values.as_slice();
+    if markers.is_empty() {
+        return;
+    }
+    match data {
+        DecodingResult::U8(v) => replace(v, markers, nodata),
+        DecodingResult::U16(v) => replace(v, markers, nodata),
+        DecodingResult::U32(v) => replace(v, markers, nodata),
+        DecodingResult::U64(v) => replace(v, markers, nodata),
+        DecodingResult::I8(v) => replace(v, markers, nodata),
+        DecodingResult::I16(v) => replace(v, markers, nodata),
+        DecodingResult::I32(v) => replace(v, markers, nodata),
+        DecodingResult::I64(v) => replace(v, markers, nodata),
+        DecodingResult::F32(v) => replace(v, markers, nodata),
+        DecodingResult::F64(v) => replace(v, markers, nodata),
+        // `pack_native_with` widens half floats, so no reader produces them.
+        DecodingResult::F16(_) => {}
+    }
+}
+
 /// Native-endian raw Zarr element byte representation for `fill_value` (or `0` / `NaN`).
 pub(crate) fn raw_native_fill_bytes(scalar: ScalarType, fill_value: Option<f64>) -> Vec<u8> {
     match scalar {
@@ -306,7 +458,7 @@ pub(crate) fn raw_native_fill_bytes(scalar: ScalarType, fill_value: Option<f64>)
         ScalarType::U32 => fill_value.map_or(0, |v| v as u32).to_ne_bytes().to_vec(),
         ScalarType::I32 => fill_value.map_or(0, |v| v as i32).to_ne_bytes().to_vec(),
         ScalarType::F16 => {
-            let bits = f32_to_f16_bits(fill_value.map_or(f32::NAN, |v| v as f32));
+            let bits = f32_to_f16_bits(fill_value.map_or(f32::NAN, |v| round_to_f16(v) as f32));
             bits.to_ne_bytes().to_vec()
         }
         ScalarType::F32 => fill_value
@@ -340,6 +492,37 @@ mod tests {
     use zarrs::metadata_ext::codec::transpose::TransposeOrder;
     use zarrs::metadata_ext::codec::zlib::ZlibCompressionLevel;
     use zarrs::storage::store::MemoryStore;
+
+    #[test]
+    fn wide_markers_leave_adjacent_values_valid() {
+        let max = u64::MAX;
+        let stand_in = ExtraMarkers::stand_in_value(ScalarType::U64);
+        let extra = ExtraMarkers {
+            wide: vec![max],
+            stand_in: true,
+            ..Default::default()
+        };
+        let mut data = DecodingResult::U64(vec![max, max - 1, stand_in as u64, 5]);
+        unify_markers(&mut data, &extra, Some(stand_in));
+        let DecodingResult::U64(got) = data else {
+            panic!()
+        };
+        // The marker takes the stand-in; a valid sample there keeps its value as `f64`.
+        assert_eq!(got, [stand_in as u64, max - 1, stand_in as u64 + 1, 5]);
+        assert_eq!(got[2] as f64, stand_in);
+
+        let min = i64::MIN + 1;
+        let extra = ExtraMarkers {
+            wide: vec![min as u64],
+            ..Default::default()
+        };
+        let mut data = DecodingResult::I64(vec![min, i64::MIN, 0, 7]);
+        unify_markers(&mut data, &extra, Some(0.0));
+        let DecodingResult::I64(got) = data else {
+            panic!()
+        };
+        assert_eq!(got, [0, i64::MIN, 0, 7]);
+    }
 
     #[test]
     fn zarrs_decodes_blosc_gzip_zlib_bz2_crc32c_filters_endian_and_fortran() {
