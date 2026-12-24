@@ -1,4 +1,7 @@
-"""Pytest coverage for Zarr v2/v3, Kerchunk v1, rotated-pole CRS, and temporal folding."""
+"""Zarr v2 scans, temporal folding and pyramids through the Python API.
+
+Zarr v3, Kerchunk and rotated-pole stores are tested in Rust (`dggs-stream-core`).
+"""
 
 from __future__ import annotations
 

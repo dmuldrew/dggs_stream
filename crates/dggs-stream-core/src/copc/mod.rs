@@ -1174,6 +1174,57 @@ mod tests {
     }
 
     #[test]
+    fn canopy_height_is_null_without_both_ground_and_canopy() {
+        // Three places 10 km apart, from north to south: ground only, canopy only, both.
+        let point = |place: f64, class, z| TestPoint {
+            y: 4_250_000.0 - 10_000.0 * place,
+            class,
+            z,
+            ..sample_forest_nodes()[0].points[0].clone()
+        };
+        let points = [
+            point(0.0, 2, 100.0),
+            point(1.0, 5, 130.0),
+            point(2.0, 2, 200.0),
+            point(2.0, 5, 212.0),
+        ];
+        let bytes = build_plain_las_or_laz(&points, false, true);
+        let mut cfg = CopcScanConfig::new(GridKind::H3, vec![9]);
+        cfg.mode = CopcScanMode::CanopyHeight(CanopyConfig {
+            canopy_classes: Some(vec![5]),
+            ..Default::default()
+        });
+        let mut reader = scan_copc_source(CopcByteSource::from_bytes(bytes), cfg, None).unwrap();
+        let mut rows = Vec::new();
+        while let Some(batch) = reader.next_batch().unwrap() {
+            let column = |name| match batch.column_by_name(name).unwrap() {
+                ColumnArray::Float64 { values, validity } => (0..values.len())
+                    .map(|i| {
+                        let valid = validity.as_ref().is_none_or(|v| v[i]);
+                        valid.then_some(values[i])
+                    })
+                    .collect::<Vec<_>>(),
+                other => panic!("{name} is {other:?}"),
+            };
+            let (ground, top, height) = (
+                column("ground_mean"),
+                column("canopy_top"),
+                column("canopy_height"),
+            );
+            rows.extend((0..height.len()).map(|i| (ground[i], top[i], height[i])));
+        }
+        rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            rows,
+            [
+                (None, Some(130.0), None),
+                (Some(100.0), None, None),
+                (Some(200.0), Some(212.0), Some(12.0)),
+            ]
+        );
+    }
+
+    #[test]
     fn skips_unneeded_hierarchy_pages() {
         let nodes = sample_forest_nodes();
         let bytes = build_test_copc(&nodes[..2], true, UTM10_COMPD_WKT);

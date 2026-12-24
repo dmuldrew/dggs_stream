@@ -5,7 +5,6 @@
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::helpers;
@@ -19,16 +18,6 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use tempfile::TempDir;
 
 use helpers::create_constant_f32_geotiff as create_test_geotiff;
-
-fn is_valid_tiff(path: &Path) -> bool {
-    if let Ok(mut f) = File::open(path) {
-        let mut magic = [0u8; 4];
-        if f.read_exact(&mut magic).is_ok() {
-            return (magic == [0x49, 0x49, 0x2A, 0x00]) || (magic == [0x4D, 0x4D, 0x00, 0x2A]);
-        }
-    }
-    false
-}
 
 #[test]
 fn test_conus_batch_and_evict_pipeline_simulation() {
@@ -49,12 +38,6 @@ fn test_conus_batch_and_evict_pipeline_simulation() {
     create_test_geotiff(&tile_01, 32, 32, -119.94, 38.00, 0.002, 0.35);
     create_test_geotiff(&tile_10, 32, 32, -120.00, 37.94, 0.002, 0.45);
     create_test_geotiff(&tile_11, 32, 32, -119.94, 37.94, 0.002, 0.55);
-
-    // Verify all tiles pass TIFF magic validation
-    assert!(is_valid_tiff(&tile_00));
-    assert!(is_valid_tiff(&tile_01));
-    assert!(is_valid_tiff(&tile_10));
-    assert!(is_valid_tiff(&tile_11));
 
     let pattern = format!("{}/tile_*.tif", raw_staging_dir.display());
     let tile_paths = resolve_raster_sources(&pattern).expect("resolve sources");
@@ -127,60 +110,4 @@ fn test_conus_batch_and_evict_pipeline_simulation() {
         &pmtiles_bytes, b"PMTiles",
         "PMTiles archive must start with PMTiles magic bytes"
     );
-
-    // 6. Test Eviction of raw GeoTIFF files
-    assert!(raw_staging_dir.exists());
-    fs::remove_dir_all(&raw_staging_dir).expect("purge raw staging dir");
-    assert!(
-        !raw_staging_dir.exists(),
-        "Raw staging directory must be purged"
-    );
-
-    // Outputs must still exist intact after raw eviction
-    assert!(
-        out_parquet.exists(),
-        "Parquet output must persist after eviction"
-    );
-    assert!(
-        out_pmtiles.exists(),
-        "PMTiles output must persist after eviction"
-    );
-}
-
-#[test]
-fn test_tiff_magic_validation_edge_cases() {
-    let temp_dir = TempDir::new().unwrap();
-
-    // 1. Valid Little-Endian TIFF (II*\0)
-    let valid_le = temp_dir.path().join("valid_le.tif");
-    fs::write(&valid_le, [0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]).unwrap();
-    assert!(is_valid_tiff(&valid_le));
-
-    // 2. Valid Big-Endian TIFF (MM\0*)
-    let valid_be = temp_dir.path().join("valid_be.tif");
-    fs::write(&valid_be, [0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08]).unwrap();
-    assert!(is_valid_tiff(&valid_be));
-
-    // 3. ArcGIS Server JSON error payload disguised as TIFF
-    let json_err = temp_dir.path().join("error.json");
-    fs::write(
-        &json_err,
-        b"{\"error\":{\"code\":500,\"message\":\"Internal server error\"}}",
-    )
-    .unwrap();
-    assert!(!is_valid_tiff(&json_err));
-
-    // 4. HTML error page
-    let html_err = temp_dir.path().join("error.html");
-    fs::write(
-        &html_err,
-        b"<html><head><title>504 Gateway Timeout</title></head></html>",
-    )
-    .unwrap();
-    assert!(!is_valid_tiff(&html_err));
-
-    // 5. Truncated 2-byte file
-    let truncated = temp_dir.path().join("truncated.tif");
-    fs::write(&truncated, [0x49, 0x49]).unwrap();
-    assert!(!is_valid_tiff(&truncated));
 }

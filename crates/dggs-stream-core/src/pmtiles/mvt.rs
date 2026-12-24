@@ -1177,6 +1177,36 @@ mod tests {
     }
 
     #[test]
+    fn polar_cap_crosses_the_seam_between_its_two_vertices() {
+        // The edge from 110 E to 160 W meets the seam 70 of its 90 degrees along.
+        let cross_y = 82.0 + 2.0 * 70.0 / 90.0;
+        let expected = [
+            (-180.0, cross_y),
+            (-160.0, 84.0),
+            (-70.0, 86.0),
+            (20.0, 80.0),
+            (110.0, 82.0),
+            (180.0, cross_y),
+            (180.0, 90.0),
+            (-180.0, 90.0),
+        ];
+        let mut xs = [20.0, 110.0, -160.0, -70.0];
+        let mut ys = [80.0, 82.0, 84.0, 86.0];
+        for _winding in 0..2 {
+            let (points, len) = polar_cap(&xs, &ys, -180.0, 360.0, 90.0);
+            assert_eq!(len, expected.len());
+            for (got, want) in points.iter().zip(expected) {
+                assert!(
+                    (got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9,
+                    "{got:?} instead of {want:?}"
+                );
+            }
+            xs.reverse();
+            ys.reverse();
+        }
+    }
+
+    #[test]
     fn hex_value_handles_zero_and_max_indices() {
         assert_eq!(MvtValue::from_hex_u64(0), MvtValue::String("0".into()));
         assert_eq!(

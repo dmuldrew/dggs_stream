@@ -1,14 +1,11 @@
 //! What goes on the wire: S3 endpoints, transient retries, request headers and auth-token scoping.
 
-use std::fs::File;
-use std::io::Read;
 use std::sync::atomic::Ordering;
 
 use dggs_stream_core::io::http_range::{normalize_url, HttpTransport, RemoteHttpSource};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 
-use super::{MockHttpServer, ENV_MUTEX};
-use crate::helpers;
+use super::{sample_raster, MockHttpServer, ENV_MUTEX};
 
 #[test]
 fn test_s3_url_regional_and_custom_endpoints() {
@@ -87,20 +84,14 @@ fn test_remote_transient_retry_and_recovery() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
+    let local_path = local.path();
 
     // Start mock server configured to return HTTP 503 on the first 2 requests
     let server = MockHttpServer::start_with_failures(file_bytes, 2);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
-    let local_reader = GeoTiffStreamReader::open(&local_path).unwrap();
+    let local_reader = GeoTiffStreamReader::open(local_path).unwrap();
 
     // Open should automatically retry through exponential backoff and succeed on 3rd attempt
     let reader = GeoTiffStreamReader::open(&remote_url)
@@ -125,17 +116,10 @@ fn test_remote_request_headers_injection() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (_, file_bytes) = sample_raster();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     std::env::set_var("AWS_REQUEST_PAYER", "requester");
     std::env::set_var("DGGS_STREAM_AUTH_TOKEN", "test-secret-token-xyz");

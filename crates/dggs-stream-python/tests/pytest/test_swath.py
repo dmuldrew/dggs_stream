@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import random
 from datetime import datetime, timezone
 
+import h3
 import pyarrow as pa
 import pytest
 
@@ -341,3 +343,99 @@ def test_area_overlap_across_antimeridian():
         assert sum(both["count"].to_pylist()) == pytest.approx(
             1.5 * sum(one["count"].to_pylist())
         )
+
+
+_DAY_MS = 86_400_000
+
+
+@pytest.fixture(scope="module")
+def week_swath():
+    """A week-long descending swath over the end of a February, and each pixel's cell."""
+    rng = random.Random(3)
+    start = int(datetime(2024, 2, 27, tzinfo=timezone.utc).timestamp() * 1000)
+    columns = {n: [] for n in ("scanline", "pixel", "lon", "lat", "value", "time")}
+    for scanline in range(1500):
+        for pixel in range(40):
+            columns["scanline"].append(scanline)
+            columns["pixel"].append(pixel)
+            columns["lon"].append(10 + pixel * 0.1 + scanline * 0.002)
+            columns["lat"].append(60 - scanline * 0.05 + pixel * 0.002)
+            columns["value"].append(rng.gauss(50, 10))
+            columns["time"].append(start + scanline * 400_000)
+    cells = [
+        h3.str_to_int(h3.latlng_to_cell(lat, lon, 6))
+        for lat, lon in zip(columns["lat"], columns["lon"])
+    ]
+    return pa.table(columns), cells
+
+
+def _month_start(ms: int) -> int:
+    day = datetime.fromtimestamp(ms / 1000, timezone.utc)
+    return int(datetime(day.year, day.month, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _swath_table(source, res, **options):
+    with dggs_stream.swath_to_cells(
+        source, res, footprint="center", stream=True, **options
+    ) as reader:
+        table = pa.Table.from_batches(list(reader), schema=reader.schema)
+        return table, reader.stats
+
+
+@pytest.mark.parametrize("budget", [{}, {"aggregation_budget_mb": 1}])
+@pytest.mark.parametrize(
+    ("composite", "bin_start"),
+    [
+        ("hourly", lambda ms: ms - ms % (_DAY_MS // 24)),
+        ("6h", lambda ms: ms - ms % (_DAY_MS // 4)),
+        ("3d", lambda ms: ms - ms % (3 * _DAY_MS)),
+        ("monthly", _month_start),
+    ],
+)
+def test_composites_match_a_direct_calculation(
+    week_swath, composite, bin_start, budget
+) -> None:
+    source, cells = week_swath
+    expected: dict[tuple[int, int], list[float]] = {}
+    for ms, cell, value in zip(
+        source["time"].to_pylist(), cells, source["value"].to_pylist()
+    ):
+        expected.setdefault((bin_start(ms), cell), []).append(value)
+    table, stats = _swath_table(source, 6, composite=composite, **budget)
+    assert (stats["spill_runs"] > 0) == bool(budget)
+    starts = table["time_bin_start"].cast(pa.timestamp("ms", "UTC")).cast(pa.int64())
+    keys = list(zip(starts.to_pylist(), table["h3_index"].to_pylist()))
+    assert len(keys) == len(set(keys))
+    got = dict(zip(keys, zip(table["count"].to_pylist(), table["mean"].to_pylist())))
+    assert got == {
+        key: (len(values), pytest.approx(sum(values) / len(values)))
+        for key, values in expected.items()
+    }
+
+
+@pytest.mark.parametrize("rule", ["average", "first", "cutline"])
+def test_overlap_rules_give_the_same_cells_when_spilling(week_swath, rule) -> None:
+    source, _ = week_swath
+    # A second granule over the same ground, so that the rules have something to choose.
+    second = source.set_column(
+        source.schema.get_field_index("value"),
+        "value",
+        pa.array([value + 100 for value in source["value"].to_pylist()]),
+    )
+    both = pa.concat_tables(
+        table.append_column("granule_id", pa.array([i] * table.num_rows))
+        for i, table in enumerate((source, second))
+    )
+    options = {"overlap_rule": rule, "quantiles": ["p50"]}
+    whole, stats = _swath_table(both, [4, 5], **options)
+    assert stats["spill_runs"] == 0
+    spilled, stats = _swath_table(both, [4, 5], aggregation_budget_mb=1, **options)
+    assert stats["spill_runs"] > 0
+    whole, spilled = (t.sort_by("h3_index").to_pydict() for t in (whole, spilled))
+    assert whole["h3_index"] == spilled["h3_index"]
+    assert whole["count"] == spilled["count"]
+    assert whole["mean"] == pytest.approx(spilled["mean"])
+    assert whole["p50"] == pytest.approx(spilled["p50"])
+    if rule == "first":
+        first_only = _swath_table(source, [4, 5])[0].sort_by("h3_index")
+        assert whole["mean"] == pytest.approx(first_only["mean"].to_pylist())

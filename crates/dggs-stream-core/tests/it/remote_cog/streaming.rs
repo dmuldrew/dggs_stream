@@ -1,7 +1,6 @@
 //! Reading remote COGs end to end: URL handling, header budget, chunk equivalence, mosaics and export.
 
 use std::fs::File;
-use std::io::Read;
 use std::sync::atomic::Ordering;
 
 use dggs_stream_core::error::DggsStreamError;
@@ -10,7 +9,7 @@ use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader};
 use tiff::decoder::DecodingResult;
 
-use super::{MockHttpServer, ENV_MUTEX};
+use super::{sample_raster, MockHttpServer, ENV_MUTEX};
 use crate::helpers;
 
 #[test]
@@ -75,27 +74,20 @@ fn test_remote_header_read_budget_efficiency() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        eprintln!("Skipping test: data/CFL_HI.tif not found");
-        return;
-    }
-
-    let mut file = File::open(&local_path).expect("Failed to open local test GeoTIFF");
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
+    let local_path = local.path();
     let total_file_size = file_bytes.len();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     // Open remote GeoTIFF reader
     let remote_reader =
         GeoTiffStreamReader::open(&remote_url).expect("Failed to open remote GeoTIFF reader");
     let local_reader =
-        GeoTiffStreamReader::open(&local_path).expect("Failed to open local GeoTIFF reader");
+        GeoTiffStreamReader::open(local_path).expect("Failed to open local GeoTIFF reader");
 
-    // 1. Verify byte budget: metadata parse must consume < 512 KB (small fraction of 60 MB file)
+    // 1. Verify byte budget: opening reads the header, a small part of the file
     let bytes_served = server.bytes_served.load(Ordering::SeqCst);
     let req_count = server.request_count.load(Ordering::SeqCst);
     println!(
@@ -110,7 +102,7 @@ fn test_remote_header_read_budget_efficiency() {
     );
     assert!(
         bytes_served < total_file_size / 50,
-        "Header parse should consume < 2% of the 60MB file"
+        "Header parse should consume < 2% of the file"
     );
 
     // 2. Verify metadata parity
@@ -139,21 +131,14 @@ fn test_remote_chunk_exact_numerical_equivalence() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        eprintln!("Skipping test: data/CFL_HI.tif not found");
-        return;
-    }
-
-    let mut file = File::open(&local_path).expect("Failed to open local test GeoTIFF");
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
+    let local_path = local.path();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     let remote_reader = GeoTiffStreamReader::open(&remote_url).unwrap();
-    let local_reader = GeoTiffStreamReader::open(&local_path).unwrap();
+    let local_reader = GeoTiffStreamReader::open(local_path).unwrap();
 
     // Verify chunk 0 decode
     let (remote_bounds, remote_data) = remote_reader.read_chunk(0).unwrap();
@@ -202,23 +187,15 @@ fn test_remote_spatial_roi_selective_streaming() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        eprintln!("Skipping test: data/CFL_HI.tif not found");
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (_, file_bytes) = sample_raster();
     let total_file_size = file_bytes.len();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     let remote_reader = GeoTiffStreamReader::open(&remote_url).unwrap();
 
-    // Read only 3 chunks out of 144
+    // Read only 3 chunks out of 128
     let mut decoder = remote_reader.open_decoder().unwrap();
     let _ = decoder.read_chunk(0).unwrap();
     let _ = decoder.read_chunk(1).unwrap();
@@ -230,7 +207,7 @@ fn test_remote_spatial_roi_selective_streaming() {
         total_file_size, total_bytes_served
     );
 
-    // Verify that selective streaming downloaded only a small portion (< 2.5 MB out of 60 MB)
+    // Verify that selective streaming downloaded only a small portion
     assert!(
         total_bytes_served < 2_500_000,
         "Selective chunk streaming downloaded too much data: {} bytes",
@@ -293,17 +270,10 @@ fn test_remote_mosaic_reader_integration() {
         return;
     }
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (_, file_bytes) = sample_raster();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     let paths = resolve_raster_sources(&remote_url).unwrap();
     let mosaic = MosaicReader::open(
@@ -329,39 +299,33 @@ fn test_remote_end_to_end_multi_resolution_streamer() {
         MultiResolutionConfig, MultiScanHorizonStreamer,
     };
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
-    let remote_reader = GeoTiffStreamReader::open(&remote_url).unwrap();
     let config = MultiResolutionConfig::new(vec![7]);
-
-    let mut streamer = MultiScanHorizonStreamer::new(remote_reader, &config).unwrap();
-    let mut records = Vec::new();
-    loop {
-        let batch = streamer.fetch_next_batch(256).unwrap();
-        if batch.is_empty() {
-            break;
+    let scan = |reader| {
+        let mut streamer = MultiScanHorizonStreamer::new(reader, &config).unwrap();
+        let mut records = Vec::new();
+        loop {
+            let batch = streamer.fetch_next_batch(256).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            records.extend(
+                batch
+                    .into_iter()
+                    .map(|record| (record.cell_id, record.accumulator)),
+            );
         }
-        records.extend(batch);
-    }
+        records
+    };
 
-    assert!(
-        !records.is_empty(),
-        "Streamer should yield records from remote COG"
-    );
-    println!(
-        "Successfully aggregated {} continuous records from remote COG stream",
-        records.len()
-    );
+    let remote = scan(GeoTiffStreamReader::open(&remote_url).unwrap());
+    let expected = scan(GeoTiffStreamReader::open(local.path()).unwrap());
+    assert!(!expected.is_empty());
+    assert_eq!(remote, expected);
 }
 
 #[test]
@@ -375,17 +339,10 @@ fn test_remote_cog_to_parquet_streaming_pipeline() {
     use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
     use parquet::file::reader::{FileReader, SerializedFileReader};
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (_, file_bytes) = sample_raster();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     let config = MultiResolutionConfig::new(vec![7]);
     let parquet_config = ParquetExportConfig {
@@ -397,14 +354,12 @@ fn test_remote_cog_to_parquet_streaming_pipeline() {
         geoparquet: false,
     };
 
-    let temp_parquet_path = "target/test_remote_streaming_pipeline.parquet";
-    if std::path::Path::new(temp_parquet_path).exists() {
-        let _ = std::fs::remove_file(temp_parquet_path);
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let parquet_path = dir.path().join("remote.parquet");
 
     let total_rows = ParquetWriter::process_raster_source_to_parquet(
         &remote_url,
-        temp_parquet_path,
+        &parquet_path,
         config,
         parquet_config,
     )
@@ -413,14 +368,11 @@ fn test_remote_cog_to_parquet_streaming_pipeline() {
     assert!(total_rows > 0, "Pipeline should write rows to Parquet");
 
     // Open and verify Parquet file
-    let pfile = File::open(temp_parquet_path).expect("Failed to open generated parquet file");
+    let pfile = File::open(&parquet_path).expect("Failed to open generated parquet file");
     let reader = SerializedFileReader::new(pfile).expect("Failed to read generated parquet file");
     let metadata = reader.metadata();
     assert_eq!(metadata.file_metadata().num_rows() as usize, total_rows);
     assert!(metadata.num_row_groups() >= 1);
-
-    // Clean up
-    let _ = std::fs::remove_file(temp_parquet_path);
 }
 
 #[test]

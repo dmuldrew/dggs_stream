@@ -38,6 +38,7 @@ jobs:
       wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
+      pg_server: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.pg_server == 'true' }}
       flink_java: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.flink_java == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,6 +83,15 @@ jobs:
             # The PMTiles viewer and its browser test.
             viewer:
               - 'pmtiles_viewer/**'
+              - '.github/workflows/ci.yml'
+            # The PostgreSQL module and the test that loads it into a real server. The
+            # in-process PostgreSQL suites run on every code change.
+            pg_server:
+              - 'crates/dggs-stream-pg/**'
+              - 'tests/it/pg_extension_e2e.rs'
+              - 'scripts/pg_e2e.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
               - '.github/workflows/ci.yml'
             # Native-JVM Flink operators, C11 JNI bridge, and the Rust C ABI they call.
             flink_java:
@@ -682,6 +692,21 @@ jobs:
           PYSPARK_PYTHON="$PWD/.venv-spark35/bin/python" \
             .venv-spark35/bin/python -m pytest crates/dggs-stream-python/tests/spark_streaming -ra -p no:cacheprovider
 
+      # examples/streaming on a local PyFlink mini-cluster, with the runner's Java 17. The
+      # suites above have no PyFlink and skip them.
+      - name: Run PyFlink example tests
+        env:
+          DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          python -m venv .venv-flink
+          .venv-flink/bin/python -m pip install --upgrade pip
+          .venv-flink/bin/python -m pip install pytest h3 polars pyarrow "apache-flink>=2,<3"
+          .venv-flink/bin/python -m pip list | grep -iE '^(apache-flink|polars|pyarrow|numpy) '
+          .venv-flink/bin/python -c "import pyflink"
+          .venv-flink/bin/python -m pytest crates/dggs-stream-python/tests/pytest/test_pyflink_example.py \
+            crates/dggs-stream-python/tests/pytest/test_wildfire_example.py -ra -p no:cacheprovider
+
       - name: Set up Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -693,8 +718,8 @@ jobs:
         run: |
           python -m venv .venv-latest
           .venv-latest/bin/python -m pip install --upgrade pip
-          .venv-latest/bin/python -m pip install pytest h3 polars pyarrow numpy
-          .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest) '
+          .venv-latest/bin/python -m pip install pytest h3 polars pyarrow numpy zarr
+          .venv-latest/bin/python -m pip list | grep -iE '^(polars|pyarrow|numpy|h3|pytest|zarr) '
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest -ra -p no:cacheprovider
 
       # The Python blocks marked <!-- check --> in the README and Getting Started guide.
@@ -720,6 +745,31 @@ jobs:
             --output "$DGGS_STREAM_DUCKDB_EXTENSION" --platform linux_amd64 --duckdb-version v1.5.6
           .venv-latest/bin/python -m pip install "duckdb>=2.0,<3" pandas
           .venv-latest/bin/python -m pytest crates/dggs-stream-python/tests/pytest/test_duckdb_triggers_example.py -ra -p no:cacheprovider
+
+  # Builds the PostgreSQL module in Docker, loads it into a real server and compares psql
+  # output with the in-process functions (tests/it/pg_extension_e2e.rs).
+  pg-server:
+    name: PostgreSQL extension in a real server
+    needs: [changes]
+    if: needs.changes.outputs.pg_server == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: pg-server
+
+      - name: Load the extension into PostgreSQL
+        run: |
+          cargo test --locked --profile ci-test -p dggs_stream --test it pg_extension_e2e \
+            -- --ignored --nocapture
 
   # Builds the C11 JNI bridge against the freshly compiled libdggs_stream_python.so
   # and runs the Flink Java operator unit tests on a local mini-cluster so C ABI
@@ -927,7 +977,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, flink-java, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
+    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, pg-server, flink-java, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

@@ -761,3 +761,28 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_with_a_tiff_header_are_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tile.tif");
+        for (bytes, valid) in [
+            (&b"II\x2a\0\x08\0\0\0"[..], true),
+            (b"MM\0\x2a\0\0\0\x08", true),
+            // What a tile server sends instead of a tile.
+            (b"{\"error\":{\"code\":500}}", false),
+            (b"<html>504 Gateway Timeout</html>", false),
+            (b"II\0\x2a\0\0\0\x08", false),
+            (b"II", false),
+            (b"", false),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(is_valid_tiff(&path), valid, "{bytes:?}");
+        }
+        assert!(!is_valid_tiff(&dir.path().join("missing.tif")));
+    }
+}

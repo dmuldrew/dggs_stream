@@ -16,6 +16,8 @@ use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
 use dggs_stream_core::raster::prefetch::{OrderedPrefetchQueue, PrefetchedMosaicReader};
 use dggs_stream_core::raster::remote_prefetch::RemoteChunkPrefetchQueue;
 
+use crate::helpers::{write_geotiff, Crs, Layout};
+
 /// Minimal mock HTTP server supporting HTTP Range requests
 struct MockHttpServer {
     url_base: String,
@@ -169,19 +171,28 @@ fn test_mixed_local_remote_mosaic_prefetching_completes_without_deadlock() {
         return;
     }
 
-    let tile0_path = crate::helpers::data_path("burn_probability_mosaic/tile_r00_c00.tif");
-    let tile1_path = crate::helpers::data_path("burn_probability_mosaic/tile_r00_c01.tif");
-    if !tile0_path.exists() || !tile1_path.exists() {
-        eprintln!("Skipping test: mosaic test tiles not found");
-        return;
-    }
-
-    // Serve tile1 as a remote URL via mock server
-    let mut file1 = File::open(&tile1_path).unwrap();
-    let mut file1_bytes = Vec::new();
-    file1.read_to_end(&mut file1_bytes).unwrap();
-    let server = MockHttpServer::start(file1_bytes);
-    let remote_url = format!("{}/tile_r00_c01.tif", server.url_base);
+    // Two adjacent tiles of 24 strips each. The second is served as a remote URL.
+    let dir = tempfile::tempdir().unwrap();
+    let tile = |name: &str, lon: f64| {
+        let path = dir.path().join(name);
+        write_geotiff(
+            &path,
+            (256, 192),
+            Layout::Strips(8),
+            Crs::Geographic {
+                lon,
+                lat: 37.5,
+                pixel_deg: 0.001,
+            },
+            "-9999",
+            |c, r| (c + r) as f32,
+        );
+        path
+    };
+    let tile0_path = tile("tile_0.tif", -122.0);
+    let tile1_path = tile("tile_1.tif", -122.0 + 0.256);
+    let server = MockHttpServer::start(std::fs::read(&tile1_path).unwrap());
+    let remote_url = format!("{}/tile_1.tif", server.url_base);
 
     // Build mixed local/remote mosaic: tile 0 is local, tile 1 is remote
     let sources = vec![tile0_path, PathBuf::from(remote_url)];
@@ -243,8 +254,8 @@ fn test_mixed_local_remote_mosaic_prefetching_completes_without_deadlock() {
         total_drained > 0,
         "Prefetched mosaic reader must yield chunks"
     );
-    assert!(tile0_chunks > 0, "Must decompress local chunks");
-    assert!(tile1_chunks > 0, "Must decompress remote chunks");
+    assert_eq!(tile0_chunks, 24, "Must decompress every local chunk");
+    assert_eq!(tile1_chunks, 24, "Must decompress every remote chunk");
     println!(
         "Mixed mosaic test passed: drained {total_drained} chunks ({tile0_chunks} local, {tile1_chunks} remote) without deadlock"
     );

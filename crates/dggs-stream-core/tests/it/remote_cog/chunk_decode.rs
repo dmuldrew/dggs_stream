@@ -1,14 +1,11 @@
 //! The chunk byte pathway shared by local and remote sources, including the generic decoder.
 
-use std::fs::File;
-use std::io::Read;
 use std::sync::atomic::Ordering;
 
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use tiff::decoder::DecodingResult;
 
-use super::MockHttpServer;
-use crate::helpers;
+use super::{sample_raster, MockHttpServer};
 
 #[test]
 fn test_unified_chunk_byte_pathway() {
@@ -19,19 +16,13 @@ fn test_unified_chunk_byte_pathway() {
 
     use dggs_stream_core::raster::geotiff::ChunkPayload;
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
+    let local_path = local.path();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
-    let local_reader = GeoTiffStreamReader::open(&local_path).unwrap();
+    let local_reader = GeoTiffStreamReader::open(local_path).unwrap();
     let remote_reader = GeoTiffStreamReader::open(&remote_url).unwrap();
 
     // 1. Verify get_chunk_payload across local (zero-copy borrowed) and remote (range-fetched owned)

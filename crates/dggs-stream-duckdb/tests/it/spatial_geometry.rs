@@ -1,7 +1,7 @@
 //! Tests WKB polygon geometry emission and DuckDB spatial extension integration.
 //!
 //! Validates OGC-compliant WKB hexagon generation across all H3 resolutions, DuckDB version detection,
-//! projection pushdown column indices, and error handling for invalid cells.
+//! and error handling for invalid cells.
 
 use dggs_stream_duckdb::ffi::{is_duckdb_version_at_least, parse_version_string};
 use dggs_stream_duckdb::functions::fast_hex::parse_hex_u64;
@@ -27,29 +27,6 @@ fn test_duckdb_version_parsing_logic() {
 }
 
 #[test]
-fn test_wkb_and_geometry_byte_equivalence() {
-    // SF Bay area cell (Res 8)
-    let cell_u64 = 0x8828308281fffffu64;
-    let mut wkb_buf: WkbBuf = [0u8; WKB_BUF_LEN];
-    let mut geom_buf: WkbBuf = [0u8; WKB_BUF_LEN];
-
-    let wkb_len = h3_index_to_wkb(cell_u64, &mut wkb_buf).expect("valid cell wkb");
-    let geom_len = h3_index_to_wkb(cell_u64, &mut geom_buf).expect("valid cell geom");
-
-    assert_eq!(wkb_len, geom_len);
-    assert_eq!(&wkb_buf[..wkb_len], &geom_buf[..geom_len]);
-
-    // OGC Polygon validation
-    assert_eq!(geom_buf[0], 1); // Little endian
-    let geom_type = u32::from_le_bytes(geom_buf[1..5].try_into().unwrap());
-    assert_eq!(geom_type, 3); // OGC Polygon
-    let num_rings = u32::from_le_bytes(geom_buf[5..9].try_into().unwrap());
-    assert_eq!(num_rings, 1); // 1 outer boundary ring
-    let num_points = u32::from_le_bytes(geom_buf[9..13].try_into().unwrap());
-    assert_eq!(num_points, 7); // 6 vertices + 1 closing vertex
-}
-
-#[test]
 fn test_scalar_geometry_from_hex_string() {
     let hex_str = "8828308281fffff";
     let cell_u64 = parse_hex_u64(hex_str).expect("parse valid hex");
@@ -63,39 +40,6 @@ fn test_scalar_geometry_from_hex_string() {
 
     assert_eq!(len_str, len_u64);
     assert_eq!(&buf_from_str[..len_str], &buf_from_u64[..len_u64]);
-}
-
-#[test]
-fn test_geometry_projection_pushdown_column_indices() {
-    // Verify continuous table function column mapping with and without geom:
-    // With geom = false:
-    // 0: h3_index, 1: h3_hex, 2: mean, 3: stddev, 4: count, 5: min, 6: max, 7: sum, 8: resolution, 9: wkb
-    // quantiles start at 10
-    let emit_geom_false = false;
-    let q_start_false = if emit_geom_false { 11 } else { 10 };
-    assert_eq!(q_start_false, 10);
-
-    // With geom = true:
-    // 0..8: standard, 9: wkb, 10: geom
-    // quantiles start at 11
-    let emit_geom_true = true;
-    let q_start_true = if emit_geom_true { 11 } else { 10 };
-    assert_eq!(q_start_true, 11);
-}
-
-#[test]
-fn test_categorical_geometry_column_indices() {
-    // Wide mode:
-    // 0..11: standard metrics, 12: wkb, 13: geom (when emit_geom = true)
-    let wide_wkb_col = 12;
-    let wide_geom_col = 13;
-    assert_eq!(wide_wkb_col + 1, wide_geom_col);
-
-    // Long mode:
-    // 0..10: standard metrics, 11: wkb, 12: geom (when emit_geom = true)
-    let long_wkb_col = 11;
-    let long_geom_col = 12;
-    assert_eq!(long_wkb_col + 1, long_geom_col);
 }
 
 #[test]
