@@ -7,20 +7,20 @@
 //! bind (parameter parsing) -> init (state setup) -> function (row emission) -> cleanup
 //! ```
 //!
-//! The [`bind_utils`](crate::functions::bind_utils) submodule centralizes shared bind state management, parameter
+//! The [`bind_utils`] submodule centralizes shared bind state management, parameter
 //! parsing, chunk writing, and lifecycle management across all table functions.
 //!
 //! # Submodules
 //!
-//! - [`table_function`](crate::functions::table_function): Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
-//! - [`categorical_table_function`](crate::functions::categorical_table_function): Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
-//! - [`raster_to_cells`](crate::functions::raster_to_cells): `raster_to_cells(path, grid := ..., kind := ...)`, the generic continuous or categorical scan.
-//! - [`pmtiles_table_function`](crate::functions::pmtiles_table_function): Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
-//! - [`parquet_table_function`](crate::functions::parquet_table_function): Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
-//! - [`scalar`](crate::functions::scalar): Helper scalar functions (such as `h3_to_string`).
-//! - [`bind_utils`](crate::functions::bind_utils): Shared bind infrastructure, parameter parsing, chunk writing, and lifecycle management.
-//! - [`fast_hex`](crate::functions::fast_hex): Fast hexadecimal formatting and parsing for 64-bit H3 cell indices.
-//! - [`wkb`](crate::functions::wkb): Well-Known Binary (WKB) geometry serialization for H3 cells.
+//! - [`table_function`]: Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
+//! - [`categorical_table_function`]: Categorical raster aggregation table function (`h3_raster_categorical_aggregate`).
+//! - [`raster_to_cells`]: `raster_to_cells(path, grid := ..., kind := ...)`, the generic continuous or categorical scan.
+//! - [`pmtiles_table_function`]: Direct streaming export of H3 aggregations to PMTiles archives (`h3_raster_to_pmtiles`).
+//! - [`parquet_table_function`]: Direct streaming export of H3 aggregations to Parquet files (`h3_raster_to_parquet`).
+//! - [`scalar`]: Helper scalar functions (such as `h3_to_string`).
+//! - [`bind_utils`]: Shared bind infrastructure, parameter parsing, chunk writing, and lifecycle management.
+//! - [`fast_hex`]: Fast hexadecimal formatting and parsing for 64-bit H3 cell indices.
+//! - [`wkb`]: Well-Known Binary (WKB) geometry serialization for H3 cells.
 
 /// Shared bind state management, parameter parsing, chunk writing, and lifecycle management.
 pub mod bind_utils;

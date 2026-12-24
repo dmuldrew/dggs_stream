@@ -2,7 +2,7 @@
 //! census tracts, flood or burn footprints, another grid's cells) feed the same cell
 //! aggregation as points.
 //!
-//! [`polygon_shares`](crate::geometries::polygon_shares) returns each cell a polygon
+//! [`polygon_shares`] returns each cell a polygon
 //! overlaps, with the polygon's area in the cell and the fraction of the polygon's area
 //! that is. Fractions sum to exactly 1 over a polygon's cells, so values split by them
 //! are conserved: a tract's population split over hexagons adds back up to the tract's

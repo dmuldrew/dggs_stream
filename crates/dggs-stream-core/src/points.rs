@@ -1,7 +1,7 @@
 //! Aggregation of WGS84 point events (GPS fixes, geolocated requests, ...) onto DGGS
 //! cells, producing the same output schema as the raster scans.
 //!
-//! A [`PointAggregator`](crate::points::PointAggregator) takes batches of points as
+//! A [`PointAggregator`] takes batches of points as
 //! longitude/latitude columns, with an optional value, weight and accuracy radius per
 //! point, and assigns each point to the cell holding it at every requested resolution
 //! ([`GridKind::cell_at`]), or spreads it over the cells its accuracy radius reaches.
@@ -9,7 +9,7 @@
 //! Open cells live in the raster engine's horizon maps
 //! ([`ShardedResolutionMap`](crate::aggregator::multi_horizon::ShardedResolutionMap)), one per resolution. Points from a source sorted north to
 //! south complete cells as the source's bound passes them, as raster chunks do. Within
-//! [`PointsConfig::aggregation_budget_bytes`](crate::points::PointsConfig::aggregation_budget_bytes), the largest map is written to a sorted
+//! [`PointsConfig::aggregation_budget_bytes`], the largest map is written to a sorted
 //! spill run ([`SpillRuns`](crate::aggregator::multi_horizon::spill::SpillRuns)) whenever the maps outgrow their share, and its cells are
 //! merged from disk at the end, so memory stays bounded however many distinct cells the
 //! points reach.

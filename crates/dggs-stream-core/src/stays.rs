@@ -11,7 +11,7 @@
 //! Distances are great-circle distances on a sphere of the mean Earth radius, compared
 //! as chords, so a radius of a few meters keeps full precision.
 //!
-//! For streams, [`find_stays`](crate::stays::find_stays) can stop where a track's fixes run out while a run is
+//! For streams, [`find_stays`] can stop where a track's fixes run out while a run is
 //! still open: the fixes from that anchor on are left *pending*, to be passed again with
 //! the track's next fixes. Every decision before the pending fixes depends only on fixes
 //! already seen, so the stays found call by call add up to those of one call over the
