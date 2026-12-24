@@ -8,11 +8,13 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
 };
 use dggs_stream_core::aggregator::{NodataPolicy, OutputPolicy};
+use dggs_stream_core::pmtiles::tiler::PmtilesTiler;
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::transfer::TransferMode;
 use dggs_stream_core::GridKind;
 
 use crate::helpers::TestGeoTiffBuilder;
+use crate::pmtiles::archive_metadata;
 
 const W: u32 = 48;
 const H: u32 = 40;
@@ -428,6 +430,76 @@ mod batches {
                     (want.len(), empty),
                     "{grid} long"
                 );
+            }
+        }
+    }
+}
+
+/// Empty cells are drawn and counted, but the archive's per-resolution averages and
+/// extremes describe only the cells with data.
+#[test]
+fn pmtiles_resolution_stats_leave_out_empty_cells() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .pixel_size(0.0005)
+        .create_f32_tempfile(pixel);
+    let dir = tempfile::tempdir().unwrap();
+    let want = expected(GridKind::H3);
+    let valid: Vec<_> = want.values().filter(|v| v.0 > 0.0).collect();
+    let stats = |categorical: bool, policy| {
+        let out = dir.path().join("cells.pmtiles");
+        let config = config(GridKind::H3, policy);
+        if categorical {
+            PmtilesTiler::process_categorical_geotiff_to_pmtiles(&path, &out, config)
+        } else {
+            PmtilesTiler::process_geotiff_to_pmtiles(&path, &out, config)
+        }
+        .unwrap();
+        let metadata = archive_metadata(&std::fs::read(&out).unwrap());
+        metadata["resolution_stats"]["9"].clone()
+    };
+
+    for categorical in [false, true] {
+        let omit = stats(categorical, NodataPolicy::Omit);
+        let mut emit = stats(categorical, NodataPolicy::Emit);
+        assert_eq!(omit["cell_count"], valid.len());
+        assert_eq!(omit.get("valid_cell_count"), None);
+        assert_eq!(emit["cell_count"], want.len());
+        assert_eq!(emit["valid_cell_count"], valid.len());
+        emit["cell_count"] = omit["cell_count"].clone();
+        emit.as_object_mut().unwrap().remove("valid_cell_count");
+        assert_eq!(emit, omit);
+    }
+    let average = valid.iter().map(|v| v.1 / v.0).sum::<f64>() / valid.len() as f64;
+    let got = stats(false, NodataPolicy::Emit)["mean"]["avg"]
+        .as_f64()
+        .unwrap();
+    assert!((got - average).abs() < 1e-9, "{got} vs {average}");
+}
+
+/// Overlay gives a cell fractions of pixels; the class totals add them up in full.
+#[test]
+fn pmtiles_class_frequencies_keep_overlay_fractions() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .pixel_size(0.0005)
+        .create_f32_tempfile(|c, r| ((c + r) % 3) as f32);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("cells.pmtiles");
+    // Cells far smaller than a pixel, so every share is below one.
+    let mut config = MultiResolutionConfig::single(12);
+    for transfer in [TransferMode::OVERLAY, TransferMode::AssignCenters] {
+        config.transfer = transfer;
+        PmtilesTiler::process_categorical_geotiff_to_pmtiles(&path, &out, config.clone()).unwrap();
+        let metadata = archive_metadata(&std::fs::read(&out).unwrap());
+        let frequencies = metadata["resolution_stats"]["12"]["class_frequencies"]
+            .as_object()
+            .unwrap();
+        assert_eq!(frequencies.len(), 3);
+        for (class, weight) in frequencies {
+            let got = weight.as_f64().unwrap();
+            let want = f64::from(W * H / 3);
+            assert!((got - want).abs() < want * 1e-3, "class {class}: {got}");
+            if transfer == TransferMode::AssignCenters {
+                assert!(weight.is_u64(), "whole pixel counts stay integers");
             }
         }
     }
