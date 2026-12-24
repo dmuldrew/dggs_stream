@@ -428,20 +428,13 @@ mod tests {
         sketch.insert(-10.0); // negative bin
         sketch.insert(0.0); // zero bucket
         sketch.insert(10.0); // positive bin
-                             // total_count = 3.0
 
         // NaN target -> NaN; q <= 0 -> min; q >= 1 -> max; these are resolved without any
         // bin sweep.
-        let targets = [f64::NAN, 0.0, 1.0, 0.5];
+        let targets = [f64::NAN, -0.1, 0.0, 0.5, 1.0, 1.1];
         let out = sketch.quantiles_batch(&targets, -10.0, 10.0);
-        assert_eq!(out.len(), 4);
         assert!(out[0].is_nan(), "NaN target must yield NaN, got {}", out[0]);
-        assert_eq!(out[1], -10.0, "q <= 0 must yield min");
-        assert_eq!(out[2], 10.0, "q >= 1 must yield max");
-        // q = 0.5 is an interior target; the exact value depends on the bins, but it must be
-        // finite and within [min, max]. The median of {-10, 0, 10} is 0.0, which lives in the
-        // zero bucket, so we expect exactly 0.0.
-        assert_eq!(out[3], 0.0, "median of -10, 0, 10 should be 0.0");
+        assert_eq!(&out[1..], &[-10.0, -10.0, 0.0, 10.0, 10.0]);
 
         // Degenerate range: min == max, so every interior target yields min.
         let out = sketch.quantiles_batch(&[0.1, 0.5, 0.9], 5.0, 5.0);
@@ -454,20 +447,6 @@ mod tests {
         // Unsorted and repeated targets: results must be in input order, not sorted by target.
         let targets = [0.9, 0.1, 0.9, 0.5, 0.1];
         let out = sketch.quantiles_batch(&targets, -10.0, 10.0);
-        assert_eq!(out.len(), 5);
-        // Repeated targets at the same position must give identical results.
-        assert_eq!(
-            out[0], out[2],
-            "repeated target 0.9 must yield the same value"
-        );
-        assert_eq!(
-            out[1], out[4],
-            "repeated target 0.1 must yield the same value"
-        );
-        // And they must differ from each other (0.9 > 0.1 in rank).
-        assert!(
-            out[0] > out[1],
-            "higher target must yield a higher or equal value"
-        );
+        assert_eq!(out, targets.map(|q| sketch.quantile(q, -10.0, 10.0)));
     }
 }

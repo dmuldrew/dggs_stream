@@ -23,7 +23,7 @@ fn a5_near_pole_flags_only_the_guard_band() {
 /// whether to emit a full-globe bounding box; a misidentified or missed pole cell would corrupt
 /// the bounds of an entire row group.
 #[test]
-fn h3_interior_pole_identifies_exactly_one_cell_per_pole_per_resolution() {
+fn h3_interior_pole_distinguishes_pole_cells_from_neighbors_at_every_resolution() {
     use h3o::{LatLng, Resolution};
 
     for res in 0u8..=15 {
@@ -47,24 +47,36 @@ fn h3_interior_pole_identifies_exactly_one_cell_per_pole_per_resolution() {
             "res {res}: south pole"
         );
 
-        // Every other valid cell at this resolution is not a pole cell. Sample a spread of
-        // mid-latitude cells (far enough from the poles that their cell cannot contain a pole
-        // at any resolution); each must report None.
+        for pole in [north, south] {
+            let center = CellIndex::try_from(pole).unwrap();
+            for neighbor in center.grid_disk::<Vec<_>>(1) {
+                if neighbor != center {
+                    assert_eq!(
+                        GridKind::H3.interior_pole(neighbor.into()),
+                        None,
+                        "res {res}: neighbor {neighbor}"
+                    );
+                }
+            }
+        }
+
+        // Also sample cells away from the poles.
         for (lat, lon) in [
             (0.0, 0.0),
             (45.0, 120.0),
             (-45.0, -120.0),
-            (10.0, 200.0),
+            (10.0, -160.0),
             (-30.0, 179.0),
             (30.0, -179.0),
         ] {
-            if let Some(cell) = GridKind::H3.cell_at(lat, lon, res) {
-                assert_eq!(
-                    GridKind::H3.interior_pole(cell),
-                    None,
-                    "res {res}: cell {cell:x} at ({lat}, {lon}) is not a pole cell"
-                );
-            }
+            let cell = GridKind::H3
+                .cell_at(lat, lon, res)
+                .expect("valid H3 sample");
+            assert_eq!(
+                GridKind::H3.interior_pole(cell),
+                None,
+                "res {res}: cell {cell:x} at ({lat}, {lon}) is not a pole cell"
+            );
         }
     }
 }

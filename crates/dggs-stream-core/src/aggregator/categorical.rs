@@ -1109,52 +1109,33 @@ mod tests {
         assert_eq!(target.get_class_count(1), 3.0 + 1.0 + 2.0);
         assert_eq!(target.get_class_count(2), 4.0 + 1.0 + 1.0);
         // A class only present in the source is carried over at its source count.
-        // 72 is the last class in the source's 0..73 loop and not in the target.
-        assert_eq!(target.get_class_count(72), 1.0);
+        let last_class = (INLINE_CAPACITY + LIST_CAPACITY + 4) as i64;
+        assert_eq!(target.get_class_count(last_class), 1.0);
         // Unique class count reflects the union of both sets.
         assert_eq!(target.unique_classes(), INLINE_CAPACITY + LIST_CAPACITY + 5);
     }
 
-    /// `majority` must break ties by the lowest category ID, independent of insertion order and
-    /// storage tier. Counts within a relative epsilon are treated as tied; an exact comparison
-    /// would let insertion order and rounding pick the winner nondeterministically (fractional
-    /// weights summed under different thread scheduling can differ in the last few ulps).
     #[test]
     fn majority_breaks_ties_to_lowest_category_id_across_tiers() {
-        // Case 1: an exact tie between two inline classes, inserted in descending ID order.
-        // The lower ID (1) must win even though it was inserted second.
-        let mut acc = CategoricalAccumulator::new();
-        acc.update_weighted(9, 1.0);
-        acc.update_weighted(1, 1.0);
-        assert!(acc.is_inline());
-        let (cat, cnt, frac) = acc.majority();
-        assert_eq!(cat, 1, "lower ID wins a tie among inline classes");
-        assert_eq!(cnt, 1.0);
-        assert_eq!(frac, 0.5);
-
-        // Case 2: a tie spanning the inline and map tiers. Class 5 sits inline; class 3 is pushed
-        // into the map by filling the other classes first. Both end up with equal counts, so the
-        // lower ID (3) must win despite living in a different tier than class 5.
-        let mut acc = CategoricalAccumulator::new();
-        // Fill enough distinct classes to force spill into the list/map tiers, keeping class 3's
-        // count at 2.0 and giving every other class 1.0, then bump class 5 to 2.0 too.
-        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
-            if c == 3 || c == 5 {
-                continue;
+        for classes in [2, INLINE_CAPACITY + 1, LIST_CAPACITY + 1] {
+            let mut acc = CategoricalAccumulator::new();
+            // Insert the higher of the tied IDs first, then force the desired storage tier.
+            acc.update_weighted(2, 2.0);
+            acc.update_weighted(1, 2.0);
+            for class in 3..=classes {
+                acc.update_weighted(class as i64, 1.0);
             }
-            acc.update_weighted(c, 1.0);
+            match acc.overflow.as_deref() {
+                None => assert_eq!(classes, 2),
+                Some(Overflow::List(_)) => assert_eq!(classes, INLINE_CAPACITY + 1),
+                Some(Overflow::Map(_)) => assert_eq!(classes, LIST_CAPACITY + 1),
+            }
+            assert_eq!(
+                acc.majority(),
+                (1, 2.0, 2.0 / (classes + 2) as f64),
+                "{classes} classes"
+            );
         }
-        acc.update_weighted(3, 2.0);
-        acc.update_weighted(5, 2.0);
-        assert!(matches!(acc.overflow.as_deref(), Some(Overflow::Map(_))));
-        assert_eq!(acc.get_class_count(3), 2.0);
-        assert_eq!(acc.get_class_count(5), 2.0);
-        let (cat, cnt, frac) = acc.majority();
-        assert_eq!(cat, 3, "lower ID wins a tie across inline/map tiers");
-        assert_eq!(cnt, 2.0);
-        // Total = (total classes) * 1.0 + extra 1.0 on class 3 + extra 1.0 on class 5.
-        let total_classes = INLINE_CAPACITY + LIST_CAPACITY + 5;
-        assert_eq!(frac, 2.0 / (total_classes as f64 + 2.0));
     }
 
     /// `histogram_json_into` must emit a well-formed histogram for the edge cases the

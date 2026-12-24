@@ -677,6 +677,7 @@ fn remove_cut_vertices(ring: &[Coord<f64>]) -> LineString<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use geo::Validation;
 
     fn brute_force(multi: &MultiPolygon<f64>) -> (bool, FxHashSet<(usize, usize)>) {
         let segments: Vec<_> = multi
@@ -796,6 +797,8 @@ mod tests {
         ];
         let joined = join_seam_edges(&parts).expect("should rejoin split rectangle");
         assert_eq!(joined.len(), 1);
+        assert!(joined[0].is_valid());
+        assert_eq!(joined[0].unsigned_area(), 50.0);
         assert!(joined[0].interiors().is_empty());
         // The collinear vertices on the cut are gone.
         assert_eq!(
@@ -828,6 +831,8 @@ mod tests {
         ]);
         let joined = join_seam_edges(&[west, east]).expect("should rejoin notched parts");
         assert_eq!(joined.len(), 1);
+        assert!(joined[0].is_valid());
+        assert_eq!(joined[0].unsigned_area(), 450.0);
         assert_eq!(
             sorted_vertices(joined[0].exterior()),
             [(170.0, 0.0), (170.0, 25.0), (190.0, 0.0), (190.0, 25.0)]

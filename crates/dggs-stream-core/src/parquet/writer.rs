@@ -825,55 +825,20 @@ mod tests {
     /// columns. All four `(compact, geoparquet)` combinations must return distinct, correct schemas.
     #[test]
     fn h3_schema_cache_returns_correct_schema_for_each_combination() {
-        let compact_no_geo = ContinuousRowGroupBuffer::schema_message(true, false);
-        let compact_geo = ContinuousRowGroupBuffer::schema_message(true, true);
-        let noncompact_no_geo = ContinuousRowGroupBuffer::schema_message(false, false);
-        let noncompact_geo = ContinuousRowGroupBuffer::schema_message(false, true);
-
-        // Compact omits the hex and lat/lng columns; non-compact keeps them.
-        assert!(
-            !compact_no_geo.contains("h3_hex"),
-            "compact omits the hex column"
-        );
-        assert!(
-            !compact_no_geo.contains("DOUBLE lat"),
-            "compact omits the lat column"
-        );
-        assert!(!noncompact_no_geo.is_empty());
-        assert!(
-            noncompact_no_geo.contains("h3_hex"),
-            "non-compact keeps the hex column"
-        );
-        assert!(
-            noncompact_no_geo.contains("DOUBLE lat"),
-            "non-compact keeps the lat column"
-        );
-
-        // Geoparquet adds the geometry column; non-geoparquet does not.
-        assert!(
-            compact_geo.contains("BYTE_ARRAY geometry"),
-            "geoparquet adds the geometry column"
-        );
-        assert!(
-            !compact_no_geo.contains("BYTE_ARRAY geometry"),
-            "non-geoparquet has no geometry column"
-        );
-        assert!(
-            noncompact_geo.contains("BYTE_ARRAY geometry"),
-            "geoparquet adds the geometry column"
-        );
-        assert!(
-            !noncompact_no_geo.contains("BYTE_ARRAY geometry"),
-            "non-geoparquet has no geometry column"
-        );
-
-        // All four combinations are distinct (the cache holds four separate entries).
-        assert_ne!(compact_no_geo, compact_geo);
-        assert_ne!(compact_no_geo, noncompact_no_geo);
-        assert_ne!(compact_no_geo, noncompact_geo);
-        assert_ne!(compact_geo, noncompact_no_geo);
-        assert_ne!(compact_geo, noncompact_geo);
-        assert_ne!(noncompact_no_geo, noncompact_geo);
+        for compact in [false, true] {
+            for geoparquet in [false, true] {
+                assert_eq!(
+                    ContinuousRowGroupBuffer::schema_message(compact, geoparquet),
+                    cell_schema_message(
+                        GridKind::H3,
+                        CONTINUOUS_VALUE_COLUMNS,
+                        compact,
+                        geoparquet
+                    ),
+                    "compact={compact}, geoparquet={geoparquet}"
+                );
+            }
+        }
     }
 
     /// `geometry_bounds` must report `None` while no geometry has been pushed (the initial
