@@ -403,6 +403,15 @@ impl BindHelper {
             })
             .transpose()?;
 
+        // A west edge past the east one crosses the antimeridian, but latitudes cannot wrap.
+        for [_, south, _, north] in [corners, bbox].into_iter().flatten() {
+            if south > north {
+                return Err(format!(
+                    "Invalid bounding box: min_lat {south} is greater than max_lat {north}"
+                ));
+            }
+        }
+
         let mut cell_bbox = None;
         for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
             let index_name = format!("{grid}_cell");
@@ -426,7 +435,9 @@ impl BindHelper {
             }
             let hex_name = grid.hex_column_name();
             if let Some(hex) = self.get_named_string(hex_name) {
-                let found = crate::encoding::parse_hex_u64(&hex)
+                // Leading zeros are allowed beyond the 16 digits `parse_hex_u64` reads.
+                let significant = hex.trim().trim_start_matches('0');
+                let found = crate::encoding::parse_hex_u64(significant)
                     .and_then(|cell| filter_cell_bbox(grid, cell))
                     .ok_or_else(|| {
                         format!(

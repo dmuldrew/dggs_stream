@@ -1039,6 +1039,19 @@ fn unusable_scan_parameters_are_bind_errors() {
             ],
             "finite",
         ),
+        (
+            vec![("bbox", text("-122.45,37.80,-122.44,37.78"))],
+            "min_lat 37.8 is greater than max_lat 37.78",
+        ),
+        (
+            vec![
+                ("min_lon", MockVal::Double(-122.45)),
+                ("min_lat", MockVal::Double(37.80)),
+                ("max_lon", MockVal::Double(-122.44)),
+                ("max_lat", MockVal::Double(37.78)),
+            ],
+            "greater than max_lat",
+        ),
         (vec![("h3_cell", MockVal::Int(5))], "h3_cell 5"),
         (vec![("h3_cell", MockVal::Int(-5))], "h3_cell -5"),
         (vec![("h3_hex", text("0x85298cb3fffffff"))], "h3_hex"),
@@ -1064,18 +1077,25 @@ fn unusable_scan_parameters_are_bind_errors() {
     assert!(scan_stats(&path, both).unwrap_err().contains("h3_hex"));
 
     // DuckDB casts a list to the text `[...]`, which means the same as the plain string.
-    let scan = |name, value: &str| {
+    // Compare cells, as statistics can differ in the last bits with the summation order.
+    let scan = |name, value: &str| -> Vec<u64> {
         let mut params = vec![(name, text(value))];
         if name == "bbox" {
             params.push(("resolution", MockVal::Int(9)));
         }
-        scan_stats(&path, params).unwrap()
+        let rows = scan_stats(&path, params).unwrap();
+        rows.iter().map(|r| r.0).collect()
     };
     let filtered = scan("bbox", "-122.45,37.78,-122.44,37.80");
     let whole = scan("resolutions", "9");
     assert!(!filtered.is_empty() && filtered.len() < whole.len());
     assert_eq!(scan("bbox", "[-122.45, 37.78, -122.44, 37.80]"), filtered);
     assert_eq!(scan("resolutions", "[7, 9]"), scan("resolutions", "7,9"));
+
+    // A box crossing the antimeridian, and a zero-padded cell id, stay valid.
+    assert_eq!(scan("bbox", "170,37,-120,38"), whole);
+    let hex = format!("{:x}", whole[0]);
+    assert_eq!(scan("h3_hex", &format!("000{hex}")), scan("h3_hex", &hex));
 }
 
 #[test]
