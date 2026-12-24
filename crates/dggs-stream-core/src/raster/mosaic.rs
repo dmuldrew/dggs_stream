@@ -19,7 +19,7 @@ use crate::io::http_range::{is_remote_url, RemoteSourceFactory};
 use crate::raster::geotiff::{GeoTiffMetadata, GeoTiffStreamReader};
 use crate::raster::geotransform::GeoTransform;
 use crate::raster::metadata::srs_definition;
-use crate::raster::vrt::{parse_vrt, VrtBand};
+use crate::raster::vrt::{parse_vrt, Vrt, VrtBand, VrtSource};
 use tiff::tags::SampleFormat;
 
 /// Overlap resolution strategy for overlapping tiles
@@ -132,6 +132,85 @@ fn spans_whole(offset: f64, size: f64, len: f64, slack: f64) -> bool {
     offset <= EPS && offset + size >= len - slack - EPS
 }
 
+fn read_vrt(vrt_path: &Path) -> Result<Vrt> {
+    let content = fs::read_to_string(vrt_path).map_err(|e| {
+        DggsStreamError::InvalidParameter(format!("Failed to read VRT file {vrt_path:?}: {e}"))
+    })?;
+    parse_vrt(&content).ok_or_else(|| {
+        DggsStreamError::InvalidParameter(format!("Malformed XML in VRT file {vrt_path:?}"))
+    })
+}
+
+fn is_vrt(input: &str) -> bool {
+    (input.ends_with(".vrt") || input.ends_with(".VRT")) && Path::new(input).is_file()
+}
+
+/// The bands that `input` shows of its source files if it is a VRT, else `None`: any band
+/// of a file can then be read.
+pub fn vrt_bands(input: &str) -> Result<Option<Vec<usize>>> {
+    let input = input.trim();
+    if !is_vrt(input) {
+        return Ok(None);
+    }
+    let bands = read_vrt(Path::new(input))?.bands;
+    let numbers = bands.iter().enumerate();
+    Ok(Some(
+        numbers.map(|(i, b)| b.number.unwrap_or(i + 1)).collect(),
+    ))
+}
+
+/// Refuse a band that is not among `exposed`, the result of [`vrt_bands`]. The files behind
+/// a VRT are read by their own band numbers, so they would return a band it hides.
+pub fn check_exposed_bands(exposed: Option<&[usize]>, bands: &[usize]) -> Result<()> {
+    let Some(exposed) = exposed else {
+        return Ok(());
+    };
+    match bands.iter().find(|band| !exposed.contains(band)) {
+        None => Ok(()),
+        Some(band) => Err(DggsStreamError::InvalidParameter(format!(
+            "The VRT has no band {band}: its bands are {exposed:?}"
+        ))),
+    }
+}
+
+/// [`check_exposed_bands`] for the raster `input`.
+pub fn check_vrt_bands(input: &str, bands: &[usize]) -> Result<()> {
+    check_exposed_bands(vrt_bands(input)?.as_deref(), bands)
+}
+
+/// Whether the GDAL type `name` holds every value of a file's samples. A type that is not
+/// known here is taken to.
+fn holds_samples(name: &str, format: SampleFormat, bits: u8) -> bool {
+    // The bits of whole numbers that a type holds, and whether it has a sign.
+    let (digits, signed, float) = match name {
+        "Byte" | "UInt8" => (8, false, false),
+        "Int8" => (7, true, false),
+        "UInt16" => (16, false, false),
+        "Int16" => (15, true, false),
+        "UInt32" => (32, false, false),
+        "Int32" => (31, true, false),
+        "UInt64" => (64, false, false),
+        "Int64" => (63, true, false),
+        "Float16" => (11, true, true),
+        "Float32" => (24, true, true),
+        "Float64" => (53, true, true),
+        _ => return true,
+    };
+    match format {
+        SampleFormat::Uint => digits >= bits,
+        SampleFormat::Int => signed && digits >= bits - 1,
+        SampleFormat::IEEEFP => {
+            let mantissa = match bits {
+                16 => 11,
+                32 => 24,
+                _ => 53,
+            };
+            float && digits >= mantissa
+        }
+        _ => true,
+    }
+}
+
 /// The headers of the files a VRT names, each read once.
 struct SourceHeaders<'a> {
     remote: Option<&'a RemoteSourceFactory>,
@@ -226,6 +305,33 @@ impl SourceHeader {
             })
     }
 
+    /// Whether `vrt` places this file, its `source`, where the file's own georeferencing does.
+    fn is_placed_by(&self, vrt: &Vrt, source: &VrtSource) -> bool {
+        let file = &self.metadata;
+        let place = source
+            .dst_rect
+            .filter(|r| r[2] >= 0.0 && r[3] >= 0.0)
+            .or_else(|| vrt.size.map(|(w, h)| [0.0, 0.0, w, h]));
+        let (Some(transform), Some([x, y, w, h])) = (vrt.geotransform, place) else {
+            return true;
+        };
+        let transform = GeoTransform::from_gdal_array(transform);
+        let (width, height) = (f64::from(file.width), f64::from(file.height));
+        [
+            ((0.0, 0.0), (x, y)),
+            ((width, 0.0), (x + w, y)),
+            ((0.0, height), (x, y + h)),
+        ]
+        .into_iter()
+        .all(|((col, row), (vx, vy))| {
+            let (px, py) = file.geotransform.pixel_to_coord(col, row);
+            // Offsets may be rounded to whole pixels of the VRT.
+            transform
+                .coord_to_pixel(px, py)
+                .is_some_and(|(px, py)| (px - vx).abs() < 0.501 && (py - vy).abs() < 0.501)
+        })
+    }
+
     fn crs_name(&self) -> String {
         match (self.metadata.epsg, &self.metadata.proj_string) {
             (Some(code), _) => format!("EPSG:{code}"),
@@ -236,18 +342,13 @@ impl SourceHeader {
 }
 
 /// Source files of a VRT mosaic. The files are scanned themselves, whole, by their own band
-/// numbers and with their own NoData, scaling and CRS, so a VRT that sets any of these
-/// differently, or computes its values, is refused.
+/// numbers and with their own NoData, scaling, type, position and CRS, so a VRT that sets any
+/// of these differently, or computes its values, is refused.
 fn parse_vrt_sources(
     vrt_path: &Path,
     remote_source_factory: Option<&RemoteSourceFactory>,
 ) -> Result<Vec<PathBuf>> {
-    let content = fs::read_to_string(vrt_path).map_err(|e| {
-        DggsStreamError::InvalidParameter(format!("Failed to read VRT file {vrt_path:?}: {e}"))
-    })?;
-    let vrt = parse_vrt(&content).ok_or_else(|| {
-        DggsStreamError::InvalidParameter(format!("Malformed XML in VRT file {vrt_path:?}"))
-    })?;
+    let vrt = read_vrt(vrt_path)?;
     let unsupported = |what: String| {
         DggsStreamError::InvalidParameter(format!(
             "Unsupported VRT {vrt_path:?}: {what}. Convert it to a GeoTIFF first, for example \
@@ -292,7 +393,23 @@ fn parse_vrt_sources(
                         (f64::from(metadata.width), f64::from(metadata.height))
                     }
                 };
-                if !(spans_whole(x, w, width, 0.0) && spans_whole(y, h, height, 0.0)) {
+                // The size of a mosaic is rounded, which trims up to half of its pixels from the
+                // sources that end with it.
+                let slack = |axis: usize, size: f64| {
+                    let (Some(dst), Some(whole)) = (source.dst_rect, vrt.size) else {
+                        return 0.0;
+                    };
+                    let whole = [whole.0, whole.1][axis];
+                    let ends_mosaic = (dst[axis] + dst[axis + 2] - whole).abs() < 1e-3;
+                    if ends_mosaic && dst[axis + 2] > 0.0 {
+                        0.5 * size / dst[axis + 2]
+                    } else {
+                        0.0
+                    }
+                };
+                if !(spans_whole(x, w, width, slack(0, w))
+                    && spans_whole(y, h, height, slack(1, h)))
+                {
                     return Err(unsupported(format!(
                         "it reads only the window {w}x{h} at ({x}, {y}) of the {width}x{height} \
                          pixels of {path:?}, and source windows are not supported"
@@ -360,6 +477,25 @@ fn parse_vrt_sources(
                     )));
                 }
             }
+            if !header.is_placed_by(&vrt, source) {
+                return Err(unsupported(format!(
+                    "it places {path:?} elsewhere than the georeferencing of the file, and moving \
+                     files in a VRT is not supported"
+                )));
+            }
+            if let (Some(name), Some((format, bits))) = (&band.data_type, header.sample) {
+                if !holds_samples(name, format, bits) {
+                    return Err(unsupported(format!(
+                        "its band {number} has type {name}, which does not hold every value of \
+                         the {bits}-bit {} samples of {path:?}",
+                        match format {
+                            SampleFormat::Uint => "unsigned",
+                            SampleFormat::Int => "signed",
+                            _ => "float",
+                        }
+                    )));
+                }
+            }
             band_files.push(path);
         }
         // gdalbuildvrt gives files with different NoData values that of the first one.
@@ -405,7 +541,7 @@ pub fn resolve_raster_sources_with(
 
     // 1. Check for GDAL VRT file
     let path = Path::new(trimmed);
-    if (trimmed.ends_with(".vrt") || trimmed.ends_with(".VRT")) && path.is_file() {
+    if is_vrt(trimmed) {
         return parse_vrt_sources(path, remote_source_factory);
     }
 
@@ -1521,6 +1657,25 @@ impl MosaicReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_samples_need_a_signed_type_of_their_size() {
+        for (name, bits, holds) in [
+            ("Int16", 16, true),
+            ("Float32", 16, true),
+            ("Float32", 32, false),
+            ("Float64", 32, true),
+            ("UInt32", 16, false),
+            ("Int8", 16, false),
+            ("Byte", 8, false),
+        ] {
+            assert_eq!(
+                holds_samples(name, SampleFormat::Int, bits),
+                holds,
+                "{name} {bits}"
+            );
+        }
+    }
 
     #[test]
     fn source_bbox_overlap_tracks_periodic_longitude_branches() {

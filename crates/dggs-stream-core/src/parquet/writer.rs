@@ -596,6 +596,7 @@ impl ParquetWriter {
             &source_str,
             config.remote_source_factory.as_ref(),
         )?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
 
         if parquet_config.is_categorical {
             if resolved_paths.len() == 1

@@ -848,6 +848,7 @@ impl PmtilesTiler {
             &source_str,
             config.remote_source_factory.as_ref(),
         )?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1
@@ -900,6 +901,7 @@ impl PmtilesTiler {
             &source_str,
             config.remote_source_factory.as_ref(),
         )?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1

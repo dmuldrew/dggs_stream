@@ -9,7 +9,8 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{
-    glob_match, resolve_raster_sources, resolve_raster_sources_with, MosaicReader, OverlapRule,
+    check_vrt_bands, glob_match, resolve_raster_sources, resolve_raster_sources_with, vrt_bands,
+    MosaicReader, OverlapRule,
 };
 use dggs_stream_core::raster::prefetch::{PrefetchedMosaicReader, MAX_OPEN_DECODERS_PER_WORKER};
 use dggs_stream_core::transfer::TransferMode;
@@ -168,12 +169,35 @@ fn vrt_accepts_whole_sources_and_refuses_windows_and_band_changes() {
     );
     // A source at another resolution, reaching past the rounded size of the mosaic.
     let coarse = source("a.tif", "1", size, whole, [0.0, 0.0, 20.4, 10.4]);
-    assert_eq!(resolve(&[coarse]).unwrap(), [a]);
+    assert_eq!(
+        resolve(&[coarse]).unwrap().as_slice(),
+        std::slice::from_ref(&a)
+    );
+    // GDAL trims the source instead when it writes the window.
+    let trimmed = source(
+        "a.tif",
+        "1",
+        size,
+        [0.0, 0.0, 9.8, 9.6],
+        [0.0, 0.0, 20.0, 10.0],
+    );
+    assert_eq!(resolve(&[trimmed]).unwrap(), [a]);
 
     let one = |band: &str, size: &str, src, dst| source("a.tif", band, size, src, dst);
     for (bands, reason) in [
         (vec![one("1", size, [5.0, 0.0, 5.0, 10.0], whole)], "window"),
         (vec![one("1", "", [0.0, 0.0, 10.0, 6.0], whole)], "window"),
+        // Trimmed by more than the rounding, or away from the end of the mosaic.
+        (
+            vec![one(
+                "1",
+                size,
+                [0.0, 0.0, 10.0, 9.4],
+                [0.0, 0.0, 20.0, 10.0],
+            )],
+            "window",
+        ),
+        (vec![one("1", size, [0.0, 0.0, 9.6, 10.0], whole)], "window"),
         (
             vec![one("1", size, whole, [15.0, 0.0, 10.0, 10.0])],
             "cut off",
@@ -373,6 +397,9 @@ fn vrt_nodata_must_be_that_of_its_files() {
             .write_f32_constant(dir.join(name), 7.0)
             .unwrap();
     }
+    builder(Some("0.1"))
+        .write_constant(dir.join("double.tif"), 7.0f64)
+        .unwrap();
     let band = |nodata: &str| format!("<NoDataValue>{nodata}</NoDataValue>");
     let own = |nodata: &str| format!("<NODATA>{nodata}</NODATA>");
     let resolve = |nodata: &str, sources: &[(&str, &str)]| {
@@ -427,6 +454,8 @@ fn vrt_nodata_must_be_that_of_its_files() {
         ("0", vec![("zero.tif", "0"), ("none.tif", "")], "none.tif"),
         ("-9999", vec![("lowest.tif", "")], "lowest.tif"),
         ("none", vec![("zero.tif", "")], "zero.tif"),
+        // The same 32-bit float, but not the same 64-bit one.
+        ("0.100000001", vec![("double.tif", "")], "double.tif"),
         // gdalbuildvrt -srcnodata None -vrtnodata None
         ("", vec![("zero.tif", "")], "zero.tif"),
     ] {
@@ -525,6 +554,133 @@ fn write_gray8_with_geokeys(path: &Path, raster: &TestGeoTiffBuilder, geokeys: &
     image
         .write_data(&vec![1u8; (width * height) as usize])
         .unwrap();
+}
+
+/// Whether a VRT moves its files (`gdal_translate -a_ullr`) or stores them as a type that
+/// changes values (`-ot`).
+#[test]
+fn vrt_moving_files_or_narrowing_values_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let grid = TestGeoTiffBuilder::new(10, 10)
+        .origin(10.0, 50.0)
+        .pixel_size(0.01);
+    let east = TestGeoTiffBuilder::new(10, 10)
+        .origin(10.1, 50.0)
+        .pixel_size(0.01);
+    let file = |name: &str| dir.path().join(name);
+    grid.write_constant(file("u16.tif"), 1u16).unwrap();
+    east.write_constant(file("east.tif"), 1u16).unwrap();
+    grid.write_constant(file("f32.tif"), 1f32).unwrap();
+    grid.write_constant(file("f64.tif"), 1f64).unwrap();
+    let path = file("m.vrt");
+    // Sources as `(file, xOff, xSize)`.
+    let resolve = |size: (u32, u32), transform: &str, kind: &str, sources: &[(&str, f64, f64)]| {
+        let (width, height) = size;
+        let sources: String = sources
+            .iter()
+            .map(|(file, x, w)| {
+                format!(
+                    r#"<SimpleSource><SourceFilename relativeToVRT="1">{file}</SourceFilename><SourceBand>1</SourceBand>
+<DstRect xOff="{x}" yOff="0" xSize="{w}" ySize="{height}"/></SimpleSource>"#
+                )
+            })
+            .collect();
+        let xml = format!(
+            r#"<VRTDataset rasterXSize="{width}" rasterYSize="{height}"><GeoTransform>{transform}</GeoTransform>
+<VRTRasterBand dataType="{kind}" band="1">{sources}</VRTRasterBand></VRTDataset>"#
+        );
+        std::fs::write(&path, xml).unwrap();
+        resolve_raster_sources(path.to_str().unwrap())
+    };
+    let here = "10, 0.01, 0, 50, 0, -0.01";
+    let one = [("u16.tif", 0.0, 10.0)];
+
+    let two = [("u16.tif", 0.0, 10.0), ("east.tif", 10.0, 10.0)];
+    assert_eq!(resolve((20, 10), here, "UInt16", &two).unwrap().len(), 2);
+    // Other resolutions, with offsets that are not whole pixels or rounded to some.
+    let coarse = "10, 0.04, 0, 50, 0, -0.04";
+    let exact = [("u16.tif", 0.0, 2.5), ("east.tif", 2.5, 2.5)];
+    resolve((5, 3), coarse, "UInt16", &exact[..1]).unwrap();
+    let height = "10, 0.04, 0, 50, 0, -0.05";
+    resolve((5, 2), height, "UInt16", &exact).unwrap();
+    let rounded = [("u16.tif", 0.0, 3.0), ("east.tif", 3.0, 2.0)];
+    resolve((5, 2), height, "UInt16", &rounded).unwrap();
+    for transform in [
+        "20, 0.01, 0, 50, 0, -0.01",
+        "10, 0.01, 0, 49, 0, -0.01",
+        "10, 0.02, 0, 50, 0, -0.01",
+        "10, 0.01, 0, 49.9, 0, 0.01",
+        "10.01, 0.01, 0, 50, 0, -0.01",
+    ] {
+        let error = resolve((10, 10), transform, "UInt16", &one).unwrap_err();
+        assert!(error.to_string().contains("elsewhere"), "{error}");
+    }
+    let swapped = [("u16.tif", 10.0, 10.0), ("east.tif", 0.0, 10.0)];
+    let error = resolve((20, 10), here, "UInt16", &swapped).unwrap_err();
+    assert!(error.to_string().contains("elsewhere"), "{error}");
+
+    for (file, kind, holds) in [
+        ("u16.tif", "Int32", true),
+        ("u16.tif", "Float32", true),
+        ("u16.tif", "Byte", false),
+        ("u16.tif", "Int16", false),
+        ("f32.tif", "Float64", true),
+        ("f32.tif", "Int32", false),
+        ("f64.tif", "Float64", true),
+        ("f64.tif", "Float32", false),
+    ] {
+        match resolve((10, 10), here, kind, &[(file, 0.0, 10.0)]) {
+            Ok(_) => assert!(holds, "{file} as {kind}"),
+            Err(e) => assert!(!holds && e.to_string().contains(kind), "{file}: {e}"),
+        }
+    }
+}
+
+/// The files behind a VRT are read by their own band numbers, so a band that the VRT leaves
+/// out must be refused rather than read from the file.
+#[test]
+fn bands_a_vrt_leaves_out_are_refused() {
+    use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
+    use dggs_stream_core::pmtiles::PmtilesTiler;
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/multiband-rgb.tif"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let vrt = dir.path().join("one.vrt");
+    let xml = format!(
+        r#"<VRTDataset><VRTRasterBand band="1"><NoDataValue>255</NoDataValue><SimpleSource><SourceFilename>{fixture}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
+    );
+    std::fs::write(&vrt, xml).unwrap();
+    let input = vrt.to_str().unwrap();
+    assert_eq!(vrt_bands(input).unwrap(), Some(vec![1]));
+    assert_eq!(vrt_bands(fixture).unwrap(), None);
+    check_vrt_bands(input, &[1]).unwrap();
+    check_vrt_bands(fixture, &[3]).unwrap();
+
+    let out = dir.path().join("out");
+    let export = |band: usize, pmtiles: bool, is_categorical: bool| {
+        let mut config = MultiResolutionConfig::new(vec![8]);
+        config.band = band;
+        let parquet = ParquetExportConfig {
+            is_categorical,
+            ..Default::default()
+        };
+        match (pmtiles, is_categorical) {
+            (false, _) => {
+                ParquetWriter::process_raster_source_to_parquet(input, &out, config, parquet)
+            }
+            (true, false) => PmtilesTiler::process_raster_source_to_pmtiles(input, &out, config),
+            (true, true) => {
+                PmtilesTiler::process_categorical_source_to_pmtiles(input, &out, config)
+            }
+        }
+    };
+    for (pmtiles, categorical) in [(false, false), (false, true), (true, false), (true, true)] {
+        export(1, pmtiles, categorical).unwrap();
+        let error = export(2, pmtiles, categorical).unwrap_err().to_string();
+        assert!(error.contains("no band 2: its bands are [1]"), "{error}");
+    }
 }
 
 #[test]

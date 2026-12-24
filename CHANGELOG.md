@@ -97,16 +97,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole files still work, and one with several bands no longer lists each file once per
   band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
   overviews in a VRT are no longer taken for source files.
-- **VRT scaling, pixel functions, NoData and CRS.** A VRT that changes values (`<ScaleRatio>`,
-  `<LUT>`, a kernel filter, a pixel function), or sets a scale, offset, NoData value or CRS that
-  its source files do not have, or removes their NoData value (`gdal_translate -scale`,
-  `-a_nodata`, `-a_srs`, `gdalbuildvrt -srcnodata`, `-vrtnodata`), is now an error that names the file and the
-  setting. These were ignored and the files scanned with their own. Settings that match the
-  files still work, as `gdalbuildvrt` copies them. In a mosaic of files with different NoData
-  values, each file is masked by its own value only; GDAL also hides pixels equal to the first
-  file's value in the others. Pass the source files as a glob or list
-  instead of the VRT to set `nodata` or the CRS in the scan. In Rust,
-  `resolve_raster_sources_with` reads the headers of remote files through a
+- **VRT values, NoData, CRS, position and left-out bands.** A VRT is now an error if it
+  - changes values (scaling, a lookup table, a kernel filter, a pixel function) or stores them
+    as a type that cannot hold them all (`gdal_translate -scale`, `-ot`);
+  - sets a scale, offset, NoData value or CRS that its source files do not have, or removes
+    their NoData value (`gdal_translate -a_nodata`, `-a_srs`, `gdalbuildvrt -srcnodata`,
+    `-vrtnodata`);
+  - places files elsewhere than their own georeferencing does (`gdal_translate -a_ullr`).
+
+  So is reading a band that the VRT leaves out (`gdalbuildvrt -b 1`, then `band=2`). All of
+  these were ignored and the files read as they are. Settings that match the files still work,
+  as `gdalbuildvrt` copies them. In a mosaic of files with different NoData values, each file is
+  masked by its own value only; GDAL also hides pixels equal to the first file's value in the
+  others. To set `nodata` or the CRS in the scan, pass the source files as a glob or list instead
+  of the VRT. In Rust, `resolve_raster_sources_with` reads the headers of remote files through a
   `RemoteSourceFactory`, as DuckDB scans do with `dggs_stream_use_duckdb_fs`.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.

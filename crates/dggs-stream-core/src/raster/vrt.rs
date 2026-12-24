@@ -6,6 +6,8 @@ pub(crate) struct Vrt {
     pub size: Option<(f64, f64)>,
     /// The text of `<SRS>`, usually WKT.
     pub srs: Option<String>,
+    /// In GDAL's order.
+    pub geotransform: Option<[f64; 6]>,
     pub bands: Vec<VrtBand>,
 }
 
@@ -14,6 +16,8 @@ pub(crate) struct VrtBand {
     pub number: Option<usize>,
     /// Whether a pixel function computes the band.
     pub derived: bool,
+    /// GDAL's name of the sample type, such as `UInt16`.
+    pub data_type: Option<String>,
     /// The text of `<NoDataValue>`.
     pub nodata: Option<String>,
     /// `<Scale>` and `<Offset>`; NaN if not a number.
@@ -108,6 +112,7 @@ fn start(vrt: &mut Vrt, path: &[&str], attributes: &str) {
         ["VRTDataset"] => vrt.size = size(),
         ["VRTDataset", "VRTRasterBand"] => vrt.bands.push(VrtBand {
             number: attribute(attributes, "band").and_then(|v| v.trim().parse().ok()),
+            data_type: attribute(attributes, "dataType"),
             derived: attribute(attributes, "subClass").as_deref() == Some("VRTDerivedRasterBand"),
             ..VrtBand::default()
         }),
@@ -149,6 +154,10 @@ fn close(vrt: &mut Vrt, path: &[&str], text: &str) {
     let number = || text.parse().unwrap_or(f64::NAN);
     match path {
         ["VRTDataset", "SRS"] if !text.is_empty() => vrt.srs = Some(text.to_string()),
+        ["VRTDataset", "GeoTransform"] => {
+            let terms: Option<Vec<f64>> = text.split(',').map(|v| v.trim().parse().ok()).collect();
+            vrt.geotransform = terms.and_then(|terms| terms.try_into().ok());
+        }
         ["VRTDataset", "VRTRasterBand", element] => {
             let Some(band) = vrt.bands.last_mut() else {
                 return;
@@ -254,6 +263,7 @@ mod tests {
 <VRTDataset rasterXSize="20" rasterYSize='10'>
   <SRS dataAxisToSRSAxisMapping="2,1">GEOGCS[&quot;WGS 84&quot;]</SRS>
   <Metadata><MDI key="a > b">x</MDI></Metadata>
+  <GeoTransform> 1.0e+01, 0.5, 0, 50, 0, -0.5</GeoTransform>
   <VRTRasterBand dataType="Byte" band="2" subClass="VRTDerivedRasterBand">
     <NoDataValue>-1</NoDataValue><Offset>5</Offset><Scale>x</Scale>
     <Overview><SourceFilename>o.ovr</SourceFilename><SourceBand>1</SourceBand></Overview>
@@ -278,9 +288,11 @@ mod tests {
         let expected = Vrt {
             size: Some((20.0, 10.0)),
             srs: Some(r#"GEOGCS["WGS 84"]"#.into()),
+            geotransform: Some([10.0, 0.5, 0.0, 50.0, 0.0, -0.5]),
             bands: vec![VrtBand {
                 number: Some(2),
                 derived: true,
+                data_type: Some("Byte".into()),
                 nodata: Some("-1".into()),
                 scale: None,
                 offset: Some(5.0),

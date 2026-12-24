@@ -19,7 +19,9 @@ use dggs_stream_core::parquet::{
     ParquetWriter,
 };
 use dggs_stream_core::pmtiles::{PmtilesExportSummary, PmtilesTiler};
-use dggs_stream_core::raster::mosaic::{resolve_raster_sources_with, MosaicReader};
+use dggs_stream_core::raster::mosaic::{
+    check_vrt_bands, resolve_raster_sources_with, MosaicReader,
+};
 use dggs_stream_core::run_profile::RunProfile;
 use dggs_stream_core::transfer::TransferMode;
 
@@ -263,6 +265,7 @@ pub(crate) fn export_parquet_layout(
 ) -> Result<usize> {
     let report_profile = config.profile.clone();
     let paths = resolve_raster_sources_with(input_path, config.remote_source_factory.as_ref())?;
+    check_vrt_bands(input_path, &config.input_bands())?;
     let failures = Arc::clone(
         config
             .transform_failure_counter

@@ -16,17 +16,17 @@ explains how to run each group and what CI runs. The counts below are the number
 
 | Location | Suites | Tests |
 | :--- | ---: | ---: |
-| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 49 modules, 1 binary | 614 |
+| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 49 modules, 1 binary | 616 |
 | [`crates/dggs-stream-core/tests/memory/`](../crates/dggs-stream-core/tests/memory) (`memory`, one child process per scenario variant) | 7 scenarios, 1 binary | 38 checks |
-| [`crates/dggs-stream-duckdb/tests/it/`](../crates/dggs-stream-duckdb/tests/it) (`duckdb/…`) | 5 modules, 1 binary | 43 |
+| [`crates/dggs-stream-duckdb/tests/it/`](../crates/dggs-stream-duckdb/tests/it) (`duckdb/…`) | 5 modules, 1 binary | 45 |
 | [`crates/dggs-stream-cli/tests/it/`](../crates/dggs-stream-cli/tests/it) (`cli/…`, runs the crate's `dggs-stream-cli` bin) | 2 modules, 1 binary | 31 |
 | [`crates/dggs-stream-python/tests/it/`](../crates/dggs-stream-python/tests/it) (`python/…`) | 8 modules, 1 binary | 37 |
 | [`crates/dggs-stream-pg/tests/it/`](../crates/dggs-stream-pg/tests/it) (`pg/…`) | 3 modules, 1 binary | 22 (14 need `pg-extension`) |
 | [`crates/dggs-stream-test-support/tests/it/`](../crates/dggs-stream-test-support/tests/it) (`test-support/…`) | 1 module, 1 binary | 4 |
 | [`tests/it/`](../tests/it) (`root/…`, needs the root cdylib or bins) | 6 modules, 1 binary | 28 |
-| [`crates/dggs-stream-sedona/tests/`](../crates/dggs-stream-sedona/tests) (`sedona/…`, standalone workspace; one binary per module, plus the [`tests/scan/`](../crates/dggs-stream-sedona/tests/scan) binary (`scan/…`) for the `scan` layer, formerly `dggs-stream-datafusion`) | 8 modules + `scan` (8 modules plus shared `rows.rs`) | 81 (5 need `sedona-e2e`) |
-| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 516 (3 need `pg-extension`) |
-| [`crates/dggs-stream-python/tests/pytest/`](../crates/dggs-stream-python/tests/pytest) (`pytest/…`, needs `polars`, `pyarrow`, `h3`) | 11 modules | 151 |
+| [`crates/dggs-stream-sedona/tests/`](../crates/dggs-stream-sedona/tests) (`sedona/…`, standalone workspace; one binary per module, plus the [`tests/scan/`](../crates/dggs-stream-sedona/tests/scan) binary (`scan/…`) for the `scan` layer, formerly `dggs-stream-datafusion`) | 8 modules + `scan` (8 modules plus shared `rows.rs`) | 82 (5 need `sedona-e2e`) |
+| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 518 (3 need `pg-extension`) |
+| [`crates/dggs-stream-python/tests/pytest/`](../crates/dggs-stream-python/tests/pytest) (`pytest/…`, needs `polars`, `pyarrow`, `h3`) | 11 modules | 152 |
 | [`crates/dggs-stream-sedona/python/tests/`](../crates/dggs-stream-sedona/python/tests) (`sedona-pytest/…`, needs the `sedonadb` 0.5.0 wheel) | 1 module | 17 |
 | [`examples/sedona_spark/tests/`](../examples/sedona_spark/tests) (`spark/…`, needs PySpark, Apache Sedona and `dggs_stream`, as in the `sedona` image) | 2 modules | 17 (23 cases) |
 | [`crates/dggs-stream-python/tests/spark/`](../crates/dggs-stream-python/tests/spark) (`spark41/…`, needs PySpark 4.1+ and `dggs_stream`) | 1 module | 12 |
@@ -271,7 +271,7 @@ A failure after a valid header must reach the consumer as an error, never as a s
 | Suite | What it checks |
 | :--- | :--- |
 | Unit: `raster/vrt.rs` (1) | VRT parsing: escapes, comments, settings that change values, and mask bands and overviews that are not sources. |
-| [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (18) | Glob matching, comma lists, VRT XML resolution, and errors for VRT windows, band changes, scaling, pixel functions, a NoData value or CRS that is not its files', and unknown overlap rules; adjacent-tile conservation; `cutline` vs `first` vs `average`; categorical overlaps; mixed VRT paths and export pipelines. |
+| [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (20) | Glob matching, comma lists, VRT XML resolution, and errors for VRT windows, band changes, left-out bands, scaling, pixel functions, a type, position, NoData value or CRS that is not its files', and unknown overlap rules; adjacent-tile conservation; `cutline` vs `first` vs `average`; categorical overlaps; mixed VRT paths and export pipelines. |
 | [`core/cutline_ownership.rs`](../crates/dggs-stream-core/tests/it/cutline_ownership.rs) (4) | `Cutline` ownership with cached center vectors matches the original per-call computation for every tile at thousands of points: an overlapping 4×4 grid, three identical footprints (exact distance ties go to the lower index), tiles on different longitude branches across the antimeridian, and near-polar tiles. |
 | [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (4) | Mosaic opening keeps antimeridian tiles; overlap rules test real tile footprints, not WGS84 rectangles, including rotated footprints and mixed longitude branches. |
 | [`core/conus_pipeline.rs`](../crates/dggs-stream-core/tests/it/conus_pipeline.rs) | `test_conus_batch_and_evict_pipeline_simulation`: multi-tile ingestion, batch eviction, Parquet progress and PMTiles from partitioned input. |
