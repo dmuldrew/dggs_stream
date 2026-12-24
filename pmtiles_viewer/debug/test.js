@@ -216,6 +216,18 @@ async function checkClasses(browser, port) {
     colors = await classColors(page);
     assert.deepEqual(colors.legend, colors.drawn, 'legend colors shift when NoData is hidden');
     assert.deepEqual(colors.chips, colors.drawn, 'chip colors shift when NoData is hidden');
+
+    // An archive's labels are text, not markup.
+    const label = await page.evaluate(() => {
+      currentMetadata.category_schema = { 0: { label: '<b>"Bare" & rock</b>' } };
+      renderCategoryChips();
+      renderCategoricalLegend();
+      return ['.category-chip', '.legend-swatch-item'].map(
+        (item) => document.querySelector(item).children[1].innerHTML,
+      );
+    });
+    const escaped = '&lt;b&gt;"Bare" &amp; rock&lt;/b&gt;';
+    assert.deepEqual(label, [escaped, escaped], 'class labels are inserted as HTML');
   });
   console.log('ok: classes.pmtiles: class 0 drawn, legend and chips match the map');
 }
@@ -240,13 +252,21 @@ async function checkClassLabels(browser, port) {
     assert.deepEqual([plain.text, plain.preset], ['', ''], 'Landfire labels left in the editor');
 
     await page.evaluate(() => {
-      document.getElementById('custom-labels-textarea').value = '10, Orchard, #ff0000';
+      document.getElementById('custom-labels-textarea').value = '10: Orchard, #ff0000';
       document.getElementById('apply-custom-labels-btn').click();
     });
     await openNext(page, LANDFIRE);
     assert.notEqual((await state(page)).label, 'Orchard');
     await openNext(page, CLASSES);
     const own = await state(page);
+    // The labels the editor shows must survive Apply, for a built-in set too.
+    const roundTrips = await page.evaluate(() => Object.entries(LABEL_PRESETS).map(([key, preset]) => {
+      const parsed = parseUserCategoryLabels(categorySchemaText(preset.data));
+      const plain = (data) => Object.entries(data).map(([id, v]) => [id, v.label, v.color]);
+      return [key, JSON.stringify(plain(parsed)) === JSON.stringify(plain(preset.data))];
+    }));
+    assert.ok(roundTrips.length > 0);
+    for (const [key, same] of roundTrips) assert.ok(same, `applying the ${key} labels changes them`);
     assert.equal(own.label, 'Orchard', "the user's own labels were lost");
     assert.equal(own.text, '10: Orchard, #ff0000');
   });

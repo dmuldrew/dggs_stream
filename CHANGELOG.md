@@ -108,6 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a Landfire file name selects no longer stay for the next archive, which gets the
   user's own labels back. Statistics an archive does not have show as `-` instead of made-up
   values (85.0% purity, 1.4 classes, 0.35 entropy).
+  Applying labels written as `id: label, color`, the form the label editor shows, keeps their
+  names, which it dropped. An archive's labels and colors are escaped, so they cannot run
+  scripts in the page.
 - **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
   - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
   - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as

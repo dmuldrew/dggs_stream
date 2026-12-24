@@ -1224,6 +1224,12 @@
     // NoData out, so a class 0 in an archive is a class of the data.
     const NODATA_CODES = [-9999, -32768, 32767];
 
+    // Labels and colors come from the archive and from pasted text, so they are escaped
+    // wherever they go into HTML.
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    }
+
     function getClassLabel(classId) {
       if (classId === undefined || classId === null) return '-';
       const strId = classId.toString();
@@ -1295,9 +1301,15 @@
         const line = rawLine.trim();
         if (!line || line.startsWith('#') || line.startsWith('//')) continue;
 
+        // "id: label, color", as this editor writes labels; the label may hold commas.
+        const labelled = line.match(
+          /^["']?(-?\d+)["']?\s*[:=]\s*(.+?)(?:\s*,\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)))?\s*,?$/
+        );
         let parts = [];
         if (line.includes('\t')) {
           parts = line.split('\t');
+        } else if (labelled) {
+          parts = labelled.slice(1).filter((part) => part !== undefined);
         } else if (line.includes(',')) {
           parts = line.split(',');
         } else if (line.includes(':')) {
@@ -1550,8 +1562,8 @@
       if (clearBtn) clearBtn.style.display = categoricalFilter !== null ? 'inline-block' : 'none';
 
       displayedClasses().forEach((cls) => {
-        const label = getClassLabel(cls);
-        const color = getPaletteClassColor(cls);
+        const label = escapeHtml(getClassLabel(cls));
+        const color = escapeHtml(getPaletteClassColor(cls));
 
         const chip = document.createElement('div');
         chip.className = `category-chip ${categoricalFilter === cls ? 'active-filter' : ''}`;
@@ -1581,8 +1593,8 @@
       swatchesEl.innerHTML = '';
 
       displayedClasses().slice(0, 12).forEach((cls) => {
-        const label = getClassLabel(cls);
-        const color = getPaletteClassColor(cls);
+        const label = escapeHtml(getClassLabel(cls));
+        const color = escapeHtml(getPaletteClassColor(cls));
 
         const item = document.createElement('div');
         item.className = 'legend-swatch-item';
@@ -1730,7 +1742,7 @@
 
       for (const resKey of sortedKeys) {
         const s = resStats[resKey];
-        const zoomsStr = Array.isArray(s.zooms) ? s.zooms.join(', ') : '-';
+        const zoomsStr = Array.isArray(s.zooms) ? escapeHtml(s.zooms.join(', ')) : '-';
 
         if (currentMode === 'categorical') {
           const purity = s.avg_purity ?? s.majority_fraction?.avg;
@@ -1739,9 +1751,9 @@
           const avgEntropy = stat(s.entropy?.avg, 2);
 
           html += `
-            <div class="stat-card" id="stat-card-res-${resKey}">
+            <div class="stat-card" id="stat-card-res-${escapeHtml(resKey)}">
               <div class="stat-card-head">
-                <span class="stat-res-badge">Res ${resKey}</span>
+                <span class="stat-res-badge">Res ${escapeHtml(resKey)}</span>
                 <span class="stat-zoom-badge">Zooms: ${zoomsStr}</span>
               </div>
               <div style="font-size: 11px; color: var(--theme-text); font-weight: 600;">
@@ -1769,9 +1781,9 @@
           `;
         } else {
           html += `
-            <div class="stat-card" id="stat-card-res-${resKey}">
+            <div class="stat-card" id="stat-card-res-${escapeHtml(resKey)}">
               <div class="stat-card-head">
-                <span class="stat-res-badge">Res ${resKey}</span>
+                <span class="stat-res-badge">Res ${escapeHtml(resKey)}</span>
                 <span class="stat-zoom-badge">Zooms: ${zoomsStr}</span>
               </div>
               <div style="font-size: 11px; color: var(--theme-text); font-weight: 600;">
@@ -2254,9 +2266,9 @@
       }
 
       if (currentMode === 'categorical') {
-        const majorityId = p.majority ?? '-';
-        const className = getClassLabel(majorityId);
-        const classColor = p.majority === undefined ? '#475569' : getPaletteClassColor(majorityId);
+        const majorityId = escapeHtml(p.majority ?? '-');
+        const className = escapeHtml(getClassLabel(p.majority));
+        const classColor = p.majority === undefined ? '#475569' : escapeHtml(getPaletteClassColor(p.majority));
         const purityPct = p.majority_fraction !== undefined ? (p.majority_fraction * 100).toFixed(1) + '%' : '-';
         const entropyVal = p.entropy !== undefined ? Number(p.entropy).toFixed(2) : '-';
         const countVal = p.count !== undefined ? Number(p.count).toLocaleString() : '-';
@@ -2264,7 +2276,7 @@
         const html = `
           <div class="tip-header">
             <span class="tip-hex">${cellLabel(p, currentMetadata)}</span>
-            <span class="tip-res">Res ${p.resolution ?? '?'}</span>
+            <span class="tip-res">Res ${escapeHtml(p.resolution ?? '?')}</span>
           </div>
           <div class="tip-grid">
             <div class="tip-cell" style="grid-column: span 2;">
@@ -2281,7 +2293,7 @@
             </div>
             <div class="tip-cell">
               <div class="tip-cell-title">Distinct Classes</div>
-              <div class="tip-cell-val">${p.distinct_classes ?? '-'}</div>
+              <div class="tip-cell-val">${escapeHtml(p.distinct_classes ?? '-')}</div>
             </div>
             <div class="tip-cell">
               <div class="tip-cell-title">Shannon Entropy</div>
@@ -2300,7 +2312,7 @@
       const html = `
         <div class="tip-header">
           <span class="tip-hex">${cellLabel(p, currentMetadata)}</span>
-          <span class="tip-res">Res ${p.resolution ?? '?'}</span>
+          <span class="tip-res">Res ${escapeHtml(p.resolution ?? '?')}</span>
         </div>
         <div class="tip-grid">
           <div class="tip-cell">
