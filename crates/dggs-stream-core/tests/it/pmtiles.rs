@@ -523,7 +523,7 @@ fn explicit_grid_skips_a_foreign_named_cell_column() {
         schema::parser::parse_message_type,
     };
 
-    let h3_cell = 0x8828_3082_81ff_ffff_u64;
+    let h3_cell = 0x0882_8308_281f_ffff_u64;
     let s2_cell = 0x1000_0000_0000_0001_i64;
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("cells.parquet");
@@ -1629,7 +1629,7 @@ fn s2_parquet_archive_preserves_grid_and_exact_hex_id() {
 
 /// Every feature in every tile of an archive. PMTiles tile data is a run of gzip
 /// members, and concatenated MVT tiles decode as one tile holding all their layers.
-fn archive_features(archive: &[u8]) -> Vec<mvt_decode::Feature> {
+pub(crate) fn archive_features(archive: &[u8]) -> Vec<mvt_decode::Feature> {
     let offset = u64::from_le_bytes(archive[56..64].try_into().unwrap()) as usize;
     let len = u64::from_le_bytes(archive[64..72].try_into().unwrap()) as usize;
     let mut tiles = Vec::new();
@@ -2196,7 +2196,7 @@ fn data_bounds_and_center_follow_requested_cells_not_overview_parents() {
 }
 
 /// The gzipped JSON metadata of a PMTiles v3 archive.
-fn archive_metadata(archive: &[u8]) -> serde_json::Value {
+pub(crate) fn archive_metadata(archive: &[u8]) -> serde_json::Value {
     let off = u64::from_le_bytes(archive[24..32].try_into().unwrap()) as usize;
     let len = u64::from_le_bytes(archive[32..40].try_into().unwrap()) as usize;
     let mut json = String::new();
