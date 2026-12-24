@@ -75,8 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **S3 keys with special characters.** `s3://bucket/a#b.tif` requested the object `a`, and
   keys with `?`, `%`, `+` or a space failed or named another object. Keys are now
   percent-encoded, and so are the names inside remote Zarr stores. Write them as S3 lists
-  them: a key that is already encoded, or one with a `?versionId=` query, is no longer understood. Schemes may be written in
-  upper case (`S3://`, `HTTP://`).
+  them: a key that is already encoded, or one with a `?versionId=` query, no longer works.
+  Schemes may be written in upper case (`S3://`, `HTTP://`).
 - **Blank zooms in raster PMTiles.** Resolutions that skip some, such as `-r 5,8`, left zooms
   10-12 without tiles. Each resolution now serves the zooms up to the start of the next finer
   one, as table exports already did.

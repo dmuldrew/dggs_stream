@@ -354,9 +354,10 @@ impl PmtilesWriter {
     /// into place, so readers never see a partial file.
     pub fn finish<P: AsRef<Path>>(self, path: P) -> io::Result<()> {
         let mut file = crate::io::output::OutputFile::create(path.as_ref())?;
-        // `finish_into` flushes the writer.
         let mut writer = io::BufWriter::with_capacity(1024 * 1024, file.as_file_mut());
         self.finish_into(&mut writer)?;
+        // Dropping the writer would hide a failure of its last write.
+        writer.flush()?;
         drop(writer);
         file.publish()
     }
