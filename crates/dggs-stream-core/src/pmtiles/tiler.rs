@@ -228,8 +228,10 @@ struct CategoricalSummary {
 #[derive(Default)]
 struct CategoricalTileStats {
     cell_counts: HashMap<u8, usize, FxBuildHasher>,
+    /// Cells with at least one valid sample, which the averages describe.
+    valid_cell_counts: HashMap<u8, usize, FxBuildHasher>,
     purity_sums: HashMap<u8, f64, FxBuildHasher>,
-    class_counts: HashMap<u8, HashMap<i64, u64, FxBuildHasher>, FxBuildHasher>,
+    class_counts: HashMap<u8, HashMap<i64, f64, FxBuildHasher>, FxBuildHasher>,
     entropy_sums: HashMap<u8, f64, FxBuildHasher>,
     distinct_sums: HashMap<u8, f64, FxBuildHasher>,
     pixel_sums: HashMap<u8, f64, FxBuildHasher>,
@@ -290,6 +292,11 @@ impl TileKind for CategoricalTiles {
 
     fn record(stats: &mut Self::Stats, resolution: u8, acc: &Self::Acc, summary: &Self::Summary) {
         *stats.cell_counts.entry(resolution).or_insert(0) += 1;
+        // An all-NoData cell (`nodata_policy = emit`) has no classes to describe.
+        if summary.pixel_count <= 0.0 {
+            return;
+        }
+        *stats.valid_cell_counts.entry(resolution).or_insert(0) += 1;
         *stats.purity_sums.entry(resolution).or_insert(0.0) += summary.majority_fraction;
         *stats.entropy_sums.entry(resolution).or_insert(0.0) += summary.entropy;
         *stats.distinct_sums.entry(resolution).or_insert(0.0) += summary.distinct_classes as f64;
@@ -299,7 +306,7 @@ impl TileKind for CategoricalTiles {
             .entry(resolution)
             .or_insert_with(|| HashMap::with_hasher(FxBuildHasher));
         acc.for_each_class(|cls, cnt| {
-            *class_map.entry(cls).or_insert(0) += cnt as u64;
+            *class_map.entry(cls).or_insert(0.0) += cnt;
         });
     }
 
@@ -318,45 +325,37 @@ impl TileKind for CategoricalTiles {
             let distinct_sum = stats.distinct_sums.get(&res).copied().unwrap_or(0.0);
             let pixel_sum = stats.pixel_sums.get(&res).copied().unwrap_or(0.0);
 
-            let avg_purity = if cell_count > 0 {
-                purity_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_entropy = if cell_count > 0 {
-                entropy_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_distinct = if cell_count > 0 {
-                distinct_sum / cell_count as f64
-            } else {
-                0.0
-            };
-            let avg_pixels = if cell_count > 0 {
-                pixel_sum / cell_count as f64
-            } else {
-                0.0
-            };
+            let valid_cells = stats.valid_cell_counts.get(&res).copied().unwrap_or(0);
+            let average = |sum: f64| sum / valid_cells.max(1) as f64;
 
             let mut class_freq_json = serde_json::Map::new();
             if let Some(cmap) = stats.class_counts.get(&res) {
-                let mut sorted_classes: Vec<(&i64, &u64)> = cmap.iter().collect();
-                sorted_classes.sort_by(|a, b| b.1.cmp(a.1));
+                let mut sorted_classes: Vec<(i64, f64)> =
+                    cmap.iter().map(|(&cls, &cnt)| (cls, cnt)).collect();
+                sorted_classes.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
                 for (cls, cnt) in sorted_classes.into_iter().take(256) {
-                    class_freq_json.insert(cls.to_string(), json!(cnt));
+                    // Whole pixel counts stay integers; overlay weights are fractions.
+                    let weight = if cnt.fract() == 0.0 {
+                        json!(cnt as u64)
+                    } else {
+                        json!(cnt)
+                    };
+                    class_freq_json.insert(cls.to_string(), weight);
                 }
             }
 
-            let stat_entry = json!({
+            let mut stat_entry = json!({
                 "zooms": zooms,
                 "cell_count": cell_count,
-                "avg_purity": avg_purity,
-                "entropy": { "avg": avg_entropy },
-                "distinct_classes": { "avg": avg_distinct },
-                "count": { "avg": avg_pixels },
+                "avg_purity": average(purity_sum),
+                "entropy": { "avg": average(entropy_sum) },
+                "distinct_classes": { "avg": average(distinct_sum) },
+                "count": { "avg": average(pixel_sum) },
                 "class_frequencies": class_freq_json
             });
+            if valid_cells < cell_count {
+                stat_entry["valid_cell_count"] = json!(valid_cells);
+            }
             res_stats_json.insert(res.to_string(), stat_entry);
         }
 
