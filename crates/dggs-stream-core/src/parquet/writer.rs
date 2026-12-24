@@ -906,4 +906,49 @@ mod tests {
         buf.clear();
         assert_eq!(buf.geometry_bounds(), None);
     }
+
+    /// `CategoricalRowGroupBuffer::push_record` folds each cell's accumulator into the categorical
+    /// columns (`majority_class`, `majority_fraction`, `pixel_counts`, `distinct_classes`,
+    /// `entropies`) and, when not compact, the hex/lat/lng columns. It must push exactly one row
+    /// per record with values derived from the accumulator (here class 3 dominates 2 of 3 samples,
+    /// so majority fraction is 0.67 and there are 2 distinct classes).
+    #[test]
+    fn categorical_push_record_populates_columns() {
+        use crate::aggregator::CategoricalAccumulator;
+
+        let mut acc = CategoricalAccumulator::default();
+        for class in [3, 3, 7] {
+            acc.update(class);
+        }
+
+        // Compact: no hex/lat/lng columns; only the categorical statistics columns.
+        let mut buf = CategoricalRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf.push_record(MultiCategoricalRecord {
+            resolution: 1,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: acc.clone(),
+        });
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf.majorities, vec![3]);
+        // Default policy has no decimals, so the fraction is not rounded.
+        assert_eq!(buf.fractions, vec![2.0 / 3.0]);
+        assert_eq!(buf.pixel_counts, vec![3.0]);
+        assert_eq!(buf.distinct_classes, vec![2]);
+        assert_eq!(buf.entropies, vec![acc.shannon_entropy()]);
+        assert!(buf.cell_hexes.is_empty());
+        assert!(buf.lats.is_empty());
+        assert!(buf.lngs.is_empty());
+
+        // Non-compact: also populates the hex/lat/lng columns.
+        let mut buf = CategoricalRowGroupBuffer::with_capacity_and_options(8, false, false);
+        buf.push_record(MultiCategoricalRecord {
+            resolution: 1,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: acc,
+        });
+        assert_eq!(buf.len(), 1);
+        assert!(!buf.cell_hexes.is_empty());
+        assert!(!buf.lats.is_empty());
+        assert!(!buf.lngs.is_empty());
+    }
 }

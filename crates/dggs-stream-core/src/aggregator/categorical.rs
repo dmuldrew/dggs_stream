@@ -1044,4 +1044,34 @@ mod tests {
         assert!(json_heap.starts_with(r#"{"1":"#));
         assert!(json_heap.ends_with('}'));
     }
+
+    /// `single_class` returns the sole class only when the cell holds samples of exactly one
+    /// class; `None` for an empty accumulator or for any multi-class distribution.
+    #[test]
+    fn single_class_returns_only_the_unique_class() {
+        // Empty accumulator: no samples, so no single class.
+        let empty = CategoricalAccumulator::new();
+        assert_eq!(empty.single_class(), None);
+
+        // Single class, inline tier.
+        let mut inline = CategoricalAccumulator::new();
+        inline.update_weighted(7, 3.0);
+        assert_eq!(inline.single_class(), Some(7));
+
+        // Two distinct classes (still inline): not a single class.
+        let mut two = CategoricalAccumulator::new();
+        two.update_weighted(1, 1.0);
+        two.update_weighted(2, 2.0);
+        assert_eq!(two.single_class(), None);
+
+        // A map-backed multi-class accumulator reports None. (A truly single-class accumulator
+        // always stays inline, since spillover only happens past INLINE_CAPACITY distinct
+        // classes, so the list/map tiers are unreachable for a single class.)
+        let mut map = CategoricalAccumulator::new();
+        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
+            map.update_weighted(c, 1.0);
+        }
+        assert!(matches!(map.overflow.as_deref(), Some(Overflow::Map(_))));
+        assert_eq!(map.single_class(), None, "multi-class map must be None");
+    }
 }
