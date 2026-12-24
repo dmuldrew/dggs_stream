@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -75,10 +75,13 @@ fn respond(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     }
     let mut words = request.split(' ');
     let head = words.next() == Some("HEAD");
-    let path = root.join(words.next().unwrap_or("").trim_start_matches('/'));
-    let (status, extra, body) = match std::fs::read(path) {
-        Err(_) => ("404 Not Found", String::new(), Vec::new()),
-        Ok(bytes) => match range {
+    let path = Path::new(words.next().unwrap_or("").trim_start_matches('/'));
+    // Serve nothing outside `root`: a plain path has no `..` and no drive.
+    let plain = path.components().all(|c| matches!(c, Component::Normal(_)));
+    let file = plain.then(|| std::fs::read(root.join(path)).ok()).flatten();
+    let (status, extra, body) = match file {
+        None => ("404 Not Found", String::new(), Vec::new()),
+        Some(bytes) => match range {
             None => ("200 OK", String::new(), bytes),
             Some((start, end)) => {
                 let end = end.unwrap_or(usize::MAX).min(bytes.len() - 1);
