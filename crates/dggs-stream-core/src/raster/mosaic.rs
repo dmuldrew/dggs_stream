@@ -333,8 +333,8 @@ fn parse_vrt_sources(
                 }
             }
             // A source without a value of its own is masked by the band's.
+            let header = headers.get(&path)?;
             if let Some(nodata) = source.nodata.as_ref().or(band.nodata.as_ref()) {
-                let header = headers.get(&path)?;
                 if !header.has_nodata(nodata) {
                     let file = header.metadata.nodata;
                     return Err(unsupported(format!(
@@ -344,9 +344,13 @@ fn parse_vrt_sources(
                     )));
                 }
                 nodata_of_a_file |= band.nodata.as_ref().is_some_and(|v| header.has_nodata(v));
+            } else if let Some(nodata) = header.marker(header.metadata.nodata) {
+                return Err(unsupported(format!(
+                    "its band {number} has no NoData value for {path:?}, whose own is {nodata}, \
+                     and removing NoData in a VRT is not supported"
+                )));
             }
             if let Some(srs) = &srs {
-                let header = headers.get(&path)?;
                 if !header.has_crs(srs.as_deref()) {
                     return Err(unsupported(format!(
                         "its CRS ({}) is not that of {path:?} ({}), and setting a CRS in a VRT is \
@@ -392,8 +396,8 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
 }
 
 /// [`resolve_raster_sources`], reading the headers of remote files a VRT names through
-/// `remote_source_factory` when set.
-pub(crate) fn resolve_raster_sources_with(
+/// `remote_source_factory` when set, as the scan itself does.
+pub fn resolve_raster_sources_with(
     input: &str,
     remote_source_factory: Option<&RemoteSourceFactory>,
 ) -> Result<Vec<PathBuf>> {

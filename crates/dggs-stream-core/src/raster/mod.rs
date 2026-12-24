@@ -24,7 +24,8 @@ pub use metadata::{
     parse_gdal_band_scaling, parse_wkt_or_ascii_to_proj, BandScaling,
 };
 pub use mosaic::{
-    glob_match, resolve_raster_sources, MosaicChunkRef, MosaicReader, OverlapRule, TileDescriptor,
+    glob_match, resolve_raster_sources, resolve_raster_sources_with, MosaicChunkRef, MosaicReader,
+    OverlapRule, TileDescriptor,
 };
 pub use prefetch::{
     DecodeBudget, DecodingBufferPool, MosaicPrefetchItem, PrefetchedChunkReader,

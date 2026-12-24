@@ -9,7 +9,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{
-    glob_match, resolve_raster_sources, MosaicReader, OverlapRule,
+    glob_match, resolve_raster_sources, resolve_raster_sources_with, MosaicReader, OverlapRule,
 };
 use dggs_stream_core::raster::prefetch::{PrefetchedMosaicReader, MAX_OPEN_DECODERS_PER_WORKER};
 use dggs_stream_core::transfer::TransferMode;
@@ -405,7 +405,6 @@ fn vrt_nodata_must_be_that_of_its_files() {
         ("0", vec![("zero.tif", "")]),
         ("0", vec![("zero.tif", "0"), ("max.tif", "255")]),
         ("", vec![("none.tif", ""), ("zero.tif", "0")]),
-        ("", vec![("zero.tif", "")]),
         // Equal once stored in a pixel, or never found in one.
         ("-3.40282346638529E+38", vec![("lowest.tif", "")]),
         ("0.10000000149011612", vec![("tenth.tif", "0.1")]),
@@ -428,6 +427,8 @@ fn vrt_nodata_must_be_that_of_its_files() {
         ("0", vec![("zero.tif", "0"), ("none.tif", "")], "none.tif"),
         ("-9999", vec![("lowest.tif", "")], "lowest.tif"),
         ("none", vec![("zero.tif", "")], "zero.tif"),
+        // gdalbuildvrt -srcnodata None -vrtnodata None
+        ("", vec![("zero.tif", "")], "zero.tif"),
     ] {
         assert_refused(resolve(nodata, &sources), file, "NoData value");
     }
@@ -478,6 +479,34 @@ fn vrt_crs_must_be_that_of_its_files() {
     ] {
         assert_refused(resolve(srs, &files), files[files.len() - 1], reason);
     }
+}
+
+#[test]
+fn vrt_headers_are_read_through_the_file_system_of_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("a.tif");
+    create_test_geotiff(&local, 10, 10, -122.45, 37.80, 0.001, 1);
+    // Nothing listens on port 1, so only the factory can read this file.
+    let url = "http://127.0.0.1:1/private/a.tif";
+    let (factory, opened) =
+        super::ntv2_grid_shifts::served_files(vec![(url.into(), std::fs::read(&local).unwrap())]);
+    let vrt = dir.path().join("m.vrt");
+    let resolve = |srs: &str| {
+        let xml = format!(
+            r#"<VRTDataset rasterXSize="10" rasterYSize="10"><SRS>{srs}</SRS><VRTRasterBand band="1">
+<SimpleSource><SourceFilename relativeToVRT="0">{url}</SourceFilename></SimpleSource>
+</VRTRasterBand></VRTDataset>"#
+        );
+        std::fs::write(&vrt, xml).unwrap();
+        resolve_raster_sources_with(vrt.to_str().unwrap(), Some(&factory))
+    };
+    assert_eq!(resolve("EPSG:4326").unwrap(), [PathBuf::from(url)]);
+    assert_eq!(*opened.lock().unwrap(), [url]);
+    let error = resolve("EPSG:3857").unwrap_err().to_string();
+    assert!(
+        error.contains(url) && error.contains("EPSG:3857"),
+        "{error}"
+    );
 }
 
 fn write_gray8_with_geokeys(path: &Path, raster: &TestGeoTiffBuilder, geokeys: &[u16]) {

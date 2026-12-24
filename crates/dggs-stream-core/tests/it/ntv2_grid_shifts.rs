@@ -717,7 +717,7 @@ fn mosaic_tiles_one_turn_apart_are_owned_once_with_a_grid() {
 
 /// A file system serving fixed files by name and counting each open, standing
 /// in for an engine's own (DuckDB's): nothing else is reachable through it.
-fn served_files(
+pub(crate) fn served_files(
     files: Vec<(String, Vec<u8>)>,
 ) -> (
     dggs_stream_core::io::http_range::RemoteSourceFactory,

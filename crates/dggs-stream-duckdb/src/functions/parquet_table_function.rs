@@ -18,7 +18,7 @@ use std::time::Instant;
 use dggs_stream_core::columnar::multiband::{
     open_band_selection, wide_schema, MultiBandBatchReader,
 };
-use dggs_stream_core::raster::mosaic::resolve_raster_sources;
+use dggs_stream_core::raster::mosaic::resolve_raster_sources_with;
 use dggs_stream_core::transfer::TransferMode;
 use parquet::basic::Compression;
 
@@ -136,7 +136,11 @@ unsafe fn parquet_bind_for<const GRID: u8>(info: duckdb_bind_info) {
                     return;
                 }
                 // Validate the selector now; the scan reopens the raster.
-                let input = resolve_raster_sources(&common.file_path).and_then(|paths| {
+                let input = resolve_raster_sources_with(
+                    &common.file_path,
+                    common.remote_source_factory.as_ref(),
+                )
+                .and_then(|paths| {
                     open_band_selection(&paths, &selector, common.remote_source_factory.as_ref())
                 });
                 match input {
@@ -280,38 +284,41 @@ pub unsafe extern "C" fn parquet_scan(info: duckdb_function_info, output: duckdb
 
             let start = Instant::now();
             let result = if let Some(selector) = &bind_data.bands {
-                resolve_raster_sources(&bind_data.common.file_path)
-                    .and_then(|paths| {
-                        open_band_selection(&paths, selector, config.remote_source_factory.as_ref())
-                    })
+                resolve_raster_sources_with(
+                    &bind_data.common.file_path,
+                    config.remote_source_factory.as_ref(),
+                )
+                .and_then(|paths| {
+                    open_band_selection(&paths, selector, config.remote_source_factory.as_ref())
+                })
+                .map_err(Into::into)
+                .and_then(|(raster, bands)| {
+                    let projection = bind_data.compact.then(|| {
+                        wide_schema(config.grid, &bands, &config.quantiles)
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| f.name != config.grid.hex_column_name())
+                            .map(|(i, _)| i)
+                            .collect::<Vec<_>>()
+                    });
+                    MultiBandBatchReader::open(
+                        raster,
+                        &config,
+                        &bands,
+                        projection.as_deref(),
+                        bind_data.row_group_size.min(2048),
+                        None,
+                    )
                     .map_err(Into::into)
-                    .and_then(|(raster, bands)| {
-                        let projection = bind_data.compact.then(|| {
-                            wide_schema(config.grid, &bands, &config.quantiles)
-                                .fields
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, f)| f.name != config.grid.hex_column_name())
-                                .map(|(i, _)| i)
-                                .collect::<Vec<_>>()
-                        });
-                        MultiBandBatchReader::open(
-                            raster,
-                            &config,
-                            &bands,
-                            projection.as_deref(),
-                            bind_data.row_group_size.min(2048),
-                            None,
+                    .and_then(|mut reader| {
+                        dggs_stream_core::parquet::write_multiband_parquet_with_config(
+                            &mut reader,
+                            std::path::Path::new(&bind_data.output_parquet),
+                            &parquet_config,
                         )
-                        .map_err(Into::into)
-                        .and_then(|mut reader| {
-                            dggs_stream_core::parquet::write_multiband_parquet_with_config(
-                                &mut reader,
-                                std::path::Path::new(&bind_data.output_parquet),
-                                &parquet_config,
-                            )
-                        })
                     })
+                })
             } else {
                 ParquetWriter::process_raster_source_to_parquet(
                     &bind_data.common.file_path,
