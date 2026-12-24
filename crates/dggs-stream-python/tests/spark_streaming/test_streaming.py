@@ -2,7 +2,8 @@
 
 Runs on plain PySpark (3.5 or 4.x, no Apache Sedona) with the `spark` session fixture
 from `conftest.py`, and checks every windowed output against `dggs_stream.points_to_cells`.
-CI runs it on Spark 4.0 and 3.5 in the `sedona-spark` job.
+CI runs it on Spark 4.0 in the `sedona-spark` job, and on 3.5 and the latest 4.x in
+`python-pytest`.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ import dggs_stream
 import dggs_stream.spark as spark_dggs
 
 # `stream_points_to_cells` needs Spark 4.0 (see its docstring); the rest also runs on 3.5.
-_SPARK4 = int(pyspark.__version__.split(".")[0]) >= 4
+_VERSION = tuple(int(part) for part in pyspark.__version__.split(".")[:2])
+_SPARK4 = _VERSION >= (4, 0)
 requires_spark4 = pytest.mark.skipif(not _SPARK4, reason="stream_points_to_cells needs PySpark 4.0+")
 
 _PING_DDL = "ts BIGINT, lon DOUBLE, lat DOUBLE, speed DOUBLE, acc DOUBLE"
@@ -286,6 +288,46 @@ def test_stream_points_to_cells_rocksdb_multi_microbatch_and_late_data(spark, tm
     for k, exp in want.items():
         for stat, val in exp.items():
             assert got[k][stat] == pytest.approx(val, rel=1e-7, abs=1e-9)
+
+
+@requires_spark4
+def test_stream_points_to_cells_keeps_the_window_that_starts_at_0(spark, tmp_path):
+    rows = [dict(r, ts=max(r["ts"] - _T0, 0)) for r in _generate_pings(200, minutes=2.0, seed=5)]
+    rows.sort(key=lambda r: r["ts"])
+    rows[0]["ts"] = 0
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    in_dir.mkdir()
+    stream_out = spark_dggs.stream_points_to_cells(
+        spark.readStream.schema(_PING_DDL).json(str(in_dir)),
+        8,
+        value="speed",
+        time="ts",
+        window_ms=60_000,
+        allowed_lateness_ms=10_000,
+        merge_shards=2,
+    )
+    sentinel = [{"ts": 10 * 60_000, "lon": 2.30, "lat": 48.85, "speed": 1.0, "acc": 15.0}]
+    # The first trigger holds a single ping, at exactly 0 ms.
+    for i, batch in enumerate([rows[:1], rows[1:120], rows[120:], sentinel]):
+        (in_dir / f"batch-{i}.ndjson").write_text("\n".join(json.dumps(r) for r in batch) + "\n")
+        (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(tmp_path / "ckpt"))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+            .awaitTermination()
+        )
+
+    cols = ("count", "mean")
+    ref = dggs_stream.points_to_cells(_arrow_from_rows(rows), [8], value="speed", time="ts", window=60_000)
+    want = _ref_by_key(ref, cols)
+    assert {key[0] for key in want} >= {0, 60_000}
+    got = _rows_by_key(spark.read.parquet(str(out_dir)).collect(), cols)
+    assert got.keys() == want.keys()
+    for key, expected in want.items():
+        assert got[key] == pytest.approx(expected, rel=1e-7, abs=1e-9)
 
 
 @requires_spark4
@@ -576,6 +618,7 @@ def _legacy_merge_stateful(index_col: str, state_col: str):
 
 
 @requires_spark4
+@pytest.mark.skipif(_VERSION >= (4, 2), reason="PySpark 4.2 cannot read the state these checkpoints hold")
 def test_stream_points_to_cells_resumes_from_a_pre_compaction_checkpoint(spark, tmp_path):
     """A checkpoint written before state was compacted (a list of per-trigger blobs) must
     resume: the state schema is unchanged, and its blobs are read both by the next update

@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
