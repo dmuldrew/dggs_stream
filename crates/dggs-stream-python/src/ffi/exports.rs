@@ -12,7 +12,9 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::error::{safe_panic_payload_to_string, DggsStreamError, Result};
 use dggs_stream_core::parquet::{ParquetExportConfig, ParquetWriter};
 use dggs_stream_core::pmtiles::PmtilesTiler;
-use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader, OverlapRule};
+use dggs_stream_core::raster::mosaic::{
+    check_vrt_bands, resolve_raster_sources, MosaicReader, OverlapRule,
+};
 
 use dggs_stream_core::grid::GridKind;
 
@@ -226,6 +228,7 @@ pub unsafe extern "C" fn dggs_stream_py_export_parquet_v2(
                         "bands requires one raster".into(),
                     ));
                 };
+                check_vrt_bands(&in_str, bands)?;
                 let raster = dggs_stream_core::raster::geotiff::GeoTiffStreamReader::open(path)?;
                 let mut reader = dggs_stream_core::columnar::multiband::MultiBandBatchReader::open(
                     raster, &config, bands, None, 2048, None,

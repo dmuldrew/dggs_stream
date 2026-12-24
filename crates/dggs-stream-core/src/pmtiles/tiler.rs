@@ -845,6 +845,7 @@ impl PmtilesTiler {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
         let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1
@@ -894,6 +895,7 @@ impl PmtilesTiler {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
         let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
         if resolved_paths.len() == 1

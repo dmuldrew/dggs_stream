@@ -14,7 +14,7 @@ use dggs_stream_core::columnar::{
 };
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
-use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader};
+use dggs_stream_core::raster::mosaic::{check_vrt_bands, resolve_raster_sources, MosaicReader};
 use dggs_stream_core::transfer::TransferMode;
 
 use crate::config::PyScanConfig;
@@ -142,6 +142,10 @@ impl PyRasterScanner {
     pub fn batch_iter(&self) -> Result<(Arc<ColumnSchema>, BatchIter)> {
         let paths = resolve_raster_sources(&self.config.path)?;
         let mut mr_cfg = self.multi_resolution_config()?;
+        match &self.config.bands {
+            Some(bands) => check_vrt_bands(&self.config.path, bands)?,
+            None => check_vrt_bands(&self.config.path, &mr_cfg.input_bands())?,
+        }
         // `decode_budget_mb` bounds decoded chunks in every transfer mode. The aggregation
         // budget belongs to the center-assignment kernel alone, so refuse it with any other
         // mode rather than ignore it, resolving `auto` first: its choice depends on the
