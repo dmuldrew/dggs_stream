@@ -1156,4 +1156,47 @@ mod tests {
         let total_classes = INLINE_CAPACITY + LIST_CAPACITY + 5;
         assert_eq!(frac, 2.0 / (total_classes as f64 + 2.0));
     }
+
+    /// `histogram_json_into` must emit a well-formed histogram for the edge cases the
+    /// formatting path is most likely to break on: an empty accumulator, a single dominant
+    /// class whose fraction rounds up to exactly 1.0, fractions that round at the 4th decimal,
+    /// and negative class IDs in the JSON keys.
+    #[test]
+    fn histogram_json_into_handles_empty_single_class_and_edge_fractions() {
+        // Empty accumulator serializes to exactly "{}" with no trailing content.
+        let empty = CategoricalAccumulator::new();
+        let mut s = String::new();
+        empty.histogram_json_into(&mut s);
+        assert_eq!(
+            s, r"{}",
+            "empty accumulator must serialize to an empty JSON object"
+        );
+
+        // A single class holds 100% of the count; its fraction must format as "1.0000",
+        // not "0.9999" (the quantization `(frac * 10000.0 + 0.5) as u32` must round up
+        // when frac is exactly 1.0).
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(7, 100.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"7": 1.0000}"#);
+
+        // Fraction quantization at the 4th decimal: 1/3 and 2/3 must round to 0.3333 and
+        // 0.6667 respectively (the classic 1/3 * 10000 = 3333.33... -> 3333, 2/3 * 10000
+        // = 6666.66... -> 6667 after +0.5 rounding).
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(1, 1.0);
+        acc.update_weighted(2, 2.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"1": 0.3333, "2": 0.6667}"#);
+
+        // Negative class IDs must serialize with a leading '-' in the JSON key.
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(-5, 1.0);
+        acc.update_weighted(3, 1.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"-5": 0.5000, "3": 0.5000}"#);
+    }
 }

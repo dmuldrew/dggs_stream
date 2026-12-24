@@ -407,4 +407,67 @@ mod tests {
             );
         }
     }
+
+    /// `quantiles_batch` must handle the degenerate and out-of-range target cases that
+    /// `quantile` handles individually: NaN targets yield NaN, q<=0 yields min, q>=1 yields
+    /// max, a degenerate [min, max] range yields min for all interior targets, an empty
+    /// sketch yields all-NaN, and unsorted/repeated targets return results in input order.
+    #[test]
+    fn quantiles_batch_handles_edge_targets_and_empty_sketch() {
+        // Empty sketch: every target yields NaN regardless of its value.
+        let empty = QuantileSketch::new();
+        let out = empty.quantiles_batch(&[0.0, 0.5, 1.0], -1.0, 1.0);
+        assert_eq!(out.len(), 3);
+        for &v in out.iter() {
+            assert!(v.is_nan(), "empty sketch must return NaN, got {v}");
+        }
+
+        // A populated sketch with distinct values across the negative, zero, and positive
+        // ranges so that each target falls in a different bin.
+        let mut sketch = QuantileSketch::new();
+        sketch.insert(-10.0); // negative bin
+        sketch.insert(0.0); // zero bucket
+        sketch.insert(10.0); // positive bin
+                             // total_count = 3.0
+
+        // NaN target -> NaN; q <= 0 -> min; q >= 1 -> max; these are resolved without any
+        // bin sweep.
+        let targets = [f64::NAN, 0.0, 1.0, 0.5];
+        let out = sketch.quantiles_batch(&targets, -10.0, 10.0);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].is_nan(), "NaN target must yield NaN, got {}", out[0]);
+        assert_eq!(out[1], -10.0, "q <= 0 must yield min");
+        assert_eq!(out[2], 10.0, "q >= 1 must yield max");
+        // q = 0.5 is an interior target; the exact value depends on the bins, but it must be
+        // finite and within [min, max]. The median of {-10, 0, 10} is 0.0, which lives in the
+        // zero bucket, so we expect exactly 0.0.
+        assert_eq!(out[3], 0.0, "median of -10, 0, 10 should be 0.0");
+
+        // Degenerate range: min == max, so every interior target yields min.
+        let out = sketch.quantiles_batch(&[0.1, 0.5, 0.9], 5.0, 5.0);
+        assert_eq!(
+            out,
+            vec![5.0, 5.0, 5.0],
+            "degenerate range must yield min for all targets"
+        );
+
+        // Unsorted and repeated targets: results must be in input order, not sorted by target.
+        let targets = [0.9, 0.1, 0.9, 0.5, 0.1];
+        let out = sketch.quantiles_batch(&targets, -10.0, 10.0);
+        assert_eq!(out.len(), 5);
+        // Repeated targets at the same position must give identical results.
+        assert_eq!(
+            out[0], out[2],
+            "repeated target 0.9 must yield the same value"
+        );
+        assert_eq!(
+            out[1], out[4],
+            "repeated target 0.1 must yield the same value"
+        );
+        // And they must differ from each other (0.9 > 0.1 in rank).
+        assert!(
+            out[0] > out[1],
+            "higher target must yield a higher or equal value"
+        );
+    }
 }

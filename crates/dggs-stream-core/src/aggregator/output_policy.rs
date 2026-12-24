@@ -331,4 +331,81 @@ mod tests {
             (0.0, 0, 0.0)
         );
     }
+
+    /// `nodata_class` must return `None` for non-integer NoData values and for integer values
+    /// whose absolute magnitude is at or above the 9e15 threshold (to avoid i64 overflow on the
+    /// cast), while returning the exact integer for negative and small positive integers.
+    #[test]
+    fn nodata_class_boundaries() {
+        // Non-integer values: always None, regardless of magnitude.
+        let policy = OutputPolicy {
+            nodata_value: Some(-9999.5),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            None,
+            "non-integer value must be None"
+        );
+
+        let policy = OutputPolicy {
+            nodata_value: Some(1.5),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            None,
+            "positive non-integer must be None"
+        );
+
+        // Negative integers: valid and returned as-is.
+        let policy = OutputPolicy {
+            nodata_value: Some(-9999.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            Some(-9999),
+            "negative integer must be returned"
+        );
+
+        // Small positive integers: valid and returned as-is.
+        let policy = OutputPolicy {
+            nodata_value: Some(255.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            Some(255),
+            "small positive integer must be returned"
+        );
+
+        // The 9e15 boundary: a value at or above this threshold is rejected to avoid
+        // i64 overflow on the cast. 9e15 is less than i64::MAX (~9.22e18), but the
+        // threshold is set conservatively so that v as i64 never overflows.
+        let policy = OutputPolicy {
+            nodata_value: Some(9.0e15),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            None,
+            "value at the 9e15 threshold must be None"
+        );
+
+        // A value just below the threshold is accepted.
+        let policy = OutputPolicy {
+            nodata_value: Some(8.9e15),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.nodata_class(),
+            Some((8.9e15) as i64),
+            "value just below the 9e15 threshold must be returned"
+        );
+
+        // No nodata_value set at all: None.
+        let policy = OutputPolicy::default();
+        assert_eq!(policy.nodata_class(), None, "no nodata_value must be None");
+    }
 }
