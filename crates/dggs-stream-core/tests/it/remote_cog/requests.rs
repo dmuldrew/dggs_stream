@@ -55,6 +55,32 @@ fn test_s3_url_regional_and_custom_endpoints() {
 }
 
 #[test]
+fn s3_keys_are_literal_and_schemes_ignore_case() {
+    let _env_lock = ENV_MUTEX.lock().unwrap();
+    for (key, path) in [
+        ("a#b.tif", "a%23b.tif"),
+        ("a?b=1.tif", "a%3Fb=1.tif"),
+        ("dir/a b.tif", "dir/a%20b.tif"),
+        ("a%20b.tif", "a%2520b.tif"),
+        ("a+b.tif", "a%2Bb.tif"),
+        ("\u{e9}.tif", "%C3%A9.tif"),
+        ("year=2024/a-b_c~d.tif", "year=2024/a-b_c~d.tif"),
+    ] {
+        for scheme in ["s3", "S3"] {
+            assert_eq!(
+                normalize_url(&format!("{scheme}://bucket/{key}")).unwrap(),
+                format!("https://bucket.s3.amazonaws.com/{path}")
+            );
+        }
+    }
+    // An HTTP URL is encoded by whoever wrote it.
+    assert_eq!(
+        normalize_url("HTTPS://Example.com/a%20b.tif?X=1").unwrap(),
+        "https://Example.com/a%20b.tif?X=1"
+    );
+}
+
+#[test]
 fn test_remote_transient_retry_and_recovery() {
     if !MockHttpServer::is_networking_supported() {
         eprintln!("Skipping test: localhost networking not permitted in test environment");

@@ -43,8 +43,9 @@ dggs-stream-cli plan    <input> [options]        Print partition specs (JSON Lin
 dggs-stream-cli merge   <part>... [options]      Combine partitioned `ipc` outputs into final cells
 ```
 
-For raster commands, `<input>` can be a path, glob, comma-separated list or VRT (it may also be given with
-`-i/--input`). Mosaic overlaps use the `cutline` rule.
+For raster commands, `<input>` can be a path, folder, glob, comma-separated list or VRT (it may also be
+given with `-i/--input`). A folder means the `.tif` and `.tiff` files in it. Folders and globs leave
+subfolders out. Mosaic overlaps use the `cutline` rule.
 
 `polyfill` reads GeoJSON, not rasters, and takes only `--grid`, `-r/--resolution` (a single
 resolution), `--containment` and `-o`; it rejects every other option. In the table below, "all"

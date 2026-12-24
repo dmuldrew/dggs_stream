@@ -8,6 +8,8 @@ use std::io::{Read, Seek};
 use tiff::decoder::Decoder;
 use tiff::tags::Tag;
 
+use crate::copc::header::extract_horizontal_epsg_from_wkt;
+use crate::crs::transformer::parse_epsg_code;
 use crate::error::{DggsStreamError, Result};
 use crate::raster::geotransform::GeoTransform;
 
@@ -622,6 +624,38 @@ pub fn parse_wkt_or_ascii_to_proj(s: &str) -> Option<String> {
     ))
 }
 
+/// The CRS that `text`, the `<SRS>` of a GDAL VRT, names, as `EPSG:<code>` or a PROJ string, or
+/// `None` if it is not one we can read. WKT without an EPSG code is read as narrowly as by
+/// [`parse_wkt_or_ascii_to_proj`].
+pub(crate) fn srs_definition(text: &str) -> Option<String> {
+    let code = |code: u32| format!("EPSG:{code}");
+    if let Some(epsg) = parse_epsg_code(&text.to_uppercase()) {
+        return Some(code(epsg));
+    }
+    // WKT may hold a PROJ string too: GDAL adds one to EPSG:3857.
+    if text.starts_with('+') {
+        return Some(text.to_string());
+    }
+    if let Some(epsg) = extract_horizontal_epsg_from_wkt(text) {
+        return Some(code(epsg));
+    }
+    let upper = text.to_uppercase();
+    if !upper.starts_with("GEOGCS[") {
+        return parse_wkt_or_ascii_to_proj(text);
+    }
+    let degrees = section_value(&upper, "UNIT[")
+        .is_some_and(|unit| (unit - std::f64::consts::PI / 180.0).abs() < 1e-10);
+    let greenwich = section_value(&upper, "PRIMEM[").is_none_or(|pm| pm == 0.0);
+    if !degrees || !greenwich || has_datum_shift(&upper) {
+        return None;
+    }
+    match section_name(&upper, "DATUM[")?.as_str() {
+        "WGS_1984" | "D_WGS_1984" => Some(code(4326)),
+        "NORTH_AMERICAN_DATUM_1983" | "D_NORTH_AMERICAN_1983" => Some(code(4269)),
+        _ => None,
+    }
+}
+
 /// The bracket-balanced `PROJCS[...]` inside a GeoAsciiParamsTag citation,
 /// which GDAL may wrap, e.g. `ESRI PE String = PROJCS[...]|`.
 fn extract_projcs(upper: &str) -> Option<String> {
@@ -695,6 +729,32 @@ fn section_value(upper: &str, tag: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srs_definitions_of_codes_wkt_and_proj_strings() {
+        let geographic = |datum: &str, more: &str| {
+            format!(
+                r#"GEOGCS["x",DATUM["{datum}",SPHEROID["y",6378137,298.257223563]{more}],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#
+            )
+        };
+        let compound = r#"COMPD_CS["x",PROJCS["y",GEOGCS["z",AUTHORITY["EPSG","4269"]],AUTHORITY["EPSG","5070"]],VERT_CS["v",AUTHORITY["EPSG","5703"]],AUTHORITY["EPSG","1"]]"#;
+        let web_mercator = r#"PROJCS["x",EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137"],AUTHORITY["EPSG","3857"]]"#;
+        let bound = r#"BOUNDCRS[SOURCECRS[PROJCRS["y",BASEGEOGCRS["z",ID["EPSG",4277]],ID["EPSG",27700]]],TARGETCRS[GEOGCRS["w",ID["EPSG",4326]]]]"#;
+        for (text, expected) in [
+            ("epsg:4326".to_string(), Some("EPSG:4326")),
+            (compound.into(), Some("EPSG:5070")),
+            (web_mercator.into(), Some("EPSG:3857")),
+            (bound.into(), Some("EPSG:27700")),
+            (geographic("WGS_1984", ""), Some("EPSG:4326")),
+            (geographic("D_North_American_1983", ""), Some("EPSG:4269")),
+            (geographic("WGS_1984", ",TOWGS84[1,2,3,0,0,0,0]"), None),
+            (geographic("European_Datum_1950", ""), None),
+            ("+proj=utm +zone=10".into(), Some("+proj=utm +zone=10")),
+            (r#"LOCAL_CS["x"]"#.into(), None),
+        ] {
+            assert_eq!(srs_definition(&text).as_deref(), expected, "{text}");
+        }
+    }
 
     #[test]
     fn gdal_band_scaling_reads_per_sample_scale_and_offset() {

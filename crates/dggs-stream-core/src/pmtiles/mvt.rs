@@ -308,6 +308,44 @@ impl PropertyFilter {
         }
     }
 
+    /// [`Self::parse`] for the tiles of a raster, or [`Self::all`] without a list. A name that
+    /// raster tiles never have is an error, and so is a list without any name that the
+    /// tiles of this kind have: a list may serve both kinds.
+    pub fn for_raster(names: Option<&str>, categorical: bool) -> crate::error::Result<Self> {
+        let Some(names) = names else {
+            return Ok(Self::all());
+        };
+        let filter = Self::parse(names);
+        if !filter.is_custom {
+            return Ok(filter);
+        }
+        let available = if categorical {
+            "index, hex, resolution, majority, majority_fraction, distinct_classes, entropy, count"
+        } else {
+            "index, hex, resolution, mean, sum, stddev, count, min, max"
+        };
+        let unknown = names.split(',').map(str::trim).find(|name| {
+            let one = Self::parse(name);
+            !name.is_empty() && one.continuous_mask == 0 && one.categorical_mask == 0
+        });
+        if let Some(name) = unknown {
+            return Err(crate::error::DggsStreamError::InvalidParameter(format!(
+                "unknown PMTiles property '{name}': expected some of {available}"
+            )));
+        }
+        let mask = if categorical {
+            filter.categorical_mask
+        } else {
+            filter.continuous_mask
+        };
+        if mask == 0 {
+            return Err(crate::error::DggsStreamError::InvalidParameter(format!(
+                "these tiles have none of the properties '{names}': expected some of {available}"
+            )));
+        }
+        Ok(filter)
+    }
+
     #[inline(always)]
     pub fn has_continuous(&self, flag: u16) -> bool {
         (self.continuous_mask & flag) != 0

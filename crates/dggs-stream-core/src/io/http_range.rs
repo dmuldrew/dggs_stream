@@ -145,13 +145,35 @@ pub fn is_remote_url(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-'))
 }
 
+/// Percent-encode the characters of an object key that a URL path cannot hold, or that mean
+/// something else there. A key is a plain name: its `%` is not an escape already, and S3
+/// reads a bare `+` as a space.
+pub(crate) fn encode_key(key: &str) -> String {
+    use std::fmt::Write;
+    let mut path = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~!$&'()*,;=:@".contains(&byte) {
+            path.push(char::from(byte));
+        } else {
+            let _ = write!(path, "%{byte:02X}");
+        }
+    }
+    path
+}
+
 /// Normalize input URL, resolving `s3://bucket/key` into an HTTPS URL with region and endpoint support
 pub fn normalize_url(raw_url: &str) -> Result<String> {
     let trimmed = raw_url.trim();
-    if let Some(after_scheme) = trimmed.strip_prefix("s3://") {
+    // Schemes are case-insensitive.
+    let (scheme, after_scheme) = trimmed
+        .split_once("://")
+        .map_or((String::new(), trimmed), |(scheme, rest)| {
+            (scheme.to_ascii_lowercase(), rest)
+        });
+    if scheme == "s3" {
         let mut parts = after_scheme.splitn(2, '/');
         let bucket = parts.next().unwrap_or("");
-        let key = parts.next().unwrap_or("");
+        let key = encode_key(parts.next().unwrap_or(""));
         if bucket.is_empty() {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "Invalid S3 URL (missing bucket): {}",
@@ -201,11 +223,12 @@ pub fn normalize_url(raw_url: &str) -> Result<String> {
                 Ok(format!("https://{}.s3.amazonaws.com/{}", bucket, key))
             }
         }
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        Url::parse(trimmed).map_err(|e| {
+    } else if scheme == "http" || scheme == "https" {
+        let url = format!("{scheme}://{after_scheme}");
+        Url::parse(&url).map_err(|e| {
             DggsStreamError::InvalidParameter(format!("Invalid remote URL '{}': {}", raw_url, e))
         })?;
-        Ok(trimmed.to_string())
+        Ok(url)
     } else {
         Err(DggsStreamError::InvalidParameter(format!(
             "Unsupported remote protocol in '{}': expected http://, https://, or s3://",

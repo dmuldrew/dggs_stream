@@ -1,8 +1,8 @@
 """Fixtures for the Structured Streaming tests of `dggs_stream.spark`.
 
 They need PySpark 3.5 or later (with Java), pandas, NumPy and the `dggs_stream` package with
-its native library, but not Apache Sedona. CI runs them in the `sedona` image on its Spark 4.0
-and, installed beside it, on PySpark 3.5:
+its native library, but not Apache Sedona. CI runs them in the `sedona` image on its Spark 4.0,
+and on PySpark 3.5 and the latest 4.x in the `python-pytest` job:
 
     python3 -m pytest crates/dggs-stream-python/tests/spark_streaming
     pip3 install --target /tmp/ps35 "pyspark==3.5.*"
