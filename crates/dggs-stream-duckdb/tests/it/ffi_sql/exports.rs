@@ -475,6 +475,29 @@ fn wide_export_reads_the_raster_present_at_execution() {
 }
 
 #[test]
+fn wide_export_checks_the_vrt_present_at_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vrt, out) = (dir.path().join("m.vrt"), dir.path().join("out.parquet"));
+    let file = multiband_fixture("multiband-12-planar.tif");
+    let write = |bands: usize| {
+        let bands: String = (1..=bands)
+            .map(|b| {
+                format!(
+                    r#"<VRTRasterBand band="{b}"><NoDataValue>250</NoDataValue><SimpleSource><SourceFilename>{}</SourceFilename><SourceBand>{b}</SourceBand></SimpleSource></VRTRasterBand>"#,
+                    file.display()
+                )
+            })
+            .collect();
+        std::fs::write(&vrt, format!("<VRTDataset>{bands}</VRTDataset>")).unwrap();
+    };
+    write(3);
+    let (status, _) = export_parquet_with(&vrt, &out, wide_options("zstd"), || {});
+    assert_eq!(status, "SUCCESS");
+    let (status, _) = export_parquet_with(&vrt, &out, wide_options("zstd"), || write(1));
+    assert!(status.contains("The VRT has no band 3"), "{status}");
+}
+
+#[test]
 fn wide_export_honours_every_documented_codec() {
     use parquet::basic::Compression;
     let dir = tempfile::tempdir().unwrap();
