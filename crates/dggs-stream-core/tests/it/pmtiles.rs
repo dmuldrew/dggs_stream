@@ -523,7 +523,7 @@ fn explicit_grid_skips_a_foreign_named_cell_column() {
         schema::parser::parse_message_type,
     };
 
-    let h3_cell = 0x8828_3082_81ff_ffff_u64;
+    let h3_cell = 0x0882_8308_281f_ffff_u64;
     let s2_cell = 0x1000_0000_0000_0001_i64;
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("cells.parquet");
@@ -1629,7 +1629,7 @@ fn s2_parquet_archive_preserves_grid_and_exact_hex_id() {
 
 /// Every feature in every tile of an archive. PMTiles tile data is a run of gzip
 /// members, and concatenated MVT tiles decode as one tile holding all their layers.
-fn archive_features(archive: &[u8]) -> Vec<mvt_decode::Feature> {
+pub(crate) fn archive_features(archive: &[u8]) -> Vec<mvt_decode::Feature> {
     let offset = u64::from_le_bytes(archive[56..64].try_into().unwrap()) as usize;
     let len = u64::from_le_bytes(archive[64..72].try_into().unwrap()) as usize;
     let mut tiles = Vec::new();
@@ -2196,7 +2196,7 @@ fn data_bounds_and_center_follow_requested_cells_not_overview_parents() {
 }
 
 /// The gzipped JSON metadata of a PMTiles v3 archive.
-fn archive_metadata(archive: &[u8]) -> serde_json::Value {
+pub(crate) fn archive_metadata(archive: &[u8]) -> serde_json::Value {
     let off = u64::from_le_bytes(archive[24..32].try_into().unwrap()) as usize;
     let len = u64::from_le_bytes(archive[32..40].try_into().unwrap()) as usize;
     let mut json = String::new();
@@ -2208,15 +2208,12 @@ fn archive_metadata(archive: &[u8]) -> serde_json::Value {
 
 #[test]
 fn raster_exports_fill_every_zoom_between_resolutions() {
-    let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(64, 64)
-        .origin(-122.45, 37.80)
-        .pixel_size(0.0016)
-        .create_f32_tempfile(|col, row| (row * 64 + col) as f32);
-    for (grid, resolutions, max_zoom, served) in [
+    for (grid, resolutions, pixel_size, max_zoom, served) in [
         // Resolution 5 starts at zoom 8 and stretches up to 8's, below zoom 13.
         (
             GridKind::H3,
             vec![5, 8],
+            0.0016,
             13,
             [("5", vec![8, 9, 10, 11, 12]), ("8", vec![13])],
         ),
@@ -2224,16 +2221,30 @@ fn raster_exports_fill_every_zoom_between_resolutions() {
         (
             GridKind::H3,
             vec![6, 7],
+            0.0016,
             12,
             [("6", vec![10]), ("7", vec![11, 12])],
         ),
         (
             GridKind::S2,
             vec![9, 12],
+            0.0016,
             12,
             [("9", vec![9, 10, 11]), ("12", vec![12])],
         ),
+        // Zoom 24 is the last one, and its tiles hold no cells finer than level 24.
+        (
+            GridKind::S2,
+            vec![23, 25],
+            0.000_001,
+            24,
+            [("23", vec![23, 24]), ("25", vec![])],
+        ),
     ] {
+        let (_tiff, tiff_path) = helpers::TestGeoTiffBuilder::new(64, 64)
+            .origin(-122.45, 37.80)
+            .pixel_size(pixel_size)
+            .create_f32_tempfile(|col, row| (row * 64 + col) as f32);
         for categorical in [false, true] {
             let out = NamedTempFile::new().unwrap().into_temp_path();
             let mut config = MultiResolutionConfig::new(resolutions.clone());

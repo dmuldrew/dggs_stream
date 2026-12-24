@@ -72,6 +72,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Parquet to PMTiles.**
+  - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
+    written under the wrong names or rows were skipped. Columns are now matched by name.
+  - A row group whose cell column could not be read was left out without a message. It is now
+    an error, as is a row that cannot be decoded.
+  - A cell column of another type (`DOUBLE`, `DECIMAL`, ...), or one without a single valid
+    cell, gave an empty archive. It is now an error. Hexadecimal ids may start with `0x`.
+  - Decimal, date, time, timestamp and half-float columns were dropped while the metadata
+    listed them. They are now written, times as ISO 8601 text. Nested and binary columns are
+    still left out, but are named in the metadata (`omitted_columns`), in
+    `PmtilesExportSummary::omitted_columns` and on the CLI's stderr.
+- **PMTiles `resolution_stats`.** `class_frequencies` cut each cell's weight to a whole number,
+  so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
+  than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
+  they now cover the cells with data, whose number is `valid_cell_count`.
 - **S3 keys with special characters.** `s3://bucket/a#b.tif` requested the object `a`, and
   keys with `?`, `%`, `+` or a space failed or named another object. Keys are now
   percent-encoded, and so are the names inside remote Zarr stores. Write them as S3 lists
@@ -82,10 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one, as table exports already did.
 - **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
   only, also when they replaced a shared file, and a symbolic link given as the output was
-  replaced by the file. New files now get the default permissions, existing ones keep theirs,
-  and links are followed.
-- **`resolution_stats` averages** in PMTiles metadata counted the empty cells that
-  `nodata_policy="emit"` adds.
+  replaced by the file. New files now get the default permissions, existing ones keep theirs
+  and their group, and links are followed.
 - **Ignored options are errors.** `dggs-stream-cli pmtiles` and `parquet` (without `--bands`)
   ignored `--limit` and `--columns`, and raster PMTiles exports ignored unknown names in
   `properties`.

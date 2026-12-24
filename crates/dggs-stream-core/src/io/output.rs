@@ -11,12 +11,13 @@ use tempfile::NamedTempFile;
 /// file alone.
 ///
 /// The result is what writing the destination in place would give: a symbolic link keeps
-/// pointing to its target, which is replaced; an existing file keeps its permissions and must
+/// pointing to its target, which is replaced; an existing file keeps its permissions and group and must
 /// be writable; and a new file gets the default permissions (on Unix, subject to the umask).
 pub struct OutputFile {
     temp: NamedTempFile,
     target: PathBuf,
-    permissions: Option<fs::Permissions>,
+    /// The file being replaced.
+    existing: Option<fs::Metadata>,
 }
 
 impl OutputFile {
@@ -24,7 +25,7 @@ impl OutputFile {
     /// exists and is not a regular file is an error.
     pub fn create(path: &Path) -> io::Result<Self> {
         let target = link_target(path)?;
-        let permissions = match fs::metadata(&target) {
+        let existing = match fs::metadata(&target) {
             Ok(m) if !m.is_file() => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -34,7 +35,7 @@ impl OutputFile {
             Ok(m) => {
                 // The same write permission as an in-place open, without truncation.
                 File::options().write(true).open(&target)?;
-                Some(m.permissions())
+                Some(m)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -47,7 +48,7 @@ impl OutputFile {
         let mut builder = tempfile::Builder::new();
         builder.prefix(".dggs-stream-");
         #[cfg(unix)]
-        if permissions.is_none() {
+        if existing.is_none() {
             use std::os::unix::fs::PermissionsExt;
             // As `File::create` does; temporary files are private otherwise.
             builder.permissions(fs::Permissions::from_mode(0o666));
@@ -55,7 +56,7 @@ impl OutputFile {
         Ok(Self {
             temp: builder.tempfile_in(parent)?,
             target,
-            permissions,
+            existing,
         })
     }
 
@@ -71,11 +72,22 @@ impl OutputFile {
 
     /// Move the finished file to its destination.
     pub fn publish(self) -> io::Result<()> {
-        if let Some(permissions) = self.permissions {
+        if let Some(existing) = self.existing {
+            #[cfg(not(unix))]
+            let permissions = existing.permissions();
             #[cfg(unix)]
             let permissions = {
-                use std::os::unix::fs::PermissionsExt;
-                fs::Permissions::from_mode(permissions.mode() & 0o777)
+                use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+                let mut mode = existing.mode() & 0o777;
+                let file = self.temp.as_file();
+                // The group's permissions are for the file's own group. Where the new file
+                // cannot have it, its group gets none.
+                if file.metadata()?.gid() != existing.gid()
+                    && fchown(file, None, Some(existing.gid())).is_err()
+                {
+                    mode &= !0o070;
+                }
+                fs::Permissions::from_mode(mode)
             };
             self.temp.as_file().set_permissions(permissions)?;
         }
@@ -106,7 +118,7 @@ pub fn link_target(path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{chown, symlink, MetadataExt, PermissionsExt};
 
     fn write(path: &Path, text: &str) -> io::Result<()> {
         let mut file = OutputFile::create(path)?;
@@ -135,6 +147,14 @@ mod tests {
         assert_eq!(fs::read_to_string(at("shared")).unwrap(), "new");
         assert_eq!(mode(&at("shared")), 0o664);
         assert!(fs::symlink_metadata(at("link")).unwrap().is_symlink());
+
+        // The group stays too; only a privileged process can give a file to any group.
+        let gid = |name: &str| fs::metadata(at(name)).unwrap().gid();
+        if chown(at("shared"), None, Some(gid("shared") + 1)).is_ok() {
+            let group = gid("shared");
+            write(&at("shared"), "new").unwrap();
+            assert_eq!((gid("shared"), mode(&at("shared"))), (group, 0o664));
+        }
 
         // A link to a file that does not exist yet, and one to itself.
         symlink("later", at("dangling")).unwrap();

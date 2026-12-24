@@ -465,7 +465,9 @@ Transcodes a cell-indexed Parquet file (for example the output of
 archive with one cell feature per row and the other columns as properties, as DuckDB's
 [`h3_parquet_to_pmtiles`](sql-api-reference.md#parquet-pmtiles-v3-export-h3_parquet_to_pmtilesparquet_path-output_pmtiles-)
 does. Returns the number of cell features written; rows whose cell value is null or invalid
-for the selected grid are skipped.
+for the selected grid are skipped. A file with no valid cell, or one that cannot be read in
+full, raises `RuntimeError`. Nested and binary columns are left out and listed in the
+archive metadata as `omitted_columns`.
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
