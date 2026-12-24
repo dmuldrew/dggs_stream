@@ -72,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PMTiles viewer, categorical archives.** The legend and class chips show the colors drawn
+  on the map; they were shifted when a class was hidden as NoData. Class 0 is drawn like any
+  other class instead of being hidden, since exports already leave NoData out. The labels
+  that a Landfire file name selects no longer stay for the next archive, which gets the
+  user's own labels back. Statistics an archive does not have show as `-` instead of made-up
+  values (85.0% purity, 1.4 classes, 0.35 entropy).
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
