@@ -115,12 +115,15 @@ impl RasterTable for CategoricalTable {
         bind: &BindHelper,
         common: CommonRasterParams,
     ) -> Option<CategoricalRasterBindData> {
-        let mut format = CategoricalOutputFormat::Wide;
-        if let Some(s) = bind.get_named_string("format") {
-            if s.trim().eq_ignore_ascii_case("long") {
-                format = CategoricalOutputFormat::Long;
+        let format = match bind.get_named_string("format") {
+            None => CategoricalOutputFormat::Wide,
+            Some(s) if s.trim().eq_ignore_ascii_case("wide") => CategoricalOutputFormat::Wide,
+            Some(s) if s.trim().eq_ignore_ascii_case("long") => CategoricalOutputFormat::Long,
+            Some(s) => {
+                bind.set_error(&format!("Invalid format '{s}': expected wide or long"));
+                return None;
             }
-        }
+        };
 
         let min_count = bind.get_named_double("min_count");
         let min_majority_fraction = bind.get_named_double("min_majority_fraction");

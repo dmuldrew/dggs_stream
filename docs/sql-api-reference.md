@@ -58,8 +58,8 @@ table functions registered through its C API cannot take an optional positional 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `resolution` | `BIGINT` | `8` | Target H3 grid resolution level (0 to 15). |
-| `resolutions` | `VARCHAR` | `None` | Comma/space-delimited multiple H3 resolutions (e.g. `'7,8'` or `'7, 8, 9'`) in a single pass. |
-| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-resolution pyramid range. |
+| `resolutions` | `VARCHAR` | `None` | Comma/space-delimited multiple H3 resolutions (e.g. `'7,8'`), or a list such as `[7, 8]`, in a single pass. |
+| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-resolution pyramid range. Requires `max_resolution`. |
 | `max_resolution` | `BIGINT` | `None` | Maximum H3 resolution for multi-resolution pyramid range. |
 | `band` | `BIGINT` | `1` | 1-indexed band to extract and aggregate. |
 | `source_crs` | `VARCHAR` | `None` (auto) | Raster Coordinate Reference System (e.g. `'EPSG:4326'`, `'EPSG:3857'`, `'EPSG:32633'`). Required if raster lacks embedded CRS metadata; otherwise acts as override. Alias: `crs`. |
@@ -67,8 +67,8 @@ table functions registered through its C API cannot take an optional positional 
 | `scale_offset` | `BOOLEAN` | `true` | Convert stored values to physical values with each band's GDAL `SCALE`/`OFFSET` before statistics and spectral indices. `false` aggregates raw stored values. See [Band calibration and validity](#band-calibration-and-validity). |
 | `chunk_size` | `BIGINT` | `None` | Deprecated: accepted so existing queries still run, and ignored. The scan sizes its own read windows. |
 | `sampling` | `VARCHAR` | `'center'` | Quadrature sampling preset (`'center'`, `'rgss'`, `'hex'`, `'gaussian'`, `'5point'`, `'8rooks'`, `'9point'`, `'16point'`). Applies sub-pixel for `'assign_centers'` and sub-cell for `'interpolate'`; rejected by `'overlay'`. Unknown names are rejected. See [Super-Sampling](super-sampling.md). |
-| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Region of Interest (ROI) bounding box coordinates for chunk pruning. |
-| `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'` (alternative to individual coordinate parameters). |
+| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Region of Interest (ROI) bounding box coordinates for chunk pruning. All four or none. |
+| `bbox` | `VARCHAR` | `None` | Bounding box as a single string, `'min_lon,min_lat,max_lon,max_lat'`, or a list of the four numbers (alternative to individual coordinate parameters). |
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell index for predicate pushdown (only process chunks intersecting this cell). |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string for predicate pushdown (alternative to `h3_cell`). |
 | `compact` | `VARCHAR` | `false` | `true`: compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. `'identical'`: the same, but only for groups whose children all hold one identical value (every sample of every child; a single shared class for categorical scans), so no child's value is lost; other groups stay as children. Works with every `transfer` mode. Cannot be combined with adjacent requested resolutions, which would duplicate parent cells. |
@@ -102,6 +102,12 @@ table functions registered through its C API cannot take an optional positional 
 | `mass_preserve` | `BOOLEAN` | `false` | With `transfer := 'overlay'`: normalize each pixel's weights so `sum` adds up to the raster's total. |
 | `valid_coverage_threshold` | `DOUBLE` | unset | Minimum valid fraction (0–1) of selected raster overlap. Applies to overlay. Mass-preserving scans retain all contributions. |
 | `profile` | `BOOLEAN` | `false` | Print a runtime profile of the scan on stderr ([Scan Options](scan-options.md#runtime-profile)). |
+
+A resolution, spatial filter, `band`, `formula` or `format` that is malformed or out of range is
+an error, here and in the categorical scan and the Parquet and PMTiles exports, as is a bounding
+box or resolution range given only in part. A `NULL` argument counts as not passed. If several resolution parameters are
+given, `resolutions` wins over the range and the range over `resolution`; the box coordinates win
+over `bbox`, and both over a cell.
 
 On the DuckDB 2.0 build, `workers`, `fetch_workers` and `decode_budget_mb` can also come from [session options](#session-options-duckdb-20-build); an argument passed here takes precedence.
 
@@ -202,8 +208,8 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `resolution` | `BIGINT` | `8` | Target H3 grid resolution level (0 to 15). |
-| `resolutions` | `VARCHAR` | `None` | Comma/space-delimited multiple H3 resolutions (e.g. `'7,8'` or `'7, 8, 9'`) in a single pass. |
-| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-resolution pyramid range. |
+| `resolutions` | `VARCHAR` | `None` | Comma/space-delimited multiple H3 resolutions (e.g. `'7,8'`), or a list such as `[7, 8]`, in a single pass. |
+| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-resolution pyramid range. Requires `max_resolution`. |
 | `max_resolution` | `BIGINT` | `None` | Maximum H3 resolution for multi-resolution pyramid range. |
 | `format` | `VARCHAR` | `'wide'` | Output layout: `'wide'` (majority + histogram) or `'long'` (normalized rows). |
 | `band` | `BIGINT` | `1` | 1-indexed band to extract and aggregate. |
@@ -212,8 +218,8 @@ Every engine reads these from the GeoTIFF and applies them the same way:
 | `scale_offset` | `BOOLEAN` | `true` | Accepted for symmetry and ignored: class codes are never scaled. |
 | `chunk_size` | `BIGINT` | `None` | Deprecated: accepted so existing queries still run, and ignored. The scan sizes its own read windows. |
 | `sampling` | `VARCHAR` | `'center'` | Quadrature sampling preset (`'center'`, `'rgss'`, `'hex'`, `'gaussian'`, `'5point'`, `'8rooks'`, `'9point'`, `'16point'`). Sub-pixel for `'assign_centers'`, sub-cell for `'interpolate'`; rejected by `'overlay'`. See [Super-Sampling](super-sampling.md). |
-| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Bounding box coordinates for spatial Region of Interest (ROI) chunk pruning. |
-| `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'`. |
+| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Bounding box coordinates for spatial Region of Interest (ROI) chunk pruning. All four or none. |
+| `bbox` | `VARCHAR` | `None` | Bounding box as a single string, `'min_lon,min_lat,max_lon,max_lat'`, or a list of the four numbers. |
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell index for predicate pushdown. |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string for predicate pushdown. |
 | `compact` | `VARCHAR` | `false` | `true`: compact output format (omits `h3_hex` VARCHAR) and merge complete sets of seven H3 children into a parent. `'identical'`: only groups whose children all hold the same single class. Cannot be combined with adjacent requested resolutions. |
@@ -322,8 +328,8 @@ SELECT * FROM h3_raster_to_parquet(
 | `compact` | `VARCHAR` | `false` with `bands`, otherwise `true` | `true` or `false` (`'identical'` is refused here). With `bands`, setting this to true omits the grid hex string. |
 | `compression` | `VARCHAR` | `'snappy'` | Parquet compression codec: `'snappy'`, `'zstd'`, `'gzip'`, `'lz4'` (raw LZ4 framing), `'brotli'`, `'none'`. |
 | `row_group_size` | `BIGINT` | `131072` | Target rows per Parquet row group. With `bands`, wide selections write smaller groups so buffered values stay near 64 MiB. |
-| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Spatial bounding box for chunk pruning. |
-| `bbox` | `VARCHAR` | `None` | Bounding box as a single string: `'min_lon,min_lat,max_lon,max_lat'`. |
+| `min_lon`, `min_lat`, `max_lon`, `max_lat` | `DOUBLE` | `None` | Spatial bounding box for chunk pruning. All four or none. |
+| `bbox` | `VARCHAR` | `None` | Bounding box as a single string, `'min_lon,min_lat,max_lon,max_lat'`, or a list of the four numbers. |
 | `h3_cell` | `BIGINT` | `None` | Single H3 cell predicate pushdown filter. |
 | `h3_hex` | `VARCHAR` | `None` | Single H3 hex string predicate pushdown filter. |
 | `geoparquet` | `BOOLEAN` | `false` | Emit OGC GeoParquet 1.1 metadata in Parquet FileMetaData with PROJJSON `OGC:CRS84` datum. |
@@ -356,7 +362,7 @@ SELECT * FROM h3_raster_to_parquet(
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `resolution` | `BIGINT` | `8` | Target H3 resolution for single-zoom export. |
-| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-zoom pyramid export. |
+| `min_resolution` | `BIGINT` | `None` | Minimum H3 resolution for multi-zoom pyramid export. Requires `max_resolution`. |
 | `max_resolution` | `BIGINT` | `None` | Maximum H3 resolution for multi-zoom pyramid export. |
 | `sampling` | `VARCHAR` | `'center'` | Sub-pixel super-sampling preset (`'center'`, `'rgss'`, `'hex'`, `'gaussian'`, etc.). |
 | `band` | `BIGINT` | `1` | 1-indexed band to extract and aggregate. |

@@ -2,6 +2,7 @@ use dggs_stream_core::aggregator::multi_horizon::{
     CompactionRule, MultiResolutionConfig, ScanExecutionOverrides,
 };
 use dggs_stream_core::aggregator::output_policy::{NodataPolicy, OutputPolicy};
+use dggs_stream_core::resolution::ResolutionSpec;
 use dggs_stream_core::transfer::TransferMode;
 use std::ffi::CString;
 use std::path::PathBuf;
@@ -12,12 +13,13 @@ use crate::ffi::{
     duckdb_bind_get_parameter_count, duckdb_bind_info, duckdb_bind_set_error,
     duckdb_create_logical_type, duckdb_destroy_logical_type, duckdb_destroy_value, duckdb_get_bool,
     duckdb_get_double, duckdb_get_int64, duckdb_get_uint64, duckdb_get_varchar,
-    duckdb_logical_type, duckdb_value, from_duckdb_string, to_c_string, DuckDBType,
+    duckdb_is_null_value, duckdb_logical_type, duckdb_value, from_duckdb_string, to_c_string,
+    DuckDBType,
 };
 use crate::grid::GridKind;
 use crate::raster::mosaic::OverlapRule;
 
-use super::parsing::{parse_bbox_str, parse_resolutions_str_for};
+use super::parsing::{parse_bbox_str, strip_list_brackets};
 
 /// Conservative WGS84 bounding box `[min_lon, min_lat, max_lon, max_lat]` for an H3 cell.
 /// Accounts for high-latitude longitudinal widening, polar containment, and antimeridian
@@ -33,11 +35,33 @@ pub fn cell_wgs84_bbox_for(grid: GridKind, cell_u64: u64) -> Option<[f64; 4]> {
     grid.wgs84_bbox(cell_u64)
 }
 
+/// The bounding box of a filter cell, or `None` if `cell` is not a cell of `grid`.
+fn filter_cell_bbox(grid: GridKind, cell: u64) -> Option<[f64; 4]> {
+    if grid == GridKind::H3 {
+        return h3o::CellIndex::try_from(cell).ok().map(cell_wgs84_bbox);
+    }
+    cell_wgs84_bbox_for(grid, cell)
+}
+
 /// RAII guard ensuring DuckDB allocated value handle is destroyed
 ///
 /// The handle is private so that only this module, which takes it straight
 /// from a DuckDB getter, can construct one; `Drop` relies on that.
 pub struct OwnedValue(duckdb_value);
+
+impl OwnedValue {
+    /// Take ownership of `val`; `None` for a null handle or an SQL NULL. The typed getters
+    /// throw a C++ exception on an SQL NULL, which aborts the process.
+    fn non_null(val: duckdb_value) -> Option<Self> {
+        if val.is_null() {
+            return None;
+        }
+        let val = Self(val);
+        // SAFETY: `val` owns a live `duckdb_value`; the check only reads it.
+        let is_sql_null = unsafe { duckdb_is_null_value(val.0) };
+        (!is_sql_null).then_some(val)
+    }
+}
 
 impl Drop for OwnedValue {
     fn drop(&mut self) {
@@ -82,7 +106,8 @@ impl BindHelper {
         unsafe { duckdb_bind_get_parameter_count(self.info) as usize }
     }
 
-    /// Get a positional parameter value by index wrapped in an RAII `OwnedValue`
+    /// Get a positional parameter value by index wrapped in an RAII `OwnedValue`. SQL NULL
+    /// counts as not passed.
     #[inline(always)]
     pub fn get_owned_parameter(&self, index: usize) -> Option<OwnedValue> {
         if index >= self.parameter_count() {
@@ -91,11 +116,7 @@ impl BindHelper {
         // SAFETY: `self.info` is the live bind handle (struct invariant) and `index` is below the
         // parameter count; ownership of the returned value passes to `OwnedValue`.
         let val = unsafe { duckdb_bind_get_parameter(self.info, index as u64) };
-        if val.is_null() {
-            None
-        } else {
-            Some(OwnedValue(val))
-        }
+        OwnedValue::non_null(val)
     }
 
     /// Get a positional parameter value by index. The caller owns the returned
@@ -129,18 +150,15 @@ impl BindHelper {
         unsafe { Some(duckdb_get_double(val.0)) }
     }
 
-    /// Get a named parameter by name wrapped in an RAII `OwnedValue`
+    /// Get a named parameter by name wrapped in an RAII `OwnedValue`. SQL NULL counts as
+    /// not passed.
     #[inline(always)]
     pub fn get_owned_named_parameter(&self, name: &str) -> Option<OwnedValue> {
         let c_name = to_c_string(name);
         // SAFETY: `self.info` is the live bind handle (struct invariant) and `c_name` is NUL-terminated
         // for the call; ownership of the returned value passes to `OwnedValue`.
         let val = unsafe { duckdb_bind_get_named_parameter(self.info, c_name.as_ptr()) };
-        if val.is_null() {
-            None
-        } else {
-            Some(OwnedValue(val))
-        }
+        OwnedValue::non_null(val)
     }
 
     /// Get a named parameter by name. The caller owns the returned handle and
@@ -260,22 +278,19 @@ impl BindHelper {
         }
     }
 
-    /// Parse target H3 resolutions across all supported conventions:
-    /// 1. `resolutions := '7,8'` (comma/whitespace separated list)
-    /// 2. `min_resolution := 6, max_resolution := 8` (inclusive integer range)
-    /// 3. `resolution := 8` (named integer)
+    /// The resolutions of `grid` to scan, from the first of these that is passed:
+    /// 1. `resolutions := '7,8'` (comma/whitespace separated, or a list such as `[7, 8]`), or
+    ///    `'auto'` (`'auto+1'`, `'auto-2'`, ...): the resolution whose cells are closest in
+    ///    area to the pixels of the raster at `file_path` (`auto+N`: the N-th resolution
+    ///    finer than a pixel, `auto-N`: the N-th at least pixel-sized)
+    /// 2. `min_resolution := 6, max_resolution := 8` (inclusive range)
+    /// 3. `resolution := 8`
+    ///
+    /// Every one that is passed must be valid: a malformed or out-of-range value, half a
+    /// range or an unreadable raster is a binding error and returns `None`.
     ///
     /// The resolution is never positional: a table function registered through DuckDB's C API
     /// cannot take an optional second positional parameter.
-    pub fn parse_resolutions(&self, default_res: u8) -> Vec<u8> {
-        self.parse_resolutions_for(GridKind::H3, default_res)
-    }
-
-    /// [`Self::parse_resolutions_for`], also accepting `resolutions := 'auto'` (or
-    /// `'auto+1'`, `'auto-2'`, ...): the resolution of `grid` whose cells are closest in
-    /// area to the pixels of the raster at `file_path` (`auto+N`: the N-th resolution finer than
-    /// a pixel, `auto-N`: the N-th at least pixel-sized). Reports a malformed `auto` or an
-    /// unreadable raster as a binding error and returns `None`.
     pub fn resolve_resolutions_for(
         &self,
         grid: GridKind,
@@ -283,117 +298,166 @@ impl BindHelper {
         file_path: &str,
         source_crs: Option<&str>,
     ) -> Option<Vec<u8>> {
-        let auto = self
-            .get_named_string("resolutions")
-            .and_then(|s| dggs_stream_core::resolution::ResolutionSpec::parse_auto(&s));
-        let Some(spec) = auto else {
-            return Some(self.parse_resolutions_for(grid, default_res));
-        };
-        // SAFETY: `self.info` is the live bind handle (struct invariant).
-        let factory =
-            unsafe { crate::functions::config::raster_source_factory_for_bind(self.info) };
-        let resolved = spec.and_then(|spec| {
-            let paths = crate::raster::mosaic::resolve_raster_sources(file_path)?;
-            spec.resolve_paths_with(grid, &paths, source_crs, factory.as_ref())
-        });
-        match resolved {
-            Ok(resolutions) => Some(resolutions),
-            Err(e) => {
-                self.set_error(&format!("resolutions: {e}"));
-                None
-            }
-        }
-    }
-
-    /// Parse target resolutions for `grid` across all supported conventions.
-    pub fn parse_resolutions_for(&self, grid: GridKind, default_res: u8) -> Vec<u8> {
-        let max_res = i64::from(grid.max_resolution());
-        // 1. Named parameter: resolutions (VARCHAR, e.g. '7,8' or '7, 8, 9')
-        if let Some(s) = self.get_named_string("resolutions") {
-            let list = parse_resolutions_str_for(grid, &s);
-            if !list.is_empty() {
-                return list;
-            }
-        }
-
-        // 2. Named parameters: min_resolution and max_resolution (BIGINT)
-        let min_res_val = self.get_named_int("min_resolution");
-        let max_res_val = self.get_named_int("max_resolution");
-        if let (Some(min_r), Some(max_r)) = (min_res_val, max_res_val) {
-            if (0..=max_res).contains(&min_r) && (0..=max_res).contains(&max_r) && min_r <= max_r {
-                return ((min_r as u8)..=(max_r as u8)).collect();
-            }
-        }
-
-        // 3. Named parameter: resolution (BIGINT)
-        if let Some(res_int) = self.get_named_int("resolution") {
-            if (0..=max_res).contains(&res_int) {
-                return vec![res_int as u8];
-            }
-        }
-
-        vec![default_res]
-    }
-
-    /// Parse spatial bounding box from coordinates or H3/A5 cell:
-    /// 1. `min_lon, min_lat, max_lon, max_lat` (4 explicit coordinates)
-    /// 2. `bbox := 'min_lon,min_lat,max_lon,max_lat'` (list/string)
-    /// 3. `h3_cell` (BIGINT), `a5_cell` / `s2_cell` / `healpix_cell` (UBIGINT)
-    /// 4. `h3_hex` / `a5_hex` / `s2_hex` / `healpix_hex` (VARCHAR)
-    pub fn parse_bbox(&self) -> Option<[f64; 4]> {
-        self.parse_bbox_with_source().0
-    }
-
-    /// Parse spatial bounding box and whether it came from a cell ID / hex parameter.
-    pub fn parse_bbox_with_source(&self) -> (Option<[f64; 4]>, bool) {
-        // 1. Explicit min_lon, min_lat, max_lon, max_lat
-        let min_lon = self.get_named_double("min_lon");
-        let min_lat = self.get_named_double("min_lat");
-        let max_lon = self.get_named_double("max_lon");
-        let max_lat = self.get_named_double("max_lat");
-
-        if let (Some(min_x), Some(min_y), Some(max_x), Some(max_y)) =
-            (min_lon, min_lat, max_lon, max_lat)
-        {
-            return (Some([min_x, min_y, max_x, max_y]), false);
-        }
-
-        // 2. Comma-separated bbox string
-        if let Some(s) = self.get_named_string("bbox") {
-            if let Some(bbox) = parse_bbox_str(&s) {
-                return (Some(bbox), false);
-            }
-        }
-
-        // 3. H3 cell index (u64 / i64)
-        if let Some(cell_u64) = self
-            .get_named_uint("h3_cell")
-            .or_else(|| self.get_named_int("h3_cell").map(|v| v as u64))
-        {
-            if let Ok(cell) = h3o::CellIndex::try_from(cell_u64) {
-                return (Some(cell_wgs84_bbox(cell)), true);
-            }
-        }
-
-        // 4. H3 hex string
-        if let Some(hex_str) = self.get_named_string("h3_hex") {
-            if let Ok(cell) = hex_str.trim().parse::<h3o::CellIndex>() {
-                return (Some(cell_wgs84_bbox(cell)), true);
-            }
-        }
-
-        // 5. A5, S2 or HEALPix cell index (`a5_cell`, ...) or hex string (`a5_hex`, ...)
-        for grid in [GridKind::A5, GridKind::S2, GridKind::Healpix] {
-            let cell = self.get_named_uint(&format!("{grid}_cell")).or_else(|| {
-                self.get_named_string(grid.hex_column_name())
-                    .and_then(|hex| crate::encoding::parse_hex_u64(hex.trim()))
+        let resolved = self
+            .parse_resolutions_for(grid, default_res)
+            .and_then(|spec| match spec {
+                ResolutionSpec::Fixed(resolutions) => Ok(resolutions),
+                auto => {
+                    // SAFETY: `self.info` is the live bind handle (struct invariant).
+                    let factory = unsafe {
+                        crate::functions::config::raster_source_factory_for_bind(self.info)
+                    };
+                    crate::raster::mosaic::resolve_raster_sources(file_path)
+                        .and_then(|paths| {
+                            auto.resolve_paths_with(grid, &paths, source_crs, factory.as_ref())
+                        })
+                        .map_err(|e| format!("resolutions: {e}"))
+                }
             });
-            if let Some(bbox) = cell.and_then(|cell| cell_wgs84_bbox_for(grid, cell)) {
-                return (Some(bbox), true);
+        self.or_bind_error(resolved)
+    }
+
+    /// The resolution parameters as [`Self::resolve_resolutions_for`] reads them, before an
+    /// `auto` is measured on the raster.
+    fn parse_resolutions_for(
+        &self,
+        grid: GridKind,
+        default_res: u8,
+    ) -> Result<ResolutionSpec, String> {
+        let level = |name: &str| -> Result<Option<u8>, String> {
+            let Some(value) = self.get_named_int(name) else {
+                return Ok(None);
+            };
+            u8::try_from(value)
+                .ok()
+                .filter(|&res| res <= grid.max_resolution())
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "Invalid {name} {value}: {} resolutions are between 0 and {}",
+                        grid.label(),
+                        grid.max_resolution()
+                    )
+                })
+        };
+        let list = self
+            .get_named_string("resolutions")
+            .map(|s| ResolutionSpec::parse(grid, strip_list_brackets(&s)))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let range = match (level("min_resolution")?, level("max_resolution")?) {
+            (None, None) => None,
+            (Some(min), Some(max)) if min <= max => {
+                Some(ResolutionSpec::Fixed((min..=max).collect()))
+            }
+            (Some(min), Some(max)) => {
+                return Err(format!(
+                    "min_resolution {min} is greater than max_resolution {max}"
+                ))
+            }
+            _ => return Err("min_resolution and max_resolution must be passed together".into()),
+        };
+        let single = level("resolution")?.map(|res| ResolutionSpec::Fixed(vec![res]));
+        Ok(list
+            .or(range)
+            .or(single)
+            .unwrap_or_else(|| ResolutionSpec::Fixed(vec![default_res])))
+    }
+
+    /// The scan's spatial filter as a bounding box, and whether it came from a cell, from the
+    /// first of these that is passed:
+    /// 1. `min_lon, min_lat, max_lon, max_lat` (all four)
+    /// 2. `bbox := 'min_lon,min_lat,max_lon,max_lat'`, or a list of the four numbers
+    /// 3. `h3_cell` (BIGINT), then `h3_hex` (VARCHAR)
+    /// 4. `a5_cell` / `s2_cell` / `healpix_cell` (UBIGINT), then `a5_hex` / ... (VARCHAR)
+    ///
+    /// Every one that is passed must be valid: anything else is a binding error and returns
+    /// `None`, because ignoring a filter would scan the whole raster.
+    pub fn parse_bbox_with_source(&self) -> Option<(Option<[f64; 4]>, bool)> {
+        self.or_bind_error(self.spatial_filter())
+    }
+
+    fn spatial_filter(&self) -> Result<(Option<[f64; 4]>, bool), String> {
+        let sides = ["min_lon", "min_lat", "max_lon", "max_lat"].map(|n| self.get_named_double(n));
+        let corners = match sides {
+            [None, None, None, None] => None,
+            [Some(a), Some(b), Some(c), Some(d)] if [a, b, c, d].iter().all(|v| v.is_finite()) => {
+                Some([a, b, c, d])
+            }
+            _ => {
+                return Err(
+                    "min_lon, min_lat, max_lon and max_lat must be passed together, \
+                     as finite numbers"
+                        .into(),
+                )
+            }
+        };
+        let bbox = self
+            .get_named_string("bbox")
+            .map(|s| {
+                parse_bbox_str(strip_list_brackets(&s)).ok_or_else(|| {
+                    format!(
+                        "Invalid bbox '{s}': expected four numbers min_lon,min_lat,max_lon,max_lat"
+                    )
+                })
+            })
+            .transpose()?;
+
+        let mut cell_bbox = None;
+        for grid in [GridKind::H3, GridKind::A5, GridKind::S2, GridKind::Healpix] {
+            let index_name = format!("{grid}_cell");
+            // `h3_cell` is a BIGINT, whose negative values do not convert to UBIGINT.
+            let cell = if grid == GridKind::H3 {
+                self.get_named_int(&index_name).map(i128::from)
+            } else {
+                self.get_named_uint(&index_name).map(i128::from)
+            };
+            if let Some(cell) = cell {
+                let found = u64::try_from(cell)
+                    .ok()
+                    .and_then(|cell| filter_cell_bbox(grid, cell))
+                    .ok_or_else(|| {
+                        format!(
+                            "Invalid {index_name} {cell}: not a cell of {}",
+                            grid.label()
+                        )
+                    })?;
+                cell_bbox = cell_bbox.or(Some(found));
+            }
+            let hex_name = grid.hex_column_name();
+            if let Some(hex) = self.get_named_string(hex_name) {
+                let found = crate::encoding::parse_hex_u64(&hex)
+                    .and_then(|cell| filter_cell_bbox(grid, cell))
+                    .ok_or_else(|| {
+                        format!(
+                            "Invalid {hex_name} '{hex}': not the hexadecimal id of a cell of {}",
+                            grid.label()
+                        )
+                    })?;
+                cell_bbox = cell_bbox.or(Some(found));
             }
         }
 
-        (None, false)
+        let bbox = corners.or(bbox);
+        Ok((bbox.or(cell_bbox), bbox.is_none() && cell_bbox.is_some()))
+    }
+
+    /// A 1-based band number, `default` when `name` is not passed. Zero and negative
+    /// numbers are binding errors.
+    pub fn parse_band(&self, name: &str, default: usize) -> Option<usize> {
+        let band = match self.get_named_int(name) {
+            None => Ok(default),
+            Some(band) => usize::try_from(band)
+                .ok()
+                .filter(|&b| b > 0)
+                .ok_or_else(|| format!("Invalid {name} {band}: bands are numbered from 1")),
+        };
+        self.or_bind_error(band)
+    }
+
+    /// The value of `result`, or `None` after reporting its error to DuckDB.
+    fn or_bind_error<T>(&self, result: Result<T, String>) -> Option<T> {
+        result.map_err(|message| self.set_error(&message)).ok()
     }
 
     /// Parse the sampling preset; report unknown names as binding errors.
@@ -625,9 +689,9 @@ impl BindHelper {
             self.resolve_resolutions_for(grid, 8, &file_path, source_crs.as_deref())?;
         let nodata = self.get_named_double("nodata");
         let scale_offset = self.parse_scale_offset();
-        let band = self.get_named_int("band").filter(|&b| b > 0).unwrap_or(1) as usize;
+        let band = self.parse_band("band", 1)?;
         let sampling = self.parse_sampling()?;
-        let (bbox, bbox_from_cell) = self.parse_bbox_with_source();
+        let (bbox, bbox_from_cell) = self.parse_bbox_with_source()?;
         let compaction = match self.get_named_compaction() {
             Ok(rule) => rule.flatten(),
             Err(message) => {

@@ -84,6 +84,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overviews in a VRT are no longer taken for source files.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
+- **DuckDB no longer ignores scan parameters it cannot use.** A malformed `bbox`, some but not all
+  of `min_lon`, `min_lat`, `max_lon` and `max_lat`, or an invalid `h3_cell`, `h3_hex` or other
+  grid's cell scanned the whole raster. An out-of-range `resolution` and a lone `min_resolution`
+  scanned at resolution 8, an unknown `formula` returned the raw band, `band := 0` read band 1 and
+  an unknown `format` was wide. All are now errors, in the exports too. Lists
+  (`bbox := [-119, 36, -118, 37]`, `resolutions := [3, 5]`) now work, and a `NULL` argument
+  counts as not passed instead of aborting the process.
+- **DuckDB returns NULL, not NaN, for `stddev` and quantiles of cells without data** under
+  `nodata_policy := 'emit'`, so `avg(stddev)` is no longer NaN. `h3_merge_partials` returns NULL
+  for every statistic of such a cell but `count` and `sum`; its `mean` was NaN.
 - **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were
   in Python raster scans, instead of meaning `cutline`. `OverlapRule::parse` returns a
   `Result`.

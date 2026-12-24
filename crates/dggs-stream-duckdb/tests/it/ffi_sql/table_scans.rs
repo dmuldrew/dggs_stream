@@ -804,8 +804,9 @@ fn auto_checks_explicit_aggregation_budget_after_resolution() {
     assert!(!scan(1).unwrap().is_empty());
 }
 
-/// One row of a continuous scan: `(cell, mean or NULL, count, min or NULL)`.
-type StatRow = (u64, Option<f64>, f64, Option<f64>);
+/// One row of a continuous scan: `(cell, mean or NULL, count, min or NULL, stddev or NULL,
+/// first quantile or NULL)`. The quantile is also `None` in a scan without quantiles.
+type StatRow = (u64, Option<f64>, f64, Option<f64>, Option<f64>, Option<f64>);
 
 /// Binds and scans `h3_continuous_bind` with the given named parameters.
 fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec<StatRow>, String> {
@@ -857,14 +858,15 @@ fn scan_stats(path: &std::path::Path, extra: Vec<(&str, MockVal)>) -> Result<Vec
             break;
         }
         for i in 0..chunk.size {
-            // SAFETY: columns 0 (cell), 2 (mean), 4 (count) and 5 (min) hold `chunk.size`
-            // 8-byte values written by `h3_continuous_scan`.
+            // SAFETY: columns 0 (cell), 2 (mean), 3 (stddev), 4 (count), 5 (min) and, if
+            // bound, 11 (the first quantile) hold `chunk.size` 8-byte values written by
+            // `h3_continuous_scan`.
             let f =
                 |col: usize| unsafe { *(chunk.vectors[col].data.as_ptr() as *const f64).add(i) };
             let cell = chunk.vectors[0].data[i];
-            let mean = chunk.vectors[2].is_valid(i).then(|| f(2));
-            let min = chunk.vectors[5].is_valid(i).then(|| f(5));
-            rows.push((cell, mean, f(4), min));
+            let nullable = |col: usize| chunk.vectors[col].is_valid(i).then(|| f(col));
+            let quantile = if columns > 11 { nullable(11) } else { None };
+            rows.push((cell, nullable(2), f(4), nullable(5), nullable(3), quantile));
         }
     }
     rows.sort_by_key(|r| r.0);
@@ -954,6 +956,145 @@ fn test_nodata_policy_and_decimals() {
     ] {
         let err = with(bad).unwrap_err();
         assert!(err.contains(needle), "{err}");
+    }
+}
+
+/// Statistics of a cell without data are NULL, never NaN, which would turn an aggregate over
+/// the scan into NaN.
+#[test]
+fn stddev_and_quantiles_of_empty_cells_are_null() {
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(48, 32)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .create_f32_tempfile(|c, r| if c < 16 { -9999.0 } else { (c + r) as f32 });
+    for (nodata_value, quantile) in [(None, None), (Some(-1.5), Some(-1.5))] {
+        let mut params = vec![
+            ("resolution", MockVal::Int(9)),
+            ("nodata", MockVal::Double(-9999.0)),
+            ("nodata_policy", MockVal::Str("emit".into())),
+            ("quantiles", MockVal::Str("p50".into())),
+        ];
+        params.extend(nodata_value.map(|v| ("emit_nodata_value", MockVal::Double(v))));
+        let rows = scan_stats(&path, params).unwrap();
+        let (empty, full): (Vec<StatRow>, Vec<StatRow>) = rows.iter().partition(|r| r.2 == 0.0);
+        assert!(!empty.is_empty() && !full.is_empty());
+        assert!(empty.iter().all(|r| r.4.is_none() && r.5 == quantile));
+        for row in &full {
+            assert!(row.4.unwrap().is_finite() && row.5.unwrap().is_finite());
+        }
+    }
+}
+
+/// A resolution, filter, band or formula that cannot be used is a bind error: ignoring it
+/// would return resolution 8, the whole raster or the raw band instead.
+#[test]
+fn unusable_scan_parameters_are_bind_errors() {
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(32, 32)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .create_f32_tempfile(|c, r| (c + r) as f32);
+    let text = |s: &str| MockVal::Str(s.into());
+    for (params, needle) in [
+        (vec![("resolutions", text("3,99"))], "resolutions '3,99'"),
+        (vec![("resolutions", text("fine"))], "resolutions 'fine'"),
+        (vec![("resolution", MockVal::Int(99))], "resolution 99"),
+        (vec![("resolution", MockVal::Int(-1))], "resolution -1"),
+        // 264 is 8 modulo 256.
+        (vec![("resolution", MockVal::Int(264))], "resolution 264"),
+        (
+            vec![("min_resolution", MockVal::Int(3))],
+            "must be passed together",
+        ),
+        (
+            vec![("max_resolution", MockVal::Int(3))],
+            "must be passed together",
+        ),
+        (
+            vec![
+                ("min_resolution", MockVal::Int(5)),
+                ("max_resolution", MockVal::Int(3)),
+            ],
+            "greater than max_resolution",
+        ),
+        (
+            vec![("bbox", text("-122.45,37.78,-122.44"))],
+            "Invalid bbox",
+        ),
+        (vec![("bbox", text("[-122.45, 37.78"))], "Invalid bbox"),
+        (
+            vec![
+                ("min_lon", MockVal::Double(-122.45)),
+                ("max_lon", MockVal::Double(-122.44)),
+            ],
+            "must be passed together",
+        ),
+        (
+            vec![
+                ("min_lon", MockVal::Double(-122.45)),
+                ("min_lat", MockVal::Double(37.78)),
+                ("max_lon", MockVal::Double(f64::NAN)),
+                ("max_lat", MockVal::Double(37.80)),
+            ],
+            "finite",
+        ),
+        (vec![("h3_cell", MockVal::Int(5))], "h3_cell 5"),
+        (vec![("h3_cell", MockVal::Int(-5))], "h3_cell -5"),
+        (vec![("h3_hex", text("0x85298cb3fffffff"))], "h3_hex"),
+        (vec![("a5_hex", text("zz"))], "a5_hex 'zz'"),
+        (vec![("s2_cell", MockVal::UInt(0))], "s2_cell 0"),
+        (vec![("healpix_cell", MockVal::UInt(0))], "healpix_cell 0"),
+        (vec![("band", MockVal::Int(0))], "band 0"),
+        (vec![("formula", text("ndvii"))], "formula 'ndvii'"),
+        (
+            vec![("formula", text("ndvi")), ("nir_band", MockVal::Int(-4))],
+            "nir_band -4",
+        ),
+    ] {
+        let error = scan_stats(&path, params).expect_err(needle);
+        assert!(error.contains(needle), "{needle}: {error}");
+    }
+
+    // A malformed filter is an error even beside a valid one that takes precedence.
+    let both = vec![
+        ("bbox", text("-122.45,37.78,-122.44,37.80")),
+        ("h3_hex", text("zz")),
+    ];
+    assert!(scan_stats(&path, both).unwrap_err().contains("h3_hex"));
+
+    // DuckDB casts a list to the text `[...]`, which means the same as the plain string.
+    let scan = |name, value: &str| {
+        let mut params = vec![(name, text(value))];
+        if name == "bbox" {
+            params.push(("resolution", MockVal::Int(9)));
+        }
+        scan_stats(&path, params).unwrap()
+    };
+    let filtered = scan("bbox", "-122.45,37.78,-122.44,37.80");
+    let whole = scan("resolutions", "9");
+    assert!(!filtered.is_empty() && filtered.len() < whole.len());
+    assert_eq!(scan("bbox", "[-122.45, 37.78, -122.44, 37.80]"), filtered);
+    assert_eq!(scan("resolutions", "[7, 9]"), scan("resolutions", "7,9"));
+}
+
+#[test]
+fn unknown_categorical_format_is_a_bind_error() {
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(8, 8).create_f32_tempfile(|c, _| (c % 2) as f32);
+    for (format, valid) in [("WIDE", true), (" long ", true), ("lnog", false)] {
+        let mut bind_ctx = MockBindContext::new(
+            vec![MockVal::Str(path.to_string_lossy().into_owned())],
+            HashMap::from([("format".to_string(), MockVal::Str(format.into()))]),
+        );
+        // SAFETY: live `MockBindContext` for the installed mock C API.
+        unsafe {
+            h3_categorical_bind(&mut bind_ctx as *mut MockBindContext as duckdb_bind_info);
+        }
+        match bind_ctx.error.take() {
+            None => assert!(valid, "{format}"),
+            Some(error) => assert!(!valid && error.contains("Invalid format 'lnog'"), "{error}"),
+        }
     }
 }
 
@@ -1376,7 +1517,7 @@ fn test_cross_engine_consistency_with_the_cli() {
             params.extend(sql_options.iter().cloned());
             let rows = scan_stats(&path, params).unwrap();
             assert_eq!(rows.len(), from_cli.len(), "{what}: cells");
-            for (cell, mean, count, min) in rows {
+            for (cell, mean, count, min, ..) in rows {
                 let (cli_count, cli_mean, cli_min) = *from_cli
                     .get(&cell)
                     .unwrap_or_else(|| panic!("{what}: {cell:x}"));
