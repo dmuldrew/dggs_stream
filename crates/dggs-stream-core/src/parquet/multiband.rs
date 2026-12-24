@@ -14,6 +14,7 @@ use super::{
 use crate::columnar::multiband::MultiBandBatchReader;
 use crate::columnar::{ArrowDataType, ColumnArray};
 use crate::encoding::extend_wkb_bounds;
+use crate::io::output::OutputFile;
 
 /// Approximate bytes of buffered column values allowed before a row group is
 /// written, so wide band selections do not hold `row_group_size` rows of
@@ -234,12 +235,7 @@ pub(super) fn write_batches(
         buffers.push(ColumnBuffer::new(&f.data_type, f.nullable).ok_or("unexpected field")?);
     }
     message.push('}');
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let temp = OutputFile::create(path)?;
     let props = WriterProperties::builder()
         .set_compression(config.compression)
         .build();
@@ -297,7 +293,7 @@ pub(super) fn write_batches(
         &mut temp.reopen()?,
         metadata.file_metadata().column_orders(),
     )?;
-    temp.persist(path)?;
+    temp.publish()?;
     Ok(rows)
 }
 

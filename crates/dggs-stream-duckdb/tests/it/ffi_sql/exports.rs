@@ -99,6 +99,27 @@ fn test_export_table_functions_with_crs_override() {
         MockVal::Str("mean,count".to_string()),
     );
 
+    // A property the tiles never have is refused before anything runs.
+    let mut typo = pm_named.clone();
+    typo.insert(
+        "properties".to_string(),
+        MockVal::Str("mean,cuont".to_string()),
+    );
+    let mut typo_bind = MockBindContext::new(
+        vec![
+            MockVal::Str(tif_path.to_string_lossy().into_owned()),
+            MockVal::Str(pmtiles_path.to_string_lossy().into_owned()),
+        ],
+        typo,
+    );
+    // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
+    // treats as the bind info.
+    unsafe {
+        pmtiles_bind(&mut typo_bind as *mut MockBindContext as duckdb_bind_info);
+    }
+    let error = typo_bind.error.take().expect("an unknown property");
+    assert!(error.contains("cuont"), "{error}");
+
     let mut pm_bind = MockBindContext::new(
         vec![
             MockVal::Str(tif_path.to_string_lossy().into_owned()),

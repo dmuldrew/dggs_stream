@@ -16,6 +16,7 @@ use crate::functions::bind_utils::{
     register_common_raster_named_parameters, BindHelper, ChunkWriter, CommonRasterParams,
 };
 use crate::grid::GridKind;
+use crate::pmtiles::mvt::PropertyFilter;
 use crate::pmtiles::tiler::{grid_res_to_zoom, PmtilesTiler};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
@@ -119,6 +120,10 @@ unsafe fn pmtiles_bind_for<const GRID: u8>(info: duckdb_bind_info) {
             };
             let is_categorical = values == dggs_stream_core::kind::RasterKind::Categorical;
             let properties = bind.get_named_string("properties");
+            if let Err(e) = PropertyFilter::for_raster(properties.as_deref(), is_categorical) {
+                bind.set_error(&e.to_string());
+                return;
+            }
 
             add_pmtiles_summary_columns(&bind);
 
