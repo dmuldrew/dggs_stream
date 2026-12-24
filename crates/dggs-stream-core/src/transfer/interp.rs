@@ -170,7 +170,7 @@ pub(crate) fn interpolate_wrapping(
             }
         }
     }
-    (weight > 1e-12).then(|| value / weight)
+    (weight > 1e-12).then_some(value / weight)
 }
 
 #[cfg(test)]

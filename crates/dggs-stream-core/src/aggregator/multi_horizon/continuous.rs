@@ -288,7 +288,7 @@ fn pixel_value<T: SimdSpanAccumulate + Default>(
     };
     let ratio = |num: f64, den: f64| {
         (num.is_finite() && den.is_finite() && den.abs() > 1e-12)
-            .then(|| num / den)
+            .then_some(num / den)
             .filter(|value| value.is_finite())
     };
     match formula {

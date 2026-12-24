@@ -1,6 +1,6 @@
 //! Crate-wide error type and [`Result`] alias for `dggs_stream`.
 //!
-//! This module defines [`DggsStreamError`](crate::error::DggsStreamError), representing all recoverable errors that can
+//! This module defines [`DggsStreamError`], representing all recoverable errors that can
 //! occur during raster decoding, coordinate reprojection, H3 aggregation, and DuckDB
 //! extension lifecycle management.
 

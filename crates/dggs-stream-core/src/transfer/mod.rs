@@ -1,20 +1,20 @@
 //! How raster pixels are transferred onto grid cells, independent of the grid.
 //!
-//! - [`TransferMode::Auto`](crate::transfer::TransferMode::Auto) (the default): resolves on
+//! - [`TransferMode::Auto`] (the default): resolves on
 //!   the open raster from `cell_area / pixel_area` (bilinear `Interpolate` for continuous
 //!   scans below 1:1, weighted `Overlay` otherwise) while respecting scan options such as
 //!   spectral formulas, sampling, count-weighted histograms and partitions, which need
 //!   `AssignCenters`. Compaction runs in every mode: `Interpolate` and `Overlay` group
 //!   their finished cells by parent like the default kernel does.
-//! - [`TransferMode::AssignCenters`](crate::transfer::TransferMode::AssignCenters): each pixel
+//! - [`TransferMode::AssignCenters`]: each pixel
 //!   (or sub-pixel sample) is indexed to the cell holding its center and aggregated there.
 //!   This is the single-pass horizon kernel in [`crate::aggregator::multi_horizon`];
 //!   nothing in this module runs for it.
-//! - [`TransferMode::Interpolate`](crate::transfer::TransferMode::Interpolate): each cell whose center lies on the raster takes the raster
+//! - [`TransferMode::Interpolate`]: each cell whose center lies on the raster takes the raster
 //!   value interpolated at its center, or across a sub-cell quadrature [`SamplingPattern`](crate::aggregator::SamplingPattern)
 //!   inside its projected cell polygon. For cells finer than or comparable to the pixels,
 //!   where center assignment leaves empty cells or misses intra-cell spread.
-//! - [`TransferMode::Overlay`](crate::transfer::TransferMode::Overlay): each cell aggregates the pixels it overlaps, weighted by
+//! - [`TransferMode::Overlay`]: each cell aggregates the pixels it overlaps, weighted by
 //!   the overlapped fraction of each pixel, computed exactly from the cell's polygon in
 //!   pixel space. With `mass_preserve`, every pixel's weights are normalized to sum to
 //!   one, so the cells' `sum` column adds up to the raster's total.
