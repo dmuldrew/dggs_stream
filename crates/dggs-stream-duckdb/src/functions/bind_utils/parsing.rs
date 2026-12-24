@@ -2,6 +2,15 @@ pub use dggs_stream_core::scalar_ops::{
     parse_bbox_str, parse_resolutions_str, parse_resolutions_str_for,
 };
 
+/// The items of a list parameter. DuckDB casts a list passed to a VARCHAR parameter to text
+/// such as `[3, 5]`; other text is returned as it is.
+pub(crate) fn strip_list_brackets(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,6 +47,15 @@ mod tests {
         assert_eq!(parse_bbox_str("-122.5,37.5,-122.0"), None);
         assert_eq!(parse_bbox_str("not,a,bbox,coords"), None);
         assert_eq!(parse_bbox_str(""), None);
+    }
+
+    #[test]
+    fn list_brackets_are_stripped_only_in_pairs() {
+        assert_eq!(strip_list_brackets(" [3, 5] "), "3, 5");
+        assert_eq!(strip_list_brackets("3,5"), "3,5");
+        for unbalanced in ["[3, 5", "3, 5]", "[", ""] {
+            assert_eq!(strip_list_brackets(unbalanced), unbalanced);
+        }
     }
 
     #[test]

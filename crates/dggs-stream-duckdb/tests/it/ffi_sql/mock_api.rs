@@ -868,6 +868,12 @@ pub unsafe extern "C" fn duckdb_vector_size() -> idx_t {
     2048
 }
 
+/// The mock has no SQL NULL values.
+#[no_mangle]
+pub unsafe extern "C" fn duckdb_is_null_value(_val: duckdb_value) -> bool {
+    false
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn duckdb_get_varchar(val: duckdb_value) -> *mut c_char {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
@@ -1261,6 +1267,7 @@ fn install_mock_api_locked() {
         duckdb_init_get_column_index,
         duckdb_init_set_error,
         duckdb_init_set_init_data,
+        duckdb_is_null_value,
         duckdb_library_version,
         duckdb_logical_type_get_alias,
         duckdb_logical_type_set_alias,

@@ -1537,6 +1537,119 @@ fn real_sql_raster_to_cells_matches_the_grid_and_kind_specific_functions() {
     assert!(err.contains("contradicts"), "{err}");
 }
 
+/// Lists reach the extension as the text DuckDB casts them to, NULL counts as not passed,
+/// and a filter or resolution that cannot be used fails the query and the exports.
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_filters_and_resolutions_are_applied_or_refused() {
+    use helpers::{write_geotiff, Crs, Layout};
+    let duckdb = DuckDbHarness::new();
+    let tif = duckdb.path("half-empty.tif");
+    write_geotiff(
+        &tif,
+        (160, 120),
+        Layout::Tiles(32, 32),
+        Crs::Geographic {
+            lon: -122.45,
+            lat: 37.80,
+            pixel_deg: 0.0005,
+        },
+        "-9999",
+        |c, r| if c < 80 { -9999.0 } else { (c + r) as f32 },
+    );
+    let tif = quoted(&tif);
+    let bbox = "-122.40,37.76,-122.38,37.78";
+    let count = |args: &str| -> u64 {
+        duckdb
+            .query(&format!(
+                "SELECT count(*) FROM h3_raster_continuous_aggregate({tif}, geom := false, {args})"
+            ))
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let whole = count("resolution := 9");
+    let filtered = count(&format!("resolution := 9, bbox := '{bbox}'"));
+    assert!(filtered > 0 && filtered < whole);
+    assert_eq!(
+        count(&format!("resolution := 9, bbox := [{bbox}]")),
+        filtered
+    );
+    assert_eq!(
+        count("resolution := 9, bbox := NULL, min_lon := NULL"),
+        whole
+    );
+    assert_eq!(
+        count("resolutions := [7, 9]"),
+        count("resolutions := '7,9'")
+    );
+
+    for function in ["h3_raster_to_parquet", "h3_raster_to_pmtiles"] {
+        let out = quoted(&duckdb.path(function));
+        let cells = duckdb.query(&format!(
+            "SELECT total_cells FROM {function}({tif}, {out}, resolution := 9, bbox := [{bbox}])"
+        ));
+        assert_eq!(cells.trim(), filtered.to_string(), "{function}");
+    }
+
+    let refused = duckdb.path("refused");
+    for (args, expected) in [
+        ("bbox := [-122.40, 37.76]", "Invalid bbox"),
+        ("min_lon := -122.40, max_lon := -122.38", "passed together"),
+        ("h3_cell := -5", "Invalid h3_cell -5"),
+        ("resolution := 99", "Invalid resolution 99"),
+        ("min_resolution := 3", "passed together"),
+        ("band := 0", "Invalid band 0"),
+    ] {
+        for call in [
+            format!("h3_raster_continuous_aggregate({tif}, {args})"),
+            format!("h3_raster_categorical_aggregate({tif}, {args})"),
+            format!("h3_raster_to_parquet({tif}, {}, {args})", quoted(&refused)),
+            format!("h3_raster_to_pmtiles({tif}, {}, {args})", quoted(&refused)),
+        ] {
+            let sql = format!("LOAD {}; SELECT * FROM {call}", quoted(&duckdb.extension));
+            let error = try_query_cli(&duckdb.cli, &sql).expect_err(&call);
+            assert!(error.contains(expected), "{call}: {error}");
+        }
+    }
+    assert!(!refused.exists());
+
+    // Cells without data have NULL statistics, in a scan and merged from partial states.
+    let emit = "resolution := 9, geom := false, nodata_policy := 'emit', \
+                transfer := 'assign_centers'";
+    let nulls = duckdb.query(&format!(
+        "SELECT count(*) FILTER (count = 0) > 0 AND isfinite(avg(stddev)) AND isfinite(avg(p50)) \
+                AND count(*) FILTER (stddev IS NULL AND p50 IS NULL) = count(*) FILTER (count = 0) \
+         FROM h3_raster_continuous_aggregate({tif}, {emit}, quantiles := 'p50')"
+    ));
+    assert_eq!(nulls.trim(), "true");
+    let specs = duckdb.query(&format!(
+        "SELECT replace(spec, '\"', '~') \
+         FROM h3_raster_plan_partitions({tif}, target_chunks := 4)"
+    ));
+    let parts: Vec<String> = specs
+        .lines()
+        .map(|spec| {
+            let spec = spec.trim().trim_matches('"').replace('~', "\"");
+            format!(
+                "SELECT h3_index, partial_state \
+                 FROM h3_raster_continuous_aggregate({tif}, {emit}, partition := '{spec}')"
+            )
+        })
+        .collect();
+    assert!(parts.len() > 1, "{specs}");
+    let merged = duckdb.query(&format!(
+        "SELECT count(*) FILTER (st.count = 0) > 0 AND isfinite(avg(st.stddev)) \
+                AND count(*) FILTER (st.count = 0 AND st.stddev IS NULL AND st.mean IS NULL \
+                                     AND st.min IS NULL AND st.max IS NULL) \
+                    = count(*) FILTER (st.count = 0) \
+         FROM (SELECT h3_merge_partials(partial_state) st FROM ({}) \
+               WHERE partial_state IS NOT NULL GROUP BY h3_index)",
+        parts.join(" UNION ALL ")
+    ));
+    assert_eq!(merged.trim(), "true");
+}
+
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
 fn real_sql_resolution_is_named_and_chunk_size_is_ignored() {

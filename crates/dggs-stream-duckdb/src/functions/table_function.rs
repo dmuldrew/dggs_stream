@@ -75,11 +75,11 @@ pub type ContinuousRasterLocalData = TableFunctionLocalData;
 /// # Safety
 /// `writer` wraps a live output chunk whose column `out_idx` is DOUBLE, with room for
 /// `stats.len()` rows, and nothing else accesses that vector meanwhile.
-unsafe fn fill_optional(
+unsafe fn fill_optional<T>(
     writer: &mut crate::functions::ChunkWriter,
     out_idx: usize,
-    stats: &[ContinuousStats],
-    value: impl Fn(&ContinuousStats) -> Option<f64>,
+    stats: &[T],
+    value: impl Fn(&T) -> Option<f64>,
 ) {
     // SAFETY: forwards this function's contract to `fill_column` and `set_null`.
     unsafe {
@@ -171,22 +171,26 @@ impl RasterTable for ContinuousTable {
         bind: &BindHelper,
         common: CommonRasterParams,
     ) -> Option<ContinuousRasterBindData> {
-        let band = |name: &str, default: i64| {
-            bind.get_named_int(name)
-                .filter(|&b| b > 0)
-                .unwrap_or(default) as usize
-        };
         let (nir, red, green, blue, swir) = (
-            band("nir_band", 4),
-            band("red_band", 3),
-            band("green_band", 2),
-            band("blue_band", 1),
-            band("swir_band", 6),
+            bind.parse_band("nir_band", 4)?,
+            bind.parse_band("red_band", 3)?,
+            bind.parse_band("green_band", 2)?,
+            bind.parse_band("blue_band", 1)?,
+            bind.parse_band("swir_band", 6)?,
         );
-        let spectral_formula = bind
-            .get_named_string("formula")
-            .as_deref()
-            .and_then(|f| SpectralFormula::parse(f, nir, red, green, blue, swir));
+        let spectral_formula = match bind.get_named_string("formula") {
+            None => None,
+            Some(name) => {
+                let formula = SpectralFormula::parse(&name, nir, red, green, blue, swir);
+                if formula.is_none() {
+                    bind.set_error(&format!(
+                        "Invalid formula '{name}': expected ndvi, ndwi, nbr or evi"
+                    ));
+                    return None;
+                }
+                formula
+            }
+        };
         if let Some(formula) = spectral_formula {
             if let Err(e) = check_vrt_bands(&common.file_path, &formula.bands()) {
                 bind.set_error(&e.to_string());
@@ -553,12 +557,9 @@ impl RasterTable for ContinuousTable {
                     Some(OutputColumn::Mean) => {
                         fill_optional(&mut writer, out_idx, &stats, |s| s.mean)
                     }
-                    // As before this policy existed: no standard deviation is NaN.
-                    Some(OutputColumn::Stddev) => writer.fill_column(
-                        out_idx,
-                        batch_len,
-                        stats.iter().map(|s| s.stddev.unwrap_or(f64::NAN)),
-                    ),
+                    Some(OutputColumn::Stddev) => {
+                        fill_optional(&mut writer, out_idx, &stats, |s| s.stddev)
+                    }
                     Some(OutputColumn::SampleCount) => writer.fill_column(
                         out_idx,
                         batch_len,
@@ -579,14 +580,12 @@ impl RasterTable for ContinuousTable {
                     Some(OutputColumn::Wkb) => out_idx_wkb = Some(out_idx),
                     Some(OutputColumn::Quantile(target)) => {
                         if let Ok(slot) = q_targets.binary_search(&target) {
-                            // A quantile without a value stays NaN, as before.
-                            writer.fill_column(
-                                out_idx,
-                                batch_len,
-                                batch.iter().zip(&q_values[slot]).map(|(r, &q)| {
-                                    policy.derived(r.accumulator.count, q).unwrap_or(f64::NAN)
-                                }),
-                            );
+                            let values: Vec<Option<f64>> = batch
+                                .iter()
+                                .zip(&q_values[slot])
+                                .map(|(r, &q)| policy.derived(r.accumulator.count, q))
+                                .collect();
+                            fill_optional(&mut writer, out_idx, &values, |v| *v);
                         }
                     }
                     _ => {}

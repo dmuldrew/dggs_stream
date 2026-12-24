@@ -469,19 +469,9 @@ impl MergeState for ContinuousAccumulator {
         // SAFETY: the children are DOUBLE vectors (`CONTINUOUS_FIELDS`) with capacity above
         // `row` (caller contract). Values match the continuous scan's columns.
         unsafe {
-            if policy.decimals.is_none() {
-                put(c[0], row, self.mean());
-                put(c[1], row, self.stddev());
-                put(c[2], row, self.count);
-                put(c[3], row, self.min);
-                put(c[4], row, self.max);
-                put(c[5], row, self.sum);
-                return;
-            }
             let s = policy.continuous(self);
             put_opt(c[0], row, s.mean);
-            // As the scan writes it: no standard deviation is NaN, not NULL.
-            put(c[1], row, s.stddev.unwrap_or(f64::NAN));
+            put_opt(c[1], row, s.stddev);
             put(c[2], row, s.count);
             put_opt(c[3], row, s.min);
             put_opt(c[4], row, s.max);
