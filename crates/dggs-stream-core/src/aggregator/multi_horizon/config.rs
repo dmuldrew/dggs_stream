@@ -440,6 +440,14 @@ pub struct MultiResolutionConfig {
 }
 
 impl MultiResolutionConfig {
+    /// The 1-based bands that a single-band or spectral scan reads.
+    pub fn input_bands(&self) -> Vec<usize> {
+        match self.spectral_formula {
+            Some(formula) => formula.bands(),
+            None => vec![self.band],
+        }
+    }
+
     /// Default decode worker count for background TIFF decompression.
     pub fn default_decode_workers() -> usize {
         std::thread::available_parallelism()

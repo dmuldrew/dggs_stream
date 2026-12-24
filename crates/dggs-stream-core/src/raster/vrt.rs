@@ -1,15 +1,26 @@
-//! The parts of a GDAL VRT mosaic that name its source files.
+//! The parts of a GDAL VRT mosaic that name its source files or change their values.
 
-/// A VRT raster: its size and bands.
+/// A VRT raster: its size, CRS and bands.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Vrt {
     pub size: Option<(f64, f64)>,
+    /// WKT, or a name such as `EPSG:4326`.
+    pub srs: Option<String>,
+    /// In GDAL's order.
+    pub geotransform: Option<[f64; 6]>,
     pub bands: Vec<VrtBand>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct VrtBand {
     pub number: Option<usize>,
+    /// Whether a pixel function computes the band.
+    pub derived: bool,
+    /// GDAL's name of the sample type, such as `UInt16`.
+    pub data_type: Option<String>,
+    pub nodata: Option<f64>,
+    pub scale: Option<f64>,
+    pub offset: Option<f64>,
     pub sources: Vec<VrtSource>,
 }
 
@@ -23,6 +34,9 @@ pub(crate) struct VrtSource {
     pub size: Option<(f64, f64)>,
     pub src_rect: Option<[f64; 4]>,
     pub dst_rect: Option<[f64; 4]>,
+    pub nodata: Option<f64>,
+    /// The element that changes the values of the source, if one does.
+    pub change: Option<String>,
 }
 
 /// Parse a VRT document; `None` if it is not well formed. Only sources of the dataset's own
@@ -95,11 +109,16 @@ fn start(vrt: &mut Vrt, path: &[&str], attributes: &str) {
         ["VRTDataset"] => vrt.size = size(),
         ["VRTDataset", "VRTRasterBand"] => vrt.bands.push(VrtBand {
             number: attribute(attributes, "band").and_then(|v| v.trim().parse().ok()),
-            sources: Vec::new(),
+            data_type: attribute(attributes, "dataType"),
+            derived: attribute(attributes, "subClass").as_deref() == Some("VRTDerivedRasterBand"),
+            ..Default::default()
         }),
         ["VRTDataset", "VRTRasterBand", source] if is_source(source) => {
             if let Some(band) = vrt.bands.last_mut() {
-                band.sources.push(VrtSource::default());
+                band.sources.push(VrtSource {
+                    change: (*source == "KernelFilteredSource").then(|| source.to_string()),
+                    ..Default::default()
+                });
             }
         }
         ["VRTDataset", "VRTRasterBand", source, element] if is_source(source) => {
@@ -128,16 +147,47 @@ fn start(vrt: &mut Vrt, path: &[&str], attributes: &str) {
 }
 
 fn close(vrt: &mut Vrt, path: &[&str], text: &str) {
-    let ["VRTDataset", "VRTRasterBand", source, element] = path else {
-        return;
+    let number = || text.parse::<f64>().ok();
+    let (source, element) = match path {
+        ["VRTDataset", "SRS"] => {
+            vrt.srs = Some(text.to_string());
+            return;
+        }
+        ["VRTDataset", "GeoTransform"] => {
+            let terms: Option<Vec<f64>> = text.split(',').map(|v| v.trim().parse().ok()).collect();
+            vrt.geotransform = terms.and_then(|terms| terms.try_into().ok());
+            return;
+        }
+        ["VRTDataset", "VRTRasterBand", element] => {
+            if let Some(band) = vrt.bands.last_mut() {
+                match *element {
+                    "NoDataValue" => band.nodata = number(),
+                    "Scale" => band.scale = number(),
+                    "Offset" => band.offset = number(),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        ["VRTDataset", "VRTRasterBand", source, element] if is_source(source) => {
+            match vrt.bands.last_mut().and_then(|b| b.sources.last_mut()) {
+                Some(source) => (source, *element),
+                None => return,
+            }
+        }
+        _ => return,
     };
-    if !is_source(source) {
-        return;
+    let changes = match element {
+        "ScaleOffset" => number() != Some(0.0),
+        "ScaleRatio" => number() != Some(1.0),
+        "Exponent" | "LUT" | "ColorTableComponent" => true,
+        _ => false,
+    };
+    if changes {
+        source.change = Some(element.to_string());
     }
-    let Some(source) = vrt.bands.last_mut().and_then(|b| b.sources.last_mut()) else {
-        return;
-    };
-    match *element {
+    match element {
+        "NODATA" => source.nodata = number(),
         "SourceFilename" => source.file = text.to_string(),
         "SourceBand" => source.band = Some(text.to_string()),
         _ => {}
@@ -206,7 +256,10 @@ mod tests {
 <!-- <SourceFilename>comment.tif</SourceFilename> -->
 <VRTDataset rasterXSize="20" rasterYSize='10'>
   <Metadata><MDI key="a > b">x</MDI></Metadata>
-  <VRTRasterBand dataType="Byte" band="2">
+  <GeoTransform> 1.0e+01, 0.5, 0, 50, 0, -0.5</GeoTransform>
+  <SRS>GEOGCS[&quot;WGS 84&quot;]</SRS>
+  <VRTRasterBand dataType="Byte" band="2" subClass="VRTDerivedRasterBand">
+    <NoDataValue>-1.5</NoDataValue><Offset>3</Offset><Scale>2</Scale>
     <Overview><SourceFilename>o.ovr</SourceFilename><SourceBand>1</SourceBand></Overview>
     <ComplexSource>
       <SourceFilename relativeToVRT="1">a &amp; b&#x21;.tif</SourceFilename>
@@ -214,6 +267,10 @@ mod tests {
       <SourceProperties RasterXSize="7" RasterYSize="8" DataType="Byte" />
       <SrcRect xOff="0" yOff="1" xSize="2.5" ySize="3"/>
       <DstRect xOff="4" yOff="5" xSize="6" ySize="7"/>
+      <NODATA>nan</NODATA><ScaleOffset>0</ScaleOffset><ScaleRatio>1</ScaleRatio>
+    </ComplexSource>
+    <ComplexSource>
+      <NODATA>4</NODATA><ScaleOffset>0</ScaleOffset><ScaleRatio>10</ScaleRatio>
     </ComplexSource>
   </VRTRasterBand>
   <MaskBand><VRTRasterBand dataType="Byte"><SimpleSource>
@@ -222,20 +279,39 @@ mod tests {
 </VRTDataset>
 "#,
         );
+        // NaN is not equal to itself.
+        let mut vrt = vrt.unwrap();
+        let nodata = vrt.bands[0].sources[0].nodata.take();
+        assert!(nodata.is_some_and(f64::is_nan));
         let expected = Vrt {
             size: Some((20.0, 10.0)),
+            srs: Some(r#"GEOGCS["WGS 84"]"#.into()),
+            geotransform: Some([10.0, 0.5, 0.0, 50.0, 0.0, -0.5]),
             bands: vec![VrtBand {
                 number: Some(2),
-                sources: vec![VrtSource {
-                    file: "a & b!.tif".into(),
-                    band: Some("2".into()),
-                    size: Some((7.0, 8.0)),
-                    src_rect: Some([0.0, 1.0, 2.5, 3.0]),
-                    dst_rect: Some([4.0, 5.0, 6.0, 7.0]),
-                }],
+                derived: true,
+                data_type: Some("Byte".into()),
+                nodata: Some(-1.5),
+                scale: Some(2.0),
+                offset: Some(3.0),
+                sources: vec![
+                    VrtSource {
+                        file: "a & b!.tif".into(),
+                        band: Some("2".into()),
+                        size: Some((7.0, 8.0)),
+                        src_rect: Some([0.0, 1.0, 2.5, 3.0]),
+                        dst_rect: Some([4.0, 5.0, 6.0, 7.0]),
+                        ..Default::default()
+                    },
+                    VrtSource {
+                        nodata: Some(4.0),
+                        change: Some("ScaleRatio".into()),
+                        ..Default::default()
+                    },
+                ],
             }],
         };
-        assert_eq!(vrt, Some(expected));
+        assert_eq!(vrt, expected);
         for malformed in [
             "<VRTDataset>",
             "<VRTDataset></Other>",

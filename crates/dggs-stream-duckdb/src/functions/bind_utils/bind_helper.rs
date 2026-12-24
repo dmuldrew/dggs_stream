@@ -658,7 +658,8 @@ impl BindHelper {
         let execution = self.parse_execution()?;
 
         let resolved_paths = if resolve_sources {
-            match crate::raster::mosaic::resolve_raster_sources(&file_path) {
+            let checked = crate::raster::mosaic::check_vrt_bands(&file_path, &[band]);
+            match checked.and_then(|()| crate::raster::mosaic::resolve_raster_sources(&file_path)) {
                 Ok(paths) => paths,
                 Err(e) => {
                     self.set_error(&format!("Failed to resolve raster source(s): {}", e));
