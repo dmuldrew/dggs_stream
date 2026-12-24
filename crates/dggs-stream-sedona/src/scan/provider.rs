@@ -19,7 +19,8 @@ use dggs_stream_core::columnar::{
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::raster::mosaic::{
-    resolve_raster_sources, MosaicReader, OverlapRule, NO_TILES_IN_BBOX,
+    check_exposed_bands, resolve_raster_sources, vrt_bands, MosaicReader, OverlapRule,
+    NO_TILES_IN_BBOX,
 };
 use dggs_stream_core::resolution::ResolutionSpec;
 use dggs_stream_core::scalar_ops::estimate_raster_cardinality_for;
@@ -676,6 +677,7 @@ mod pushdown_tests {
     #[test]
     fn multi_band_scans_do_not_claim_value_filter_pushdown() {
         let provider = ContinuousRasterTableProvider {
+            vrt_bands: None,
             paths: Vec::new(),
             config: MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters),
             bands: Some(vec![1]),
@@ -1148,6 +1150,7 @@ macro_rules! impl_raster_table_provider {
                     paths,
                     config: MultiResolutionConfig::new_or_default(resolutions),
                     batch_size: 2048,
+                    vrt_bands: vrt_bands(source)?,
                     $($extra_init)*
                 })
             }
@@ -1264,6 +1267,8 @@ pub struct ContinuousRasterTableProvider {
     pub paths: Vec<PathBuf>,
     pub config: MultiResolutionConfig,
     pub batch_size: usize,
+    /// The bands of a VRT source (see [`vrt_bands`]).
+    pub vrt_bands: Option<Vec<usize>>,
 }
 
 impl ContinuousRasterTableProvider {
@@ -1385,6 +1390,10 @@ impl RasterScan for ContinuousRasterTableProvider {
         let kind = BatchReaderKind::Continuous {
             bands: self.bands.clone(),
         };
+        match &self.bands {
+            Some(bands) => check_exposed_bands(self.vrt_bands.as_deref(), bands)?,
+            None => check_exposed_bands(self.vrt_bands.as_deref(), &self.config.input_bands())?,
+        }
         let config = pin_auto(&self.paths, &self.config, filters, &kind);
         scan_exec(
             &self.paths,
@@ -1406,6 +1415,8 @@ pub struct CategoricalRasterTableProvider {
     pub config: MultiResolutionConfig,
     pub format: CategoricalFormat,
     pub batch_size: usize,
+    /// The bands of a VRT source (see [`vrt_bands`]).
+    pub vrt_bands: Option<Vec<usize>>,
 }
 
 impl CategoricalRasterTableProvider {
@@ -1479,6 +1490,7 @@ impl RasterScan for CategoricalRasterTableProvider {
         let kind = BatchReaderKind::Categorical {
             format: self.format,
         };
+        check_exposed_bands(self.vrt_bands.as_deref(), &self.config.input_bands())?;
         let config = pin_auto(&self.paths, &self.config, filters, &kind);
         scan_exec(
             &self.paths,

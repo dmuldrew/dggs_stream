@@ -18,7 +18,7 @@ use std::time::Instant;
 use dggs_stream_core::columnar::multiband::{
     open_band_selection, wide_schema, MultiBandBatchReader,
 };
-use dggs_stream_core::raster::mosaic::resolve_raster_sources;
+use dggs_stream_core::raster::mosaic::{check_vrt_bands, resolve_raster_sources};
 use dggs_stream_core::transfer::TransferMode;
 use parquet::basic::Compression;
 
@@ -136,9 +136,15 @@ unsafe fn parquet_bind_for<const GRID: u8>(info: duckdb_bind_info) {
                     return;
                 }
                 // Validate the selector now; the scan reopens the raster.
-                let input = resolve_raster_sources(&common.file_path).and_then(|paths| {
-                    open_band_selection(&paths, &selector, common.remote_source_factory.as_ref())
-                });
+                let input = resolve_raster_sources(&common.file_path)
+                    .and_then(|paths| {
+                        open_band_selection(
+                            &paths,
+                            &selector,
+                            common.remote_source_factory.as_ref(),
+                        )
+                    })
+                    .and_then(|(_, bands)| check_vrt_bands(&common.file_path, &bands));
                 match input {
                     Ok(_) => Some(selector),
                     Err(e) => {

@@ -16,7 +16,8 @@ use crate::error::{DggsStreamError, Result};
 use crate::io::http_range::is_remote_url;
 use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::geotransform::GeoTransform;
-use crate::raster::vrt::parse_vrt;
+use crate::raster::metadata::BandScaling;
+use crate::raster::vrt::{parse_vrt, Vrt};
 
 /// Overlap resolution strategy for overlapping tiles
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -128,15 +129,144 @@ fn spans_whole(offset: f64, size: f64, len: f64, slack: f64) -> bool {
     offset <= EPS && offset + size >= len - slack - EPS
 }
 
-/// Source files of a VRT mosaic. The files are scanned themselves, whole and by their own
-/// band numbers, so a VRT that shows only part of a file or renumbers its bands is refused.
-fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
+fn read_vrt(vrt_path: &Path) -> Result<Vrt> {
     let content = fs::read_to_string(vrt_path).map_err(|e| {
         DggsStreamError::InvalidParameter(format!("Failed to read VRT file {vrt_path:?}: {e}"))
     })?;
-    let vrt = parse_vrt(&content).ok_or_else(|| {
+    parse_vrt(&content).ok_or_else(|| {
         DggsStreamError::InvalidParameter(format!("Malformed XML in VRT file {vrt_path:?}"))
-    })?;
+    })
+}
+
+fn is_vrt(input: &str) -> bool {
+    (input.ends_with(".vrt") || input.ends_with(".VRT")) && Path::new(input).is_file()
+}
+
+/// The bands that `input` shows of its source files if it is a VRT, else `None`: any band
+/// of a file can then be read.
+pub fn vrt_bands(input: &str) -> Result<Option<Vec<usize>>> {
+    let input = input.trim();
+    if !is_vrt(input) {
+        return Ok(None);
+    }
+    let bands = read_vrt(Path::new(input))?.bands;
+    let numbers = bands.iter().enumerate();
+    Ok(Some(
+        numbers.map(|(i, b)| b.number.unwrap_or(i + 1)).collect(),
+    ))
+}
+
+/// Refuse a band that is not among `exposed`, the result of [`vrt_bands`]. The files behind
+/// a VRT are read by their own band numbers, so they would return a band it hides.
+pub fn check_exposed_bands(exposed: Option<&[usize]>, bands: &[usize]) -> Result<()> {
+    let Some(exposed) = exposed else {
+        return Ok(());
+    };
+    match bands.iter().find(|band| !exposed.contains(band)) {
+        None => Ok(()),
+        Some(band) => Err(DggsStreamError::InvalidParameter(format!(
+            "The VRT has no band {band}: its bands are {exposed:?}"
+        ))),
+    }
+}
+
+/// [`check_exposed_bands`] for the raster `input`.
+pub fn check_vrt_bands(input: &str, bands: &[usize]) -> Result<()> {
+    check_exposed_bands(vrt_bands(input)?.as_deref(), bands)
+}
+
+/// Whether two NoData values mean the same, though one may be written as a rounded f32.
+fn same_nodata(a: f64, b: f64) -> bool {
+    let float = |v: f64| v.fract() != 0.0 || v.abs() >= 2f64.powi(64);
+    a == b || (a.is_nan() && b.is_nan()) || (float(a) && float(b) && a as f32 == b as f32)
+}
+
+/// How the NoData value, calibration or CRS that `vrt` declares differs from its source
+/// `files`, which are scanned with their own. Remote files are not opened for this: that
+/// can need credentials that are not known here.
+fn vrt_override(vrt: &Vrt, files: &[PathBuf]) -> Result<Option<String>> {
+    let epsg = vrt.srs.as_deref().and_then(|srs| {
+        let code = srs.get(..5).filter(|s| s.eq_ignore_ascii_case("EPSG:"));
+        match code {
+            Some(_) => srs[5..].trim().parse().ok(),
+            None => crate::copc::header::extract_horizontal_epsg_from_wkt(srs),
+        }
+    });
+    let declares = epsg.is_some()
+        || vrt.bands.iter().any(|band| {
+            band.nodata.or(band.scale).or(band.offset).is_some()
+                || band.sources.iter().any(|source| source.nodata.is_some())
+        });
+    if !declares {
+        return Ok(None);
+    }
+    let mut file_nodata = Vec::with_capacity(files.len());
+    for (index, path) in files.iter().enumerate() {
+        if is_remote_url(&path.to_string_lossy()) {
+            continue;
+        }
+        let file = GeoTiffStreamReader::open(path)?.metadata;
+        file_nodata.push(file.nodata);
+        // Without a CRS, a file is read as WGS84.
+        let file_epsg = file
+            .epsg
+            .or_else(|| file.proj_string.is_none().then_some(4326));
+        if let (Some(vrt), Some(file)) = (epsg, file_epsg) {
+            if vrt != file {
+                return Ok(Some(format!(
+                    "its CRS is EPSG:{vrt}, and that of {path:?} is EPSG:{file}"
+                )));
+            }
+        }
+        for (i, band) in vrt.bands.iter().enumerate() {
+            let number = band.number.unwrap_or(i + 1);
+            // A source's own value comes first: tiles may each have another one.
+            let nodata = band.sources[index].nodata.or(band.nodata);
+            if let Some(vrt) = nodata {
+                if !file.nodata.is_some_and(|file| same_nodata(vrt, file)) {
+                    let file = file.nodata.map_or("none".into(), |v| v.to_string());
+                    return Ok(Some(format!(
+                        "its NoData value for band {number} of {path:?} is {vrt}, and that of \
+                         the file is {file}"
+                    )));
+                }
+            }
+            if band.scale.or(band.offset).is_some() {
+                let vrt = BandScaling {
+                    scale: band.scale.unwrap_or(1.0),
+                    offset: band.offset.unwrap_or(0.0),
+                };
+                let file = file.band_scaling(number);
+                if vrt != file {
+                    return Ok(Some(format!(
+                        "its band {number} has scale {} and offset {}, and that of {path:?} has \
+                         scale {} and offset {}",
+                        vrt.scale, vrt.offset, file.scale, file.offset
+                    )));
+                }
+            }
+        }
+    }
+    if file_nodata.len() == files.len() {
+        for (i, band) in vrt.bands.iter().enumerate() {
+            let Some(vrt) = band.nodata else { continue };
+            let same = |file: &Option<f64>| file.is_some_and(|file| same_nodata(vrt, file));
+            if !file_nodata.iter().any(same) {
+                return Ok(Some(format!(
+                    "the NoData value of its band {} is {vrt}, which none of its files has",
+                    band.number.unwrap_or(i + 1)
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Source files of a VRT mosaic. The files are scanned themselves: whole, by their own band
+/// numbers and with their own values, NoData and CRS. A VRT that changes any of these is
+/// refused.
+fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
+    let vrt = read_vrt(vrt_path)?;
     let unsupported = |what: String| {
         DggsStreamError::InvalidParameter(format!(
             "Unsupported VRT {vrt_path:?}: {what}. Convert it to a GeoTIFF first, for example \
@@ -148,9 +278,20 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
     let mut files: Option<Vec<PathBuf>> = None;
     for (index, band) in vrt.bands.iter().enumerate() {
         let number = band.number.unwrap_or(index + 1);
+        if band.derived {
+            return Err(unsupported(format!(
+                "its band {number} is computed by a pixel function, which is not supported"
+            )));
+        }
         let mut band_files = Vec::with_capacity(band.sources.len());
         for source in &band.sources {
             let path = vrt_source_path(vrt_path, &source.file);
+            if let Some(change) = &source.change {
+                return Err(unsupported(format!(
+                    "its band {number} changes the values of {path:?} with <{change}>, which is \
+                     not supported"
+                )));
+            }
             let source_band = source.band.as_deref().unwrap_or("1");
             if source_band.parse() != Ok(number) {
                 return Err(unsupported(format!(
@@ -200,11 +341,19 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
         }
     }
 
-    files.filter(|files| !files.is_empty()).ok_or_else(|| {
+    let files = files.filter(|files| !files.is_empty()).ok_or_else(|| {
         DggsStreamError::InvalidParameter(format!(
             "No valid <SourceFilename> entries found in VRT: {vrt_path:?}"
         ))
-    })
+    })?;
+    match vrt_override(&vrt, &files)? {
+        None => Ok(files),
+        Some(difference) => Err(DggsStreamError::InvalidParameter(format!(
+            "Unsupported VRT {vrt_path:?}: {difference}. Convert it to a GeoTIFF first, for \
+             example with gdal_translate, or scan its files themselves with the options you \
+             need"
+        ))),
+    }
 }
 
 /// Resolve input string to a sorted list of GeoTIFF file paths or remote URLs
@@ -213,7 +362,7 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
 
     // 1. Check for GDAL VRT file
     let path = Path::new(trimmed);
-    if (trimmed.ends_with(".vrt") || trimmed.ends_with(".VRT")) && path.is_file() {
+    if is_vrt(trimmed) {
         return parse_vrt_sources(path);
     }
 

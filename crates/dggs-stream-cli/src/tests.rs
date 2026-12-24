@@ -108,6 +108,33 @@ fn configured_exports_increment_the_callers_transform_failure_counter() {
 }
 
 #[test]
+fn bands_a_vrt_leaves_out_are_refused() {
+    let input = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../dggs-stream-core/tests/fixtures/multiband-rgb.tif"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let vrt = dir.path().join("one.vrt");
+    let xml = format!(
+        r#"<VRTDataset><VRTRasterBand band="1"><SimpleSource><SourceFilename>{input}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
+    );
+    std::fs::write(&vrt, xml).unwrap();
+    let vrt = vrt.to_str().unwrap();
+    for (bands, readable) in [("1", true), ("2", false), ("all", false)] {
+        let args = [vrt, "-r", "12", "--bands", bands].map(str::to_owned);
+        let (opts, _) = parse_stream_args(&args, StreamOutputFormat::Jsonl).unwrap();
+        let streamed = stream_raster_to_writer(&opts, &mut Vec::new());
+        let exported = export_parquet(&opts, &dir.path().join("out.parquet"));
+        for result in [streamed, exported] {
+            match result {
+                Ok(_) => assert!(readable, "{bands}"),
+                Err(e) => assert!(!readable && e.to_string().contains("no band 2"), "{e}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn wide_bands_preserve_projection_order_and_independent_nodata() {
     let input = concat!(
         env!("CARGO_MANIFEST_DIR"),

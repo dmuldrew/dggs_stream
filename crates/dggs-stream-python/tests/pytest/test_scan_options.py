@@ -360,6 +360,27 @@ def test_multiband_rejects_conflicting_or_missing_band(dggs_stream, two_band_tif
         dggs_stream.RasterArrowStream(two_band_tif, bands=[3]).__arrow_c_stream__()
 
 
+def test_bands_a_vrt_leaves_out_are_refused(dggs_stream, two_band_tif, tmp_path):
+    vrt = tmp_path / "one.vrt"
+    vrt.write_text(
+        '<VRTDataset><VRTRasterBand band="1"><SimpleSource>'
+        f"<SourceFilename>{two_band_tif}</SourceFilename><SourceBand>1</SourceBand>"
+        "</SimpleSource></VRTRasterBand></VRTDataset>"
+    )
+    scan = dggs_stream.scan_raster
+    assert_frames_close(scan(vrt, RES).collect(), scan(two_band_tif, RES).collect())
+    for options in [
+        {"band": 2},
+        {"bands": [1, 2]},
+        {"spectral_formula": "ndvi", "nir_band": 2, "red_band": 1},
+        {"band": 2, "kind": "auto"},
+    ]:
+        with pytest.raises(Exception, match="VRT has no band 2"):
+            scan(vrt, RES, **options).collect()
+    with pytest.raises(Exception, match="VRT has no band 2"):
+        dggs_stream.raster_to_parquet(vrt, tmp_path / "out.parquet", RES, bands=[2])
+
+
 def test_scan_budgets_spill_with_equivalent_results(dggs_stream, tmp_path):
     from polars.testing import assert_frame_equal
 
