@@ -887,7 +887,10 @@ impl PmtilesTiler {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
-        let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        let resolved_paths = crate::raster::mosaic::resolve_raster_sources_with(
+            &source_str,
+            config.remote_source_factory.as_ref(),
+        )?;
         crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 
@@ -937,7 +940,10 @@ impl PmtilesTiler {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let config = latitude_ordered(config);
         let source_str = source.as_ref().to_string_lossy();
-        let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        let resolved_paths = crate::raster::mosaic::resolve_raster_sources_with(
+            &source_str,
+            config.remote_source_factory.as_ref(),
+        )?;
         crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
         let props = config.properties.clone();
 

@@ -5,21 +5,22 @@
 
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::transfer::TransferMode;
+use std::collections::hash_map::{Entry, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tiff::tags::SampleFormat;
-
 use crate::aggregator::horizon_streamer::bounds_intersect_bbox;
 use crate::aggregator::multi_horizon::coordinates::{is_point_in_bbox, rect_intersects_bbox};
+use crate::aggregator::nodata::{round_to_f16, NodataCast};
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
-use crate::io::http_range::is_remote_url;
-use crate::raster::geotiff::GeoTiffStreamReader;
+use crate::io::http_range::{is_remote_url, RemoteSourceFactory};
+use crate::raster::geotiff::{GeoTiffMetadata, GeoTiffStreamReader};
 use crate::raster::geotransform::GeoTransform;
-use crate::raster::metadata::BandScaling;
-use crate::raster::vrt::{parse_vrt, Vrt};
+use crate::raster::metadata::srs_definition;
+use crate::raster::vrt::{parse_vrt, Vrt, VrtBand, VrtSource};
+use tiff::tags::SampleFormat;
 
 /// Overlap resolution strategy for overlapping tiles
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,20 +178,6 @@ pub fn check_vrt_bands(input: &str, bands: &[usize]) -> Result<()> {
     check_exposed_bands(vrt_bands(input)?.as_deref(), bands)
 }
 
-/// Whether two NoData values mark the same samples of `reader`. Those of 32-bit and
-/// narrower floats may be written with fewer digits than an f64 has.
-fn same_nodata(reader: &GeoTiffStreamReader, a: f64, b: f64) -> bool {
-    let round = |v| {
-        let v = reader.nodata_marker(Some(v)).unwrap_or(v);
-        match reader.sample_format_and_bits() {
-            Some((SampleFormat::IEEEFP, 32)) => f64::from(v as f32),
-            _ => v,
-        }
-    };
-    let (a, b) = (round(a), round(b));
-    a == b || (a.is_nan() && b.is_nan())
-}
-
 /// Whether the GDAL type `name` holds every value of a file's samples. A type that is not
 /// known here is taken to.
 fn holds_samples(name: &str, format: SampleFormat, bits: u8) -> bool {
@@ -224,130 +211,143 @@ fn holds_samples(name: &str, format: SampleFormat, bits: u8) -> bool {
     }
 }
 
-/// How the georeferencing, sample types, NoData value, calibration or CRS that `vrt`
-/// declares differ from its source
-/// `files`, which are scanned with their own. Remote files are not opened for this: that
-/// can need credentials that are not known here.
-fn vrt_override(vrt: &Vrt, files: &[PathBuf]) -> Result<Option<String>> {
-    let epsg = vrt.srs.as_deref().and_then(|srs| {
-        let code = srs.get(..5).filter(|s| s.eq_ignore_ascii_case("EPSG:"));
-        match code {
-            Some(_) => srs[5..].trim().parse().ok(),
-            None => crate::copc::header::extract_horizontal_epsg_from_wkt(srs),
-        }
-    });
-    // Whether the NoData value of each band is that of some file.
-    let mut known = vec![false; vrt.bands.len()];
-    let mut remote = false;
-    for (index, path) in files.iter().enumerate() {
-        if is_remote_url(&path.to_string_lossy()) {
-            remote = true;
-            continue;
-        }
-        let reader = GeoTiffStreamReader::open(path)?;
-        let file = &reader.metadata;
-        // Without a CRS, a file is read as WGS84.
-        let file_epsg = file
-            .epsg
-            .or_else(|| file.proj_string.is_none().then_some(4326));
-        if let (Some(vrt), Some(file)) = (epsg, file_epsg) {
-            if vrt != file {
-                return Ok(Some(format!(
-                    "its CRS is EPSG:{vrt}, and that of {path:?} is EPSG:{file}"
-                )));
-            }
-        }
-        let placement = vrt
-            .geotransform
-            .map(GeoTransform::from_gdal_array)
-            .filter(|_| file.geotransform != GeoTransform::default());
-        for (i, band) in vrt.bands.iter().enumerate() {
-            let number = band.number.unwrap_or(i + 1);
-            let place = band.sources[index]
-                .dst_rect
-                .filter(|r| r[2] >= 0.0 && r[3] >= 0.0)
-                .or_else(|| vrt.size.map(|(w, h)| [0.0, 0.0, w, h]));
-            if let (Some(transform), Some([x, y, w, h])) = (placement, place) {
-                let (width, height) = (f64::from(file.width), f64::from(file.height));
-                let corners = [
-                    ((0.0, 0.0), (x, y)),
-                    ((width, 0.0), (x + w, y)),
-                    ((0.0, height), (x, y + h)),
-                ];
-                // Offsets may be rounded to whole pixels of the VRT.
-                let placed = corners.into_iter().all(|((col, row), (vx, vy))| {
-                    let (lon, lat) = file.geotransform.pixel_to_coord(col, row);
-                    let at = transform.coord_to_pixel(lon, lat);
-                    at.is_some_and(|(px, py)| (px - vx).abs() < 0.501 && (py - vy).abs() < 0.501)
-                });
-                if !placed {
-                    return Ok(Some(format!(
-                        "it places {path:?} elsewhere than the georeferencing of the file"
-                    )));
-                }
-            }
-            if let (Some(name), Some((format, bits))) =
-                (&band.data_type, reader.sample_format_and_bits())
-            {
-                if !holds_samples(name, format, bits) {
-                    return Ok(Some(format!(
-                        "its band {number} has type {name}, which does not hold every value of \
-                         the {bits}-bit {} samples of {path:?}",
-                        match format {
-                            SampleFormat::Uint => "unsigned",
-                            SampleFormat::Int => "signed",
-                            _ => "float",
-                        }
-                    )));
-                }
-            }
-            // A source's own value comes first: tiles may each have another one.
-            let nodata = band.sources[index].nodata.or(band.nodata);
-            let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
-                (Some(a), Some(b)) => same_nodata(&reader, a, b),
-                (a, b) => a.is_none() && b.is_none(),
-            };
-            if !same(nodata, file.nodata) {
-                let text = |v: Option<f64>| v.map_or("none".into(), |v| v.to_string());
-                return Ok(Some(format!(
-                    "its NoData value for band {number} of {path:?} is {}, and that of the \
-                     file is {}",
-                    text(nodata),
-                    text(file.nodata)
-                )));
-            }
-            known[i] |= same(band.nodata, file.nodata);
-            if band.scale.or(band.offset).is_some() {
-                let vrt = BandScaling {
-                    scale: band.scale.unwrap_or(1.0),
-                    offset: band.offset.unwrap_or(0.0),
-                };
-                let file = file.band_scaling(number);
-                if vrt != file {
-                    return Ok(Some(format!(
-                        "its band {number} has scale {} and offset {}, and that of {path:?} has \
-                         scale {} and offset {}",
-                        vrt.scale, vrt.offset, file.scale, file.offset
-                    )));
-                }
-            }
-        }
-    }
-    for (i, (band, known)) in vrt.bands.iter().zip(known).enumerate() {
-        if let (Some(nodata), false, false) = (band.nodata, known, remote) {
-            return Ok(Some(format!(
-                "the NoData value of its band {} is {nodata}, which none of its files has",
-                band.number.unwrap_or(i + 1)
-            )));
-        }
-    }
-    Ok(None)
+/// The headers of the files a VRT names, each read once.
+struct SourceHeaders<'a> {
+    remote: Option<&'a RemoteSourceFactory>,
+    files: HashMap<PathBuf, SourceHeader>,
 }
 
-/// Source files of a VRT mosaic. The files are scanned themselves: whole, by their own band
-/// numbers and with their own values, NoData and CRS. A VRT that changes any of these is
-/// refused.
-fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
+struct SourceHeader {
+    metadata: GeoTiffMetadata,
+    sample: Option<(SampleFormat, u8)>,
+}
+
+impl SourceHeaders<'_> {
+    fn get(&mut self, path: &Path) -> Result<&SourceHeader> {
+        Ok(match self.files.entry(path.to_path_buf()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let remote = self
+                    .remote
+                    .filter(|_| is_remote_url(&path.to_string_lossy()));
+                let reader = GeoTiffStreamReader::open_with_remote_source_factory(path, remote)?;
+                entry.insert(SourceHeader {
+                    sample: reader.sample_format_and_bits(),
+                    metadata: reader.metadata,
+                })
+            }
+        })
+    }
+}
+
+impl SourceHeader {
+    /// The sample value that `nodata` marks in this file, or `None` if it marks none, such as
+    /// -9999 among unsigned samples, or NaN, which is always missing.
+    fn marker(&self, nodata: Option<f64>) -> Option<f64> {
+        use SampleFormat::{Int, Uint, IEEEFP};
+        match self.sample {
+            Some((Uint, ..=8)) => u8::from_nodata_f64(nodata).map(f64::from),
+            Some((Uint, 16)) => u16::from_nodata_f64(nodata).map(f64::from),
+            Some((Uint, 32)) => u32::from_nodata_f64(nodata).map(f64::from),
+            Some((Uint, _)) => u64::from_nodata_f64(nodata).map(|v| v as f64),
+            Some((Int, ..=8)) => i8::from_nodata_f64(nodata).map(f64::from),
+            Some((Int, 16)) => i16::from_nodata_f64(nodata).map(f64::from),
+            Some((Int, 32)) => i32::from_nodata_f64(nodata).map(f64::from),
+            Some((Int, _)) => i64::from_nodata_f64(nodata).map(|v| v as f64),
+            Some((IEEEFP, 16)) => nodata.map(round_to_f16),
+            Some((IEEEFP, 32)) => f32::from_nodata_f64(nodata).map(f64::from),
+            _ => nodata,
+        }
+        .filter(|v| v.is_finite())
+    }
+
+    /// Whether the NoData value `text` of a VRT marks the same samples as this file's own.
+    fn has_nodata(&self, text: &str) -> bool {
+        text.parse()
+            .is_ok_and(|v| self.marker(Some(v)) == self.marker(self.metadata.nodata))
+    }
+
+    /// Whether the `<Scale>` and `<Offset>` of a VRT band are those of this file, if it has any.
+    /// GDAL may write them with 15 digits.
+    fn has_scaling_of(&self, band: &VrtBand, number: usize) -> bool {
+        if band.scale.is_none() && band.offset.is_none() {
+            return true;
+        }
+        let file = self.metadata.band_scaling(number);
+        let same = |a: f64, b: f64| a == b || (a - b).abs() <= 1e-12 * b.abs();
+        same(band.scale.unwrap_or(1.0), file.scale) && same(band.offset.unwrap_or(0.0), file.offset)
+    }
+
+    /// Whether `srs`, a definition by [`srs_definition`], places this file's corners and center
+    /// where its own CRS does. A file without a CRS we can read agrees with any: a scan of it
+    /// fails unless the caller gives the CRS.
+    fn has_crs(&self, srs: Option<&str>) -> bool {
+        // About 6 cm on the ground, squared, in earth radii.
+        const TOLERANCE: f64 = 1e-16;
+        let md = &self.metadata;
+        let Ok(own) = CrsTransformer::from_crs_or_epsg(md.epsg, md.proj_string.as_deref()) else {
+            return true;
+        };
+        let Some(Ok(other)) = srs.map(|srs| CrsTransformer::from_crs_or_epsg(None, Some(srs)))
+        else {
+            return false;
+        };
+        let (w, h) = (f64::from(md.width), f64::from(md.height));
+        [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (w / 2.0, h / 2.0)]
+            .into_iter()
+            .all(|(col, row)| {
+                let (x, y) = md.geotransform.pixel_to_coord(col, row);
+                match (own.transform_point(x, y), other.transform_point(x, y)) {
+                    (Ok(a), Ok(b)) => chord_sq(unit_vector(a), unit_vector(b)) <= TOLERANCE,
+                    (Err(_), Err(_)) => true,
+                    _ => false,
+                }
+            })
+    }
+
+    /// Whether `vrt` places this file, its `source`, where the file's own georeferencing does.
+    fn is_placed_by(&self, vrt: &Vrt, source: &VrtSource) -> bool {
+        let file = &self.metadata;
+        let place = source
+            .dst_rect
+            .filter(|r| r[2] >= 0.0 && r[3] >= 0.0)
+            .or_else(|| vrt.size.map(|(w, h)| [0.0, 0.0, w, h]));
+        let (Some(transform), Some([x, y, w, h])) = (vrt.geotransform, place) else {
+            return true;
+        };
+        let transform = GeoTransform::from_gdal_array(transform);
+        let (width, height) = (f64::from(file.width), f64::from(file.height));
+        [
+            ((0.0, 0.0), (x, y)),
+            ((width, 0.0), (x + w, y)),
+            ((0.0, height), (x, y + h)),
+        ]
+        .into_iter()
+        .all(|((col, row), (vx, vy))| {
+            let (px, py) = file.geotransform.pixel_to_coord(col, row);
+            // Offsets may be rounded to whole pixels of the VRT.
+            transform
+                .coord_to_pixel(px, py)
+                .is_some_and(|(px, py)| (px - vx).abs() < 0.501 && (py - vy).abs() < 0.501)
+        })
+    }
+
+    fn crs_name(&self) -> String {
+        match (self.metadata.epsg, &self.metadata.proj_string) {
+            (Some(code), _) => format!("EPSG:{code}"),
+            (None, Some(proj)) => proj.clone(),
+            (None, None) => "none".into(),
+        }
+    }
+}
+
+/// Source files of a VRT mosaic. The files are scanned themselves, whole, by their own band
+/// numbers and with their own NoData, scaling, type, position and CRS, so a VRT that sets any
+/// of these differently, or computes its values, is refused.
+fn parse_vrt_sources(
+    vrt_path: &Path,
+    remote_source_factory: Option<&RemoteSourceFactory>,
+) -> Result<Vec<PathBuf>> {
     let vrt = read_vrt(vrt_path)?;
     let unsupported = |what: String| {
         DggsStreamError::InvalidParameter(format!(
@@ -356,24 +356,27 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
         ))
     };
 
+    let mut headers = SourceHeaders {
+        remote: remote_source_factory,
+        files: HashMap::new(),
+    };
+    let srs = vrt.srs.as_deref().map(srs_definition);
+
     // The files of the first band; every other band must list the same ones.
     let mut files: Option<Vec<PathBuf>> = None;
     for (index, band) in vrt.bands.iter().enumerate() {
         let number = band.number.unwrap_or(index + 1);
         if band.derived {
             return Err(unsupported(format!(
-                "its band {number} is computed by a pixel function, which is not supported"
+                "its band {number} is computed by a pixel function, and pixel functions are not \
+                 supported"
             )));
         }
         let mut band_files = Vec::with_capacity(band.sources.len());
+        // Whether the band's NoData value is that of one of its files.
+        let mut nodata_of_a_file = false;
         for source in &band.sources {
             let path = vrt_source_path(vrt_path, &source.file);
-            if let Some(change) = &source.change {
-                return Err(unsupported(format!(
-                    "its band {number} changes the values of {path:?} with <{change}>, which is \
-                     not supported"
-                )));
-            }
             let source_band = source.band.as_deref().unwrap_or("1");
             if source_band.parse() != Ok(number) {
                 return Err(unsupported(format!(
@@ -386,7 +389,7 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
                 let (width, height) = match source.size {
                     Some(size) => size,
                     None => {
-                        let metadata = GeoTiffStreamReader::open(&path)?.metadata;
+                        let metadata = &headers.get(&path)?.metadata;
                         (f64::from(metadata.width), f64::from(metadata.height))
                     }
                 };
@@ -426,7 +429,84 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
                     )));
                 }
             }
+            if let Some(element) = &source.changed_by {
+                return Err(unsupported(format!(
+                    "its band {number} changes the values of {path:?} with <{element}>, and \
+                     scaling and other changes of values are not supported"
+                )));
+            }
+            if band.scale.is_some() || band.offset.is_some() {
+                let header = headers.get(&path)?;
+                if !header.has_scaling_of(band, number) {
+                    let file = header.metadata.band_scaling(number);
+                    return Err(unsupported(format!(
+                        "its band {number} has scale {} and offset {}, but {path:?} has scale {} \
+                         and offset {}, and setting them in a VRT is not supported",
+                        band.scale.unwrap_or(1.0),
+                        band.offset.unwrap_or(0.0),
+                        file.scale,
+                        file.offset
+                    )));
+                }
+            }
+            // A source without a value of its own is masked by the band's.
+            let header = headers.get(&path)?;
+            if let Some(nodata) = source.nodata.as_ref().or(band.nodata.as_ref()) {
+                if !header.has_nodata(nodata) {
+                    let file = header.metadata.nodata;
+                    return Err(unsupported(format!(
+                        "its band {number} has NoData value {nodata} for {path:?}, whose own is \
+                         {}, and setting NoData in a VRT is not supported",
+                        file.map_or("not set".into(), |v| v.to_string())
+                    )));
+                }
+                nodata_of_a_file |= band.nodata.as_ref().is_some_and(|v| header.has_nodata(v));
+            } else if let Some(nodata) = header.marker(header.metadata.nodata) {
+                return Err(unsupported(format!(
+                    "its band {number} has no NoData value for {path:?}, whose own is {nodata}, \
+                     and removing NoData in a VRT is not supported"
+                )));
+            }
+            if let Some(srs) = &srs {
+                if !header.has_crs(srs.as_deref()) {
+                    return Err(unsupported(format!(
+                        "its CRS ({}) is not that of {path:?} ({}), and setting a CRS in a VRT is \
+                         not supported",
+                        srs.as_deref().unwrap_or("which could not be read"),
+                        header.crs_name()
+                    )));
+                }
+            }
+            if !header.is_placed_by(&vrt, source) {
+                return Err(unsupported(format!(
+                    "it places {path:?} elsewhere than the georeferencing of the file, and moving \
+                     files in a VRT is not supported"
+                )));
+            }
+            if let (Some(name), Some((format, bits))) = (&band.data_type, header.sample) {
+                if !holds_samples(name, format, bits) {
+                    return Err(unsupported(format!(
+                        "its band {number} has type {name}, which does not hold every value of \
+                         the {bits}-bit {} samples of {path:?}",
+                        match format {
+                            SampleFormat::Uint => "unsigned",
+                            SampleFormat::Int => "signed",
+                            _ => "float",
+                        }
+                    )));
+                }
+            }
             band_files.push(path);
+        }
+        // gdalbuildvrt gives files with different NoData values that of the first one.
+        if let Some(nodata) = band.nodata.as_ref().filter(|_| !band_files.is_empty()) {
+            if !nodata_of_a_file {
+                return Err(unsupported(format!(
+                    "its band {number} has NoData value {nodata}, which is not that of any of its \
+                     files, such as {:?}, and setting NoData in a VRT is not supported",
+                    band_files[0]
+                )));
+            }
         }
         match &files {
             None => files = Some(band_files),
@@ -439,29 +519,30 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
         }
     }
 
-    let files = files.filter(|files| !files.is_empty()).ok_or_else(|| {
+    files.filter(|files| !files.is_empty()).ok_or_else(|| {
         DggsStreamError::InvalidParameter(format!(
             "No valid <SourceFilename> entries found in VRT: {vrt_path:?}"
         ))
-    })?;
-    match vrt_override(&vrt, &files)? {
-        None => Ok(files),
-        Some(difference) => Err(DggsStreamError::InvalidParameter(format!(
-            "Unsupported VRT {vrt_path:?}: {difference}. Convert it to a GeoTIFF first, for \
-             example with gdal_translate, or scan its files themselves with the options you \
-             need"
-        ))),
-    }
+    })
 }
 
 /// Resolve input string to a sorted list of GeoTIFF file paths or remote URLs
 pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
+    resolve_raster_sources_with(input, None)
+}
+
+/// [`resolve_raster_sources`], reading the headers of remote files a VRT names through
+/// `remote_source_factory` when set, as the scan itself does.
+pub fn resolve_raster_sources_with(
+    input: &str,
+    remote_source_factory: Option<&RemoteSourceFactory>,
+) -> Result<Vec<PathBuf>> {
     let trimmed = input.trim();
 
     // 1. Check for GDAL VRT file
     let path = Path::new(trimmed);
     if is_vrt(trimmed) {
-        return parse_vrt_sources(path);
+        return parse_vrt_sources(path, remote_source_factory);
     }
 
     // 2. Check for comma-separated list (can contain local paths or remote URLs)
@@ -1102,7 +1183,7 @@ pub struct MosaicReader {
 pub(crate) struct ContextTiles {
     tiles: Vec<ContextTile>,
     custom_crs: Option<String>,
-    remote_source_factory: Option<crate::io::http_range::RemoteSourceFactory>,
+    remote_source_factory: Option<RemoteSourceFactory>,
     /// Open files by position in `tiles`, least recently used first.
     open: Mutex<Vec<(usize, Arc<TileDescriptor>)>>,
 }
@@ -1206,7 +1287,7 @@ impl MosaicReader {
         bbox: Option<[f64; 4]>,
         custom_crs: Option<&str>,
         overlap_rule: OverlapRule,
-        remote_source_factory: Option<&crate::io::http_range::RemoteSourceFactory>,
+        remote_source_factory: Option<&RemoteSourceFactory>,
     ) -> Result<Self> {
         if paths.is_empty() {
             return Err(DggsStreamError::InvalidParameter(

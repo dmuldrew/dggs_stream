@@ -9,7 +9,8 @@ use dggs_stream_core::aggregator::multi_horizon::{
 };
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::mosaic::{
-    check_vrt_bands, glob_match, resolve_raster_sources, vrt_bands, MosaicReader, OverlapRule,
+    check_vrt_bands, glob_match, resolve_raster_sources, resolve_raster_sources_with, vrt_bands,
+    MosaicReader, OverlapRule,
 };
 use dggs_stream_core::raster::prefetch::{PrefetchedMosaicReader, MAX_OPEN_DECODERS_PER_WORKER};
 use dggs_stream_core::transfer::TransferMode;
@@ -116,14 +117,20 @@ fn test_resolve_sources_vrt_xml() {
 fn vrt_accepts_whole_sources_and_refuses_windows_and_band_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a.tif"), dir.path().join("b & c.tif"));
-    create_test_geotiff(&a, 10, 10, -122.45, 37.80, 0.001, 1);
-    create_test_geotiff(&b, 10, 10, -122.44, 37.80, 0.001, 2);
+    for (path, lon) in [(&a, -122.45), (&b, -122.44)] {
+        TestGeoTiffBuilder::new(10, 10)
+            .origin(lon, 37.80)
+            .pixel_size(0.001)
+            .gdal_nodata("0")
+            .write_gray8_constant(path, 1)
+            .unwrap();
+    }
     let source = |file: &str, band: &str, size: &str, src: [f64; 4], dst: [f64; 4]| {
         format!(
             r#"<ComplexSource>
 <SourceFilename relativeToVRT="1">{file}</SourceFilename><SourceBand>{band}</SourceBand>{size}
 <SrcRect xOff="{}" yOff="{}" xSize="{}" ySize="{}" />
-<DstRect xOff="{}" yOff="{}" xSize="{}" ySize="{}" /></ComplexSource>"#,
+<DstRect xOff="{}" yOff="{}" xSize="{}" ySize="{}" /><NODATA>0</NODATA></ComplexSource>"#,
             src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]
         )
     };
@@ -224,163 +231,329 @@ fn vrt_accepts_whole_sources_and_refuses_windows_and_band_changes() {
     }
 }
 
-/// The files are scanned with their own values, NoData and CRS, so a VRT may repeat these, as
-/// gdalbuildvrt does, but not change them.
-#[test]
-fn vrt_changing_values_nodata_or_crs_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let tif = |name: &str, nodata: Option<&str>, metadata: Option<&str>| {
-        let file = File::create(dir.path().join(name)).unwrap();
-        let mut encoder = TiffEncoder::new(BufWriter::new(file)).unwrap();
-        let mut image = encoder.new_image::<colortype::Gray32Float>(4, 4).unwrap();
-        let tags = image.encoder();
-        tags.write_tag(Tag::ModelTiepointTag, &[0.0, 0.0, 0.0, 10.0, 50.0, 0.0][..])
-            .unwrap();
-        tags.write_tag(Tag::ModelPixelScaleTag, &[0.01, 0.01, 0.0][..])
-            .unwrap();
-        let geokeys: [u16; 12] = [1, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326];
-        tags.write_tag(Tag::GeoKeyDirectoryTag, &geokeys[..])
-            .unwrap();
-        if let Some(value) = nodata {
-            tags.write_tag(Tag::Unknown(42113), value).unwrap();
-        }
-        if let Some(value) = metadata {
-            tags.write_tag(Tag::Unknown(42112), value).unwrap();
-        }
-        image.write_data(&[1.0f32; 16]).unwrap();
-    };
-    TestGeoTiffBuilder::new(4, 4)
-        .gdal_nodata("0.1")
-        .write_constant(dir.path().join("double.tif"), 1.0f64)
-        .unwrap();
-    tif("a.tif", Some("-9999"), None);
-    tif("zero.tif", Some("0"), None);
-    tif("none.tif", None, None);
-    tif("nan.tif", Some("nan"), None);
-    tif("max.tif", Some("-3.4028234663852886e+38"), None);
-    let calibration = r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">0.1</Item><Item name="OFFSET" sample="0" role="offset">5</Item></GDALMetadata>"#;
-    tif("scaled.tif", Some("-9999"), Some(calibration));
+/// As GDAL 3.8 writes them.
+const WGS84_WKT: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST],AUTHORITY["EPSG","4326"]]"#;
+const UTM_WKT: &str = r#"PROJCS["unknown",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-123],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH]]"#;
 
-    let path = dir.path().join("m.vrt");
-    let resolve = |head: &str, attributes: &str, band: &str, sources: &[(&str, &str)]| {
-        let sources: String = sources
+/// Resolve a VRT of 10x10 pixel files, with `srs`, one band with `attributes` and `settings`,
+/// and one source of type `kind` with extra `elements` per file.
+fn resolve_vrt(
+    dir: &Path,
+    srs: &str,
+    (attributes, settings): (&str, &str),
+    sources: &[(&str, &str, &str)],
+) -> Result<Vec<PathBuf>, String> {
+    let sources: String = sources
+        .iter()
+        .map(|(kind, file, elements)| {
+            format!(
+                r#"<{kind}><SourceFilename relativeToVRT="1">{file}</SourceFilename>
+<SourceBand>1</SourceBand>{elements}</{kind}>"#
+            )
+        })
+        .collect();
+    let path = dir.join("m.vrt");
+    let srs = srs.replace('"', "&quot;");
+    let xml = format!(
+        r#"<VRTDataset rasterXSize="20" rasterYSize="10"><SRS dataAxisToSRSAxisMapping="2,1">{srs}</SRS>
+<VRTRasterBand band="1" {attributes}>{settings}{sources}</VRTRasterBand></VRTDataset>"#
+    );
+    std::fs::write(&path, xml).unwrap();
+    resolve_raster_sources(path.to_str().unwrap()).map_err(|e| e.to_string())
+}
+
+/// Assert that a VRT is refused with an error that has the VRT, `file` and `reason`.
+fn assert_refused(result: Result<Vec<PathBuf>, String>, file: &str, reason: &str) {
+    let error = result.expect_err(reason);
+    for part in ["Unsupported VRT", "m.vrt", file, reason, "gdal_translate"] {
+        assert!(error.contains(part), "no {part:?} in: {error}");
+    }
+}
+
+#[test]
+fn vrt_scaling_and_pixel_functions_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    TestGeoTiffBuilder::new(10, 10)
+        .write_gray8_constant(dir.join("a.tif"), 1)
+        .unwrap();
+    let plain = ("", "");
+
+    // Settings that leave the values as they are.
+    let identity = "<ScaleOffset>0</ScaleOffset><ScaleRatio>1.0</ScaleRatio>";
+    for (settings, elements) in [
+        ("", identity),
+        ("<Offset>0</Offset><Scale>1</Scale>", ""),
+        (
+            "<ColorInterp>Gray</ColorInterp>",
+            "<UseMaskBand>true</UseMaskBand>",
+        ),
+    ] {
+        let sources = [("ComplexSource", "a.tif", elements)];
+        resolve_vrt(dir, "", ("", settings), &sources).unwrap();
+    }
+
+    for elements in [
+        "<ScaleOffset>5</ScaleOffset><ScaleRatio>1</ScaleRatio>",
+        "<ScaleOffset>0</ScaleOffset><ScaleRatio>2</ScaleRatio>",
+        "<Exponent>2</Exponent><SrcMin>0</SrcMin><SrcMax>10</SrcMax>",
+        "<LUT>0:0,10:20</LUT>",
+        "<ColorTableComponent>1</ColorTableComponent>",
+    ] {
+        let sources = [("ComplexSource", "a.tif", elements)];
+        assert_refused(resolve_vrt(dir, "", plain, &sources), "a.tif", "scaling");
+    }
+    let sources = [("KernelFilteredSource", "a.tif", "")];
+    assert_refused(
+        resolve_vrt(dir, "", plain, &sources),
+        "a.tif",
+        "KernelFilteredSource",
+    );
+
+    let sources = [("SimpleSource", "a.tif", "")];
+    for settings in [
+        "<Scale>2</Scale>",
+        "<Offset>-1</Offset>",
+        "<Scale>x</Scale>",
+    ] {
+        assert_refused(
+            resolve_vrt(dir, "", ("", settings), &sources),
+            "a.tif",
+            "has scale",
+        );
+    }
+    let derived = r#"subClass="VRTDerivedRasterBand""#;
+    let function = "<PixelFunctionType>sqrt</PixelFunctionType>";
+    for band in [(derived, function), (derived, ""), ("", function)] {
+        assert_refused(
+            resolve_vrt(dir, "", band, &sources),
+            "band 1",
+            "pixel function",
+        );
+    }
+}
+
+#[test]
+fn vrt_scale_and_offset_of_its_files_are_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let file = File::create(dir.join("a.tif")).unwrap();
+    let mut encoder = TiffEncoder::new(BufWriter::new(file)).unwrap();
+    let mut image = encoder.new_image::<colortype::Gray8>(10, 10).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, -122.45, 37.8, 0.0][..],
+    )
+    .unwrap();
+    tags.write_tag(
+        Tag::Unknown(42112),
+        r#"<GDALMetadata><Item name="OFFSET" sample="0" role="offset">5</Item><Item name="SCALE" sample="0" role="scale">0.1</Item></GDALMetadata>"#,
+    )
+    .unwrap();
+    image.write_data(&[1u8; 100]).unwrap();
+    drop(encoder);
+
+    let sources = [("SimpleSource", "a.tif", "")];
+    let resolve = |settings: &str| resolve_vrt(dir, "", ("", settings), &sources);
+    for settings in [
+        "<Offset>5</Offset><Scale>0.1</Scale>",
+        "<Offset>5</Offset><Scale>1.00000000000000E-01</Scale>",
+        "",
+    ] {
+        resolve(settings).unwrap();
+    }
+    for settings in ["<Offset>5</Offset><Scale>0.2</Scale>", "<Scale>0.1</Scale>"] {
+        assert_refused(resolve(settings), "a.tif", "scale 0.1 and offset 5");
+    }
+}
+
+#[test]
+fn vrt_nodata_must_be_that_of_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let builder = |nodata: Option<&str>| TestGeoTiffBuilder {
+        gdal_nodata: nodata.map(String::from),
+        ..TestGeoTiffBuilder::new(10, 10)
+    };
+    for (name, nodata) in [
+        ("zero.tif", Some("0")),
+        ("max.tif", Some("255")),
+        ("none.tif", None),
+    ] {
+        builder(nodata)
+            .write_gray8_constant(dir.join(name), 7)
+            .unwrap();
+    }
+    for (name, nodata) in [
+        ("lowest.tif", Some("-3.4028234663852886e+38")),
+        ("nan.tif", Some("nan")),
+        ("tenth.tif", Some("0.1")),
+        ("float.tif", None),
+    ] {
+        builder(nodata)
+            .write_f32_constant(dir.join(name), 7.0)
+            .unwrap();
+    }
+    builder(Some("0.1"))
+        .write_constant(dir.join("double.tif"), 7.0f64)
+        .unwrap();
+    let band = |nodata: &str| format!("<NoDataValue>{nodata}</NoDataValue>");
+    let own = |nodata: &str| format!("<NODATA>{nodata}</NODATA>");
+    let resolve = |nodata: &str, sources: &[(&str, &str)]| {
+        let settings = if nodata.is_empty() {
+            String::new()
+        } else {
+            band(nodata)
+        };
+        let elements: Vec<String> = sources
             .iter()
-            .map(|(file, extra)| {
-                format!(
-                    r#"<ComplexSource><SourceFilename relativeToVRT="1">{file}</SourceFilename>
-<SourceBand>1</SourceBand>{extra}</ComplexSource>"#
-                )
+            .map(|(_, nodata)| {
+                if nodata.is_empty() {
+                    String::new()
+                } else {
+                    own(nodata)
+                }
             })
             .collect();
-        let xml = format!(
-            r#"<VRTDataset rasterXSize="4" rasterYSize="4">{head}
-<VRTRasterBand band="1"{attributes}>{band}{sources}</VRTRasterBand></VRTDataset>"#
-        );
-        std::fs::write(&path, xml).unwrap();
-        resolve_raster_sources(path.to_str().unwrap())
+        let sources: Vec<_> = sources
+            .iter()
+            .zip(&elements)
+            .map(|((file, _), elements)| ("ComplexSource", *file, elements.as_str()))
+            .collect();
+        resolve_vrt(dir, "", ("", &settings), &sources)
     };
-    let wgs84 = r#"<SRS>GEOGCS["WGS 84",DATUM["WGS_1984",AUTHORITY["EPSG","6326"]],AUTHORITY["EPSG","4326"]]</SRS>"#;
-    let nodata = "<NoDataValue>-9999</NoDataValue>";
-    let source_nodata = "<NODATA>-9999</NODATA>";
 
-    for (head, band, sources) in [
-        (wgs84, nodata, vec![("a.tif", source_nodata)]),
-        ("<SRS>EPSG:4326</SRS>", nodata, vec![("a.tif", "")]),
-        // Each tile has a NoData value of its own; the band has that of the first.
-        (
-            wgs84,
-            nodata,
-            vec![("a.tif", source_nodata), ("zero.tif", "<NODATA>0</NODATA>")],
-        ),
-        (
-            "",
-            "<NoDataValue>nan</NoDataValue>",
-            vec![("nan.tif", "<NODATA>nan</NODATA>")],
-        ),
-        // The same f32 with fewer digits.
-        (
-            "",
-            "<NoDataValue>-3.40282346638529e+38</NoDataValue>",
-            vec![("max.tif", "")],
-        ),
-        (
-            "",
-            "<NoDataValue>-9999</NoDataValue><Offset>5</Offset><Scale>0.1</Scale>",
-            vec![("scaled.tif", "")],
-        ),
-        (
-            "",
-            nodata,
-            vec![(
-                "a.tif",
-                "<ScaleOffset>0</ScaleOffset><ScaleRatio>1</ScaleRatio>",
-            )],
-        ),
+    for (nodata, sources) in [
+        // As gdalbuildvrt and gdal_translate write them.
+        ("0", vec![("zero.tif", "0")]),
+        ("0", vec![("zero.tif", "")]),
+        ("0", vec![("zero.tif", "0"), ("max.tif", "255")]),
+        ("", vec![("none.tif", ""), ("zero.tif", "0")]),
+        // Equal once stored in a pixel, or never found in one.
+        ("-3.40282346638529E+38", vec![("lowest.tif", "")]),
+        ("0.10000000149011612", vec![("tenth.tif", "0.1")]),
+        ("nan", vec![("nan.tif", "nan"), ("float.tif", "")]),
+        ("-9999", vec![("none.tif", "")]),
     ] {
-        let files = resolve(head, "", band, &sources).unwrap();
-        assert_eq!(files.len(), sources.len(), "{band}");
+        let resolved = resolve(nodata, &sources).unwrap();
+        assert_eq!(resolved.len(), sources.len());
     }
 
-    let derived = r#" subClass="VRTDerivedRasterBand""#;
-    for (head, attributes, band, source, reason) in [
-        ("", derived, "", ("a.tif", ""), "pixel function"),
-        (
-            "",
-            "",
-            "",
-            ("a.tif", "<ScaleRatio>10</ScaleRatio>"),
-            "<ScaleRatio>",
-        ),
-        ("", "", "", ("a.tif", "<LUT>0:1,2:3</LUT>"), "<LUT>"),
-        ("", "", "<Scale>2</Scale>", ("none.tif", ""), "scale 2"),
-        // gdal_translate -a_nodata none
-        (
-            "",
-            "",
-            "",
-            ("a.tif", ""),
-            "is none, and that of the file is -9999",
-        ),
-        // Distinct f64 values that are one f32.
-        (
-            "",
-            "",
-            "<NoDataValue>0.100000001</NoDataValue>",
-            ("double.tif", ""),
-            "is 0.1",
-        ),
-        (
-            "",
-            "",
-            "<NoDataValue>-9999</NoDataValue><Scale>2</Scale>",
-            ("scaled.tif", ""),
-            "scale 2",
-        ),
-        ("", "", "", ("a.tif", "<NODATA>2</NODATA>"), "is 2"),
-        // gdalbuildvrt -srcnodata, for a file without a NoData value
-        ("", "", nodata, ("none.tif", source_nodata), "file is none"),
-        ("", "", nodata, ("none.tif", ""), "file is none"),
-        // gdalbuildvrt -vrtnodata
-        (
-            "",
-            "",
-            "<NoDataValue>0</NoDataValue>",
-            ("a.tif", source_nodata),
-            "none of its files",
-        ),
-        (
-            "<SRS>EPSG:3857</SRS>",
-            "",
-            "",
-            ("a.tif", ""),
-            "CRS is EPSG:3857",
-        ),
+    for (nodata, sources, file) in [
+        // gdal_translate -a_nodata
+        ("7", vec![("zero.tif", "")], "zero.tif"),
+        ("7", vec![("none.tif", "")], "none.tif"),
+        // gdalbuildvrt -srcnodata and -vrtnodata
+        ("7", vec![("zero.tif", "7")], "zero.tif"),
+        ("", vec![("zero.tif", "7")], "zero.tif"),
+        ("5", vec![("zero.tif", "0"), ("max.tif", "255")], "zero.tif"),
+        // The VRT also masks the zeros of the second file.
+        ("0", vec![("zero.tif", "0"), ("none.tif", "")], "none.tif"),
+        ("-9999", vec![("lowest.tif", "")], "lowest.tif"),
+        ("none", vec![("zero.tif", "")], "zero.tif"),
+        // The same 32-bit float, but not the same 64-bit one.
+        ("0.100000001", vec![("double.tif", "")], "double.tif"),
+        // gdalbuildvrt -srcnodata None -vrtnodata None
+        ("", vec![("zero.tif", "")], "zero.tif"),
     ] {
-        let error = resolve(head, attributes, band, &[source])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(reason) && error.contains("m.vrt"), "{error}");
+        assert_refused(resolve(nodata, &sources), file, "NoData value");
     }
+}
+
+#[test]
+fn vrt_crs_must_be_that_of_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let utm = TestGeoTiffBuilder::new(10, 10)
+        .origin(550_000.0, 4_180_000.0)
+        .pixel_size(30.0);
+    TestGeoTiffBuilder::new(10, 10)
+        .write_gray8_constant(dir.join("wgs84.tif"), 1)
+        .unwrap();
+    TestGeoTiffBuilder::new(10, 10)
+        .with_geokeys(false)
+        .write_gray8_constant(dir.join("no_crs.tif"), 1)
+        .unwrap();
+    // The builder writes geographic keys only.
+    let utm_keys: [u16; 12] = [1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, 32610];
+    write_gray8_with_geokeys(&dir.join("utm.tif"), &utm, &utm_keys);
+    let resolve = |srs: &str, files: &[&str]| {
+        let sources: Vec<_> = files.iter().map(|f| ("SimpleSource", *f, "")).collect();
+        resolve_vrt(dir, srs, ("", ""), &sources)
+    };
+
+    for (srs, file) in [
+        ("", "wgs84.tif"),
+        (WGS84_WKT, "wgs84.tif"),
+        ("EPSG:4326", "wgs84.tif"),
+        ("EPSG:32610", "utm.tif"),
+        // The same CRS without its code.
+        (UTM_WKT, "utm.tif"),
+        ("+proj=utm +zone=10 +datum=WGS84 +units=m", "utm.tif"),
+        // A scan of this file asks for the CRS.
+        (WGS84_WKT, "no_crs.tif"),
+    ] {
+        resolve(srs, &[file]).unwrap_or_else(|e| panic!("{srs}: {e}"));
+    }
+
+    for (srs, files, reason) in [
+        // gdal_translate -a_srs
+        ("EPSG:3857", vec!["wgs84.tif"], "(EPSG:3857) is not that of"),
+        ("EPSG:32611", vec!["utm.tif"], "(EPSG:32610)"),
+        (WGS84_WKT, vec!["wgs84.tif", "utm.tif"], "(EPSG:32610)"),
+        (r#"LOCAL_CS["x"]"#, vec!["wgs84.tif"], "could not be read"),
+    ] {
+        assert_refused(resolve(srs, &files), files[files.len() - 1], reason);
+    }
+}
+
+#[test]
+fn vrt_headers_are_read_through_the_file_system_of_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("a.tif");
+    create_test_geotiff(&local, 10, 10, -122.45, 37.80, 0.001, 1);
+    // Nothing listens on port 1, so only the factory can read this file.
+    let url = "http://127.0.0.1:1/private/a.tif";
+    let (factory, opened) =
+        super::ntv2_grid_shifts::served_files(vec![(url.into(), std::fs::read(&local).unwrap())]);
+    let vrt = dir.path().join("m.vrt");
+    let resolve = |srs: &str| {
+        let xml = format!(
+            r#"<VRTDataset rasterXSize="10" rasterYSize="10"><SRS>{srs}</SRS><VRTRasterBand band="1">
+<SimpleSource><SourceFilename relativeToVRT="0">{url}</SourceFilename></SimpleSource>
+</VRTRasterBand></VRTDataset>"#
+        );
+        std::fs::write(&vrt, xml).unwrap();
+        resolve_raster_sources_with(vrt.to_str().unwrap(), Some(&factory))
+    };
+    assert_eq!(resolve("EPSG:4326").unwrap(), [PathBuf::from(url)]);
+    assert_eq!(*opened.lock().unwrap(), [url]);
+    let error = resolve("EPSG:3857").unwrap_err().to_string();
+    assert!(
+        error.contains(url) && error.contains("EPSG:3857"),
+        "{error}"
+    );
+}
+
+fn write_gray8_with_geokeys(path: &Path, raster: &TestGeoTiffBuilder, geokeys: &[u16]) {
+    let mut encoder = TiffEncoder::new(BufWriter::new(File::create(path).unwrap())).unwrap();
+    let (width, height) = (raster.width, raster.height);
+    let mut image = encoder
+        .new_image::<colortype::Gray8>(width, height)
+        .unwrap();
+    let tiepoint = [0.0, 0.0, 0.0, raster.origin_lon, raster.origin_lat, 0.0];
+    let scale = [raster.pixel_size_x, raster.pixel_size_y, 0.0];
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelTiepointTag, &tiepoint[..])
+        .unwrap();
+    tags.write_tag(Tag::ModelPixelScaleTag, &scale[..]).unwrap();
+    tags.write_tag(Tag::Unknown(34735), geokeys).unwrap();
+    image
+        .write_data(&vec![1u8; (width * height) as usize])
+        .unwrap();
 }
 
 /// Whether a VRT moves its files (`gdal_translate -a_ullr`) or stores them as a type that
