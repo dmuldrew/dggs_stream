@@ -105,6 +105,33 @@ fn parallel_overlay_matches_serial_on_all_grids() {
 }
 
 #[test]
+fn polar_overlay_counts_every_pixel_once_at_its_own_pole() {
+    // proj4rs maps the far pole to the projection center, where the near pole is.
+    let (_tmp, path) = TestGeoTiffBuilder::new(60, 50)
+        .origin(-60_000.0, 50_000.0)
+        .pixel_size(2000.0)
+        .create_f32_tempfile(|c, r| (1 + (c + 3 * r) % 31) as f32);
+    for (crs, sign) in [("EPSG:3413", 1.0), ("EPSG:3031", -1.0)] {
+        for (grid, res) in [
+            (GridKind::H3, 3),
+            (GridKind::S2, 7),
+            (GridKind::A5, 6),
+            (GridKind::Healpix, 6),
+        ] {
+            let mut cfg = config(grid, res, TransferMode::OVERLAY);
+            cfg.custom_crs = Some(crs.into());
+            let cells = scan(&path, &cfg);
+            let total: f64 = cells.values().map(|a| a.count).sum();
+            assert!((total - 3000.0).abs() < 1e-6, "{crs} {grid}: {total}");
+            for &cell in cells.keys() {
+                let (lat, _) = grid.center_lat_lng(cell).unwrap();
+                assert!(lat * sign > 0.0, "{crs} {grid}: cell at latitude {lat}");
+            }
+        }
+    }
+}
+
+#[test]
 fn oversized_parallel_overlay_cells_retry_without_losing_or_repeating_pixels() {
     // Narrow columns and tall rows: the mean cell area fits the worker gate,
     // yet one cell can intersect over 1,024 columns within a single row.

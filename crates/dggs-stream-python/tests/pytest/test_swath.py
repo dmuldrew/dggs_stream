@@ -217,6 +217,8 @@ def test_missing_times_and_flags_never_become_zero():
         dggs_stream.swath_to_cells(pa.concat_tables([t, t]), 5)
     with pytest.raises((ValueError, RuntimeError), match="value"):
         dggs_stream.swath_to_cells(t.drop(["value"]), 5)
+    with pytest.raises(RuntimeError, match="Invalid overlap_rule 'avrage'"):
+        dggs_stream.swath_to_cells(t, 5, overlap_rule="avrage")
 
 
 def test_auto_honors_later_granule_corners():

@@ -625,7 +625,7 @@ impl RowWindow {
         let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
         let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
         cache.retain_chunk_window(&layout, width, &chunk_rows, &chunk_cols, gap, prefetcher);
-        let nodata = selection.nodata.or(meta.nodata);
+        let nodata = tile.reader.nodata_marker(selection.nodata);
         let spp = usize::from(meta.samples_per_pixel.max(1));
 
         // A pixel whose alpha sample is zero is transparent: missing, as in the center

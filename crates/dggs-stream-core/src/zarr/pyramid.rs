@@ -1560,7 +1560,7 @@ mod tests {
                     dirs.push(path);
                 } else {
                     let name = path.strip_prefix(dir).unwrap().to_path_buf();
-                    // Always empty, and Windows refuses to read it while a writer holds it.
+                    // Windows lets no other handle read a locked file. This one is empty.
                     let bytes = if name == Path::new(LOCK) {
                         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
                         Vec::new()

@@ -113,6 +113,106 @@ fn test_resolve_sources_vrt_xml() {
 }
 
 #[test]
+fn vrt_accepts_whole_sources_and_refuses_windows_and_band_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.tif"), dir.path().join("b & c.tif"));
+    create_test_geotiff(&a, 10, 10, -122.45, 37.80, 0.001, 1);
+    create_test_geotiff(&b, 10, 10, -122.44, 37.80, 0.001, 2);
+    let source = |file: &str, band: &str, size: &str, src: [f64; 4], dst: [f64; 4]| {
+        format!(
+            r#"<ComplexSource>
+<SourceFilename relativeToVRT="1">{file}</SourceFilename><SourceBand>{band}</SourceBand>{size}
+<SrcRect xOff="{}" yOff="{}" xSize="{}" ySize="{}" />
+<DstRect xOff="{}" yOff="{}" xSize="{}" ySize="{}" /><NODATA>0</NODATA></ComplexSource>"#,
+            src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]
+        )
+    };
+    let resolve = |bands: &[String]| {
+        let bands: String = bands
+            .iter()
+            .enumerate()
+            .map(|(i, sources)| {
+                format!(
+                    r#"<VRTRasterBand band="{}">{sources}</VRTRasterBand>"#,
+                    i + 1
+                )
+            })
+            .collect();
+        let path = dir.path().join("m.vrt");
+        let xml = format!(r#"<VRTDataset rasterXSize="20" rasterYSize="10">{bands}</VRTDataset>"#);
+        std::fs::write(&path, xml).unwrap();
+        resolve_raster_sources(path.to_str().unwrap())
+    };
+    let size = r#"<SourceProperties RasterXSize="10" RasterYSize="10" />"#;
+    let whole = [0.0, 0.0, 10.0, 10.0];
+    let east = [10.0, 0.0, 10.0, 10.0];
+    let mosaic = |band: &str, size: &str| {
+        source("a.tif", band, size, whole, whole)
+            + &source("b &amp; c.tif", band, size, whole, east)
+    };
+
+    // As gdalbuildvrt writes a mosaic: each file once, however many bands list it. The size
+    // is read from the file when the VRT does not give it.
+    let both = vec![a.clone(), b.clone()];
+    assert_eq!(resolve(&[mosaic("1", size)]).unwrap(), both);
+    assert_eq!(resolve(&[mosaic("1", "")]).unwrap(), both);
+    assert_eq!(
+        resolve(&[mosaic("1", size), mosaic("2", size)]).unwrap(),
+        both
+    );
+    // A source at another resolution, reaching past the rounded size of the mosaic.
+    let coarse = source("a.tif", "1", size, whole, [0.0, 0.0, 20.4, 10.4]);
+    assert_eq!(resolve(&[coarse]).unwrap(), [a]);
+
+    let one = |band: &str, size: &str, src, dst| source("a.tif", band, size, src, dst);
+    for (bands, reason) in [
+        (vec![one("1", size, [5.0, 0.0, 5.0, 10.0], whole)], "window"),
+        (vec![one("1", "", [0.0, 0.0, 10.0, 6.0], whole)], "window"),
+        (
+            vec![one("1", size, whole, [15.0, 0.0, 10.0, 10.0])],
+            "cut off",
+        ),
+        // One column off either side.
+        (
+            vec![one("1", size, whole, [-1.0, 0.0, 10.0, 10.0])],
+            "cut off",
+        ),
+        (
+            vec![one("1", size, whole, [11.0, 0.0, 10.0, 10.0])],
+            "cut off",
+        ),
+        (vec![one("2", size, whole, whole)], "band 1 reads band 2"),
+        (vec![one("mask,1", size, whole, whole)], "mask,1"),
+        // gdalbuildvrt -separate
+        (
+            vec![
+                one("1", size, whole, whole),
+                source("b &amp; c.tif", "1", size, whole, whole),
+            ],
+            "band 2 reads band 1",
+        ),
+        (
+            vec![mosaic("1", size), one("2", size, whole, whole)],
+            "different files",
+        ),
+    ] {
+        let error = resolve(&bands).unwrap_err().to_string();
+        assert!(error.contains(reason) && error.contains("m.vrt"), "{error}");
+    }
+}
+
+#[test]
+fn unknown_overlap_rules_are_errors() {
+    assert_eq!(OverlapRule::parse(" Painter ").unwrap(), OverlapRule::First);
+    assert_eq!(OverlapRule::parse("mean").unwrap(), OverlapRule::Average);
+    let error = OverlapRule::parse("avrage").unwrap_err().to_string();
+    assert!(
+        error.contains("'avrage': expected one of cutline, first, average"),
+        "{error}"
+    );
+}
+
+#[test]
 fn test_mosaic_adjacent_tiles_conservation() {
     let temp_dir = std::env::temp_dir().join("dggs_stream_test_adjacent");
     let _ = std::fs::create_dir_all(&temp_dir);
