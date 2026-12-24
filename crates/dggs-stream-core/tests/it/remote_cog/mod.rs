@@ -15,13 +15,58 @@ mod streaming;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+/// A 1024 x 2048 32-bit float raster in 128 LZW strips of about 60 KB, as a file and its bytes:
+/// large enough that reading its header or a few strips takes a small part of it.
+fn sample_raster() -> (tempfile::NamedTempFile, Vec<u8>) {
+    use tiff::encoder::{colortype, Compression, TiffEncoder};
+    use tiff::tags::Tag;
+
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| {
+        let (width, height) = (1024u32, 2048u32);
+        // A smooth field with noise in the low bits, which keeps LZW from shrinking it much.
+        let pixels: Vec<f32> = (0..width * height)
+            .map(|i| {
+                let noise = (i.wrapping_mul(2_654_435_761) >> 12) as f32 / 1_048_576.0;
+                100.0 + (i / width) as f32 * 0.05 + (i % width) as f32 * 0.02 + noise
+            })
+            .collect();
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out)
+            .unwrap()
+            .with_compression(Compression::Lzw);
+        let mut image = encoder
+            .new_image::<colortype::Gray32Float>(width, height)
+            .unwrap();
+        image.rows_per_strip(16).unwrap();
+        let tags = image.encoder();
+        tags.write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])
+            .unwrap();
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[0.0, 0.0, 0.0, -156.0, 21.0, 0.0][..],
+        )
+        .unwrap();
+        tags.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..],
+        )
+        .unwrap();
+        image.write_data(&pixels).unwrap();
+        out.into_inner()
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), bytes).unwrap();
+    (file, bytes.clone())
+}
 
 /// Lightweight mock HTTP server supporting HTTP Range requests (`bytes=start-end`)
 struct MockHttpServer {

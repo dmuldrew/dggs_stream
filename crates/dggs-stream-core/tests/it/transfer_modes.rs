@@ -1345,6 +1345,45 @@ fn ground_area_overlay_coverage_uses_mask_and_completed_cell_area() {
     assert!(scan_ground_area_overlay(GeoTiffStreamReader::open(&path).unwrap(), &cfg).is_err());
 }
 
+/// The covered area includes the NoData part of long runs of whole pixels.
+#[test]
+fn ground_area_overlay_coverage_matches_an_unmasked_scan() {
+    use dggs_stream_core::transfer::scan_ground_area_overlay;
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|x, y| f32::from((x / 7 + y / 5) % 3 != 0));
+    // Coarse enough for runs of several whole pixels in one cell.
+    let mut cfg = config(
+        GridKind::H3,
+        matched(GridKind::H3, -2),
+        TransferMode::OVERLAY,
+    );
+    let areas = |cfg: &MultiResolutionConfig| {
+        scan_ground_area_overlay(GeoTiffStreamReader::open(&path).unwrap(), cfg)
+            .unwrap()
+            .map(|row| {
+                let (_, id, a) = row.unwrap();
+                (id, a.retained_area_m2())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let covered = areas(&cfg);
+    cfg.custom_nodata = Some(0.0);
+    let valid = areas(&cfg);
+    let mut fractions: Vec<_> = valid.iter().map(|(id, m2)| m2 / covered[id]).collect();
+    fractions.sort_by(f64::total_cmp);
+    assert!(fractions.len() > 8 && fractions[0] < 0.6);
+    // Thresholds halfway between two cells keep exactly the cells above.
+    for (i, pair) in fractions.windows(2).enumerate() {
+        if pair[1] - pair[0] < 1e-6 {
+            continue;
+        }
+        cfg.valid_coverage_threshold = Some(pair[0].midpoint(pair[1]));
+        assert_eq!(areas(&cfg).len(), fractions.len() - 1 - i, "{pair:?}");
+    }
+}
+
 #[test]
 fn ground_area_small_wrapped_bbox_selects_whole_pixels_on_a_wide_raster() {
     let (_tmp, path) = TestGeoTiffBuilder::new(36000, 2)

@@ -328,6 +328,55 @@ mod tests {
         }
     }
 
+    /// Reference points from PROJ `+proj=ob_tran +o_proj=longlat +o_lat_p=39.25`.
+    #[test]
+    fn nonzero_pole_grid_longitude_matches_proj() {
+        for (o_lon_p, lon_0, (rlon, rlat), (lon, lat)) in [
+            (
+                30.0,
+                -120.0,
+                (-10.0, 5.0),
+                (-177.031_442_505_98, 40.248_628_255_39),
+            ),
+            (
+                30.0,
+                -120.0,
+                (12.5, -20.0),
+                (-138.761_288_192_32, 28.529_640_197_92),
+            ),
+            (
+                -75.0,
+                40.0,
+                (-10.0, 5.0),
+                (117.577_233_793_37, 22.406_236_304_94),
+            ),
+            (
+                -75.0,
+                40.0,
+                (12.5, -20.0),
+                (112.789_690_172_75, -10.641_107_967_54),
+            ),
+            (
+                170.0,
+                5.0,
+                (12.5, -20.0),
+                (-123.342_618_726_71, -62.709_946_098_21),
+            ),
+        ] {
+            let rp = RotatedPoleFast::new(39.25, o_lon_p, lon_0).unwrap();
+            let got = rp.transform_point(rlon, rlat).unwrap();
+            assert!(
+                (got.0 - lon).abs() < 1e-9 && (got.1 - lat).abs() < 1e-9,
+                "{got:?}"
+            );
+            let back = rp.project_point(lon, lat).unwrap();
+            assert!(
+                (back.0 - rlon).abs() < 1e-9 && (back.1 - rlat).abs() < 1e-9,
+                "{back:?}"
+            );
+        }
+    }
+
     #[test]
     fn identity_when_pole_is_north_pole() {
         let id = RotatedPoleFast::new(90.0, 0.0, 0.0).unwrap();

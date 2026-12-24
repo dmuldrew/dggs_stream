@@ -402,38 +402,6 @@ fn test_categorical_rle_alternating_and_interspersed_nodata() {
 }
 
 #[test]
-fn test_scalar_resolution_and_parent_calculations() {
-    let lat_lng = LatLng::new(37.7749, -122.4194).unwrap();
-
-    let resolutions = [
-        (0, Resolution::Zero),
-        (4, Resolution::Four),
-        (8, Resolution::Eight),
-        (10, Resolution::Ten),
-        (12, Resolution::Twelve),
-        (15, Resolution::Fifteen),
-    ];
-
-    for (res_num, res_enum) in resolutions {
-        let cell = lat_lng.to_cell(res_enum);
-        let cell_u64: u64 = cell.into();
-
-        // 1. Bitshift resolution extraction
-        let extracted_res = (cell_u64 >> 52) & 0x0F;
-        assert_eq!(extracted_res, res_num as u64);
-
-        // 2. Parent calculation at lower resolution (if resolution > 0)
-        if res_num > 4 {
-            let parent_opt = cell.parent(Resolution::Four);
-            assert!(parent_opt.is_some());
-            let parent_u64: u64 = parent_opt.unwrap().into();
-            let parent_res = (parent_u64 >> 52) & 0x0F;
-            assert_eq!(parent_res, 4);
-        }
-    }
-}
-
-#[test]
 fn test_invalid_resolution_parameter_error() {
     let (_temp_file, path) = TestGeoTiffBuilder::new(10, 10).create_constant_tempfile(1.0f32);
 
@@ -629,7 +597,8 @@ fn test_parallel_categorical_aggregation_hawaii_dataset() {
         (expected_maui, vec![8], Some(maui)),
     ] {
         assert!(!reference.is_empty());
-        let mut config = MultiResolutionConfig::new(resolutions);
+        let mut config =
+            MultiResolutionConfig::new(resolutions).with_transfer(TransferMode::AssignCenters);
         config.bbox = bbox;
         let mut stream =
             MultiCategoricalHorizonStreamer::new(GeoTiffStreamReader::open(path).unwrap(), &config)

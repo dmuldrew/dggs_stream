@@ -1,7 +1,5 @@
 //! Remote chunk prefetch queue: wake-ups, byte budget, out-of-order requests and range coalescing.
 
-use std::fs::File;
-use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -14,7 +12,7 @@ use dggs_stream_core::raster::remote_prefetch::{
 use rustc_hash::FxHashMap;
 use tiff::decoder::DecodingResult;
 
-use super::MockHttpServer;
+use super::{sample_raster, MockHttpServer};
 use crate::helpers;
 
 type PrefetchResult = Result<Option<Vec<u8>>, String>;
@@ -593,20 +591,14 @@ fn test_remote_prefetch_queue_and_request_coalescing() {
 
     use dggs_stream_core::raster::prefetch::PrefetchedChunkReader;
 
-    let local_path = helpers::data_path("CFL_HI.tif");
-    if !local_path.exists() {
-        return;
-    }
-
-    let mut file = File::open(&local_path).unwrap();
-    let mut file_bytes = Vec::new();
-    file.read_to_end(&mut file_bytes).unwrap();
+    let (local, file_bytes) = sample_raster();
+    let local_path = local.path();
 
     let server = MockHttpServer::start(file_bytes);
-    let remote_url = format!("{}/CFL_HI.tif", server.url_base);
+    let remote_url = format!("{}/sample.tif", server.url_base);
 
     let remote_reader = GeoTiffStreamReader::open(&remote_url).unwrap();
-    let local_reader = GeoTiffStreamReader::open(&local_path).unwrap();
+    let local_reader = GeoTiffStreamReader::open(local_path).unwrap();
 
     let initial_reqs = server.request_count.load(Ordering::SeqCst);
 

@@ -551,3 +551,40 @@ pub struct SwathStats {
     pub evicting: bool,
     pub eviction_key: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composite_periods_parse_to_their_length() {
+        const HOUR: i64 = 3_600_000;
+        for (text, expected) in [
+            ("", CompositePeriod::None),
+            ("none", CompositePeriod::None),
+            (" Hourly ", CompositePeriod::Hourly),
+            ("1h", CompositePeriod::Hourly),
+            ("daily", CompositePeriod::Daily),
+            ("1d", CompositePeriod::Daily),
+            ("monthly", CompositePeriod::Monthly),
+            ("6h", CompositePeriod::FixedMs(6 * HOUR)),
+            ("3d", CompositePeriod::FixedMs(72 * HOUR)),
+            ("90s", CompositePeriod::FixedMs(90_000)),
+        ] {
+            assert_eq!(CompositePeriod::parse(text).unwrap(), expected, "{text}");
+        }
+        for text in [
+            "0h",
+            "-6h",
+            "0d",
+            "0s",
+            "h",
+            "1.5h",
+            "6x",
+            "weekly",
+            "9223372036854775807d",
+        ] {
+            assert!(CompositePeriod::parse(text).is_err(), "{text}");
+        }
+    }
+}
