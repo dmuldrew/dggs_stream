@@ -139,6 +139,14 @@ geometry. Every PMTiles exporter takes the grid: `--grid` in the CLI, `{grid}_ra
 in DuckDB, `grid=` in Python, and the cell columns of a `COPY` in SedonaDB. See
 [Grids](grids.md).
 
+### Zooms between resolutions
+
+An archive holds a tile at every zoom from 0 to the last one of its finest resolution. Below the
+coarsest resolution's own zooms the tiles hold its aggregated parents. When resolutions are
+skipped, each one also serves the zooms up to the start of the next finer one: with `-r 5,8`,
+resolution 5 covers Z8 – Z12 and resolution 8 starts at Z13. Tables exported to PMTiles fill
+those gaps in the same way, but have no tiles below the coarsest resolution's zooms.
+
 ## Exporting Any H3 Table
 
 Rasters stream into tiles north to south, so a tile can be written as soon as the scan passes
@@ -216,13 +224,13 @@ dggs_stream automatically embeds rich statistical envelopes across all pyramid l
       "cell_count": 512,
       "zooms": [5, 6],
       "mean": { "min": 12.4, "max": 892.1, "avg": 341.2 },
-      "purity": 0.942,
+      "avg_purity": 0.942,
       "distinct_classes": { "min": 1, "max": 8, "avg": 1.4 }
     }
   }
 }
 ```
-`zooms` lists the zooms whose tiles hold that resolution's own cells. The zooms below the coarsest requested resolution hold its aggregated parent cells, which belong to no entry. Those parents can be far larger than the data (a resolution-0 H3 cell spans tens of degrees), so the bounds are split:
+`zooms` lists the zooms whose tiles hold that resolution's own cells. The zooms below the coarsest requested resolution hold its aggregated parent cells, which belong to no entry. The averages count only cells with data, not the empty ones that `--nodata-policy emit` adds. Those parents can be far larger than the data (a resolution-0 H3 cell spans tens of degrees), so the bounds are split:
 
 * The header bounds cover the parents too, so map clients that skip tiles outside the source bounds, as MapLibre does, still load every overview tile.
 * `data_bounds` in the metadata, `[min_lon, min_lat, max_lon, max_lat]`, covers the requested-resolution cells only (`min_lon > max_lon` when it crosses the antimeridian). The header center is its midpoint. The viewer fits its camera to `data_bounds`, and to the header bounds when an archive has none.

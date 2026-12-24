@@ -353,22 +353,13 @@ impl PmtilesWriter {
     /// The archive is written to a temporary file next to `path` and renamed
     /// into place, so readers never see a partial file.
     pub fn finish<P: AsRef<Path>>(self, path: P) -> io::Result<()> {
-        let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)?;
-        let temp_file = tempfile::NamedTempFile::new_in(parent)?;
-        let mut writer = io::BufWriter::with_capacity(1024 * 1024, temp_file);
+        let mut file = crate::io::output::OutputFile::create(path.as_ref())?;
+        let mut writer = io::BufWriter::with_capacity(1024 * 1024, file.as_file_mut());
         self.finish_into(&mut writer)?;
-        let temp_file = writer
-            .into_inner()
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        temp_file
-            .persist(path)
-            .map_err(|e| io::Error::new(e.error.kind(), e.error.to_string()))?;
-        Ok(())
+        // Dropping the writer would hide a failure of its last write.
+        writer.flush()?;
+        drop(writer);
+        file.publish()
     }
 
     /// Finalize the archive and stream it, start to end, into `writer`
