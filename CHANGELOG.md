@@ -87,7 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its source files do not have, or removes their NoData value (`gdal_translate -scale`,
   `-a_nodata`, `-a_srs`, `gdalbuildvrt -srcnodata`, `-vrtnodata`), is now an error that names the file and the
   setting. These were ignored and the files scanned with their own. Settings that match the
-  files still work, as `gdalbuildvrt` copies them. Pass the source files as a glob or list
+  files still work, as `gdalbuildvrt` copies them. In a mosaic of files with different NoData
+  values, each file is masked by its own value only; GDAL also hides pixels equal to the first
+  file's value in the others. Pass the source files as a glob or list
   instead of the VRT to set `nodata` or the CRS in the scan. In Rust,
   `resolve_raster_sources_with` reads the headers of remote files through a
   `RemoteSourceFactory`, as DuckDB scans do with `dggs_stream_use_duckdb_fs`.
