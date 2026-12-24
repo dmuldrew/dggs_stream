@@ -290,6 +290,11 @@ pub unsafe extern "C" fn parquet_scan(info: duckdb_function_info, output: duckdb
                     .and_then(|paths| {
                         open_band_selection(&paths, selector, config.remote_source_factory.as_ref())
                     })
+                    .and_then(|(raster, bands)| {
+                        // The VRT may have changed since the bind.
+                        check_vrt_bands(&bind_data.common.file_path, &bands)?;
+                        Ok((raster, bands))
+                    })
                     .map_err(Into::into)
                     .and_then(|(raster, bands)| {
                         let projection = bind_data.compact.then(|| {

@@ -116,7 +116,7 @@ fn bands_a_vrt_leaves_out_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let vrt = dir.path().join("one.vrt");
     let xml = format!(
-        r#"<VRTDataset><VRTRasterBand band="1"><SimpleSource><SourceFilename>{input}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
+        r#"<VRTDataset><VRTRasterBand band="1"><NoDataValue>255</NoDataValue><SimpleSource><SourceFilename>{input}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
     );
     std::fs::write(&vrt, xml).unwrap();
     let vrt = vrt.to_str().unwrap();

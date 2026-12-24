@@ -83,8 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
   overviews in a VRT are no longer taken for source files.
 - **VRT values, NoData and CRS.** A VRT that scales its sources, computes a band with a pixel
-  function, or declares a NoData value, calibration or CRS other than its files' is now an
-  error, as is reading a band that it leaves out. All of these were ignored and the files
+  function, removes its files' NoData value, or declares a NoData value, calibration or CRS
+  other than its files' is now an error, as is reading a band that it leaves out. All of these were ignored and the files
   read as they are. For remote files, NoData, calibration and CRS are not compared.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.

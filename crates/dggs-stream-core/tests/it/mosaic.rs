@@ -226,6 +226,10 @@ fn vrt_changing_values_nodata_or_crs_is_refused() {
         }
         image.write_data(&[1.0f32; 16]).unwrap();
     };
+    TestGeoTiffBuilder::new(4, 4)
+        .gdal_nodata("0.1")
+        .write_constant(dir.path().join("double.tif"), 1.0f64)
+        .unwrap();
     tif("a.tif", Some("-9999"), None);
     tif("zero.tif", Some("0"), None);
     tif("none.tif", None, None);
@@ -278,12 +282,12 @@ fn vrt_changing_values_nodata_or_crs_is_refused() {
         ),
         (
             "",
-            "<Offset>5</Offset><Scale>0.1</Scale>",
+            "<NoDataValue>-9999</NoDataValue><Offset>5</Offset><Scale>0.1</Scale>",
             vec![("scaled.tif", "")],
         ),
         (
             "",
-            "",
+            nodata,
             vec![(
                 "a.tif",
                 "<ScaleOffset>0</ScaleOffset><ScaleRatio>1</ScaleRatio>",
@@ -305,8 +309,30 @@ fn vrt_changing_values_nodata_or_crs_is_refused() {
             "<ScaleRatio>",
         ),
         ("", "", "", ("a.tif", "<LUT>0:1,2:3</LUT>"), "<LUT>"),
-        ("", "", "<Scale>2</Scale>", ("a.tif", ""), "scale 2"),
-        ("", "", "<Scale>2</Scale>", ("scaled.tif", ""), "scale 2"),
+        ("", "", "<Scale>2</Scale>", ("none.tif", ""), "scale 2"),
+        // gdal_translate -a_nodata none
+        (
+            "",
+            "",
+            "",
+            ("a.tif", ""),
+            "is none, and that of the file is -9999",
+        ),
+        // Distinct f64 values that are one f32.
+        (
+            "",
+            "",
+            "<NoDataValue>0.100000001</NoDataValue>",
+            ("double.tif", ""),
+            "is 0.1",
+        ),
+        (
+            "",
+            "",
+            "<NoDataValue>-9999</NoDataValue><Scale>2</Scale>",
+            ("scaled.tif", ""),
+            "scale 2",
+        ),
         ("", "", "", ("a.tif", "<NODATA>2</NODATA>"), "is 2"),
         // gdalbuildvrt -srcnodata, for a file without a NoData value
         ("", "", nodata, ("none.tif", source_nodata), "file is none"),
@@ -347,7 +373,7 @@ fn bands_a_vrt_leaves_out_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let vrt = dir.path().join("one.vrt");
     let xml = format!(
-        r#"<VRTDataset><VRTRasterBand band="1"><SimpleSource><SourceFilename>{fixture}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
+        r#"<VRTDataset><VRTRasterBand band="1"><NoDataValue>255</NoDataValue><SimpleSource><SourceFilename>{fixture}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#
     );
     std::fs::write(&vrt, xml).unwrap();
     let input = vrt.to_str().unwrap();

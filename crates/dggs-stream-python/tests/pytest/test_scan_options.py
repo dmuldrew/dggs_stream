@@ -367,8 +367,11 @@ def test_bands_a_vrt_leaves_out_are_refused(dggs_stream, two_band_tif, tmp_path)
         f"<SourceFilename>{two_band_tif}</SourceFilename><SourceBand>1</SourceBand>"
         "</SimpleSource></VRTRasterBand></VRTDataset>"
     )
-    scan = dggs_stream.scan_raster
-    assert_frames_close(scan(vrt, RES).collect(), scan(two_band_tif, RES).collect())
+
+    def scan(path, **options):
+        return frame(dggs_stream.RasterArrowStream(path, RES, **options))
+
+    assert_frames_close(scan(vrt), scan(two_band_tif))
     for options in [
         {"band": 2},
         {"bands": [1, 2]},
@@ -376,7 +379,7 @@ def test_bands_a_vrt_leaves_out_are_refused(dggs_stream, two_band_tif, tmp_path)
         {"band": 2, "kind": "auto"},
     ]:
         with pytest.raises(Exception, match="VRT has no band 2"):
-            scan(vrt, RES, **options).collect()
+            scan(vrt, **options)
     with pytest.raises(Exception, match="VRT has no band 2"):
         dggs_stream.raster_to_parquet(vrt, tmp_path / "out.parquet", RES, bands=[2])
 
