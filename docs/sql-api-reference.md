@@ -407,6 +407,8 @@ SELECT * FROM h3_parquet_to_pmtiles(
 ### Output Schema (1 Summary Row)
 Returns the same 8-column summary schema as `h3_raster_to_pmtiles` (`total_cells`, `pmtiles_size_bytes`, `min_zoom`, `max_zoom`, `elapsed_ms`, `output_path`, `status`, `transform_failures`); `transform_failures` is always 0 because Parquet input is already indexed.
 
+A file with no valid cell, or one that cannot be read in full, gives an `ERROR:` status. Nested and binary columns are left out of the tiles and listed in the archive metadata as `omitted_columns`.
+
 ---
 
 ## COPY to PMTiles: `COPY (query) TO path (FORMAT pmtiles, ...)` (DuckDB 2.0 build)

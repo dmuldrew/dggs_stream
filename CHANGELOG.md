@@ -72,15 +72,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Parquet to PMTiles.**
+  - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
+    written under the wrong names or rows were skipped. Columns are now matched by name.
+  - A row group whose cell column could not be read was left out without a message. It is now
+    an error, as is a row that cannot be decoded.
+  - A cell column of another type (`DOUBLE`, `DECIMAL`, ...), or one without a single valid
+    cell, gave an empty archive. It is now an error. Hexadecimal ids may start with `0x`.
+  - Decimal, date, time, timestamp and half-float columns were dropped while the metadata
+    listed them. They are now written, times as ISO 8601 text. Nested and binary columns are
+    still left out, but are named in the metadata (`omitted_columns`), in
+    `PmtilesExportSummary::omitted_columns` and on the CLI's stderr.
+- **PMTiles `resolution_stats`.** `class_frequencies` cut each cell's weight to a whole number,
+  so overlay archives (the categorical default) reported too few pixels, or 0 for cells smaller
+  than a pixel. Under `nodata_policy = emit`, averages and extremes included the empty cells;
+  they now cover the cells with data, whose number is `valid_cell_count`.
+- **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
+  count every pixel twice, the second time in cells around the other pole, and took far longer
+  than needed. proj4rs maps the opposite pole to the projection center;
+  `CrsTransformer::wgs84_to_source` now refuses it.
 - **Globs read subfolders.** `tiles/*.tif` also read the matching files in every folder below
   `tiles`, such as older versions of the tiles, and mixed them into the cells. It now matches
   only files in `tiles`, as a shell does, and a folder that cannot be read is an error.
 - A folder is accepted as a raster input, as the README says: the `.tif` and `.tiff` files in
   it, without subfolders.
-- **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
-  count every pixel twice, the second time in cells around the other pole, and took far longer
-  than needed. proj4rs maps the opposite pole to the projection center;
-  `CrsTransformer::wgs84_to_source` now refuses it.
 - **VRT windows and bands.** A VRT that shows only part of a source file, selects or reorders
   bands, or builds its bands from different files (`gdalbuildvrt -te`, `-b`, `-separate`) is
   now an error. The windows and bands were ignored and the whole files scanned. Mosaics of

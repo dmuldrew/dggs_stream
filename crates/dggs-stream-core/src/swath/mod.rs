@@ -22,6 +22,7 @@ pub mod source;
 mod spool;
 pub use spool::{SwathPixel, SwathSpool};
 pub mod types;
+pub(crate) use types::civil_from_days;
 
 use crate::error::Result;
 

@@ -346,7 +346,13 @@ joined or aggregated there before tiling. Zoom levels follow the cells' resoluti
 apply and are rejected.
 
 Rows whose cell value is null or invalid for the selected grid are skipped, and their count is reported
-on stderr; nothing is written to stdout.
+on stderr; nothing is written to stdout. A file with no valid cell at all, a cell column that is
+neither an integer nor hexadecimal text (with or without `0x`), and a damaged row group are errors.
+
+Dates and times become ISO 8601 text and decimals become numbers. Nested columns (structs, lists,
+maps) and binary columns have no tile property type: they are left out, named on stderr and listed
+in the archive metadata as `omitted_columns`. A binary `wkb`, `geometry` or `geom` column is left out
+without a message, because tiles draw the cell from its id.
 
 ```bash
 dggs-stream-cli parquet-to-pmtiles census_h3.parquet -o census_h3.pmtiles --cell-column cell_id --grid h3
