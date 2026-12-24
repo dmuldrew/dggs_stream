@@ -593,6 +593,7 @@ impl ParquetWriter {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let source_str = source.as_ref().to_string_lossy();
         let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        crate::raster::mosaic::check_vrt_bands(&source_str, &config.input_bands())?;
 
         if parquet_config.is_categorical {
             if resolved_paths.len() == 1
