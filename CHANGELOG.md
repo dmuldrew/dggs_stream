@@ -82,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole files still work, and one with several bands no longer lists each file once per
   band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
   overviews in a VRT are no longer taken for source files.
+- **VRT scaling, pixel functions, NoData and CRS.** A VRT that changes values (`<ScaleRatio>`,
+  `<LUT>`, a kernel filter, a pixel function), or sets a scale, offset, NoData value or CRS that
+  its source files do not have (`gdal_translate -scale`, `-a_nodata`, `-a_srs`,
+  `gdalbuildvrt -srcnodata`, `-vrtnodata`), is now an error that names the file and the
+  setting. These were ignored and the files scanned with their own. Settings that match the
+  files still work, as `gdalbuildvrt` copies them. Pass the source files as a glob or list
+  instead of the VRT to set `nodata` or the CRS in the scan.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
 - **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were

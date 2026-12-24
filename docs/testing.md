@@ -16,7 +16,7 @@ explains how to run each group and what CI runs. The counts below are the number
 
 | Location | Suites | Tests |
 | :--- | ---: | ---: |
-| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 49 modules, 1 binary | 609 |
+| [`crates/dggs-stream-core/tests/it/`](../crates/dggs-stream-core/tests/it) (`core/…`) | 49 modules, 1 binary | 613 |
 | [`crates/dggs-stream-core/tests/memory/`](../crates/dggs-stream-core/tests/memory) (`memory`, one child process per scenario variant) | 7 scenarios, 1 binary | 38 checks |
 | [`crates/dggs-stream-duckdb/tests/it/`](../crates/dggs-stream-duckdb/tests/it) (`duckdb/…`) | 5 modules, 1 binary | 43 |
 | [`crates/dggs-stream-cli/tests/it/`](../crates/dggs-stream-cli/tests/it) (`cli/…`, runs the crate's `dggs-stream-cli` bin) | 2 modules, 1 binary | 31 |
@@ -25,7 +25,7 @@ explains how to run each group and what CI runs. The counts below are the number
 | [`crates/dggs-stream-test-support/tests/it/`](../crates/dggs-stream-test-support/tests/it) (`test-support/…`) | 1 module, 1 binary | 4 |
 | [`tests/it/`](../tests/it) (`root/…`, needs the root cdylib or bins) | 6 modules, 1 binary | 28 |
 | [`crates/dggs-stream-sedona/tests/`](../crates/dggs-stream-sedona/tests) (`sedona/…`, standalone workspace; one binary per module, plus the [`tests/scan/`](../crates/dggs-stream-sedona/tests/scan) binary (`scan/…`) for the `scan` layer, formerly `dggs-stream-datafusion`) | 8 modules + `scan` (8 modules plus shared `rows.rs`) | 81 (5 need `sedona-e2e`) |
-| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 515 (3 need `pg-extension`) |
+| Crate unit tests (`#[cfg(test)]` in `crates/*/src`) | 6 crates | 516 (3 need `pg-extension`) |
 | [`crates/dggs-stream-python/tests/pytest/`](../crates/dggs-stream-python/tests/pytest) (`pytest/…`, needs `polars`, `pyarrow`, `h3`) | 11 modules | 151 |
 | [`crates/dggs-stream-sedona/python/tests/`](../crates/dggs-stream-sedona/python/tests) (`sedona-pytest/…`, needs the `sedonadb` 0.5.0 wheel) | 1 module | 17 |
 | [`examples/sedona_spark/tests/`](../examples/sedona_spark/tests) (`spark/…`, needs PySpark, Apache Sedona and `dggs_stream`, as in the `sedona` image) | 2 modules | 17 (23 cases) |
@@ -99,7 +99,7 @@ Coordinates must land where PROJ puts them, for every transform tier.
 | [`core/geotiff_crs.rs`](../crates/dggs-stream-core/tests/it/geotiff_crs.rs) (11) | CRS detection from ESRI PE-string citations and GeoTIFF GeoKeys, EPSG/WKT handling, projected transformations and invalid/unspecified CRS paths. An ESRI PE citation with a nonzero `TOWGS84` shift is not detected (an all-zero shift is). |
 | [`core/geotiff_crs.rs`](../crates/dggs-stream-core/tests/it/geotiff_crs.rs), [`core/antimeridian_bbox.rs`](../crates/dggs-stream-core/tests/it/antimeridian_bbox.rs) | `test_crs_web_mercator_to_wgs84`, `test_crs_utm_to_wgs84`, `test_crs_southern_hemisphere_utm`, `test_crs_custom_albers_proj_string`, `test_crs_invalid_proj_string_error_handling`, `test_crs_unspecified_fallback_and_invalid_proj_error`, `test_plain_tiff_without_geokeys`, `test_geotransform_accuracy`, `test_geotransform_inverse_precision`, `test_extreme_polar_latitudes_clamping`. |
 | Unit: `crs/transformer/tests.rs` (40) | Tier selection (identity, analytical, Proj4), authalic-series inverse Albers, public source-field mutation and struct-literal compatibility, parameter parsing, error paths, certified and fail-open rectangle bounds. |
-| Unit: `raster/metadata.rs` (16), `raster/geotransform.rs` (3) | GeoKey directory parsing, tiepoint/pixel-scale/model-transformation tags, EPSG and WKT extraction; scale-independent affine inversion. |
+| Unit: `raster/metadata.rs` (17), `raster/geotransform.rs` (3) | GeoKey directory parsing, tiepoint/pixel-scale/model-transformation tags, EPSG and WKT extraction; scale-independent affine inversion. |
 
 ## 2. Exact cell assignment & coordinates
 
@@ -270,8 +270,8 @@ A failure after a valid header must reach the consumer as an error, never as a s
 
 | Suite | What it checks |
 | :--- | :--- |
-| Unit: `raster/vrt.rs` (1) | VRT parsing: escapes, comments, and mask bands and overviews that are not sources. |
-| [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (13) | Glob matching, comma lists, VRT XML resolution, and errors for VRT windows, band changes and unknown overlap rules; adjacent-tile conservation; `cutline` vs `first` vs `average`; categorical overlaps; mixed VRT paths and export pipelines. |
+| Unit: `raster/vrt.rs` (1) | VRT parsing: escapes, comments, settings that change values, and mask bands and overviews that are not sources. |
+| [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (17) | Glob matching, comma lists, VRT XML resolution, and errors for VRT windows, band changes, scaling, pixel functions, a NoData value or CRS that is not its files', and unknown overlap rules; adjacent-tile conservation; `cutline` vs `first` vs `average`; categorical overlaps; mixed VRT paths and export pipelines. |
 | [`core/cutline_ownership.rs`](../crates/dggs-stream-core/tests/it/cutline_ownership.rs) (4) | `Cutline` ownership with cached center vectors matches the original per-call computation for every tile at thousands of points: an overlapping 4×4 grid, three identical footprints (exact distance ties go to the lower index), tiles on different longitude branches across the antimeridian, and near-polar tiles. |
 | [`core/mosaic.rs`](../crates/dggs-stream-core/tests/it/mosaic.rs) (4) | Mosaic opening keeps antimeridian tiles; overlap rules test real tile footprints, not WGS84 rectangles, including rotated footprints and mixed longitude branches. |
 | [`core/conus_pipeline.rs`](../crates/dggs-stream-core/tests/it/conus_pipeline.rs) | `test_conus_batch_and_evict_pipeline_simulation`: multi-tile ingestion, batch eviction, Parquet progress and PMTiles from partitioned input. |

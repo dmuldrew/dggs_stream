@@ -592,7 +592,10 @@ impl ParquetWriter {
         parquet_config: ParquetExportConfig,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let source_str = source.as_ref().to_string_lossy();
-        let resolved_paths = crate::raster::mosaic::resolve_raster_sources(&source_str)?;
+        let resolved_paths = crate::raster::mosaic::resolve_raster_sources_with(
+            &source_str,
+            config.remote_source_factory.as_ref(),
+        )?;
 
         if parquet_config.is_categorical {
             if resolved_paths.len() == 1
