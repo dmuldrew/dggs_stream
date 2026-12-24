@@ -682,3 +682,335 @@ impl ParquetWriter {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aggregator::output_policy::{NodataPolicy, OutputPolicy};
+    use crate::aggregator::ContinuousAccumulator;
+
+    /// `check_output_policy` must reject a categorical export that emits NoData cells but has no
+    /// integer NoData value to stand in for them: the `majority_class` column is `INT64` and cannot
+    /// hold NULL, so without this guard empty cells would silently be written as class `0`.
+    #[test]
+    fn check_output_policy_rejects_emit_without_integer_nodata() {
+        // Emit with no nodata value at all -> rejected.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            ..Default::default()
+        };
+        assert_eq!(
+            CategoricalRowGroupBuffer::check_output_policy(&policy),
+            Err("a categorical Parquet export with nodata_policy 'emit' needs an integer emit_nodata_value: its majority column cannot hold NULL".into())
+        );
+
+        // Emit with a non-integer nodata value -> rejected (not a valid class).
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(-9999.5),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_err());
+
+        // Emit with a large non-fitting integer nodata value -> rejected.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(9.0e15),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_err());
+
+        // Omit policy with any nodata value -> accepted (NoData cells are not emitted).
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Omit,
+            nodata_value: Some(255.0),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_ok());
+
+        // Emit with a valid integer nodata value -> accepted.
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(255.0),
+            ..Default::default()
+        };
+        assert!(CategoricalRowGroupBuffer::check_output_policy(&policy).is_ok());
+    }
+
+    /// `cell_schema_message` builds the Parquet schema string for every grid kind and the
+    /// compact/geoparquet combinations. It must annotate the index column `UINT_64` only for
+    /// grids whose spec sets `parquet_index_unsigned` (A5/S2/Healpix), keep H3 as plain `INT64`, and
+    /// include the hex, geometry, and lat/lng columns exactly when they are not omitted by `compact`.
+    #[test]
+    fn cell_schema_message_matches_grid_spec_and_options() {
+        // H3, compact, no geoparquet: only the index column plus the value columns.
+        let h3_compact = cell_schema_message(GridKind::H3, CONTINUOUS_VALUE_COLUMNS, true, false);
+        assert_eq!(
+            h3_compact,
+            "message schema {\n    REQUIRED INT64 h3_index;\n    REQUIRED DOUBLE min;\n    REQUIRED DOUBLE max;\n    REQUIRED DOUBLE sum;\n    REQUIRED DOUBLE mean;\n    REQUIRED DOUBLE count;\n}\n"
+        );
+
+        // A5, compact, geoparquet: index is UINT_64, geometry present, no hex/lat/lng.
+        let a5_geo = cell_schema_message(GridKind::A5, CATEGORICAL_VALUE_COLUMNS, true, true);
+        assert!(a5_geo.contains("REQUIRED INT64 a5_index"));
+        assert!(
+            a5_geo.contains("(UINT_64)"),
+            "A5 index must be annotated UINT_64"
+        );
+        assert!(
+            a5_geo.contains("BYTE_ARRAY geometry"),
+            "geoparquet adds the geometry column"
+        );
+        assert!(!a5_geo.contains("a5_hex"), "compact omits the hex column");
+        assert!(
+            !a5_geo.contains("DOUBLE lat"),
+            "compact omits the lat column"
+        );
+        assert!(
+            !a5_geo.contains("DOUBLE lng"),
+            "compact omits the lng column"
+        );
+
+        // S2, non-compact, no geoparquet: index is UINT_64, hex + lat + lng present.
+        let s2_full = cell_schema_message(GridKind::S2, CONTINUOUS_VALUE_COLUMNS, false, false);
+        assert!(s2_full.contains("REQUIRED INT64 s2_index"));
+        assert!(
+            s2_full.contains("(UINT_64)"),
+            "S2 index must be annotated UINT_64"
+        );
+        assert!(
+            s2_full.contains("BYTE_ARRAY s2_hex (UTF8)"),
+            "non-compact keeps the hex column"
+        );
+        assert!(
+            s2_full.contains("DOUBLE lat"),
+            "non-compact keeps the lat column"
+        );
+        assert!(
+            s2_full.contains("DOUBLE lng"),
+            "non-compact keeps the lng column"
+        );
+        assert!(
+            !s2_full.contains("BYTE_ARRAY geometry"),
+            "no geoparquet means no geometry column"
+        );
+
+        // Healpix, non-compact, geoparquet: all optional columns present, index UINT_64.
+        let hp_full =
+            cell_schema_message(GridKind::Healpix, CATEGORICAL_VALUE_COLUMNS, false, true);
+        assert!(hp_full.contains("REQUIRED INT64 healpix_index"));
+        assert!(
+            hp_full.contains("(UINT_64)"),
+            "Healpix index must be annotated UINT_64"
+        );
+        assert!(hp_full.contains("BYTE_ARRAY healpix_hex (UTF8)"));
+        assert!(hp_full.contains("BYTE_ARRAY geometry"));
+        assert!(hp_full.contains("DOUBLE lat"));
+        assert!(hp_full.contains("DOUBLE lng"));
+
+        // The full non-compact, non-geoparquet H3 schema includes every expected column in order.
+        let h3_full = cell_schema_message(GridKind::H3, CONTINUOUS_VALUE_COLUMNS, false, false);
+        assert!(h3_full.contains("REQUIRED INT64 h3_index;"));
+        assert!(h3_full.contains("BYTE_ARRAY h3_hex (UTF8)"));
+        assert!(h3_full.contains("DOUBLE lat"));
+        assert!(h3_full.contains("DOUBLE lng"));
+        // No UINT_64 for H3.
+        assert!(!h3_full.contains("(UINT_64)"));
+    }
+
+    /// `ContinuousRowGroupBuffer::schema_message` routes H3 through the shared `h3_schema` cache,
+    /// indexed by `usize::from(compact) * 2 + usize::from(geoparquet)`. If that indexing were wrong,
+    /// a compact export would get the non-compact schema (and vice versa), or a geoparquet export
+    /// would get the non-geoparquet schema, so the written file's schema would not match its data
+    /// columns. All four `(compact, geoparquet)` combinations must return distinct, correct schemas.
+    #[test]
+    fn h3_schema_cache_returns_correct_schema_for_each_combination() {
+        for compact in [false, true] {
+            for geoparquet in [false, true] {
+                assert_eq!(
+                    ContinuousRowGroupBuffer::schema_message(compact, geoparquet),
+                    cell_schema_message(
+                        GridKind::H3,
+                        CONTINUOUS_VALUE_COLUMNS,
+                        compact,
+                        geoparquet
+                    ),
+                    "compact={compact}, geoparquet={geoparquet}"
+                );
+            }
+        }
+    }
+
+    /// `geometry_bounds` must report `None` while no geometry has been pushed (the initial
+    /// `EMPTY_BOUNDS` state has `min_x > max_x`) and then return the accumulated `[min_x,
+    /// min_y, max_x, max_y]` once at least one cell's WKB bounding box has been folded in via
+    /// `push_record`. The row-group writer relies on this to decide whether to emit a valid
+    /// `bounds` column; an empty buffer must not claim bounds.
+    #[test]
+    fn geometry_bounds_none_until_first_point_then_populated() {
+        let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, true);
+
+        // No records yet: bounds are the EMPTY sentinel, so `geometry_bounds` is None.
+        assert_eq!(buf.geometry_bounds(), None);
+
+        // Push a single H3 record (a known valid res-7 cell). Its cell polygon populates the bounds.
+        let rec = MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        };
+        buf.push_record(rec);
+
+        // After one point the bounds are present and well-formed (min <= max), and differ from
+        // the EMPTY sentinel (which is [inf, inf, -inf, -inf]).
+        let bounds = buf
+            .geometry_bounds()
+            .expect("bounds must be Some after pushing a geometry")
+            .to_vec();
+        assert!(bounds[0] <= bounds[2], "min_x must be <= max_x");
+        assert!(bounds[1] <= bounds[3], "min_y must be <= max_y");
+        assert!(!bounds[0].is_infinite() && !bounds[2].is_infinite());
+
+        // Clearing resets to the empty sentinel, so bounds become None again.
+        buf.clear();
+        assert_eq!(buf.geometry_bounds(), None);
+    }
+
+    /// `CategoricalRowGroupBuffer::push_record` folds each cell's accumulator into the categorical
+    /// columns (`majority_class`, `majority_fraction`, `pixel_counts`, `distinct_classes`,
+    /// `entropies`) and, when not compact, the hex/lat/lng columns. It must push exactly one row
+    /// per record with values derived from the accumulator (here class 3 dominates 2 of 3 samples,
+    /// so majority fraction is 0.67 and there are 2 distinct classes).
+    #[test]
+    fn categorical_push_record_populates_columns() {
+        use crate::aggregator::CategoricalAccumulator;
+
+        let mut acc = CategoricalAccumulator::default();
+        for class in [3, 3, 7] {
+            acc.update(class);
+        }
+
+        // Compact: no hex/lat/lng columns; only the categorical statistics columns.
+        let mut buf = CategoricalRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf.push_record(MultiCategoricalRecord {
+            resolution: 1,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: acc.clone(),
+        });
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf.majorities, vec![3]);
+        // Default policy has no decimals, so the fraction is not rounded.
+        assert_eq!(buf.fractions, vec![2.0 / 3.0]);
+        assert_eq!(buf.pixel_counts, vec![3.0]);
+        assert_eq!(buf.distinct_classes, vec![2]);
+        assert_eq!(buf.entropies, vec![acc.shannon_entropy()]);
+        assert!(buf.cell_hexes.is_empty());
+        assert!(buf.lats.is_empty());
+        assert!(buf.lngs.is_empty());
+
+        // Non-compact: also populates the hex/lat/lng columns.
+        let mut buf = CategoricalRowGroupBuffer::with_capacity_and_options(8, false, false);
+        buf.push_record(MultiCategoricalRecord {
+            resolution: 1,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: acc,
+        });
+        assert_eq!(buf.len(), 1);
+        assert!(!buf.cell_hexes.is_empty());
+        assert!(!buf.lats.is_empty());
+        assert!(!buf.lngs.is_empty());
+    }
+
+    /// `ContinuousRowGroupBuffer::push_record` writes REQUIRED statistic columns, so a cell with
+    /// no valid samples must still produce a row: under `NodataPolicy::Emit` without a configured
+    /// NoData value, `min`/`max`/`mean` are NULL (`None`) and are written as NaN, while `sum` is
+    /// 0.0 and `pixel_counts` is 0.0. An all-NoData cell must not be silently dropped.
+    #[test]
+    fn push_record_all_nodata_cell_writes_nan_stats_and_zero_count() {
+        let policy = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            ..Default::default()
+        };
+        let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf.set_output_policy(policy);
+
+        // An empty accumulator has count 0.0 (no valid samples).
+        let rec = MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        };
+        buf.push_record(rec);
+
+        assert_eq!(buf.len(), 1);
+        // min/max/mean have no value -> written as NaN.
+        assert!(buf.min_values[0].is_nan());
+        assert!(buf.max_values[0].is_nan());
+        assert!(buf.avg_values[0].is_nan());
+        // sum is always 0.0 for an empty cell; pixel_counts reflects the zero valid samples.
+        assert_eq!(buf.sum_values[0], 0.0);
+        assert_eq!(buf.pixel_counts[0], 0.0);
+
+        // With a configured NoData value, the same empty cell carries that value instead of NaN.
+        let policy2 = OutputPolicy {
+            nodata: NodataPolicy::Emit,
+            nodata_value: Some(-9999.0),
+            ..Default::default()
+        };
+        let mut buf2 = ContinuousRowGroupBuffer::with_capacity_and_options(8, true, false);
+        buf2.set_output_policy(policy2);
+        buf2.push_record(MultiContinuousRecord {
+            resolution: 7,
+            cell_id: 0x870800000ffffffu64,
+            accumulator: ContinuousAccumulator::default(),
+        });
+        assert_eq!(buf2.min_values[0], -9999.0);
+        assert_eq!(buf2.max_values[0], -9999.0);
+        assert_eq!(buf2.avg_values[0], -9999.0);
+        assert_eq!(buf2.sum_values[0], 0.0);
+        assert_eq!(buf2.pixel_counts[0], 0.0);
+    }
+
+    /// Rows are pushed out of order, so `sort_by_cell_id` must move every column by the same
+    /// permutation. Each cell has its own statistics and the order is a three-way rotation, so a
+    /// column that is skipped or reordered the wrong way round no longer matches its cell.
+    #[test]
+    fn sort_by_cell_id_reorders_all_columns_consistently() {
+        let mut cells = [(37.0, -122.0), (-33.0, 151.0), (51.0, 0.0)]
+            .map(|(lat, lon)| GridKind::H3.cell_at(lat, lon, 7).unwrap());
+        cells.sort_unstable();
+
+        // Not compact and with geometry, so every column is present.
+        let buffer = |order: [usize; 3]| {
+            let mut buf = ContinuousRowGroupBuffer::with_capacity_and_options(8, false, true);
+            for i in order {
+                let mut accumulator = ContinuousAccumulator::new(10.0 * (i + 1) as f64);
+                for extra in 0..=i {
+                    accumulator.update(100.0 * (i + extra + 1) as f64);
+                }
+                buf.push_record(MultiContinuousRecord {
+                    resolution: 7,
+                    cell_id: cells[i],
+                    accumulator,
+                });
+            }
+            buf
+        };
+
+        let expected = buffer([0, 1, 2]);
+        for order in [[1, 2, 0], [0, 1, 2]] {
+            let mut buf = buffer(order);
+            buf.sort_by_cell_id();
+            assert_eq!(buf.cell_ids, cells.map(|cell| cell as i64));
+            assert_eq!(buf.cell_hexes, expected.cell_hexes);
+            assert_eq!(buf.geometries, expected.geometries);
+            assert_eq!(buf.min_values, expected.min_values);
+            assert_eq!(buf.max_values, expected.max_values);
+            assert_eq!(buf.sum_values, expected.sum_values);
+            assert_eq!(buf.avg_values, expected.avg_values);
+            assert_eq!(buf.pixel_counts, expected.pixel_counts);
+            assert_eq!(buf.lats, expected.lats);
+            assert_eq!(buf.lngs, expected.lngs);
+        }
+    }
+}

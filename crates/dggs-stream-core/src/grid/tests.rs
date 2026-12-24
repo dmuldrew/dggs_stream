@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+fn a5_near_pole_flags_only_the_guard_band() {
+    // Exactly at the poles: always inside the guard band.
+    assert!(a5_near_pole(90.0));
+    assert!(a5_near_pole(-90.0));
+    // Just inside the 1e-3 degree guard band (89.999 is exactly the threshold).
+    assert!(a5_near_pole(89.9991));
+    assert!(a5_near_pole(-89.9991));
+    // Just outside the guard band.
+    assert!(!a5_near_pole(89.9989));
+    assert!(!a5_near_pole(-89.9989));
+    // Equator and mid-latitudes are never flagged.
+    assert!(!a5_near_pole(0.0));
+    assert!(!a5_near_pole(45.0));
+    assert!(!a5_near_pole(-45.0));
+}
+
+/// `GridKind::H3::interior_pole` must identify exactly one cell as holding the north pole
+/// (`Some(true)`) and exactly one as holding the south pole (`Some(false)`) at every resolution,
+/// and must report `None` for every other cell. The row-group writer relies on this to decide
+/// whether to emit a full-globe bounding box; a misidentified or missed pole cell would corrupt
+/// the bounds of an entire row group.
+#[test]
+fn h3_interior_pole_distinguishes_pole_cells_from_neighbors_at_every_resolution() {
+    use h3o::{LatLng, Resolution};
+
+    for res in 0u8..=15 {
+        let r = Resolution::try_from(res).unwrap();
+        // Index the pole directly to get the canonical cell IDs (guaranteed valid).
+        let north = u64::from(LatLng::new(90.0, 0.0).unwrap().to_cell(r));
+        let south = u64::from(LatLng::new(-90.0, 0.0).unwrap().to_cell(r));
+
+        // The two poles must be distinct cells (except they are, always distinct).
+        assert_ne!(north, south, "res {res}: north and south pole cells differ");
+
+        // Each is recognized as its respective pole.
+        assert_eq!(
+            GridKind::H3.interior_pole(north),
+            Some(true),
+            "res {res}: north pole"
+        );
+        assert_eq!(
+            GridKind::H3.interior_pole(south),
+            Some(false),
+            "res {res}: south pole"
+        );
+
+        for pole in [north, south] {
+            let center = CellIndex::try_from(pole).unwrap();
+            for neighbor in center.grid_disk::<Vec<_>>(1) {
+                if neighbor != center {
+                    assert_eq!(
+                        GridKind::H3.interior_pole(neighbor.into()),
+                        None,
+                        "res {res}: neighbor {neighbor}"
+                    );
+                }
+            }
+        }
+
+        // Also sample cells away from the poles.
+        for (lat, lon) in [
+            (0.0, 0.0),
+            (45.0, 120.0),
+            (-45.0, -120.0),
+            (10.0, -160.0),
+            (-30.0, 179.0),
+            (30.0, -179.0),
+        ] {
+            let cell = GridKind::H3
+                .cell_at(lat, lon, res)
+                .expect("valid H3 sample");
+            assert_eq!(
+                GridKind::H3.interior_pole(cell),
+                None,
+                "res {res}: cell {cell:x} at ({lat}, {lon}) is not a pole cell"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_grid_kind_basics() {
     assert_eq!(GridKind::parse("h3"), Some(GridKind::H3));
     assert_eq!(GridKind::parse("A5"), Some(GridKind::A5));

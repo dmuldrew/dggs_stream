@@ -677,6 +677,7 @@ fn remove_cut_vertices(ring: &[Coord<f64>]) -> LineString<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use geo::Validation;
 
     fn brute_force(multi: &MultiPolygon<f64>) -> (bool, FxHashSet<(usize, usize)>) {
         let segments: Vec<_> = multi
@@ -762,5 +763,432 @@ mod tests {
             }
         }
         assert!(valid_with_contacts > 100 && invalid > 100);
+    }
+
+    /// A part with counterclockwise exterior, already shifted next to x = 180.
+    fn part(exterior: &[(f64, f64)]) -> AlignedPart {
+        let polygon = Polygon::new(LineString::from(exterior.to_vec()), vec![]);
+        let rect = polygon.bounding_rect().unwrap();
+        AlignedPart {
+            polygon,
+            bounds: [rect.min().x, rect.min().y, rect.max().x, rect.max().y],
+        }
+    }
+
+    fn rectangle(west: f64, south: f64, east: f64, north: f64) -> AlignedPart {
+        part(&[(west, south), (east, south), (east, north), (west, north)])
+    }
+
+    /// The vertices of a closed ring, sorted because the start vertex can vary.
+    fn sorted_vertices(ring: &LineString<f64>) -> Vec<(f64, f64)> {
+        assert!(ring.is_closed());
+        let mut vertices: Vec<_> = ring.0[1..].iter().map(|c| (c.x, c.y)).collect();
+        vertices.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        vertices
+    }
+
+    // `rejoin_antimeridian` falls back to `union_parts` when `join_seam_edges`
+    // returns `None`, so only direct calls show that the fast path succeeds.
+    #[test]
+    fn join_seam_edges_rejoins_a_split_rectangle() {
+        let parts = [
+            rectangle(175.0, 10.0, 180.0, 15.0),
+            rectangle(180.0, 10.0, 185.0, 15.0),
+        ];
+        let joined = join_seam_edges(&parts).expect("should rejoin split rectangle");
+        assert_eq!(joined.len(), 1);
+        assert!(joined[0].is_valid());
+        assert_eq!(joined[0].unsigned_area(), 50.0);
+        assert!(joined[0].interiors().is_empty());
+        // The collinear vertices on the cut are gone.
+        assert_eq!(
+            sorted_vertices(joined[0].exterior()),
+            [(175.0, 10.0), (175.0, 15.0), (185.0, 10.0), (185.0, 15.0)]
+        );
+    }
+
+    #[test]
+    fn join_seam_edges_rejoins_notches_into_a_hole() {
+        let west = part(&[
+            (170.0, 0.0),
+            (180.0, 0.0),
+            (180.0, 10.0),
+            (175.0, 10.0),
+            (175.0, 15.0),
+            (180.0, 15.0),
+            (180.0, 25.0),
+            (170.0, 25.0),
+        ]);
+        let east = part(&[
+            (180.0, 0.0),
+            (190.0, 0.0),
+            (190.0, 25.0),
+            (180.0, 25.0),
+            (180.0, 15.0),
+            (185.0, 15.0),
+            (185.0, 10.0),
+            (180.0, 10.0),
+        ]);
+        let joined = join_seam_edges(&[west, east]).expect("should rejoin notched parts");
+        assert_eq!(joined.len(), 1);
+        assert!(joined[0].is_valid());
+        assert_eq!(joined[0].unsigned_area(), 450.0);
+        assert_eq!(
+            sorted_vertices(joined[0].exterior()),
+            [(170.0, 0.0), (170.0, 25.0), (190.0, 0.0), (190.0, 25.0)]
+        );
+        assert_eq!(joined[0].interiors().len(), 1);
+        assert_eq!(
+            sorted_vertices(&joined[0].interiors()[0]),
+            [(175.0, 10.0), (175.0, 15.0), (185.0, 10.0), (185.0, 15.0)]
+        );
+    }
+
+    #[test]
+    fn join_seam_edges_rejects_a_shared_vertex_off_the_seam() {
+        // Both triangles have an edge starting at (175, 10).
+        let parts = [
+            part(&[(175.0, 10.0), (180.0, 10.0), (175.0, 15.0)]),
+            part(&[(175.0, 10.0), (176.0, 10.0), (175.0, 15.0)]),
+        ];
+        assert!(join_seam_edges(&parts).is_none());
+    }
+
+    #[test]
+    fn join_seam_edges_rejects_overlapping_parts_on_one_side() {
+        // Staggered latitudes keep every vertex distinct, so the duplicate
+        // vertex check passes and the seam winding reaches 2 at latitude 11.
+        let parts = [
+            rectangle(175.0, 10.0, 180.0, 15.0),
+            rectangle(174.0, 11.0, 180.0, 16.0),
+            rectangle(173.0, 12.0, 180.0, 17.0),
+        ];
+        assert!(join_seam_edges(&parts).is_none());
+    }
+
+    #[test]
+    fn rejoin_antimeridian_reports_source_bounds_for_each_group() {
+        // Two split rectangles at separate latitudes around an inland polygon.
+        let inland = rectangle(0.0, 0.0, 5.0, 5.0).polygon;
+        let mut multi = MultiPolygon::new(vec![
+            rectangle(175.0, 10.0, 180.0, 15.0).polygon,
+            inland.clone(),
+            rectangle(-180.0, 10.0, -175.0, 15.0).polygon,
+            rectangle(170.0, 30.0, 180.0, 35.0).polygon,
+            rectangle(-180.0, 30.0, -170.0, 35.0).polygon,
+        ]);
+        let seam = rejoin_antimeridian(&mut multi).expect("split rectangles should be rejoined");
+
+        // Polygons away from the seam come first and have no source bounds.
+        assert_eq!(multi.0.len(), 3);
+        assert_eq!(multi.0[0], inland);
+        assert!(seam.source_bounds_for(0).is_none());
+
+        // Eastern parts are shifted by +360 to sit next to the western ones.
+        assert_eq!(
+            sorted_vertices(multi.0[1].exterior()),
+            [(175.0, 10.0), (175.0, 15.0), (185.0, 10.0), (185.0, 15.0)]
+        );
+        assert_eq!(
+            seam.source_bounds_for(1).unwrap(),
+            [[175.0, 10.0, 180.0, 15.0], [180.0, 10.0, 185.0, 15.0]]
+        );
+        assert_eq!(
+            sorted_vertices(multi.0[2].exterior()),
+            [(170.0, 30.0), (170.0, 35.0), (190.0, 30.0), (190.0, 35.0)]
+        );
+        assert_eq!(
+            seam.source_bounds_for(2).unwrap(),
+            [[170.0, 30.0, 180.0, 35.0], [180.0, 30.0, 190.0, 35.0]]
+        );
+        assert!(seam.source_bounds_for(3).is_none());
+    }
+
+    #[test]
+    fn rejoin_antimeridian_leaves_unconnected_parts_untouched() {
+        let inland = [
+            rectangle(10.0, 10.0, 20.0, 20.0),
+            rectangle(30.0, 10.0, 40.0, 20.0),
+        ];
+        // Both sides reach the seam, but at latitudes that do not overlap.
+        let disjoint = [
+            rectangle(175.0, 10.0, 180.0, 15.0),
+            rectangle(-180.0, 20.0, -175.0, 25.0),
+        ];
+        for parts in [inland, disjoint] {
+            let original = MultiPolygon::new(parts.map(|part| part.polygon).to_vec());
+            let mut multi = original.clone();
+            assert!(rejoin_antimeridian(&mut multi).is_none());
+            assert_eq!(multi, original);
+        }
+    }
+
+    // ── antimeridian_side ──────────────────────────────────────────────────
+
+    /// A polygon whose exterior has an edge exactly at x = 180 returns the seam.
+    #[test]
+    fn antimeridian_side_detects_positive_seam() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(180.0));
+    }
+
+    /// A polygon whose exterior has an edge exactly at x = -180 returns the seam.
+    #[test]
+    fn antimeridian_side_detects_negative_seam() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: -180.0, y: 10.0 },
+                Coord { x: -175.0, y: 10.0 },
+                Coord { x: -175.0, y: 20.0 },
+                Coord { x: -180.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(-180.0));
+    }
+
+    /// A polygon with no edge on the antimeridian returns None.
+    #[test]
+    fn antimeridian_side_returns_none_for_interior_polygon() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 10.0, y: 10.0 },
+                Coord { x: 20.0, y: 10.0 },
+                Coord { x: 20.0, y: 20.0 },
+                Coord { x: 10.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon with a vertex on the antimeridian but no full vertical edge
+    /// should return None (the edge must be vertical, i.e., start.x == end.x).
+    #[test]
+    fn antimeridian_side_requires_full_vertical_edge() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 15.0 },
+                Coord { x: 175.0, y: 20.0 },
+                Coord { x: 170.0, y: 15.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon with a hole that extends to the opposite side of the cut is rejected.
+    #[test]
+    fn antimeridian_side_rejects_hole_on_opposite_side() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 10.0 },
+                Coord { x: 180.0, y: 10.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![LineString::new(vec![
+                Coord { x: -180.0, y: 12.0 },
+                Coord { x: -175.0, y: 12.0 },
+                Coord { x: -175.0, y: 18.0 },
+                Coord { x: -180.0, y: 18.0 },
+            ])],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    /// A polygon entirely within valid latitude bounds passes validation.
+    #[test]
+    fn antimeridian_side_accepts_valid_range() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 0.0, y: 0.0 },
+                Coord { x: 180.0, y: 0.0 },
+                Coord { x: 180.0, y: 90.0 },
+                Coord { x: 0.0, y: 90.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), Some(180.0));
+    }
+
+    /// A polygon with a vertex outside [-90, 90] latitude is rejected.
+    #[test]
+    fn antimeridian_side_rejects_out_of_range_latitude() {
+        let poly = Polygon::new(
+            LineString::new(vec![
+                Coord { x: 175.0, y: 91.0 },
+                Coord { x: 180.0, y: 91.0 },
+                Coord { x: 180.0, y: 20.0 },
+                Coord { x: 175.0, y: 20.0 },
+            ]),
+            vec![],
+        );
+        assert_eq!(antimeridian_side(&poly), None);
+    }
+
+    // ── group_seam_edges ───────────────────────────────────────────────────
+
+    /// Two edges from different polygons that overlap in latitude are merged.
+    #[test]
+    fn group_seam_edges_merges_overlapping_intervals() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 25.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        // Both polygons should be in the same parent group after merging.
+        assert_eq!(parents[0], parents[1], "overlapping intervals should merge");
+    }
+
+    /// Two edges that only touch at a single point are NOT merged.
+    #[test]
+    fn group_seam_edges_does_not_merge_point_touch() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        assert_eq!(parents[0], 0);
+        assert_eq!(parents[1], 1);
+    }
+
+    /// Disjoint intervals remain in separate groups.
+    #[test]
+    fn group_seam_edges_keeps_disjoint_intervals_apart() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 1,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 2);
+        assert_eq!(parents[0], 0);
+        assert_eq!(parents[1], 1);
+    }
+
+    /// Transitive merging: A overlaps B, B overlaps C, so all three merge.
+    #[test]
+    fn group_seam_edges_transitive_merge() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 20.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 30.0,
+                polygon: 1,
+            },
+            SeamEdge {
+                south: 25.0,
+                north: 40.0,
+                polygon: 2,
+            },
+        ];
+        let parents = group_seam_edges(&mut edges, 3);
+        assert_eq!(parents[0], parents[1], "A-B overlap should merge");
+        assert_eq!(parents[1], parents[2], "B-C overlap should merge");
+    }
+
+    /// Polygons 1 and 2 are far apart, but polygon 0 has a seam edge along each.
+    #[test]
+    fn group_seam_edges_connects_groups_through_a_polygon_with_two_edges() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
+                polygon: 1,
+            },
+            SeamEdge {
+                south: 12.0,
+                north: 17.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 30.0,
+                north: 35.0,
+                polygon: 2,
+            },
+            SeamEdge {
+                south: 32.0,
+                north: 37.0,
+                polygon: 0,
+            },
+        ];
+        assert_eq!(group_seam_edges(&mut edges, 3), [0, 0, 0]);
+    }
+
+    /// The third edge overlaps only the first, not the shorter one in between.
+    #[test]
+    fn group_seam_edges_compares_with_the_edge_reaching_farthest_north() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 10.0,
+                north: 40.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 15.0,
+                north: 20.0,
+                polygon: 1,
+            },
+            SeamEdge {
+                south: 25.0,
+                north: 30.0,
+                polygon: 2,
+            },
+        ];
+        assert_eq!(group_seam_edges(&mut edges, 3), [0, 0, 0]);
+    }
+
+    /// Edges arrive in polygon order, so a northern one can come first.
+    #[test]
+    fn group_seam_edges_sorts_its_input() {
+        let mut edges = vec![
+            SeamEdge {
+                south: 20.0,
+                north: 30.0,
+                polygon: 0,
+            },
+            SeamEdge {
+                south: 10.0,
+                north: 15.0,
+                polygon: 1,
+            },
+        ];
+        assert_eq!(group_seam_edges(&mut edges, 2), [0, 1]);
     }
 }

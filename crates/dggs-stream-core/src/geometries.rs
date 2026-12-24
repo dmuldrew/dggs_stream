@@ -1353,4 +1353,54 @@ mod tests {
         .unwrap()
         .is_empty());
     }
+
+    #[test]
+    fn split_onto_clip_edge_pushes_midpoints_in_order_and_stops_on_straight_edges() {
+        // A chord spanning widely different latitudes bends: the sin-lat midpoint
+        // diverges from the linear midpoint, so it is subdivided. Pushed mids must
+        // lie on the chord (between the endpoint bounds) in increasing-longitude order.
+        let a = Coord { x: 0.0, y: 80.0 };
+        let b = Coord { x: 10.0, y: 40.0 };
+        let mut out = Vec::new();
+        split_onto_clip_edge(a, b, 1e-9, 0, &mut out);
+        assert!(!out.is_empty(), "bent edge should be subdivided");
+        for p in &out {
+            assert!(
+                p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x),
+                "midpoint off chord in lon: {:?}",
+                p
+            );
+            assert!(
+                p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y),
+                "midpoint off chord in lat: {:?}",
+                p
+            );
+        }
+        // Mids appear in order of increasing longitude along the chain.
+        for w in out.windows(2) {
+            assert!(
+                w[0].x <= w[1].x,
+                "mids not in order: {:?} -> {:?}",
+                w[0],
+                w[1]
+            );
+        }
+
+        // A perfectly straight edge (equal lats, small bend) adds nothing.
+        let flat_a = Coord { x: 0.0, y: 10.0 };
+        let flat_b = Coord { x: 5.0, y: 10.0 };
+        let mut flat = Vec::new();
+        split_onto_clip_edge(flat_a, flat_b, 1e-6, 0, &mut flat);
+        assert!(flat.is_empty(), "straight edge should not subdivide");
+
+        // A NaN latitude makes the bend NaN, which must stop the splitting at once.
+        // Start near the depth bound, so a missing check fails instead of running away.
+        let nan = Coord {
+            x: 0.0,
+            y: f64::NAN,
+        };
+        let mut with_nan = Vec::new();
+        split_onto_clip_edge(nan, flat_b, 1e-6, 38, &mut with_nan);
+        assert!(with_nan.is_empty(), "NaN endpoint must not push points");
+    }
 }

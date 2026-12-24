@@ -834,4 +834,30 @@ mod wkt_tests {
         assert!((-123.0..-121.0).contains(&lon), "lon {lon}");
         assert!((37.0..38.5).contains(&lat), "lat {lat}");
     }
+
+    #[test]
+    fn extract_top_level_epsg_ignores_deeper_nested_authority() {
+        // The spheroid (7019), datum (6269) and GEOGCS (4269) codes are all nested. The
+        // last match wins, so the projection's own code comes first here: a nested code
+        // that wrongly matched would replace it.
+        let geogcs = r#"GEOGCS["NAD83",DATUM["NAD83",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],AUTHORITY["EPSG","4269"]]"#;
+        let own_code = format!(r#"PROJCS["zone 3",AUTHORITY["EPSG","2227"],{geogcs}]"#);
+        assert_eq!(extract_top_level_epsg(&own_code), Some(2227));
+        // Without a code of its own, the projection must not take a nested one.
+        let nested_only = format!(r#"PROJCS["zone 3",{geogcs}]"#);
+        assert_eq!(extract_top_level_epsg(&nested_only), None);
+    }
+
+    #[test]
+    fn extract_top_level_epsg_rejects_non_epsg_and_bad_codes() {
+        // Non-EPSG authority (e.g. ESRS) must yield None even if well-formed.
+        let esri = r#"PROJCS["x",AUTHORITY["ESRI",12345]]"#;
+        assert_eq!(extract_top_level_epsg(esri), None);
+        // Zero / negative codes are filtered out by parse_epsg_args (> 0 check).
+        let zero = r#"PROJCS["x",AUTHORITY["EPSG","0"]]"#;
+        assert_eq!(extract_top_level_epsg(zero), None);
+        // No bracketed authority at all -> None.
+        let bare = r#"PROJCS["plain name",PARAMETER["a",1]]"#;
+        assert_eq!(extract_top_level_epsg(bare), None);
+    }
 }

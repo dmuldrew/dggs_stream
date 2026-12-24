@@ -1652,6 +1652,108 @@ mod tests {
     use crate::aggregator::categorical::CategoricalAccumulator;
 
     #[test]
+    fn optional_f64_column_validity_bitmap() {
+        // No None values: validity must be None (no bitmap).
+        let col = optional_f64_column(vec![Some(1.0), Some(2.0), Some(3.0)].into_iter());
+        match &col {
+            ColumnArray::Float64 { values, validity } => {
+                assert_eq!(values, &[1.0, 2.0, 3.0]);
+                assert!(
+                    validity.is_none(),
+                    "no None values means no validity bitmap"
+                );
+            }
+            _ => panic!("expected Float64 column"),
+        }
+
+        // First value is None: validity must start with false, not true.
+        let col = optional_f64_column(vec![None, Some(1.0), Some(2.0)].into_iter());
+        match &col {
+            ColumnArray::Float64 { values, validity } => {
+                assert_eq!(values, &[0.0, 1.0, 2.0]);
+                assert_eq!(validity.as_deref(), Some(&[false, true, true][..]));
+            }
+            _ => panic!("expected Float64 column"),
+        }
+
+        // Last value is None: validity ends with false.
+        let col = optional_f64_column(vec![Some(1.0), Some(2.0), None].into_iter());
+        match &col {
+            ColumnArray::Float64 { values, validity } => {
+                assert_eq!(values, &[1.0, 2.0, 0.0]);
+                assert_eq!(validity.as_deref(), Some(&[true, true, false][..]));
+            }
+            _ => panic!("expected Float64 column"),
+        }
+
+        // Single None value: validity = [false], values = [0.0].
+        let col = optional_f64_column(vec![None].into_iter());
+        match &col {
+            ColumnArray::Float64 { values, validity } => {
+                assert_eq!(values, &[0.0]);
+                assert_eq!(validity.as_deref(), Some(&[false][..]));
+            }
+            _ => panic!("expected Float64 column"),
+        }
+
+        // All None: every position invalid.
+        let col = optional_f64_column(vec![None, None, None].into_iter());
+        match &col {
+            ColumnArray::Float64 { values, validity } => {
+                assert_eq!(values, &[0.0, 0.0, 0.0]);
+                assert_eq!(validity.as_deref(), Some(&[false, false, false][..]));
+            }
+            _ => panic!("expected Float64 column"),
+        }
+    }
+
+    #[test]
+    fn optional_i64_column_validity_bitmap() {
+        // No None values: validity must be None (no bitmap).
+        let col = optional_i64_column(vec![Some(1), Some(2), Some(3)].into_iter());
+        match &col {
+            ColumnArray::Int64 { values, validity } => {
+                assert_eq!(values, &[1, 2, 3]);
+                assert!(
+                    validity.is_none(),
+                    "no None values means no validity bitmap"
+                );
+            }
+            _ => panic!("expected Int64 column"),
+        }
+
+        // First value is None: validity must start with false.
+        let col = optional_i64_column(vec![None, Some(1), Some(2)].into_iter());
+        match &col {
+            ColumnArray::Int64 { values, validity } => {
+                assert_eq!(values, &[0, 1, 2]);
+                assert_eq!(validity.as_deref(), Some(&[false, true, true][..]));
+            }
+            _ => panic!("expected Int64 column"),
+        }
+
+        // Mixed: None in the middle.
+        let col = optional_i64_column(vec![Some(1), None, Some(3)].into_iter());
+        match &col {
+            ColumnArray::Int64 { values, validity } => {
+                assert_eq!(values, &[1, 0, 3]);
+                assert_eq!(validity.as_deref(), Some(&[true, false, true][..]));
+            }
+            _ => panic!("expected Int64 column"),
+        }
+
+        // Empty input: no values, no validity.
+        let col = optional_i64_column(Vec::<Option<i64>>::new().into_iter());
+        match &col {
+            ColumnArray::Int64 { values, validity } => {
+                assert!(values.is_empty());
+                assert!(validity.is_none());
+            }
+            _ => panic!("expected Int64 column"),
+        }
+    }
+
+    #[test]
     // Under Miri this takes ~30 minutes and trips crossbeam-epoch's Stacked Borrows issue in
     // rayon; the unsafe byte views it reaches are covered by the serial IPC tests.
     #[cfg_attr(miri, ignore)]

@@ -1000,6 +1000,33 @@ mod tests {
     }
 
     #[test]
+    fn test_u64_to_category_vs_to_category_exact_diverges_above_2pow53() {
+        // Values exactly representable in f64: both paths agree.
+        assert_eq!(u64::to_category(0), Some(0));
+        assert_eq!(u64::to_category(1), Some(1));
+        assert_eq!(u64::to_category(1 << 53), Some(1 << 53));
+        assert_eq!(u64::to_category_exact(1 << 53), Some(1 << 53));
+
+        // Above 2^53: to_category rounds through f64 (nearest representable),
+        // while to_category_exact keeps the full integer (saturating at i64::MAX).
+        let v = 1u64 << 53;
+        // 2^53 + 1 is not representable in f64; it rounds to 2^53.
+        assert_eq!(u64::to_category(v + 1), Some(1 << 53));
+        // to_category_exact preserves the exact value (it fits in i64).
+        assert_eq!(u64::to_category_exact(v + 1), Some((v + 1) as i64));
+
+        // A large u64 that exceeds i64::MAX: to_category saturates at i64::MAX,
+        // to_category_exact also saturates at i64::MAX.
+        let big = i64::MAX as u64 + 1; // i64::MAX + 1 as u64
+        assert_eq!(u64::to_category(big), Some(i64::MAX));
+        assert_eq!(u64::to_category_exact(big), Some(i64::MAX));
+
+        // Negative-safe: small values stay exact through both paths.
+        assert_eq!(u64::to_category(42), Some(42));
+        assert_eq!(u64::to_category_exact(42), Some(42));
+    }
+
+    #[test]
     fn test_categorical_histogram_json_formatting() {
         let mut acc = CategoricalAccumulator::new();
         acc.update_weighted(3, 25.0);
@@ -1016,5 +1043,141 @@ mod tests {
         let json_heap = acc.histogram_json();
         assert!(json_heap.starts_with(r#"{"1":"#));
         assert!(json_heap.ends_with('}'));
+    }
+
+    /// `single_class` returns the sole class only when the cell holds samples of exactly one
+    /// class; `None` for an empty accumulator or for any multi-class distribution.
+    #[test]
+    fn single_class_returns_only_the_unique_class() {
+        // Empty accumulator: no samples, so no single class.
+        let empty = CategoricalAccumulator::new();
+        assert_eq!(empty.single_class(), None);
+
+        // Single class, inline tier.
+        let mut inline = CategoricalAccumulator::new();
+        inline.update_weighted(7, 3.0);
+        assert_eq!(inline.single_class(), Some(7));
+
+        // Two distinct classes (still inline): not a single class.
+        let mut two = CategoricalAccumulator::new();
+        two.update_weighted(1, 1.0);
+        two.update_weighted(2, 2.0);
+        assert_eq!(two.single_class(), None);
+
+        // A map-backed multi-class accumulator reports None. (A truly single-class accumulator
+        // always stays inline, since spillover only happens past INLINE_CAPACITY distinct
+        // classes, so the list/map tiers are unreachable for a single class.)
+        let mut map = CategoricalAccumulator::new();
+        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
+            map.update_weighted(c, 1.0);
+        }
+        assert!(matches!(map.overflow.as_deref(), Some(Overflow::Map(_))));
+        assert_eq!(map.single_class(), None, "multi-class map must be None");
+    }
+
+    /// Merging a map-backed accumulator into an inline one must promote the target through
+    /// list -> map while preserving every class count and total.
+    #[test]
+    fn merge_map_into_inline_promotes_and_preserves_counts() {
+        let mut target = CategoricalAccumulator::new();
+        // A small inline accumulator with overlapping and distinct classes.
+        target.update_weighted(1, 3.0);
+        target.update_weighted(2, 4.0);
+        assert!(target.is_inline());
+
+        // A map-backed source with many distinct classes plus overlap with the target.
+        let mut source = CategoricalAccumulator::new();
+        for c in 0..(INLINE_CAPACITY + LIST_CAPACITY + 5) as i64 {
+            source.update_weighted(c, 1.0);
+        }
+        // Overlapping classes: 1 already has 3.0 in target; add 2.0 here.
+        source.update_weighted(1, 2.0);
+        source.update_weighted(2, 1.0);
+        assert!(matches!(source.overflow.as_deref(), Some(Overflow::Map(_))));
+
+        let source_total = source.total_count;
+        let target_total = target.total_count;
+
+        target.merge(&source);
+
+        // Totals are additive.
+        assert_eq!(target.total_count, target_total + source_total);
+        // The target must now be map-backed (it holds far more than LIST_CAPACITY classes).
+        assert!(matches!(target.overflow.as_deref(), Some(Overflow::Map(_))));
+        // Overlapping classes are summed across both accumulators. Class 1 appears in the
+        // source's 0..69 loop (1.0) plus an extra 2.0; class 2 similarly (1.0 + 1.0).
+        assert_eq!(target.get_class_count(1), 3.0 + 1.0 + 2.0);
+        assert_eq!(target.get_class_count(2), 4.0 + 1.0 + 1.0);
+        // A class only present in the source is carried over at its source count.
+        let last_class = (INLINE_CAPACITY + LIST_CAPACITY + 4) as i64;
+        assert_eq!(target.get_class_count(last_class), 1.0);
+        // Unique class count reflects the union of both sets.
+        assert_eq!(target.unique_classes(), INLINE_CAPACITY + LIST_CAPACITY + 5);
+    }
+
+    #[test]
+    fn majority_breaks_ties_to_lowest_category_id_across_tiers() {
+        for classes in [2, INLINE_CAPACITY + 1, LIST_CAPACITY + 1] {
+            let mut acc = CategoricalAccumulator::new();
+            // Insert the higher of the tied IDs first, then force the desired storage tier.
+            acc.update_weighted(2, 2.0);
+            acc.update_weighted(1, 2.0);
+            for class in 3..=classes {
+                acc.update_weighted(class as i64, 1.0);
+            }
+            match acc.overflow.as_deref() {
+                None => assert_eq!(classes, 2),
+                Some(Overflow::List(_)) => assert_eq!(classes, INLINE_CAPACITY + 1),
+                Some(Overflow::Map(_)) => assert_eq!(classes, LIST_CAPACITY + 1),
+            }
+            assert_eq!(
+                acc.majority(),
+                (1, 2.0, 2.0 / (classes + 2) as f64),
+                "{classes} classes"
+            );
+        }
+    }
+
+    /// `histogram_json_into` must emit a well-formed histogram for the edge cases the
+    /// formatting path is most likely to break on: an empty accumulator, a single dominant
+    /// class whose fraction rounds up to exactly 1.0, fractions that round at the 4th decimal,
+    /// and negative class IDs in the JSON keys.
+    #[test]
+    fn histogram_json_into_handles_empty_single_class_and_edge_fractions() {
+        // Empty accumulator serializes to exactly "{}" with no trailing content.
+        let empty = CategoricalAccumulator::new();
+        let mut s = String::new();
+        empty.histogram_json_into(&mut s);
+        assert_eq!(
+            s, r"{}",
+            "empty accumulator must serialize to an empty JSON object"
+        );
+
+        // A single class holds 100% of the count; its fraction must format as "1.0000",
+        // not "0.9999" (the quantization `(frac * 10000.0 + 0.5) as u32` must round up
+        // when frac is exactly 1.0).
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(7, 100.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"7": 1.0000}"#);
+
+        // Fraction quantization at the 4th decimal: 1/3 and 2/3 must round to 0.3333 and
+        // 0.6667 respectively (the classic 1/3 * 10000 = 3333.33... -> 3333, 2/3 * 10000
+        // = 6666.66... -> 6667 after +0.5 rounding).
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(1, 1.0);
+        acc.update_weighted(2, 2.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"1": 0.3333, "2": 0.6667}"#);
+
+        // Negative class IDs must serialize with a leading '-' in the JSON key.
+        let mut acc = CategoricalAccumulator::new();
+        acc.update_weighted(-5, 1.0);
+        acc.update_weighted(3, 1.0);
+        s.clear();
+        acc.histogram_json_into(&mut s);
+        assert_eq!(s, r#"{"-5": 0.5000, "3": 0.5000}"#);
     }
 }
