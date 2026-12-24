@@ -72,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Failed remote Zarr chunks are errors.** A chunk or metadata request that failed, for example
+  with HTTP 403 or 503, was read as missing data when its URL contained "404". Only an HTTP 404
+  response now means that an object is missing.
+- **Infinite values in `plain_windowed_points`.** The Spark helper now skips infinite values, as
+  `points_to_cells` does, instead of returning an infinite `sum`, `mean`, `min` or `max`.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;

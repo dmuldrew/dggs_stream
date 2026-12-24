@@ -224,6 +224,7 @@ pub use auth::AUTH_HOSTS_ENV;
 pub use cache::ByteCache;
 pub use reader::{HttpRangeReader, ReadOverlay};
 pub use source::{RemoteHttpSource, RemoteSourceFactory};
+pub(crate) use transport::is_not_found;
 pub use transport::{HttpTransport, ProbeResult, RemoteTransport};
 
 #[cfg(test)]

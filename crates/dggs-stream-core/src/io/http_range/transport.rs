@@ -26,6 +26,15 @@ const REQUEST_HEAD_RESERVE_BYTES: usize = 1024;
 /// Redirects followed per request, as ureq 2 did by default.
 const MAX_REDIRECTS: usize = 5;
 
+/// Start of the error for an object the server says does not exist (HTTP 404).
+const NOT_FOUND_PREFIX: &str = "Remote raster not found (HTTP 404): ";
+
+/// Whether `err` reports HTTP 404. Tests the start of the message only: every
+/// transport error also quotes the URL, which may itself contain "404".
+pub(crate) fn is_not_found(err: &DggsStreamError) -> bool {
+    matches!(err, DggsStreamError::InvalidParameter(msg) if msg.starts_with(NOT_FOUND_PREFIX))
+}
+
 /// An HTTP response as returned by the agent; status codes are not turned
 /// into errors (`http_status_as_error(false)`), so `Retry-After` stays readable.
 pub(super) type HttpResponse = ureq::http::Response<ureq::Body>;
@@ -536,7 +545,7 @@ impl HttpTransport {
                                 .into(),
                         ),
                         404 => DggsStreamError::InvalidParameter(format!(
-                            "Remote raster not found (HTTP 404): {}",
+                            "{NOT_FOUND_PREFIX}{}",
                             self.url
                         )),
                         status => {

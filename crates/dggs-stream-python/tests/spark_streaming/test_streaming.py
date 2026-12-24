@@ -170,6 +170,20 @@ def test_plain_windowed_points_batch_and_stream_match_reference(spark, tmp_path)
             assert got_stream[k][stat] == pytest.approx(val, rel=1e-9, abs=1e-9)
 
 
+def test_plain_windowed_points_skips_non_finite_values(spark):
+    values = [1.0, float("inf"), 3.0, float("-inf"), float("nan"), None]
+    rows = [{"ts": _T0 + i, "lon": 2.35, "lat": 48.85, "speed": v, "acc": 15.0} for i, v in enumerate(values)]
+    # A cell with only non-finite values has nothing to report.
+    rows += [{"ts": _T0, "lon": 2.45, "lat": 48.85, "speed": v, "acc": 15.0} for v in (float("inf"), float("nan"))]
+    cols = ("count", "sum", "mean", "min", "max")
+    ref = dggs_stream.points_to_cells(_arrow_from_rows(rows), [9], value="speed", time="ts", window=60_000)
+    want = _ref_by_key(ref, cols)
+    assert [tuple(stats[c] for c in cols) for stats in want.values()] == [(2.0, 4.0, 2.0, 1.0, 3.0)]
+
+    df = spark.createDataFrame([(r["ts"], r["lon"], r["lat"], r["speed"], r["acc"]) for r in rows], _PING_DDL)
+    assert _rows_by_key(spark_dggs.plain_windowed_points(df, resolution=9).collect(), cols) == want
+
+
 def test_points_to_partials_and_merge_windowed_partials_match_reference(spark, tmp_path):
     rows = _generate_pings(350, minutes=3.0, seed=23)
     ref = dggs_stream.points_to_cells(

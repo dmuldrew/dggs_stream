@@ -788,7 +788,8 @@ def plain_windowed_points(
         val_col = F.col(value).cast("double")
         # Keep null-value rows past the watermark/window operator so they still advance
         # event time, then count only non-null finite values and drop empty cells.
-        celled = celled.withColumn("_dggs_val", F.when(val_col.isNotNull() & ~F.isnan(val_col), val_col))
+        # Spark orders NaN above infinity, so this comparison rejects NaN, infinities and nulls.
+        celled = celled.withColumn("_dggs_val", F.when(F.abs(val_col) < F.lit(float("inf")), val_col))
         aggs = [
             F.count(F.col("_dggs_val")).cast("double").alias("count"),
             F.sum("_dggs_val").cast("double").alias("sum"),

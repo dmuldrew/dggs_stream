@@ -17,7 +17,7 @@ use super::decode_guard::{
     check_decoded_size, DECODED_CHUNK_SLACK_BYTES, DEFAULT_MAX_DECODED_CHUNK_BYTES,
 };
 use crate::error::{DggsStreamError, Result};
-use crate::io::http_range::{is_remote_url, normalize_url, RemoteHttpSource};
+use crate::io::http_range::{is_not_found, is_remote_url, normalize_url, RemoteHttpSource};
 
 /// Key-value store backing a Zarr hierarchy or Kerchunk virtual reference table.
 pub trait ZarrStore: Send + Sync {
@@ -295,14 +295,8 @@ impl HttpStore {
         self.sources.get_or_open(norm, || {
             Ok(match RemoteHttpSource::open(&url) {
                 Ok(src) => Some(Arc::new(src)),
-                Err(err) => {
-                    let msg = err.to_string();
-                    if msg.contains("404") || msg.contains("Not Found") {
-                        None
-                    } else {
-                        return Err(err);
-                    }
-                }
+                Err(err) if is_not_found(&err) => None,
+                Err(err) => return Err(err),
             })
         })
     }
@@ -316,14 +310,8 @@ fn read_remote_whole_optional(url: &str) -> Result<Option<Vec<u8>>> {
             })?;
             Ok(Some(src.read_exact_range(0, len)?))
         }
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains("404") || msg.contains("Not Found") {
-                Ok(None)
-            } else {
-                Err(err)
-            }
-        }
+        Err(err) if is_not_found(&err) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -1135,6 +1123,52 @@ mod tests {
         // Metadata documents are never treated as codec streams.
         assert!(guard_chunk(&limit, "temp/.zarray", &bomb).is_ok());
         assert!(guard_chunk(&limit, "zarr.json", &bomb).is_ok());
+    }
+
+    /// Serve every request with the status its path ends in (`/run404/403` answers 403).
+    fn serve_status_from_path() -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let head: Vec<String> = BufReader::new(&stream)
+                    .lines()
+                    .map_while(|line| line.ok().filter(|l| !l.is_empty()))
+                    .collect();
+                let status = head
+                    .first()
+                    .and_then(|line| line.split(' ').nth(1)?.rsplit('/').next())
+                    .unwrap_or("500");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn only_http_404_means_a_missing_remote_object() {
+        let base = serve_status_from_path();
+        // The URL of every request contains "404"; only the status may decide.
+        let store = HttpStore::open(&format!("{base}/run404")).unwrap();
+        assert!(store.get("t2m/404").unwrap().is_none());
+        assert!(store.size_key("t2m/404").unwrap().is_none());
+        for status in ["403", "503"] {
+            let err = store.get(&format!("t2m/{status}")).unwrap_err().to_string();
+            assert!(err.contains(&format!("HTTP {status}")), "{err}");
+        }
+
+        let manifest =
+            |status: &str| match KerchunkStore::open_url(&format!("{base}/run404/{status}")) {
+                Ok(_) => panic!("opened a manifest answered with {status}"),
+                Err(err) => err.to_string(),
+            };
+        assert!(manifest("404").contains("returned 404 Not Found"));
+        assert!(manifest("403").contains("HTTP 403"));
     }
 
     #[test]
