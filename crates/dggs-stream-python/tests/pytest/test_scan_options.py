@@ -361,6 +361,8 @@ def test_multiband_rejects_conflicting_or_missing_band(dggs_stream, two_band_tif
 
 
 def test_bands_a_vrt_leaves_out_are_refused(dggs_stream, two_band_tif, tmp_path):
+    import pyarrow as pa
+
     vrt = tmp_path / "one.vrt"
     vrt.write_text(
         '<VRTDataset><VRTRasterBand band="1"><SimpleSource>'
@@ -369,7 +371,7 @@ def test_bands_a_vrt_leaves_out_are_refused(dggs_stream, two_band_tif, tmp_path)
     )
 
     def scan(path, **options):
-        return frame(dggs_stream.RasterArrowStream(path, RES, **options))
+        return frame(pa.table(dggs_stream.RasterArrowStream(path, RES, **options)))
 
     assert_frames_close(scan(vrt), scan(two_band_tif))
     for options in [
