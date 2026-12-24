@@ -8,7 +8,7 @@
 //! select the closest size on the requested side, including equality. An offset asks for a rank:
 //! `auto+N` is the N-th resolution whose cells are smaller than a pixel and `auto-N` the
 //! N-th whose cells are at least a pixel, counting from the one closest to the pixel
-//! (see [`directional_resolution`](crate::resolution::directional_resolution)).
+//! (see [`directional_resolution`]).
 
 use std::path::PathBuf;
 

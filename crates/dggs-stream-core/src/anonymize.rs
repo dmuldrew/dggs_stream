@@ -1,13 +1,13 @@
 //! Adaptive-resolution k-anonymity rollups over DGGS cells.
 //!
 //! Instead of dropping every sparse cell below `k` or coarsening an entire map to one low
-//! resolution, [`rollup_k_anonymous_stream`](crate::anonymize::rollup_k_anonymous_stream)
+//! resolution, [`rollup_k_anonymous_stream`]
 //! tracks distinct entities per cell with a compact monoid
-//! ([`CappedEntitySet`](crate::anonymize::CappedEntitySet)) and iteratively rolls sparse cells
-//! up to their immediate DGGS parents ([`GridKind::immediate_parent`](crate::grid::GridKind::immediate_parent))
+//! ([`CappedEntitySet`]) and iteratively rolls sparse cells
+//! up to their immediate DGGS parents ([`GridKind::immediate_parent`])
 //! down to `min_resolution`, merging exact partial states
-//! ([`ContinuousAccumulator`](crate::aggregator::ContinuousAccumulator) /
-//! [`CategoricalAccumulator`](crate::aggregator::CategoricalAccumulator)).
+//! ([`ContinuousAccumulator`] /
+//! [`CategoricalAccumulator`]).
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
