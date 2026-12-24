@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reach a cell now skips whole groups of 32 blocks whose combined bounds are out of
   reach, and leaves blocks outside the scan's `bbox` out of the index. Unbinned scans and long
   daily or monthly bins no longer test every remaining block for each new cell (#433).
+- **Spark point streams on PySpark 4.2 and later.** `points_to_partials` and
+  `stream_points_to_cells` failed on every call there: PySpark 4.2 changed `to_arrow_schema`
+  and cannot read an array in `applyInPandasWithState` state. `stream_points_to_cells` keeps
+  binary state on those versions, so a query needs a new checkpoint when it moves to them;
+  up to 4.1 its checkpoints are unchanged.
+- `stream_points_to_cells` dropped the window that starts at 0 ms (1970-01-01T00:00Z), which
+  streams with relative times use, because Spark reports a watermark of 0 before it has one.
 - **Compaction across mosaic tiles.** `interpolate` and `overlay` scans with `compact` now
   break up an incomplete sibling group once no unread block can reach it by position, not
   only by latitude. Tiles side by side, and the column bands of one tile, no longer hold

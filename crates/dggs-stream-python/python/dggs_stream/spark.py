@@ -838,7 +838,6 @@ def points_to_partials(
     partials, so downstream watermarks keep advancing.
     """
     _require_pyspark_sql()
-    from pyspark.sql.pandas.types import to_arrow_schema
     from pyspark.sql.types import (
         BinaryType,
         IntegerType,
@@ -869,7 +868,18 @@ def points_to_partials(
             StructField(state_col, BinaryType(), True),
         ]
     )
-    arrow_out = to_arrow_schema(out_schema)
+    # Not `to_arrow_schema(out_schema)`: PySpark 4.2 needs a `timezone` argument there for a
+    # timestamp column, which earlier versions do not accept. The JVM expects UTC.
+    arrow_out = pa.schema(
+        [
+            pa.field("window_start", pa.int64(), False),
+            pa.field("event_time", pa.timestamp("us", tz="UTC"), False),
+            pa.field("merge_shard", pa.int32(), False),
+            pa.field("resolution", pa.int16(), True),
+            pa.field(index_col, pa.int64(), True),
+            pa.field(state_col, pa.binary(), True),
+        ]
+    )
 
     keep_cols = [time, lon, lat]
     for opt_col in (value, weight, accuracy):
@@ -1056,15 +1066,25 @@ def merge_windowed_partials(
     return df.repartition(*key_cols).mapInArrow(_merge, out_schema)
 
 
+# How far `stream_points_to_cells` runs Spark's event-time clock ahead of the points'.
+_CLOCK_SHIFT_MS = 2
+
+
 def _stateful_state_schema():
     """The state of `stream_points_to_cells`: a list of Arrow IPC blobs of partial cells.
 
     Kept as it was before state was compacted, when the list held one blob per trigger, so
     that queries resume from checkpoints written then: Spark refuses a changed state schema.
     Compacted state is a one-element list.
+
+    From PySpark 4.2 it is the blob itself: `applyInPandasWithState` there lowercases the
+    state schema's JSON, so its worker cannot read an array (`KeyError: 'elementType'`).
     """
+    import pyspark
     from pyspark.sql.types import ArrayType, BinaryType, StructField, StructType
 
+    if tuple(int(part) for part in pyspark.__version__.split(".")[:2]) >= (4, 2):
+        return StructType([StructField("batch", BinaryType(), False)])
     return StructType([StructField("batches", ArrayType(BinaryType(), False), False)])
 
 
@@ -1139,6 +1159,7 @@ def stream_points_to_cells(
     """
     _require_pyspark_sql()
     _require_stateful_streaming()
+    from pyspark.sql import functions as F
     from pyspark.sql.streaming.state import GroupStateTimeout
 
     if not df.isStreaming:
@@ -1197,6 +1218,7 @@ def stream_points_to_cells(
         "partial": True,
     }
     state_schema = _stateful_state_schema()
+    state_is_list = state_schema.fieldNames() == ["batches"]
     win_ms = int(window_ms)
     state_col = dggs_stream.PARTIAL_STATE_COLUMN
     compact_schema = pa.schema(
@@ -1208,7 +1230,8 @@ def stream_points_to_cells(
     )
 
     def _saved(state) -> List[pa.Table]:
-        return _saved_partials(list(state.get[0]) if state.exists else [], index_col, compact_schema)
+        saved = state.get[0] if state.exists else []
+        return _saved_partials(list(saved) if state_is_list or not state.exists else [saved], index_col, compact_schema)
 
     def _merge_stateful(key, pdfs, state):
         import numpy as np
@@ -1249,8 +1272,10 @@ def stream_points_to_cells(
         # Spark watermark uses `window_ms + allowed_lateness_ms` so W_spark = W_true - window_ms.
         # That keeps Spark from dropping pings in open windows [w, w + window_ms); the window
         # closes and its timeout fires as soon as W_spark >= w_start (i.e. W_true >= w_start + window_ms).
+        # Both are on Spark's clock, _CLOCK_SHIFT_MS ahead of the points' (see below).
+        closes_at = w_start + _CLOCK_SHIFT_MS
         wm = int(state.getCurrentWatermarkMs())
-        if wm != state.NO_TIMESTAMP and wm >= w_start:
+        if wm != state.NO_TIMESTAMP and wm >= closes_at:
             for _ in pdfs:
                 pass
             return
@@ -1282,10 +1307,17 @@ def stream_points_to_cells(
         sink = pa.BufferOutputStream()
         with ipc.new_stream(sink, compacted.schema) as writer:
             writer.write_table(compacted)
-        state.update(([sink.getvalue().to_pybytes()],))
-        state.setTimeoutTimestamp(w_start)
+        blob = sink.getvalue().to_pybytes()
+        state.update(([blob] if state_is_list else blob,))
+        state.setTimeoutTimestamp(closes_at - 1)  # fires once the watermark is past it
 
     spark_watermark_delay_ms = int(win_ms) + int(allowed_lateness_ms)
+    # Spark's watermark is 0 before it has one, and timeouts must be positive and fire only once
+    # the watermark is past them. Shifted by 2 ms, the window that starts at 0 closes at a
+    # watermark of 2, by a timeout at 1, so neither is taken for "no watermark yet".
+    partials = partials.withColumn(
+        "event_time", F.col("event_time") + F.expr(f"INTERVAL {_CLOCK_SHIFT_MS} MILLISECONDS")
+    )
     return (
         partials.withWatermark("event_time", f"{spark_watermark_delay_ms} milliseconds")
         .groupBy("window_start", "merge_shard")
