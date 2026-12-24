@@ -331,6 +331,41 @@ def test_stream_points_to_cells_keeps_the_window_that_starts_at_0(spark, tmp_pat
 
 
 @requires_spark4
+@pytest.mark.parametrize("start", [0, _T0])
+def test_stream_points_to_cells_closes_a_window_exactly_at_its_cutoff(spark, tmp_path, start):
+    """A window closes, and is emitted, once the latest point is a window plus the allowed
+    lateness past its start; a point for it after that changes nothing."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    in_dir.mkdir()
+    stream_out = spark_dggs.stream_points_to_cells(
+        spark.readStream.schema(_PING_DDL).json(str(in_dir)),
+        8,
+        value="speed",
+        time="ts",
+        window_ms=60_000,
+        allowed_lateness_ms=10_000,
+        merge_shards=1,
+    )
+    emitted = []
+    for i, (ts, speed) in enumerate([(10_000, 5.0), (69_999, 1.0), (30_000, 7.0), (70_000, 1.0), (30_000, 99.0)]):
+        ping = {"ts": start + ts, "lon": 2.30, "lat": 48.85, "speed": speed, "acc": 15.0}
+        (in_dir / f"batch-{i}.ndjson").write_text(json.dumps(ping) + "\n")
+        (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(tmp_path / "ckpt"))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+            .awaitTermination()
+        )
+        rows = spark.read.schema(stream_out.schema).parquet(str(out_dir)).collect()
+        emitted.append([(r["window_start"] - start, r["count"], r["mean"]) for r in rows])
+    closed = [(0, 2.0, 6.0)]
+    assert emitted == [[], [], [], closed, closed]
+
+
+@requires_spark4
 def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermark(spark, tmp_path):
     """Pings older than the true watermark inside an open window must survive, and
     null-speed-only batches must advance the watermark to close earlier windows."""

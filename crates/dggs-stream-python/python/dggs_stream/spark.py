@@ -934,17 +934,12 @@ def points_to_partials(
         splits = np.flatnonzero(starts[1:] != starts[:-1]) + 1
         bounds = np.concatenate(([0], splits, [len(starts)]))
 
-        def _event_us(times_ms) -> int:
-            # Spark drops rows at or before its watermark, which is 0 before it has one, so
-            # for a stateful stream (`emit_progress`) a point at 0 is 1 microsecond later.
-            return int(times_ms.max()) * 1000 or int(emit_progress)
-
-        max_seen_us = _event_us(ts_ms)
+        max_seen_us = int(ts_ms.max()) * 1000
         max_emitted_us = -1
         for idx in range(len(bounds) - 1):
             lo, hi = int(bounds[idx]), int(bounds[idx + 1])
             w_start = int(starts[lo])
-            max_ts_us = _event_us(ts_ms[lo:hi])
+            max_ts_us = int(ts_ms[lo:hi].max()) * 1000
             partial = dggs_stream.points_to_cells(pts_table.slice(lo, hi - lo), res_list, **pt_options)
             for part_batch in partial.to_batches():
                 if part_batch.num_rows == 0:
@@ -1071,6 +1066,10 @@ def merge_windowed_partials(
     return df.repartition(*key_cols).mapInArrow(_merge, out_schema)
 
 
+# How far `stream_points_to_cells` runs Spark's event-time clock ahead of the points'.
+_CLOCK_SHIFT_MS = 2
+
+
 def _stateful_state_schema():
     """The state of `stream_points_to_cells`: a list of Arrow IPC blobs of partial cells.
 
@@ -1160,6 +1159,7 @@ def stream_points_to_cells(
     """
     _require_pyspark_sql()
     _require_stateful_streaming()
+    from pyspark.sql import functions as F
     from pyspark.sql.streaming.state import GroupStateTimeout
 
     if not df.isStreaming:
@@ -1272,9 +1272,8 @@ def stream_points_to_cells(
         # Spark watermark uses `window_ms + allowed_lateness_ms` so W_spark = W_true - window_ms.
         # That keeps Spark from dropping pings in open windows [w, w + window_ms); the window
         # closes and its timeout fires as soon as W_spark >= w_start (i.e. W_true >= w_start + window_ms).
-        # Spark reports a watermark of 0 before it has one, and takes only positive timeouts,
-        # so the window that starts at 0 closes at 1.
-        closes_at = max(w_start, 1)
+        # Both are on Spark's clock, _CLOCK_SHIFT_MS ahead of the points' (see below).
+        closes_at = w_start + _CLOCK_SHIFT_MS
         wm = int(state.getCurrentWatermarkMs())
         if wm != state.NO_TIMESTAMP and wm >= closes_at:
             for _ in pdfs:
@@ -1310,9 +1309,15 @@ def stream_points_to_cells(
             writer.write_table(compacted)
         blob = sink.getvalue().to_pybytes()
         state.update(([blob] if state_is_list else blob,))
-        state.setTimeoutTimestamp(closes_at)
+        state.setTimeoutTimestamp(closes_at - 1)  # fires once the watermark is past it
 
     spark_watermark_delay_ms = int(win_ms) + int(allowed_lateness_ms)
+    # Spark's watermark is 0 before it has one, and timeouts must be positive and fire only once
+    # the watermark is past them. Shifted by 2 ms, the window that starts at 0 closes at a
+    # watermark of 2, by a timeout at 1, so neither is taken for "no watermark yet".
+    partials = partials.withColumn(
+        "event_time", F.col("event_time") + F.expr(f"INTERVAL {_CLOCK_SHIFT_MS} MILLISECONDS")
+    )
     return (
         partials.withWatermark("event_time", f"{spark_watermark_delay_ms} milliseconds")
         .groupBy("window_start", "merge_shard")
