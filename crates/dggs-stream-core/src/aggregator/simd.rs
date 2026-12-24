@@ -166,9 +166,7 @@ impl SimdSpanAccumulate for f32 {
             None => accumulate_span_f32_by(slice, |v| v.is_finite()),
             // Non-finite values are already excluded by the no-marker path.
             Some(nd) if !nd.is_finite() => accumulate_span_f32_by(slice, |v| v.is_finite()),
-            Some(nd) => accumulate_span_f32_by(slice, move |v| {
-                v.is_finite() && v != nd && (v - nd).abs() >= 1e-6
-            }),
+            Some(nd) => accumulate_span_f32_by(slice, move |v| v.is_finite() && v != nd),
         }
     }
 }
@@ -205,12 +203,11 @@ fn accumulate_shifted_unit_f32_neon(
             match finite_nd {
                 Some(nd_val) => {
                     let vnd = vdupq_n_f32(nd_val);
-                    let veps = vdupq_n_f32(1e-6);
                     for c in chunks {
                         let v = vld1q_f32(c.as_ptr());
                         let finite =
                             vcltq_u32(vandq_u32(vreinterpretq_u32_f32(v), abs_mask), exp_inf);
-                        let not_nd = vcgeq_f32(vabdq_f32(v, vnd), veps);
+                        let not_nd = vmvnq_u32(vceqq_f32(v, vnd));
                         let ok = vandq_u32(finite, not_nd);
                         if vminvq_u32(ok) != 0 {
                             let vlo = vcvt_f64_f32(vget_low_f32(v));
@@ -229,7 +226,7 @@ fn accumulate_shifted_unit_f32_neon(
                             let mut lmn = vgetq_lane_f64::<0>(vmn).min(vgetq_lane_f64::<1>(vmn));
                             let mut lmx = vgetq_lane_f64::<0>(vmx).max(vgetq_lane_f64::<1>(vmx));
                             for &raw in c {
-                                if raw.is_finite() & ((raw - nd_val).abs() >= 1e-6) {
+                                if raw.is_finite() & (raw != nd_val) {
                                     let vf = raw as f64;
                                     let d = vf - anchor;
                                     s0 += d;
@@ -295,7 +292,7 @@ fn accumulate_shifted_unit_f32_neon(
     }
     for &raw in rem {
         let valid = match finite_nd {
-            Some(nd_val) => raw.is_finite() & ((raw - nd_val).abs() >= 1e-6),
+            Some(nd_val) => raw.is_finite() & (raw != nd_val),
             None => raw.is_finite(),
         };
         if valid {
@@ -607,9 +604,7 @@ impl SimdSpanAccumulate for f64 {
         match nodata {
             None => accumulate_span_f64_by(slice, |v| v.is_finite()),
             Some(nd) if !nd.is_finite() => accumulate_span_f64_by(slice, |v| v.is_finite()),
-            Some(nd) => accumulate_span_f64_by(slice, move |v| {
-                v.is_finite() && v != nd && (v - nd).abs() >= 1e-6
-            }),
+            Some(nd) => accumulate_span_f64_by(slice, move |v| v.is_finite() && v != nd),
         }
     }
 }
