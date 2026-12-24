@@ -1560,7 +1560,14 @@ mod tests {
                     dirs.push(path);
                 } else {
                     let name = path.strip_prefix(dir).unwrap().to_path_buf();
-                    found.insert(name, fs::read(&path).unwrap());
+                    // Always empty, and Windows refuses to read it while a writer holds it.
+                    let bytes = if name == Path::new(LOCK) {
+                        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+                        Vec::new()
+                    } else {
+                        fs::read(&path).unwrap()
+                    };
+                    found.insert(name, bytes);
                 }
             }
         }
