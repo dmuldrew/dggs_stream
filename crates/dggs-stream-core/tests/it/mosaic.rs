@@ -79,6 +79,53 @@ fn test_resolve_sources_glob() {
 }
 
 #[test]
+fn globs_and_directories_leave_subdirectories_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let resolve = |path: &Path| resolve_raster_sources(path.to_str().unwrap());
+    std::fs::create_dir_all(at("old/deeper")).unwrap();
+    std::fs::create_dir_all(at("folder.tif")).unwrap();
+    for name in [
+        "b.tif",
+        "a.TIFF",
+        "notes.txt",
+        ".hidden.tif",
+        "old/a.tif",
+        "old/deeper/c.tif",
+    ] {
+        std::fs::write(at(name), b"").unwrap();
+    }
+
+    assert_eq!(resolve(&at("?.tif")).unwrap(), [at("b.tif")]);
+    assert_eq!(resolve(&at("old/*.tif")).unwrap(), [at("old/a.tif")]);
+    assert_eq!(resolve(dir.path()).unwrap(), [at("a.TIFF"), at("b.tif")]);
+
+    // A comma in its name does not make a directory a list.
+    std::fs::create_dir(at("Washington, DC")).unwrap();
+    std::fs::write(at("Washington, DC/dc.tif"), b"").unwrap();
+    assert_eq!(
+        resolve(&at("Washington, DC")).unwrap(),
+        [at("Washington, DC/dc.tif")]
+    );
+
+    // Names that are not UTF-8 are read too, where the file system allows them.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let latin1 = at("old").join(std::ffi::OsStr::from_bytes(b"est\xe9.tif"));
+        std::fs::write(&latin1, b"").unwrap();
+        assert_eq!(resolve(&at("old")).unwrap(), [at("old/a.tif"), latin1]);
+    }
+
+    // Only a subdirectory holds a match, or there is nothing to read.
+    assert!(resolve(&at("c*.tif")).is_err());
+    let empty = resolve(&at("folder.tif")).unwrap_err().to_string();
+    assert!(empty.contains("No .tif or .tiff files"), "{empty}");
+    let missing = resolve(&at("absent/*.tif")).unwrap_err().to_string();
+    assert!(missing.contains("Failed to read directory"), "{missing}");
+}
+
+#[test]
 fn test_resolve_sources_vrt_xml() {
     let temp_dir = std::env::temp_dir().join("dggs_stream_test_vrt");
     let _ = std::fs::create_dir_all(&temp_dir);
