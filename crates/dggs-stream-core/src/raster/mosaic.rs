@@ -191,7 +191,41 @@ fn same_nodata(reader: &GeoTiffStreamReader, a: f64, b: f64) -> bool {
     a == b || (a.is_nan() && b.is_nan())
 }
 
-/// How the NoData value, calibration or CRS that `vrt` declares differs from its source
+/// Whether the GDAL type `name` holds every value of a file's samples. A type that is not
+/// known here is taken to.
+fn holds_samples(name: &str, format: SampleFormat, bits: u8) -> bool {
+    // The bits of whole numbers that a type holds, and whether it has a sign.
+    let (digits, signed, float) = match name {
+        "Byte" | "UInt8" => (8, false, false),
+        "Int8" => (7, true, false),
+        "UInt16" => (16, false, false),
+        "Int16" => (15, true, false),
+        "UInt32" => (32, false, false),
+        "Int32" => (31, true, false),
+        "UInt64" => (64, false, false),
+        "Int64" => (63, true, false),
+        "Float16" => (11, true, true),
+        "Float32" => (24, true, true),
+        "Float64" => (53, true, true),
+        _ => return true,
+    };
+    match format {
+        SampleFormat::Uint => digits >= bits,
+        SampleFormat::Int => signed && digits >= bits - 1,
+        SampleFormat::IEEEFP => {
+            let mantissa = match bits {
+                16 => 11,
+                32 => 24,
+                _ => 53,
+            };
+            float && digits >= mantissa
+        }
+        _ => true,
+    }
+}
+
+/// How the georeferencing, sample types, NoData value, calibration or CRS that `vrt`
+/// declares differ from its source
 /// `files`, which are scanned with their own. Remote files are not opened for this: that
 /// can need credentials that are not known here.
 fn vrt_override(vrt: &Vrt, files: &[PathBuf]) -> Result<Option<String>> {
@@ -223,8 +257,50 @@ fn vrt_override(vrt: &Vrt, files: &[PathBuf]) -> Result<Option<String>> {
                 )));
             }
         }
+        let placement = vrt
+            .geotransform
+            .map(GeoTransform::from_gdal_array)
+            .filter(|_| file.geotransform != GeoTransform::default());
         for (i, band) in vrt.bands.iter().enumerate() {
             let number = band.number.unwrap_or(i + 1);
+            let place = band.sources[index]
+                .dst_rect
+                .filter(|r| r[2] >= 0.0 && r[3] >= 0.0)
+                .or_else(|| vrt.size.map(|(w, h)| [0.0, 0.0, w, h]));
+            if let (Some(transform), Some([x, y, w, h])) = (placement, place) {
+                let (width, height) = (f64::from(file.width), f64::from(file.height));
+                let corners = [
+                    ((0.0, 0.0), (x, y)),
+                    ((width, 0.0), (x + w, y)),
+                    ((0.0, height), (x, y + h)),
+                ];
+                // Offsets may be rounded to whole pixels of the VRT.
+                let placed = corners.into_iter().all(|((col, row), (vx, vy))| {
+                    let (lon, lat) = file.geotransform.pixel_to_coord(col, row);
+                    let at = transform.coord_to_pixel(lon, lat);
+                    at.is_some_and(|(px, py)| (px - vx).abs() < 0.501 && (py - vy).abs() < 0.501)
+                });
+                if !placed {
+                    return Ok(Some(format!(
+                        "it places {path:?} elsewhere than the georeferencing of the file"
+                    )));
+                }
+            }
+            if let (Some(name), Some((format, bits))) =
+                (&band.data_type, reader.sample_format_and_bits())
+            {
+                if !holds_samples(name, format, bits) {
+                    return Ok(Some(format!(
+                        "its band {number} has type {name}, which does not hold every value of \
+                         the {bits}-bit {} samples of {path:?}",
+                        match format {
+                            SampleFormat::Uint => "unsigned",
+                            SampleFormat::Int => "signed",
+                            _ => "float",
+                        }
+                    )));
+                }
+            }
             // A source's own value comes first: tiles may each have another one.
             let nodata = band.sources[index].nodata.or(band.nodata);
             let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
@@ -314,7 +390,23 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
                         (f64::from(metadata.width), f64::from(metadata.height))
                     }
                 };
-                if !(spans_whole(x, w, width, 0.0) && spans_whole(y, h, height, 0.0)) {
+                // The size of a mosaic is rounded, which trims up to half of its pixels from the
+                // sources that end with it.
+                let slack = |axis: usize, size: f64| {
+                    let (Some(dst), Some(whole)) = (source.dst_rect, vrt.size) else {
+                        return 0.0;
+                    };
+                    let whole = [whole.0, whole.1][axis];
+                    let ends_mosaic = (dst[axis] + dst[axis + 2] - whole).abs() < 1e-3;
+                    if ends_mosaic && dst[axis + 2] > 0.0 {
+                        0.5 * size / dst[axis + 2]
+                    } else {
+                        0.0
+                    }
+                };
+                if !(spans_whole(x, w, width, slack(0, w))
+                    && spans_whole(y, h, height, slack(1, h)))
+                {
                     return Err(unsupported(format!(
                         "it reads only the window {w}x{h} at ({x}, {y}) of the {width}x{height} \
                          pixels of {path:?}, and source windows are not supported"
@@ -1484,6 +1576,25 @@ impl MosaicReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_samples_need_a_signed_type_of_their_size() {
+        for (name, bits, holds) in [
+            ("Int16", 16, true),
+            ("Float32", 16, true),
+            ("Float32", 32, false),
+            ("Float64", 32, true),
+            ("UInt32", 16, false),
+            ("Int8", 16, false),
+            ("Byte", 8, false),
+        ] {
+            assert_eq!(
+                holds_samples(name, SampleFormat::Int, bits),
+                holds,
+                "{name} {bits}"
+            );
+        }
+    }
 
     #[test]
     fn source_bbox_overlap_tracks_periodic_longitude_branches() {
