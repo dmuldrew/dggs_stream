@@ -18,8 +18,8 @@ use zarrs::array::{
 };
 
 use super::codecs::{
-    c_order_strides, fill_decoding_result, pack_native_contiguous_into_decoding_result,
-    pack_native_elements_into_decoding_result, raw_native_fill_bytes, unify_markers, ScalarType,
+    c_order_strides, pack_native_contiguous_into_decoding_result,
+    pack_native_elements_into_decoding_result, unify_markers, ExtraMarkers,
 };
 use super::metadata::{AxisLayout, TimeAxis, ZarrArrayMeta, ZarrCubeMetadata, ZarrOpenOptions};
 use super::store::ZarrStore;
@@ -455,16 +455,6 @@ impl ZarrSliceBackend {
         }
         coords
     }
-
-    fn fill_missing_bytes(&self) -> Vec<u8> {
-        let fv = self.cube.array.fill_value.or(self.cube.nodata).unwrap_or(
-            match self.cube.array.scalar {
-                ScalarType::F16 | ScalarType::F32 | ScalarType::F64 => f64::NAN,
-                _ => 0.0,
-            },
-        );
-        raw_native_fill_bytes(self.cube.array.scalar, Some(fv))
-    }
 }
 
 impl ZarrSliceBackend {
@@ -491,12 +481,7 @@ impl ZarrSliceBackend {
         let img_h = self.cube.height as usize;
 
         if h == 0 || w == 0 {
-            return Ok(fill_decoding_result(
-                0,
-                arr.scalar,
-                arr.fill_value.or(self.cube.nodata),
-                target_buffer,
-            ));
+            return Ok(self.cube.absent_samples(0, target_buffer));
         }
 
         let z_y_first = if self.cube.flip_y {
@@ -516,12 +501,7 @@ impl ZarrSliceBackend {
         if yc_min == yc_max {
             let coords = self.coords_for(t_chunk, yc_min, xc);
             let Some((chunk_bytes, chunk_shape)) = self.cache.get_chunk(&coords)? else {
-                return Ok(fill_decoding_result(
-                    total,
-                    arr.scalar,
-                    arr.fill_value.or(self.cube.nodata),
-                    target_buffer,
-                ));
+                return Ok(self.cube.absent_samples(total, target_buffer));
             };
             let strides = c_order_strides(&chunk_shape);
             let fixed_base = fixed_axis_element_base(ax, &arr.chunks, &strides, self.time_idx);
@@ -562,7 +542,7 @@ impl ZarrSliceBackend {
         // boundaries): stitch its rows in order, each from its own chunk.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
-        let fill_bytes = self.fill_missing_bytes();
+        let fill_bytes = self.cube.absent_bytes();
         let mut raw_window = vec![0u8; total * bw];
         let mut prepared: Vec<Option<PreparedStitchChunk>> = Vec::new();
         for yc in yc_min..=yc_max {
@@ -619,7 +599,7 @@ impl ExternalChunkSource for ZarrSliceBackend {
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
         let mut data = self.read_window(bounds, target_buffer)?;
-        unify_markers(&mut data, &self.cube.other_nodata, self.cube.nodata);
+        unify_markers(&mut data, &self.cube.extra_nodata, self.cube.nodata);
         Ok(data)
     }
 
@@ -667,12 +647,7 @@ impl ZarrTimeChunkBackend {
         let img_h = self.cube.height as usize;
         let total = w * h * self.t_len;
         if total == 0 {
-            return Ok(fill_decoding_result(
-                0,
-                arr.scalar,
-                arr.fill_value.or(self.cube.nodata),
-                target_buffer,
-            ));
+            return Ok(self.cube.absent_samples(0, target_buffer));
         }
 
         let z_y_first = if self.cube.flip_y {
@@ -707,12 +682,7 @@ impl ZarrTimeChunkBackend {
             let Some((chunk_bytes, chunk_shape)) =
                 self.cache.get_chunk(&make_coords(yc_min, t_chunk))?
             else {
-                return Ok(fill_decoding_result(
-                    total,
-                    arr.scalar,
-                    arr.fill_value.or(self.cube.nodata),
-                    target_buffer,
-                ));
+                return Ok(self.cube.absent_samples(total, target_buffer));
             };
             // The window is one run of the chunk when north-up rows of full chunk width hold
             // each pixel's steps together: one step, or time as the innermost axis. Checks
@@ -741,7 +711,7 @@ impl ZarrTimeChunkBackend {
         // step's row of the window at a time.
         type PreparedStitchChunk = (Arc<Vec<u8>>, Vec<usize>, usize);
         let bw = arr.scalar.byte_width();
-        let fill_bytes = raw_native_fill_bytes(arr.scalar, arr.fill_value.or(self.cube.nodata));
+        let fill_bytes = self.cube.absent_bytes();
         let prep = |yc: usize, tc: usize| -> Result<Option<PreparedStitchChunk>> {
             Ok(self
                 .cache
@@ -833,7 +803,7 @@ impl ExternalChunkSource for ZarrTimeChunkBackend {
         target_buffer: Option<DecodingResult>,
     ) -> Result<DecodingResult> {
         let mut data = self.read_window(bounds, target_buffer)?;
-        unify_markers(&mut data, &self.cube.other_nodata, self.cube.nodata);
+        unify_markers(&mut data, &self.cube.extra_nodata, self.cube.nodata);
         Ok(data)
     }
 
@@ -1287,8 +1257,11 @@ impl ZarrBatchReader {
         step_by_step: bool,
     ) -> Result<Self> {
         if open_opts.nodata.is_none() && config.raster.custom_nodata.is_some() {
-            cube.nodata = config.raster.custom_nodata;
-            cube.other_nodata.clear();
+            cube.nodata = config
+                .raster
+                .custom_nodata
+                .map(|v| cube.array.scalar.round(v));
+            cube.extra_nodata = ExtraMarkers::default();
         }
         let cube = Arc::new(cube);
         let counter = Arc::new(ZarrChunkCounter::new());
@@ -3520,6 +3493,49 @@ mod tests {
             }
         }
         check(200.0, 64.0);
+
+        let mut store = |dtype: &str, fill: serde_json::Value, unsigned: bool, pair: [&[u8]; 2]| {
+            array["dtype"] = serde_json::json!(dtype);
+            array["fill_value"] = fill.clone();
+            fs::write(&zarray, serde_json::to_vec(&array).unwrap()).unwrap();
+            attrs["_Unsigned"] = serde_json::json!(unsigned.to_string());
+            attrs["missing_value"] = fill;
+            fs::write(&file, serde_json::to_vec(&attrs).unwrap()).unwrap();
+            for y in 0..2 {
+                for x in 0..2 {
+                    let path = dir.path().join(format!("t2m/0.{y}.{x}"));
+                    fs::write(path, zlib_compress(&pair.concat().repeat(16))).unwrap();
+                }
+            }
+        };
+        // 64-bit markers that `f64` cannot represent, also as the value of an absent chunk.
+        let minus_one = (-1i64).to_le_bytes();
+        let five = 5i64.to_le_bytes();
+        for (dtype, fill, unsigned, bytes) in [
+            ("<i8", serde_json::json!(-1), true, minus_one),
+            ("<u8", serde_json::json!(u64::MAX), true, minus_one),
+            (
+                "<i8",
+                serde_json::json!(i64::MAX),
+                false,
+                i64::MAX.to_le_bytes(),
+            ),
+        ] {
+            store(dtype, fill, unsigned, [&bytes, &five]);
+            check(5.0, 64.0);
+            fs::remove_file(dir.path().join("t2m/0.0.0")).unwrap();
+            check(5.0, 48.0);
+        }
+        // Half floats store 0.001 as 0.0010004.
+        store(
+            "<f2",
+            serde_json::json!(0.001),
+            false,
+            [&0x1419u16.to_le_bytes(), &0x4500u16.to_le_bytes()],
+        );
+        check(5.0, 64.0);
+        fs::remove_file(dir.path().join("t2m/0.0.0")).unwrap();
+        check(5.0, 48.0);
     }
 
     #[test]

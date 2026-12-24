@@ -64,6 +64,26 @@ impl NodataCast for f64 {
     }
 }
 
+/// `value` rounded to half precision (ties to even), as storing it in a `float16` raster does.
+/// Those samples are widened to `f32` before kernels see them, so their marker needs the same.
+pub(crate) fn round_to_f16(value: f64) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    // Ten fraction bits below the leading one, and subnormals below 2^-14.
+    let mut exponent = -14;
+    while exponent < 16 && value.abs() >= 2.0_f64.powi(exponent + 1) {
+        exponent += 1;
+    }
+    let step = 2.0_f64.powi(exponent - 10);
+    let rounded = (value / step).round_ties_even() * step;
+    if rounded.abs() >= 65_536.0 {
+        f64::INFINITY.copysign(value)
+    } else {
+        rounded
+    }
+}
+
 /// Trait defining unified NoData validity checking across all raster processing pipelines.
 ///
 /// Ensures chunk-level skipping, row-level skipping, scalar sample processing,
@@ -426,6 +446,27 @@ mod tests {
             Some(u64::MAX - 2047)
         );
         assert_eq!(i64::from_nodata_f64(Some(-(2f64.powi(63)))), Some(i64::MIN));
+    }
+
+    #[test]
+    fn half_precision_rounding_matches_numpy() {
+        // From NumPy's `np.float16(x)`.
+        for (value, expected) in [
+            (0.001, 0.001_000_404_357_910_156_2),
+            (-9999.0, -10_000.0),
+            (0.1, 0.099_975_585_937_5),
+            (65_504.0, 65_504.0),
+            (65_519.0, 65_504.0),
+            (65_520.0, f64::INFINITY),
+            (-1e20, f64::NEG_INFINITY),
+            (6e-8, 2.0_f64.powi(-24)),
+            (2.0_f64.powi(-25), 0.0),
+            (2049.0, 2048.0),
+            (2051.0, 2052.0),
+        ] {
+            assert_eq!(round_to_f16(value), expected, "{value}");
+        }
+        assert!(round_to_f16(f64::NAN).is_nan());
     }
 
     #[test]

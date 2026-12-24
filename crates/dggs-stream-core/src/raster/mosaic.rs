@@ -121,9 +121,11 @@ fn vrt_source_path(vrt_path: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// Whether the span `offset..offset + size` covers `0..len`, within `slack`.
+/// Whether the span `offset..offset + size` covers `0..len`, but for rounding errors and
+/// `slack` at its end.
 fn spans_whole(offset: f64, size: f64, len: f64, slack: f64) -> bool {
-    offset <= slack && offset + size >= len - slack
+    const EPS: f64 = 1e-3;
+    offset <= EPS && offset + size >= len - slack - EPS
 }
 
 /// Source files of a VRT mosaic. The files are scanned themselves, whole and by their own
@@ -165,7 +167,7 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
                         (f64::from(metadata.width), f64::from(metadata.height))
                     }
                 };
-                if !(spans_whole(x, w, width, 1e-3) && spans_whole(y, h, height, 1e-3)) {
+                if !(spans_whole(x, w, width, 0.0) && spans_whole(y, h, height, 0.0)) {
                     return Err(unsupported(format!(
                         "it reads only the window {w}x{h} at ({x}, {y}) of the {width}x{height} \
                          pixels of {path:?}, and source windows are not supported"
@@ -176,8 +178,9 @@ fn parse_vrt_sources(vrt_path: &Path) -> Result<Vec<PathBuf>> {
                 source.dst_rect.filter(|r| r[2] >= 0.0 && r[3] >= 0.0),
                 vrt.size,
             ) {
-                // The size of a mosaic is rounded, so its last source may reach past it.
-                if !(spans_whole(-x, width, w, 1.0) && spans_whole(-y, height, h, 1.0)) {
+                // The size of a mosaic is rounded, so its last source may reach half a pixel
+                // past it.
+                if !(spans_whole(-x, width, w, 0.5) && spans_whole(-y, height, h, 0.5)) {
                     return Err(unsupported(format!(
                         "its {width}x{height} pixels cut off part of {path:?}, and source \
                          windows are not supported"

@@ -4,13 +4,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use tiff::decoder::DecodingResult;
 use zarrs::array::{
     Array as ZarrsArray, ArrayMetadata, ArrayShardedExt, ArraySubset, CodecOptions,
 };
 use zarrs::metadata::v2::ArrayMetadataV2;
 use zarrs::metadata::FillValueMetadata;
 
-use super::codecs::{unpack_native_to_f64, ScalarType};
+use super::codecs::{
+    fill_decoding_result, raw_native_fill_bytes, unpack_native_to_f64, ExtraMarkers, ScalarType,
+};
 use super::store::{decode_base64, open_zarr_store, ZarrStore, ZarrsStoreAdapter};
 use crate::crs::transformer::{wrap_lon, CrsTransformer};
 use crate::error::{DggsStreamError, Result};
@@ -77,7 +80,7 @@ pub struct ZarrArrayMeta {
     pub fill_value: Option<f64>,
     pub nodata: Option<f64>,
     /// Missing-value markers besides `nodata`.
-    pub(crate) other_nodata: Vec<f64>,
+    pub(crate) extra_nodata: ExtraMarkers,
     pub dims: Vec<String>,
     pub attrs: Map<String, Value>,
     pub(crate) handle: Arc<ZarrsArray<ZarrsStoreAdapter>>,
@@ -160,9 +163,37 @@ pub struct ZarrCubeMetadata {
     pub proj_string: Option<String>,
     pub nodata: Option<f64>,
     /// Missing-value markers besides `nodata`, which chunk readers replace by it.
-    pub(crate) other_nodata: Vec<f64>,
+    pub(crate) extra_nodata: ExtraMarkers,
     pub scaling: BandScaling,
     pub time: Option<TimeAxis>,
+}
+
+impl ZarrCubeMetadata {
+    /// `len` samples of an absent chunk.
+    pub(crate) fn absent_samples(
+        &self,
+        len: usize,
+        target_buffer: Option<DecodingResult>,
+    ) -> DecodingResult {
+        let fill = self.array.fill_value.or(self.nodata);
+        let mut data = fill_decoding_result(len, self.array.scalar, fill, target_buffer);
+        if let Some(bits) = self.extra_nodata.wide_fill {
+            match &mut data {
+                DecodingResult::U64(v) => v.fill(bits),
+                DecodingResult::I64(v) => v.fill(bits as i64),
+                _ => {}
+            }
+        }
+        data
+    }
+
+    /// The native-endian bytes of one sample of an absent chunk.
+    pub(crate) fn absent_bytes(&self) -> Vec<u8> {
+        match self.extra_nodata.wide_fill {
+            Some(bits) => bits.to_ne_bytes().to_vec(),
+            None => raw_native_fill_bytes(self.array.scalar, self.array.fill_value.or(self.nodata)),
+        }
+    }
 }
 
 struct MetadataCache {
@@ -492,6 +523,11 @@ fn unsigned_attr(attrs: &Map<String, Value>) -> Option<bool> {
     })
 }
 
+/// The bits of an integer missing-value attribute, which `f64` may not represent.
+fn integer_bits(val: &Value) -> Option<u64> {
+    val.as_u64().or_else(|| val.as_i64().map(|v| v as u64))
+}
+
 fn parse_fill_value_meta(fv: &FillValueMetadata) -> Option<f64> {
     match fv {
         FillValueMetadata::Null => None,
@@ -601,33 +637,54 @@ fn array_meta_from_zarrs(
                 .and_then(|v| v.first().copied())
         }),
     }
-    .map(|v| scalar.reinterpret(v));
+    .map(|v| scalar.round(scalar.reinterpret(v)));
+    // 64-bit integer fills are compared as they are stored.
+    let fill_bits = |_| {
+        Some(u64::from_ne_bytes(
+            handle.fill_value().as_ne_bytes().try_into().ok()?,
+        ))
+    };
+    let raw_fill_bits = raw_fill.and_then(fill_bits);
     // Samples equal to `_FillValue` or to any `missing_value` are missing. xarray keeps
     // the `_FillValue` of a v2 array in its storage fill value.
-    let mut markers: Vec<f64> = Vec::new();
-    let fill = parse_fill_value_attr(attrs.get("_FillValue"), scalar).or(match format {
-        ZarrFormat::V2 => raw_fill,
-        ZarrFormat::V3 => None,
-    });
+    let fill_attr = attrs.get("_FillValue");
+    let fill = parse_fill_value_attr(fill_attr, scalar)
+        .map(|v| (v, fill_attr.and_then(integer_bits)))
+        .or(match format {
+            ZarrFormat::V2 => raw_fill.map(|v| (v, raw_fill_bits)),
+            ZarrFormat::V3 => None,
+        });
     let missing = attrs.get("missing_value").map_or(&[][..], |v| {
         v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice)
     });
-    for marker in fill
-        .into_iter()
-        .chain(
-            missing
-                .iter()
-                .filter_map(|v| parse_fill_value_json(Some(v))),
-        )
-        .map(|v| scalar.reinterpret(v))
-    {
+    let missing = missing
+        .iter()
+        .filter_map(|v| Some((parse_fill_value_json(Some(v))?, integer_bits(v))));
+    let mut markers: Vec<f64> = Vec::new();
+    let mut extra_nodata = ExtraMarkers::default();
+    for (value, bits) in fill.into_iter().chain(missing) {
+        let marker = match (scalar, bits) {
+            (ScalarType::U64 | ScalarType::I64, Some(bits)) => match scalar.exact_f64(bits) {
+                Some(value) => value,
+                None => {
+                    extra_nodata.wide.push(bits);
+                    continue;
+                }
+            },
+            _ => scalar.round(scalar.reinterpret(value)),
+        };
         if scalar.holds(marker) && !markers.iter().any(|m| m.total_cmp(&marker).is_eq()) {
             markers.push(marker);
         }
     }
+    extra_nodata.wide_fill = raw_fill_bits.filter(|bits| extra_nodata.wide.contains(bits));
+    if markers.is_empty() && !extra_nodata.wide.is_empty() {
+        markers.push(ExtraMarkers::stand_in_value(scalar));
+        extra_nodata.stand_in = true;
+    }
     let mut markers = markers.into_iter();
     let nodata = markers.next();
-    let other_nodata = markers.collect();
+    extra_nodata.values = markers.collect();
     let attr_dims = parse_dims_list(&attrs, ndim);
     let dims = match handle.dimension_names() {
         Some(names) if names.len() == ndim => names
@@ -647,7 +704,7 @@ fn array_meta_from_zarrs(
         scalar,
         fill_value: raw_fill,
         nodata,
-        other_nodata,
+        extra_nodata,
         dims,
         attrs,
         handle,
@@ -1188,10 +1245,16 @@ fn crs_from_cf_grid_mapping(
         }
         "mercator" => {
             let lon_0 = attr_f64(gm_attrs, "longitude_of_projection_origin").unwrap_or(0.0);
-            let lat_ts = attr_f64(gm_attrs, "standard_parallel").unwrap_or(0.0);
-            let k = attr_f64(gm_attrs, "scale_factor_at_projection_origin").unwrap_or(1.0);
+            // PROJ ignores `+k` beside `+lat_ts`.
+            let scale = match attr_f64(gm_attrs, "standard_parallel") {
+                Some(lat_ts) => format!("+lat_ts={lat_ts}"),
+                None => {
+                    let k = attr_f64(gm_attrs, "scale_factor_at_projection_origin").unwrap_or(1.0);
+                    format!("+k={k}")
+                }
+            };
             format!(
-                "+proj=merc +lon_0={lon_0} +lat_ts={lat_ts} +k={k} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
+                "+proj=merc +lon_0={lon_0} {scale} +x_0={x_0} +y_0={y_0} {} +units=m +no_defs",
                 ellipsoid()?
             )
         }
@@ -1640,9 +1703,9 @@ impl ZarrCubeMetadata {
             Some(crs_label.clone())
         };
 
-        let (nodata, other_nodata) = match opts.nodata {
-            Some(nodata) => (Some(nodata), Vec::new()),
-            None => (array.nodata, array.other_nodata.clone()),
+        let (nodata, extra_nodata) = match opts.nodata {
+            Some(nodata) => (Some(array.scalar.round(nodata)), ExtraMarkers::default()),
+            None => (array.nodata, array.extra_nodata.clone()),
         };
         let scaling = if opts.scale_offset {
             cf_packing(&array)?
@@ -1677,7 +1740,7 @@ impl ZarrCubeMetadata {
             epsg,
             proj_string,
             nodata,
-            other_nodata,
+            extra_nodata,
             scaling,
             time,
         })
@@ -1822,7 +1885,25 @@ mod tests {
                     "scale_factor_at_projection_origin":0.9
                 }),
                 &bessel,
-                (6.279_952_291_860_133, 13.422_616_732_476_195),
+                (6.977_724_768_733_482, 14.881_716_704_016_396),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"mercator","longitude_of_projection_origin":0.0,
+                    "standard_parallel":30.0
+                }),
+                &bessel,
+                (7.245_411_895_116_668, 15.438_885_243_998_113),
+            ),
+            (
+                serde_json::json!({
+                    "grid_mapping_name":"polar_stereographic",
+                    "scale_factor_at_projection_origin":0.994,
+                    "latitude_of_projection_origin":90.0,
+                    "straight_vertical_longitude_from_pole":-105.0
+                }),
+                &bessel,
+                (49.985_200_436_291_21, 75.188_604_416_522_82),
             ),
             (
                 serde_json::json!({
@@ -1963,7 +2044,7 @@ mod tests {
             let mut opts = ZarrOpenOptions::new();
             opts.nodata = nodata;
             let cube = ZarrCubeMetadata::open(root.to_str().unwrap(), &opts).unwrap();
-            (cube.array.scalar, cube.nodata, cube.other_nodata)
+            (cube.array.scalar, cube.nodata, cube.extra_nodata.values)
         };
         let i16 = ScalarType::I16;
         // The storage fill value of the v2 array is -9999.

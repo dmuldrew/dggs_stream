@@ -172,6 +172,15 @@ fn vrt_accepts_whole_sources_and_refuses_windows_and_band_changes() {
             vec![one("1", size, whole, [15.0, 0.0, 10.0, 10.0])],
             "cut off",
         ),
+        // One column off either side.
+        (
+            vec![one("1", size, whole, [-1.0, 0.0, 10.0, 10.0])],
+            "cut off",
+        ),
+        (
+            vec![one("1", size, whole, [11.0, 0.0, 10.0, 10.0])],
+            "cut off",
+        ),
         (vec![one("2", size, whole, whole)], "band 1 reads band 2"),
         (vec![one("mask,1", size, whole, whole)], "mask,1"),
         // gdalbuildvrt -separate
