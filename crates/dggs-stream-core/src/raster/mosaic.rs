@@ -89,7 +89,7 @@ pub fn glob_match(pattern: &str, s: &str) -> bool {
 
 /// The files directly in `dir` whose name `matches`, sorted by path. Subdirectories are not
 /// searched, as in a shell: they often hold older or unrelated versions of the tiles.
-fn matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+fn matching_files(dir: &Path, matches: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
     let unreadable = |e: std::io::Error| {
         DggsStreamError::InvalidParameter(format!("Failed to read directory {dir:?}: {e}"))
     };
@@ -97,7 +97,7 @@ fn matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<Vec<Path
     for entry in fs::read_dir(dir).map_err(unreadable)? {
         let entry = entry.map_err(unreadable)?;
         let path = entry.path();
-        if entry.file_name().to_str().is_some_and(&matches) && !path.is_dir() {
+        if matches(Path::new(&entry.file_name())) && !path.is_dir() {
             files.push(path);
         }
     }
@@ -108,9 +108,11 @@ fn matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<Vec<Path
 /// The GeoTIFFs (`.tif` or `.tiff`, in any case) directly in `dir`, without hidden files.
 fn tiffs_in_directory(dir: &Path) -> Result<Vec<PathBuf>> {
     let files = matching_files(dir, |name| {
-        let extension = Path::new(name).extension().and_then(|e| e.to_str());
-        !name.starts_with('.')
-            && extension
+        // Names need not be UTF-8.
+        let hidden = name.as_os_str().as_encoded_bytes().starts_with(b".");
+        !hidden
+            && name
+                .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
     })?;
     if files.is_empty() {
@@ -235,7 +237,12 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
         return parse_vrt_sources(path);
     }
 
-    // 2. Check for comma-separated list (can contain local paths or remote URLs)
+    // 2. Directory: every GeoTIFF in it. Its name may hold a comma or a wildcard character.
+    if path.is_dir() {
+        return tiffs_in_directory(path);
+    }
+
+    // 3. Check for comma-separated list (can contain local paths or remote URLs)
     if trimmed.contains(',') {
         let mut paths = Vec::new();
         for part in trimmed.split(',') {
@@ -260,12 +267,12 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
         }
     }
 
-    // 3. Check for single remote URL (http://, https://, s3://)
+    // 4. Check for single remote URL (http://, https://, s3://)
     if is_remote_url(trimmed) {
         return Ok(vec![PathBuf::from(trimmed)]);
     }
 
-    // 4. Check for glob wildcard pattern (* or ?) in the file name
+    // 5. Check for glob wildcard pattern (* or ?) in the file name
     if trimmed.contains('*') || trimmed.contains('?') {
         let path_obj = Path::new(trimmed);
 
@@ -288,7 +295,10 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
             (Path::new("."), trimmed)
         };
 
-        let results = matching_files(base_dir, |name| glob_match(file_pattern, name))?;
+        let results = matching_files(base_dir, |name| {
+            name.to_str()
+                .is_some_and(|name| glob_match(file_pattern, name))
+        })?;
         if results.is_empty() {
             return Err(DggsStreamError::InvalidParameter(format!(
                 "No files matched glob pattern: {} (wildcards match file names, not directories, \
@@ -297,11 +307,6 @@ pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
             )));
         }
         return Ok(results);
-    }
-
-    // 5. Directory: every GeoTIFF in it
-    if path.is_dir() {
-        return tiffs_in_directory(path);
     }
 
     // 6. Single file
