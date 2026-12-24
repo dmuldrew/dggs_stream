@@ -11,12 +11,12 @@ use dggs_stream_core::aggregator::multi_horizon::{plan_partitions, QuantileTarge
 use dggs_stream_core::columnar::{ArrowArrayStream, ArrowSchema};
 use dggs_stream_core::error::{DggsStreamError, Result};
 use dggs_stream_core::grid::GridKind;
-use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader};
+use dggs_stream_core::raster::mosaic::{resolve_raster_sources, MosaicReader, OverlapRule};
 
 use crate::config::PyScanConfig;
 use crate::ffi::args::{
     build_py_scan_config, build_py_scan_config_v2, parse_c_opt_partition, parse_c_partition,
-    parse_overlap_rule_strict, parse_quantiles, placeholder_partition, PyScanOptions,
+    parse_quantiles, placeholder_partition, PyScanOptions,
 };
 use crate::ffi::{ffi_call, opt_cstr};
 use crate::scanner::{PyBatchReader, PyRasterScanner};
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn dggs_stream_py_plan_partitions_v2(
                     ));
                 }
                 if let Some(name) = &opts.overlap_rule {
-                    cfg.overlap_rule = parse_overlap_rule_strict(name)?;
+                    cfg.overlap_rule = OverlapRule::parse(name)?;
                 }
             }
             let target = usize::try_from(target_chunks)

@@ -8,6 +8,7 @@ pub mod mosaic;
 pub mod predictor;
 pub mod prefetch;
 pub mod remote_prefetch;
+mod vrt;
 
 pub use crate::io::{
     is_remote_url, normalize_url, ByteCache, HttpRangeReader, HttpTransport, ProbeResult,

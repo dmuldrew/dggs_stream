@@ -76,7 +76,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
-| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; multiple files are read as one mosaic. |
+| `path` | `str \| pathlib.Path` | **Yes** | — | GeoTIFF / Cloud-Optimized GeoTIFF. Also accepts an `http(s)://` or `s3://` URL, a glob (`"tiles/*.tif"`), a comma-separated list of files, or a VRT; multiple files are read as one mosaic. A VRT must use whole files with their own band numbers. |
 | `resolutions` | `int \| str \| Sequence[int]` | No | `8` | One or more H3 resolutions (0 to 15), aggregated in a single pass: `8`, `"7,8"`, `"7 8"` or `[7, 8]`. An empty string or empty sequence raises an error. |
 
 ### Keyword parameters

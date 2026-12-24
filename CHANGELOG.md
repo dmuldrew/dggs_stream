@@ -76,8 +76,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
   `CrsTransformer::wgs84_to_source` now refuses it.
+- **VRT windows and bands.** A VRT that shows only part of a source file, selects or reorders
+  bands, or builds its bands from different files (`gdalbuildvrt -te`, `-b`, `-separate`) is
+  now an error. The windows and bands were ignored and the whole files scanned. Mosaics of
+  whole files still work, and one with several bands no longer lists each file once per
+  band, which made `overlap_rule="average"` count its pixels several times. Mask bands and
+  overviews in a VRT are no longer taken for source files.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
+- **Unknown `overlap_rule` names are errors** in DuckDB and swath scans, as they already were
+  in Python raster scans, instead of meaning `cutline`. `OverlapRule::parse` returns a
+  `Result`.
 - **Zarr metadata that xarray and netCDF tools write.** `scan_zarr` and `write_zarr_pyramid` now
   - read the base64 `_FillValue` of Zarr v3 float arrays, whose missing samples were averaged in;
   - treat samples equal to either `_FillValue` (or a v2 storage fill value) or `missing_value` as
