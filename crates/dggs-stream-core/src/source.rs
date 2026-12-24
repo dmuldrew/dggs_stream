@@ -2,28 +2,28 @@
 //! finish (and leave memory) before the input ends.
 //!
 //! This is the source abstraction described under "Future Directions" in the
-//! repository `README.md`. A [`ChunkSource`](crate::source::ChunkSource) supplies three things:
+//! repository `README.md`. A [`ChunkSource`] supplies three things:
 //!
-//! * its chunks, in order ([`ChunkSource::next_chunk`](crate::source::ChunkSource::next_chunk));
+//! * its chunks, in order ([`ChunkSource::next_chunk`]);
 //! * a bound on the samples of every chunk not yet returned
-//!   ([`ChunkSource::unread_bound`](crate::source::ChunkSource::unread_bound)), in the space its [`EvictionKey`](crate::source::EvictionKey) names;
+//!   ([`ChunkSource::unread_bound`]), in the space its [`EvictionKey`] names;
 //! * the samples of each chunk (the chunk type itself).
 //!
 //! A consumer keys each cell in the same space. A cell whose key exceeds the unread bound
-//! can receive no more samples, so it is complete. With [`EvictionKey::Latitude`](crate::source::EvictionKey::Latitude) the key
+//! can receive no more samples, so it is complete. With [`EvictionKey::Latitude`] the key
 //! is a lower bound of the cell's latitudes ([`compute_cell_south_lat_for`]), the rule
 //! the raster engine uses for north-up rasters
 //! ([`EvictionSpace::Latitude`](crate::aggregator::multi_horizon::eviction_space::EvictionSpace::Latitude)).
 //!
-//! [`PointBatches`](crate::source::PointBatches) reads point batches; [`PointAggregator::run`] consumes them.
-//! [`RasterChunks`](crate::source::RasterChunks) reads a raster mosaic's decoded chunks
+//! [`PointBatches`] reads point batches; [`PointAggregator::run`] consumes them.
+//! [`RasterChunks`] reads a raster mosaic's decoded chunks
 //! in batches; the raster controller
 //! ([`MultiHorizonStreamer`](crate::aggregator::multi_horizon::MultiHorizonStreamer))
 //! consumes it, keying cells in the mosaic's eviction space.
-//! [`TransferBlocks`](crate::source::TransferBlocks) reads the planned pixel blocks of the
+//! [`TransferBlocks`] reads the planned pixel blocks of the
 //! `interpolate` and `overlay` transfer modes with their windows;
 //! [`TransferStream`](crate::transfer::TransferStream) consumes it.
-//! [`EventTimeBatches`](crate::source::EventTimeBatches) reads the point batches of a live
+//! [`EventTimeBatches`] reads the point batches of a live
 //! feed in arrival order and assigns each point a tumbling event-time window;
 //! [`WindowedPointAggregator`](crate::points::WindowedPointAggregator) consumes it,
 //! completing each window's cells once the watermark passes the window's end.

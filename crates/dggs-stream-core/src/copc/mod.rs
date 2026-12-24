@@ -3,7 +3,7 @@
 //! Reads Cloud-Optimized Point Cloud (`.copc.laz`) octree metadata via HTTP Range requests
 //! (or local file reads), prunes voxels by bounding box and target point spacing / LOD depth,
 //! sorts remaining voxels by certified WGS84 north latitude descending so
-//! [`PointAggregator`](crate::points::PointAggregator) and [`CanopyAggregator`](crate::copc::CanopyAggregator) complete and evict finished cells
+//! [`PointAggregator`] and [`CanopyAggregator`] complete and evict finished cells
 //! north-to-south while streaming. Plain `.las` and `.laz` files are supported via a
 //! sequential fallback (`evicting = false`).
 //!

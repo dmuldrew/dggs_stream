@@ -8,11 +8,11 @@
 //!   bounds or neighbor-synthesized, unwrapped continuously across `+-180` degrees) against cells
 //!   using [`polygon_shares`](crate::geometries::polygon_shares), with area-weighted (`Area`)
 //!   or mass-preserving (`Fraction`) weighting.
-//! - **First-class quality screening ([`QualityFilter`](crate::swath::QualityFilter)):** Continuous thresholds (`qa_min` /
+//! - **First-class quality screening ([`QualityFilter`]):** Continuous thresholds (`qa_min` /
 //!   `qa_max`) and integer flag bitmasks (`qa_mask_zero` / `qa_mask_one`), plus `nodata`.
 //! - **Overlap resolution ([`OverlapRule`](crate::raster::mosaic::OverlapRule)):** Supports
 //!   `Average`, `First` sweep/granule priority, and `Cutline` (nearest-to-nadir view zenith).
-//! - **Time-binned composites ([`CompositePeriod`](crate::swath::CompositePeriod)):** `Hourly`, `Daily`, `Monthly`, or fixed
+//! - **Time-binned composites ([`CompositePeriod`]):** `Hourly`, `Daily`, `Monthly`, or fixed
 //!   UTC intervals per cell, evicting closed periods early across multi-orbit series.
 
 pub mod accumulator;
