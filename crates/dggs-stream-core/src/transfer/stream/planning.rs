@@ -2,6 +2,116 @@
 
 use super::*;
 
+/// The blocks of a scan of `band_count` bands with `mode`, without their extents. Empty without
+/// resolutions.
+pub(super) fn plan_blocks(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+    mode: TransferMode,
+    band_count: usize,
+    supports_merge: bool,
+    ground_area: bool,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let (Some(&finest), Some(&coarsest)) = (
+        config.resolutions.iter().max(),
+        config.resolutions.iter().min(),
+    ) else {
+        return blocks;
+    };
+    let grid = config.grid;
+    let sampling = config.sampling.normalized();
+    let any_coarse = config
+        .resolutions
+        .iter()
+        .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
+    let conserves_no_mass = matches!(
+        mode,
+        TransferMode::Overlay {
+            mass_preserve: false,
+            ..
+        } | TransferMode::Interpolate(_)
+    );
+    // Cells finish by their own rows and columns (see `Completion`), so a band's
+    // cells are released as it advances even when they cannot emit directly
+    // (coverage filter, nested rollup, several tiles). Inclusive mean bounds
+    // compare a sum whose rounding depends on the block shape, so they keep the
+    // full-width (row-order) reduction.
+    let allow_col_split = !any_coarse
+        && supports_merge
+        && conserves_no_mass
+        && config.min_mean.is_none()
+        && config.max_mean.is_none();
+    for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
+        plan_tile(
+            grid,
+            mode,
+            finest,
+            coarsest,
+            &sampling,
+            any_coarse,
+            tile_idx,
+            tile,
+            band_count,
+            conserves_no_mass,
+            allow_col_split,
+            config.decode_budget_bytes,
+            &mut blocks,
+        );
+    }
+    if let Some(bbox) = config.bbox {
+        blocks = prune_blocks_to_bbox(mosaic, bbox, blocks);
+        if ground_area {
+            blocks = ground_area::trim_blocks_to_bbox(mosaic, bbox, blocks);
+        }
+    }
+    blocks
+}
+
+/// Whether a scan with `mode` can list the cells of each of its blocks. A block is at least one
+/// pixel (`interpolate`) or usually one row (`overlay`), so at resolutions far finer than the
+/// pixels it holds more cells than a list may, and the scan fails.
+pub(in crate::transfer) fn cell_lists_fit(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+    mode: TransferMode,
+    band_count: usize,
+    ground_area: bool,
+) -> bool {
+    let grid = config.grid;
+    let Some(&finest) = config.resolutions.iter().max() else {
+        return true;
+    };
+    // H3 and S2 cells can be about half as large as their mean.
+    let limit = match grid {
+        GridKind::H3 | GridKind::S2 => POLYGON_TO_CELLS_MAX_CELLS / 2,
+        GridKind::A5 | GridKind::Healpix => POLYGON_TO_CELLS_MAX_CELLS,
+    };
+    // Most scans are far from the limit, even with a whole row of the raster in a block, and
+    // need no plan. Pixels away from the measured one can be larger, by less than this.
+    let far_below = mosaic.tiles.iter().all(|tile| {
+        crate::resolution::pixel_ground_area_m2(tile).is_ok_and(|pixel| {
+            let row = pixel * f64::from(tile.reader.metadata.width);
+            row / grid.area_m2(finest) < limit as f64 / 10.0
+        })
+    });
+    if far_below {
+        return true;
+    }
+    let overlay = matches!(mode, TransferMode::Overlay { .. });
+    plan_blocks(mosaic, config, mode, band_count, true, ground_area)
+        .iter()
+        .all(|block| {
+            let tile = &mosaic.tiles[block.tile];
+            let Some(extent) = raw_block_extent(tile, &block.rows, &block.cols) else {
+                return true;
+            };
+            let [west, south, east, north] = pad_block_extent(&extent, grid, finest, overlay);
+            let east = if west <= east { east } else { east + 360.0 };
+            crate::polygon_fill::estimate_cells(grid, finest, &[west, south, east, north]) <= limit
+        })
+}
+
 /// Intersect serial windows with this worker's owned chunks. Group adjacent columns
 /// so each row band is decoded once for the common strip and rectangular partitions.
 pub(super) fn partition_blocks(

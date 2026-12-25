@@ -112,6 +112,14 @@ Scan options take precedence over the ratio:
   0-7 no longer costs levels 5-7 their overlay. A continuous scan whose cells are all
   smaller than its pixels still interpolates, however large both are.
 - If the pixel size can't be measured, `auto` runs `assign_centers`.
+- `interpolate` and `overlay` return a row for every cell they cover, so each resolution finer
+  than the pixels has 4 times as many rows as the one before (7 on H3): a 64×48 raster has
+  3,072 pixels, but 242,788 cells at A5 resolution 20 and 15.5 million at 23. They process the
+  raster in blocks of at least one pixel (`interpolate`) or usually one row (`overlay`), and
+  refuse a block of more than 10 million cells. Where a block would exceed that (or half of it
+  on H3 and S2, whose cells vary in size), `auto` runs `assign_centers`, which returns at most
+  one row per pixel and leaves the cells between pixel centers out. Ask for `assign_centers`
+  explicitly to get that at any resolution.
 - Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
   resolution filter (and, in SedonaDB, a bbox) into an `auto` scan only when the narrowed scan
   resolves to the same mode as the full one. Otherwise the filter applies to the finished scan,
