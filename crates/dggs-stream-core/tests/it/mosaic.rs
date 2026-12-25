@@ -418,6 +418,73 @@ fn vrt_scale_and_offset_of_its_files_are_accepted() {
 }
 
 #[test]
+fn quoted_sources_are_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let names = ["a,b.tif", "c.tif", "d?.tif", "de.tif", "f\"g.tif", "h.tif "];
+    // Windows does not allow all of these in a file name.
+    let names = if cfg!(windows) {
+        &names[..2]
+    } else {
+        &names[..]
+    };
+    for name in names {
+        TestGeoTiffBuilder::new(4, 4)
+            .write_gray8_constant(dir.join(name), 1)
+            .unwrap();
+    }
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let quote = |name: &str| format!("\"{}\"", at(name).replace('"', "\"\""));
+    let resolve = |input: &str| -> Vec<String> {
+        resolve_raster_sources(input)
+            .unwrap_or_else(|e| panic!("{input}: {e}"))
+            .iter()
+            .map(|p| p.to_str().unwrap().to_string())
+            .collect()
+    };
+    for name in names {
+        assert_eq!(resolve(&quote(name)), [at(name)]);
+        assert_eq!(resolve(&format!(" {} ", quote(name))), [at(name)]);
+        let list = format!("{} , {},", at("c.tif"), quote(name));
+        assert_eq!(resolve(&list), [at("c.tif"), at(name)]);
+        let list = format!("{},{}", quote(name), at("c.tif"));
+        assert_eq!(resolve(&list), [at(name), at("c.tif")]);
+    }
+    // An existing local file needs no quotes.
+    assert_eq!(resolve(&at("a,b.tif")), [at("a,b.tif")]);
+
+    let (comma, space) = ("s3://bucket/east,west.tif", "s3://bucket/a.tif ");
+    assert_eq!(resolve(&format!("\"{comma}\"")), [comma]);
+    assert_eq!(resolve(&format!("\"{space}\"")), [space]);
+    assert_eq!(
+        resolve(&format!("\"{comma}\", s3://bucket/b.tif , \"{space}\"")),
+        [comma, "s3://bucket/b.tif", space]
+    );
+    assert_eq!(resolve("s3://b/east,s3://b/west.tif ").len(), 2);
+
+    for (input, reason) in [
+        ("\"s3://bucket/a.tif", "closing double quote"),
+        ("s3://b/a.tif,\"s3://b/c.tif", "closing double quote"),
+        ("\"s3://b/a.tif\"x,s3://b/c.tif", "Expected a comma"),
+        ("\"no/such,file.tif\"", "does not exist"),
+        (" , ", "does not exist"),
+    ] {
+        let error = resolve_raster_sources(input).unwrap_err().to_string();
+        assert!(error.contains(reason), "{input}: {error}");
+    }
+
+    // A quoted VRT is still a VRT, for its files and for its bands.
+    let vrt = dir.join("x,y.vrt");
+    std::fs::write(
+        &vrt,
+        r#"<VRTDataset><VRTRasterBand band="1"><SimpleSource><SourceFilename relativeToVRT="1">c.tif</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"#,
+    )
+    .unwrap();
+    assert_eq!(resolve(&quote("x,y.vrt")), [at("c.tif")]);
+    assert_eq!(vrt_bands(&quote("x,y.vrt")).unwrap(), Some(vec![1]));
+}
+
+#[test]
 fn vrt_nodata_must_be_that_of_its_files() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -437,6 +504,7 @@ fn vrt_nodata_must_be_that_of_its_files() {
     for (name, nodata) in [
         ("lowest.tif", Some("-3.4028234663852886e+38")),
         ("nan.tif", Some("nan")),
+        ("minus.tif", Some("-9999")),
         ("tenth.tif", Some("0.1")),
         ("float.tif", None),
     ] {
@@ -477,13 +545,15 @@ fn vrt_nodata_must_be_that_of_its_files() {
         // As gdalbuildvrt and gdal_translate write them.
         ("0", vec![("zero.tif", "0")]),
         ("0", vec![("zero.tif", "")]),
-        ("0", vec![("zero.tif", "0"), ("max.tif", "255")]),
         ("", vec![("none.tif", ""), ("zero.tif", "0")]),
         // Equal once stored in a pixel, or never found in one.
         ("-3.40282346638529E+38", vec![("lowest.tif", "")]),
         ("0.10000000149011612", vec![("tenth.tif", "0.1")]),
         ("nan", vec![("nan.tif", "nan"), ("float.tif", "")]),
         ("-9999", vec![("none.tif", "")]),
+        // The second file cannot hold the value of the first.
+        ("-9999", vec![("minus.tif", "-9999"), ("max.tif", "255")]),
+        ("nan", vec![("nan.tif", "nan"), ("tenth.tif", "0.1")]),
     ] {
         let resolved = resolve(nodata, &sources).unwrap();
         assert_eq!(resolved.len(), sources.len());
@@ -497,7 +567,19 @@ fn vrt_nodata_must_be_that_of_its_files() {
         ("7", vec![("zero.tif", "7")], "zero.tif"),
         ("", vec![("zero.tif", "7")], "zero.tif"),
         ("5", vec![("zero.tif", "0"), ("max.tif", "255")], "zero.tif"),
-        // The VRT also masks the zeros of the second file.
+        // The VRT also masks the zeros of the second file, whether or not that has a value of
+        // its own. gdalbuildvrt writes these for files with different NoData values.
+        ("0", vec![("zero.tif", "0"), ("max.tif", "255")], "max.tif"),
+        (
+            "255",
+            vec![("max.tif", "255"), ("zero.tif", "0")],
+            "zero.tif",
+        ),
+        (
+            "-9999",
+            vec![("minus.tif", "-9999"), ("tenth.tif", "0.1")],
+            "tenth.tif",
+        ),
         ("0", vec![("zero.tif", "0"), ("none.tif", "")], "none.tif"),
         ("-9999", vec![("lowest.tif", "")], "lowest.tif"),
         ("none", vec![("zero.tif", "")], "zero.tif"),

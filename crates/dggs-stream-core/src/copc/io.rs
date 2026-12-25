@@ -27,6 +27,7 @@ impl CopcByteSource {
     /// Open `path` locally or as a remote HTTP/HTTPS/S3 URL.
     pub fn open(path: &str, remote_factory: Option<&RemoteSourceFactory>) -> Result<Self> {
         if is_remote_url(path) {
+            let path = path.trim();
             let source = match remote_factory {
                 Some(factory) => factory.open(path)?,
                 None => Arc::new(RemoteHttpSource::open(path)?),

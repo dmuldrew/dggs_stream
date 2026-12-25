@@ -5,6 +5,7 @@
 
 use crate::aggregator::multi_horizon::MultiResolutionConfig;
 use crate::transfer::TransferMode;
+use std::borrow::Cow;
 use std::collections::hash_map::{Entry, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,6 +162,72 @@ fn read_vrt(vrt_path: &Path) -> Result<Vrt> {
     })
 }
 
+/// The name inside `input` if it starts with a double quote, and the rest of the text after the
+/// closing one. Two double quotes stand for one in the name.
+fn quoted_source(input: &str) -> Option<Result<(String, &str)>> {
+    let text = input.strip_prefix('"')?;
+    let mut name = String::new();
+    let mut rest = text;
+    while let Some((part, after)) = rest.split_once('"') {
+        name.push_str(part);
+        match after.strip_prefix('"') {
+            Some(after) => {
+                name.push('"');
+                rest = after;
+            }
+            None => return Some(Ok((name, after))),
+        }
+    }
+    Some(Err(DggsStreamError::InvalidParameter(format!(
+        "Missing closing double quote in raster input: {input}"
+    ))))
+}
+
+/// The only source that `input` names, and whether it is quoted, or `None` for a list. The name
+/// of an existing local file or folder is taken as it is.
+fn single_source(input: &str) -> Result<Option<(Cow<'_, str>, bool)>> {
+    let trimmed = input.trim();
+    if Path::new(trimmed).exists() {
+        return Ok(Some((trimmed.into(), false)));
+    }
+    if let Some(quoted) = quoted_source(trimmed) {
+        let (name, rest) = quoted?;
+        return Ok(rest.is_empty().then(|| (name.into(), true)));
+    }
+    Ok((!trimmed.contains(',')).then(|| (trimmed.into(), false)))
+}
+
+/// The entries of a comma-separated list, without blank ones. A quoted entry is kept as it is,
+/// with its commas and spaces.
+fn listed_sources(input: &str) -> Result<Vec<String>> {
+    let mut sources = Vec::new();
+    let mut rest = input;
+    loop {
+        rest = rest.trim_start();
+        let after = if let Some(quoted) = quoted_source(rest) {
+            let (name, after) = quoted?;
+            let after = after.trim_start();
+            if !(after.is_empty() || after.starts_with(',')) {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "Expected a comma after the quoted name {name:?} in raster input: {input}"
+                )));
+            }
+            sources.push(name);
+            after
+        } else {
+            let end = rest.find(',').unwrap_or(rest.len());
+            sources.push(rest[..end].trim().to_string());
+            &rest[end..]
+        };
+        match after.strip_prefix(',') {
+            Some(after) => rest = after,
+            None => break,
+        }
+    }
+    sources.retain(|source| !source.is_empty());
+    Ok(sources)
+}
+
 fn is_vrt(input: &str) -> bool {
     (input.ends_with(".vrt") || input.ends_with(".VRT")) && Path::new(input).is_file()
 }
@@ -168,11 +235,10 @@ fn is_vrt(input: &str) -> bool {
 /// The bands that `input` shows of its source files if it is a VRT, else `None`: any band
 /// of a file can then be read.
 pub fn vrt_bands(input: &str) -> Result<Option<Vec<usize>>> {
-    let input = input.trim();
-    if !is_vrt(input) {
+    let Some((source, _)) = single_source(input)?.filter(|(source, _)| is_vrt(source)) else {
         return Ok(None);
-    }
-    let bands = read_vrt(Path::new(input))?.bands;
+    };
+    let bands = read_vrt(Path::new(&*source))?.bands;
     let numbers = bands.iter().enumerate();
     Ok(Some(
         numbers.map(|(i, b)| b.number.unwrap_or(i + 1)).collect(),
@@ -480,6 +546,25 @@ fn parse_vrt_sources(
                         file.map_or("not set".into(), |v| v.to_string())
                     )));
                 }
+                // GDAL drops each file's own missing pixels, then hides those equal to the band's
+                // value. That hides nothing more in a file that cannot hold the value.
+                if let Some(value) = band.nodata.as_ref().filter(|v| !header.has_nodata(v)) {
+                    let hidden = value.parse().ok().and_then(|v| header.marker(Some(v)));
+                    if let Some(hidden) = hidden {
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "Unsupported VRT {vrt_path:?}: its band {number} has NoData value \
+                             {value}, which also hides the pixels of {path:?} that equal \
+                             {hidden}, a valid value there (its own NoData value is {}). Pass \
+                             the files as a list, folder or glob to mask each by its own value \
+                             only, or convert the VRT with gdal_translate to hide those pixels \
+                             too",
+                            header
+                                .metadata
+                                .nodata
+                                .map_or("not set".into(), |v| v.to_string())
+                        )));
+                    }
+                }
                 nodata_of_a_file |= band.nodata.as_ref().is_some_and(|v| header.has_nodata(v));
             } else if let Some(nodata) = header.marker(header.metadata.nodata) {
                 return Err(unsupported(format!(
@@ -546,7 +631,12 @@ fn parse_vrt_sources(
     })
 }
 
-/// Resolve input string to a sorted list of GeoTIFF file paths or remote URLs
+/// Resolve input string to a sorted list of GeoTIFF file paths or remote URLs.
+///
+/// `input` is a file, URL, folder, glob pattern, VRT, or comma-separated list of files and URLs.
+/// Spaces around each are dropped. A name in double quotes is taken literally, with its commas,
+/// spaces and wildcard characters: `"s3://bucket/east,west.tif"`. Write a double quote in such a
+/// name twice.
 pub fn resolve_raster_sources(input: &str) -> Result<Vec<PathBuf>> {
     resolve_raster_sources_with(input, None)
 }
@@ -557,42 +647,36 @@ pub fn resolve_raster_sources_with(
     input: &str,
     remote_source_factory: Option<&RemoteSourceFactory>,
 ) -> Result<Vec<PathBuf>> {
-    let trimmed = input.trim();
+    // 1. Comma-separated list (can contain local paths or remote URLs)
+    let Some((source, quoted)) = single_source(input)? else {
+        let mut paths = Vec::new();
+        for source in listed_sources(input)? {
+            let path = PathBuf::from(&source);
+            if !is_remote_url(&source) && !path.exists() {
+                return Err(DggsStreamError::InvalidParameter(format!(
+                    "Source file does not exist: {path:?}"
+                )));
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return Err(DggsStreamError::InvalidParameter(format!(
+                "Input file path does not exist: {input}"
+            )));
+        }
+        return Ok(paths);
+    };
+    let trimmed = &*source;
 
-    // 1. Check for GDAL VRT file
+    // 2. GDAL VRT file
     let path = Path::new(trimmed);
     if is_vrt(trimmed) {
         return parse_vrt_sources(path, remote_source_factory);
     }
 
-    // 2. Directory: every GeoTIFF in it. Its name may hold a comma or a wildcard character.
+    // 3. Directory: every GeoTIFF in it. Its name may hold a comma or a wildcard character.
     if path.is_dir() {
         return tiffs_in_directory(path);
-    }
-
-    // 3. Check for comma-separated list (can contain local paths or remote URLs)
-    if trimmed.contains(',') {
-        let mut paths = Vec::new();
-        for part in trimmed.split(',') {
-            let p_str = part.trim();
-            if !p_str.is_empty() {
-                if is_remote_url(p_str) {
-                    paths.push(PathBuf::from(p_str));
-                } else {
-                    let p = PathBuf::from(p_str);
-                    if !p.exists() {
-                        return Err(DggsStreamError::InvalidParameter(format!(
-                            "Source file does not exist: {:?}",
-                            p
-                        )));
-                    }
-                    paths.push(p);
-                }
-            }
-        }
-        if !paths.is_empty() {
-            return Ok(paths);
-        }
     }
 
     // 4. Check for single remote URL (http://, https://, s3://)
@@ -601,7 +685,7 @@ pub fn resolve_raster_sources_with(
     }
 
     // 5. Check for glob wildcard pattern (* or ?) in the file name
-    if trimmed.contains('*') || trimmed.contains('?') {
+    if !quoted && (trimmed.contains('*') || trimmed.contains('?')) {
         let path_obj = Path::new(trimmed);
 
         let (base_dir, file_pattern) = if let Some(parent) = path_obj.parent() {
