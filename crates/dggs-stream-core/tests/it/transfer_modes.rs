@@ -399,6 +399,84 @@ fn projected_mosaic_keeps_cells_across_uncertified_tile_bounds() {
     }
 }
 
+/// Blocks no other tile meets skip the ownership test, so an overlay must still give every
+/// pixel to the tile `is_point_owned_by` names, whatever way the tiles meet.
+#[test]
+fn overlay_of_a_mosaic_counts_each_pixel_for_its_owner() {
+    use dggs_stream_core::crs::transformer::CrsTransformer;
+    let geographic = |lon: f64, lat: f64, value: f32| {
+        TestGeoTiffBuilder::new(96, 80)
+            .origin(lon, lat)
+            .pixel_size(0.001)
+            .create_constant_tempfile(value)
+    };
+    // The second overlaps the first's corner, the third touches the first's east edge, and
+    // the fourth, in UTM, crosses the first's south edge at an angle.
+    let (_a, a) = geographic(-122.0, 38.0, 1.0);
+    let (_b, b) = geographic(-122.04, 38.03, 1e3);
+    let (_c, c) = geographic(-122.0 + 0.096, 38.0, 1e6);
+    let (x, y) = CrsTransformer::from_epsg_code(32611)
+        .unwrap()
+        .wgs84_to_source(-121.98, 37.94)
+        .unwrap();
+    let (_d, d) = TestGeoTiffBuilder::new(60, 60)
+        .epsg(32611)
+        .origin(x, y)
+        .pixel_size(100.0)
+        .create_constant_tempfile(1e9f32);
+    let paths = [a, b, c, d];
+    let values = [1.0, 1e3, 1e6, 1e9];
+    for rule in [
+        OverlapRule::First,
+        OverlapRule::Cutline,
+        OverlapRule::Average,
+    ] {
+        let mosaic = MosaicReader::open(&paths, None, None, rule).unwrap();
+        let mut owned = [0.0; 4];
+        let mut total = 0.0;
+        for (i, tile) in mosaic.tiles.iter().enumerate() {
+            let md = &tile.reader.metadata;
+            total += f64::from(md.width * md.height);
+            for row in 0..md.height {
+                for col in 0..md.width {
+                    let (x, y) = md
+                        .geotransform
+                        .pixel_to_coord(f64::from(col) + 0.5, f64::from(row) + 0.5);
+                    let (lon, lat) = tile.crs_transformer.transform_point(x, y).unwrap();
+                    owned[i] += f64::from(u8::from(mosaic.is_point_owned_by(i, lon, lat)));
+                }
+            }
+        }
+        if rule == OverlapRule::Average {
+            assert_eq!(owned.iter().sum::<f64>(), total);
+        } else {
+            assert!(owned.iter().sum::<f64>() < total - 1000.0);
+        }
+        for grid in GridKind::ALL {
+            let res = area_matched_resolution(grid, 200_000.0);
+            let cells = collect_cells(
+                MultiScanHorizonStreamer::new_mosaic(
+                    MosaicReader::open(&paths, None, None, rule).unwrap().into(),
+                    &config(grid, res, TransferMode::OVERLAY),
+                )
+                .unwrap(),
+            );
+            let count: f64 = cells.values().map(|c| c.count).sum();
+            let sum: f64 = cells.values().map(|c| c.sum).sum();
+            let expected: f64 = owned.iter().zip(values).map(|(n, v)| n * v).sum();
+            let pixels: f64 = owned.iter().sum();
+            assert!(
+                (count - pixels).abs() < 0.01,
+                "{grid} {rule:?}: {count} {pixels}"
+            );
+            assert!(
+                (sum / expected - 1.0).abs() < 1e-6,
+                "{grid} {rule:?}: {sum} {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn sampling_a_projected_raster_follows_its_crs() {
     // 30 m UTM zone 10N pixels; the field is linear in easting and northing.

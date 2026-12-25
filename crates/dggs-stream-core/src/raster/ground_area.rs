@@ -2,7 +2,7 @@
 //! ([`wgs84_pixel_area`]) and, for projected, rotated and sheared ones, by integrating each
 //! pixel's outline in an equal-area projection ([`PixelAreas`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
@@ -223,6 +223,8 @@ pub struct PixelAreas<'a> {
     gt: &'a GeoTransform,
     crs: &'a CrsTransformer,
     north_up: bool,
+    /// The row last read of a north-up WGS84 raster and the area of its pixels.
+    row_area: Cell<Option<(usize, f64)>>,
     /// The row and areas last read in each run of [`AREA_SEGMENT`] columns.
     cached: RefCell<Vec<Option<(usize, Box<[f64; AREA_SEGMENT]>)>>>,
 }
@@ -234,6 +236,7 @@ impl<'a> PixelAreas<'a> {
             gt,
             crs,
             north_up: is_north_up_wgs84(gt, crs),
+            row_area: Cell::new(None),
             cached: RefCell::default(),
         }
     }
@@ -242,7 +245,15 @@ impl<'a> PixelAreas<'a> {
     /// the CRS's domain or beyond a pole.
     pub fn pixel_area(&self, col: usize, row: usize) -> Result<f64> {
         if self.north_up {
-            return wgs84_pixel_area(self.gt, col, row);
+            // The pixels of a row differ in longitude alone, so all have the first one's area.
+            if let Some((at, area)) = self.row_area.get() {
+                if at == row {
+                    return Ok(area);
+                }
+            }
+            let area = wgs84_pixel_area(self.gt, 0, row)?;
+            self.row_area.set(Some((row, area)));
+            return Ok(area);
         }
         let segment = col / AREA_SEGMENT;
         let mut cached = self.cached.borrow_mut();
@@ -529,6 +540,19 @@ mod tests {
                 assert!(measured < 0.45 * full);
             }
         }
+    }
+
+    #[test]
+    fn pixels_of_a_north_up_row_share_one_area() {
+        let gt = GeoTransform::from_gdal_array([170.0, 0.1, 0.0, 60.0, 0.0, -0.1]);
+        let areas = PixelAreas::new(&gt, &CrsTransformer::Wgs84Identity);
+        for (col, row) in [(0, 0), (150, 0), (3, 7), (199, 7), (3, 0)] {
+            let area = areas.pixel_area(col, row).unwrap();
+            assert_eq!(area, areas.pixel_area(0, row).unwrap());
+            let own = wgs84_pixel_area(&gt, col, row).unwrap();
+            assert!((area / own - 1.0).abs() < 1e-11);
+        }
+        assert!(areas.pixel_area(0, 1600).is_err());
     }
 
     #[test]

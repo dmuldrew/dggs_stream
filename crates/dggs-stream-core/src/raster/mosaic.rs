@@ -1150,6 +1150,77 @@ pub struct MosaicChunkRef {
     pub has_overlap: bool,
 }
 
+/// A tile's bounds, as tests for overlap with other tiles use them.
+struct TileFootprint {
+    /// WGS 84 bounds no point of the tile lies outside.
+    rejection: [f64; 4],
+    /// Bounds in the tile's own CRS; `None` when not finite.
+    source: Option<[f64; 4]>,
+}
+
+impl TileFootprint {
+    fn new(tile: &TileDescriptor) -> Self {
+        let md = &tile.reader.metadata;
+        Self {
+            rejection: tile.crs_transformer.rejection_bounds(tile.bounds_wgs84),
+            source: source_rect_bounds(
+                &md.geotransform,
+                0.0,
+                0.0,
+                md.width as f64,
+                md.height as f64,
+            ),
+        }
+    }
+}
+
+/// Whether the pixel rectangle `[col, row, width, height]` of tile `tile_idx`, whose WGS 84
+/// bounds are `bounds`, may meet another tile. Bounding rectangles decide, so it can claim an
+/// overlap that is not there but never misses one.
+fn rect_meets_other_tile(
+    tiles: &[TileDescriptor],
+    footprints: &[TileFootprint],
+    tile_idx: usize,
+    [col, row, width, height]: [f64; 4],
+    bounds: [f64; 4],
+) -> bool {
+    if tiles.len() <= 1 {
+        return false;
+    }
+    let tile = &tiles[tile_idx];
+    let rejection = tile.crs_transformer.rejection_bounds(bounds);
+    let source = source_rect_bounds(&tile.reader.metadata.geotransform, col, row, width, height);
+    tiles
+        .iter()
+        .zip(footprints)
+        .enumerate()
+        .any(|(other_idx, (other, footprint))| {
+            if other_idx == tile_idx {
+                return false;
+            }
+            let mode = source_overlap_mode(tile, other);
+            let shared_source_space = other.crs_identity == tile.crs_identity
+                && mode != SourceOverlapMode::Unknown
+                // `+over` permits unwrapped longitude branches even
+                // in projections this probe cannot model periodically.
+                && !tile.crs_identity.contains("+over");
+            if !shared_source_space {
+                return rect_intersects_bbox(&rejection, &footprint.rejection);
+            }
+            match (source, footprint.source) {
+                (Some(a), Some(b)) => match mode {
+                    SourceOverlapMode::Direct => source_bbox_intersects(a, b),
+                    SourceOverlapMode::Periodic(period) => {
+                        source_bboxes_overlap(a, b, Some(period))
+                    }
+                    SourceOverlapMode::Unknown => unreachable!(),
+                },
+                // Missing or non-finite source bounds cannot reject.
+                _ => true,
+            }
+        })
+}
+
 /// One inverse-projected point, reusable for tiles built from the same CRS definition.
 struct InverseCache<'a> {
     crs_identity: Option<&'a str>,
@@ -1387,23 +1458,7 @@ impl MosaicReader {
         bbox: Option<[f64; 4]>,
     ) -> Self {
         // Build globally latitude-sorted chunk list across all tiles
-        let tile_rejection_bounds: Vec<[f64; 4]> = tiles
-            .iter()
-            .map(|t| t.crs_transformer.rejection_bounds(t.bounds_wgs84))
-            .collect();
-        let tile_source_bounds: Vec<Option<[f64; 4]>> = tiles
-            .iter()
-            .map(|t| {
-                let md = &t.reader.metadata;
-                source_rect_bounds(
-                    &md.geotransform,
-                    0.0,
-                    0.0,
-                    md.width as f64,
-                    md.height as f64,
-                )
-            })
-            .collect();
+        let footprints: Vec<_> = tiles.iter().map(TileFootprint::new).collect();
         let mut chunk_refs = Vec::new();
         for (tile_idx, tile) in tiles.iter().enumerate() {
             let total_chunks = tile.reader.chunk_layout.total_chunks;
@@ -1434,48 +1489,19 @@ impl MosaicReader {
                 let c_min_lat = bounds[1];
                 let c_max_lat = bounds[3];
 
-                let mut has_overlap = false;
-                if tiles.len() > 1 && overlap_rule != OverlapRule::Average {
-                    let cb = crs_trans.rejection_bounds(bounds);
-                    let chunk_source_bounds = source_rect_bounds(
-                        gt,
-                        chunk_bounds.col_offset as f64,
-                        chunk_bounds.row_offset as f64,
-                        chunk_bounds.width as f64,
-                        chunk_bounds.height as f64,
+                let has_overlap = overlap_rule != OverlapRule::Average
+                    && rect_meets_other_tile(
+                        &tiles,
+                        &footprints,
+                        tile_idx,
+                        [
+                            chunk_bounds.col_offset as f64,
+                            chunk_bounds.row_offset as f64,
+                            chunk_bounds.width as f64,
+                            chunk_bounds.height as f64,
+                        ],
+                        bounds,
                     );
-                    for (other_idx, ob) in tile_rejection_bounds.iter().enumerate() {
-                        if other_idx == tile_idx {
-                            continue;
-                        }
-                        let other = &tiles[other_idx];
-                        let mode = source_overlap_mode(tile, other);
-                        let shared_source_space = other.crs_identity == tile.crs_identity
-                            && mode != SourceOverlapMode::Unknown
-                            // `+over` permits unwrapped longitude branches even
-                            // in projections this probe cannot model periodically.
-                            && !tile.crs_identity.contains("+over");
-                        let overlaps = if shared_source_space {
-                            match (chunk_source_bounds, tile_source_bounds[other_idx]) {
-                                (Some(cs), Some(os)) => match mode {
-                                    SourceOverlapMode::Direct => source_bbox_intersects(cs, os),
-                                    SourceOverlapMode::Periodic(period) => {
-                                        source_bboxes_overlap(cs, os, Some(period))
-                                    }
-                                    SourceOverlapMode::Unknown => unreachable!(),
-                                },
-                                // Missing or non-finite source bounds cannot reject.
-                                _ => true,
-                            }
-                        } else {
-                            rect_intersects_bbox(&cb, ob)
-                        };
-                        if overlaps {
-                            has_overlap = true;
-                            break;
-                        }
-                    }
-                }
 
                 chunk_refs.push(MosaicChunkRef {
                     tile_idx,
@@ -1638,6 +1664,37 @@ impl MosaicReader {
                     .map(|(i, _)| i)
             }
         }
+    }
+
+    /// Whether another tile may own some pixel of the block `cols` x `rows` of tile
+    /// `tile_idx`, going by their centers. `false` means
+    /// [`is_point_owned_by`](Self::is_point_owned_by) holds for each of them.
+    pub(crate) fn block_is_contested(
+        &self,
+        tile_idx: usize,
+        cols: &std::ops::Range<u32>,
+        rows: &std::ops::Range<u32>,
+    ) -> bool {
+        if self.tiles.len() <= 1 || self.overlap_rule == OverlapRule::Average {
+            return false;
+        }
+        // A quarter pixel inside the block's edge, so tiles that only touch do not meet.
+        let rect = [
+            f64::from(cols.start) + 0.25,
+            f64::from(rows.start) + 0.25,
+            cols.len() as f64 - 0.5,
+            rows.len() as f64 - 0.5,
+        ];
+        let tile = &self.tiles[tile_idx];
+        let bounds = tile.crs_transformer.transform_rect_bounds(
+            &tile.reader.metadata.geotransform,
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+        );
+        let footprints: Vec<_> = self.tiles.iter().map(TileFootprint::new).collect();
+        rect_meets_other_tile(&self.tiles, &footprints, tile_idx, rect, bounds)
     }
 
     /// Check if point is owned by tile_idx under current overlap rule

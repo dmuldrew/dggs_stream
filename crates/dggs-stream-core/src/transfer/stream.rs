@@ -1234,6 +1234,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         let several_tiles = mosaic.tiles.len() > 1;
+        let contested = mosaic.block_is_contested(block.tile, &block.cols, &block.rows);
         // Overlaps kept from an earlier scan of this geometry replace clipping, and for
         // coarse cells the pixel centers each holds. The cache covers the direct overlay
         // path of a single tile.
@@ -1327,7 +1328,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let remapper = remapper_arc.as_deref();
         let emit_nodata = self.emit_nodata;
         let selected = (!(!mass_preserve && !coarse && A::SUPPORTS_MERGE)
-            && (bbox_filter.is_some() || several_tiles))
+            && (bbox_filter.is_some() || contested))
             .then(|| {
                 (0..band_width * block.rows.len())
                     .map(|_| AtomicU8::new(0))
@@ -1369,12 +1370,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .transform_point(x, y)
                     .is_ok_and(|(lon, lat)| {
                         is_point_in_bbox(wrap_lon_180(lon), lat, bbox_filter)
-                            && (!several_tiles || mosaic.is_point_owned_by(block.tile, lon, lat))
+                            && (!contested || mosaic.is_point_owned_by(block.tile, lon, lat))
                     })
             };
             // The direct parallel path keeps no cache (its polygon spans select pixels
             // themselves), but this center-assignment fallback must still filter.
-            let filtered = bbox_filter.is_some() || several_tiles;
+            let filtered = bbox_filter.is_some() || contested;
             let is_selected = |offset: usize| match selected.as_ref() {
                 Some(cache) => {
                     // Each byte caches only this predicate. Concurrent misses compute the
@@ -1507,7 +1508,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 mosaic: &mosaic,
                 tile,
                 tile_idx: block.tile,
-                several_tiles,
+                contested,
+                selection: contested.then(|| {
+                    (0..block.cols.len() * block.rows.len())
+                        .map(|_| AtomicU8::new(0))
+                        .collect()
+                }),
                 window,
                 longitude_bounds,
                 corners_always_suffice,
