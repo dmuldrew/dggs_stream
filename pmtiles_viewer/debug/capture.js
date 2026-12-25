@@ -30,7 +30,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { REPO, freePort, startServer, launchBrowser, routeOffline } = require('./harness');
+const { REPO, freePort, startServer, viewerUrl, launchBrowser, routeOffline } = require('./harness');
 
 const OUT_WIDTH = 800; // animation width; stills keep the full viewport
 const DEFAULT_FILE = '/pmtiles_viewer/debug/showcase/kauai_dem_h3.pmtiles';
@@ -125,7 +125,7 @@ async function openViewer(opts) {
     const page = await browser.newPage({ viewport: view, deviceScaleFactor: 1 });
     page.on('pageerror', (error) => console.error(`page: ${error.message}`));
     await routeOffline(page);
-    await page.goto(`http://127.0.0.1:${port}/pmtiles_viewer/?file=${opts.file}`);
+    await page.goto(viewerUrl(port, opts.file));
     await page.waitForFunction(() => currentHeader && map.getLayer('h3_fill') && map.loaded(), null, {
       timeout: 60000,
       polling: 250,
@@ -257,9 +257,10 @@ function ffmpeg(args) {
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'inherit' });
 }
 
-// Encodes `inputs` (ffmpeg input arguments) through `filter` into a looping animated WebP.
-function encodeWebp(inputs, filter, output) {
-  ffmpeg([...inputs, '-filter_complex', filter, '-c:v', 'libwebp_anim', '-lossless', '0', '-q:v', '60',
+// Encodes the first `count` frames of `inputs` (ffmpeg input arguments) through `filter` into
+// a looping animated WebP. A reused frame directory may hold more, from an earlier recording.
+function encodeWebp(inputs, filter, count, output) {
+  ffmpeg([...inputs, '-filter_complex', filter, '-frames:v', String(count), '-c:v', 'libwebp_anim', '-lossless', '0', '-q:v', '60',
     '-compression_level', '6', '-loop', '0', output]);
 }
 
@@ -296,11 +297,11 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   fs.mkdirSync(opts.out, { recursive: true });
   const frameDir = opts.frames || fs.mkdtempSync(path.join(os.tmpdir(), 'viewer-frames-'));
-  await record(opts, frameDir);
+  const count = await record(opts, frameDir);
 
   const frames = ['-framerate', String(opts.fps), '-i', path.join(frameDir, 'f%04d.png')];
   const webp = path.join(opts.out, `${opts.name}_zoom.webp`);
-  encodeWebp(frames, `scale=${OUT_WIDTH}:-2:flags=lanczos`, webp);
+  encodeWebp(frames, `scale=${OUT_WIDTH}:-2:flags=lanczos`, count, webp);
   const written = [webp];
   // Triptych: overview, deepest resolution, 3D extrusion with the hover readout.
   const triptych = path.join(opts.out, `${opts.name}_triptych.webp`);

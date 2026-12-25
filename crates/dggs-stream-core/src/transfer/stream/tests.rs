@@ -3241,3 +3241,106 @@ fn stacked_tiles_skip_the_reach_search_once_the_horizon_passes() {
         );
     }
 }
+
+/// A mosaic of one float raster on the equator with 0.001 degree pixels, whose header claims
+/// `width` x `height` pixels in tiles of 256, for tests that only plan.
+fn planned_mosaic(
+    width: u32,
+    height: u32,
+    bbox: Option<[f64; 4]>,
+    edit: impl Fn(&mut GeoTiffStreamReader),
+) -> MosaicReader {
+    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::tags::Tag;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut encoder = TiffEncoder::new(file.as_file()).unwrap();
+    let mut image = encoder.new_image::<colortype::Gray32Float>(8, 8).unwrap();
+    let tags = image.encoder();
+    let keys = [1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326];
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.001f64, 0.001, 0.0][..])
+        .unwrap();
+    tags.write_tag(Tag::ModelTiepointTag, &[0.0f64; 6][..])
+        .unwrap();
+    image.write_data(&[1.0f32; 64]).unwrap();
+    let mut reader = GeoTiffStreamReader::open(file.path()).unwrap();
+    reader.metadata.width = width;
+    reader.metadata.height = height;
+    reader.chunk_layout = crate::raster::geotiff::ChunkLayout::new_tiled(width, height, 256, 256);
+    edit(&mut reader);
+    MosaicReader::from_single_reader(reader, bbox, None).unwrap()
+}
+
+const BILINEAR: TransferMode = TransferMode::Interpolate(Interpolation::Bilinear);
+
+/// A pixel can be a block of its own, so checking the cells of a large raster's blocks must
+/// not list every block.
+#[test]
+fn checking_cell_lists_samples_the_plan_of_a_large_raster() {
+    // About 650,000 cells per pixel at 26, and 170 million at 30.
+    for bbox in [None, Some([9.0, -9.0, 9.3, -8.7])] {
+        let mosaic = planned_mosaic(20_000, 20_000, bbox, |_| {});
+        for (res, fits) in [(26, true), (30, false)] {
+            let mut config = MultiResolutionConfig::single(res).with_grid(GridKind::S2);
+            config.bbox = bbox;
+            let sample = planning::plan(&mosaic, &config, BILINEAR, 1, true, false, true);
+            assert!((1..10_000).contains(&sample.len()), "{}", sample.len());
+            assert!(sample
+                .iter()
+                .any(|b| b.rows.len() == 1 && b.cols.len() == 1));
+            assert_eq!(
+                cell_lists_fit(&mosaic, &config, BILINEAR, 1, false),
+                fits,
+                "{res} {bbox:?}"
+            );
+        }
+    }
+}
+
+/// The cells of a rotated row are listed for the box around it, which is far larger.
+#[test]
+fn checking_cell_lists_measures_the_box_around_rotated_rows() {
+    let config = MultiResolutionConfig::single(19).with_grid(GridKind::Healpix);
+    let north_up = planned_mosaic(4096, 4, None, |_| {});
+    assert!(cell_lists_fit(&north_up, &config, BILINEAR, 1, false));
+    let rotated = planned_mosaic(4096, 4, None, |reader| {
+        let gt = &mut reader.metadata.geotransform;
+        (gt.a, gt.b, gt.d, gt.e) = (0.0007, 0.0007, 0.0007, -0.0007);
+    });
+    assert!(!cell_lists_fit(&rotated, &config, BILINEAR, 1, false));
+}
+
+/// Mean bounds filter finished cells: they must not change the mode, and a row that fits only
+/// in column bands is still split.
+#[test]
+fn mean_bounds_keep_the_mode_and_split_rows_that_would_not_fit() {
+    let mosaic = planned_mosaic(2048, 512, None, |_| {});
+    let mut config = MultiResolutionConfig::new(vec![5, 23]).with_grid(GridKind::Healpix);
+    config.decode_budget_bytes = 512 << 10;
+    let widest = |config: &MultiResolutionConfig| {
+        plan_blocks(&mosaic, config, TransferMode::OVERLAY, 1, true, false)
+            .iter()
+            .map(|block| block.cols.len())
+            .max()
+    };
+    assert_eq!(widest(&config), Some(256));
+    assert!(cell_lists_fit(
+        &mosaic,
+        &config,
+        TransferMode::OVERLAY,
+        1,
+        false
+    ));
+    config.min_mean = Some(0.0);
+    assert_eq!(widest(&config), Some(256));
+    assert!(cell_lists_fit(
+        &mosaic,
+        &config,
+        TransferMode::OVERLAY,
+        1,
+        false
+    ));
+    // Rows that fit stay whole, so sums do not depend on the bands.
+    config.resolutions = vec![5, 15];
+    assert_eq!(widest(&config), Some(2048));
+}

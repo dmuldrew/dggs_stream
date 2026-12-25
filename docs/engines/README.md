@@ -108,7 +108,7 @@ Each deep dive has a recipes section covering the same tasks. The core calls, si
 | Lines and polygons | — | `geometries_to_cells("tracts.parquet", 8, value="population")` | — | `dggs-stream-cli geometries tracts.parquet -r 8 --value population` | — |
 | Recipes | [DuckDB](duckdb.md#sql-usage--recipes) | [Python](python-polars.md#recipes) | [PostgreSQL](postgresql.md#recipes) | [CLI](cli.md#recipes) | [DataFusion](datafusion.md#recipes) |
 
-Mosaics (globs, comma-separated lists, VRT) are accepted by every adapter through
+Mosaics (globs, comma-separated lists, VRT; a name with a comma goes in double quotes) are accepted by every adapter through
 `resolve_raster_sources`. DuckDB and Python expose the `overlap_rule` choice; DataFusion
 exposes it via `with_overlap_rule`; PostgreSQL and the CLI always use `cutline`.
 

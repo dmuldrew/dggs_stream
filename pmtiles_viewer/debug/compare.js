@@ -92,6 +92,7 @@ async function main() {
   encodeWebp(
     GRIDS.flatMap(([grid]) => ['-framerate', String(opts.fps), '-i', path.join(root, grid, 'f%04d.png')]),
     `[0][1][2][3]xstack=inputs=4:layout=${layout},scale=1000:-2:flags=lanczos`,
+    counts[0],
     animation,
   );
   const still = path.join(opts.out, `${opts.name}_still.webp`);

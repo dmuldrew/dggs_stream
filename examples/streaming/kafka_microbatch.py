@@ -116,7 +116,9 @@ class CellStore:
     keeps each partition's order, so which records are late does not depend on how polls
     split or interleave the partitions. Windows close when the lowest partition watermark
     passes them; an idle partition therefore holds windows open, as in Flink without an
-    idleness timeout. Register partitions with `add_partitions` before reading them: a
+    idleness timeout. So does a partition between two owners during a rebalance: its unread
+    records are not late, and its next owner reads them from the stored offset. Consumers of
+    one group must therefore share one store. Register partitions with `add_partitions` before reading them: a
     partition first seen after windows closed has its records in those windows counted as
     late.
 
@@ -137,7 +139,7 @@ class CellStore:
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
                     partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER,
-                    active INTEGER NOT NULL DEFAULT 1);
+                    retired INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
                 CREATE TABLE IF NOT EXISTS quarantine (
                     partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
@@ -151,8 +153,9 @@ class CellStore:
                 """
             )
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(offsets)").fetchall()}
-            if "active" not in cols:
-                self.db.execute("ALTER TABLE offsets ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+            if "retired" not in cols:
+                # Older stores have an `active` column that also marked revoked partitions.
+                self.db.execute("ALTER TABLE offsets ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
             # A store belongs to one topic and one window definition: offsets, windows and
             # partial states mean nothing under another.
             settings = json.dumps(
@@ -191,29 +194,32 @@ class CellStore:
     def add_partitions(self, partitions: Iterable[int]) -> None:
         """
         Register partitions before reading them, so that windows wait for their records
-        (`kafka_consumer` does this on assignment).
+        (`kafka_consumer` does this on assignment). Known partitions keep their state, so one
+        that `remove_partitions` retired stays retired.
         """
         with self.db:
             self.db.executemany(
-                "INSERT INTO offsets VALUES (?, NULL, ?, 1) ON CONFLICT(partition) DO UPDATE SET active = 1",
+                "INSERT OR IGNORE INTO offsets (partition, watermark) VALUES (?, ?)",
                 ((p, _MIN) for p in partitions),
             )
 
     def remove_partitions(self, partitions: Iterable[int]) -> None:
         """
-        Mark revoked or lost partitions inactive while keeping their stored offsets, so an
-        unassigned partition does not stall watermarks while awaiting reassignment.
+        Stop waiting for partitions that will get no more records, and close the windows only
+        they held open. This outlasts restarts and rebalances, until a record of the partition
+        arrives. Offsets are kept, and records that arrive in a closed window are late. This is an operator's decision: do not call it when a
+        rebalance revokes a partition, which may still hold unread, on-time records.
         """
         parts = list(partitions)
         if not parts:
             return
         with self.db:
             self.db.executemany(
-                "UPDATE offsets SET active = 0 WHERE partition = ?",
+                "UPDATE offsets SET retired = 1 WHERE partition = ?",
                 ((p,) for p in parts),
             )
             remaining = self.db.execute(
-                "SELECT COUNT(*) FROM offsets WHERE active = 1"
+                "SELECT COUNT(*) FROM offsets WHERE retired = 0"
             ).fetchone()[0]
             if remaining > 0:
                 self._close_windows(self.watermark)
@@ -236,8 +242,8 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """The lowest active partition watermark (ms): windows ending at or before it close."""
-        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE active = 1").fetchone()
+        """The lowest watermark (ms) of the partitions not retired: windows ending at or before it close."""
+        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE retired = 0").fetchone()
         return _MIN if row[0] is None else row[0]
 
     @property
@@ -291,8 +297,8 @@ class CellStore:
             for start, records in windows.items():
                 self._add_partials(start, records)
             self.db.executemany(
-                "INSERT INTO offsets VALUES (?, ?, ?, 1) ON CONFLICT(partition) DO UPDATE SET "
-                "next_offset = excluded.next_offset, watermark = excluded.watermark, active = 1",
+                "INSERT INTO offsets (partition, next_offset, watermark) VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
+                "next_offset = excluded.next_offset, watermark = excluded.watermark, retired = 0",
                 ((p, offset, mark) for p, (offset, mark) in partitions.items()),
             )
             if late:
@@ -429,6 +435,9 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
     default), which would also skip records Kafka still holds. To resume, decide how to
     account for the gap, then set that partition's `next_offset` in the store to the first
     retained offset.
+
+    A revoked partition needs no callback: `run` stores each batch before it polls again, and
+    the partition holds windows open until its next owner has read on.
     """
     from confluent_kafka import OFFSET_BEGINNING, Consumer  # type: ignore
 
@@ -448,12 +457,7 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
             p.offset = OFFSET_BEGINNING if stored is None else stored
         c.assign(partitions)
 
-    def on_revoke(c: Any, partitions: list) -> None:
-        store.remove_partitions(p.partition for p in partitions)
-
-    consumer.subscribe(
-        [store.config.topic], on_assign=on_assign, on_revoke=on_revoke, on_lost=on_revoke
-    )
+    consumer.subscribe([store.config.topic], on_assign=on_assign)
     return consumer
 
 

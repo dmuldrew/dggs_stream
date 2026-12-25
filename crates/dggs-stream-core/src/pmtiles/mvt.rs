@@ -6,7 +6,7 @@
 use crate::aggregator::cell_hash::CellIdBuildHasher;
 use crate::grid::GridKind;
 use h3o::LatLng;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::HashSet;
 
 /// Normalized Web Mercator point with coordinates in [0.0, 1.0]
@@ -1016,144 +1016,162 @@ impl MvtLayer {
 
     /// Encode this layer and its features into MVT Protobuf binary bytes
     pub fn encode(&self) -> Vec<u8> {
-        let mut key_map: rustc_hash::FxHashMap<Cow<'static, str>, u32> =
-            rustc_hash::FxHashMap::default();
-        let mut val_map: rustc_hash::FxHashMap<MvtValue, u32> = rustc_hash::FxHashMap::default();
-        let mut keys: Vec<String> = Vec::new();
-        let mut values: Vec<MvtValue> = Vec::new();
+        encode_layer(
+            &self.name,
+            self.extent,
+            &self.property_filter,
+            self.features
+                .iter()
+                .map(|feature| (feature, &feature.properties)),
+        )
+    }
+}
 
-        // Reusable scratch buffers across features
-        let mut tag_bytes: Vec<u8> = Vec::with_capacity(64);
-        let mut geom_bytes: Vec<u8> = Vec::with_capacity(128);
-        let mut feat_buf: Vec<u8> = Vec::with_capacity(256);
-        let mut all_features_buf: Vec<u8> = Vec::with_capacity(self.features.len() * 128);
+/// Encode a layer of features whose properties are held elsewhere, so that a tile does not
+/// need a copy of them. The features' own properties are not read.
+pub(super) fn encode_layer<'a, F: Borrow<MvtFeature>>(
+    name: &str,
+    extent: u32,
+    filter: &PropertyFilter,
+    features: impl Iterator<Item = (F, &'a FeatureProperties)>,
+) -> Vec<u8> {
+    let mut key_map: rustc_hash::FxHashMap<Cow<'static, str>, u32> =
+        rustc_hash::FxHashMap::default();
+    let mut val_map: rustc_hash::FxHashMap<MvtValue, u32> = rustc_hash::FxHashMap::default();
+    let mut keys: Vec<String> = Vec::new();
+    let mut values: Vec<MvtValue> = Vec::new();
 
-        for feat in &self.features {
-            tag_bytes.clear();
-            feat.properties
-                .for_each_filtered(&self.property_filter, |k, v| {
-                    let key_idx = match key_map.get(k) {
-                        Some(&idx) => idx,
-                        None => {
-                            let idx = keys.len() as u32;
-                            keys.push(k.to_string());
-                            key_map.insert(Cow::Owned(k.to_string()), idx);
-                            idx
-                        }
-                    };
-                    let val_idx = if GridKind::from_cell_column_name(k).is_some() {
+    // Reusable scratch buffers across features
+    let mut tag_bytes: Vec<u8> = Vec::with_capacity(64);
+    let mut geom_bytes: Vec<u8> = Vec::with_capacity(128);
+    let mut feat_buf: Vec<u8> = Vec::with_capacity(256);
+    let mut all_features_buf: Vec<u8> = Vec::with_capacity(features.size_hint().0 * 128);
+
+    for (feat, properties) in features {
+        let feat = feat.borrow();
+        tag_bytes.clear();
+        properties.for_each_filtered(filter, |k, v| {
+            let key_idx = match key_map.get(k) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = keys.len() as u32;
+                    keys.push(k.to_string());
+                    key_map.insert(Cow::Owned(k.to_string()), idx);
+                    idx
+                }
+            };
+            let val_idx = if GridKind::from_cell_column_name(k).is_some() {
+                let idx = values.len() as u32;
+                values.push(v.clone());
+                idx
+            } else {
+                match val_map.get(v) {
+                    Some(&idx) => idx,
+                    None => {
                         let idx = values.len() as u32;
                         values.push(v.clone());
+                        val_map.insert(v.clone(), idx);
                         idx
-                    } else {
-                        match val_map.get(v) {
-                            Some(&idx) => idx,
-                            None => {
-                                let idx = values.len() as u32;
-                                values.push(v.clone());
-                                val_map.insert(v.clone(), idx);
-                                idx
-                            }
-                        }
-                    };
-                    write_varint(&mut tag_bytes, key_idx as u64);
-                    write_varint(&mut tag_bytes, val_idx as u64);
-                });
-
-            // Encode geometry commands: MoveTo(1) -> LineTo(N-1) -> ClosePath(1) directly to geom_bytes
-            geom_bytes.clear();
-            if feat.num_points >= 3 {
-                // MVT's cursor persists across rings, including ClosePath.
-                let mut prev_x = 0;
-                let mut prev_y = 0;
-                let offsets = [0, feat.wrapped_x_offset];
-                let ring_count = if feat.wrapped_x_offset == 0 { 1 } else { 2 };
-                for &offset in &offsets[..ring_count] {
-                    let p0_x = feat.polygon_x[0] + offset;
-                    let p0_y = feat.polygon_y[0];
-                    write_varint(&mut geom_bytes, ((CMD_MOVE_TO & 0x7) | (1 << 3)) as u64);
-                    write_varint(&mut geom_bytes, zigzag_encode(p0_x - prev_x) as u64);
-                    write_varint(&mut geom_bytes, zigzag_encode(p0_y - prev_y) as u64);
-                    write_varint(
-                        &mut geom_bytes,
-                        ((CMD_LINE_TO & 0x7) | (((feat.num_points - 1) as u32) << 3)) as u64,
-                    );
-                    prev_x = p0_x;
-                    prev_y = p0_y;
-                    for i in 1..feat.num_points as usize {
-                        let px = feat.polygon_x[i] + offset;
-                        let py = feat.polygon_y[i];
-                        write_varint(&mut geom_bytes, zigzag_encode(px - prev_x) as u64);
-                        write_varint(&mut geom_bytes, zigzag_encode(py - prev_y) as u64);
-                        prev_x = px;
-                        prev_y = py;
                     }
-                    write_varint(&mut geom_bytes, ((CMD_CLOSE_PATH & 0x7) | (1 << 3)) as u64);
                 }
-            }
+            };
+            write_varint(&mut tag_bytes, key_idx as u64);
+            write_varint(&mut tag_bytes, val_idx as u64);
+        });
 
-            // Serialize feature protobuf into feat_buf
-            feat_buf.clear();
-            if feat.id != 0 {
-                write_tag(&mut feat_buf, 1, 0);
-                write_varint(&mut feat_buf, feat.id);
+        // Encode geometry commands: MoveTo(1) -> LineTo(N-1) -> ClosePath(1) directly to geom_bytes
+        geom_bytes.clear();
+        if feat.num_points >= 3 {
+            // MVT's cursor persists across rings, including ClosePath.
+            let mut prev_x = 0;
+            let mut prev_y = 0;
+            let offsets = [0, feat.wrapped_x_offset];
+            let ring_count = if feat.wrapped_x_offset == 0 { 1 } else { 2 };
+            for &offset in &offsets[..ring_count] {
+                let p0_x = feat.polygon_x[0] + offset;
+                let p0_y = feat.polygon_y[0];
+                write_varint(&mut geom_bytes, ((CMD_MOVE_TO & 0x7) | (1 << 3)) as u64);
+                write_varint(&mut geom_bytes, zigzag_encode(p0_x - prev_x) as u64);
+                write_varint(&mut geom_bytes, zigzag_encode(p0_y - prev_y) as u64);
+                write_varint(
+                    &mut geom_bytes,
+                    ((CMD_LINE_TO & 0x7) | (((feat.num_points - 1) as u32) << 3)) as u64,
+                );
+                prev_x = p0_x;
+                prev_y = p0_y;
+                for i in 1..feat.num_points as usize {
+                    let px = feat.polygon_x[i] + offset;
+                    let py = feat.polygon_y[i];
+                    write_varint(&mut geom_bytes, zigzag_encode(px - prev_x) as u64);
+                    write_varint(&mut geom_bytes, zigzag_encode(py - prev_y) as u64);
+                    prev_x = px;
+                    prev_y = py;
+                }
+                write_varint(&mut geom_bytes, ((CMD_CLOSE_PATH & 0x7) | (1 << 3)) as u64);
             }
-            // Tags (field 2)
-            if !tag_bytes.is_empty() {
-                write_tag(&mut feat_buf, 2, 2);
-                write_varint(&mut feat_buf, tag_bytes.len() as u64);
-                feat_buf.extend_from_slice(&tag_bytes);
-            }
-            // Geom type = 3 (POLYGON)
-            write_tag(&mut feat_buf, 3, 0);
-            write_varint(&mut feat_buf, 3);
-            // Geometry command sequence (field 4)
-            if !geom_bytes.is_empty() {
-                write_tag(&mut feat_buf, 4, 2);
-                write_varint(&mut feat_buf, geom_bytes.len() as u64);
-                feat_buf.extend_from_slice(&geom_bytes);
-            }
-
-            // Append feature to all_features_buf with layer field 2 tag
-            write_tag(&mut all_features_buf, 2, 2);
-            write_varint(&mut all_features_buf, feat_buf.len() as u64);
-            all_features_buf.extend_from_slice(&feat_buf);
         }
 
-        // 2. Build Layer Message
-        let mut layer_buf = Vec::with_capacity(all_features_buf.len() + 1024);
-        // Version 2
-        write_tag(&mut layer_buf, 15, 0);
-        write_varint(&mut layer_buf, 2);
-        // Name (field 1)
-        write_string_field(&mut layer_buf, 1, &self.name);
-        // Features (field 2)
-        layer_buf.extend_from_slice(&all_features_buf);
-        // Keys (field 3)
-        for k in keys {
-            write_string_field(&mut layer_buf, 3, &k);
+        // Serialize feature protobuf into feat_buf
+        feat_buf.clear();
+        if feat.id != 0 {
+            write_tag(&mut feat_buf, 1, 0);
+            write_varint(&mut feat_buf, feat.id);
         }
-        // Values (field 4)
-        let mut val_bytes = Vec::with_capacity(32);
-        for v in values {
-            val_bytes.clear();
-            v.write_to(&mut val_bytes);
-            write_tag(&mut layer_buf, 4, 2);
-            write_varint(&mut layer_buf, val_bytes.len() as u64);
-            layer_buf.extend_from_slice(&val_bytes);
+        // Tags (field 2)
+        if !tag_bytes.is_empty() {
+            write_tag(&mut feat_buf, 2, 2);
+            write_varint(&mut feat_buf, tag_bytes.len() as u64);
+            feat_buf.extend_from_slice(&tag_bytes);
         }
-        // Extent (field 5)
-        write_tag(&mut layer_buf, 5, 0);
-        write_varint(&mut layer_buf, self.extent as u64);
+        // Geom type = 3 (POLYGON)
+        write_tag(&mut feat_buf, 3, 0);
+        write_varint(&mut feat_buf, 3);
+        // Geometry command sequence (field 4)
+        if !geom_bytes.is_empty() {
+            write_tag(&mut feat_buf, 4, 2);
+            write_varint(&mut feat_buf, geom_bytes.len() as u64);
+            feat_buf.extend_from_slice(&geom_bytes);
+        }
 
-        // 3. Wrap in Tile Message (field 3 = layers)
-        let mut tile_buf = Vec::with_capacity(layer_buf.len() + 16);
-        write_tag(&mut tile_buf, 3, 2);
-        write_varint(&mut tile_buf, layer_buf.len() as u64);
-        tile_buf.extend_from_slice(&layer_buf);
-
-        tile_buf
+        // Append feature to all_features_buf with layer field 2 tag
+        write_tag(&mut all_features_buf, 2, 2);
+        write_varint(&mut all_features_buf, feat_buf.len() as u64);
+        all_features_buf.extend_from_slice(&feat_buf);
     }
+
+    // 2. Build Layer Message
+    let mut layer_buf = Vec::with_capacity(all_features_buf.len() + 1024);
+    // Version 2
+    write_tag(&mut layer_buf, 15, 0);
+    write_varint(&mut layer_buf, 2);
+    // Name (field 1)
+    write_string_field(&mut layer_buf, 1, name);
+    // Features (field 2)
+    layer_buf.extend_from_slice(&all_features_buf);
+    // Keys (field 3)
+    for k in keys {
+        write_string_field(&mut layer_buf, 3, &k);
+    }
+    // Values (field 4)
+    let mut val_bytes = Vec::with_capacity(32);
+    for v in values {
+        val_bytes.clear();
+        v.write_to(&mut val_bytes);
+        write_tag(&mut layer_buf, 4, 2);
+        write_varint(&mut layer_buf, val_bytes.len() as u64);
+        layer_buf.extend_from_slice(&val_bytes);
+    }
+    // Extent (field 5)
+    write_tag(&mut layer_buf, 5, 0);
+    write_varint(&mut layer_buf, extent as u64);
+
+    // 3. Wrap in Tile Message (field 3 = layers)
+    let mut tile_buf = Vec::with_capacity(layer_buf.len() + 16);
+    write_tag(&mut tile_buf, 3, 2);
+    write_varint(&mut tile_buf, layer_buf.len() as u64);
+    tile_buf.extend_from_slice(&layer_buf);
+
+    tile_buf
 }
 
 #[cfg(test)]

@@ -18,7 +18,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { REPO, freePort, startServer, launchBrowser, routeOffline } = require('./harness');
+const { REPO, freePort, startServer, viewerUrl, launchBrowser, routeOffline } = require('./harness');
+const { openViewer } = require('./capture');
 
 const FIXTURES = {
   // Resolutions 7-9 over about 0.1 degrees: fitting to its data_bounds opens near
@@ -59,10 +60,37 @@ async function main() {
     await checkClasses(browser, port);
     await checkClassLabels(browser, port);
     await checkMissingStatistics(browser, port);
+    await checkCaptureFileNames();
   } finally {
     await browser.close();
     server.kill();
   }
+}
+
+// The recorder takes a path without its leading slash, and a name with characters that mean
+// something else in a URL.
+async function checkCaptureFileNames() {
+  const terrain = Object.keys(FIXTURES)[0];
+  const dir = fs.mkdtempSync(path.join(REPO, path.dirname(terrain), 'tmp-'));
+  try {
+    const copy = path.join(dir, 'a+b & c#1 50%.pmtiles');
+    fs.copyFileSync(path.join(REPO, terrain), copy);
+    // openViewer fails if the server or the viewer does not find the archive.
+    const file = path.relative(REPO, copy).split(path.sep).join('/');
+    const { page, close } = await openViewer({ file });
+    try {
+      await page.waitForFunction(
+        () => map.queryRenderedFeatures({ layers: ['h3_fill'] }).length > 0,
+        null,
+        { timeout: TIMEOUT_MS, polling: 250 },
+      );
+    } finally {
+      await close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('ok: capture.js: file names with URL characters');
 }
 
 async function checkFixture(browser, port, fixture, checkZoom) {
@@ -75,7 +103,7 @@ async function checkFixture(browser, port, fixture, checkZoom) {
     page.on('pageerror', (error) => errors.push(`page: ${error.message}`));
     await routeOffline(page);
 
-    await page.goto(`http://127.0.0.1:${port}/pmtiles_viewer/?file=${fixture}`);
+    await page.goto(viewerUrl(port, fixture));
     const layer = await page.waitForFunction(
       () => {
         const source = map.getSource('h3_source');

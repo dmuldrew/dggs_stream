@@ -48,9 +48,10 @@ use geometry::{
     cell_end_row, cells_in_bboxes, last_overlapping_tile, periodic_longitude_bounds,
     to_pixel_in_tile, to_pixel_raw, to_pixel_with_turn, wraps_longitude, ProjectedRings,
 };
+pub(super) use planning::cell_lists_fit;
 use planning::{
-    pad_block_extent, partition_blocks, plan_tile, prune_blocks_to_bbox, raw_block_extent,
-    window_bytes_per_chunk_row, BlockNeighbors, ColumnFloor, WindowCols,
+    pad_block_extent, partition_blocks, plan_blocks, raw_block_extent, window_bytes_per_chunk_row,
+    BlockNeighbors, ColumnFloor, WindowCols,
 };
 use workers::{
     accumulate_cell_geometry, cell_geometry, clip_and_accumulate_cell, interpolate_cell,
@@ -453,13 +454,6 @@ impl<A: TransferAccumulator> TransferStream<A> {
             return invalid("replaces sub-pixel sampling: leave sampling at 'center'");
         }
         let sampling = config.sampling.normalized();
-        let allow_chunk_row_window = matches!(
-            mode,
-            TransferMode::Overlay {
-                mass_preserve: false,
-                ..
-            } | TransferMode::Interpolate(_)
-        );
         let grid = config.grid;
         let resolutions = config.resolutions.clone();
         let res_count = resolutions.len();
@@ -484,52 +478,15 @@ impl<A: TransferAccumulator> TransferStream<A> {
         })
         .flatten()
         .flatten();
-        let mut blocks = Vec::new();
+        let mut blocks = plan_blocks(
+            &mosaic,
+            config,
+            mode,
+            bands.len(),
+            A::SUPPORTS_MERGE,
+            A::GROUND_AREA,
+        );
         if !resolutions.is_empty() {
-            let finest_res = resolutions.iter().copied().max().unwrap_or(0);
-            let coarsest_res = resolutions.iter().copied().min().unwrap_or(0);
-            let any_coarse = resolutions
-                .iter()
-                .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
-            // Cells finish by their own rows and columns (see `Completion`), so a band's
-            // cells are released as it advances even when they cannot emit directly
-            // (coverage filter, nested rollup, several tiles). Inclusive mean bounds
-            // compare a sum whose rounding depends on the block shape, so they keep the
-            // full-width (row-order) reduction.
-            let allow_col_split = !any_coarse
-                && A::SUPPORTS_MERGE
-                && matches!(
-                    mode,
-                    TransferMode::Overlay {
-                        mass_preserve: false,
-                        ..
-                    } | TransferMode::Interpolate(_)
-                )
-                && config.min_mean.is_none()
-                && config.max_mean.is_none();
-            for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
-                plan_tile(
-                    grid,
-                    mode,
-                    finest_res,
-                    coarsest_res,
-                    &sampling,
-                    any_coarse,
-                    tile_idx,
-                    tile,
-                    bands.len(),
-                    allow_chunk_row_window,
-                    allow_col_split,
-                    config.decode_budget_bytes,
-                    &mut blocks,
-                );
-            }
-            if let Some(bbox) = config.bbox {
-                blocks = prune_blocks_to_bbox(&mosaic, bbox, blocks);
-                if A::GROUND_AREA {
-                    blocks = ground_area::trim_blocks_to_bbox(&mosaic, bbox, blocks);
-                }
-            }
             if partial_overlay {
                 let partition = config.partition.as_ref().expect("partitioned overlay");
                 partition.validate_for(&mosaic)?;

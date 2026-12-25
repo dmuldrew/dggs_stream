@@ -2,7 +2,7 @@
 //! tile grouping spill, so neither retains a whole dataset in memory. Overview
 //! zooms are disjoint from detail zooms and are written exactly once per tile.
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{
     mvt::{FeatureProperties, MercatorPoint, MvtLayer, PropertyFilter},
@@ -25,6 +25,8 @@ pub(super) struct BufferedMerge<A: SpillAccumulator> {
     map: ShardedResolutionMap<A>,
     runs: SpillRuns<A>,
     budget: usize,
+    /// Where to spill, created with the first run.
+    directory: Option<PathBuf>,
 }
 
 impl<A: SpillAccumulator> BufferedMerge<A> {
@@ -32,14 +34,16 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         Self::new_in(budget, None)
     }
 
-    /// Spill to `directory` (the system temp directory when `None`).
+    /// Spill to `directory`, created when the first run is written (the system temp
+    /// directory when `None` or if it cannot be created).
     pub(super) fn new_in(budget: usize, directory: Option<&Path>) -> Self {
         let mut map = ShardedResolutionMap::new();
         map.set_eviction_enabled(false);
         Self {
             map,
-            runs: SpillRuns::new(usize::MAX, directory),
+            runs: SpillRuns::new(usize::MAX, None),
             budget,
+            directory: directory.map(Path::to_owned),
         }
     }
 
@@ -55,14 +59,14 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
 
     fn spill_if_full(&mut self) -> io::Result<()> {
         if self.map.estimated_bytes() >= self.budget {
+            if let Some(dir) = self.directory.take() {
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    self.runs = SpillRuns::new(usize::MAX, Some(&dir));
+                }
+            }
             self.runs.push_sorted(self.map.take_sorted())?;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn runs_written(&self) -> u64 {
-        self.runs.runs_written
     }
 
     pub(super) fn finish(
@@ -110,6 +114,10 @@ impl<A: SpillAccumulator> AccumulatorMerge for TileCells<A> {
             self.value_bytes += value.heap_bytes();
             self.cells.push((*id, value));
         }
+    }
+    fn merge_owned(&mut self, mut other: Self) {
+        self.value_bytes += other.value_bytes;
+        self.cells.append(&mut other.cells);
     }
     fn heap_bytes(&self) -> usize {
         self.cells.capacity() * size_of::<(u64, A)>() + self.value_bytes
@@ -328,10 +336,14 @@ mod tests {
             tile.merge(&TileCells::new(i, row(i)));
             assert_eq!(tile.heap_bytes(), counted(&tile));
         }
+        for i in 20..30 {
+            tile.merge_owned(TileCells::new(i, row(i)));
+            assert_eq!(tile.heap_bytes(), counted(&tile));
+        }
         let mut bytes = Vec::new();
         tile.write_state(&mut bytes).unwrap();
         let back = TileCells::read_state(&mut &bytes[..], usize::MAX).unwrap();
-        assert_eq!(back.cells.len(), 20);
+        assert_eq!(back.cells.len(), 30);
         assert_eq!(back.heap_bytes(), counted(&back));
     }
 

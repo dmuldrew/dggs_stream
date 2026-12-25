@@ -2,6 +2,184 @@
 
 use super::*;
 
+/// The blocks of a scan of `band_count` bands with `mode`, without their extents. Empty without
+/// resolutions.
+pub(super) fn plan_blocks(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+    mode: TransferMode,
+    band_count: usize,
+    supports_merge: bool,
+    ground_area: bool,
+) -> Vec<Block> {
+    plan(
+        mosaic,
+        config,
+        mode,
+        band_count,
+        supports_merge,
+        ground_area,
+        false,
+    )
+}
+
+/// [`plan_blocks`], or with `sample` blocks of the same shapes spread over the area it reads, at
+/// most some thousands per file. A plan can hold a block for every pixel.
+pub(super) fn plan(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+    mode: TransferMode,
+    band_count: usize,
+    supports_merge: bool,
+    ground_area: bool,
+    sample: bool,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let (Some(&finest), Some(&coarsest)) = (
+        config.resolutions.iter().max(),
+        config.resolutions.iter().min(),
+    ) else {
+        return blocks;
+    };
+    let grid = config.grid;
+    let sampling = config.sampling.normalized();
+    let any_coarse = config
+        .resolutions
+        .iter()
+        .any(|&r| grid.spec().max_cell_diameter_km(r) > COARSE_CELL_DIAMETER_KM);
+    let conserves_no_mass = matches!(
+        mode,
+        TransferMode::Overlay {
+            mass_preserve: false,
+            ..
+        } | TransferMode::Interpolate(_)
+    );
+    // Cells finish by their own rows and columns (see `Completion`), so a band's
+    // cells are released as it advances even when they cannot emit directly
+    // (coverage filter, nested rollup, several tiles). Inclusive mean bounds
+    // compare a sum whose rounding depends on the block shape, so they keep the
+    // full-width (row-order) reduction, unless a row would hold more cells than a list may.
+    let mean_bounds = config.min_mean.is_some() || config.max_mean.is_some();
+    let allow_col_split = !any_coarse && supports_merge && conserves_no_mass;
+    let selected = config.bbox.map(|bbox| chunks_in_bbox(mosaic, bbox));
+    for (tile_idx, tile) in mosaic.tiles.iter().enumerate() {
+        let metadata = &tile.reader.metadata;
+        let full_row_fits = || {
+            crate::resolution::pixel_ground_area_m2(tile).is_ok_and(|pixel| {
+                pixel * f64::from(metadata.width) / grid.area_m2(finest)
+                    < POLYGON_TO_CELLS_MAX_CELLS as f64 / 4.0
+            })
+        };
+        let area = if sample {
+            let layout = tile.reader.chunk_layout;
+            let mut area = (0..metadata.height, 0..metadata.width);
+            if let Some(chunks) = selected.as_ref().map(|s| &s[tile_idx]) {
+                let (Some((&top, _)), Some((&bottom, _))) =
+                    (chunks.first_key_value(), chunks.last_key_value())
+                else {
+                    continue;
+                };
+                let cols = || chunks.values().flatten().copied();
+                let (left, right) = (cols().min().unwrap_or(0), cols().max().unwrap_or(0));
+                let span = |first: u32, last: u32, size: u32, len: u32| {
+                    first * size..(last + 1).saturating_mul(size).min(len)
+                };
+                area = (
+                    span(top, bottom, layout.chunk_height, metadata.height),
+                    span(left, right, layout.chunk_width, metadata.width),
+                );
+            }
+            Some(area)
+        } else {
+            None
+        };
+        plan_tile(
+            grid,
+            mode,
+            finest,
+            coarsest,
+            &sampling,
+            any_coarse,
+            tile_idx,
+            tile,
+            band_count,
+            conserves_no_mass,
+            allow_col_split && (!mean_bounds || !full_row_fits()),
+            config.decode_budget_bytes,
+            area,
+            &mut blocks,
+        );
+    }
+    if let (Some(bbox), Some(selected)) = (config.bbox, &selected) {
+        blocks = filter_blocks_by_chunks(mosaic, selected, blocks, true);
+        if ground_area {
+            blocks = ground_area::trim_blocks_to_bbox(mosaic, bbox, blocks);
+        }
+    }
+    blocks
+}
+
+/// Whether a scan with `mode` can list the cells of each of its blocks. A block is at least one
+/// pixel (`interpolate`) or usually one row (`overlay`), so at resolutions far finer than the
+/// pixels it holds more cells than a list may, and the scan fails.
+///
+/// Mean bounds do not count: they filter the finished cells, so they must not change the mode.
+pub(in crate::transfer) fn cell_lists_fit(
+    mosaic: &MosaicReader,
+    config: &MultiResolutionConfig,
+    mode: TransferMode,
+    band_count: usize,
+    ground_area: bool,
+) -> bool {
+    let grid = config.grid;
+    let Some(&finest) = config.resolutions.iter().max() else {
+        return true;
+    };
+    // Extents are sampled, and H3 and S2 cells can be about half as large as their mean.
+    let limit = match grid {
+        GridKind::H3 | GridKind::S2 => POLYGON_TO_CELLS_MAX_CELLS / 2,
+        GridKind::A5 | GridKind::Healpix => POLYGON_TO_CELLS_MAX_CELLS * 3 / 4,
+    };
+    let overlay = matches!(mode, TransferMode::Overlay { .. });
+    // The cells of the box around the pixels, which are the cells a scan lists. The box of a
+    // rotated row is far larger than the row.
+    let cells = |tile: &TileDescriptor, rows: &Range<u32>, cols: &Range<u32>| {
+        let extent = raw_block_extent(tile, rows, cols)?;
+        let [west, south, east, north] = pad_block_extent(&extent, grid, finest, overlay);
+        let east = if west <= east { east } else { east + 360.0 };
+        let bbox = [west, south, east, north];
+        Some(crate::polygon_fill::estimate_cells(grid, finest, &bbox))
+    };
+    // Most scans are far from the limit, even with a whole row of the raster in a block, and
+    // need no plan. Blocks of several rows are sized to hold far fewer cells.
+    let far_below = mosaic.tiles.iter().all(|tile| {
+        let (width, height) = (tile.reader.metadata.width, tile.reader.metadata.height);
+        height > 0
+            && [0, height / 2, height - 1].into_iter().all(|row| {
+                cells(tile, &(row..row + 1), &(0..width)).is_some_and(|n| n < limit / 10)
+            })
+    });
+    if far_below {
+        return true;
+    }
+    let mut unfiltered = config.clone();
+    unfiltered.min_mean = None;
+    unfiltered.max_mean = None;
+    plan(
+        mosaic,
+        &unfiltered,
+        mode,
+        band_count,
+        true,
+        ground_area,
+        true,
+    )
+    .iter()
+    .all(|block| {
+        cells(&mosaic.tiles[block.tile], &block.rows, &block.cols).is_none_or(|n| n <= limit)
+    })
+}
+
 /// Intersect serial windows with this worker's owned chunks. Group adjacent columns
 /// so each row band is decoded once for the common strip and rectangular partitions.
 pub(super) fn partition_blocks(
@@ -31,13 +209,11 @@ pub(super) fn partition_blocks(
     filter_blocks_by_chunks(mosaic, &owned, blocks, false)
 }
 
-/// Prune planned blocks to the chunks intersecting `bbox` and trim each block's columns
-/// to contiguous intersecting chunk runs.
-pub(super) fn prune_blocks_to_bbox(
+/// Per tile, the chunk columns intersecting `bbox` in each chunk row that has any.
+fn chunks_in_bbox(
     mosaic: &MosaicReader,
     bbox: [f64; 4],
-    blocks: Vec<Block>,
-) -> Vec<Block> {
+) -> Vec<std::collections::BTreeMap<u32, Vec<u32>>> {
     let mut owned = vec![std::collections::BTreeMap::<u32, Vec<u32>>::new(); mosaic.tiles.len()];
     if mosaic.bbox == Some(bbox) {
         for chunk in &mosaic.chunk_refs {
@@ -83,9 +259,11 @@ pub(super) fn prune_blocks_to_bbox(
             cols.dedup();
         }
     }
-    filter_blocks_by_chunks(mosaic, &owned, blocks, true)
+    owned
 }
 
+/// Prune planned blocks to the `owned` chunks and trim each block's columns to contiguous
+/// runs of them.
 fn filter_blocks_by_chunks(
     mosaic: &MosaicReader,
     owned: &[std::collections::BTreeMap<u32, Vec<u32>>],
@@ -344,12 +522,15 @@ pub(super) fn plan_tile(
     allow_chunk_row_window: bool,
     allow_col_split: bool,
     decode_budget_bytes: usize,
+    sample: Option<(Range<u32>, Range<u32>)>,
     blocks: &mut Vec<Block>,
 ) {
     let (width, height) = (tile.reader.metadata.width, tile.reader.metadata.height);
     if width == 0 || height == 0 {
         return;
     }
+    let sampled = sample.is_some();
+    let (area_rows, area_cols) = sample.unwrap_or((0..height, 0..width));
     // Cells per pixel, to size blocks by the cells they will list.
     let cells_per_pixel = crate::resolution::pixel_ground_area_m2(tile)
         .map(|area| area / grid.area_m2(resolution))
@@ -375,6 +556,12 @@ pub(super) fn plan_tile(
         base_window_rows.max(chunk_height.min(MAX_NATIVE_CHUNK_ROW_WINDOW))
     } else {
         base_window_rows
+    };
+    // Rows to pass over between the chunk rows of a sample: whole chunk rows, about 16 visited.
+    let skip_rows = if sampled {
+        area_rows.len() as u32 / 16 / chunk_height * chunk_height
+    } else {
+        0
     };
     let overlay = matches!(mode, TransferMode::Overlay { .. });
     let interp = matches!(mode, TransferMode::Interpolate(_));
@@ -446,25 +633,25 @@ pub(super) fn plan_tile(
             let mut col = 0;
             while col < width {
                 let col_end = col.saturating_add(cols).min(width);
-                let mut band_start = 0;
-                let mut next_band_end = if shift_rows > 0 {
+                let mut band_start = area_rows.start;
+                let mut next_band_end = area_rows.start.saturating_add(if shift_rows > 0 {
                     chunk_height - shift_rows
                 } else {
                     chunk_height
-                };
-                while band_start < height {
+                });
+                while band_start < area_rows.end {
                     let band_end = next_band_end.min(height);
-                    next_band_end = band_end.saturating_add(chunk_height);
                     push_sub_rows(band_start, band_end, col, col_end);
-                    band_start = band_end;
+                    band_start = band_end.saturating_add(skip_rows);
+                    next_band_end = band_start.saturating_add(chunk_height);
                 }
                 col = col_end;
             }
         } else {
             // Visit all sub-row bands of each `(chunk_row, col_band)` consecutively so every
             // chunk in the band is decoded once and hits the chunk cache across sub-rows.
-            let mut chunk_row_start = 0;
-            while chunk_row_start < height {
+            let mut chunk_row_start = area_rows.start;
+            while chunk_row_start < area_rows.end {
                 let chunk_row_end = chunk_row_start.saturating_add(chunk_height).min(height);
                 let mut col = 0;
                 while col < width {
@@ -472,7 +659,7 @@ pub(super) fn plan_tile(
                     push_sub_rows(chunk_row_start, chunk_row_end, col, col_end);
                     col = col_end;
                 }
-                chunk_row_start = chunk_row_end;
+                chunk_row_start = chunk_row_end.saturating_add(skip_rows);
             }
         }
     } else {
@@ -491,16 +678,26 @@ pub(super) fn plan_tile(
         // without a margin) stop at chunk rows, so each reads one chunk row and the
         // prefetcher can serve it.
         let clip_to_chunk_rows = overlay || (interp && row_margin == 0);
-        let mut row = 0;
-        while row < height {
+        // Blocks narrower than the raster can be single pixels, so a sample leaves out most of
+        // those within a chunk row too.
+        let narrow = sampled && cols < width;
+        let first_col = if narrow { area_cols.start } else { 0 };
+        let end_col = if narrow { area_cols.end } else { width };
+        let col_step = if narrow {
+            cols.max((end_col - first_col) / 16)
+        } else {
+            cols
+        };
+        let mut row = area_rows.start;
+        while row < area_rows.end {
             let row_end = if clip_to_chunk_rows && rows < chunk_height {
                 let next_chunk_row = ((row / chunk_height) + 1).saturating_mul(chunk_height);
                 (row + rows).min(next_chunk_row).min(height)
             } else {
                 (row + rows).min(height)
             };
-            let mut col = 0;
-            while col < width {
+            let mut col = first_col;
+            while col < end_col {
                 let col_end = (col + cols).min(width);
                 let block_rows = row..row_end;
                 let block_cols = col..col_end;
@@ -511,9 +708,16 @@ pub(super) fn plan_tile(
                     extent: None,
                     last_of_tile: false,
                 });
-                col = col_end;
+                col = col.saturating_add(col_step);
             }
-            row = row_end;
+            let mut next = row_end;
+            if narrow {
+                next = next.max(row + (chunk_height.min(area_rows.len() as u32) / 16));
+            }
+            if next / chunk_height > row / chunk_height {
+                next = next.saturating_add(skip_rows);
+            }
+            row = next;
         }
     }
     if let Some(last) = blocks[first..].last_mut() {
