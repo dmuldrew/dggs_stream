@@ -2,7 +2,8 @@
 //!
 //! PostgreSQL extension interface for [`dggs_stream_core`], providing:
 //! - Set-Returning Function (SRF) iterators [`PgContinuousSrf`] (`h3_raster_continuous_aggregate`)
-//!   and [`PgCategoricalSrf`] (`h3_raster_categorical_aggregate`)
+//!   and [`PgCategoricalSrf`] (`h3_raster_categorical_aggregate`), and [`PgGroundAreaSrf`]
+//!   (`h3_raster_ground_area`, `h3_raster_categorical_ground_area`)
 //! - PostgreSQL V1 Function Manager (`fmgr`) calling convention structs (`Pg_finfo_record`,
 //!   `PgFnInfoV1`, `Datum`, `NullableDatum`, `FunctionCallInfoBaseData`)
 //! - C-ABI entry points for PostgreSQL scalar functions and SRFs.
@@ -15,6 +16,9 @@
 
 #[cfg(feature = "pg-extension")]
 pub mod fmgr;
+mod ground_area;
+
+pub use ground_area::{PgGroundAreaOptions, PgGroundAreaSrf, PgValue};
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_short, c_void, CStr, CString};

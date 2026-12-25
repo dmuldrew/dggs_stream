@@ -8,4 +8,5 @@ pub use dggs_stream_test_support as helpers;
 #[cfg(feature = "pg-extension")]
 mod fmgr;
 mod grids;
+mod ground_area;
 mod srf;
