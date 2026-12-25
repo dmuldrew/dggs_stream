@@ -107,6 +107,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response now means that an object is missing.
 - **Infinite values in `plain_windowed_points`.** The Spark helper now skips infinite values, as
   `points_to_cells` does, instead of returning an infinite `sum`, `mean`, `min` or `max`.
+- **Filters on emitted empty cells in DataFusion and SedonaDB.** With `nodata_policy=emit`, a
+  filter such as `mean >= 60` or `majority_fraction >= 0.5` also returned every cell without
+  data. DataFusion now applies these filters to the rows, so a NULL statistic fails them.
+- **Spark restarts with other shards or windows.** Restarting `stream_points_to_cells` from its
+  checkpoint with another `merge_shards` or `window_ms` returned cells of open windows in
+  partial rows. The query now stops with an error that names both values.
+- **Pings without a speed in the Flink example.** `DggsFlinkJobs.plainSql` counted pings whose
+  speed is NaN, as `Ping` holds a missing one, and returned a NaN mean. It now leaves them and
+  infinite speeds out.
+- **Sub-cell sampling at the poles.** On polar projections, S2, A5 and HEALPix cells with a
+  corner at the pole took one sample at their center instead of the whole pattern.
 - **Polar overlay.** `overlay` scans of a polar stereographic raster containing its pole could
   count every pixel twice, the second time in cells around the other pole, and took far longer
   than needed. proj4rs maps the opposite pole to the projection center;
