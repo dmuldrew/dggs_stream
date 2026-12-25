@@ -392,7 +392,8 @@ def test_idle_partitions_hold_no_window_open(tmp_path):
     now = [100.0]
     config = dataclasses.replace(CONFIG, idle_timeout_ms=30_000)
     path = str(tmp_path / "idle.sqlite")
-    with km.CellStore(path, config, clock=lambda: now[0]) as store:
+    with km.CellStore(path, config, clock=lambda: now[0],
+                      wall_clock=lambda: now[0]) as store:
         store.add_partitions([0, 1])
         store.process([message(0, 0, ping(1)), message(1, 0, ping(2))])
         now[0] += 20
@@ -415,7 +416,8 @@ def test_idle_partitions_hold_no_window_open(tmp_path):
 
     # The setting may change between runs, and the clock starts with the assignment.
     with km.CellStore(path, dataclasses.replace(config, idle_timeout_ms=50_000),
-                      clock=lambda: now[0]) as store:
+                      clock=lambda: now[0],
+                      wall_clock=lambda: now[0]) as store:
         store.add_partitions([0, 1])
         store.process([message(0, 2, ping(140))])
         store.release_partitions([1])
@@ -425,3 +427,39 @@ def test_idle_partitions_hold_no_window_open(tmp_path):
         assert store.cells(T0 + 60_000).num_rows == 0
     with pytest.raises(ValueError, match="idle_timeout_ms"):
         km.WindowConfig(idle_timeout_ms=0)
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_partition_that_changes_owner_while_idle_holds_windows_open(tmp_path, killed):
+    """Whether its consumer releases it or dies, the records the next owner finds unread in
+    an idle partition are on time."""
+    now = [100.0]
+    config = dataclasses.replace(CONFIG, idle_timeout_ms=30_000)
+    path = str(tmp_path / "handover.sqlite")
+
+    def store():
+        return km.CellStore(path, config, clock=lambda: now[0], wall_clock=lambda: now[0])
+
+    with store() as old, store() as new:
+        old.add_partitions([1])
+        new.add_partitions([0])
+        old.process([message(1, 0, ping(1))])
+        new.process([message(0, 0, ping(2))])
+        now[0] += 30
+        old.expire_idle()
+        new.process([message(0, 1, ping(70))])
+        assert new.cells(T0).num_rows == 2  # idle: partition 0 alone closes the window
+        # Saying so again keeps it idle for longer than one timeout.
+        for _ in range(4):
+            now[0] += 10
+            old.expire_idle()
+        new.process([message(0, 2, ping(130))])
+        assert new.cells(T0 + 60_000).num_rows == 2
+        if killed:
+            now[0] += 31
+        else:
+            old.release_partitions([1])
+        new.process([message(0, 3, ping(400))])
+        new.add_partitions([1])
+        new.process([message(1, 1, ping(125)), message(1, 2, ping(200))])
+        assert new.late_records == 0

@@ -289,6 +289,9 @@ impl AggregateUDFImpl for PointAggregate {
             (Kind::Categorical, false) => "point_class_stats",
             (Kind::Continuous, true) => "point_partial",
             (Kind::Categorical, true) => "point_class_partial",
+            (Kind::GroundArea | Kind::CategoricalGroundArea, _) => {
+                unreachable!("points have no ground area")
+            }
         }
     }
 
@@ -301,6 +304,9 @@ impl AggregateUDFImpl for PointAggregate {
         let (value, expected) = match self.kind {
             Kind::Continuous => (DataType::Float64, "(value [, weight])"),
             Kind::Categorical => (DataType::Int64, "(class [, weight]) with an integer class"),
+            Kind::GroundArea | Kind::CategoricalGroundArea => {
+                unreachable!("points have no ground area")
+            }
         };
         let ok = |i: usize, t: &DataType| match (i, self.kind) {
             _ if t.is_null() => true,
@@ -369,6 +375,9 @@ impl Accumulator for PointAccumulator {
                 Kind::Categorical => {
                     let class = value.as_primitive::<Int64Type>().value(row);
                     self.merged.categorical().update_weighted(class, weight);
+                }
+                Kind::GroundArea | Kind::CategoricalGroundArea => {
+                    unreachable!("points have no ground area")
                 }
             }
         }

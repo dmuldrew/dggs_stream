@@ -565,10 +565,23 @@ about 350 m across) with 4 CPUs
 | 400 m | 10.7 | 1.6 µs, 24% | 5.4 µs, 8.1% | 190 µs, 0.56% | 39 µs |
 | 1,600 m | 100 | 2.0 µs, 91% | 6.7 µs, 62% | 176 µs, 3.4% | 183 µs |
 
+Other grids, in µs per point for 32 samples and `"exact"`, with the cells `"exact"` found:
+
+| Grid, resolution | 100 m | 400 m | 900 m |
+| :--- | ---: | ---: | ---: |
+| H3, 9 | 5.5, 28 (2.5 cells) | 5.4, 35 (11) | 6.5, 89 (37) |
+| S2, 14 | 1.7, 28 (1.9) | 1.8, 28 (5.9) | 2.0, 35 (17) |
+| HEALPix, 13 | 1.5, 32 (1.6) | 1.1, 33 (4) | 1.3, 51 (10) |
+| A5, 12 | 5, 210 (1.3) | 8, 380 (2.4) | 11, 740 (4.9) |
+| A5, 15 | 21, 900 (4.3) | 27, 5,900 (26) | 28, 23,000 (103) |
+
+`"exact"` on A5 takes about 0.2 ms per cell, so keep to cells about as large as the circles
+there, or use samples.
+
 Sampling errors are random from point to point and largely cancel in a cell that many points
 share, so the default stays at 32 samples. Use `"exact"` where single points matter: sparse
-cells, shares joined back to each point, or `min_count` near the threshold. It is always
-better than several hundred samples. A radius reaching more than about a million cells is an
+cells, shares joined back to each point, or `min_count` near the threshold. On H3 it
+also costs no more than 1,024 samples for up to a hundred cells. A radius reaching more than about a million cells is an
 error, and one that covers nearly the whole globe is sampled.
 
 The output has the raster scans' columns, so point and raster aggregates join on the cell

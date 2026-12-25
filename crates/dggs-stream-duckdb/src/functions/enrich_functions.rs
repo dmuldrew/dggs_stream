@@ -162,6 +162,8 @@ struct HistogramState<const MAJORITY: bool> {
 }
 
 impl<const MAJORITY: bool> RowState for HistogramState<MAJORITY> {
+    const STRUCT_FIELDS: usize = if MAJORITY { MAJORITY_FIELDS.len() } else { 0 };
+
     unsafe fn read(columns: &[Column], row: usize) -> Result<Option<Self>> {
         // SAFETY: caller contract: the value is a VARCHAR.
         unsafe {

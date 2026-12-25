@@ -679,9 +679,9 @@ on from the stored offset, because its unread records are not late; the consumer
 must therefore share one store. If a partition will get no more records, `remove_partitions`
 stops waiting for it, also after a restart, until a record of it arrives. For topics whose
 partitions go quiet now and then, `idle_timeout_ms` does so by itself: a partition its own
-consumer has polled that long without a record holds no window open until its next one. The
-clock runs only while a consumer owns the partition, so one between owners, or of a consumer
-that is down, still counts. The SQLite store enables WAL mode and a busy timeout.
+consumer has polled that long without a record holds no window open until its next one. Only
+its owner can call it idle and has to keep doing so, so one between owners counts again, and
+one whose consumer died does within `idle_timeout_ms`. The SQLite store enables WAL mode and a busy timeout.
 
 The remaining failure cases are handled explicitly:
 

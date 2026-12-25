@@ -6,11 +6,11 @@
 //! as one JSON object: its own fields, then the statistics. How a point spread over an
 //! accuracy radius combines its cells is in [`dggs_stream_core::enrich`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 
-use dggs_stream_core::enrich::{CellLookup, StatColumn, StatKind, HISTOGRAM_COLUMN};
+use dggs_stream_core::enrich::{CellLookup, StatColumn, StatKind, HISTOGRAM_COLUMN, NOT_FINITE};
 use dggs_stream_core::error::Result;
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::points::{
@@ -19,7 +19,7 @@ use dggs_stream_core::points::{
 };
 use parquet::basic::Type as PhysicalType;
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use parquet::record::reader::RowIter;
+use parquet::record::{reader::RowIter, Field};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
@@ -170,35 +170,50 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Option<String>)> {
     ))
 }
 
-/// The rows of a Parquet file as JSON objects.
-fn parquet_rows(path: &str) -> Result<impl Iterator<Item = Result<Map<String, Value>>>> {
+/// The rows of a Parquet file as JSON objects, with fields converted by `value`.
+fn parquet_rows(
+    path: &str,
+    value: impl Fn(&Field) -> Value,
+) -> Result<impl Iterator<Item = Result<Map<String, Value>>>> {
     let reader = SerializedFileReader::new(File::open(path)?)
         .map_err(|e| invalid(format!("cannot read Parquet file {path}: {e}")))?;
-    Ok(RowIter::from_file_into(Box::new(reader)).map(|row| {
+    Ok(RowIter::from_file_into(Box::new(reader)).map(move |row| {
         let row = row.map_err(|e| invalid(format!("cannot read Parquet input: {e}")))?;
         Ok(row
             .into_columns()
             .into_iter()
-            .map(|(name, field)| (name, field.to_json_value()))
+            .map(|(name, field)| {
+                let value = value(&field);
+                (name, value)
+            })
             .collect())
     }))
 }
 
-/// The rows of a cell table and the names of its columns.
-type CellRows = (Vec<Map<String, Value>>, BTreeSet<String>);
+/// The rows of a cell table, and its columns of floating point numbers in Parquet.
+type CellRows = (Vec<Map<String, Value>>, BTreeMap<String, StatKind>);
 
-/// The cells table: its rows, and the columns held in single precision.
+/// The cells table: its rows, with [`NOT_FINITE`] for floats that JSON cannot hold, and how
+/// its floating point columns combine, where the file gives their type.
 fn read_cells(path: &str) -> Result<CellRows> {
     if input::is_parquet(path)? {
         let reader = SerializedFileReader::new(File::open(path)?)
             .map_err(|e| invalid(format!("cannot read Parquet file {path}: {e}")))?;
         let schema = reader.metadata().file_metadata().schema_descr();
-        let single = schema.columns().iter();
-        let single = single
-            .filter(|c| c.physical_type() == PhysicalType::FLOAT)
-            .map(|c| c.path().string())
-            .collect();
-        return Ok((parquet_rows(path)?.collect::<Result<_>>()?, single));
+        let floats = schema.columns().iter().filter_map(|c| {
+            let kind = match c.physical_type() {
+                PhysicalType::FLOAT => StatKind::MeanF32,
+                PhysicalType::DOUBLE => StatKind::Mean,
+                _ => return None,
+            };
+            Some((c.path().string(), kind))
+        });
+        let rows = parquet_rows(path, |field| match field {
+            Field::Float(v) if !v.is_finite() => NOT_FINITE.into(),
+            Field::Double(v) if !v.is_finite() => NOT_FINITE.into(),
+            _ => field.to_json_value(),
+        })?;
+        return Ok((rows.collect::<Result<_>>()?, floats.collect()));
     }
     let mut rows = Vec::new();
     for (index, line) in BufReader::new(File::open(path)?).lines().enumerate() {
@@ -211,7 +226,7 @@ fn read_cells(path: &str) -> Result<CellRows> {
                 .map_err(|e| invalid(format!("{path}: line {}: {e}", index + 1)))?,
         );
     }
-    Ok((rows, BTreeSet::new()))
+    Ok((rows, BTreeMap::new()))
 }
 
 /// A cell id: a number (a signed one by its bits) or hexadecimal text.
@@ -229,7 +244,7 @@ fn cell_id(value: &Value) -> Option<u64> {
 /// Index the cells file as `opts` asks.
 fn load_cells(opts: &Options) -> Result<CellLookup> {
     let path = &opts.cells;
-    let (mut rows, single) = read_cells(path)?;
+    let (mut rows, floats) = read_cells(path)?;
     if rows.is_empty() {
         return Err(invalid(format!("{path} holds no cells")));
     }
@@ -303,7 +318,9 @@ fn load_cells(opts: &Options) -> Result<CellLookup> {
         None => names
             .iter()
             .filter(|n| *n != index && !NOT_STATISTICS.contains(&n.as_str()))
-            .filter(|n| *n == HISTOGRAM_COLUMN || values(n).iter().all(is_number))
+            .filter(|n| {
+                *n == HISTOGRAM_COLUMN || floats.contains_key(*n) || values(n).iter().all(is_number)
+            })
             .cloned()
             .collect(),
     };
@@ -324,8 +341,8 @@ fn load_cells(opts: &Options) -> Result<CellLookup> {
                 "column '{name}' holds lists or objects, which cannot be combined"
             )));
         }
-        let kind = if single.contains(&name) {
-            StatKind::MeanF32
+        let kind = if let Some(&kind) = floats.get(&name) {
+            kind
         } else if values.iter().any(Value::is_f64) {
             StatKind::Mean
         } else {
@@ -391,7 +408,7 @@ pub fn run(opts: &Options, writer: &mut dyn Write) -> Result<EnrichSummary> {
 
     let mut points = input::open(&opts.input, wanted)?;
     let mut whole = match points {
-        PointInput::Parquet(_) => Some(parquet_rows(&opts.input)?),
+        PointInput::Parquet(_) => Some(parquet_rows(&opts.input, Field::to_json_value)?),
         PointInput::Ndjson(_) => None,
         _ => {
             return Err(invalid(
@@ -493,6 +510,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// As in Python and DuckDB, a NaN cell makes the mean of a point spread over it NaN (null
+    /// in JSON), and a cell without a value does not.
+    #[test]
+    fn a_nan_cell_from_parquet_is_not_left_out() {
+        use parquet::data_type::{DoubleType, Int64Type};
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = (dir.path().join("p.ndjson"), dir.path().join("c.parquet"));
+        std::fs::write(&p, "{\"lon\": 0, \"lat\": 0, \"acc\": 3000}\n").unwrap();
+        let schema = "message cells { REQUIRED INT64 h3_index; OPTIONAL DOUBLE mean; }";
+        let write = |cells: &[(u64, Option<f64>)]| {
+            let schema = parse_message_type(schema).unwrap().into();
+            let file = File::create(&c).unwrap();
+            let mut writer = SerializedFileWriter::new(file, schema, Default::default()).unwrap();
+            let mut group = writer.next_row_group().unwrap();
+            let ids: Vec<i64> = cells.iter().map(|c| c.0 as i64).collect();
+            let mut column = group.next_column().unwrap().unwrap();
+            let typed = column.typed::<Int64Type>();
+            typed.write_batch(&ids, None, None).unwrap();
+            column.close().unwrap();
+            let values: Vec<f64> = cells.iter().filter_map(|c| c.1).collect();
+            let levels: Vec<i16> = cells.iter().map(|c| c.1.is_some().into()).collect();
+            let mut column = group.next_column().unwrap().unwrap();
+            let typed = column.typed::<DoubleType>();
+            typed.write_batch(&values, Some(&levels), None).unwrap();
+            column.close().unwrap();
+            group.close().unwrap();
+            writer.close().unwrap();
+        };
+        let mean = || {
+            let files = [p.to_str().unwrap(), "--cells", c.to_str().unwrap()];
+            let flags = ["-r", "7", "--accuracy", "acc"];
+            let (opts, _) = parse_args(&args(&[&files[..], &flags].concat())).unwrap();
+            let mut out = Vec::new();
+            run(&opts, &mut out).unwrap();
+            serde_json::from_slice::<Value>(&out).unwrap()["mean"].clone()
+        };
+        let here = GridKind::H3.cell_at(0.0, 0.0, 7).unwrap();
+        let near = GridKind::H3.cell_at(0.02, 0.02, 7).unwrap();
+        assert_ne!(here, near);
+        write(&[(here, Some(3.0)), (near, None)]);
+        assert_eq!(mean(), 3.0);
+        write(&[(here, Some(3.0)), (near, Some(f64::NAN))]);
+        assert_eq!(mean(), Value::Null);
+        write(&[(near, Some(f64::NAN))]);
+        assert_eq!(mean(), Value::Null);
     }
 
     #[test]

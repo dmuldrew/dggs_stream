@@ -440,9 +440,14 @@ pub enum StatKind {
 pub struct StatColumn {
     pub name: String,
     pub kind: StatKind,
-    /// One value per cell; null where the cell has none.
+    /// One value per cell; null where the cell has none, and [`NOT_FINITE`] for a number of
+    /// a mean column that JSON cannot hold.
     pub values: Vec<Value>,
 }
+
+/// Stands for NaN or an infinity in a [`StatColumn`] of means. It makes the mean of every
+/// point it has a share in null, whereas a null cell is left out of the mean.
+pub const NOT_FINITE: &str = "NaN";
 
 /// The name of the column mixed as a histogram, and of those read from a class histogram.
 pub const HISTOGRAM_COLUMN: &str = "histogram";
@@ -652,6 +657,7 @@ impl CellLookup {
                 .collect();
             let value = match valued.as_slice() {
                 [] => Value::Null,
+                [(only, _)] if column.kind != StatKind::Mode && *only == NOT_FINITE => Value::Null,
                 [(only, _)] if !is_histogram || self.verbatim => (*only).clone(),
                 _ if is_histogram && self.text => mix.to_text().map_or(Value::Null, Value::from),
                 _ if is_histogram => mix.to_json(),
@@ -707,6 +713,17 @@ mod tests {
             kind,
             values: values.as_array().unwrap().clone(),
         }
+    }
+
+    #[test]
+    fn a_mean_that_is_no_number_is_not_left_out() {
+        let values = json!([10.0, NOT_FINITE, null]);
+        let columns = vec![column("mean", StatKind::Mean, values)];
+        let lookup = CellLookup::new(GridKind::H3, 5, &[1, 2, 3], columns, None).unwrap();
+        let mean = |shares: &[(u64, f64)]| lookup.enrich(shares).unwrap().0.remove(0);
+        assert_eq!(mean(&[(1, 0.5), (3, 0.5)]), 10.0);
+        assert_eq!(mean(&[(1, 0.5), (2, 0.5)]), Value::Null);
+        assert_eq!(mean(&[(2, 1.0)]), Value::Null);
     }
 
     #[test]
