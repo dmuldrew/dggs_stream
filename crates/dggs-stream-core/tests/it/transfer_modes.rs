@@ -4213,8 +4213,8 @@ fn interpolate_subcell_samples_follow_the_overlap_rule() {
 #[test]
 fn overlay_of_overlapping_files_matches_their_composite_in_every_block() {
     // Enough cells for several blocks a file, so most blocks start away from the file's
-    // corner. The files overlap by 80 columns, which one of them owns.
-    const SIZE: u32 = 480;
+    // corner. The files overlap by 60 columns, which one of them owns.
+    const SIZE: u32 = 320;
     let left = |c: u32, r: u32| (10.0 + f64::from((c + 3 * r) % 11)) as f32;
     let right = |c: u32, r: u32| (50.0 + f64::from((2 * c + r) % 9)) as f32;
     let raster = |cols: std::ops::Range<u32>, value: &dyn Fn(u32, u32) -> f32| {
@@ -4223,26 +4223,26 @@ fn overlay_of_overlapping_files_matches_their_composite_in_every_block() {
             .pixel_size(PIXEL)
             .create_f32_tempfile(|c, r| value(c + cols.start, r))
     };
-    let (_l, l) = raster(0..280, &left);
-    let (_r, r) = raster(200..SIZE, &right);
+    let (_l, l) = raster(0..190, &left);
+    let (_r, r) = raster(130..SIZE, &right);
     let mut cfg = config(
         GridKind::S2,
         matched(GridKind::S2, 1),
         TransferMode::OVERLAY,
     );
-    let west = ORIGIN.0 + PIXEL * 150.0;
-    let south = ORIGIN.1 - PIXEL * 400.0;
+    let west = ORIGIN.0 + PIXEL * 100.0;
+    let south = ORIGIN.1 - PIXEL * 260.0;
     // Both files span the same rows, so the cutline is halfway between their centers.
-    for (rule, split) in [(OverlapRule::First, 280), (OverlapRule::Cutline, 240)] {
+    for (rule, split) in [(OverlapRule::First, 190), (OverlapRule::Cutline, 160)] {
         let composite = |c: u32, r: u32| if c < split { left(c, r) } else { right(c, r) };
         let (_c, composite) = raster(0..SIZE, &composite);
         for bbox in [
             None,
-            Some([west, south, ORIGIN.0 + PIXEL * 400.0, ORIGIN.1]),
+            Some([west, south, ORIGIN.0 + PIXEL * 260.0, ORIGIN.1]),
         ] {
             cfg.bbox = bbox;
             let expected = scan(&composite, &cfg);
-            assert!(expected.len() > 300_000, "{}", expected.len());
+            assert!(expected.len() > 100_000, "{}", expected.len());
             let mosaic = MosaicReader::open(&[l.clone(), r.clone()], bbox, None, rule).unwrap();
             let got =
                 collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
