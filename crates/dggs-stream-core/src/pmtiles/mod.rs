@@ -10,11 +10,12 @@ pub(crate) const CELLS_OVER_TILE_CAP: &str = "cells_over_tile_cap";
 /// antimeridian). The header bounds also cover the low zooms' coarse parent cells.
 pub(crate) const DATA_BOUNDS: &str = "data_bounds";
 
+pub(crate) mod export_tiles;
 pub mod external_export;
 pub mod features;
-pub(crate) mod gap_tiles;
 pub mod mvt;
 mod overview;
+mod sorted_tiles;
 mod spill_state;
 pub use crate::transcode::parquet_tiler;
 pub mod pyramid;

@@ -100,6 +100,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of 1 by 20 degrees, and 3.3 GB for a table of the same cells. The tiles between two
   resolutions are now built in batches from cells sorted by tile, with buffers that spill to
   disk, in 81 and 90 MB and about half the time. The archives are unchanged.
+- **Memory of PMTiles exports of dense resolutions.** Tiles that cells might still reach
+  stayed in memory, often all of them: resolutions 5 and 10 over a raster of 1 by 20 degrees
+  with 0.05 degree pixels took 12.4 GB. Past about 256 MiB of open tiles, raster and table
+  exports now sort their cells in temporary files, which takes 360 MB and half the time for
+  that raster. The archives are unchanged.
 - **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
   only, also when they replaced a shared file, and a symbolic link given as the output was
   replaced by the file. New files now get the default permissions, existing ones keep theirs
