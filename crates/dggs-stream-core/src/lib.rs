@@ -59,7 +59,6 @@ pub mod scan_options;
 pub mod source;
 /// Stay-point detection: where tracks of fixes stopped.
 pub mod stays;
-
 /// Satellite swath ingestion (Sentinel-5P, MODIS, VIIRS) with scanline eviction and pixel footprints.
 pub mod swath;
 /// Track interpolation: the cells a track passes through between its fixes.
