@@ -55,6 +55,9 @@ impl Column {
 
 /// What one group's rows add up to.
 pub(super) trait RowState: Clone {
+    /// The number of fields of a `STRUCT` result; 0 for any other.
+    const STRUCT_FIELDS: usize = 0;
+
     /// The state a row alone makes, or `None` for a row that adds nothing.
     ///
     /// # Safety
@@ -175,7 +178,14 @@ unsafe extern "C" fn finalize<S: RowState>(
                 let row = offset + i as idx_t;
                 match (*(*source.add(i) as Slot<S>)).as_ref() {
                     Some(state) => state.write(result, row)?,
-                    None => duckdb_vector_set_row_invalid(result, row),
+                    None => {
+                        duckdb_vector_set_row_invalid(result, row);
+                        // A NULL struct does not make its fields NULL.
+                        for k in 0..S::STRUCT_FIELDS {
+                            let field = duckdb_struct_vector_get_child(result, k as idx_t);
+                            duckdb_vector_set_row_invalid(field, row);
+                        }
+                    }
                 }
             }
             Ok(())

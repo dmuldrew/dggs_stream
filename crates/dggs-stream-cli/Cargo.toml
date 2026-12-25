@@ -45,7 +45,7 @@ arrow-array.workspace = true
 arrow-cast.workspace = true
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
-rdkafka = { version = "0.40", default-features = false, features = ["libz"], optional = true }
+rdkafka = { version = "0.40", default-features = false, features = ["libz", "zstd"], optional = true }
 
 [dev-dependencies]
 dggs-stream-test-support = { version = "0.9.0", path = "../dggs-stream-test-support" }

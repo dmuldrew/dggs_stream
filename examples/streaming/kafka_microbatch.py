@@ -126,13 +126,15 @@ class CellStore:
     idleness timeout, unless `idle_timeout_ms` is set: `expire_idle`, which `run` calls after
     every poll, then leaves out a partition whose consumer has polled it that long without a
     record. It counts again from its next record, which is late if its window has closed.
-    The clock runs only while a consumer of this process owns the partition, so a partition
-    between two owners during a rebalance, or of a consumer that is down, still holds windows
-    open: its unread records are not late, and its next owner reads them from the stored
-    offset. Consumers of one group must therefore share one store. Choose a timeout longer
-    than a partition can go unread while others are, on a backlog say. Register partitions with `add_partitions` before reading them: a
-    partition first seen after windows closed has its records in those windows counted as
-    late.
+    Only the consumer that owns a partition can call it idle, and it has to keep doing so: a
+    partition between two owners during a rebalance holds windows open again, and so does one
+    whose consumer died, once the last word on it is `idle_timeout_ms` old. Its unread records
+    are then not late, and its next owner reads them from the stored offset; only what
+    arrives in an idle partition within that time of its consumer's death can be late.
+    Consumers of one group must therefore share one store. Choose a timeout longer than a
+    partition can go unread while others are, on a backlog say. Register partitions with
+    `add_partitions` before reading them: a partition first seen after windows closed has its
+    records in those windows counted as late.
 
     Records that cannot be used (tombstones, invalid JSON, missing or non-numeric fields)
     go to the `quarantine` table with their offsets, in the same transaction, so they
@@ -144,9 +146,12 @@ class CellStore:
         path: str,
         config: Optional[WindowConfig] = None,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ):
         self.config = config = config or WindowConfig()
         self._clock = clock
+        # Dates `idle_at` in the store, which other processes and later runs read.
+        self._wall_clock = wall_clock
         # When each partition this process owns was assigned or last had a record.
         self._active: "dict[int, float]" = {}
         self.db = sqlite3.connect(path)
@@ -159,7 +164,7 @@ class CellStore:
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
                     partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER,
-                    retired INTEGER NOT NULL DEFAULT 0, idle INTEGER NOT NULL DEFAULT 0);
+                    retired INTEGER NOT NULL DEFAULT 0, idle_at REAL);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
                 CREATE TABLE IF NOT EXISTS quarantine (
                     partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
@@ -176,8 +181,8 @@ class CellStore:
             if "retired" not in cols:
                 # Older stores have an `active` column that also marked revoked partitions.
                 self.db.execute("ALTER TABLE offsets ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
-            if "idle" not in cols:
-                self.db.execute("ALTER TABLE offsets ADD COLUMN idle INTEGER NOT NULL DEFAULT 0")
+            if "idle_at" not in cols:
+                self.db.execute("ALTER TABLE offsets ADD COLUMN idle_at REAL")
             # A store belongs to one topic and one window definition: offsets, windows and
             # partial states mean nothing under another.
             settings = json.dumps(
@@ -223,15 +228,20 @@ class CellStore:
         with self.db:
             self.db.executemany(
                 "INSERT INTO offsets (partition, watermark) VALUES (?, ?) "
-                "ON CONFLICT(partition) DO UPDATE SET idle = 0",
+                "ON CONFLICT(partition) DO UPDATE SET idle_at = NULL",
                 ((p, _MIN) for p in parts),
             )
         self._active.update(dict.fromkeys(parts, self._clock()))
 
     def release_partitions(self, partitions: Iterable[int]) -> None:
-        """Another consumer takes these partitions over: they are no longer idle here."""
-        for p in partitions:
+        """Another consumer takes these partitions over. Until it has, they hold windows open."""
+        parts = list(partitions)
+        for p in parts:
             self._active.pop(p, None)
+        with self.db:
+            self.db.executemany(
+                "UPDATE offsets SET idle_at = NULL WHERE partition = ?", ((p,) for p in parts)
+            )
 
     def expire_idle(self) -> None:
         """
@@ -241,14 +251,18 @@ class CellStore:
         """
         if self.config.idle_timeout_ms is None:
             return
-        cutoff = self._clock() - self.config.idle_timeout_ms / 1000
+        timeout = self.config.idle_timeout_ms / 1000
+        cutoff = self._clock() - timeout
         idle = [p for p, at in self._active.items() if at <= cutoff]
         if not idle:
             return
+        now = self._wall_clock()
         with self.db:
+            # Said again well before it lapses, but not after every poll.
             changed = self.db.executemany(
-                "UPDATE offsets SET idle = 1 WHERE partition = ? AND idle = 0",
-                ((p,) for p in idle),
+                "UPDATE offsets SET idle_at = ? WHERE partition = ? "
+                "AND (idle_at IS NULL OR idle_at NOT BETWEEN ? AND ?)",
+                ((now, p, now - timeout / 4, now) for p in idle),
             ).rowcount
             if changed > 0:
                 self._close_windows(self.watermark)
@@ -292,9 +306,17 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """The lowest watermark (ms) of the partitions neither retired nor idle: windows ending at or before it close."""
+        """
+        The lowest watermark (ms) of the partitions neither retired nor idle: windows ending
+        at or before it close.
+        """
+        now = self._wall_clock()
+        # Without a timeout no partition is idle: the range is empty.
+        since = now - self.config.idle_timeout_ms / 1000 if self.config.idle_timeout_ms else now + 1
         row = self.db.execute(
-            "SELECT MIN(watermark) FROM offsets WHERE retired = 0 AND idle = 0"
+            "SELECT MIN(watermark) FROM offsets WHERE retired = 0 "
+            "AND (idle_at IS NULL OR idle_at NOT BETWEEN ? AND ?)",
+            (since, now),
         ).fetchone()
         return _MIN if row[0] is None else row[0]
 
@@ -351,7 +373,7 @@ class CellStore:
             self.db.executemany(
                 "INSERT INTO offsets (partition, next_offset, watermark) VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
                 "next_offset = excluded.next_offset, watermark = excluded.watermark, retired = 0, "
-                "idle = 0",
+                "idle_at = NULL",
                 ((p, offset, mark) for p, (offset, mark) in partitions.items()),
             )
             if late:

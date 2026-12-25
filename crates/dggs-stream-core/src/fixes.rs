@@ -129,8 +129,15 @@ pub fn seconds_to_ticks(seconds: f64, decimals: u32, minimum: bool) -> f64 {
     let places = digits.split_once('.').map_or(0, |(_, f)| f.len()) as i32;
     let mantissa: u128 = digits.replace('.', "").parse().unwrap_or(0);
     let shift = exponent.parse::<i32>().unwrap_or(0) - places + decimals as i32;
-    if shift >= 0 || seconds < 0.0 {
+    if seconds < 0.0 {
         return seconds * 10f64.powi(decimals as i32);
+    }
+    if shift >= 0 {
+        // The nearest float to the whole number of ticks; a product of floats can miss it,
+        // as 8.2 * 1e6 does.
+        return format!("{mantissa}e{shift}")
+            .parse()
+            .unwrap_or(f64::INFINITY);
     }
     // Beyond 10^38 the 17 digits are below one tick anyway.
     let divisor = 10u128.pow(shift.unsigned_abs().min(38));
@@ -229,6 +236,24 @@ mod tests {
         assert_eq!(seconds_to_ticks(1e-300, 6, true), 1.0);
         assert_eq!(seconds_to_ticks(1e-300, 6, false), 0.0);
         assert_eq!(seconds_to_ticks(3600.0, 6, false), 3.6e9);
+        for (seconds, decimals, ticks) in [
+            (8.2, 6, 8.2e6),
+            (33.3, 6, 33.3e6),
+            (64.1, 6, 64.1e6),
+            (1.001, 6, 1_001_000.0),
+            (16.1, 6, 16.1e6),
+            (1.009, 3, 1009.0),
+            (2.01, 3, 2010.0),
+            (2.031, 3, 2031.0),
+        ] {
+            assert_eq!(seconds_to_ticks(seconds, decimals, true), ticks);
+            assert_eq!(seconds_to_ticks(seconds, decimals, false), ticks);
+        }
+        for ticks in 1..200_000 {
+            let seconds = f64::from(ticks) / 1e3;
+            assert_eq!(seconds_to_ticks(seconds, 3, true), f64::from(ticks));
+            assert_eq!(seconds_to_ticks(seconds, 6, false), f64::from(ticks) * 1e3);
+        }
         assert_eq!(seconds_to_ticks(f64::INFINITY, 6, false), f64::INFINITY);
         assert!(seconds_to_ticks(-1.0, 6, false) < 0.0);
     }

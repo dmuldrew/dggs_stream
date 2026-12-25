@@ -288,6 +288,30 @@ mod tests {
     }
 
     #[test]
+    fn reads_every_compression() {
+        for codec in ["none", "gzip", "snappy", "lz4", "zstd"] {
+            let cluster = MockCluster::new(1).unwrap();
+            cluster.create_topic("pings", 1, 1).unwrap();
+            let brokers = cluster.bootstrap_servers();
+            let producer: BaseProducer = ClientConfig::new()
+                .set("bootstrap.servers", &brokers)
+                .set("compression.type", codec)
+                .set("linger.ms", "100")
+                .create()
+                .unwrap();
+            for _ in 0..200 {
+                let ping = BaseRecord::<(), str>::to("pings").payload(r#"{"lon": 0, "lat": 0}"#);
+                producer.send(ping).map_err(|e| e.0).unwrap();
+            }
+            producer.flush(Duration::from_secs(20)).unwrap();
+            let args = ["-r", "5", "--kafka-from", "earliest"];
+            let (rows, _) = run_topic(&brokers, &args).unwrap();
+            assert_eq!(rows.len(), 1, "{codec}");
+            assert_eq!(rows[0]["count"], 200.0, "{codec}");
+        }
+    }
+
+    #[test]
     fn addresses_and_settings_are_checked() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("client.properties");

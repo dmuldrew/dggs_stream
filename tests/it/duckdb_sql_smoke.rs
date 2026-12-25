@@ -2211,6 +2211,14 @@ fn real_sql_tracks_and_stays_match_the_core() {
         assert!((got[5] - center.0).abs() < 1e-12 && (got[6] - center.1).abs() < 1e-12);
     }
 
+    // Bounds that no binary fraction holds exactly are met by fixes exactly that far apart.
+    let out = duckdb.query(
+        "SELECT len(track_cells(i * 0.2, 0.0, make_timestamp(i * 8200000), 5, 'h3', 8.2)) > 2, \
+                len(stay_points(0.0, 0.0, make_timestamp(i * 8050000), 10, 16.1)) \
+         FROM range(3) t(i)",
+    );
+    assert_eq!(out.trim(), "true,1");
+
     // Skipped rows, empty results, and a running window over the aggregate.
     let out = duckdb.query(
         "SELECT track_cells(1.0, NULL::DOUBLE, 1.0, 5) IS NULL, len(track_cells(1.0, 95.0, 1.0, 5)), \
@@ -2339,6 +2347,21 @@ fn real_sql_enrichment_matches_python_on_the_shared_example() {
         out.trim(),
         "\"{'majority_class': 5, 'majority_fraction': 0.6}\""
     );
+    // Groups 0 to 2 have no histogram: the struct and its fields are NULL.
+    let out = duckdb.query(
+        "SELECT g, p IS NULL, p.majority_class, p.majority_fraction FROM (SELECT g, \
+         cell_majority(CASE g WHEN 0 THEN NULL WHEN 1 THEN '{}' ELSE '{\"' || g || '\": 1}' END, \
+         CASE g WHEN 2 THEN NULL ELSE 1.0 END) p FROM (SELECT i % 7 g FROM range(10000) t(i)) \
+         GROUP BY g) ORDER BY g",
+    );
+    let got: Vec<String> = out.lines().map(|l| l.trim().replace("NULL", "")).collect();
+    let expected: Vec<String> = (0..7)
+        .map(|g| match g {
+            0..3 => format!("{g},true,,"),
+            _ => format!("{g},false,{g},1.0"),
+        })
+        .collect();
+    assert_eq!(got, expected);
     let ext = quoted(&duckdb.extension);
     for (sql, expected) in [
         ("cell_histogram('oops', 1.0)", "histogram is not valid JSON"),
