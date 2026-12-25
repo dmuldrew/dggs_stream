@@ -13,6 +13,13 @@ description = "Command-line utilities for dggs_stream (Arrow IPC / JSONL stdout 
 [lints]
 workspace = true
 
+[features]
+default = []
+# Read `kafka://` topics: builds librdkafka from C source (a C compiler and make).
+kafka = ["dep:rdkafka"]
+# Kafka over TLS and SASL SCRAM: also builds OpenSSL from source (Perl).
+kafka-tls = ["kafka", "rdkafka/ssl-vendored"]
+
 [lib]
 name = "dggs_stream_cli"
 crate-type = ["rlib"]
@@ -33,7 +40,12 @@ tempfile.workspace = true
 
 geojson = { version = "1.0", default-features = false }
 geo-types.workspace = true
-parquet.workspace = true
+parquet = { workspace = true, features = ["json"] }
+arrow-array.workspace = true
+arrow-cast.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+rdkafka = { version = "0.40", default-features = false, features = ["libz"], optional = true }
 
 [dev-dependencies]
 dggs-stream-test-support = { version = "0.9.0", path = "../dggs-stream-test-support" }

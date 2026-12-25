@@ -374,3 +374,25 @@ def test_enrich_edge_cases_null_resolution_string_classes_and_bad_weights(dggs_s
         dggs_stream.CellLookup(table, resolution=True)
     with pytest.raises(ValueError, match="batch_size"):
         dggs_stream.CellLookup(table).enrich(point, batch_size=0)
+
+
+def test_shared_example_matches_the_other_engines(dggs_stream):
+    """The command line's tests read the same file, so the engines agree."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).parents[3] / "dggs-stream-core" / "tests" / "fixtures"
+    example = json.loads((fixtures / "enrich_parity.json").read_text())
+    points = pa.Table.from_pylist(example["points"])
+    cells = pa.Table.from_pylist(example["cells"])
+    assert len(example["cases"]) == 4
+    for case in example["cases"]:
+        got = dggs_stream.enrich_points(
+            points, cells, columns=example["columns"], coverage="coverage", **case["python"]
+        ).to_pylist()
+        assert len(got) == len(case["expected"])
+        for row, want in zip(got, case["expected"]):
+            for name, value in want.items():
+                if isinstance(value, float):
+                    assert row[name] == pytest.approx(value, rel=1e-12, abs=1e-12)
+                else:
+                    assert row[name] == value, name

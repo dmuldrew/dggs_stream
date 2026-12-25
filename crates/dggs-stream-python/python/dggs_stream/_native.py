@@ -333,6 +333,22 @@ def _load_lib_locked() -> ctypes.CDLL:
             u64p,
         ] + err_ptr
         lib.dggs_stream_py_stays.restype = ctypes.c_int64
+    if hasattr(lib, "dggs_stream_py_tracks"):
+        f64p = ctypes.POINTER(ctypes.c_double)
+        lib.dggs_stream_py_tracks.argtypes = [
+            ctypes.c_size_t,
+            f64p,
+            f64p,
+            ctypes.POINTER(ctypes.c_int64),
+            f64p,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_char_p,
+            ctypes.c_uint8,
+            ctypes.c_double,
+            ctypes.c_double,
+        ] + err_ptr
+        lib.dggs_stream_py_tracks.restype = ctypes.c_void_p
     if hasattr(lib, "dggs_stream_py_stay_centers"):
         f64p, u64p = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64)
         lib.dggs_stream_py_stay_centers.argtypes = [

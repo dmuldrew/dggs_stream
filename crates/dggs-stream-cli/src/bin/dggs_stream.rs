@@ -46,6 +46,9 @@ fn print_help() {
           dggs-stream-cli polyfill <input.geojson|-> [--grid GRID] [-r R] [--containment MODE] [-o cells.jsonl]\n  \
           dggs-stream-cli points <in.parquet|in.ndjson|-> -r <LIST> [options]  Points to cell statistics\n  \
           dggs-stream-cli point-shares <in.parquet|in.ndjson|-> -r <LIST> [options]  Each point's cells and fractions\n  \
+          dggs-stream-cli tracks <in.parquet|in.ndjson|-> -r <R> [options]  Cells a track passes through between fixes\n  \
+          dggs-stream-cli stays <in.parquet|in.ndjson|-> --radius <M> --min-duration <S> [options]  Where tracks stopped\n  \
+          dggs-stream-cli enrich <in.parquet|in.ndjson|-> --cells <cells.parquet|cells.ndjson> [options]  Tag points with cell statistics\n  \
           dggs-stream-cli geometries <in.parquet> -r <LIST> [options]  Polygons to cell statistics by area share\n  \
           dggs-stream-cli swath <in.parquet>... -r <LIST> [options]  Satellite swaths (Sentinel-5P/MODIS/VIIRS) to cells\n  \
           dggs-stream-cli copc <in.copc.laz|in.laz|in.las|URL> [--info | -r <LIST>] [options]  Point clouds to DGGS cells / canopy height\n  \
@@ -112,13 +115,14 @@ fn print_help() {
           --partition-by-parent-res <R>  parquet: write a new Hive dataset by H3 parent at resolution R\n  \
           --cell-column <NAME>        parquet-to-pmtiles: cell column, integer or hex (default: grid-specific index,\n  \
           \x20                          h3_hex, h3, cell or hex, whichever comes first)\n\n\
-        Points (`points`, `point-shares`; Parquet, NDJSON, or NDJSON on stdin with -):\n  \
+        Points (`points`, `point-shares`; Parquet, Arrow IPC or NDJSON; the last two on stdin with -):\n  \
           --lon, --lat <COL>         Coordinate columns, degrees (default: lon, lat)\n  \
           --value <COL>              Value to aggregate (categorical: class codes); without it,\n                                     \
                                      each point counts 1\n  \
           --weight <COL>             Positive point weights\n  \
           --accuracy <COL>           Accuracy radius in meters: spread the point over it\n  \
-          --accuracy-model <M>       disk (default) or gaussian (68% within the radius)\n  \
+          --accuracy-model <M>       disk (default), gaussian (68% within the radius) or\n                                     \
+                                     exact (disk, by area rather than samples)\n  \
           --accuracy-samples <N>     Samples a spread point is split into (default: 32)\n  \
           --max-accuracy <M>         Skip points with a larger radius\n  \
           --kind <K>                 continuous (default) or categorical\n  \
@@ -136,12 +140,40 @@ fn print_help() {
                                      for input in no time order (a historical file)\n  \
           --max-late-fraction <F>    Fail if more than this fraction of points are late\n                                     \
                                      (default: 0.5; 1 accepts any)\n  \
+          --partition-column <COL>   The feed partition of each point (an integer): keep a watermark\n                                     \
+                                     per partition and follow the slowest\n  \
+          --partitions <N>           Close no window until N partitions have sent a point\n  \
+          --idle-timeout <SECONDS>   Leave a partition silent this long out of the watermark\n  \
           --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \
           --partial                  Add a mergeable partial_state column (hex in jsonl;\n                                     \
                                      DuckDB: h3_merge_partials(unhex(partial_state)))\n  \
+          --compact <true|identical>  Merge complete sets of cells into their parent: all of them, or\n                                     \
+                                     those whose points hold one value\n  \
+          --compaction-tolerance <F>  With identical: how far apart the values may lie (default: 0)\n  \
           --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
           --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
           tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\
+        Kafka (`points kafka://broker:9092,.../topic`; builds with the `kafka` feature; one JSON object per message):\n  \
+          --kafka-from <earliest|latest>  Where to start reading (default: latest); no offsets are\n                                     \
+                                     committed, so a restart starts there again\n  \
+          --kafka-partitions <LIST>  Read these partitions only (default: all)\n  \
+          --kafka-until-end          Stop at the end of the partitions instead of waiting for more\n  \
+          --kafka-config <FILE>      librdkafka settings, one key=value per line (security.protocol, ...)\n\n\
+        Tracks (`tracks`, `stays`; the inputs of `points`; times out are epoch milliseconds):\n  \
+          --track <COL>              Column naming each fix's track (default: all one track)\n  \
+          --time, --lon, --lat <COL> Columns of the fixes (default: time, lon, lat)\n  \
+          --max-gap <SECONDS>        Do not join fixes further apart in time than this\n  \
+          --step <M>                 tracks: sample spacing along the path (default: from the cell size)\n  \
+          --radius <M>, --min-duration <SECONDS>  stays: what counts as a stop\n  \
+          -r <R>                     tracks: the cells' resolution; stays: add each stop's cell\n  \
+          --format <jsonl|ipc>       Output format (default: jsonl)\n\n\
+        Enrichment (`enrich`; writes each point's fields and its cells' statistics as JSON lines):\n  \
+          --cells <FILE>             Cell statistics (Parquet or NDJSON), such as a raster scan's\n  \
+          --columns <LIST>           Statistics to add (default: every number, and the histogram)\n  \
+          --prefix <TEXT>            Put this before the added names\n  \
+          --coverage <NAME>          Add the fraction of the point in known cells\n  \
+          --lon, --lat, --accuracy, --accuracy-model, --accuracy-samples, --max-accuracy,\n  \
+          --grid, -r                 As for points\n\n\
         Geometries (`geometries`; a (Geo)Parquet file with a WKB column, WGS84 degrees):\n  \
           --geometry <COL>           WKB geometry column (default: geometry)\n  \
           --weight-by <fraction|area|length>  What a geometry adds to each cell: its area/length\n                                     \
@@ -259,6 +291,44 @@ fn main() {
             .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::polyfill::run(&opts, w))),
         "zarr" => dggs_stream_cli::zarr::parse_args(rest)
             .and_then(|(opts, out)| with_output(out, |w| dggs_stream_cli::zarr::run(&opts, w))),
+        "tracks" | "stays" => {
+            use dggs_stream_cli::tracks::{parse_args, run, TrackCommand};
+            let command = match subcmd {
+                "tracks" => TrackCommand::Cells,
+                _ => TrackCommand::Stays,
+            };
+            parse_args(command, rest).and_then(|(opts, out)| {
+                let summary = with_output(out, |w| run(&opts, w))?;
+                if summary.skipped > 0 {
+                    eprintln!(
+                        "dggs-stream-cli {subcmd}: skipped {} of {} fixes without a valid \
+                         position or time",
+                        summary.skipped, summary.fixes
+                    );
+                }
+                Ok(summary.rows)
+            })
+        }
+        "enrich" => dggs_stream_cli::enrich::parse_args(rest).and_then(|(opts, out)| {
+            use dggs_stream_cli::enrich::run;
+            let summary = match out {
+                // As for `points`: a live feed never ends.
+                Some(path) if opts.input == "-" => {
+                    let mut writer = BufWriter::new(File::create(path)?);
+                    let summary = run(&opts, &mut writer)?;
+                    writer.flush()?;
+                    summary
+                }
+                out => with_output(out, |w| run(&opts, w))?,
+            };
+            if summary.unmatched > 0 {
+                eprintln!(
+                    "dggs-stream-cli enrich: {} of {} points are in none of the cells",
+                    summary.unmatched, summary.points
+                );
+            }
+            Ok(summary.points as usize)
+        }),
         "points" | "point-shares" | "geometries" => {
             use dggs_stream_cli::points::{parse_args, run, PointCommand};
             let command = match subcmd {
@@ -270,7 +340,7 @@ fn main() {
                 let summary = match out {
                     // A live feed never ends, so write the file in place as windows close
                     // rather than publishing a temporary file at the end.
-                    Some(path) if opts.input == "-" && command != PointCommand::Geometries => {
+                    Some(path) if opts.is_live() => {
                         let mut writer = BufWriter::new(File::create(path)?);
                         let summary = run(&opts, &mut writer)?;
                         writer.flush()?;

@@ -3,8 +3,9 @@
 use std::ffi::c_char;
 use std::ptr;
 use std::sync::Arc;
+use std::time::Duration;
 
-use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
+use dggs_stream_core::aggregator::multi_horizon::{CompactionRule, QuantileTarget};
 use dggs_stream_core::columnar::{ArrowArrayStream, ArrowStreamBatches, ColumnSchema, RecordBatch};
 use dggs_stream_core::error::{catch_unwind_or, DggsStreamError, Result};
 use dggs_stream_core::points::{
@@ -13,8 +14,8 @@ use dggs_stream_core::points::{
 };
 use dggs_stream_core::scalar_ops::try_parse_resolutions_str_for;
 use dggs_stream_core::source::{
-    EventTimeBatches, EventTimeWindows, PointBatches, PointOrder, DEFAULT_MAX_LATE_FRACTION,
-    UNBOUNDED_LATENESS,
+    EventTimeBatches, EventTimeWindows, PartitionWatermarks, PointBatches, PointOrder,
+    DEFAULT_MAX_LATE_FRACTION, UNBOUNDED_LATENESS,
 };
 use dggs_stream_core::GridKind;
 use serde_json::Value;
@@ -33,6 +34,8 @@ struct PointOptions {
     /// Event-time windows (tumbling, sliding or sessions), read from an Int64 `time`
     /// column.
     windows: Option<EventTimeWindows>,
+    /// With windows: a watermark per feed partition, read from an Int64 `partition` column.
+    watermarks: Option<PartitionWatermarks>,
     /// With windows: fail when more than this fraction of the timed points are late.
     max_late_fraction: f64,
 }
@@ -56,6 +59,11 @@ const SCAN_OPTIONS: &[&str] = &[
     "max_late_fraction",
     "slide",
     "session_gap",
+    "partitioned",
+    "partitions",
+    "idle_timeout",
+    "compact",
+    "compaction_tolerance",
 ];
 
 /// Options `point_shares` takes.
@@ -136,7 +144,8 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
     if let Some(model) = text("accuracy_model")? {
         config.accuracy.model = AccuracyModel::parse(&model).ok_or_else(|| {
             invalid(format!(
-                "accuracy_model must be 'disk' or 'gaussian', got '{model}'"
+                "accuracy_model must be {}, got '{model}'",
+                AccuracyModel::EXPECTED
             ))
         })?;
     }
@@ -177,6 +186,20 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(invalid("'partial' must be true or false")),
     };
+    config.compact = match text("compact")? {
+        None => None,
+        Some(rule) => CompactionRule::parse(&rule).ok_or_else(|| {
+            invalid(format!(
+                "compact must be {}, got '{rule}'",
+                CompactionRule::EXPECTED
+            ))
+        })?,
+    };
+    if let Some(v) = obj.get("compaction_tolerance").filter(|v| !v.is_null()) {
+        config.compaction_tolerance = v
+            .as_f64()
+            .ok_or_else(|| invalid("'compaction_tolerance' must be a number"))?;
+    }
     let order = match text("order")? {
         None => PointOrder::Unordered,
         Some(spec) => PointOrder::parse(&spec).ok_or_else(|| {
@@ -240,6 +263,26 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
             "windowed points are read in arrival order: leave 'order' unset",
         ));
     }
+    let watermarks = match obj.get("partitioned") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(PartitionWatermarks {
+            expected: ticks("partitions")?
+                .map(|n| usize::try_from(n).map_err(|_| invalid("'partitions' must be positive")))
+                .transpose()?,
+            idle_timeout: match obj.get("idle_timeout") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_f64()
+                        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+                        .ok_or_else(|| invalid("'idle_timeout' must be a number of seconds"))?,
+                ),
+            },
+        }),
+        Some(_) => return Err(invalid("'partitioned' must be true or false")),
+    };
+    if watermarks.is_some() && windows.is_none() {
+        return Err(invalid("'partitioned' needs 'window' or 'session_gap'"));
+    }
     let columns = text("columns")?.map(|s| {
         s.split(',')
             .map(|c| c.trim().to_string())
@@ -251,6 +294,7 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
         order,
         columns,
         windows,
+        watermarks,
         max_late_fraction: max_late_fraction.unwrap_or(DEFAULT_MAX_LATE_FRACTION),
     })
 }
@@ -320,12 +364,16 @@ impl Scan {
 /// meters). It is moved: on return the caller's struct is marked released, whatever the
 /// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
 /// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
-/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (meters), `order` (`none`
+/// (`disk`, `gaussian` or `exact`), `accuracy_samples`, `max_accuracy` (meters), `order` (`none`
 /// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window`, `slide`,
 /// `session_gap` and `allowed_lateness` (integer time units): with `window` or
 /// `session_gap`, `input` also has an Int64 `time` column, read in arrival order, and cells
 /// are emitted per tumbling window (sliding with `slide`, or per session of each cell with
-/// `session_gap`) with `window_start` and `window_end` columns. Nothing is read from `input` until the first
+/// `session_gap`) with `window_start` and `window_end` columns. With `partitioned` true, an
+/// Int64 `partition` column gives each point's feed partition: the watermark follows the
+/// slowest of the `partitions` expected, leaving out those that sent nothing for
+/// `idle_timeout` seconds. `compact` (`true` or `identical`) and `compaction_tolerance`
+/// merge complete sets of cells into their parent. Nothing is read from `input` until the first
 /// `dggs_stream_py_points_next`. Free the reader with `dggs_stream_py_points_free`.
 ///
 /// # Safety
@@ -359,6 +407,7 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
                 order,
                 columns,
                 windows,
+                watermarks,
                 max_late_fraction,
             } = parse_options(options.as_deref())?;
             let windowed = match windows {
@@ -388,8 +437,11 @@ pub unsafe extern "C" fn dggs_stream_py_points_open(
             let (scan, schema) = match windowed {
                 Some((aggregator, windows)) => {
                     let schema = aggregator.output_schema(projection.as_deref())?;
-                    let source = EventTimeBatches::new(owned.into_batches()?, windows)
+                    let mut source = EventTimeBatches::new(owned.into_batches()?, windows)
                         .with_max_late_fraction(max_late_fraction)?;
+                    if let Some(watermarks) = watermarks {
+                        source = source.with_partitions(watermarks)?;
+                    }
                     (Scan::Windowed { aggregator, source }, schema)
                 }
                 None => {
@@ -700,6 +752,20 @@ mod tests {
             r#"{"resolutions":"5","window":60,"order":"north_to_south"}"#
         ))
         .is_err());
+        let partitioned = r#"{"resolutions":"5","window":60,"partitioned":true,"partitions":4,"idle_timeout":1.5}"#;
+        assert_eq!(
+            parse_options(Some(partitioned)).unwrap().watermarks,
+            Some(PartitionWatermarks {
+                expected: Some(4),
+                idle_timeout: Some(Duration::from_millis(1500)),
+            })
+        );
+        assert!(parse_options(Some(r#"{"resolutions":"5","partitioned":true}"#)).is_err());
+        let compact = r#"{"resolutions":"5","compact":"identical","compaction_tolerance":2}"#;
+        let compact = parse_options(Some(compact)).unwrap().config;
+        assert_eq!(compact.compact, Some(CompactionRule::Identical));
+        assert_eq!(compact.compaction_tolerance, 2.0);
+        assert!(parse_options(Some(r#"{"resolutions":"5","compact":"some"}"#)).is_err());
         assert!(parse_options(Some(r#"{"grid":"h3"}"#)).is_err());
         assert!(parse_options(Some(r#"{"resolutions":"5","kind":"auto"}"#)).is_err());
     }

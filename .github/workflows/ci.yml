@@ -618,12 +618,21 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          components: clippy
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run tests
         run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-cli -p dggs-stream-python -p dggs-stream-pg -p dggs-stream-test-support --lib --tests
+
+      # Off by default: the feature builds librdkafka from C source.
+      - name: Check and test Kafka input of the command line
+        run: |
+          cargo clippy -p dggs-stream-cli --features kafka --all-targets --locked -- -D warnings
+          cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --lib
+          cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --test it kafka
 
       - name: Run pg-extension tests
         run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-pg --features pg-extension --lib --tests

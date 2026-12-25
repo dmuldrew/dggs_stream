@@ -22,6 +22,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
   `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
   (#338).
+- **Exact accuracy circles.** `accuracy_model="exact"` (`--accuracy-model exact`, and the
+  `model` argument of SQL's `point_shares`) gives each cell its share of the area of a
+  point's accuracy circle instead of counting samples in it. Shares sum to 1 everywhere,
+  the poles and the antimeridian included. It costs about 4-7 times the default 32 samples
+  for circles over up to a dozen cells, and the default stays: 32 samples put 2% of a
+  100 m circle in the wrong resolution-9 H3 cell, and 8% of a 400 m one.
+- **Tracks, stay points and enrichment outside Python.** DuckDB has the aggregates
+  `track_cells` and `stay_points`, and `cell_mean`, `cell_mode`, `cell_histogram` and
+  `cell_majority` to combine a cell table over a point's shares. The command line has
+  `tracks`, `stays` and `enrich`. They share one implementation in Rust with Python, whose
+  `track_cells` now runs in it.
+- **Points in DataFusion and SedonaDB:** `point_shares`, and in DataFusion the aggregates
+  `point_stats`, `point_class_stats`, `point_partial` and `point_class_partial`, whose
+  states merge with every other engine's.
+- **Watermarks per partition.** `points_to_cells(partition=..., partitions=...,
+  idle_timeout=...)` (`--partition-column`, `--partitions`, `--idle-timeout`) follows the
+  slowest partition of a feed instead of the latest time read, and leaves out partitions
+  gone quiet. `examples/streaming/kafka_microbatch.py` has an idleness timeout too.
+- **Arrow and Kafka input for the command line's point commands.** They read Arrow IPC
+  files and streams (stdin included), and `kafka://brokers/topic` in builds with the `kafka`
+  feature. Kafka input commits no offsets, so a restart is not exactly-once.
+- **Compaction of points.** `points_to_cells(compact=True)` (`--compact`) merges complete
+  sets of sibling cells into their parent, and `compact="identical"` only those holding one
+  value, within `compaction_tolerance`.
+- **Point backfills split between workers.** `plan_point_partitions` splits Parquet files by
+  row groups, `write_point_partition` aggregates one part, and `merge_point_partitions`
+  writes Parquet partitioned by parent cell, refusing missing, repeated or mixed parts.
+- **`hour_of_week` and `cell_fingerprints`** describe places by when people come, how long
+  they stay, from where, and how often they return, from cell aggregates alone and with a
+  minimum count. Hours are local to the time zone you name, one for all points or one each.
+- **Two worked examples:** `site_fingerprints.py` and `request_origins.py`, which maps
+  requests from IP geolocation without keeping an address.
 - **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
   time series to HEALPix and writes one Zarr v2 store per level, `level_<n>.zarr`, with every
   cell in nested order: the layout of DKRZ's WaterPark, which xarray and xdggs open. Coarser

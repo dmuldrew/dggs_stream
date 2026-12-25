@@ -5,31 +5,12 @@ from __future__ import annotations
 import ctypes
 import math
 import numbers
-from fractions import Fraction
 from typing import Any, Optional, Sequence, Union
 
 from ._native import _get_lib, _raise_if_err
-from ._options import _TICKS_PER_SECOND, _normalize_grid, _require_resolution
+from ._options import _normalize_grid, _require_resolution
 from ._points import point_shares
-from ._tracks import _sorted_fixes, _unit_vectors
-
-
-def _bound(value: float, time_type: Any, at_least: bool) -> float:
-    """
-    A duration bound in the times' units. For timestamps, seconds become a whole number
-    of ticks exactly: the decimal `value` as written (so 0.1 is a tenth of a second, not
-    its binary approximation) times the ticks per second, rounded up for a minimum and
-    down for a maximum, so a span of exactly that many ticks meets the bound.
-    """
-    import pyarrow as pa  # type: ignore
-
-    if not pa.types.is_timestamp(time_type):
-        return float(value)
-    if math.isinf(value):
-        return float("inf")
-    ticks = Fraction(repr(float(value))) * _TICKS_PER_SECOND[time_type.unit]
-    return float(math.ceil(ticks) if at_least else math.floor(ticks))
-
+from ._tracks import _bound, _sorted_fixes, _unit_vectors
 
 
 def stay_points(

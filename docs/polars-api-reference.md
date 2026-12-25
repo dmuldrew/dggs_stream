@@ -512,7 +512,8 @@ points_to_cells(
     order=None, grid="h3", kind="continuous", quantiles=None, min_count=None, columns=None,
     batch_size=1_000_000, stream=False, partial=False, aggregation_budget_mb=None,
     time=None, window=None, allowed_lateness=None, slide=None, session_gap=None,
-    max_late_fraction=None,
+    max_late_fraction=None, partition=None, partitions=None, idle_timeout=None,
+    compact=False, compaction_tolerance=None,
 ) -> pa.Table | PointCellsReader
 ```
 
@@ -528,8 +529,8 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `value` | Column aggregated per cell. Without it, a continuous scan counts each point as 1, so `count` and `sum` are the number of points |
 | `weight` | Positive point weights; `count` is then the sum of weights and every statistic is weighted |
 | `accuracy` | Position error radii in meters. Each such point is split into `accuracy_samples` equal shares spread within its radius, so each cell gets the share of the point inside it. A null, zero or negative radius places the point at its coordinate |
-| `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it |
-| `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells |
+| `accuracy_model` | `"disk"`: uniform within the radius, so cells get their share of the disk's area. `"gaussian"`: the radius is the 68% circle, the horizontal accuracy Android and iOS report, so about a third of the point lies beyond it. `"exact"`: like `"disk"`, but each cell's share of the area is computed instead of sampled ([compared below](#exact-or-sampled-accuracy)) |
+| `accuracy_samples` | Shares per spread point (1–1024). Spreading costs about this many times an unspread point; 8–16 suffice when the radius covers only a few cells. Ignored by `"exact"` |
 | `max_accuracy` | Largest radius spread, in meters; points with a larger one are skipped. Needed with `accuracy` and `order` |
 | `order` | `None` (any order) or `"north_to_south"`: the points are sorted by latitude, descending, so cells complete while the input is read. Checked as the points are read: a point out of order raises |
 | `kind` | `"continuous"`: the [continuous columns](#continuous-kindcontinuous) of `value`. `"categorical"`: `value` holds class codes: integer columns are kept exact up to the Int64 range, floats are rounded and cells get the [wide categorical columns](#categorical-wide-kindcategorical-formatwide) |
@@ -543,11 +544,32 @@ rather than rolled up, so it matches `lonlat_to_cell`.
 | `time`, `window`, `allowed_lateness` | Aggregate per tumbling event-time window ([below](#event-time-windows)): `time` names a timestamp or integer column, `window` is the window length and `allowed_lateness` how far the watermark trails the latest time read (seconds for timestamps, else the time column's units; lateness defaults to 0, and `math.inf` keeps every window open until the input ends) |
 | `max_late_fraction` | With windows: raise once the input ends if more than this fraction of the timed points were late (default 0.5; 1 accepts any number). See [late points](#event-time-windows) |
 | `slide`, `session_gap` | `slide` (at most `window`) makes the windows [slide](#sliding-windows); `session_gap`, in place of `window`, aggregates per [session of each cell](#session-windows). Same units as `window` |
+| `partition`, `partitions`, `idle_timeout` | With windows: an integer column naming the feed partition of each point, how many partitions there are, and the seconds after which a silent one is left out ([watermarks per partition](#watermarks-per-partition)) |
+| `compact`, `compaction_tolerance` | `True` merges every complete set of sibling cells into their parent; `"identical"` only sets whose points hold one value (or class), or values within `compaction_tolerance` of each other ([below](#compaction)) |
 
 With `accuracy`, `count` and the class counts hold expected numbers of points, and a
 point near a cell edge counts partly on each side instead of all on one. Samples are
 placed along a sunflower pattern of equal-mass rings, offset on the sphere, so spreads
 cross the antimeridian and the poles.
+
+#### Exact or sampled accuracy
+
+Time per point and share of a point placed in the wrong cells, on H3 resolution 9 (cells
+about 350 m across) with 4 CPUs
+([`benchmark_accuracy_models.py`](../benchmarks/benchmark_accuracy_models.py)):
+
+| Radius | Cells per point | 8 samples | 32 samples (default) | 1,024 samples | `"exact"` |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 m | 1.3 | 1.7 µs, 1.2% | 5.9 µs, 0.4% | 190 µs, 0.03% | 26 µs |
+| 100 m | 2.5 | 1.6 µs, 5.7% | 6.1 µs, 2.0% | 175 µs, 0.13% | 31 µs |
+| 400 m | 10.7 | 1.6 µs, 24% | 5.4 µs, 8.1% | 190 µs, 0.56% | 39 µs |
+| 1,600 m | 100 | 2.0 µs, 91% | 6.7 µs, 62% | 176 µs, 3.4% | 183 µs |
+
+Sampling errors are random from point to point and largely cancel in a cell that many points
+share, so the default stays at 32 samples. Use `"exact"` where single points matter: sparse
+cells, shares joined back to each point, or `min_count` near the threshold. It is always
+better than several hundred samples. A radius reaching more than about a million cells is an
+error, and one that covers nearly the whole globe is sampled.
 
 The output has the raster scans' columns, so point and raster aggregates join on the cell
 id and resolution. It is sorted by resolution, then cell id (with `order`, each record
@@ -579,6 +601,16 @@ Parquet input is checked against its metadata before any point is read (see
 row-group latitude statistics prove it unsorted raises at once rather than partway through.
 A file that [`sort_points`](#sort_points) declared sorted, scanned without `order`, warns
 that `order="north_to_south"` would let it stream (`order="none"` silences this).
+
+### Compaction
+
+`compact` works as in raster scans, one level up: a cell's siblings that all hold points are
+replaced by their parent, whose statistics are the merged ones, so a scan at resolution 9
+returns cells of resolutions 8 and 9. Use the `resolution` column when joining. `min_count`
+is applied to the cells first, so a set missing a filtered cell stays as it is. With
+`order="north_to_south"`, sets merge while the input is read. It does not combine with
+`partial`, event-time windows, or adjacent `resolutions` such as `[8, 9]`, whose coarser
+cells the parents would repeat. Rows are sorted within each record batch, not across them.
 
 ### Event-time windows
 
@@ -622,10 +654,7 @@ aggregated per tumbling window of event time, `[k * window, (k + 1) * window)` f
   the cell when calling `merge_partials`.
 
 Each window's cells equal `points_to_cells` over the points of that window that were not
-late. One watermark covers the whole input; for a Kafka topic with several partitions,
-where lateness should be judged per partition, use the
-[micro-batch consumer](stream-processors.md#a-micro-batch-kafka-consumer-without-flink)
-or a stream processor's windows instead.
+late.
 
 ```python
 from dggs_stream import points_to_cells
@@ -636,6 +665,29 @@ for batch in cells:        # each window arrives as soon as the watermark passes
     publish(batch)
 print(cells.late_points, cells.windows)
 ```
+
+#### Watermarks per partition
+
+One watermark for a topic with several partitions makes points late whenever one partition is
+read ahead of another, as after a restart. `partition` names an integer column with each
+point's partition, and the watermark then follows the slowest one: the least of the
+partitions' latest times. It never moves back.
+
+- `partitions` is how many there are. No window closes until each has sent a point, so none
+  is late for being read last. Without it only the partitions seen so far count.
+- `idle_timeout` leaves out a partition that sent nothing for that many seconds, by the wall
+  clock, until it sends again; a point it then sends for a closed window is late. With every
+  partition idle, the watermark stays where it is. Idleness is noticed when a batch arrives,
+  so pass an empty batch from time to time while the whole feed is quiet.
+
+```python
+cells = points_to_cells(records, 9, time="ts", window=60, partition="kafka_partition",
+                        partitions=12, idle_timeout=30, stream=True)
+```
+
+This keeps no offsets: for results that survive a restart exactly once, use the
+[micro-batch consumer](stream-processors.md#a-micro-batch-kafka-consumer-without-flink) or a
+stream processor's windows.
 
 #### Sliding windows
 
@@ -745,6 +797,57 @@ continuous or categorical is read from the states themselves.
 
 [Stream Processors](stream-processors.md) uses this to merge per-window partials across
 Flink tasks or Kafka micro-batches.
+
+---
+
+## `plan_point_partitions`
+
+```python
+plan_point_partitions(points, *, target_rows=20_000_000) -> list[str]
+write_point_partition(partition, parts, resolutions, *, parent_resolution, ...) -> str
+merge_point_partitions(parts, output, *, min_count=None, columns=None,
+                       compression="zstd") -> dict
+```
+
+Split a large backfill of point Parquet between workers, and write its cells as Parquet
+partitioned by parent cell.
+
+1. `plan_point_partitions` reads only the files' footers and returns one JSON string per
+   part: runs of whole row groups holding about `target_rows` rows.
+2. Each worker calls `write_point_partition` with one of them and the directory `parts` that
+   all share. It takes the options of `points_to_cells` (except windows, `compact`, `partial`
+   and the filters), writes its cells' partial states grouped by their parent at
+   `parent_resolution`, and writes a manifest last. A worker that fails leaves no finished
+   part, and running the part again replaces it.
+3. `merge_point_partitions` merges one parent at a time into
+   `output/h3_05=<parent>/part-000000.parquet`, applying `min_count` to the merged cells, and
+   returns the number of `cells`, `parents` and `skipped_points`. `output` appears once it is
+   complete.
+
+The result is what one scan of all the points gives, up to floating-point summation order.
+Nothing is merged unless every part is there exactly once: the plan's fingerprint covers the
+files' sizes, modification times and footers and how they were split, so a missing or repeated part, a part of
+another plan or of other options, a lost file, and an input file changed since the plan are
+all refused. The data itself is not hashed, and a copy with a new modification time counts
+as changed. Column types are those of `points_to_cells` over all the files. Paths are local or
+mounted. `parent_resolution` may not be finer than any of
+`resolutions`.
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from dggs_stream import merge_point_partitions, plan_point_partitions, write_point_partition
+
+plan = plan_point_partitions("pings/", target_rows=20_000_000)
+work = partial(write_point_partition, parts="work/", resolutions=[7, 9],
+               parent_resolution=5, value="speed", quantiles="p50,p90")
+with ProcessPoolExecutor() as pool:
+    list(pool.map(work, plan))
+merge_point_partitions("work/", "cells/", min_count=10)
+```
+
+DuckDB then opens only the parents a query filters on:
+`read_parquet('cells/*/*.parquet', hive_partitioning = true)`.
 
 ---
 
@@ -929,6 +1032,55 @@ tagged = enrich_points(
 `lookup.enrich(points, ...)` takes the rest of `enrich_points`' arguments. Build one per
 worker when enriching a stream batch by batch; [Stream
 Processors](stream-processors.md#enrichment) uses it in a vectorized Flink UDF.
+
+---
+
+## `hour_of_week`
+
+```python
+hour_of_week(times, timezone="UTC") -> pa.Int32Array
+```
+
+The local hour of the week of each timestamp: 0 for Monday 00:00 to 01:00, 167 for Sunday
+23:00 to 24:00. `timezone` is an IANA name for all of them (`"Europe/Paris"`), or a column
+with a name for each, for points spread over several zones. Daylight saving is applied. Times
+without a zone are UTC, and a null time or zone gives null. As the class column of a
+categorical scan it gives each cell's hour-of-week histogram:
+
+```python
+from dggs_stream import hour_of_week, points_to_cells
+
+pings = pings.append_column("hour", hour_of_week(pings["ts"], "Europe/Paris"))
+hours = points_to_cells(pings, 9, value="hour", kind="categorical")
+```
+
+---
+
+## `cell_fingerprints`
+
+```python
+cell_fingerprints(hours, *, min_count, dwell=None, origins=None, visits=None, by=None,
+                  grid="h3") -> pa.Table
+```
+
+One row per cell or site describing who comes when, from aggregates per cell only, such as
+the merged windows of a stream. No device trace is needed.
+
+| Input | Holds | Output |
+| :--- | :--- | :--- |
+| `hours` | A categorical scan of `hour_of_week`, or a table of `hour_of_week` and `count`; rows of one cell add up | `count`, and `hours`: 168 shares summing to 1, Monday first |
+| `dwell` | A continuous scan of stay durations with `quantiles`, one row per cell (merge windows with `merge_partials`) | `dwell_p50`, ... |
+| `origins` | `origin` and `count`; rows of one cell and origin add up | `origins`: a list of `{origin, share}`, largest first |
+| `visits` | `visitors` (distinct) and `visits`, one row per cell | `repeat_rate`: `1 - visitors / visits` |
+
+The tables are keyed by `resolution` and the grid's index column, or by the column(s) `by`
+names. `min_count` has no default: cells with fewer points, or fewer `visitors`, are left out;
+dwell quantiles over fewer stays are null; and rarer origins are folded into one share with a
+null origin, which takes in further origins until it holds `min_count` itself. Points are not
+people, so give `visits` to hold the threshold against distinct visitors.
+
+[`site_fingerprints.py`](../examples/streaming/site_fingerprints.py) builds all four tables
+from windowed aggregates and compares sites in two time zones.
 
 ---
 

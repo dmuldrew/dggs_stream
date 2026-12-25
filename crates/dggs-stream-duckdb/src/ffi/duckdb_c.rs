@@ -544,6 +544,7 @@ duckdb_api! {
 
     // List vectors
     [199] pub fn duckdb_list_vector_get_child(vector: duckdb_vector) -> duckdb_vector;
+    [200] pub fn duckdb_list_vector_get_size(vector: duckdb_vector) -> idx_t;
     [201] pub fn duckdb_list_vector_set_size(vector: duckdb_vector, size: idx_t) -> DuckDBState;
     [202] pub fn duckdb_list_vector_reserve(
         vector: duckdb_vector,

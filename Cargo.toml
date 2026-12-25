@@ -54,6 +54,10 @@ serde_json = "1.0"
 bzip2 = "0.6"
 flate2 = "1.0"
 libdeflater = "1.23"
+arrow-array = { version = "60", default-features = false }
+arrow-cast = { version = "60", default-features = false }
+arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd"] }
+arrow-schema = { version = "60", default-features = false }
 parquet = { version = "60", default-features = false, features = ["flate2-rust_backend", "snap", "zstd", "lz4", "brotli"] }
 tempfile = "3.10"
 ureq = { version = "3.5.1", default-features = false, features = ["rustls", "gzip"] }
@@ -99,6 +103,10 @@ default = []
 python = ["dep:dggs-stream-python"]
 pg = ["dep:dggs-stream-pg"]
 full = ["python", "pg"]
+# Kafka input of the command line (`dggs-stream-cli points kafka://...`): builds librdkafka
+# from C source, so it needs a C compiler and make. `kafka-tls` adds OpenSSL, also built.
+kafka = ["dggs-stream-cli/kafka"]
+kafka-tls = ["dggs-stream-cli/kafka-tls"]
 duckdb-api-v1_5_6 = ["dggs-stream-duckdb/duckdb-api-v1_5_6"]
 stream-profile = ["dggs-stream-core/stream-profile", "dggs-stream-duckdb/stream-profile"]
 

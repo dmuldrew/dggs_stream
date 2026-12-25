@@ -89,7 +89,14 @@ pub unsafe extern "C" fn dggs_stream_init(db: duckdb_database) -> bool {
                 return false;
             }
 
-            // 8. v1.5.6 API only: `SET dggs_stream_*` session options and the
+            // 8. Tracks, stay points and cell enrichment
+            if functions::register_track_functions(con).is_err()
+                || functions::register_enrich_functions(con).is_err()
+            {
+                return false;
+            }
+
+            // 9. v1.5.6 API only: `SET dggs_stream_*` session options and the
             //    `COPY ... (FORMAT pmtiles)` function.
             #[cfg(feature = "duckdb-api-v1_5_6")]
             {
