@@ -2,6 +2,7 @@ package io.dggsstream.flink;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +39,7 @@ import org.apache.flink.streaming.api.TimerService;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.api.Table;
 import org.apache.flink.table.api.bridge.java.StreamTableEnvironment;
 import org.apache.flink.types.Row;
@@ -132,6 +134,32 @@ class DggsFlinkTest {
             double[] g = got.get(e.getKey());
             assertEquals(e.getValue()[0], g[0], 0.0, e.getKey());
             assertEquals(e.getValue()[1] / e.getValue()[0], g[1], 1e-9, e.getKey());
+        }
+    }
+
+    @Test
+    void plainSqlLeavesOutPingsWithoutSpeedFromAStream() throws Exception {
+        List<Ping> pings = new ArrayList<>();
+        for (String speed : new String[] {"4", "null", "6"}) {
+            pings.add(Ping.parseJson("{\"device\":1,\"ts\":1000,\"lon\":10,\"lat\":47,\"speed\":" + speed + "}"));
+        }
+        pings.add(new Ping(1L, 1_000L, 10.0, 47.0, Double.POSITIVE_INFINITY, Double.NaN));
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        StreamTableEnvironment tEnv = StreamTableEnvironment.create(env);
+        tEnv.createTemporaryView("pings",
+                env.fromData(pings).assignTimestampsAndWatermarks(
+                        WatermarkStrategy.<Ping>forMonotonousTimestamps()
+                                .withTimestampAssigner((p, t) -> p.ts)),
+                Schema.newBuilder()
+                        .columnByMetadata("rowtime", "TIMESTAMP_LTZ(3)")
+                        .watermark("rowtime", "SOURCE_WATERMARK()")
+                        .build());
+        try (CloseableIterator<Row> it = DggsFlinkJobs.plainSql(tEnv, 9).execute().collect()) {
+            Row row = it.next();
+            assertEquals(2L, row.<Long>getFieldAs("points"));
+            assertEquals(5.0, row.<Double>getFieldAs("mean_speed"), 0.0);
+            assertFalse(it.hasNext());
         }
     }
 

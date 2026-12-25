@@ -65,6 +65,34 @@ fn assert_residual_scan(
 }
 
 #[test]
+fn scans_that_emit_empty_cells_do_not_spend_the_limit_before_value_filters() {
+    let (_file, path) = TestGeoTiffBuilder::new(64, 64)
+        .pixel_size(0.001)
+        .create_f32_tempfile(|c, _| if c < 32 { 1.0 } else { 2.0 });
+    let mut provider =
+        ContinuousRasterTableProvider::try_new(path.to_str().unwrap(), vec![8]).unwrap();
+    provider = provider.with_nodata(2.0);
+    provider.config.nodata_policy = dggs_stream_core::aggregator::NodataPolicy::Emit;
+    let full = plan_table(provider.scan(None, &[], None).unwrap());
+    assert!(full.1.len() > 1);
+    for filter in [
+        FilterPredicate::MinCount(1.0),
+        FilterPredicate::MinMean(1.0),
+        FilterPredicate::MaxMean(1.0),
+    ] {
+        let filters = [filter];
+        assert_eq!(
+            provider.supports_filters_pushdown(&filters),
+            [FilterPushdownStatus::Unsupported]
+        );
+        let scanned = plan_table(provider.scan(None, &filters, Some(1)).unwrap());
+        assert_eq!(scanned, full, "{filters:?}");
+    }
+    let limited = plan_table(provider.scan(None, &[], Some(1)).unwrap());
+    assert_eq!(limited.1.len(), 1);
+}
+
+#[test]
 fn continuous_compaction_defers_resolution_and_aggregate_filters() {
     let (_file, path) = TestGeoTiffBuilder::new(128, 128)
         .pixel_size(0.001)

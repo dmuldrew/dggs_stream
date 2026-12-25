@@ -380,6 +380,57 @@ def test_stream_points_to_cells_closes_a_window_exactly_at_its_cutoff(spark, tmp
 
 
 @requires_spark4
+@pytest.mark.parametrize("change", [{}, {"merge_shards": 3}, {"window_ms": 30_000}])
+def test_stream_points_to_cells_refuses_a_checkpoint_with_another_layout(spark, tmp_path, change):
+    """Open windows are saved per window start and shard: another `merge_shards` or
+    `window_ms` would return their cells in partial rows."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    in_dir.mkdir()
+    pings = sorted((r for r in _generate_pings(400, minutes=1.0, seed=3)), key=lambda r: r["ts"])
+    sentinel = [{"ts": _T0 + 10 * 60_000, "lon": 2.30, "lat": 48.85, "speed": 1.0, "acc": 15.0}]
+
+    def run(i, batch, **layout):
+        (in_dir / f"batch-{i}.ndjson").write_text("\n".join(json.dumps(r) for r in batch) + "\n")
+        stream_out = spark_dggs.stream_points_to_cells(
+            spark.readStream.schema(_PING_DDL).json(str(in_dir)),
+            9,
+            value="speed",
+            time="ts",
+            allowed_lateness_ms=0,
+            **{"merge_shards": 2, "window_ms": 60_000, **layout},
+        )
+        (
+            stream_out.writeStream.format("parquet")
+            .option("path", str(out_dir))
+            .option("checkpointLocation", str(tmp_path / "ckpt"))
+            .outputMode("append")
+            .trigger(availableNow=True)
+            .start()
+            .awaitTermination()
+        )
+
+    run(0, pings[:200])
+    if change:
+        from pyspark.errors import StreamingQueryException
+
+        (name, value), before = next(iter(change.items())), {"merge_shards": 2, "window_ms": 60_000}
+        with pytest.raises(StreamingQueryException, match=f"{name}={before[name]}, not {name}={value}"):
+            run(1, pings[200:], **change)
+    # The earlier layout continues from the same checkpoint, without losing the failed batch.
+    run(1, pings[200:])
+    run(2, sentinel)
+    cols = ("count", "mean")
+    want = _ref_by_key(
+        dggs_stream.points_to_cells(_arrow_from_rows(pings), [9], value="speed", time="ts", window=60_000), cols
+    )
+    rows = spark.read.parquet(str(out_dir)).collect()
+    got = _rows_by_key(rows, cols)
+    assert len(rows) == len(got) and got.keys() == want.keys()
+    for key, expected in want.items():
+        assert got[key] == pytest.approx(expected, rel=1e-7, abs=1e-9)
+
+
+@requires_spark4
 def test_stream_points_to_cells_open_window_out_of_order_and_null_speed_watermark(spark, tmp_path):
     """Pings older than the true watermark inside an open window must survive, and
     null-speed-only batches must advance the watermark to close earlier windows."""

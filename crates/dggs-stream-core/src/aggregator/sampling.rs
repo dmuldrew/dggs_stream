@@ -286,6 +286,9 @@ impl CellPolygonSampler {
     ///
     /// Retries around the vertex centroid if `center` does not strictly see every edge positively
     /// (or negatively) under projection curvature/shear. Returns `None` if neither star center is valid.
+    ///
+    /// Vertices that coincide with the previous one are left out: a cell with a corner at a
+    /// pole lists it at two longitudes, which a polar projection maps to one pixel.
     pub fn new(center: (f64, f64), ring: &[(f64, f64)]) -> Option<Self> {
         let n = ring.len();
         if !(3..=10).contains(&n)
@@ -293,6 +296,11 @@ impl CellPolygonSampler {
             || !center.1.is_finite()
             || ring.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite())
         {
+            return None;
+        }
+        let (distinct, n) = distinct_vertices(ring);
+        let ring = &distinct[..n];
+        if n < 3 {
             return None;
         }
         if let Some(sampler) = Self::try_star(center, ring) {
@@ -393,9 +401,56 @@ impl CellPolygonSampler {
     }
 }
 
+/// Squared length of an edge of no extent, relative to the squared size of the ring.
+const COINCIDENT_SQ: f64 = 1e-18;
+
+/// The vertices of the unclosed `ring` (at most 10), without those that coincide with the
+/// vertex before them (the last one with the first).
+fn distinct_vertices(ring: &[(f64, f64)]) -> ([(f64, f64); 10], usize) {
+    let dist_sq = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+    let size_sq = ring
+        .iter()
+        .map(|&v| dist_sq(v, ring[0]))
+        .fold(0.0_f64, f64::max);
+    let mut out = [(0.0, 0.0); 10];
+    let mut n = 0;
+    for (i, &v) in ring.iter().enumerate() {
+        let previous = ring[(i + ring.len() - 1) % ring.len()];
+        if dist_sq(v, previous) > COINCIDENT_SQ * size_sq {
+            out[n] = v;
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_doubled_corner_samples_like_the_plain_polygon() {
+        let ring = [(0.0, 0.0), (4.0, 0.5), (3.5, 4.0), (0.2, 3.6)];
+        let center = (1.9, 2.0);
+        let plain = CellPolygonSampler::new(center, &ring).unwrap();
+        for (corner, shift) in [(0, 0.0), (0, 1e-12), (2, 0.0), (3, -1e-12)] {
+            let mut doubled = ring.to_vec();
+            let (x, y) = ring[corner];
+            doubled.insert(corner, (x + shift, y));
+            let sampler = CellPolygonSampler::new(center, &doubled).unwrap();
+            for p in SamplingPattern::sixteen_point().points {
+                let (a, b) = (plain.sample(p.dx, p.dy), sampler.sample(p.dx, p.dy));
+                assert!(
+                    (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9,
+                    "corner {corner} shifted {shift}: {a:?} vs {b:?}"
+                );
+            }
+        }
+        // Fewer than three distinct corners enclose nothing.
+        assert!(
+            CellPolygonSampler::new((0.5, 0.2), &[(0.0, 0.0), (0.0, 0.0), (1.0, 1.0)]).is_none()
+        );
+    }
 
     #[test]
     fn test_all_sampling_presets_weights() {

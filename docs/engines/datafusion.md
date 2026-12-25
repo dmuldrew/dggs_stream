@@ -111,6 +111,10 @@ part of the table definition and clips individual pixels, so cells straddling it
 aggregated from only their pixels inside the box. `supports_filters_pushdown(&filters)` returns the
 classification above so a planner knows which predicates it still has to evaluate.
 
+With `nodata_policy = emit`, `MinCount`, `MinMean`, `MaxMean` and `MinMajorityFraction` are
+`Unsupported`: the scan keeps every empty cell whatever bound is set, so DataFusion applies these
+filters to the rows. A cell whose statistic is NULL then fails the filter, as in any SQL table.
+
 When compaction is enabled (`with_compact` or `compact_children`), that classification does not
 apply: `supports_filters_pushdown` reports every predicate as `Unsupported`, and `scan` leaves all
 of them to the caller as residual filters. Compaction changes both row identity and aggregate
@@ -130,7 +134,8 @@ ones the unfiltered table holds. A pushed box that misses every tile counts as t
 - **Projection**: `Some(&[indices])` projects the schema; only those columns are built.
 - **Limit**: passed to the batch reader, which stops draining once the limit is reached.
   It is dropped when a `Bbox` is pushed, since that scan also emits cells the caller filters out,
-  and on compacted scans whenever predicates are present, since the caller re-applies them after
+  on scans with `nodata_policy = emit` when a value filter is present, and on compacted scans
+  whenever predicates are present, since the caller re-applies them after
   the limit would have been spent.
 - **Statistics**: `statistics()` returns `TableStatistics { num_rows, is_exact: false }`
   from `estimate_raster_cardinality`.
@@ -323,7 +328,7 @@ ctx.sql(
 | Piece | What it does |
 | :--- | :--- |
 | `RasterTable` | `datafusion::catalog::TableProvider` over a configured `Continuous`/`CategoricalRasterTableProvider`. Aggregation runs on DataFusion's blocking pool and streams through the Arrow C Stream into a `StreamingTableExec` without copying. Projection (including empty, for `COUNT(*)`) is pushed down; `LIMIT` is pushed to the reader and `StreamingTableExec` only when every supplied filter is `Exact` (or there are none). Otherwise the caller applies the limit after residual filtering. A `WHERE` filter is pushed only as far as the wrapped provider's `supports_filters_pushdown` allows, so on compacted tables (and for non-`resolution` filters on partitioned ones) DataFusion evaluates it on the completed rows. |
-| Filter pushdown | `count`/`total_count >= x`, `mean >= x`, `mean <= x`, `mean BETWEEN a AND b`, `majority_fraction >= x` and `resolution = n` are `Exact`; the strict forms (`>`, `<`) push the inclusive bound as `Inexact` and DataFusion re-applies them. Anything else is `Unsupported`. |
+| Filter pushdown | `count`/`total_count >= x`, `mean >= x`, `mean <= x`, `mean BETWEEN a AND b`, `majority_fraction >= x` and `resolution = n` are `Exact`; the strict forms (`>`, `<`) push the inclusive bound as `Inexact` and DataFusion re-applies them. The value filters are `Unsupported` with `nodata_policy=emit`, and those on `mean` and `majority_fraction` with `decimals`. Anything else is `Unsupported`. |
 | Spatial pushdown | `ST_Intersects` / `ST_Contains` / `ST_Within` / `ST_Covers` / `ST_CoveredBy` / `ST_Overlaps` / `ST_Touches` / `ST_Crosses` / `ST_Equals`, and `ST_DWithin(..., d)` with a non-negative numeric literal `d`, between a cell's geometry (`wkb`, or `h3_to_wkb(h3_index)` / `h3_to_wkb(h3_hex)` under any alias) and a constant geometry push an `Inexact` `FilterPredicate::Bbox`. The constant is a `geoarrow.wkb` literal in `OGC:CRS84` / `EPSG:4326` with planar edges (what `ST_SetSRID(ST_GeomFromWKT(...), 4326)` folds to) or `h3_to_wkb(<cell literal>)`. The box is the constant's envelope, grown by `d` degrees for `ST_DWithin` (planar distance in CRS units) and clamped to lon/lat range. The `scan` layer then widens it past the largest cell before clipping samples (see `Bbox(b)` above), so every cell the predicate can match keeps its full aggregate; DataFusion re-applies the predicate to drop the extra cells. Compacted tables accept the filter but do not prune. |
 | Table functions | `h3_raster_continuous_aggregate(source [, resolution ...] [, crs] [, 'key=value' ...])` and `h3_raster_categorical_aggregate(...)` (wide format), and the same for the other grids (`a5_`, `s2_`, `healpix_` prefixes, or a grid-name argument such as `'s2'`). Resolutions are integers or `'auto'`, `'auto-finer'`, `'auto-coarser'`, `'auto+N'`, `'auto-N'`. Option strings: `'nodata_policy=emit'`, `'emit_nodata_value=...'`, `'decimals=2'`, `'transfer=interpolate'` / `'transfer=overlay'` with `'interpolation=...'`, `'overlay_weighted=false'`, `'mass_preserve=true'`; on the categorical functions also `'histogram=...'`, `'histogram_weight=...'`, `'histogram_normalize=...'`. Use `RasterTable` with a configured provider for the other options (nodata, quantiles, categorical format, ...). |
 | Scalar UDFs | All eight H3 functions and their aliases, and the same set for each grid under DuckDB's names (`a5_to_string`, `s2_cell_to_parent`, `healpix_lonlat_to_cell`, ...), with SQL integer/string literals coerced to the core types, plus `{grid}_polygon_to_cells(geometry, resolution [, containment])` → `List<UInt64>`, with DuckDB's containment modes and NULL handling (see the [SQL reference](../sql-api-reference.md#h3_polygon_to_cells)). The geometry is WKB in lon/lat; a `geoarrow.wkb` argument tagged with another CRS is a planning error. The rows of each batch are polyfilled in parallel. |
