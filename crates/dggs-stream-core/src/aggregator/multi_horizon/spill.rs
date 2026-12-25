@@ -324,7 +324,7 @@ impl<A: SpillAccumulator> RunReader<A> {
                 let (_, mut acc) = head.take().unwrap();
                 *head = reader.next_record()?;
                 if let Some(newer) = merged.take() {
-                    acc.merge(&newer);
+                    acc.merge_owned(newer);
                     if acc.memory_bytes() > self.limit {
                         return Err(invalid("merged accumulator exceeds aggregation budget"));
                     }
@@ -474,7 +474,7 @@ impl<A: SpillAccumulator> SpillRuns<A> {
                 v
             } else {
                 let (key, mut acc) = a.take().unwrap();
-                acc.merge(&b.take().unwrap().1);
+                acc.merge_owned(b.take().unwrap().1);
                 if acc.memory_bytes() > self.limit {
                     return Err(invalid("merged accumulator exceeds aggregation budget"));
                 }

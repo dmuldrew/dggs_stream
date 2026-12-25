@@ -439,6 +439,28 @@ mod tests {
         assert!(add(&mut tiles, &out).is_err());
     }
 
+    /// The configured directory is created with the first run, and not before.
+    #[test]
+    fn spill_directory_is_created_when_needed() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("new").join("spill");
+        let bands = zoom_bands_for_grid_resolutions(GridKind::H3, 1 << 5);
+        let cells = cells(GridKind::H3, 5, 9);
+        for (limit, spills) in [(usize::MAX, false), (0, true)] {
+            let mut tiles =
+                ExportTiles::new(GridKind::H3, &bands, 0.0, None, Some(&dir)).with_limit(limit);
+            let mut out = writer();
+            for c in cells.iter().filter(|c| c.res == 5) {
+                let properties = c.properties.clone();
+                tiles
+                    .add_cell(c.id, 5, c.center, &c.vertices, properties, &out)
+                    .unwrap();
+            }
+            tiles.finish(&mut out).unwrap();
+            assert_eq!(dir.is_dir(), spills);
+        }
+    }
+
     #[test]
     fn adjacent_resolutions_have_no_gap() {
         let bands = zoom_bands_for_grid_resolutions(GridKind::H3, 0b1110_0000);

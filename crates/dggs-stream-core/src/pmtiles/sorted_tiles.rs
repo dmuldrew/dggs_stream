@@ -18,17 +18,22 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::{
-    mvt::{FeatureProperties, MercatorPoint, MvtLayer, PropertyFilter},
+    mvt::{encode_layer, FeatureProperties, MercatorPoint, MvtFeature, PropertyFilter},
     overview::{BufferedMerge, TileCells},
     pyramid::{cell_boundary_mercator_for, cell_tile_span, zooms_for_grid_res, TileSpan},
     writer::{gzip_compress, tile_id_to_zxy, zxy_to_tile_id, PmtilesWriter},
 };
+use crate::aggregator::multi_horizon::sharded_map::AccumulatorMerge;
 use crate::grid::GridKind;
 
 /// Tiles encoded and compressed together: enough to occupy the workers. A tile usually
 /// holds a few cells, so the features are bounded too.
 const BATCH_TILES: usize = 4096;
 const BATCH_FEATURES: usize = 16_384;
+/// Text in the properties of a batch, which its encoded tiles repeat.
+const BATCH_BYTES: usize = 32 << 20;
+/// Coordinates per tile side, as in `MvtLayer`.
+const TILE_EXTENT: u32 = 4096;
 
 /// Inclusive `(first, last)` zooms, or `None` if there are none.
 pub(super) type Zooms = Option<(u8, u8)>;
@@ -88,6 +93,7 @@ struct Cell {
     /// Tiles at each zoom from the base tile's on; it ends where the cell covers too many.
     spans: Vec<TileSpan>,
     properties: FeatureProperties,
+    property_bytes: usize,
 }
 
 /// A tile to write: its cells are `cells[i]` for `i` in `members`.
@@ -175,9 +181,12 @@ impl SortedTiles {
         written: &[u64],
         writer: &mut PmtilesWriter,
     ) -> io::Result<()> {
+        let everything = PropertyFilter::all();
+        let filter = filter.unwrap_or(&everything);
         let Self { grid, zooms, cells } = self;
         let mut batch: Vec<Tile> = Vec::new();
         let mut batch_features = 0usize;
+        let mut batch_bytes = 0usize;
         cells.finish(|tile_id, stored| {
             let base = tile_id_to_zxy(tile_id);
             let mut last_zoom = base.0;
@@ -200,6 +209,7 @@ impl SortedTiles {
                         spans: (base.0..=last)
                             .map_while(|z| cell_tile_span(center, &vertices[..len], z))
                             .collect(),
+                        property_bytes: properties.heap_bytes(),
                         properties,
                     }
                 })
@@ -231,14 +241,22 @@ impl SortedTiles {
                     continue;
                 }
                 batch_features += members.len();
+                batch_bytes += members
+                    .iter()
+                    .map(|&i| cells[i as usize].property_bytes)
+                    .sum::<usize>();
                 batch.push(Tile {
                     key,
                     cells: Arc::clone(&cells),
                     members,
                 });
-                if batch.len() >= BATCH_TILES || batch_features >= BATCH_FEATURES {
+                if batch.len() >= BATCH_TILES
+                    || batch_features >= BATCH_FEATURES
+                    || batch_bytes >= BATCH_BYTES
+                {
                     write_batch(&mut batch, filter, writer)?;
                     batch_features = 0;
+                    batch_bytes = 0;
                 }
             }
             Ok(())
@@ -250,29 +268,32 @@ impl SortedTiles {
 /// Encode and compress `batch` in parallel, write it and empty it.
 fn write_batch(
     batch: &mut Vec<Tile>,
-    filter: Option<&PropertyFilter>,
+    filter: &PropertyFilter,
     writer: &mut PmtilesWriter,
 ) -> io::Result<()> {
     let compressed: Vec<Vec<u8>> = batch
         .par_iter()
         .map(|tile| {
             let (z, x, y) = tile.key;
-            let mut layer = MvtLayer::with_filter(
-                crate::pmtiles::CELL_LAYER_ID,
-                filter.cloned().unwrap_or_default(),
-            );
-            for &i in &tile.members {
+            let features = tile.members.iter().map(|&i| {
                 let cell = &tile.cells[i as usize];
-                layer.add_cell_mercator(
+                let geometry = MvtFeature::from_mercator(
                     cell.id,
                     &cell.vertices[..cell.len],
                     z,
                     x,
                     y,
-                    cell.properties.clone(),
+                    TILE_EXTENT,
+                    FeatureProperties::default(),
                 );
-            }
-            gzip_compress(&layer.encode())
+                (geometry, &cell.properties)
+            });
+            gzip_compress(&encode_layer(
+                crate::pmtiles::CELL_LAYER_ID,
+                TILE_EXTENT,
+                filter,
+                features,
+            ))
         })
         .collect::<io::Result<_>>()?;
     for (tile, data) in batch.drain(..).zip(compressed) {

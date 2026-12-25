@@ -381,7 +381,8 @@ impl ExternalFeatureExport {
         } else {
             2.5 * max_cell_radius_deg(grid, self.coarsest_res)
         };
-        let mut tiles = ExportTiles::new(grid, &zoom_bands, margin, None, writer_dir);
+        let mut tiles =
+            ExportTiles::new(grid, &zoom_bands, margin, None, self.spill_dir.as_deref());
         let keys = std::mem::take(&mut self.keys);
         let evict_every = self.evict_every.max(1);
         let mut merged = 0usize;
