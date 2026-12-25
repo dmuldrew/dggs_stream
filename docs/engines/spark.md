@@ -386,7 +386,11 @@ Auto Loader, or file sources into Parquet, Delta Lake, or Apache Iceberg:
    written before compaction; PySpark 4.2 and later cannot read an array state, so there it
    is `batch: binary`, and a query needs a new checkpoint when it moves to them), then finalizes and applies filters
    and quantiles once the watermark passes `window_start + window_ms`, emitting in
-   `append` mode.
+   `append` mode. Keep `merge_shards` and `window_ms` when a query restarts from its
+   checkpoint. State is saved per window start and shard, so another value would return cells
+   of open windows in two partial rows. If they changed, the query stops with a `ValueError`
+   on its first points, before it saves anything; restart it with the earlier values, or with
+   a new checkpoint. A checkpoint from before this check records the values on its next run.
 
 Because each PySpark Python worker is a separate OS process, set
 `spark.executorEnv.RAYON_NUM_THREADS=1` (or `cores / tasks_per_executor`) so executors do
