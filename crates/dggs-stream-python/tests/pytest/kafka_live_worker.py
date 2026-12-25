@@ -8,9 +8,11 @@ import json
 import os
 import signal
 import sys
+from pathlib import Path
 
 spec = json.loads(sys.argv[1])
-sys.path.insert(0, spec["examples"])
+# The in-tree package, as conftest.py does for the tests themselves.
+sys.path[:0] = [spec["examples"], str(Path(__file__).resolve().parents[2] / "python")]
 
 import confluent_kafka  # noqa: E402
 import kafka_microbatch as km  # noqa: E402
