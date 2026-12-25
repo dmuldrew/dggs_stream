@@ -39,7 +39,9 @@ use crate::scalar_ops::{
     POLYGON_TO_CELLS_MAX_CELLS,
 };
 use crate::source::ChunkSource;
-use cell_clip::{project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, SeamRun};
+use cell_clip::{
+    project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, MomentClipper, SeamRun,
+};
 #[cfg(test)]
 use geometry::cells_in_bbox;
 use geometry::{
@@ -1448,15 +1450,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
         };
 
         if !mass_preserve && (!coarse || overlap_cache.is_some()) && A::SUPPORTS_MERGE {
-            let ground_row_areas: Vec<f64> = if A::GROUND_AREA {
-                block
-                    .rows
-                    .clone()
-                    .map(|r| crate::raster::ground_area::wgs84_pixel_area(gt, 0, r as usize))
-                    .collect::<Result<_>>()?
-            } else {
-                Vec::new()
-            };
+            let ground_areas = A::GROUND_AREA
+                .then(|| ground_area::WindowAreas::new(tile, block))
+                .transpose()?;
             let corners_always_suffice =
                 edges::window_corners_suffice(grid, resolution, tile, bbox);
             // When the block's exact WGS84 extent lies wholly inside the query bbox,
@@ -1528,7 +1524,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 remapper,
                 mean_filtered,
                 skip_variance: self.skip_variance,
-                ground_row_areas: &ground_row_areas,
+                ground_areas: ground_areas.as_ref(),
             };
             let block_overlaps = overlap_cache.map(|cache| {
                 cached.unwrap_or_else(|| {

@@ -9,9 +9,8 @@ use crate::aggregator::area_accumulator::AreaAccumulator;
 use crate::aggregator::cell_hash::CellIdBuildHasher;
 use crate::aggregator::sampling::SamplingPattern;
 use crate::aggregator::simd::SimdSpanAccumulate;
-use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
-use crate::raster::ground_area::wgs84_pixel_area;
+use crate::raster::ground_area::{is_north_up_wgs84, wgs84_pixel_area, PixelAreas};
 use crate::raster::metadata::BandScaling;
 
 use super::borrowed::BorrowedSamples;
@@ -28,7 +27,7 @@ use super::walker::{
 pub type AreaWindowMaps = Vec<HashMap<u64, AreaAccumulator, CellIdBuildHasher>>;
 
 struct AreaEngine<'a, T> {
-    ctx: &'a WalkContext<'a>,
+    areas: PixelAreas<'a>,
     nodata: Option<T>,
     scaling: BandScaling,
     track_quantiles: bool,
@@ -89,7 +88,9 @@ impl<T: SimdSpanAccumulate> ScanlineEngine<T, AreaAccumulator> for AreaEngine<'_
         } else {
             fraction
         };
-        let result = wgs84_pixel_area(self.ctx.gt, col, row)
+        let result = self
+            .areas
+            .pixel_area(col, row)
             .and_then(|area| acc.update_pixel(value, fraction, area));
         if let Err(error) = result {
             *self.error.borrow_mut() = Some(error);
@@ -113,7 +114,12 @@ pub fn aggregate_wgs84_area_window<T: SimdSpanAccumulate + Default>(
     let mut maps: AreaWindowMaps = (0..resolution_count(ctx))
         .map(|_| HashMap::default())
         .collect();
-    aggregate_into(ctx, values, nodata, source_epsg, false, &mut maps)?;
+    if source_epsg != 4326 || !is_north_up_wgs84(ctx.gt, ctx.crs) {
+        return Err(DggsStreamError::InvalidParameter(
+            "aggregate_wgs84_area_window requires a north-up EPSG:4326 window".into(),
+        ));
+    }
+    aggregate_into(ctx, values, nodata, false, &mut maps)?;
     Ok(maps)
 }
 
@@ -197,20 +203,14 @@ pub(super) fn validate_area_sampling(sampling: &SamplingPattern) -> Result<()> {
     Ok(())
 }
 
-/// Check that a window can be area-weighted: EPSG:4326, one band (optionally with an
-/// alpha sample), a uniform sampling pattern, and a non-empty window of `len` samples
-/// whose pixels have a valid WGS84 area. Shared by the continuous and categorical kernels.
+/// Check that a window can be area-weighted: one band (optionally with an alpha sample),
+/// a uniform sampling pattern, and a non-empty window of `len` samples whose pixels, on a
+/// north-up WGS84 raster, have a valid area. Shared by the continuous and categorical kernels.
 pub(super) fn validate_area_window(
     ctx: &WalkContext<'_>,
     len: usize,
-    source_epsg: u32,
     resolutions: usize,
 ) -> Result<()> {
-    if source_epsg != 4326 || !matches!(ctx.crs, CrsTransformer::Wgs84Identity) {
-        return Err(DggsStreamError::InvalidParameter(
-            "area weighting requires EPSG:4326".into(),
-        ));
-    }
     if !single_band_layout(ctx.samples_per_pixel, ctx.alpha_sample) {
         return Err(DggsStreamError::InvalidParameter(
             "area window kernel requires a single band, optionally with alpha".into(),
@@ -245,13 +245,17 @@ pub(super) fn validate_area_window(
     let last_row = (ctx.chunk.row_offset as usize)
         .checked_add(height - 1)
         .ok_or_else(|| DggsStreamError::InvalidParameter("area row overflow".into()))?;
-    // Validate the window endpoints even when all values are nodata or filtered.
-    wgs84_pixel_area(
-        ctx.gt,
-        ctx.chunk.col_offset as usize,
-        ctx.chunk.row_offset as usize,
-    )?;
-    wgs84_pixel_area(ctx.gt, last_col, last_row)?;
+    // Validate the window endpoints even when all values are nodata or filtered. In any
+    // other CRS the pixels at the raster's edges may lie outside its domain, which matters
+    // only where they hold a value.
+    if is_north_up_wgs84(ctx.gt, ctx.crs) {
+        wgs84_pixel_area(
+            ctx.gt,
+            ctx.chunk.col_offset as usize,
+            ctx.chunk.row_offset as usize,
+        )?;
+        wgs84_pixel_area(ctx.gt, last_col, last_row)?;
+    }
     Ok(())
 }
 
@@ -259,13 +263,12 @@ fn aggregate_into<T: SimdSpanAccumulate + Default>(
     ctx: &WalkContext<'_>,
     values: &[T],
     nodata: Option<T>,
-    source_epsg: u32,
     track_quantiles: bool,
     maps: &mut [HashMap<u64, AreaAccumulator, CellIdBuildHasher>],
 ) -> Result<()> {
-    validate_area_window(ctx, values.len(), source_epsg, maps.len())?;
+    validate_area_window(ctx, values.len(), maps.len())?;
     let engine = AreaEngine {
-        ctx,
+        areas: PixelAreas::new(ctx.gt, ctx.crs),
         nodata,
         scaling: ctx.scaling(1),
         track_quantiles,
@@ -363,7 +366,6 @@ impl HorizonStreamKernel for GroundAreaKernel {
             ctx,
             values,
             nd,
-            4326,
             self.track_quantiles,
             maps
         ));
@@ -400,8 +402,9 @@ impl GroundAreaKernel {
 }
 
 /// Stream continuous statistics weighted by the ellipsoidal area of each valid
-/// source pixel. Supports center assignment on one north-up EPSG:4326 band, optionally
-/// followed by an alpha sample; pixels with zero alpha are NoData.
+/// source pixel, in any supported CRS and orientation (see
+/// [`PixelAreas`]). Supports center assignment on one band, optionally followed by an alpha
+/// sample; pixels with zero alpha are NoData.
 ///
 /// With a sub-pixel [`SamplingPattern`] each of the `n` points carries `1/n` of its
 /// pixel's ellipsoidal area and of its pixel count, so every pattern keeps the exact
@@ -473,39 +476,38 @@ impl GroundAreaKernel {
     }
 }
 
+/// Refuse rasters whose pixels cannot be weighed by ground area: no CRS, several bands, or
+/// a geotransform that maps pixels to nothing.
 pub(crate) fn validate_ground_area_raster(
     reader: &GeoTiffStreamReader,
     config: &MultiResolutionConfig,
 ) -> Result<()> {
     let metadata = &reader.metadata;
-    // Read an override exactly as the CRS resolver will. Require code 4326
-    // itself, since the resolver maps NAD83 to the same identity transform.
-    let wgs84 = match config.custom_crs.as_deref() {
-        Some(crs) => crate::crs::transformer::parse_epsg_code(crs) == Some(4326),
-        None => metadata.epsg == Some(4326),
-    };
-    if !wgs84
-        || !single_band_layout(metadata.samples_per_pixel, metadata.alpha_sample)
-        || config.band != 1
-    {
+    if !single_band_layout(metadata.samples_per_pixel, metadata.alpha_sample) || config.band != 1 {
         return Err(DggsStreamError::InvalidParameter(
-            "ground-area scans require a single-band EPSG:4326 raster, optionally with an alpha \
-             sample"
+            "ground-area scans require a single-band raster, optionally with an alpha sample"
                 .into(),
         ));
     }
-    wgs84_pixel_area(&metadata.geotransform, 0, 0)?;
-    wgs84_pixel_area(
-        &metadata.geotransform,
-        metadata.width.saturating_sub(1) as usize,
-        metadata.height.saturating_sub(1) as usize,
-    )?;
+    if config.custom_crs.is_none() && metadata.epsg.is_none() && metadata.proj_string.is_none() {
+        return Err(DggsStreamError::CrsNotDetected(
+            "ground-area scans need the raster's CRS, which its metadata does not name; pass \
+             one, e.g. crs := 'EPSG:4326'"
+                .into(),
+        ));
+    }
+    if !metadata.geotransform.is_valid() {
+        return Err(DggsStreamError::InvalidParameter(
+            "ground-area scans require a finite, invertible geotransform".into(),
+        ));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crs::transformer::CrsTransformer;
     use crate::raster::{GeoTransform, RasterChunk};
     use h3o::Resolution;
 

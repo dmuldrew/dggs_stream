@@ -1,9 +1,9 @@
-//! Physical-area overlay for a single north-up WGS84 raster: weighted overlay
-//! through [`TransferStream`] whose spans also carry their ellipsoidal area.
+//! Physical-area overlay for a single raster: weighted overlay through
+//! [`TransferStream`] whose spans also carry their ellipsoidal area.
 use super::workers::{CellCoverage, CellOutcome, CellWorkerScratch, OverlayBlockCtx};
 use super::{
     project_cell, visit_cell_spans, Block, CellRings, CellView, Filters, GroundAreaClipper,
-    TransferAccumulator, TransferStream, COARSE_CELL_DIAMETER_KM,
+    MomentClipper, TransferAccumulator, TransferStream, COARSE_CELL_DIAMETER_KM,
 };
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::area_accumulator::AreaAccumulator;
@@ -17,7 +17,10 @@ use crate::aggregator::{NodataPolicy, SamplingPattern};
 use crate::error::{DggsStreamError, Result};
 use crate::grid::wrap_lon_180;
 use crate::raster::geotiff::GeoTiffStreamReader;
-use crate::raster::mosaic::MosaicReader;
+use crate::raster::ground_area::{
+    is_north_up_wgs84, undefined_outline, wgs84_pixel_area, PixelAreaWindow,
+};
+use crate::raster::mosaic::{MosaicReader, TileDescriptor};
 use crate::transfer::window::RowWindow;
 use crate::transfer::TransferMode;
 use std::collections::VecDeque;
@@ -26,7 +29,9 @@ use std::sync::Arc;
 
 /// Stream (resolution, cell ID, statistics) from the adaptively traced cell
 /// polygons used by weighted overlay. Set `config.transfer = TransferMode::OVERLAY`.
-/// Pixel count is the sum of planar pixel fractions. Retained area and the
+/// Pixel count is the sum of planar pixel fractions. On a north-up WGS84 raster each
+/// overlap's area is exact; in any other CRS or orientation it is measured to first order in
+/// the pixel size, and the parts of a pixel always sum to its area. Retained area and the
 /// coverage threshold use ellipsoidal square meters. For densities per m² the
 /// weighted sum is the integrated quantity. A bbox selects whole pixels by center.
 /// Coarse resolutions and pole-containing candidate cells requiring the ordinary
@@ -62,6 +67,29 @@ fn single_raster(
         config.bbox,
         config.custom_crs.as_deref(),
     )?))
+}
+
+/// Ground areas of a window's pixels.
+pub(super) enum WindowAreas {
+    /// North-up WGS84: the full pixel area of each row, in m².
+    Rows(Vec<f64>),
+    /// Any other raster.
+    Pixels(PixelAreaWindow),
+}
+
+impl WindowAreas {
+    pub(super) fn new(tile: &TileDescriptor, block: &Block) -> Result<Self> {
+        let gt = &tile.reader.metadata.geotransform;
+        let (rows, cols) = (block.rows.clone(), block.cols.clone());
+        Ok(if is_north_up_wgs84(gt, &tile.crs_transformer) {
+            Self::Rows(
+                rows.map(|r| wgs84_pixel_area(gt, 0, r as usize))
+                    .collect::<Result<_>>()?,
+            )
+        } else {
+            Self::Pixels(PixelAreaWindow::new(gt, &tile.crs_transformer, rows, cols))
+        })
+    }
 }
 
 /// Cells handed from the stream per refill of the iterator.
@@ -131,9 +159,10 @@ fn validate(
 }
 
 /// Trim `blocks` of a ground-area scan to the pixels whose centers lie in `bbox`:
-/// its rows, and the one or two runs of columns (two across the seam) of the
+/// its rows, and the one or two runs of columns (two across the seam) of a
 /// north-up WGS84 raster. Chunk pruning keeps whole chunks, so a small bbox on a
-/// wide strip raster would otherwise list cells across every column.
+/// wide strip raster would otherwise list cells across every column. Blocks of any other
+/// raster stay whole: its pixels are selected one by one as they are read.
 pub(super) fn trim_blocks_to_bbox(
     mosaic: &MosaicReader,
     bbox: [f64; 4],
@@ -143,6 +172,10 @@ pub(super) fn trim_blocks_to_bbox(
     for block in blocks {
         let tile = &mosaic.tiles[block.tile];
         let gt = &tile.reader.metadata.geotransform;
+        if !is_north_up_wgs84(gt, &tile.crs_transformer) {
+            out.push(block);
+            continue;
+        }
         // Latitude decreases monotonically down the rows.
         let mut selected = block.rows.clone().filter(|&r| {
             let lat = gt.pixel_to_coord(0.0, f64::from(r) + 0.5).1;
@@ -346,6 +379,100 @@ impl TransferAccumulator for CategoricalAreaAccumulator {
     }
 }
 
+/// One cell being filled from its clipped spans.
+struct CellFill<'a, 'b, A> {
+    ctx: &'a OverlayBlockCtx<'b>,
+    acc: A,
+    covered_m2: f64,
+    touched: bool,
+    error: Option<DggsStreamError>,
+}
+
+impl<A: TransferAccumulator> CellFill<'_, '_, A> {
+    /// Add the pixels of `row` in `cols`, each covered by `fraction` with area `m2(col)`.
+    /// `uniform` is that area where every pixel of the span shares it. Returns `false`
+    /// after an error.
+    fn span(
+        &mut self,
+        row: i64,
+        cols: Range<i64>,
+        fraction: f64,
+        uniform: Option<f64>,
+        m2: impl Fn(i64) -> f64,
+    ) -> bool {
+        let added = self.add_span(row, cols, fraction, uniform, m2);
+        self.error = added.err();
+        self.error.is_none()
+    }
+
+    fn add_span(
+        &mut self,
+        row: i64,
+        cols: Range<i64>,
+        fraction: f64,
+        uniform: Option<f64>,
+        m2: impl Fn(i64) -> f64,
+    ) -> Result<()> {
+        let ctx = self.ctx;
+        let c0 = cols.start.max(i64::from(ctx.cols.start));
+        let c1 = cols.end.min(i64::from(ctx.cols.end));
+        if c0 >= c1 {
+            return Ok(());
+        }
+        let row_off = (row - ctx.rows.0) as usize;
+        if let Some(m2) = uniform {
+            if fraction == 1.0
+                && (c1 - c0) >= 4
+                && ctx.bbox.is_none()
+                && self.acc.add_ground_unit_span(
+                    ctx.window,
+                    row_off,
+                    c0 as usize..c1 as usize,
+                    m2,
+                )?
+            {
+                self.touched = true;
+                self.covered_m2 += (c1 - c0) as f64 * m2;
+                return self.acc.check_finite();
+            }
+        }
+        let tile = ctx.tile;
+        for c in c0..c1 {
+            if ctx.bbox.is_some() {
+                let (x, y) = tile
+                    .reader
+                    .metadata
+                    .geotransform
+                    .pixel_to_coord(c as f64 + 0.5, row as f64 + 0.5);
+                let selected = tile
+                    .crs_transformer
+                    .transform_point(x, y)
+                    .is_ok_and(|(lon, lat)| is_point_in_bbox(wrap_lon_180(lon), lat, ctx.bbox));
+                if !selected {
+                    continue;
+                }
+            }
+            let value = ctx.window.band_value_at(0, row_off, c as usize);
+            let m2 = m2(c);
+            if m2.is_nan() {
+                // A pixel reaching out of the CRS matters only if it holds a value.
+                match value {
+                    Some(_) => return Err(undefined_outline(c, row)),
+                    None => continue,
+                }
+            }
+            self.touched = true;
+            self.covered_m2 += m2;
+            if let Some(value) = value {
+                self.acc
+                    .add_ground_overlap(value, fraction.min(1.0), m2, ctx.remapper)?;
+                self.acc.check_finite()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// [`super::workers::clip_and_accumulate_cell`] for ground-area accumulators: clip
 /// `cell` with its ellipsoidal span areas and accumulate it. Cells overlay would
 /// fall back to center assignment for (poles, boundaries that cannot be traced)
@@ -393,73 +520,57 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
             }
         };
 
-    let gt = &ctx.tile.reader.metadata.geotransform;
-    let mut acc = A::empty(ctx.track_quantiles);
-    let mut covered_m2 = 0.0f64;
-    let mut touched = false;
-    let mut span_error: Option<DggsStreamError> = None;
-    let mut clipper = GroundAreaClipper {
-        rows: ctx.rows,
-        width: ctx.width,
-        gt,
-        row_areas: ctx.ground_row_areas,
-        scratch: &mut scratch.clip,
+    let mut fill = CellFill {
+        ctx,
+        acc: A::empty(ctx.track_quantiles),
+        covered_m2: 0.0,
+        touched: false,
+        error: None,
     };
-    let completed = visit_cell_spans(
-        &mut clipper,
-        &scratch.rings,
-        copies,
-        ctx.rows.0,
-        &mut scratch.ground_seam_runs,
-        |r, c0, c1, (fraction, m2)| {
-            let c0 = c0.max(i64::from(ctx.cols.start));
-            let c1 = c1.min(i64::from(ctx.cols.end));
-            if c0 >= c1 {
-                return true;
-            }
-            let row_off = (r - ctx.rows.0) as usize;
-            if fraction == 1.0 && (c1 - c0) >= 4 && ctx.bbox.is_none() {
-                match acc.add_ground_unit_span(ctx.window, row_off, c0 as usize..c1 as usize, m2) {
-                    Ok(true) => {
-                        touched = true;
-                        covered_m2 += (c1 - c0) as f64 * m2;
-                        return match acc.check_finite() {
-                            Ok(()) => true,
-                            Err(err) => {
-                                span_error = Some(err);
-                                false
-                            }
-                        };
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        span_error = Some(err);
-                        return false;
-                    }
-                }
-            }
-            for c in c0..c1 {
-                if let Some(bbox) = ctx.bbox {
-                    let (lon, lat) = gt.pixel_to_coord(c as f64 + 0.5, r as f64 + 0.5);
-                    if !is_point_in_bbox(wrap_lon_180(lon), lat, Some(bbox)) {
-                        continue;
-                    }
-                }
-                touched = true;
-                covered_m2 += m2;
-                if let Some(value) = ctx.window.band_value_at(0, row_off, c as usize) {
-                    if let Err(err) = acc
-                        .add_ground_overlap(value, fraction.min(1.0), m2, ctx.remapper)
-                        .and_then(|()| acc.check_finite())
-                    {
-                        span_error = Some(err);
-                        return false;
-                    }
-                }
-            }
-            true
-        },
-    );
+    let gt = &ctx.tile.reader.metadata.geotransform;
+    let completed = match ctx.ground_areas.expect("ground-area windows carry areas") {
+        WindowAreas::Rows(row_areas) => {
+            let mut clipper = GroundAreaClipper {
+                rows: ctx.rows,
+                width: ctx.width,
+                gt,
+                row_areas,
+                scratch: &mut scratch.clip,
+            };
+            visit_cell_spans(
+                &mut clipper,
+                &scratch.rings,
+                copies,
+                ctx.rows.0,
+                &mut scratch.ground_seam_runs,
+                |r, c0, c1, (fraction, m2)| fill.span(r, c0..c1, fraction, Some(m2), |_| m2),
+            )
+        }
+        WindowAreas::Pixels(areas) => {
+            let mut clipper = MomentClipper {
+                rows: ctx.rows,
+                width: ctx.width,
+                scratch: &mut scratch.clip,
+            };
+            visit_cell_spans(
+                &mut clipper,
+                &scratch.rings,
+                copies,
+                ctx.rows.0,
+                &mut scratch.moment_seam_runs,
+                |r, c0, c1, moments| {
+                    fill.span(r, c0..c1, moments.0, None, |c| areas.part(c, r, moments))
+                },
+            )
+        }
+    };
+    let CellFill {
+        acc,
+        covered_m2,
+        touched,
+        error: span_error,
+        ..
+    } = fill;
     if let Some(err) = span_error {
         return CellOutcome::Invalid(err);
     }

@@ -73,6 +73,7 @@ pub(super) struct CellWorkerScratch {
     pub(super) rings: ProjectedRings,
     seam_runs: Vec<SeamRun<f64>>,
     pub(super) ground_seam_runs: Vec<SeamRun<(f64, f64)>>,
+    pub(super) moment_seam_runs: Vec<SeamRun<(f64, f64, f64)>>,
 }
 
 #[derive(Default)]
@@ -813,8 +814,8 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) remapper: Option<&'a CategoryRemapper>,
     pub(super) mean_filtered: bool,
     pub(super) skip_variance: bool,
-    /// Ground-area overlay: the full pixel area of each window row, in m².
-    pub(super) ground_row_areas: &'a [f64],
+    /// Ground-area overlay: the areas of the window's pixels.
+    pub(super) ground_areas: Option<&'a ground_area::WindowAreas>,
 }
 
 impl OverlayBlockCtx<'_> {

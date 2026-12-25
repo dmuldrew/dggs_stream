@@ -1,5 +1,10 @@
-//! Ellipsoidal ground areas for north-up WGS84 pixels and clipped longitude/latitude polygons.
+//! Ellipsoidal ground areas of raster pixels: in closed form for north-up WGS84 rasters
+//! ([`wgs84_pixel_area`]) and, for projected, rotated and sheared ones, by integrating each
+//! pixel's outline in an equal-area projection ([`PixelAreas`]).
 
+use std::cell::RefCell;
+
+use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
 use crate::raster::geotransform::GeoTransform;
 
@@ -13,6 +18,31 @@ const POLE_TOLERANCE_DEG: f64 = 1e-9;
 
 fn invalid(message: &str) -> DggsStreamError {
     DggsStreamError::InvalidParameter(format!("invalid WGS84 footprint: {message}"))
+}
+
+/// The integral of `cos(phi) / (1 - e^2 sin^2(phi))^2` from `south` to `north` (degrees):
+/// a WGS84 zone's area per radian of longitude, over `a^2 (1 - e^2)`.
+fn latitude_integral(south: f64, north: f64) -> f64 {
+    // Express the antiderivative difference using
+    // sin(north)-sin(south) so small pixels do not subtract near-equal areas.
+    let span = (north - south).to_radians();
+    let midpoint = (north + south) * 0.5;
+    let cos_mid = if midpoint > 45.0 {
+        (((90.0 - north) + (90.0 - south)) * 0.5).to_radians().sin()
+    } else if midpoint < -45.0 {
+        (((90.0 + north) + (90.0 + south)) * 0.5).to_radians().sin()
+    } else {
+        midpoint.to_radians().cos()
+    };
+    let sin_difference = 2.0 * cos_mid * (span * 0.5).sin();
+    let u = south.to_radians().sin();
+    let v = north.to_radians().sin();
+    let cross = 1.0 - WGS84_E2 * u * v;
+    let e = WGS84_E2.sqrt();
+    let t = e * sin_difference / cross;
+    let atanh_ratio = if t == 0.0 { 1.0 } else { t.atanh() / t };
+    let rational = (1.0 + WGS84_E2 * u * v) / ((1.0 - WGS84_E2 * u * u) * (1.0 - WGS84_E2 * v * v));
+    0.5 * sin_difference * (rational + atanh_ratio / cross)
 }
 
 /// Area in square meters of a WGS84 rectangle bounded by meridians and parallels.
@@ -42,27 +72,7 @@ pub fn wgs84_rectangle_area(west: f64, south: f64, east: f64, north: f64) -> Res
         return Err(invalid("longitude width must be positive"));
     }
 
-    // Integrate a^2(1-e^2) cos(phi)/(1-e^2 sin^2(phi))^2 over
-    // latitude and longitude. Express the antiderivative difference using
-    // sin(north)-sin(south) so small pixels do not subtract near-equal areas.
-    let span = (north - south).to_radians();
-    let midpoint = (north + south) * 0.5;
-    let cos_mid = if midpoint > 45.0 {
-        (((90.0 - north) + (90.0 - south)) * 0.5).to_radians().sin()
-    } else if midpoint < -45.0 {
-        (((90.0 + north) + (90.0 + south)) * 0.5).to_radians().sin()
-    } else {
-        midpoint.to_radians().cos()
-    };
-    let sin_difference = 2.0 * cos_mid * (span * 0.5).sin();
-    let u = south.to_radians().sin();
-    let v = north.to_radians().sin();
-    let cross = 1.0 - WGS84_E2 * u * v;
-    let e = WGS84_E2.sqrt();
-    let t = e * sin_difference / cross;
-    let atanh_ratio = if t == 0.0 { 1.0 } else { t.atanh() / t };
-    let rational = (1.0 + WGS84_E2 * u * v) / ((1.0 - WGS84_E2 * u * u) * (1.0 - WGS84_E2 * v * v));
-    let integral = 0.5 * sin_difference * (rational + atanh_ratio / cross);
+    let integral = latitude_integral(south, north);
     Ok(WGS84_A * WGS84_A * (1.0 - WGS84_E2) * width.to_radians() * integral)
 }
 
@@ -114,6 +124,265 @@ pub fn wgs84_pixel_area(gt: &GeoTransform, col: usize, row: usize) -> Result<f64
         east_unwrapped
     };
     wgs84_rectangle_area(west, south, east, north)
+}
+
+/// Outlines are refined until halving their edges changes the area by at most this
+/// fraction.
+const OUTLINE_TOLERANCE: f64 = 1e-9;
+/// Most pieces an edge of a pixel is cut into.
+const MAX_EDGE_PIECES: usize = 64;
+/// Pixels whose areas are kept and interpolated together, along a row.
+const AREA_SEGMENT: usize = 64;
+
+/// Point `(lon, lat)` in the Lambert azimuthal equal-area projection of the WGS84
+/// ellipsoid centered on the north or south pole, in meters. It keeps areas exactly and is
+/// smooth everywhere but at the opposite pole, so an outline crossing the antimeridian or
+/// enclosing the pole needs no special case.
+fn polar_equal_area(lon: f64, lat: f64, north: bool) -> Option<(f64, f64)> {
+    let lat = if north { lat } else { -lat };
+    if !lon.is_finite() || !(-90.0..=90.0 + POLE_TOLERANCE_DEG).contains(&lat) {
+        return None;
+    }
+    let cap = latitude_integral(lat.min(90.0), 90.0);
+    let radius = WGS84_A * (2.0 * (1.0 - WGS84_E2) * cap).max(0.0).sqrt();
+    let (sin, cos) = lon.to_radians().sin_cos();
+    Some((radius * sin, radius * cos))
+}
+
+/// Ellipsoidal area in m² of pixel `(col, row)`, whose edges are straight in the raster's
+/// own coordinates, or `None` when part of its outline has no WGS84 position.
+///
+/// The outline is followed in an equal-area projection, each piece of an edge as the
+/// parabola through its ends and middle, and refined until the area settles.
+fn outline_area(gt: &GeoTransform, crs: &CrsTransformer, col: f64, row: f64) -> Option<f64> {
+    let wgs84 = |dc: f64, dr: f64| {
+        let (x, y) = gt.pixel_to_coord(col + dc, row + dr);
+        crs.transform_point(x, y).ok()
+    };
+    let north = wgs84(0.5, 0.5)?.1 >= 0.0;
+    let point = |dc: f64, dr: f64| {
+        let (lon, lat) = wgs84(dc, dr)?;
+        polar_equal_area(lon, lat, north)
+    };
+    let origin = point(0.0, 0.0)?;
+    let around = |pieces: usize| -> Option<f64> {
+        let step = 1.0 / pieces as f64;
+        let mut twice = 0.0;
+        let mut from = (0.0, 0.0);
+        for (c0, r0, dc, dr) in [
+            (0.0, 0.0, 1.0, 0.0),
+            (1.0, 0.0, 0.0, 1.0),
+            (1.0, 1.0, -1.0, 0.0),
+            (0.0, 1.0, 0.0, -1.0),
+        ] {
+            for i in 0..pieces {
+                let at = |t: f64| {
+                    let (x, y) = point(c0 + dc * t, r0 + dr * t)?;
+                    Some((x - origin.0, y - origin.1))
+                };
+                let mid = at((i as f64 + 0.5) * step)?;
+                let to = at(if i + 1 == pieces {
+                    1.0
+                } else {
+                    (i + 1) as f64 * step
+                })?;
+                twice += from.0 * to.1 - to.0 * from.1;
+                // A parabola cuts off 4/3 of the triangle through its ends and middle.
+                twice += 4.0 / 3.0
+                    * ((mid.0 - from.0) * (to.1 - from.1) - (to.0 - from.0) * (mid.1 - from.1));
+                from = to;
+            }
+        }
+        Some(0.5 * twice.abs())
+    };
+    let mut pieces = 1;
+    let mut area = around(pieces)?;
+    while pieces < MAX_EDGE_PIECES {
+        pieces *= 2;
+        let finer = around(pieces)?;
+        // Coordinates carry about a nanometer of rounding, which only matters for pixels
+        // well below a meter.
+        let settled = (finer - area).abs() <= OUTLINE_TOLERANCE * finer + 1e-8 * finer.sqrt();
+        area = finer;
+        if settled {
+            break;
+        }
+    }
+    (area.is_finite() && area > 0.0).then_some(area)
+}
+
+/// The ellipsoidal ground area of each pixel of a raster in any supported CRS.
+///
+/// North-up WGS84 pixels are exact ellipsoidal rectangles ([`wgs84_pixel_area`]). Any other
+/// pixel is the region bounded by its four edges, straight in the raster's coordinates and
+/// taken to WGS84; its area is measured to about one part in 10⁹ (a few parts in 10⁸ for
+/// pixels of a meter, where coordinate rounding dominates). Areas along a row are
+/// interpolated between measured pixels where a check of the interpolation holds to the
+/// same tolerance, and measured one by one elsewhere.
+pub struct PixelAreas<'a> {
+    gt: &'a GeoTransform,
+    crs: &'a CrsTransformer,
+    north_up: bool,
+    /// The row and areas last read in each run of [`AREA_SEGMENT`] columns.
+    cached: RefCell<Vec<Option<(usize, Box<[f64; AREA_SEGMENT]>)>>>,
+}
+
+impl<'a> PixelAreas<'a> {
+    /// The pixel areas of a raster with `gt` in `crs`.
+    pub fn new(gt: &'a GeoTransform, crs: &'a CrsTransformer) -> Self {
+        Self {
+            gt,
+            crs,
+            north_up: is_north_up_wgs84(gt, crs),
+            cached: RefCell::default(),
+        }
+    }
+
+    /// The area of pixel `(col, row)` in m². Fails when part of its outline lies outside
+    /// the CRS's domain or beyond a pole.
+    pub fn pixel_area(&self, col: usize, row: usize) -> Result<f64> {
+        if self.north_up {
+            return wgs84_pixel_area(self.gt, col, row);
+        }
+        let segment = col / AREA_SEGMENT;
+        let mut cached = self.cached.borrow_mut();
+        if cached.len() <= segment {
+            cached.resize_with(segment + 1, || None);
+        }
+        let area = match &mut cached[segment] {
+            Some((at, areas)) if *at == row => areas[col % AREA_SEGMENT],
+            entry => {
+                let mut areas = entry
+                    .take()
+                    .map_or_else(|| Box::new([0.0; AREA_SEGMENT]), |(_, areas)| areas);
+                self.fill_row((segment * AREA_SEGMENT) as i64, row as i64, &mut areas[..]);
+                entry.insert((row, areas)).1[col % AREA_SEGMENT]
+            }
+        };
+        if area.is_nan() {
+            return Err(undefined_outline(col as i64, row as i64));
+        }
+        Ok(area)
+    }
+
+    /// The areas of the pixels of `row` from `first_col` on; NaN where an outline has no
+    /// WGS84 position.
+    fn fill_row(&self, first_col: i64, row: i64, out: &mut [f64]) {
+        let measure = |i: usize| {
+            outline_area(self.gt, self.crs, first_col as f64 + i as f64, row as f64)
+                .unwrap_or(f64::NAN)
+        };
+        let mut stack = vec![(0, out.len())];
+        while let Some((start, end)) = stack.pop() {
+            let len = end - start;
+            if len <= 6 {
+                for (i, area) in out[start..end].iter_mut().enumerate() {
+                    *area = measure(start + i);
+                }
+                continue;
+            }
+            // The parabola through three pixels must predict two more.
+            let last = end - 1;
+            let nodes = [start, start + (last - start) / 2, last];
+            let values = nodes.map(measure);
+            let parabola = |i: usize| {
+                let x = i as f64;
+                let [a, b, c] = nodes.map(|n| n as f64);
+                values[0] * (x - b) * (x - c) / ((a - b) * (a - c))
+                    + values[1] * (x - a) * (x - c) / ((b - a) * (b - c))
+                    + values[2] * (x - a) * (x - b) / ((c - a) * (c - b))
+            };
+            let holds = [start + len / 4, start + 3 * len / 4].iter().all(|&i| {
+                let area = measure(i);
+                (parabola(i) - area).abs() <= OUTLINE_TOLERANCE * area + 1e-7 * area.sqrt()
+            });
+            if holds {
+                for (i, area) in out[start..end].iter_mut().enumerate() {
+                    *area = parabola(start + i);
+                }
+            } else {
+                stack.push((start, nodes[1]));
+                stack.push((nodes[1], end));
+            }
+        }
+    }
+}
+
+/// Whether pixels are exact ellipsoidal rectangles: north-up in longitude and latitude.
+pub(crate) fn is_north_up_wgs84(gt: &GeoTransform, crs: &CrsTransformer) -> bool {
+    matches!(crs, CrsTransformer::Wgs84Identity)
+        && gt.b == 0.0
+        && gt.d == 0.0
+        && gt.a > 0.0
+        && gt.e < 0.0
+}
+
+pub(crate) fn undefined_outline(col: i64, row: i64) -> DggsStreamError {
+    DggsStreamError::InvalidParameter(format!(
+        "the ground area of pixel (column {col}, row {row}) is undefined: part of its outline \
+         lies outside the raster's CRS or beyond a pole"
+    ))
+}
+
+/// The pixel areas of a window and the pixels around it, for overlaps with parts of pixels.
+pub(crate) struct PixelAreaWindow {
+    first_col: i64,
+    first_row: i64,
+    stride: usize,
+    /// Row-major, with one pixel of margin on every side; NaN where undefined.
+    areas: Vec<f64>,
+}
+
+impl PixelAreaWindow {
+    pub(crate) fn new(
+        gt: &GeoTransform,
+        crs: &CrsTransformer,
+        rows: std::ops::Range<u32>,
+        cols: std::ops::Range<u32>,
+    ) -> Self {
+        use rayon::prelude::*;
+        let (first_col, first_row) = (i64::from(cols.start) - 1, i64::from(rows.start) - 1);
+        let stride = cols.len() + 2;
+        let mut areas = vec![0.0; stride * (rows.len() + 2)];
+        areas
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(i, row)| {
+                PixelAreas::new(gt, crs).fill_row(first_col, first_row + i as i64, row);
+            });
+        Self {
+            first_col,
+            first_row,
+            stride,
+            areas,
+        }
+    }
+
+    fn at(&self, col: i64, row: i64) -> f64 {
+        self.areas[(row - self.first_row) as usize * self.stride + (col - self.first_col) as usize]
+    }
+
+    /// The area in m² of the part of pixel `(col, row)` with these planar moments: its
+    /// fraction of the pixel and the integrals of the column and row offsets from the
+    /// pixel's center. The area density is taken as linear across the pixel, with the
+    /// slope of the neighboring pixels' areas, so the parts of a pixel sum to the whole.
+    /// NaN where the pixel's area is undefined.
+    pub(crate) fn part(&self, col: i64, row: i64, (fraction, mx, my): (f64, f64, f64)) -> f64 {
+        let area = self.at(col, row);
+        if fraction >= 1.0 || area.is_nan() {
+            return area;
+        }
+        let slope = |before: f64, after: f64| match (before.is_nan(), after.is_nan()) {
+            (false, false) => 0.5 * (after - before),
+            (true, false) => after - area,
+            (false, true) => area - before,
+            (true, true) => 0.0,
+        };
+        let gx = slope(self.at(col - 1, row), self.at(col + 1, row));
+        let gy = slope(self.at(col, row - 1), self.at(col, row + 1));
+        gy.mul_add(my, gx.mul_add(mx, area * fraction))
+            .clamp(0.0, area)
+    }
 }
 
 /// Ellipsoidal area integrals along a directed edge segment ascending from
