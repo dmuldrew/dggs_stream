@@ -26,6 +26,8 @@ Provides:
   GPS), with entry and exit times, for time in cell and transits per cell.
 - `stay_points()`: where tracks stopped (fixes within a radius for a minimum time), with
   each stay's center and, optionally, its cell.
+- `cell_fingerprints()`: who comes to a place when (hour-of-week histogram from
+  `hour_of_week()`, dwell quantiles, origins, repeat rate), from cell aggregates alone.
 - `rollup_k_anonymous()`: adaptive-resolution k-anonymity rollups (with mergeable
   `entity_state` partials across workers and windows).
 - Partitioned scans for distributed engines such as Spark (`plan_partitions`,
@@ -37,6 +39,7 @@ from ._arrow import RasterArrowStream
 from ._copc import CopcCellsReader, copc_info, scan_copc
 from ._enrich import CellLookup, enrich_points
 from ._exports import parquet_to_pmtiles, raster_to_parquet, raster_to_pmtiles
+from ._fingerprints import cell_fingerprints, hour_of_week
 from ._geometries import (
     GeometryCellsReader,
     geometries_to_cells,
@@ -100,6 +103,8 @@ __all__ = [
     "parquet_point_order",
     "enrich_points",
     "CellLookup",
+    "hour_of_week",
+    "cell_fingerprints",
     "track_cells",
     "stay_points",
     "swath_to_cells",

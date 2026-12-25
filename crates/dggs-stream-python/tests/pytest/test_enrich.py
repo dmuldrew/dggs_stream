@@ -195,7 +195,7 @@ def test_cells_from_other_engines(dggs_stream, gradient_tif):
     multi = dggs_stream.raster_to_cells(str(gradient_tif), [RES - 1, RES]).to_arrow()
     with pytest.raises(ValueError, match="resolution="):
         dggs_stream.CellLookup(multi)
-    got = enrich_points(points, multi, resolution=RES, columns=["mean"])
+    got = dggs_stream.enrich_points(points, multi, resolution=RES, columns=["mean"])
     assert got.column("mean").to_pylist() == want.column("mean").to_pylist()
 
 
@@ -376,7 +376,7 @@ def test_enrich_edge_cases_null_resolution_string_classes_and_bad_weights(dggs_s
         dggs_stream.CellLookup(table).enrich(point, batch_size=0)
 
 
-def test_shared_example_matches_the_other_engines():
+def test_shared_example_matches_the_other_engines(dggs_stream):
     """The command line's tests read the same file, so the engines agree."""
     from pathlib import Path
 
@@ -386,7 +386,7 @@ def test_shared_example_matches_the_other_engines():
     cells = pa.Table.from_pylist(example["cells"])
     assert len(example["cases"]) == 4
     for case in example["cases"]:
-        got = enrich_points(
+        got = dggs_stream.enrich_points(
             points, cells, columns=example["columns"], coverage="coverage", **case["python"]
         ).to_pylist()
         assert len(got) == len(case["expected"])
