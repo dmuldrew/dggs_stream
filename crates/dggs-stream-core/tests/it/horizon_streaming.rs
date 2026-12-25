@@ -472,9 +472,13 @@ fn test_corrupted_and_empty_tiff_error_handling() {
     assert!(GeoTiffStreamReader::open(truncated_file.path()).is_err());
 }
 
+/// Holds the samples `scripts/make_hawaii_samples.py` writes: like the Hawaii datasets in
+/// projection, tiling, NoData and encoder, with made-up values.
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
 // Independent aggregation reference: decoded pixels, full affine coordinates,
 // direct CRS transformation and H3 indexing; no walker, span, or eviction code.
-fn for_each_hawaii_reference_pixel(path: &Path, mut visit: impl FnMut(f64, f64, f64)) {
+fn for_each_reference_pixel(path: &Path, mut visit: impl FnMut(f64, f64, f64)) {
     use tiff::decoder::DecodingResult;
     let reader =
         GeoTiffStreamReader::open(path).expect("Required external dataset missing or invalid");
@@ -527,12 +531,20 @@ fn for_each_hawaii_reference_pixel(path: &Path, mut visit: impl FnMut(f64, f64, 
 }
 
 #[test]
+fn test_parallel_chunk_aggregation_hawaii_sample() {
+    assert_continuous_cells_match_reference(&Path::new(FIXTURES).join("hawaii-continuous.tif"));
+}
+
+#[test]
 #[ignore = "requires external dataset data/CFL_HI.tif; run in release mode"]
 fn test_parallel_chunk_aggregation_hawaii_dataset() {
+    assert_continuous_cells_match_reference(&helpers::data_path("CFL_HI.tif"));
+}
+
+fn assert_continuous_cells_match_reference(path: &Path) {
     use std::collections::HashMap;
-    let path = &*helpers::data_path("CFL_HI.tif");
     let mut expected = HashMap::<u64, (f64, f64, f64, f64)>::new();
-    for_each_hawaii_reference_pixel(path, |lon, lat, value| {
+    for_each_reference_pixel(path, |lon, lat, value| {
         let cell = LatLng::new(lat, lon)
             .unwrap()
             .to_cell(Resolution::Eight)
@@ -563,14 +575,22 @@ fn test_parallel_chunk_aggregation_hawaii_dataset() {
 }
 
 #[test]
+fn test_parallel_categorical_aggregation_hawaii_sample() {
+    assert_categorical_cells_match_reference(&Path::new(FIXTURES).join("hawaii-classes.tif"));
+}
+
+#[test]
 #[ignore = "requires external dataset data/LF2024_FBFM40_HI.tif; run in release mode"]
 fn test_parallel_categorical_aggregation_hawaii_dataset() {
+    assert_categorical_cells_match_reference(&helpers::data_path("LF2024_FBFM40_HI.tif"));
+}
+
+fn assert_categorical_cells_match_reference(path: &Path) {
     use std::collections::HashMap;
-    let path = &*helpers::data_path("LF2024_FBFM40_HI.tif");
     let maui = [-156.70, 20.55, -155.95, 21.05];
     let mut expected = HashMap::<u64, HashMap<i64, f64>>::new();
     let mut expected_maui = HashMap::<u64, HashMap<i64, f64>>::new();
-    for_each_hawaii_reference_pixel(path, |lon, lat, value| {
+    for_each_reference_pixel(path, |lon, lat, value| {
         for res in [Resolution::Seven, Resolution::Eight] {
             let cell = u64::from(LatLng::new(lat, lon).unwrap().to_cell(res));
             *expected
