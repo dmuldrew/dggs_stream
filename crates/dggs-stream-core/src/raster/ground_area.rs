@@ -211,6 +211,9 @@ fn outline_area(gt: &GeoTransform, crs: &CrsTransformer, col: f64, row: f64) -> 
     (area.is_finite() && area > 0.0).then_some(area)
 }
 
+/// A row and the areas of its pixels in one run of [`AREA_SEGMENT`] columns.
+type RowSegment = (usize, Box<[f64; AREA_SEGMENT]>);
+
 /// The ellipsoidal ground area of each pixel of a raster in any supported CRS.
 ///
 /// North-up WGS84 pixels are exact ellipsoidal rectangles ([`wgs84_pixel_area`]). Any other
@@ -226,7 +229,7 @@ pub struct PixelAreas<'a> {
     /// The row last read of a north-up WGS84 raster and the area of its pixels.
     row_area: Cell<Option<(usize, f64)>>,
     /// The row and areas last read in each run of [`AREA_SEGMENT`] columns.
-    cached: RefCell<Vec<Option<(usize, Box<[f64; AREA_SEGMENT]>)>>>,
+    cached: RefCell<Vec<Option<RowSegment>>>,
 }
 
 impl<'a> PixelAreas<'a> {

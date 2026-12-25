@@ -416,7 +416,7 @@ fn all_nodata_native_chunks_are_skipped_recycled_and_match_dense() {
             assert_eq!(part.get(c as i64, r as i64), expected);
             assert_eq!(part.band_value_at(0, r, c), expected);
         }
-        let mut part_sum = crate::aggregator::accumulator::ContinuousAccumulator::default();
+        let mut part_sum = ContinuousAccumulator::default();
         let mut full_sum = part_sum.clone();
         let from_part = part.accumulate_unit_span(0, r, 3, w as usize, &mut part_sum);
         let from_full =

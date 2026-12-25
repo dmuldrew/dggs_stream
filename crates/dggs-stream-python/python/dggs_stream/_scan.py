@@ -166,7 +166,8 @@ def scan_raster(
     - `band`: 1-indexed band to aggregate (default 1).
     - `ground_area=True`: weight continuous values by WGS84 ground area. With `transfer="overlay"`,
       each cell receives the area of its intersection with each valid pixel.
-      Requires one north-up, single-band EPSG:4326 raster, optionally with an alpha band. With `kind="categorical"`, each
+      Requires one single-band raster, optionally with an alpha band, in any supported
+      CRS. With `kind="categorical"`, each
       class receives its pixels' ground area instead: `pixel_count`, `retained_area_m2`,
       `majority_class`, `majority_area_m2`, `majority_fraction` (the majority class's share
       of retained area), `unique_classes` and `class_areas_m2` (JSON of class areas in m²).

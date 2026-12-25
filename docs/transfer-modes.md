@@ -293,7 +293,7 @@ Start from what one pixel value means:
 | :--- | :--- | :--- | :--- |
 | A value that doesn't scale with area | temperature, elevation, NDVI, depth | weighted `overlay` | `mean` |
 | An amount per pixel | population count, biomass per pixel | `overlay` + `mass_preserve` | `sum` |
-| An amount per unit area, on a lon/lat (EPSG:4326) raster | people per km², kg/m², mm of water | `overlay` + `ground_area` | `area_weighted_sum` (÷ 10⁶ for per-km²) |
+| An amount per unit area | people per km², kg/m², mm of water | `overlay` + `ground_area` | `area_weighted_sum` (÷ 10⁶ for per-km²) |
 | An amount per unit area, on an equal-area projected raster | people per km² in EPSG:5070 or LAEA | weighted `overlay` | `sum × pixel area` |
 | A class code | land cover, soil type | `overlay` on a categorical scan | `fraction`, or `count × pixel area` |
 | Presence: did anything touch the cell? | burned, built or flooded pixels | `overlay` + `overlay_weighted = false` | `count > 0`, `max` |
@@ -399,15 +399,26 @@ lf.select("h3_index", (pl.col("area_weighted_sum") / 1e6).alias("population"))
 | `area_weighted_sum` | Σ value × m²: the integral of the value over the cell. A density per m² gives the amount itself; per km², divide by 10⁶ |
 | `area_weighted_mean` | `area_weighted_sum / retained_area_m2`, in the raster's units |
 
-Without `transfer = "overlay"`, `ground_area` assigns whole pixels by center, each weighted by its
-full ellipsoidal area; `transfer = "auto"` runs the overlay at every ratio, as ground area can't interpolate.
+`quantiles` add columns estimated from the values weighted by area.
 
-Requirements: one north-up, single-band EPSG:4326 GeoTIFF; a continuous scan; weighted overlay
-without `mass_preserve`, quantiles, histograms, formulas, compaction or sub-pixel sampling;
+Without `transfer = "overlay"`, `ground_area` assigns whole pixels by center, each weighted by its
+full ellipsoidal area. A `sampling` pattern other than `gaussian` splits that area equally between
+the pixel's sample points; `transfer = "auto"` runs the overlay at every ratio, as ground area can't interpolate.
+
+The raster can be in any supported CRS, and rotated, sheared or south-up. A pixel's area is that
+of its outline on the ellipsoid: exact for north-up EPSG:4326 pixels, and within about 10⁻⁹ of
+PROJ and GeographicLib for others (a few 10⁻⁸ for pixels of a meter). Where a cell edge cuts
+a pixel of such a raster, the parts use the change in area across the pixel to first order and
+sum to the whole. In an equal-area projection the areas come out constant; in Web Mercator or UTM
+they correct the projection's scale.
+
+Requirements: one GeoTIFF with a single band (a zero alpha sample hides its pixel) and a known
+CRS; a continuous scan; weighted overlay without `mass_preserve`, histograms, formulas, compaction or sub-pixel sampling;
 `nodata_policy = "omit"`; cells at most 500 km across; and no cell that encloses a pole. H3
 has a cell around each pole at every resolution, so keep a global H3 scan off the poles with a
 `bbox`; on A5, S2 and HEALPix the poles are cell corners at every resolution fine enough to clip. It is available in
-the Rust core, the CLI (`ipc`, `jsonl`), DuckDB and Python/Polars, not in partitioned scans.
+the Rust core, the CLI, DuckDB, Python/Polars, DataFusion/SedonaDB and PostgreSQL, not in
+partitioned scans.
 See [ground-area geometry and units](engines/core.md#ground-area-weighted-overlay).
 
 ### Categorical overlay: class areas
@@ -601,7 +612,8 @@ lf = ds.scan_raster("density_per_km2.tif", 8, ground_area=True, transfer="overla
 ```
 
 **DataFusion / SedonaDB**: option strings on the table functions, `transfer=` on the SedonaDB
-`RasterTable`, or `with_transfer` on the table providers. Ground area is not available here.
+`RasterTable`, or `with_transfer` on the table providers. For ground area, pass
+`'ground_area=true'`, `ground_area=True` or call `with_ground_area(true)`.
 
 ```sql
 SELECT * FROM h3_raster_continuous_aggregate('dem.tif', 'auto', 'transfer=auto');

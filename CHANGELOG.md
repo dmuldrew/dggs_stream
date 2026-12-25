@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ground area for any raster.** `ground_area` scans accept every supported CRS (UTM, Albers,
+  Web Mercator, polar stereographic, PROJ strings) and rotated, sheared or south-up rasters.
+  Pixel areas match PROJ and GeographicLib to about 1e-9, or a few 1e-8 for pixels of a meter
+  (#341). They also accept an alpha band (#340), sub-pixel `sampling` other than `gaussian`,
+  and `quantiles` weighted by area (#339).
+- **Ground area in more engines and files.** DataFusion/SedonaDB tables take
+  `'ground_area=true'` (`with_ground_area`, `RasterTable(ground_area=True)`) with
+  `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`. PostgreSQL
+  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; a database
+  created from the released 0.9.0 scripts gets them with the next release's
+  `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
+  `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
+  (#338).
 - **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
   time series to HEALPix and writes one Zarr v2 store per level, `level_<n>.zarr`, with every
   cell in nested order: the layout of DKRZ's WaterPark, which xarray and xdggs open. Coarser
@@ -31,6 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`rollup_k_anonymous` warns when cells can overlap.** An `h3` or `a5` result that mixes
+  resolutions raises a `UserWarning`, because children cross their parent's edge on those
+  grids. The cells returned are the same (#426).
+- **Projected rasters are no longer refused by `ground_area` scans.** Code that relied on the
+  error for a raster outside EPSG:4326 now gets its ground areas.
+- **Faster ground-area, mosaic and partitioned scans.** Ground-area center scans of
+  EPSG:4326 rasters compute one area per row (about 25% less time at three resolutions).
+  Overlay checks which file of a mosaic owns a pixel only where files meet, and once per pixel
+  (about 20% less time for two files side by side). A partition of a wide raster with several bands or alpha
+  holds only the columns it reads (#234).
 - **Zarr overlay reuses each cell's overlaps across time steps.** An overlay scan of several
   steps projects and clips each cell against the pixel grid once, keeps the pixel spans it
   covers (up to 1 GiB; blocks past that are clipped per step) and accumulates every later

@@ -106,7 +106,40 @@ are raised as PostgreSQL `ERROR`s:
   `emit_nodata_value`, or `NULL` when that is `NULL`. `decimals` (0–15) rounds the
   floating-point statistics. See [Scan Options](../scan-options.md#nodata-policy-and-rounding).
 
-Transfer modes, histograms and the runtime profile are not exposed in PostgreSQL.
+Transfer modes other than those of the ground-area functions below, histograms and the
+runtime profile are not exposed in PostgreSQL.
+
+#### Ground area
+
+```sql
+h3_raster_ground_area(
+    raster_path text,
+    h3_res integer DEFAULT 8,
+    source_crs text DEFAULT NULL,
+    nodata double precision DEFAULT NULL,
+    bbox text DEFAULT NULL,
+    transfer text DEFAULT 'auto',
+    valid_coverage_threshold double precision DEFAULT NULL,
+    decimals integer DEFAULT NULL
+) RETURNS TABLE (h3_index, h3_hex, resolution, pixel_count, retained_area_m2,
+                 area_weighted_sum, area_weighted_mean, wkb)
+h3_raster_categorical_ground_area(same arguments) RETURNS TABLE (...)
+```
+
+These weigh each pixel of one single-band raster, in any supported CRS, by its area on the
+WGS84 ellipsoid. `transfer` is `'assign_centers'` (whole pixels), `'overlay'` (the part of each
+pixel inside the cell) or `'auto'`, which chooses overlay wherever it can run. The categorical function returns
+`majority_class`, `majority_area_m2`, `majority_fraction`, `unique_classes` and
+`class_areas_m2` (JSON, m² per class). `EXECUTE` is granted to `pg_read_server_files`, as above.
+
+```sql
+-- Population from a people-per-km² raster
+SELECT h3_index, area_weighted_sum / 1e6 AS population
+FROM h3_raster_ground_area('/data/population_per_km2.tif', 8, transfer => 'overlay');
+```
+
+A database that created the extension from the released 0.9.0 scripts does not have these
+functions. It gets them from the next release's `ALTER EXTENSION dggs_stream UPDATE`.
 
 `raster_path` is opened **by the server process**, so it must be readable by the
 PostgreSQL OS user on the database host (or be an HTTP(S)/S3 URL the server can reach).

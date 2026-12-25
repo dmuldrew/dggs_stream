@@ -397,9 +397,26 @@ FROM partial_rows GROUP BY h3_index, resolution;
 statistics columns; DataFusion's multi-phase aggregation merges the encoded states in
 parallel. See [Partitioned scans](core.md#partitioned-scans).
 
-The providers have no ground-area scans. The crate re-exports `merge_partial_batches_for`
-and `PartialScanKind`, so Rust callers can merge partial rows from core, CLI or Python
-ground-area center scans (`PartialScanKind::GroundArea`) next to their own.
+Partitioned ground-area center scans merge with `h3_merge_ground_area_partials` and
+`h3_merge_categorical_ground_area_partials`.
+
+### Ground area
+
+`'ground_area=true'` weighs each pixel by its area on the WGS84 ellipsoid, for one
+single-band raster in any supported CRS:
+
+```sql
+SELECT h3_index, area_weighted_sum / 1e6 AS population
+FROM h3_raster_continuous_aggregate('population_per_km2.tif', 8,
+                                    'ground_area=true', 'transfer=overlay');
+```
+
+The table then has `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
+`area_weighted_mean` (or the class areas, for a categorical table) in place of the usual
+statistics. In Rust, call `with_ground_area(true)` on either provider; in SedonaDB's Python
+API, pass `ground_area=True` to `RasterTable`. Bands, histograms and the long categorical
+format are refused. A minimum on `pixel_count` and bounds on `area_weighted_mean` are pushed
+into the scan. See [ground-area overlay](../transfer-modes.md#ground-area-overlay-ground_area).
 
 ### From SedonaDB's Python API
 

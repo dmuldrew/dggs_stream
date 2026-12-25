@@ -88,7 +88,7 @@ dggs_stream.raster_to_pmtiles("dem.tif", "dem.pmtiles", resolutions=[6, 7, 8])
 | `strict_transforms` | `bool` | `False` | Raise when a valid sample cannot be transformed to WGS84 instead of skipping it with a `RuntimeWarning` |
 | `band` | `int` | `None` (1) | 1-indexed band to aggregate |
 | `bands` | sequence of integers | `None` | Ordered one-based bands from one interleaved or band-separated TIFF. Continuous center-assignment scans share the grid columns and return statistics per band. |
-| `ground_area` | `bool` | `None` (off) | Weight values by WGS84 ellipsoidal area. Center assignment uses the full pixel. Weighted overlay uses the clipped intersection with each cell and accepts `valid_coverage_threshold` in terms of valid area divided by selected overlap area. Needs one north-up, single-band EPSG:4326 raster, omitted NoData and the default center sampling; incompatible with `bands`, quantiles, formulas and mass normalization. Center scans accept `partition` (merge with `merge_partials(..., ground_area=True)`); weighted overlay does not. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` and `area_weighted_mean` in place of the usual statistics; `min_count` filters on the sum of valid pixel fractions. A `bbox` that misses the raster is an error, as in ordinary scans. |
+| `ground_area` | `bool` | `None` (off) | Weight values by WGS84 ellipsoidal area. Center assignment uses the full pixel. Weighted overlay uses the clipped intersection with each cell and accepts `valid_coverage_threshold` in terms of valid area divided by selected overlap area. Needs one raster with a single band (and optionally an alpha band) in any supported CRS and omitted NoData. Center scans take every `sampling` but `gaussian`, and `quantiles` are weighted by area; incompatible with `bands`, formulas and mass normalization. Center scans accept `partition` (merge with `merge_partials(..., ground_area=True)`); weighted overlay does not. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` and `area_weighted_mean` in place of the usual statistics; `min_count` filters on the sum of valid pixel fractions. A `bbox` that misses the raster is an error, as in ordinary scans. |
 | `sampling` | `str` | `None` (`"center"`) | Sampling pattern: `center`, `5point`, `gaussian`, `rgss`, `hex`, `8rooks`, `9point`, `16point`. Sub-pixel points with `assign_centers`; sub-cell points inside each cell polygon with `transfer="interpolate"`; refused by `overlay` |
 | `overlap_rule` | `str` | `None` (`"cutline"`) | Mosaic overlaps: `cutline`, `first` or `average` |
 | `min_majority_fraction` | `float` | `None` | Categorical only: drop cells whose majority class covers less than this fraction |
@@ -363,7 +363,7 @@ lf = dggs_stream.scan_raster("tile_west.tif,tile_east.tif", 8, kind="categorical
 # Band 2 of a multi-band raster
 lf = dggs_stream.scan_raster("sentinel2.tif", 9, band=2)
 
-# Ground-area weighting for a north-up EPSG:4326 raster: each pixel counts by its area
+# Ground-area weighting: each pixel counts by its area
 lf = dggs_stream.scan_raster("temperature.tif", 8, ground_area=True)
 lf.select("h3_index", "retained_area_m2", "area_weighted_mean").collect()
 
