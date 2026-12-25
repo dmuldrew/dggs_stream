@@ -1174,7 +1174,9 @@ whenever any non-empty child is below `k`, avoiding differencing leaks across si
 `mode="preserve_dense"` keeps dense (`>= k`) children at fine resolution and suppresses
 sparse siblings next to dense ones, while rolling up sparse-only parents. In both modes
 cells are index-disjoint; polygons are disjoint on `s2` and `healpix`, while on `h3` and
-`a5` cross-resolution polygons can overlap geometrically.
+`a5` cross-resolution polygons can overlap geometrically. No point is counted twice, but the
+overlap matters for maps and area sums, so a `UserWarning` says so when an `h3` or `a5` result
+mixes resolutions.
 
 `table.schema.metadata` records only the non-sensitive release policy (`k_anonymity`,
 `min_resolution`, `rollup_mode`) so suppressed counts cannot leak in published tables. Pass

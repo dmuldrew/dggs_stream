@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import operator
+import warnings
 from typing import Any, Optional, Sequence, Union
 
 from ._arrow import _OwnedArrowStream
@@ -20,6 +21,8 @@ from ._points import _as_batch_reader
 
 ENTITY_STATE_COLUMN = "entity_state"
 _PUBLIC_METADATA_KEYS = ("k_anonymity", "min_resolution", "rollup_mode")
+# Grids whose children cross their parent's boundary.
+_CROSSING_CHILDREN = ("h3", "a5")
 
 
 def _int_opt(name: str, value: Any, *, minimum: int = 1) -> int:
@@ -82,7 +85,8 @@ def rollup_k_anonymous(
       both modes every output cell has at least `k` distinct entities and no output cell is
       another's ancestor. The polygons are disjoint on `s2` and `healpix`; on `h3` and `a5`,
       whose children cross their parent's boundary, cells kept at different resolutions can
-      overlap geometrically.
+      overlap geometrically. No point is counted twice, but it matters for maps and
+      area sums, so a `UserWarning` says so when the result mixes resolutions there.
     - `kind`: `"continuous"` (default for raw/pre-indexed) or `"categorical"` (inferred from
       `partial_state` headers when merging partial inputs).
     - Use consistent integer or string entity IDs across workers. DGGE v2 partials
@@ -101,6 +105,7 @@ def rollup_k_anonymous(
     withheld cell's exact contribution count. Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
+    import pyarrow.compute  # type: ignore # noqa: F401
 
     lib = _get_lib()
     if not hasattr(lib, "dggs_stream_py_rollup_k_anonymous"):
@@ -334,6 +339,16 @@ def rollup_k_anonymous(
                 if val is not None:
                     meta[key.encode("utf-8")] = str(val).encode("utf-8")
             table = table.replace_schema_metadata(meta)
+        if not partial and grid in _CROSSING_CHILDREN:
+            levels = pa.compute.unique(table.column("resolution")).to_pylist()
+            if len(levels) > 1:
+                warnings.warn(
+                    f"the {grid} cells returned have resolutions {sorted(levels)}, and cells of "
+                    "different resolutions can overlap on this grid: no point is "
+                    "counted twice, but do not add up cell areas or read the map as a "
+                    "partition (grid='s2' or 'healpix' gives disjoint cells)",
+                    stacklevel=2,
+                )
         return (table, stats) if return_stats else table
     finally:
         if stats_ptr.value:
