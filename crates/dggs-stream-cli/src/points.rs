@@ -24,7 +24,7 @@ pub use crate::input::{parse_rfc3339_ms, BATCH_ROWS};
 #[cfg(feature = "kafka")]
 use crate::kafka::{read_settings, KafkaPoints, KafkaSource, Start};
 use crate::StreamOutputFormat;
-use dggs_stream_core::aggregator::multi_horizon::QuantileTarget;
+use dggs_stream_core::aggregator::multi_horizon::{CompactionRule, QuantileTarget};
 use dggs_stream_core::columnar::ipc::write_ipc_stream;
 use dggs_stream_core::columnar::json::write_jsonl_batch;
 use dggs_stream_core::columnar::{ColumnSchema, RecordBatch};
@@ -166,6 +166,8 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     let mut samples = None;
     let mut max_accuracy = None;
     let mut partial = false;
+    let mut compact = None;
+    let mut compaction_tolerance = 0.0;
     let mut budget_mb = None;
     let mut order = PointOrder::Unordered;
     let mut window = None;
@@ -322,6 +324,20 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
             "--partial" => {
                 cells_only(arg)?;
                 partial = true
+            }
+            "--compact" => {
+                cells_only(arg)?;
+                let text = value()?;
+                compact = CompactionRule::parse(text).ok_or_else(|| {
+                    invalid(format!(
+                        "--compact must be {}, got '{text}'",
+                        CompactionRule::EXPECTED
+                    ))
+                })?
+            }
+            "--compaction-tolerance" => {
+                cells_only(arg)?;
+                compaction_tolerance = number(arg, value()?)?
             }
             "--aggregation-budget-mb" => {
                 cells_only(arg)?;
@@ -520,6 +536,8 @@ pub fn parse_args(command: PointCommand, args: &[String]) -> Result<(Options, Op
     config.kind = kind;
     config.quantiles = quantiles;
     config.min_count = min_count;
+    config.compact = compact;
+    config.compaction_tolerance = compaction_tolerance;
     if let Some(model) = model {
         config.accuracy.model = model;
     }
@@ -1628,6 +1646,33 @@ mod tests {
         let list = ["p.ndjson", "-r", "5", "--partition-column", "p"];
         let error = parse_args(PointCommand::Cells, &args(&list)).unwrap_err();
         assert!(error.to_string().contains("need --window"), "{error}");
+    }
+
+    #[test]
+    fn compact_merges_complete_sets_of_cells() {
+        // Every child of one resolution-5 cell, and one cell elsewhere.
+        let parent = GridKind::H3.cell_at(2.35, 48.85, 5).unwrap();
+        let mut children = Vec::new();
+        GridKind::H3.children_into(parent, 6, &mut children);
+        let mut input = String::from("{\"lon\": 20, \"lat\": 0, \"v\": 4}\n");
+        for (i, &cell) in children.iter().enumerate() {
+            let (lat, lon) = GridKind::H3.center_lat_lng(cell).unwrap();
+            input += &format!("{{\"lon\": {lon}, \"lat\": {lat}, \"v\": {i}}}\n");
+        }
+        let base = ["-r", "6", "--value", "v"];
+        let (rows, _) = run_ndjson(&base, &input);
+        assert_eq!(rows.len(), 8);
+        let (rows, _) = run_ndjson(&[&base[..], &["--compact", "true"]].concat(), &input);
+        assert_eq!(rows.len(), 2);
+        let merged = rows.iter().find(|r| r["resolution"] == 5).unwrap();
+        assert_eq!(
+            (&merged["count"], &merged["mean"]),
+            (&7.0.into(), &3.0.into())
+        );
+        let identical = [&base[..], &["--compact", "identical"]].concat();
+        assert_eq!(run_ndjson(&identical, &input).0.len(), 8);
+        let near = [&identical[..], &["--compaction-tolerance", "6"]].concat();
+        assert_eq!(run_ndjson(&near, &input).0.len(), 2);
     }
 
     #[cfg(not(feature = "kafka"))]

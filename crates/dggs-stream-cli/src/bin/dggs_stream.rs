@@ -147,6 +147,9 @@ fn print_help() {
           --order <none|north_to_south>  Input sorted by latitude: emit cells as they complete\n  \
           --partial                  Add a mergeable partial_state column (hex in jsonl;\n                                     \
                                      DuckDB: h3_merge_partials(unhex(partial_state)))\n  \
+          --compact <true|identical>  Merge complete sets of cells into their parent: all of them, or\n                                     \
+                                     those whose points hold one value\n  \
+          --compaction-tolerance <F>  With identical: how far apart the values may lie (default: 0)\n  \
           --aggregation-budget-mb <N>  Memory for open cells before spilling (default: 64)\n  \
           --format <jsonl|ipc>       Output format (default: jsonl, flushed per batch)\n\n  \
           tail -f pings.ndjson | dggs-stream-cli points - -r 9 --value speed --time ts --window 300\n\n\

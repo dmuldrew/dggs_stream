@@ -86,6 +86,11 @@ impl WindowedPointAggregator {
     /// spilling: one accumulator per open session of each cell.
     pub fn new(config: PointsConfig, windows: EventTimeWindows) -> Result<Self> {
         config.validate()?;
+        if config.compact.is_some() {
+            return Err(DggsStreamError::InvalidParameter(
+                "compact does not apply to event-time windows".into(),
+            ));
+        }
         let sessions = if windows.is_session() {
             Some(new_store(&config, windows)?)
         } else {

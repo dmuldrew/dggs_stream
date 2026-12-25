@@ -358,3 +358,71 @@ def test_max_late_fraction_is_checked():
             points_to_cells(table, 8, time="t", window=60, max_late_fraction=bad)
     with pytest.raises(ValueError, match="window"):
         points_to_cells(table, 8, time="t", max_late_fraction=0.5)
+
+
+def feed(*messages):
+    """`(partition, time)` messages at one place, as a table."""
+    return pa.table(
+        {
+            "lon": [0.0] * len(messages),
+            "lat": [0.0] * len(messages),
+            "p": pa.array([p for p, _ in messages], pa.int32()),
+            "t": pa.array([t for _, t in messages], pa.int64()),
+        }
+    )
+
+
+def test_the_watermark_follows_the_slowest_partition():
+    table = feed((0, 5), (0, 95), (1, 3), (1, 99))
+
+    def scan(**options):
+        out = points_to_cells(table, 5, time="t", window=10, batch_size=1, **options)
+        late = int(out.schema.metadata[b"late_points"])
+        return dict(zip(out["window_start"].to_pylist(), out["count"].to_pylist())), late
+
+    assert scan() == ({0: 1.0, 90: 2.0}, 1)
+    assert scan(partition="p", partitions=2) == ({0: 2.0, 90: 2.0}, 0)
+    # A partition nobody announced is late if windows closed before its first point.
+    assert scan(partition="p") == ({0: 1.0, 90: 2.0}, 1)
+
+
+def test_an_idle_partition_lets_windows_close():
+    import time
+
+    schema = feed((0, 0)).schema
+
+    def batches():
+        yield feed((0, 1), (1, 2)).to_batches()[0]
+        yield feed((0, 50)).to_batches()[0]
+        time.sleep(0.3)
+        yield feed((0, 51)).to_batches()[0]
+        reached.append(True)
+        yield feed((1, 52)).to_batches()[0]
+
+    reached = []
+    source = pa.RecordBatchReader.from_batches(schema, batches())
+    with points_to_cells(source, 5, time="t", window=10, partition="p", partitions=2,
+                         idle_timeout=0.1, stream=True) as cells:
+        first = cells.read_next_batch()
+        assert not reached, "the window closed while partition 1 was silent"
+        assert first["window_start"].to_pylist() == [0]
+        assert first["count"].to_pylist() == [2.0]
+        rest = cells.read_all()
+    assert rest["count"].to_pylist() == [3.0]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"partition": "p"}, "partition needs windows"),
+        ({"time": "t", "window": 5, "partitions": 2}, "need partition"),
+        ({"time": "t", "window": 5, "idle_timeout": 2}, "need partition"),
+        ({"time": "t", "window": 5, "partition": "p", "partitions": 0}, "positive integer"),
+        ({"time": "t", "window": 5, "partition": "p", "idle_timeout": 0}, "positive number"),
+        ({"time": "t", "window": 5, "partition": "lon"}, "must be an integer column"),
+        ({"time": "t", "window": 5, "compact": True}, "event-time windows"),
+    ],
+)
+def test_partition_options_are_checked(options, message):
+    with pytest.raises((ValueError, RuntimeError), match=message):
+        points_to_cells(feed((0, 1)), 5, **options)

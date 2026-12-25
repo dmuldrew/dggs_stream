@@ -195,7 +195,7 @@ def test_cells_from_other_engines(dggs_stream, gradient_tif):
     multi = dggs_stream.raster_to_cells(str(gradient_tif), [RES - 1, RES]).to_arrow()
     with pytest.raises(ValueError, match="resolution="):
         dggs_stream.CellLookup(multi)
-    got = dggs_stream.enrich_points(points, multi, resolution=RES, columns=["mean"])
+    got = enrich_points(points, multi, resolution=RES, columns=["mean"])
     assert got.column("mean").to_pylist() == want.column("mean").to_pylist()
 
 
@@ -386,7 +386,7 @@ def test_shared_example_matches_the_other_engines():
     cells = pa.Table.from_pylist(example["cells"])
     assert len(example["cases"]) == 4
     for case in example["cases"]:
-        got = dggs_stream.enrich_points(
+        got = enrich_points(
             points, cells, columns=example["columns"], coverage="coverage", **case["python"]
         ).to_pylist()
         assert len(got) == len(case["expected"])

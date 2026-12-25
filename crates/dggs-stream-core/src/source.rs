@@ -787,6 +787,10 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             }
             self.latest = Some(self.latest.map_or(t, |l| l.max(t)));
         }
+        // A partition heard from after a silence no longer leaves every partition idle.
+        if let (Some(clocks), Some(now)) = (&mut self.partitions, now) {
+            clocks.update(now);
+        }
         let every_row = keep.len() == rows && keep.iter().enumerate().all(|(j, &i)| i == j);
         let mut fields = Vec::with_capacity(batch.schema.fields.len());
         let mut columns = Vec::with_capacity(batch.columns.len());
@@ -974,6 +978,7 @@ mod tests {
             feed(&[]),
             feed(&[(1, 70), (0, 65)]),
             feed(&[]),
+            feed(&[(0, 80)]),
         ];
         let options = PartitionWatermarks {
             expected: Some(3),
@@ -996,6 +1001,9 @@ mod tests {
         source.skip_time(Duration::from_secs(100));
         source.next_chunk().unwrap();
         assert_eq!(source.watermark(), Some(65), "all idle: it stays");
+        // The first to send again moves it on at once: the others are still idle.
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), Some(80));
         assert_eq!(source.late(), 0);
     }
 

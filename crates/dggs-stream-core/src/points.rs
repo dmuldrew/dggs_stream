@@ -29,7 +29,8 @@ use crate::aggregator::horizon_streamer::compute_cell_south_lat_for;
 use crate::aggregator::multi_horizon::eviction_space::CellKeys;
 use crate::aggregator::multi_horizon::spill::SpillAccumulator;
 use crate::aggregator::multi_horizon::{
-    encode_partial_state, MultiCategoricalRecord, MultiContinuousRecord, QuantileTarget,
+    encode_partial_state, CompactionRule, MultiCategoricalRecord, MultiContinuousRecord,
+    QuantileTarget,
 };
 use crate::aggregator::{CategoricalAccumulator, ContinuousAccumulator, OutputPolicy};
 use crate::cells::{Bin, CellStore};
@@ -42,10 +43,12 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::source::{ChunkSource, EvictionKey};
 
+mod compact;
 mod footprint;
 mod geometry;
 mod session;
 mod windowed;
+use compact::Compactor;
 use footprint::{disk_shares, FootprintScratch};
 pub use geometry::{
     CellWeights, DasymetricFallback, GeometryAggregator, GeometryValues, GeometryWeight,
@@ -533,6 +536,12 @@ pub struct PointsConfig {
     /// ([`merge_partial_batches_for`](crate::columnar::partitioned::merge_partial_batches_for)).
     /// `min_count` then applies at the merge, not here.
     pub partial: bool,
+    /// Merge complete sets of sibling cells into their parent, one level up, as raster scans
+    /// do: every complete set, or only those whose cells hold one value. Not with adjacent
+    /// resolutions, partial output or event-time windows.
+    pub compact: Option<CompactionRule>,
+    /// With [`CompactionRule::Identical`], how far apart the values of a set may lie.
+    pub compaction_tolerance: f64,
     /// Bytes the open cells may take. Half goes to the cell maps: past it, the largest
     /// resolution's cells are written to a sorted spill run and merged back at the end
     /// (that resolution then completes no cell before the end). Default
@@ -553,6 +562,8 @@ impl PointsConfig {
             accuracy: AccuracySpread::default(),
             max_accuracy: None,
             partial: false,
+            compact: None,
+            compaction_tolerance: 0.0,
             aggregation_budget_bytes: DEFAULT_AGGREGATION_BUDGET_BYTES,
             spill_directory: None,
         }
@@ -593,6 +604,7 @@ impl PointsConfig {
                 "min_count applies when partial states are merged, not to partial output".into(),
             ));
         }
+        compact::validate(self)?;
         if let Some(max) = self.max_accuracy {
             if !max.is_finite() || max <= 0.0 {
                 return Err(DggsStreamError::InvalidParameter(format!(
@@ -619,6 +631,11 @@ enum Cells {
     Categorical(CellStore<CategoricalAccumulator>),
 }
 
+enum Compactors {
+    Continuous(Compactor<ContinuousAccumulator>),
+    Categorical(Compactor<CategoricalAccumulator>),
+}
+
 /// Run `$body` with `$c` bound to the cell store, whichever kind it holds.
 macro_rules! with_cells {
     ($cells:expr, $c:ident => $body:expr) => {
@@ -635,6 +652,8 @@ pub struct PointAggregator {
     /// Resolutions sorted and deduplicated; `cells[i]` holds `resolutions[i]`.
     resolutions: Vec<u8>,
     cells: Cells,
+    /// The sibling sets waiting for a cell, with [`PointsConfig::compact`].
+    compactor: Option<Compactors>,
     /// [`AccuracySpread::pattern`] of the configured spread.
     pattern: Vec<(f64, f64)>,
     points: u64,
@@ -695,6 +714,10 @@ impl PointAggregator {
             PointKind::Continuous => Cells::Continuous(CellStore::new(n, budget, directory)),
             PointKind::Categorical => Cells::Categorical(CellStore::new(n, budget, directory)),
         };
+        let compactor = config.compact.map(|_| match config.kind {
+            PointKind::Continuous => Compactors::Continuous(Compactor::new(&resolutions)),
+            PointKind::Categorical => Compactors::Categorical(Compactor::new(&resolutions)),
+        });
         let pattern = config.accuracy.pattern();
         // The farthest sample, in degrees of arc, padded for rounding in `destination_radians`.
         let nearest = match config.accuracy.model {
@@ -710,6 +733,7 @@ impl PointAggregator {
             config,
             resolutions,
             cells,
+            compactor,
             pattern,
             points: 0,
             skipped: 0,
@@ -741,9 +765,39 @@ impl PointAggregator {
         self.skipped
     }
 
-    /// Open cells, over all resolutions: cells that can still receive points.
+    /// Open cells, over all resolutions: cells that can still receive points, and with
+    /// [`PointsConfig::compact`] those waiting for a sibling.
     pub fn cell_count(&self) -> usize {
-        with_cells!(&self.cells, c => c.open())
+        let held = match &self.compactor {
+            None => 0,
+            Some(Compactors::Continuous(c)) => c.held(),
+            Some(Compactors::Categorical(c)) => c.held(),
+        };
+        with_cells!(&self.cells, c => c.open()) + held
+    }
+
+    /// The resolutions completed cells are emitted at, which their slots index.
+    fn emitted_resolutions(&self) -> &[u8] {
+        match &self.compactor {
+            None => &self.resolutions,
+            Some(Compactors::Continuous(c)) => c.resolutions(),
+            Some(Compactors::Categorical(c)) => c.resolutions(),
+        }
+    }
+
+    /// Merge complete sibling sets among the completed cells, with
+    /// [`PointsConfig::compact`]. `all`: every cell has completed.
+    fn compact_completed(&mut self, ending: bool, all: bool) {
+        let (config, resolutions, horizon) = (&self.config, &self.resolutions, self.horizon);
+        match (&mut self.compactor, &mut self.cells) {
+            (Some(Compactors::Continuous(c)), Cells::Continuous(cells)) => {
+                c.compact(config, resolutions, cells, horizon, ending, all);
+            }
+            (Some(Compactors::Categorical(c)), Cells::Categorical(cells)) => {
+                c.compact(config, resolutions, cells, horizon, ending, all);
+            }
+            _ => {}
+        }
     }
 
     /// Sorted runs of cells written to disk because the open cells outgrew
@@ -1038,6 +1092,7 @@ impl PointAggregator {
                 if self.evicting {
                     self.advance(source.unread_bound());
                     self.retain_completed();
+                    self.compact_completed(false, false);
                     if self.completed_len() >= EMIT_ROWS {
                         self.emitted = true;
                         return self.emit_completed(projection);
@@ -1050,6 +1105,7 @@ impl PointAggregator {
         loop {
             let all = with_cells!(&mut self.cells, c => c.close_all(EMIT_ROWS)?);
             self.retain_completed();
+            self.compact_completed(true, all);
             if all {
                 self.finished = true;
             }
@@ -1079,7 +1135,11 @@ impl PointAggregator {
     }
 
     fn completed_len(&self) -> usize {
-        with_cells!(&self.cells, c => c.done.len())
+        match &self.compactor {
+            None => with_cells!(&self.cells, c => c.done.len()),
+            Some(Compactors::Continuous(c)) => c.ready_len(),
+            Some(Compactors::Categorical(c)) => c.ready_len(),
+        }
     }
 
     /// The completed cells as batches, sorted by resolution then cell id, after the
@@ -1090,7 +1150,7 @@ impl PointAggregator {
         if let Some((_, batches)) = bins.pop() {
             return Ok(batches);
         }
-        let (config, resolutions) = (&self.config, &self.resolutions);
+        let (config, resolutions) = (&self.config, self.emitted_resolutions());
         let budget = self.partial_batch_bytes;
         with_cells!(&self.cells, c => {
             cell_batches(config, resolutions, no_cells(c), projection, budget)
@@ -1105,15 +1165,25 @@ impl PointAggregator {
         projection: Option<&[usize]>,
     ) -> Result<Vec<(Bin, VecDeque<RecordBatch>)>> {
         self.output_schema(projection)?;
+        match (&mut self.compactor, &mut self.cells) {
+            (Some(Compactors::Continuous(c)), Cells::Continuous(cells)) => {
+                cells.done.append(c.ready());
+            }
+            (Some(Compactors::Categorical(c)), Cells::Categorical(cells)) => {
+                cells.done.append(c.ready());
+            }
+            _ => {}
+        }
         self.retain_completed();
-        let (config, resolutions) = (&self.config, &self.resolutions);
+        let config = &self.config;
+        let resolutions = &self.emitted_resolutions().to_vec();
         let budget = self.partial_batch_bytes;
         with_cells!(&mut self.cells, c => {
             let mut done = std::mem::take(&mut c.done);
             // close_while drains in key order. Only latitude eviction can mix in
-            // cells completed out of order before the final drain.
+            // cells completed out of order before the final drain, or compaction parents.
             let key = |&(bin, slot, cell, _): &(_, _, _, _)| (bin, slot, cell);
-            if self.evicting {
+            if self.evicting || config.compact.is_some() {
                 done.sort_unstable_by_key(key);
             } else {
                 debug_assert!(done.is_sorted_by_key(key));
@@ -1138,6 +1208,8 @@ impl PointAggregator {
         self.output_schema(projection)?;
         self.horizon = f64::NEG_INFINITY;
         with_cells!(&mut self.cells, c => while !c.close_all(usize::MAX)? {});
+        self.retain_completed();
+        self.compact_completed(true, true);
         let mut batches = self.take_completed(projection)?;
         match (batches.pop_front(), batches.is_empty()) {
             (Some(batch), true) => Ok(batch),
@@ -2069,6 +2141,116 @@ mod tests {
             let in_order: Vec<_> = res.into_iter().zip(u64s(batch, "h3_index")).collect();
             assert_eq!(in_order, keys);
         }
+    }
+
+    /// `cells` with every complete sibling set `accept` takes replaced by its parent.
+    fn rolled_up(
+        cells: &std::collections::BTreeMap<(u8, u64), (f64, f64)>,
+        accept: impl Fn(&[(f64, f64)]) -> bool,
+    ) -> std::collections::BTreeMap<(u8, u64), (f64, f64)> {
+        let mut sets: std::collections::BTreeMap<_, Vec<_>> = Default::default();
+        for (&(res, cell), &stats) in cells {
+            let (_, parent) = GridKind::H3.immediate_parent(cell).unwrap();
+            sets.entry((res, parent)).or_default().push((cell, stats));
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for ((res, parent), set) in sets {
+            let stats: Vec<_> = set.iter().map(|c| c.1).collect();
+            if set.len() == GridKind::H3.expected_immediate_children(parent, res - 1)
+                && accept(&stats)
+            {
+                let sum = |f: fn(&(f64, f64)) -> f64| stats.iter().map(f).sum::<f64>();
+                out.insert((res - 1, parent), (sum(|s| s.0), sum(|s| s.1)));
+            } else {
+                out.extend(set.into_iter().map(|(cell, stats)| ((res, cell), stats)));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn compaction_merges_complete_sibling_sets_in_any_order_and_budget() {
+        // A dense patch, with values that are equal in its north and vary in its south.
+        let n = 60_000;
+        let mut rows: Vec<(f64, f64)> = (0..n)
+            .map(|i| {
+                let (x, y) = ((i * 7919 % n) as f64 / n as f64, i as f64 / n as f64);
+                (10.0 + 1.2 * x, 50.0 - 0.4 * y)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let floats = |values: Vec<f64>| ColumnArray::Float64 {
+            values,
+            validity: None,
+        };
+        let batches = |per_batch: usize| -> Vec<RecordBatch> {
+            let batch = |rows: &[(f64, f64)]| {
+                let value = |lat: f64| if lat > 49.8 { 3.0 } else { lat };
+                let columns = vec![
+                    floats(rows.iter().map(|r| r.0).collect()),
+                    floats(rows.iter().map(|r| r.1).collect()),
+                    floats(rows.iter().map(|r| value(r.1)).collect()),
+                ];
+                RecordBatch::try_new(input_schema(true, false, false), columns).unwrap()
+            };
+            rows.chunks(per_batch).map(batch).collect()
+        };
+        let mut config = PointsConfig::new(GridKind::H3, vec![5, 7]);
+        config.min_count = Some(2.0);
+        let (plain, _) = run_source(config.clone(), batches(1000), PointOrder::Unordered).unwrap();
+        let plain = cell_stats(&plain);
+        let close = |a: &std::collections::BTreeMap<(u8, u64), (f64, f64)>, b: &_| {
+            let b: &std::collections::BTreeMap<(u8, u64), (f64, f64)> = b;
+            assert!(a.keys().eq(b.keys()), "{} vs {} cells", a.len(), b.len());
+            for (x, y) in a.values().zip(b.values()) {
+                assert_eq!(x.0, y.0);
+                assert!((x.1 - y.1).abs() < 1e-6 * y.1.abs(), "{x:?} {y:?}");
+            }
+        };
+        let merged = rolled_up(&plain, |_| true);
+        let identical = rolled_up(&plain, |s| s.iter().all(|s| s.1 == 3.0 * s.0));
+        assert!(merged.len() < identical.len() && identical.len() < plain.len());
+        for (rule, want) in [
+            (CompactionRule::Merge, &merged),
+            (CompactionRule::Identical, &identical),
+        ] {
+            config.compact = Some(rule);
+            for order in [PointOrder::Unordered, PointOrder::NorthToSouth] {
+                for budget in [DEFAULT_AGGREGATION_BUDGET_BYTES, 128 * 1024] {
+                    let mut config = config.clone();
+                    config.aggregation_budget_bytes = budget;
+                    // Batches wide enough that the ordered scan spills too.
+                    let small = budget < DEFAULT_AGGREGATION_BUDGET_BYTES;
+                    let per_batch = if small { 20_000 } else { 1000 };
+                    let (out, agg) = run_source(config, batches(per_batch), order).unwrap();
+                    close(&cell_stats(&out), want);
+                    assert_eq!(agg.cell_count(), 0);
+                    assert_eq!(agg.spill_run_count() > 0, small, "{order:?}");
+                }
+            }
+            let mut agg = PointAggregator::new(config.clone()).unwrap();
+            for batch in batches(1000) {
+                agg.push_batch(&batch).unwrap();
+            }
+            close(&cell_stats(&[agg.finish(None).unwrap()]), want);
+        }
+        // A tolerance takes sets whose values lie close together too.
+        config.compaction_tolerance = 100.0;
+        let (out, _) = run_source(config.clone(), batches(1000), PointOrder::Unordered).unwrap();
+        close(&cell_stats(&out), &merged);
+
+        let refused = |change: &dyn Fn(&mut PointsConfig)| {
+            let mut config = config.clone();
+            change(&mut config);
+            PointAggregator::new(config).is_err()
+        };
+        assert!(refused(&|c| c.compact = None));
+        assert!(refused(&|c| c.compact = Some(CompactionRule::Merge)));
+        assert!(refused(&|c| c.compaction_tolerance = f64::NAN));
+        assert!(refused(&|c| c.resolutions = vec![6, 7]));
+        assert!(refused(&|c| (c.partial, c.min_count) = (true, None)));
+        let windows = crate::source::EventTimeWindows::new(60, 0).unwrap();
+        assert!(WindowedPointAggregator::new(config, windows).is_err());
     }
 
     /// Every output column of `batches`, keyed by (resolution, cell).
