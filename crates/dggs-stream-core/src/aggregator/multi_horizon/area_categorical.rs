@@ -15,10 +15,10 @@ use crate::error::{DggsStreamError, Result};
 use crate::raster::geotiff::GeoTiffStreamReader;
 use crate::raster::ground_area::wgs84_pixel_area;
 
-use super::area_continuous::{validate_area_window, validate_ground_area_raster};
+use super::area_continuous::{validate_area_window, validate_ground_area_raster, walk_area_window};
 use super::borrowed::BorrowedSamples;
 use super::partial::PartialMerger;
-use super::walker::{is_slice_all_native_nodata, walk_direct, ScanlineEngine, WalkContext};
+use super::walker::{ScanlineEngine, WalkContext};
 use super::{HorizonStreamKernel, MultiHorizonStreamer, MultiResolutionConfig};
 
 struct CategoricalAreaEngine<'a, T> {
@@ -97,7 +97,7 @@ impl<T: CategoricalUniformity> ScanlineEngine<T, CategoricalAreaAccumulator>
     }
 }
 
-fn aggregate_into<T: CategoricalUniformity>(
+fn aggregate_into<T: CategoricalUniformity + Default>(
     ctx: &WalkContext<'_>,
     values: &[T],
     nodata: Option<T>,
@@ -111,13 +111,7 @@ fn aggregate_into<T: CategoricalUniformity>(
         remapper,
         error: RefCell::new(None),
     };
-    walk_direct(
-        ctx,
-        values,
-        |s| is_slice_all_native_nodata(s, nodata),
-        &engine,
-        maps,
-    );
+    walk_area_window(ctx, values, nodata, &engine, maps);
     match engine.error.into_inner() {
         Some(error) => Err(error),
         None => Ok(()),

@@ -18,7 +18,10 @@ use super::partial::PartialMerger;
 use super::{HorizonStreamKernel, MultiHorizonStreamer, MultiResolutionConfig};
 use crate::raster::geotiff::GeoTiffStreamReader;
 
-use super::walker::{is_slice_all_native_nodata, walk_direct, ScanlineEngine, WalkContext};
+use super::walker::{
+    is_slice_all_native_nodata, is_transparent, walk_direct, walk_interleaved, ScanlineEngine,
+    WalkContext,
+};
 
 /// A window's per-resolution area-weighted cell maps.
 pub type AreaWindowMaps = Vec<HashMap<u64, AreaAccumulator, CellIdBuildHasher>>;
@@ -99,7 +102,7 @@ impl<T: SimdSpanAccumulate> ScanlineEngine<T, AreaAccumulator> for AreaEngine<'_
 /// currently accepts only EPSG:4326, north-up geometry and uniform sampling
 /// patterns whose weights sum to one. Outputs remain private until the entire
 /// window succeeds. Nodata is matched before calibration.
-pub fn aggregate_wgs84_area_window<T: SimdSpanAccumulate>(
+pub fn aggregate_wgs84_area_window<T: SimdSpanAccumulate + Default>(
     ctx: &WalkContext<'_>,
     values: &[T],
     nodata: Option<T>,
@@ -120,9 +123,52 @@ fn resolution_count(ctx: &WalkContext<'_>) -> usize {
     }
 }
 
-/// Check that a window can be area-weighted: EPSG:4326, one band without alpha, a
-/// uniform sampling pattern, and a non-empty window of `len` samples whose pixels have
-/// a valid WGS84 area. Shared by the continuous and categorical kernels.
+/// Whether pixels hold one value, alone or followed by an alpha sample: the layouts
+/// area weighting accepts.
+fn single_band_layout(samples_per_pixel: u16, alpha_sample: Option<u16>) -> bool {
+    matches!((samples_per_pixel, alpha_sample), (1, None) | (2, Some(1)))
+}
+
+/// Walk an area-weighted window whose pixels are a value, or a value and an alpha
+/// sample. Transparent pixels are skipped as NoData.
+pub(super) fn walk_area_window<T, Acc, E>(
+    ctx: &WalkContext<'_>,
+    values: &[T],
+    nodata: Option<T>,
+    engine: &E,
+    maps: &mut [HashMap<u64, Acc, CellIdBuildHasher>],
+) where
+    T: crate::aggregator::nodata::NativeNoData + Default,
+    Acc: Clone,
+    E: ScanlineEngine<T, Acc>,
+{
+    if ctx.alpha_sample.is_none() {
+        walk_direct(
+            ctx,
+            values,
+            |s| is_slice_all_native_nodata(s, nodata),
+            engine,
+            maps,
+        );
+        return;
+    }
+    walk_interleaved(
+        ctx,
+        values,
+        |px: &[T]| {
+            if !ctx.band_present(0) || is_transparent(ctx, px) {
+                return None;
+            }
+            engine.get_sample(px[0])
+        },
+        engine,
+        maps,
+    );
+}
+
+/// Check that a window can be area-weighted: EPSG:4326, one band (optionally with an
+/// alpha sample), a uniform sampling pattern, and a non-empty window of `len` samples
+/// whose pixels have a valid WGS84 area. Shared by the continuous and categorical kernels.
 pub(super) fn validate_area_window(
     ctx: &WalkContext<'_>,
     len: usize,
@@ -134,9 +180,9 @@ pub(super) fn validate_area_window(
             "area weighting requires EPSG:4326".into(),
         ));
     }
-    if ctx.samples_per_pixel != 1 || ctx.alpha_sample.is_some() {
+    if !single_band_layout(ctx.samples_per_pixel, ctx.alpha_sample) {
         return Err(DggsStreamError::InvalidParameter(
-            "area window kernel requires a single band without alpha".into(),
+            "area window kernel requires a single band, optionally with alpha".into(),
         ));
     }
     let points = &ctx.sampling.points;
@@ -176,6 +222,7 @@ pub(super) fn validate_area_window(
     let required = (height - 1)
         .checked_mul(stride)
         .and_then(|n| n.checked_add(width))
+        .and_then(|n| n.checked_mul(ctx.samples_per_pixel as usize))
         .ok_or_else(|| DggsStreamError::InvalidParameter("area window size overflow".into()))?;
     if stride < width || len < required {
         return Err(DggsStreamError::InvalidParameter(
@@ -198,7 +245,7 @@ pub(super) fn validate_area_window(
     Ok(())
 }
 
-fn aggregate_into<T: SimdSpanAccumulate>(
+fn aggregate_into<T: SimdSpanAccumulate + Default>(
     ctx: &WalkContext<'_>,
     values: &[T],
     nodata: Option<T>,
@@ -212,13 +259,7 @@ fn aggregate_into<T: SimdSpanAccumulate>(
         scaling: ctx.scaling(1),
         error: RefCell::new(None),
     };
-    walk_direct(
-        ctx,
-        values,
-        |s| is_slice_all_native_nodata(s, nodata),
-        &engine,
-        maps,
-    );
+    walk_area_window(ctx, values, nodata, &engine, maps);
     if let Some(error) = engine.error.into_inner() {
         return Err(error);
     }
@@ -341,7 +382,8 @@ impl GroundAreaKernel {
 }
 
 /// Stream continuous statistics weighted by the ellipsoidal area of each valid
-/// source pixel. Supports center assignment on one north-up EPSG:4326 band.
+/// source pixel. Supports center assignment on one north-up EPSG:4326 band, optionally
+/// followed by an alpha sample; pixels with zero alpha are NoData.
 ///
 /// With [`MultiResolutionConfig::partition`] set, drain the stream with
 /// `drain_partitioned_into`: interior cells arrive as filtered records and boundary
@@ -420,12 +462,13 @@ pub(crate) fn validate_ground_area_raster(
         None => metadata.epsg == Some(4326),
     };
     if !wgs84
-        || metadata.samples_per_pixel != 1
-        || metadata.alpha_sample.is_some()
+        || !single_band_layout(metadata.samples_per_pixel, metadata.alpha_sample)
         || config.band != 1
     {
         return Err(DggsStreamError::InvalidParameter(
-            "ground-area scans require a single-band EPSG:4326 raster".into(),
+            "ground-area scans require a single-band EPSG:4326 raster, optionally with an alpha \
+             sample"
+                .into(),
         ));
     }
     wgs84_pixel_area(&metadata.geotransform, 0, 0)?;
