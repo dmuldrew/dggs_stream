@@ -72,6 +72,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`transfer = "auto"` at the finest resolutions.** Where cells are so much smaller than the
+  pixels that `interpolate` or `overlay` refuses the scan ("a block of the raster holds ...
+  cells"), `auto`, the default, now runs `assign_centers`, as it did before `auto` was the
+  default. A mode you ask for is still refused.
+- **Raster names with commas or outer spaces.** `s3://bucket/east,west.tif` was read as a list
+  of two files, and a key that ends in a space was requested without it. A name in double
+  quotes is now taken literally, alone or in a list, in every engine:
+  `'"s3://bucket/east,west.tif"'`. An existing local file with a comma in its name needs no
+  quotes.
+- **Kafka micro-batch example.** `kafka_microbatch.py` closed windows when a rebalance revoked
+  a partition, and then dropped that partition's unread, on-time records as late. A revoked
+  partition now holds its windows open until its next owner has read on;
+  `CellStore.remove_partitions` is for partitions that will get no more records.
+- **Viewer recording scripts.** `capture.js` and `compare.js` no longer append old frames when
+  a `--frames` directory is reused, and `--file` works without a leading slash and with `+`,
+  `&`, `#` or `%` in the name.
 - **Parquet to PMTiles.**
   - A nested column, such as a GeoParquet `bbox`, shifted every later column, so values were
     written under the wrong names or rows were skipped. Columns are now matched by name.
@@ -132,10 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   So is reading a band that the VRT leaves out (`gdalbuildvrt -b 1`, then `band=2`). All of
   these were ignored and the files read as they are. Settings that match the files still work,
-  as `gdalbuildvrt` copies them. In a mosaic of files with different NoData values, each file is
-  masked by its own value only; GDAL also hides pixels equal to the first file's value in the
-  others. To set `nodata` or the CRS in the scan, pass the source files as a glob or list instead
-  of the VRT. In Rust, `resolve_raster_sources_with` reads the headers of remote files through a
+  as `gdalbuildvrt` copies them. A mosaic of files with different NoData values is an error too
+  if a file can hold the VRT's value, that of the first file, as a valid one: GDAL hides those
+  pixels, and a scan counted them. To mask each file by its own value only, or to set `nodata`
+  or the CRS in the scan, pass the source files as a glob or list instead of the VRT. In Rust, `resolve_raster_sources_with` reads the headers of remote files through a
   `RemoteSourceFactory`, as DuckDB scans do with `dggs_stream_use_duckdb_fs`.
 - **NoData is compared exactly**, after rounding it to the raster's type. Float pixels within
   0.000001 of it were dropped, such as small rainfall amounts beside a NoData of 0.
