@@ -1,9 +1,10 @@
 //! Bounded-memory export of unordered cell features to a PMTiles archive.
 //!
-//! [`TilePyramidAccumulator`] can only write a tile once no later feature can
-//! touch it, which it learns from features arriving north to south. Callers
-//! such as `COPY ... (FORMAT pmtiles)` hand features over in arbitrary order,
-//! so [`ExternalFeatureExport`] performs an external sort first:
+//! [`TilePyramidAccumulator`](crate::pmtiles::TilePyramidAccumulator) can only
+//! write a tile once no later feature can touch it, which it learns from
+//! features arriving north to south. Callers such as
+//! `COPY ... (FORMAT pmtiles)` hand features over in arbitrary order, so
+//! [`ExternalFeatureExport`] performs an external sort first:
 //!
 //! 1. [`push`](ExternalFeatureExport::push) buffers features until the
 //!    in-memory estimate exceeds the budget, then sorts the buffer by cell
