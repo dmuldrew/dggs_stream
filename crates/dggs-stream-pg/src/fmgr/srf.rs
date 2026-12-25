@@ -7,10 +7,11 @@ use std::ptr;
 use dggs_stream_core::aggregator::output_policy::OutputPolicy;
 use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::scalar_ops::parse_bbox_str;
+use dggs_stream_core::transfer::TransferMode;
 
 use crate::{
     pg_func_call_info, Datum, NodataPolicy, PgCategoricalRow, PgCategoricalSrf, PgContinuousRow,
-    PgContinuousSrf, Pg_finfo_record, PG_FINFO_V1,
+    PgContinuousSrf, PgGroundAreaOptions, PgGroundAreaSrf, PgValue, Pg_finfo_record, PG_FINFO_V1,
 };
 
 use super::abi::{
@@ -29,7 +30,9 @@ use super::abi::{
 /// One output row as text values (`None` = SQL NULL) for `BuildTupleFromCStrings`.
 type RowText = Vec<Option<String>>;
 
-/// Arguments shared by both aggregate SRFs, borrowed from the call's Datums.
+/// Arguments shared by the raster SRFs, borrowed from the call's Datums. The ground-area
+/// functions take `transfer`, `valid_coverage_threshold` and `decimals` where the aggregate
+/// ones take `nodata_policy`, `emit_nodata_value` and `decimals`, with the same types.
 struct SrfArgs<'a> {
     raster_path: Option<&'a [u8]>,
     h3_res: Option<i32>,
@@ -85,16 +88,30 @@ impl SrfArgs<'_> {
             }
             policy.nodata_value = Some(value);
         }
-        if let Some(decimals) = self.decimals {
-            let max = i32::from(dggs_stream_core::aggregator::output_policy::MAX_DECIMALS);
-            if !(0..=max).contains(&decimals) {
-                return Err(format!(
-                    "decimals must be between 0 and {max}, got {decimals}"
-                ));
-            }
-            policy.decimals = Some(decimals as u8);
-        }
+        policy.decimals = self.decimals()?;
         Ok(policy)
+    }
+
+    fn decimals(&self) -> Result<Option<u8>, String> {
+        let max = i32::from(dggs_stream_core::aggregator::output_policy::MAX_DECIMALS);
+        match self.decimals {
+            None => Ok(None),
+            Some(decimals) if (0..=max).contains(&decimals) => Ok(Some(decimals as u8)),
+            Some(decimals) => Err(format!(
+                "decimals must be between 0 and {max}, got {decimals}"
+            )),
+        }
+    }
+
+    /// Argument 5 of a ground-area function; NULL is `auto`.
+    fn transfer(&self) -> Result<TransferMode, String> {
+        let name = self.nodata_policy.map(String::from_utf8_lossy);
+        TransferMode::from_options(name.as_deref(), None, None, None).map_err(|e| e.to_string())
+    }
+
+    /// Argument 6 of a ground-area function.
+    fn valid_coverage_threshold(&self) -> Option<f64> {
+        self.emit_nodata_value
     }
 
     /// The arguments of an H3 scan.
@@ -489,6 +506,109 @@ grid_srf_v1!(
     pg_healpix_raster_categorical_aggregate,
     |args| open_categorical_for(GridKind::Healpix, args),
     next_categorical
+);
+
+fn open_ground_area(
+    grid: GridKind,
+    categorical: bool,
+    args: &SrfArgs<'_>,
+) -> Result<PgGroundAreaSrf, String> {
+    let (path, res, source_crs, nodata, bbox) = args.parse_for(grid)?;
+    let options = PgGroundAreaOptions {
+        source_crs,
+        nodata,
+        bbox,
+        transfer: args.transfer()?,
+        valid_coverage_threshold: args.valid_coverage_threshold(),
+        decimals: args.decimals()?,
+    };
+    PgGroundAreaSrf::open(grid, categorical, &path, res, options).map_err(|e| e.to_string())
+}
+
+fn next_ground_area(srf: &mut PgGroundAreaSrf) -> Result<Option<RowText>, String> {
+    let text = |value| {
+        Some(match value {
+            PgValue::Int(v) => v.to_string(),
+            PgValue::Float(v) => float_text(v),
+            PgValue::Text(v) => v,
+            PgValue::Bytes(v) => bytea_text(&v),
+        })
+    };
+    srf.next_row()
+        .map(|row| row.map(|values| values.into_iter().map(text).collect()))
+        .map_err(|e| e.to_string())
+}
+
+grid_srf_v1!(
+    /// `h3_raster_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_h3_raster_ground_area,
+    pg_h3_raster_ground_area,
+    |args| open_ground_area(GridKind::H3, false, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `h3_raster_categorical_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_h3_raster_categorical_ground_area,
+    pg_h3_raster_categorical_ground_area,
+    |args| open_ground_area(GridKind::H3, true, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `a5_raster_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_a5_raster_ground_area,
+    pg_a5_raster_ground_area,
+    |args| open_ground_area(GridKind::A5, false, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `a5_raster_categorical_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_a5_raster_categorical_ground_area,
+    pg_a5_raster_categorical_ground_area,
+    |args| open_ground_area(GridKind::A5, true, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `s2_raster_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_s2_raster_ground_area,
+    pg_s2_raster_ground_area,
+    |args| open_ground_area(GridKind::S2, false, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `s2_raster_categorical_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_s2_raster_categorical_ground_area,
+    pg_s2_raster_categorical_ground_area,
+    |args| open_ground_area(GridKind::S2, true, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `healpix_raster_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_healpix_raster_ground_area,
+    pg_healpix_raster_ground_area,
+    |args| open_ground_area(GridKind::Healpix, false, args),
+    next_ground_area
+);
+
+grid_srf_v1!(
+    /// `healpix_raster_categorical_ground_area(text, int4, text, float8, text, text, float8, int4) ->
+    /// SETOF record`
+    pg_finfo_pg_healpix_raster_categorical_ground_area,
+    pg_healpix_raster_categorical_ground_area,
+    |args| open_ground_area(GridKind::Healpix, true, args),
+    next_ground_area
 );
 
 #[cfg(test)]

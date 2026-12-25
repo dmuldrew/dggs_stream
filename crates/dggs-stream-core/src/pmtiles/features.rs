@@ -557,6 +557,12 @@ pub(crate) fn indexed_metadata(
 ) -> serde_json::Value {
     let mut extras = serde_json::Map::new();
     extras.insert("grid".into(), json!(grid.as_str()));
+    let columns = fields.as_object().into_iter().flat_map(|f| f.keys());
+    if let Some(ground_area) =
+        crate::columnar::ground_area::ground_area_metadata(columns.map(String::as_str))
+    {
+        extras.insert(crate::pmtiles::GROUND_AREA.into(), ground_area);
+    }
     if capped_cells > 0 {
         extras.insert(
             crate::pmtiles::CELLS_OVER_TILE_CAP.into(),

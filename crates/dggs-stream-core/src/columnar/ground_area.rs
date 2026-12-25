@@ -1,6 +1,8 @@
 //! Projected ground-area batches shared by SQL and CLI streams.
 use super::partitioned::partitioned_output_schema;
-use super::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
+use super::{
+    optional_f64_column, ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
+};
 use crate::aggregator::area_categorical::CategoricalAreaAccumulator;
 use crate::aggregator::multi_horizon::area_categorical::{
     scan_ground_area_categorical, GroundAreaCategoricalKernel, GroundAreaCategoricalRecord,
@@ -9,7 +11,7 @@ use crate::aggregator::multi_horizon::area_continuous::{
     scan_ground_area, GroundAreaKernel, GroundAreaRecord,
 };
 use crate::aggregator::multi_horizon::{
-    encode_partial_state, MultiHorizonStreamer, MultiResolutionConfig,
+    encode_partial_state, MultiHorizonStreamer, MultiResolutionConfig, QuantilePlan, QuantileTarget,
 };
 use crate::aggregator::output_policy::OutputPolicy;
 use crate::encoding::{cell_index_to_wkb, WKB_BUF_LEN};
@@ -35,6 +37,54 @@ pub fn ground_area_schema(grid: GridKind, with_wkb: bool) -> ColumnSchema {
         fields.push(ColumnField::new("wkb", ArrowDataType::Binary, true));
     }
     ColumnSchema::new(fields)
+}
+
+/// Index of the first quantile column in [`ground_area_schema_with_quantiles`].
+pub const GROUND_AREA_QUANTILE_OFFSET: usize = 8;
+
+/// [`ground_area_schema`] with WKB (index 7), followed by one nullable, area-weighted
+/// column per quantile target from index [`GROUND_AREA_QUANTILE_OFFSET`].
+pub fn ground_area_schema_with_quantiles(
+    grid: GridKind,
+    quantiles: &[QuantileTarget],
+) -> ColumnSchema {
+    let mut fields = ground_area_schema(grid, true).fields;
+    debug_assert_eq!(fields.len(), GROUND_AREA_QUANTILE_OFFSET);
+    fields.extend(
+        quantiles
+            .iter()
+            .map(|q| ColumnField::new(q.column_name(), ArrowDataType::Float64, true)),
+    );
+    ColumnSchema::new(fields)
+}
+
+/// Description of the ground-area columns among `columns`, for the metadata of files that
+/// hold a scan's rows: the weighting and each area column's unit. `None` without a
+/// `retained_area_m2` column, which every ground-area scan has.
+///
+/// ```json
+/// {"weighting": "ground_area", "units": {"retained_area_m2": "m2", "area_weighted_sum": "value*m2"}}
+/// ```
+pub fn ground_area_metadata<'a>(
+    columns: impl IntoIterator<Item = &'a str>,
+) -> Option<serde_json::Value> {
+    let mut units = serde_json::Map::new();
+    for column in columns {
+        let unit = match column {
+            "retained_area_m2" | "majority_area_m2" | "class_areas_m2" => "m2",
+            "area_weighted_sum" => "value*m2",
+            _ => continue,
+        };
+        units.insert(column.into(), unit.into());
+    }
+    units
+        .contains_key("retained_area_m2")
+        .then(|| serde_json::json!({ "weighting": "ground_area", "units": units }))
+}
+
+/// Whether `projection` selects a quantile column of [`ground_area_schema_with_quantiles`].
+fn projects_quantiles(projection: &[usize]) -> bool {
+    projection.iter().any(|&c| c >= GROUND_AREA_QUANTILE_OFFSET)
 }
 
 /// Cell identifiers, pixel count, retained area and the majority and per-class areas of
@@ -175,6 +225,7 @@ pub struct GroundAreaBatchReader {
     projection: Vec<usize>,
     schema: Arc<ColumnSchema>,
     policy: OutputPolicy,
+    quantiles: Vec<QuantileTarget>,
     profile: Option<Arc<RunProfile>>,
     first_resolution: Option<u8>,
     remaining: usize,
@@ -185,8 +236,9 @@ impl GroundAreaBatchReader {
     /// Start a ground-area scan of `reader` (see [`scan_ground_area`] for the
     /// supported rasters and options).
     ///
-    /// `projection` lists indices into [`ground_area_schema`]`(config.grid, true)`
-    /// in output order; index 7 is WKB. An empty projection yields batches with no
+    /// `projection` lists indices into
+    /// [`ground_area_schema_with_quantiles`]`(config.grid, &config.quantiles)` in output
+    /// order; index 7 is WKB and later ones are quantiles. An empty projection yields batches with no
     /// columns that still report `num_rows`, for row counts. Each batch holds at
     /// most `batch_size` rows, and at most `limit` rows are returned in total.
     ///
@@ -211,7 +263,7 @@ impl GroundAreaBatchReader {
         }
         Self::open_with(
             false,
-            || {
+            |config| {
                 Ok(GroundAreaScan::Center(Box::new(scan_ground_area(
                     reader, config,
                 )?)))
@@ -243,7 +295,7 @@ impl GroundAreaBatchReader {
         }
         Self::open_with(
             true,
-            || {
+            |config| {
                 Ok(GroundAreaScan::CategoricalCenter(Box::new(
                     scan_ground_area_categorical(reader, config)?,
                 )))
@@ -290,7 +342,7 @@ impl GroundAreaBatchReader {
     ) -> Result<Self> {
         Self::open_with(
             categorical,
-            || {
+            |config| {
                 let resolved = if categorical {
                     config
                         .transfer
@@ -363,7 +415,7 @@ impl GroundAreaBatchReader {
 
     fn open_with(
         categorical: bool,
-        open_scan: impl FnOnce() -> Result<GroundAreaScan>,
+        open_scan: impl FnOnce(&MultiResolutionConfig) -> Result<GroundAreaScan>,
         config: &MultiResolutionConfig,
         projection: Vec<usize>,
         batch_size: usize,
@@ -373,7 +425,7 @@ impl GroundAreaBatchReader {
         let full = if categorical {
             categorical_ground_area_schema(config.grid, true)
         } else {
-            ground_area_schema(config.grid, true)
+            ground_area_schema_with_quantiles(config.grid, &config.quantiles)
         };
         let schema = if partitioned {
             if limit.is_some() {
@@ -387,8 +439,25 @@ impl GroundAreaBatchReader {
         } else {
             full.project(&projection)?
         };
+        // A sketch per cell is costly; keep one only for a projected quantile, or in the
+        // partial states of a partition, whose merge may ask for quantiles.
+        let without_sketches;
+        let scan_config = if !partitioned
+            && !categorical
+            && config.track_quantiles()
+            && !projects_quantiles(&projection)
+        {
+            without_sketches = MultiResolutionConfig {
+                quantiles: Vec::new(),
+                ..config.clone()
+            };
+            &without_sketches
+        } else {
+            config
+        };
         Ok(Self {
-            scan: open_scan()?,
+            scan: open_scan(scan_config)?,
+            quantiles: config.quantiles.clone(),
             grid: config.grid,
             schema: Arc::new(schema),
             projection,
@@ -429,11 +498,14 @@ impl GroundAreaBatchReader {
 pub(crate) fn ground_area_rows_columns(
     grid: GridKind,
     policy: &OutputPolicy,
+    quantiles: &[QuantileTarget],
     projection: &[usize],
     rows: &GroundAreaRows,
 ) -> Vec<ColumnArray> {
     match rows {
-        GroundAreaRows::Continuous(rows) => ground_area_columns(grid, policy, projection, rows),
+        GroundAreaRows::Continuous(rows) => {
+            ground_area_columns(grid, policy, quantiles, projection, rows)
+        }
         GroundAreaRows::Categorical(rows) => {
             categorical_ground_area_columns(grid, policy, projection, rows)
         }
@@ -550,18 +622,40 @@ pub(crate) fn categorical_ground_area_columns(
         .collect()
 }
 
-/// Columns of `rows` for indices `projection` into [`ground_area_schema`]`(grid, true)`.
+/// Columns of `rows` for indices `projection` into
+/// [`ground_area_schema_with_quantiles`]`(grid, quantiles)`.
 pub(crate) fn ground_area_columns(
     grid: GridKind,
     policy: &OutputPolicy,
+    quantiles: &[QuantileTarget],
     projection: &[usize],
     rows: &[GroundAreaRecord],
 ) -> Vec<ColumnArray> {
     let keys: Vec<_> = rows.iter().map(|r| (r.resolution, r.cell_id)).collect();
+    let quantile_values = projects_quantiles(projection).then(|| {
+        let plan = QuantilePlan::new(quantiles);
+        let mut row = Vec::with_capacity(plan.len());
+        let mut columns = vec![Vec::with_capacity(rows.len()); plan.len()];
+        for r in rows {
+            plan.evaluate_into(r.accumulator.area_stats(), &mut row);
+            for (column, &value) in columns.iter_mut().zip(&row) {
+                column.push(policy.derived(r.accumulator.pixel_count(), value));
+            }
+        }
+        columns
+    });
     projection
         .iter()
         .map(|&col| match ground_area_key_column(grid, col, 7, &keys) {
             Some(column) => column,
+            None if col >= GROUND_AREA_QUANTILE_OFFSET => optional_f64_column(
+                quantile_values
+                    .as_ref()
+                    .expect("a projected quantile was evaluated")
+                    [col - GROUND_AREA_QUANTILE_OFFSET]
+                    .iter()
+                    .copied(),
+            ),
             None => ColumnArray::Float64 {
                 values: rows
                     .iter()
@@ -603,8 +697,13 @@ impl Iterator for GroundAreaBatchReader {
         };
         self.remaining -= rows.len();
         let build = || {
-            let mut columns =
-                ground_area_rows_columns(self.grid, &self.policy, &self.projection, &rows);
+            let mut columns = ground_area_rows_columns(
+                self.grid,
+                &self.policy,
+                &self.quantiles,
+                &self.projection,
+                &rows,
+            );
             if self.partitioned {
                 // Final rows come first, then the partial rows with their states.
                 let finals = rows.len() - states.len();

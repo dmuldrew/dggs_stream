@@ -349,11 +349,17 @@ impl TiledNativeWindow {
 }
 
 enum WindowStorage {
-    DenseF64(Vec<f64>),
+    /// Band-major planes of columns `first_col..first_col + cols` of the window's rows.
+    DenseF64 {
+        first_col: u32,
+        cols: u32,
+        values: Vec<f64>,
+    },
     TiledNative(TiledNativeWindow),
 }
 
-/// Selected bands’ values over a contiguous range of rows and the raster's full width.
+/// Selected bands’ values over a contiguous range of rows. Columns are the raster's; those
+/// outside the ones loaded read as missing.
 /// Exposed pixels behave as `f64` where NoData and non-finite samples yield `None`.
 pub struct RowWindow {
     width: u32,
@@ -388,7 +394,11 @@ impl RowWindow {
             raster_height,
             first_row,
             rows,
-            storage: WindowStorage::DenseF64(values),
+            storage: WindowStorage::DenseF64 {
+                first_col: 0,
+                cols: width,
+                values,
+            },
         }
     }
 
@@ -406,7 +416,7 @@ impl RowWindow {
     /// chunks its cache holds).
     pub(super) fn dense_bytes(&self) -> usize {
         match &self.storage {
-            WindowStorage::DenseF64(values) => values.capacity() * size_of::<f64>(),
+            WindowStorage::DenseF64 { values, .. } => values.capacity() * size_of::<f64>(),
             WindowStorage::TiledNative(_) => 0,
         }
     }
@@ -424,7 +434,7 @@ impl RowWindow {
             return false;
         }
         match &self.storage {
-            WindowStorage::DenseF64(_) => true,
+            WindowStorage::DenseF64 { .. } => true,
             WindowStorage::TiledNative(native) => {
                 if native.chunk_rows == 0
                     || native.chunk_cols == 0
@@ -546,8 +556,16 @@ impl RowWindow {
             return None;
         }
         match &self.storage {
-            WindowStorage::DenseF64(values) => {
-                let value = values[r as usize * self.width as usize + col as usize];
+            WindowStorage::DenseF64 {
+                first_col,
+                cols,
+                values,
+            } => {
+                let col = col - i64::from(*first_col);
+                if !(0..i64::from(*cols)).contains(&col) {
+                    return None;
+                }
+                let value = values[r as usize * *cols as usize + col as usize];
                 (!value.is_nan()).then_some(value)
             }
             WindowStorage::TiledNative(native) => native.pixel_value(col as u32, row as u32),
@@ -611,19 +629,25 @@ impl RowWindow {
         let rows = rows.start.min(height)..rows.end.min(height);
         let cols = cols.start.min(width)..cols.end.min(width);
         let layout = tile.reader.chunk_layout;
-        let plane_len = rows.len() * width as usize;
         if rows.is_empty() || cols.is_empty() || width == 0 {
-            let values = vec![f64::NAN; plane_len * bands.len()];
             return Ok(Self {
                 width,
                 raster_height: height,
                 first_row: rows.start,
                 rows: rows.len() as u32,
-                storage: WindowStorage::DenseF64(values),
+                storage: WindowStorage::DenseF64 {
+                    first_col: cols.start,
+                    cols: 0,
+                    values: Vec::new(),
+                },
             });
         }
         let chunk_rows = rows.start / layout.chunk_height..=(rows.end - 1) / layout.chunk_height;
         let chunk_cols = cols.start / layout.chunk_width..cols.end.div_ceil(layout.chunk_width);
+        // A widened window holds the columns of its chunks, not of the whole raster.
+        let held = chunk_cols.start * layout.chunk_width
+            ..chunk_cols.end.saturating_mul(layout.chunk_width).min(width);
+        let plane_len = rows.len() * held.len();
         cache.retain_chunk_window(&layout, width, &chunk_rows, &chunk_cols, gap, prefetcher);
         let nodata = tile.reader.nodata_marker(selection.nodata);
         let spp = usize::from(meta.samples_per_pixel.max(1));
@@ -729,7 +753,7 @@ impl RowWindow {
                                     &planes,
                                     *cbounds,
                                     &rows,
-                                    width,
+                                    &held,
                                     plane_len,
                                     &mut values,
                                 );
@@ -743,7 +767,7 @@ impl RowWindow {
                                 planes,
                                 *cbounds,
                                 &rows,
-                                width,
+                                &held,
                                 plane_len,
                                 &mut values,
                             );
@@ -853,7 +877,7 @@ impl RowWindow {
                     if let Some(pf) = prefetcher {
                         pf.recycle(data);
                     }
-                    copy_dense_to_window(&out, bounds, &rows, width, plane_len, &mut values);
+                    copy_dense_to_window(&out, bounds, &rows, &held, plane_len, &mut values);
                     cache.chunks.insert(
                         index,
                         CachedChunk::DenseF64 {
@@ -877,7 +901,11 @@ impl RowWindow {
                 nodata,
                 scaling: layouts[0].1,
             }),
-            None => WindowStorage::DenseF64(values),
+            None => WindowStorage::DenseF64 {
+                first_col: held.start,
+                cols: held.len() as u32,
+                values,
+            },
         };
         Ok(Self {
             width,
@@ -888,11 +916,12 @@ impl RowWindow {
         })
     }
 
-    /// Band-major planes with invalid samples already mapped to NaN.
+    /// Band-major planes with invalid samples already mapped to NaN, each row `width`
+    /// values long; `None` for a window that holds only some of the raster's columns.
     pub(super) fn dense_planes(&self) -> Option<&[f64]> {
         match &self.storage {
-            WindowStorage::DenseF64(values) => Some(values),
-            WindowStorage::TiledNative(_) => None,
+            WindowStorage::DenseF64 { cols, values, .. } if *cols == self.width => Some(values),
+            _ => None,
         }
     }
 
@@ -900,10 +929,14 @@ impl RowWindow {
     #[inline]
     pub(super) fn band_value_at(&self, slot: usize, row_off: usize, col: usize) -> Option<f64> {
         match &self.storage {
-            WindowStorage::DenseF64(values) => {
-                let value = values[slot * self.rows as usize * self.width as usize
-                    + row_off * self.width as usize
-                    + col];
+            WindowStorage::DenseF64 {
+                first_col,
+                cols,
+                values,
+            } => {
+                let cols = *cols as usize;
+                let col = col.checked_sub(*first_col as usize).filter(|&c| c < cols)?;
+                let value = values[(slot * self.rows as usize + row_off) * cols + col];
                 value.is_finite().then_some(value)
             }
             WindowStorage::TiledNative(native) => {
@@ -980,11 +1013,19 @@ impl RowWindow {
             return 0;
         }
         match &self.storage {
-            WindowStorage::DenseF64(values) => {
-                let base = slot * self.rows as usize * self.width as usize
-                    + row_off * self.width as usize
-                    + col_start;
-                acc.add_band_unit_slice(slot, &values[base..base + (col_end - col_start)])
+            WindowStorage::DenseF64 {
+                first_col,
+                cols,
+                values,
+            } => {
+                let (first, cols) = (*first_col as usize, *cols as usize);
+                let start = col_start.max(first);
+                let end = col_end.min(first + cols);
+                if start >= end {
+                    return 0;
+                }
+                let row = (slot * self.rows as usize + row_off) * cols;
+                acc.add_band_unit_slice(slot, &values[row + start - first..row + end - first])
             }
             WindowStorage::TiledNative(native) => {
                 debug_assert_eq!(slot, 0);
@@ -1038,7 +1079,7 @@ fn copy_dense_to_window(
     planes: &[f64],
     bounds: RasterChunk,
     rows: &Range<u32>,
-    width: u32,
+    cols: &Range<u32>,
     plane_len: usize,
     values: &mut [f64],
 ) {
@@ -1055,7 +1096,8 @@ fn copy_dense_to_window(
     {
         for row in top..bottom {
             let src = (row - bounds.row_offset) as usize * copy_w;
-            let dst = (row - rows.start) as usize * width as usize + bounds.col_offset as usize;
+            let dst = (row - rows.start) as usize * cols.len()
+                + (bounds.col_offset - cols.start) as usize;
             dst_plane[dst..dst + copy_w].copy_from_slice(&src_plane[src..src + copy_w]);
         }
     }

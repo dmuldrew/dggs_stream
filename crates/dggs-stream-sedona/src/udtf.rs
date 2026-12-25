@@ -22,6 +22,11 @@
 //! `'histogram=e0,e1,...'` (with `'histogram_weight=count|area'` and
 //! `'histogram_normalize=none|fraction|density'`): their `histogram` column is then a
 //! list of structs (`class, weight` or `lower, upper, weight`) instead of JSON text.
+//! `'ground_area=true'` weighs each pixel by its ground area: the continuous functions then
+//! return `pixel_count`, `retained_area_m2`, `area_weighted_sum` and `area_weighted_mean`,
+//! and the categorical ones `pixel_count`, `retained_area_m2`, `majority_class`,
+//! `majority_area_m2`, `majority_fraction`, `unique_classes` and `class_areas_m2`. It needs
+//! one single-band raster with a known CRS.
 //! A string argument holding a partition spec (a JSON
 //! object from `h3_raster_plan_partitions`) scans only that partition, adding a
 //! `partial_state` column (see [`crate::merge`]). Use [`RasterTable`] with a configured
@@ -118,6 +123,12 @@ fn continuous_table(
             .with_valid_coverage_threshold(threshold)
             .map_err(to_df_error)?;
     }
+    if args.ground_area {
+        if args.bands.is_some() {
+            return plan_err!("{name}: ground_area cannot be combined with bands");
+        }
+        provider = provider.with_ground_area(true);
+    }
     if let Some(selector) = &args.bands {
         if args.partition.is_some() || matches!(args.transfer, TransferMode::Interpolate(_)) {
             return plan_err!("{name}: bands requires unpartitioned center assignment or overlay");
@@ -153,6 +164,12 @@ fn categorical_table(
     .with_transfer(args.transfer);
     if let Some(partition) = args.partition {
         provider = provider.with_partition(partition);
+    }
+    if args.ground_area {
+        if args.histogram.is_some() {
+            return plan_err!("{name}: ground_area cannot be combined with histogram");
+        }
+        provider = provider.with_ground_area(true);
     }
     // An area histogram switches the transfer to overlay, which the threshold requires.
     if let Some(histogram) = args.histogram {
@@ -236,6 +253,7 @@ struct Args {
     partition: Option<ScanPartition>,
     output: OutputPolicy,
     transfer: TransferMode,
+    ground_area: bool,
     histogram: Option<dggs_stream_core::histogram::HistogramSpec>,
 }
 
@@ -263,7 +281,8 @@ fn output_option(text: &str) -> Option<(&str, &str)> {
 }
 
 /// `Some((key, value))` if `text` is `key=value` for one of the transfer options
-/// (`transfer`, `interpolation`, `overlay_weighted`, `mass_preserve`).
+/// (`transfer`, `interpolation`, `overlay_weighted`, `mass_preserve`,
+/// `valid_coverage_threshold`, `ground_area`).
 fn transfer_option(text: &str) -> Option<(&str, &str)> {
     let (key, value) = text.split_once('=')?;
     let key = key.trim();
@@ -273,6 +292,7 @@ fn transfer_option(text: &str) -> Option<(&str, &str)> {
         "overlay_weighted",
         "mass_preserve",
         "valid_coverage_threshold",
+        "ground_area",
     ]
     .contains(&key)
     .then_some((key, value.trim()))
@@ -333,6 +353,7 @@ fn parse_args(name: &str, default_grid: GridKind, exprs: &[Expr]) -> Result<Args
         partition: None,
         output: OutputPolicy::default(),
         transfer: TransferMode::Auto,
+        ground_area: false,
         histogram: None,
         bands: None,
         valid_coverage_threshold: None,
@@ -370,6 +391,7 @@ fn parse_args(name: &str, default_grid: GridKind, exprs: &[Expr]) -> Result<Args
                     match key {
                         "transfer" => transfer = Some(value.to_string()),
                         "interpolation" => interpolation = Some(value.to_string()),
+                        "ground_area" => args.ground_area = flag()?,
                         "overlay_weighted" => overlay_weighted = Some(flag()?),
                         "valid_coverage_threshold" => {
                             args.valid_coverage_threshold = Some(value.parse().map_err(|_| {

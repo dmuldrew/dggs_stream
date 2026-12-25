@@ -7,7 +7,9 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiResolutionConfig, QuantileTarget, ScanPartition, SpectralFormula,
 };
 use dggs_stream_core::aggregator::{CategoryRemapper, NodataPolicy, OutputPolicy, SamplingPattern};
-use dggs_stream_core::columnar::ground_area::{categorical_ground_area_schema, ground_area_schema};
+use dggs_stream_core::columnar::ground_area::{
+    categorical_ground_area_schema, ground_area_schema_with_quantiles,
+};
 use dggs_stream_core::columnar::multiband::wide_schema;
 use dggs_stream_core::columnar::{CategoricalFormat, ColumnSchema, PARTIAL_STATE_COLUMN};
 use dggs_stream_core::error::{DggsStreamError, Result};
@@ -116,7 +118,7 @@ impl PyScanConfig {
             return if self.categorical {
                 categorical_ground_area_schema(grid, true)
             } else {
-                ground_area_schema(grid, true)
+                ground_area_schema_with_quantiles(grid, &self.quantiles)
             };
         }
         if let Some(bands) = &self.bands {
@@ -145,17 +147,17 @@ impl PyScanConfig {
                 && (cfg.format != CategoricalFormat::Wide || cfg.histogram.is_some()))
                 || cfg.bands.is_some()
                 || cfg.band != 1
-                || !cfg.quantiles.is_empty()
                 || cfg.spectral_formula.is_some()
                 || !matches!(
                     cfg.transfer,
                     TransferMode::AssignCenters | TransferMode::OVERLAY | TransferMode::Auto
                 )
-                || cfg.sampling != SamplingPattern::center()
+                || (cfg.transfer == TransferMode::OVERLAY
+                    && cfg.sampling != SamplingPattern::center())
                 || cfg.output.nodata != NodataPolicy::Omit)
         {
             return Err(DggsStreamError::InvalidParameter(
-                "ground_area requires a single-band center scan or weighted overlay with omitted NoData and no bands, formulas, quantiles, histograms, long categorical format or mass normalization".into(),
+                "ground_area requires a single-band center scan or weighted overlay with omitted NoData and no bands, formulas, histograms, long categorical format or mass normalization; sampling patterns apply to center scans".into(),
             ));
         }
         if cfg.ground_area

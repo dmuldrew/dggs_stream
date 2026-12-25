@@ -159,9 +159,11 @@ impl PyRasterTable {
     /// `source` is a path, glob or URL; `resolutions` one grid resolution or a list
     /// (default 8). `crs` overrides the raster's CRS, `nodata` its NoData value, `band`
     /// selects a 1-based band, and `bbox` (`[min_lon, min_lat, max_lon, max_lat]`) clips
-    /// the samples aggregated.
+    /// the samples aggregated. `ground_area=True` weighs each pixel by its ground area and
+    /// returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` and
+    /// `area_weighted_mean` instead; it needs one single-band raster with a known CRS.
     #[staticmethod]
-    #[pyo3(signature = (source, resolutions=None, *, crs=None, nodata=None, band=None, bbox=None, grid=None, nodata_policy=None, emit_nodata_value=None, decimals=None, transfer=None, interpolation=None, overlay_weighted=None, mass_preserve=None))]
+    #[pyo3(signature = (source, resolutions=None, *, crs=None, nodata=None, band=None, bbox=None, grid=None, nodata_policy=None, emit_nodata_value=None, decimals=None, transfer=None, interpolation=None, overlay_weighted=None, mass_preserve=None, ground_area=false))]
     #[allow(clippy::too_many_arguments)]
     fn continuous(
         source: &str,
@@ -178,6 +180,7 @@ impl PyRasterTable {
         interpolation: Option<&str>,
         overlay_weighted: Option<bool>,
         mass_preserve: Option<bool>,
+        ground_area: bool,
     ) -> PyResult<Self> {
         let grid = grid_of(grid)?;
         let transfer =
@@ -192,7 +195,8 @@ impl PyRasterTable {
         )
         .map_err(value_error)?
         .with_output_policy(output)
-        .with_transfer(transfer);
+        .with_transfer(transfer)
+        .with_ground_area(ground_area);
         if let Some(nodata) = nodata {
             provider = provider.with_nodata(nodata);
         }
@@ -217,9 +221,11 @@ impl PyRasterTable {
     }
 
     /// Categorical statistics (`majority_class`, `majority_fraction`, `histogram`, ...) per
-    /// cell, in wide format. Arguments as for `continuous`.
+    /// cell, in wide format. Arguments as for `continuous`; with `ground_area=True` the
+    /// columns are `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`,
+    /// `majority_fraction`, `unique_classes` and `class_areas_m2`.
     #[staticmethod]
-    #[pyo3(signature = (source, resolutions=None, *, crs=None, nodata=None, bbox=None, grid=None, nodata_policy=None, emit_nodata_value=None, decimals=None, transfer=None, interpolation=None, overlay_weighted=None, mass_preserve=None))]
+    #[pyo3(signature = (source, resolutions=None, *, crs=None, nodata=None, bbox=None, grid=None, nodata_policy=None, emit_nodata_value=None, decimals=None, transfer=None, interpolation=None, overlay_weighted=None, mass_preserve=None, ground_area=false))]
     #[allow(clippy::too_many_arguments)]
     fn categorical(
         source: &str,
@@ -235,6 +241,7 @@ impl PyRasterTable {
         interpolation: Option<&str>,
         overlay_weighted: Option<bool>,
         mass_preserve: Option<bool>,
+        ground_area: bool,
     ) -> PyResult<Self> {
         let grid = grid_of(grid)?;
         let transfer =
@@ -249,7 +256,8 @@ impl PyRasterTable {
         )
         .map_err(value_error)?
         .with_output_policy(output)
-        .with_transfer(transfer);
+        .with_transfer(transfer)
+        .with_ground_area(ground_area);
         if let Some(nodata) = nodata {
             provider = provider.with_nodata(nodata);
         }

@@ -308,3 +308,131 @@ fn srfs_take_nodata_policy_and_decimals() {
         }
     }
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads a memory-mapped raster, which Miri cannot follow"
+)]
+fn ground_area_srfs_match_the_rust_iterator() {
+    use dggs_stream_core::transfer::TransferMode;
+    use dggs_stream_pg::fmgr as entry;
+    use dggs_stream_pg::{NullableDatum, PgGroundAreaOptions, PgGroundAreaSrf, PgValue};
+    let (_tmp, path) = TestGeoTiffBuilder::new(48, 48)
+        .pixel_size(0.001)
+        .create_tempfile(|c, r| ((c / 4 + r / 4) % 5 + 1) as u8);
+    let float = |v: f64| super::val(v.to_bits() as dggs_stream_pg::Datum);
+    let entry_points: [(GridKind, V1, V1); 4] = [
+        (
+            GridKind::H3,
+            entry::pg_h3_raster_ground_area,
+            entry::pg_h3_raster_categorical_ground_area,
+        ),
+        (
+            GridKind::A5,
+            entry::pg_a5_raster_ground_area,
+            entry::pg_a5_raster_categorical_ground_area,
+        ),
+        (
+            GridKind::S2,
+            entry::pg_s2_raster_ground_area,
+            entry::pg_s2_raster_categorical_ground_area,
+        ),
+        (
+            GridKind::Healpix,
+            entry::pg_healpix_raster_ground_area,
+            entry::pg_healpix_raster_categorical_ground_area,
+        ),
+    ];
+    for (grid, continuous, categorical) in entry_points {
+        let res = res_of(grid);
+        for (function, natts, classes) in [(continuous, 8, false), (categorical, 11, true)] {
+            let cases: [([NullableDatum; 3], PgGroundAreaOptions); 2] = [
+                (
+                    [super::NULL, super::NULL, super::NULL],
+                    PgGroundAreaOptions::default(),
+                ),
+                (
+                    [varlena(b"overlay"), float(0.75), super::val(2usize)],
+                    PgGroundAreaOptions {
+                        transfer: TransferMode::OVERLAY,
+                        valid_coverage_threshold: Some(0.75),
+                        decimals: Some(2),
+                        ..Default::default()
+                    },
+                ),
+            ];
+            for (extra, options) in cases {
+                let mut args = srf_args(&path, Some(i32::from(res)), None, None, None);
+                args.extend(extra);
+                // Floats to 12 digits; the class areas are rounded by `decimals`.
+                let digits = |row: &[Option<String>], floats: &[usize]| -> Vec<String> {
+                    row.iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let v = v.clone().expect("no ground-area column is NULL");
+                            if floats.contains(&i) {
+                                f(v.parse().unwrap())
+                            } else {
+                                v
+                            }
+                        })
+                        .collect()
+                };
+                let floats: &[usize] = if classes {
+                    &[3, 4, 6, 7]
+                } else {
+                    &[3, 4, 5, 6]
+                };
+                let mut got: Vec<_> = run_srf(function, natts, &args, None)
+                    .iter()
+                    .map(|r| digits(r, floats))
+                    .collect();
+                got.sort();
+                let mut want: Vec<_> = PgGroundAreaSrf::open(
+                    grid,
+                    classes,
+                    path.to_str().unwrap(),
+                    vec![res],
+                    options,
+                )
+                .unwrap()
+                .map(|row| {
+                    let row: Vec<_> = row
+                        .unwrap()
+                        .into_iter()
+                        .map(|v| {
+                            Some(match v {
+                                PgValue::Int(v) => v.to_string(),
+                                PgValue::Float(v) => v.to_string(),
+                                PgValue::Text(v) => v,
+                                PgValue::Bytes(v) => {
+                                    let hex: String =
+                                        v.iter().map(|b| format!("{b:02x}")).collect();
+                                    format!("\\x{hex}")
+                                }
+                            })
+                        })
+                        .collect();
+                    digits(&row, floats)
+                })
+                .collect();
+                want.sort();
+                assert!(got.len() > 2, "{grid}");
+                if !classes || extra[2].isnull {
+                    // Unrounded class areas may differ in the last digit between runs.
+                    let trim = |rows: &mut Vec<Vec<String>>| {
+                        if classes {
+                            rows.iter_mut().for_each(|r| {
+                                r.remove(9);
+                            });
+                        }
+                    };
+                    trim(&mut got);
+                    trim(&mut want);
+                }
+                assert_eq!(got, want, "{grid}");
+            }
+        }
+    }
+}

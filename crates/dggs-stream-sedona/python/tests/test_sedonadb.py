@@ -402,3 +402,22 @@ def test_auto_resolution(raster, grid):
     assert res in (fine, coarse)
     with pytest.raises(ValueError, match="auto"):
         RasterTable.continuous(raster, "auto+x", grid=grid)
+
+
+def test_ground_area_weighs_pixels_by_their_area(raster):
+    sd = sedonadb.connect()
+    for transfer in ("assign_centers", "overlay"):
+        table = RasterTable.continuous(raster, 6, transfer=transfer, ground_area=True)
+        sd.create_data_frame(table).to_view("cells", overwrite=True)
+        row = sd.sql(
+            "SELECT sum(retained_area_m2) AS area, sum(pixel_count) AS pixels, "
+            "max(area_weighted_mean) AS top FROM cells"
+        ).to_pandas().iloc[0]
+        # The 0.2 degree square's area from GeographicLib, with its parallels densified.
+        assert row["area"] == pytest.approx(391526793.7, rel=1e-6)
+        assert row["pixels"] == pytest.approx(200 * 200, rel=1e-6)
+        assert row["top"] <= 199.0
+    classes = RasterTable.categorical(raster, 6, ground_area=True)
+    sd.create_data_frame(classes).to_view("classes")
+    area = sd.sql("SELECT sum(retained_area_m2) AS area FROM classes").to_pandas()["area"][0]
+    assert area == pytest.approx(391526793.7, rel=1e-6)
