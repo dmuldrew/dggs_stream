@@ -2,6 +2,7 @@
 //! tile grouping spill, so neither retains a whole dataset in memory. Overview
 //! zooms are disjoint from detail zooms and are written exactly once per tile.
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 use super::{
     mvt::{FeatureProperties, MercatorPoint, MvtLayer, PropertyFilter},
@@ -18,9 +19,9 @@ use crate::aggregator::multi_horizon::{
 use crate::grid::GridKind;
 
 // Each phase holds a bounded map plus merge readers and one accumulator/tile.
-const BUFFER_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
-struct BufferedMerge<A: SpillAccumulator> {
+pub(super) struct BufferedMerge<A: SpillAccumulator> {
     map: ShardedResolutionMap<A>,
     runs: SpillRuns<A>,
     budget: usize,
@@ -28,11 +29,16 @@ struct BufferedMerge<A: SpillAccumulator> {
 
 impl<A: SpillAccumulator> BufferedMerge<A> {
     fn new(budget: usize) -> Self {
+        Self::new_in(budget, None)
+    }
+
+    /// Spill to `directory` (the system temp directory when `None`).
+    pub(super) fn new_in(budget: usize, directory: Option<&Path>) -> Self {
         let mut map = ShardedResolutionMap::new();
         map.set_eviction_enabled(false);
         Self {
             map,
-            runs: SpillRuns::new(usize::MAX, None),
+            runs: SpillRuns::new(usize::MAX, directory),
             budget,
         }
     }
@@ -42,7 +48,7 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         self.spill_if_full()
     }
 
-    fn push_owned(&mut self, key: u64, value: A) -> io::Result<()> {
+    pub(super) fn push_owned(&mut self, key: u64, value: A) -> io::Result<()> {
         self.map.merge_owned_without_eviction(key, value);
         self.spill_if_full()
     }
@@ -54,7 +60,15 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         Ok(())
     }
 
-    fn finish(mut self, mut consume: impl FnMut(u64, A) -> io::Result<()>) -> io::Result<()> {
+    #[cfg(test)]
+    pub(super) fn runs_written(&self) -> u64 {
+        self.runs.runs_written
+    }
+
+    pub(super) fn finish(
+        mut self,
+        mut consume: impl FnMut(u64, A) -> io::Result<()>,
+    ) -> io::Result<()> {
         if !self.runs.has_spilled() {
             for (key, acc) in self.map.take_sorted() {
                 consume(key, acc)?;
@@ -72,7 +86,7 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
 }
 
 #[derive(Clone)]
-struct TileCells<A>(Vec<(u64, A)>);
+pub(super) struct TileCells<A>(pub(super) Vec<(u64, A)>);
 
 impl<A: SpillAccumulator> AccumulatorMerge for TileCells<A> {
     fn merge(&mut self, other: &Self) {

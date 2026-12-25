@@ -17,10 +17,12 @@ use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiContinuousRecord, MultiResolutionConfig,
     MultiScanHorizonStreamer, QuantileTarget,
 };
+use dggs_stream_core::grid::GridKind;
 use dggs_stream_core::parquet::writer::{
     run_parquet_streaming_pipeline, ContinuousRowGroupBuffer, ParquetExportConfig,
     ParquetRowGroupBuffer,
 };
+use dggs_stream_core::pmtiles::{CellFeature, ExternalFeatureExport, MvtValue, PmtilesTiler};
 use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
 use dggs_stream_core::raster::remote_prefetch::{
     coalesce_chunk_ranges, ChunkLocation, RemoteChunkPrefetchQueue, RemotePrefetchConfig,
@@ -89,6 +91,14 @@ pub fn all() -> Vec<Scenario> {
             columns: &["streams", "cells"],
             run: concurrent_streams,
             check: check_concurrent_streams,
+        },
+        Scenario {
+            name: "pmtiles_zoom_gap",
+            about: "PMTiles export of H3 resolutions 5 and 11 over 1 by 3 degrees, from a raster and from a table of cells. Resolution 5 also fills zooms 10-16, where each cell covers thousands of tiles; the export must not hold a feature for each of them (#478).",
+            variants: &["raster", "table"],
+            columns: &["tiles"],
+            run: pmtiles_zoom_gap,
+            check: check_pmtiles_zoom_gap,
         },
     ]
 }
@@ -871,4 +881,68 @@ fn check_concurrent_streams(r: &Results) -> Vec<Check> {
             5.0 * metric(r, "1", "peak_live_bytes"),
         ),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// pmtiles_zoom_gap
+// ---------------------------------------------------------------------------
+
+fn pmtiles_zoom_gap(variant: &str) -> Metrics {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let output = dir.path().join("out.pmtiles");
+    let mut m = Metrics::new();
+    if variant == "raster" {
+        let bytes = tiff_bytes::<colortype::Gray32Float, f32>(
+            (60, 20),
+            20,
+            (-110.0, 40.0, 0.05),
+            |c, r| (mix(c, r) % 1000) as f32,
+        );
+        let input = write_file(dir.path(), "in.tif", &bytes);
+        let mut config = pinned_config(5);
+        config.resolutions = vec![5, 11];
+        let probe = Probe::start();
+        PmtilesTiler::process_geotiff_to_pmtiles(&input, &output, config).expect("export");
+        probe.finish(&mut m);
+    } else {
+        let probe = Probe::start();
+        let mut export = ExternalFeatureExport::new(1 << 20, Some(dir.path()));
+        for (r, c) in (0..20).flat_map(|r| (0..60).map(move |c| (r, c))) {
+            let (lat, lon) = (39.975 - f64::from(r) * 0.05, -109.975 + f64::from(c) * 0.05);
+            for res in [5, 11] {
+                let cell = GridKind::H3.cell_at(lat, lon, res).expect("cell");
+                let value = MvtValue::Double((mix(c, r) % 1000) as f64);
+                export
+                    .push(CellFeature::new(cell, vec![("value", value)]))
+                    .expect("push");
+            }
+        }
+        export.finish(&output).expect("export");
+        probe.finish(&mut m);
+    }
+    // Addressed tiles, from the archive's header.
+    let header = std::fs::read(&output).expect("archive");
+    let tiles = u64::from_le_bytes(header[72..80].try_into().expect("8 bytes"));
+    set(&mut m, "tiles", tiles as f64);
+    m
+}
+
+fn check_pmtiles_zoom_gap(r: &Results) -> Vec<Check> {
+    ["raster", "table"]
+        .into_iter()
+        .flat_map(|variant| {
+            [
+                Check::at_least(
+                    &format!("{variant}: tiles in the archive"),
+                    metric(r, variant, "tiles"),
+                    200_000.0,
+                ),
+                Check::at_most(
+                    &format!("{variant}: peak heap"),
+                    metric(r, variant, "peak_live_bytes"),
+                    64.0 * MIB,
+                ),
+            ]
+        })
+        .collect()
 }

@@ -14,8 +14,10 @@
 //!    [`PmtilesWriter`]'s disk spill as the merge moves south.
 //!
 //! Peak memory is therefore the buffer budget plus one band of open tiles,
-//! not the whole input. The sort order (latitude descending, then cell ID)
-//! is total, so the archive bytes do not depend on the budget.
+//! not the whole input. Tiles at zooms between two resolutions are built last,
+//! from cells sorted by tile, so a large cell does not hold thousands of them
+//! open. The sort order (latitude descending, then cell ID) is total, so the
+//! archive bytes do not depend on the budget.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -29,11 +31,13 @@ use crate::pmtiles::features::{
     build_default_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
     TilePyramidAccumulator,
 };
+use crate::pmtiles::gap_tiles::GapTiles;
 use crate::pmtiles::mvt::{MercatorPoint, MvtValue};
 use crate::pmtiles::pyramid::{
     cell_boundary_mercator_for, max_cell_radius_deg, zoom_band_extent,
     zoom_bands_for_grid_resolutions, Wgs84BoundsAccumulator,
 };
+use crate::pmtiles::spill_state::read_array;
 use crate::pmtiles::writer::PmtilesWriter;
 
 /// Default in-memory buffer budget: 256 MiB.
@@ -86,36 +90,7 @@ impl SortRecord {
         w.write_all(&count.to_le_bytes())?;
         for (key, value) in &self.properties {
             w.write_all(&key.to_le_bytes())?;
-            match value {
-                MvtValue::String(s) => {
-                    w.write_all(&[0])?;
-                    let len = u32::try_from(s.len())
-                        .map_err(|_| io::Error::other("property string longer than 4 GiB"))?;
-                    w.write_all(&len.to_le_bytes())?;
-                    w.write_all(s.as_bytes())?;
-                }
-                MvtValue::HexStr(bytes, len) => {
-                    w.write_all(&[1, *len])?;
-                    w.write_all(&bytes[..usize::from(*len).min(bytes.len())])?;
-                }
-                MvtValue::Float(v) => {
-                    w.write_all(&[2])?;
-                    w.write_all(&v.to_le_bytes())?;
-                }
-                MvtValue::Double(v) => {
-                    w.write_all(&[3])?;
-                    w.write_all(&v.to_le_bytes())?;
-                }
-                MvtValue::Int(v) => {
-                    w.write_all(&[4])?;
-                    w.write_all(&v.to_le_bytes())?;
-                }
-                MvtValue::UInt(v) => {
-                    w.write_all(&[5])?;
-                    w.write_all(&v.to_le_bytes())?;
-                }
-                MvtValue::Bool(v) => w.write_all(&[6, u8::from(*v)])?,
-            }
+            value.write_state(w)?;
         }
         Ok(())
     }
@@ -133,36 +108,7 @@ impl SortRecord {
         let mut properties = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let key = u16::from_le_bytes(read_array(r)?);
-            let [tag] = read_array(r)?;
-            let value = match tag {
-                0 => {
-                    let len = u32::from_le_bytes(read_array(r)?) as usize;
-                    let mut buf = vec![0u8; len];
-                    r.read_exact(&mut buf)?;
-                    MvtValue::String(String::from_utf8(buf).map_err(io::Error::other)?)
-                }
-                1 => {
-                    let [len] = read_array(r)?;
-                    let mut bytes = [0u8; 16];
-                    let n = usize::from(len).min(bytes.len());
-                    r.read_exact(&mut bytes[..n])?;
-                    MvtValue::HexStr(bytes, len)
-                }
-                2 => MvtValue::Float(f32::from_le_bytes(read_array(r)?)),
-                3 => MvtValue::Double(f64::from_le_bytes(read_array(r)?)),
-                4 => MvtValue::Int(i64::from_le_bytes(read_array(r)?)),
-                5 => MvtValue::UInt(u64::from_le_bytes(read_array(r)?)),
-                6 => {
-                    let [b] = read_array(r)?;
-                    MvtValue::Bool(b != 0)
-                }
-                other => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("corrupt export run: unknown value tag {other}"),
-                    ))
-                }
-            };
+            let value = MvtValue::read_state(r)?;
             properties.push((key, value));
         }
         Ok(Some(Self {
@@ -171,12 +117,6 @@ impl SortRecord {
             properties,
         }))
     }
-}
-
-fn read_array<R: Read, const N: usize>(r: &mut R) -> io::Result<[u8; N]> {
-    let mut buf = [0u8; N];
-    r.read_exact(&mut buf)?;
-    Ok(buf)
 }
 
 /// Head of one run during the merge, ordered so `BinaryHeap` (a max-heap)
@@ -443,12 +383,13 @@ impl ExternalFeatureExport {
             2.5 * max_cell_radius_deg(grid, self.coarsest_res)
         };
         let mut accumulator = TilePyramidAccumulator::new(margin);
+        let mut gap_tiles = GapTiles::new(grid, &zoom_bands, writer_dir);
         let keys = std::mem::take(&mut self.keys);
         let evict_every = self.evict_every.max(1);
         let mut merged = 0usize;
         let mut add = |record: SortRecord, writer: &mut PmtilesWriter| -> io::Result<()> {
             let lat = record.lat;
-            add_record(&mut accumulator, grid, &keys, &zoom_bands, record);
+            add_record(&mut accumulator, &mut gap_tiles, grid, &keys, record)?;
             merged += 1;
             if merged.is_multiple_of(evict_every) {
                 accumulator.evict_and_write_tiles(lat, writer)?;
@@ -481,6 +422,7 @@ impl ExternalFeatureExport {
         }
         let capped_cells = accumulator.capped_cells;
         accumulator.flush_all(&mut writer)?;
+        gap_tiles.write(None, &mut writer)?;
         let metadata = indexed_metadata(
             grid,
             min_zoom,
@@ -508,23 +450,20 @@ impl ExternalFeatureExport {
 /// hex and `resolution` properties unless the caller supplied them.
 fn add_record(
     acc: &mut TilePyramidAccumulator,
+    gap_tiles: &mut GapTiles,
     grid: GridKind,
     keys: &[Cow<'static, str>],
-    zoom_bands: &[Option<(u8, u8)>],
     record: SortRecord,
-) {
+) -> io::Result<()> {
     // Only valid cells are buffered (checked in `push`).
     let Some(res) = grid.resolution(record.cell_id) else {
-        return;
-    };
-    let Some(zooms) = zoom_bands[usize::from(res)] else {
-        return;
+        return Ok(());
     };
     let Some((c_lat, c_lng)) = grid.center_lat_lng(record.cell_id) else {
-        return;
+        return Ok(());
     };
     let Some((v_merc, v_count)) = cell_boundary_mercator_for(grid, record.cell_id) else {
-        return;
+        return Ok(());
     };
     let center_merc = MercatorPoint::from_lat_lng(c_lat, c_lng);
     let idx_col = grid.index_column_name();
@@ -547,13 +486,14 @@ fn add_record(
     if !properties.iter().any(|(k, _)| k == "resolution") {
         properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(u64::from(res))));
     }
-    acc.add_cell_mercator_zooms(
+    gap_tiles.add_cell(
+        acc,
         record.cell_id,
+        res,
         center_merc,
         &v_merc[..v_count],
-        zooms,
         properties,
-    );
+    )
 }
 
 #[cfg(test)]
@@ -667,31 +607,21 @@ mod tests {
         // The same features through the original single-pass path (all in
         // one accumulator, flushed at the end) yield the same tile count.
         let mut acc = TilePyramidAccumulator::new(0.0);
-        let mut keys = Vec::new();
-        let mut key_ids = HashMap::new();
         // The sample holds res-5 and res-8 cells.
         let zoom_bands = crate::pmtiles::pyramid::zoom_bands_for_resolutions((1 << 5) | (1 << 8));
         for f in sample_features() {
             let Ok(cell) = CellIndex::try_from(f.cell_id) else {
                 continue;
             };
-            let properties = f
-                .properties
-                .into_iter()
-                .map(|(k, v)| {
-                    let id = *key_ids.entry(k.clone()).or_insert_with(|| {
-                        keys.push(k);
-                        (keys.len() - 1) as u16
-                    });
-                    (id, v)
-                })
-                .collect();
-            let record = SortRecord {
-                lat: LatLng::from(cell).lat(),
-                cell_id: f.cell_id,
-                properties,
-            };
-            add_record(&mut acc, GridKind::H3, &keys, &zoom_bands, record);
+            let center = LatLng::from(cell);
+            let (vertices, len) = cell_boundary_mercator_for(GridKind::H3, f.cell_id).unwrap();
+            acc.add_cell_mercator_zooms(
+                f.cell_id,
+                MercatorPoint::from_lat_lng(center.lat(), center.lng()),
+                &vertices[..len],
+                zoom_bands[usize::from(u8::from(cell.resolution()))].unwrap(),
+                f.properties,
+            );
         }
         let legacy_tiles = acc.active_tile_count();
         let (summary, _, _) = export(4 << 10);
