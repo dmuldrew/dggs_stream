@@ -184,8 +184,11 @@ fn parquet_rows(path: &str) -> Result<impl Iterator<Item = Result<Map<String, Va
     }))
 }
 
+/// The rows of a cell table and the names of its columns.
+type CellRows = (Vec<Map<String, Value>>, BTreeSet<String>);
+
 /// The cells table: its rows, and the columns held in single precision.
-fn read_cells(path: &str) -> Result<(Vec<Map<String, Value>>, BTreeSet<String>)> {
+fn read_cells(path: &str) -> Result<CellRows> {
     if input::is_parquet(path)? {
         let reader = SerializedFileReader::new(File::open(path)?)
             .map_err(|e| invalid(format!("cannot read Parquet file {path}: {e}")))?;

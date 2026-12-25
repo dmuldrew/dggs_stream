@@ -153,8 +153,9 @@ of one feature that share an edge at ±180°. Holes and gaps still exclude cells
 `points` aggregates point events onto cells, as Python's
 [`points_to_cells`](../polars-api-reference.md#points_to_cells) does, and `point-shares` lists
 each point's cells and fractions, as [`point_shares`](../polars-api-reference.md#point_shares)
-does. Both read a Parquet file, an NDJSON file (one JSON object per line), or NDJSON on stdin
-(`-`) for a live feed.
+does. Both read a Parquet file, an Arrow IPC file or stream, an NDJSON file (one JSON object
+per line), or Arrow IPC or NDJSON on stdin (`-`) for a live feed; which of the two is told
+from the first bytes. Builds with the `kafka` feature also read [Kafka topics](#kafka-input).
 
 ```sh
 # Mean speed per resolution-8 and -9 cell, each ping spread over its accuracy radius
@@ -184,7 +185,8 @@ coordinate, or a non-positive weight is skipped, and the skipped count is printe
 
 **Accuracy.** `--accuracy` gives a radius in meters: the point is split into
 `--accuracy-samples` equal samples (default 32) over a disk (`--accuracy-model disk`, the
-default) or a circular normal with 68% within the radius (`gaussian`). `--max-accuracy`
+default) or a circular normal with 68% within the radius (`gaussian`). `exact` gives each cell
+its share of the disk's area without sampling. `--max-accuracy`
 skips points with a larger radius.
 
 **Windows.** `--time` with `--window SECONDS` aggregates tumbling event-time windows aligned
@@ -208,6 +210,12 @@ column may be a Parquet TIMESTAMP (any unit, or Spark's legacy INT96), DATE or a
 seconds, or in NDJSON a
 number of seconds or an RFC 3339 string (`2024-05-01T12:00:00Z`; no offset means UTC).
 
+**Partitions.** For a feed read from several partitions, `--partition-column` names an integer
+column with each point's partition, and the watermark follows the slowest one. No window
+closes before `--partitions N` of them have sent a point, and `--idle-timeout SECONDS` leaves
+out one that has gone quiet (see [watermarks per
+partition](../polars-api-reference.md#watermarks-per-partition)).
+
 **Live feeds.** NDJSON on stdin is read in batches of whatever has arrived, so a slow feed is
 not held back to fill a batch. JSON Lines output (the default, `--format jsonl`) is flushed
 after every batch, so each window appears as soon as it closes; `--format ipc` writes one
@@ -216,6 +224,7 @@ close (other inputs write a temporary file and rename it at the end). Without `-
 input is sorted north to south and `--order north_to_south` says so.
 
 **Other options** mirror `points_to_cells`: `--grid`, `--quantiles`, `--min-count`,
+`--compact true|identical` with `--compaction-tolerance`,
 `--aggregation-budget-mb` (memory for open cells before they spill to disk) and `--partial`,
 which adds a mergeable `partial_state` column (hex in JSON Lines). Merge partial outputs, for
 example several days or shards, in DuckDB:
@@ -228,6 +237,50 @@ GROUP BY ALL;
 
 `point-shares` writes `point` (the row number in the input), `resolution`, the grid's index
 column and `fraction`, in point order. Points it would skip have no rows.
+
+### Kafka input
+
+```sh
+cargo build --release -p dggs-stream-cli --features kafka      # kafka-tls adds TLS and SASL SCRAM
+dggs-stream-cli points kafka://broker-1:9092,broker-2:9092/pings -r 9 --value speed --time ts \
+    --window 60 --allowed-lateness 10 --idle-timeout 30
+```
+
+Each message's value is one JSON object. Every partition is read, or those listed in
+`--kafka-partitions`, each with its own watermark. `--kafka-from earliest|latest` says where
+to start (default `latest`), `--kafka-until-end` stops at the end of the topic, and
+`--kafka-config FILE` passes librdkafka settings, one `key=value` per line. The features build
+librdkafka (and OpenSSL) from C source, so they are off by default.
+
+The reader joins no consumer group and commits no offsets: a restart starts where
+`--kafka-from` says, and may write a window again or miss points. For exactly-once results use
+the [micro-batch consumer](../stream-processors.md#a-micro-batch-kafka-consumer-without-flink).
+
+## Tracks, stay points and enrichment
+
+`tracks` lists the cells moving things pass through between their fixes, `stays` where they
+stopped, and `enrich` adds the statistics of each point's cells, as Python's
+[`track_cells`](../polars-api-reference.md#track_cells),
+[`stay_points`](../polars-api-reference.md#stay_points) and
+[`enrich_points`](../polars-api-reference.md#enrich_points) do.
+
+```sh
+# Cells crossed by each vessel, not drawn across gaps of more than two hours
+dggs-stream-cli tracks ais.parquet --track mmsi --time ts -r 8 --max-gap 7200 -o visits.jsonl
+
+# Stops of an hour or more within 300 m, with the cell of each
+dggs-stream-cli stays ais.parquet --track mmsi --time ts --radius 300 --min-duration 3600 -r 9
+
+# Each ping with the elevation of the cells it may lie in
+dggs-stream-cli parquet dem.tif -r 9 -o dem_cells.parquet
+dggs-stream-cli enrich pings.parquet --cells dem_cells.parquet --columns mean --prefix dem_ \
+    --accuracy accuracy_m --coverage dem_coverage
+```
+
+`tracks` and `stays` read the inputs of `points`, hold all fixes in memory to sort them, and
+write times in epoch milliseconds and durations in seconds. `enrich` reads the points as
+Parquet or NDJSON (stdin included, so it works on a live feed) and writes one JSON object per
+point: its own fields, then the statistics.
 
 ## Lines and polygons
 

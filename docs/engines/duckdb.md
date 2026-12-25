@@ -341,6 +341,16 @@ GROUP BY ALL;
 `point_partial` and `point_class_partial` keep mergeable states instead, which
 `h3_merge_partials` and `h3_merge_categorical_partials` combine into longer or sliding windows.
 
+`track_cells` and `stay_points` aggregate each track's fixes into the cells it crossed and the
+places it stopped, and `cell_mean`, `cell_mode`, `cell_histogram` and `cell_majority` combine a
+cell table over a spread point's shares
+([reference](../sql-api-reference.md#tracks-and-stay-points)):
+
+```sql
+SELECT mmsi, UNNEST(stay_points(lon, lat, ts, 300, 3600), recursive := true)
+FROM read_parquet('ais.parquet') GROUP BY mmsi;
+```
+
 ### Spatial joins
 
 ```sql
@@ -754,6 +764,8 @@ The root crate keeps these symbols in the shared library through
 | `lonlat_to_cell`, `cell_to_string`, `string_to_cell`, `cell_is_valid`, `cell_to_lat`, `cell_to_lng`, `cell_resolution`, `cell_to_parent`, `cell_to_wkb`, `cell_to_geometry`, `polygon_to_cells` | scalar, with an optional trailing grid name (H3 when left out) | [`scalar.rs`](../../crates/dggs-stream-duckdb/src/functions/scalar.rs), [`generic_scalar.rs`](../../crates/dggs-stream-duckdb/src/functions/generic_scalar.rs) |
 | `h3_raster_plan_partitions`; `h3_merge_partials`, `h3_merge_categorical_partials`, `h3_merge_ground_area_partials`, `h3_merge_categorical_ground_area_partials` | table; aggregates | [`partition_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/partition_functions.rs) |
 | `point_shares` (`STRUCT(cell, fraction)[]`); `point_stats`, `point_class_stats`, `point_partial`, `point_class_partial` | scalar; aggregates | [`point_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/point_functions.rs) |
+| `track_cells`, `stay_points` (lists of structs) | aggregates | [`track_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/track_functions.rs) |
+| `cell_mean`, `cell_mode`, `cell_histogram`, `cell_majority` | aggregates | [`enrich_functions.rs`](../../crates/dggs-stream-duckdb/src/functions/enrich_functions.rs) |
 | `pmtiles` (DuckDB 2.0 build) | `COPY ... TO ... (FORMAT pmtiles)` format | [`copy_function.rs`](../../crates/dggs-stream-duckdb/src/functions/copy_function.rs) |
 | `dggs_stream_use_duckdb_fs`, `dggs_stream_fetch_workers`, `dggs_stream_decode_budget_mb`, `dggs_stream_workers` (DuckDB 2.0 build) | session options (`SET`) | [`config.rs`](../../crates/dggs-stream-duckdb/src/functions/config.rs) |
 

@@ -749,6 +749,8 @@ stays  = ds.stay_points(ais, 500, 1800, time="ts", track="mmsi")  # stops of 30 
 | `points_to_cells` | Counts and averages points per cell, with weights, classes, GPS accuracy and time windows, within a memory budget |
 | `point_shares` | Each point's cells and shares, for streaming tools that keep their own windows |
 | `sort_points` | Sorts a large point file north to south, so scans can finish cells as they read |
+| `plan_point_partitions` | Splits a large point backfill between workers |
+| `cell_fingerprints` | Describes places by when people come, how long they stay and where from, from cell counts alone |
 | `enrich_points` | Adds each point's cell statistics from a raster, such as the hazard where a ping is |
 | `track_cells` | Fills in the route between sparse fixes, with the time spent in each cell |
 | `stay_points` | Finds where something stopped, such as a ship in port, even in a live feed |

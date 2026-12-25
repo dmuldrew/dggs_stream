@@ -185,7 +185,7 @@ pub fn visits_schema(grid: GridKind, ticks: bool) -> Arc<ColumnSchema> {
     Arc::new(ColumnSchema::new(vec![
         ColumnField::new("fix", ArrowDataType::UInt64, false),
         ColumnField::new(grid.index_column_name(), ArrowDataType::UInt64, false),
-        ColumnField::new("enter", time.clone(), false),
+        ColumnField::new("enter", time, false),
         ColumnField::new("exit", time, false),
         ColumnField::new("duration", ArrowDataType::Float64, false),
         ColumnField::new("distance", ArrowDataType::Float64, false),

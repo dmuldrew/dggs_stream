@@ -677,7 +677,11 @@ are registered when Kafka assigns them, so a window waits for partitions not rea
 partition that a rebalance revokes keeps holding windows open until its next owner has read
 on from the stored offset, because its unread records are not late; the consumers of a group
 must therefore share one store. If a partition will get no more records, `remove_partitions`
-stops waiting for it, also after a restart, until a record of it arrives. The SQLite store enables WAL mode and a busy timeout.
+stops waiting for it, also after a restart, until a record of it arrives. For topics whose
+partitions go quiet now and then, `idle_timeout_ms` does so by itself: a partition its own
+consumer has polled that long without a record holds no window open until its next one. The
+clock runs only while a consumer owns the partition, so one between owners, or of a consumer
+that is down, still counts. The SQLite store enables WAL mode and a busy timeout.
 
 The remaining failure cases are handled explicitly:
 
@@ -696,6 +700,42 @@ The remaining failure cases are handled explicitly:
 The tests cover a crash mid-batch followed by a replay from older offsets, different poll
 boundaries and partition interleavings (with late records), and quarantined records. In
 each case the result must equal a batch run over the window's points.
+
+Without a sink to keep offsets in, `points_to_cells(partition=..., idle_timeout=...)` and the
+command line's [Kafka input](engines/cli.md#kafka-input) apply the same per-partition
+watermark, but start over after a restart.
+
+## Worked Example: Fingerprints of Places
+
+[`site_fingerprints.py`](../examples/streaming/site_fingerprints.py) describes places by when
+people come, how long they stay, from which district, and how often they return. Device
+traces never leave the first step. Per window it keeps sums per cell: points per local hour
+of the week, mergeable states of the stay durations, stays per origin cell, and visits with
+how many of them were a device's first, which it tells from a salted hash it never writes
+out. The second step adds up the windows and calls
+[`cell_fingerprints`](polars-api-reference.md#cell_fingerprints), which leaves out places with
+too few visitors and folds rare origins together. On the example's data, offices in Paris and
+New York come out most alike, since each site's hours are in its own time zone.
+
+## Worked Example: Where Requests Come From
+
+[`request_origins.py`](../examples/streaming/request_origins.py) maps website requests by IP
+geolocation. The address is looked up in a database you supply and dropped in the same step;
+the position and accuracy radius it gives are what `points_to_cells(accuracy=...)` takes.
+Positions that databases give addresses they cannot place, such as 37.751, -97.822 for the
+United States, are filtered out, both known ones and any that many networks share with a wide
+radius. A population raster joined on the cell id then gives requests per 1,000 residents.
+
+Before publishing such a map:
+
+- An address is not a person's position. VPNs and proxies place users at their exit, and
+  mobile carriers send whole regions through a few gateways. Use coarse cells, and drop radii
+  too wide to say anything.
+- Publish only cells above a minimum number of requests and residents. Requests are not
+  people: to promise anonymity, count distinct clients with
+  [`rollup_k_anonymous`](polars-api-reference.md#rollup_k_anonymous) before the address is gone.
+- Check the database's licence. [GeoLite2's](https://www.maxmind.com/en/geolite2/eula), for
+  one, needs an account and asks for attribution where its data is shown.
 
 ## Windowing Inside DuckDB with Triggers (DuckDB 2.0)
 

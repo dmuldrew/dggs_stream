@@ -507,8 +507,8 @@ coordinate, or one per cell its accuracy disk reaches, with fractions summing to
 | `resolution` | `BIGINT` | One resolution of `grid` (H3 0–15, A5 and S2 0–30, HEALPix 0–29) |
 | `accuracy` | `DOUBLE` | Accuracy radius in meters. The point is split into `samples` equal samples over the radius. A NULL, non-finite or non-positive radius places the point at its coordinate |
 | `grid` | `VARCHAR` | `'h3'` (default), `'a5'`, `'s2'` or `'healpix'` |
-| `model` | `VARCHAR` | `'disk'` (default: uniform over the disk) or `'gaussian'` (68% within the radius, as phones report horizontal accuracy) |
-| `samples` | `BIGINT` | Samples per spread point, 1–1024 (default 32) |
+| `model` | `VARCHAR` | `'disk'` (default: uniform over the disk) or `'gaussian'` (68% within the radius, as phones report horizontal accuracy) or `'exact'` (uniform over the disk, by area instead of samples) |
+| `samples` | `BIGINT` | Samples per spread point, 1–1024 (default 32); `'exact'` ignores them |
 
 A NULL `lon`, `lat`, `resolution`, `grid`, `model` or `samples` gives NULL. An invalid
 coordinate (latitude outside ±90°, non-finite longitude) gives an empty list, so `UNNEST`
@@ -561,6 +561,51 @@ sliding frames.
 
 `partial_state` columns written by `dggs-stream-cli points --partial` merge the same way;
 in JSON Lines they are hex, so unhex them first: `h3_merge_partials(unhex(partial_state))`.
+
+### Tracks and stay points
+
+Two aggregates read the position fixes of a group, in any order, as one track. They return
+what Python's [`track_cells`](polars-api-reference.md#track_cells) and
+[`stay_points`](polars-api-reference.md#stay_points) do, as a list in time order.
+
+| Aggregate | Returns a list of |
+| :--- | :--- |
+| `track_cells(lon, lat, time, resolution [, grid [, max_gap [, step]]])` | `STRUCT(cell, enter, exit, duration, distance, entered, exited)`: the cells the track passes through between its fixes |
+| `stay_points(lon, lat, time, radius, min_duration [, max_gap])` | `STRUCT(arrive, depart, duration, fixes, lon, lat)`: where it stopped within `radius` meters for at least `min_duration` |
+
+`time` is a `TIMESTAMP`, a `TIMESTAMPTZ` or a `DOUBLE` in any unit; `max_gap`, `min_duration`
+and `duration` are in seconds for timestamps, else in that unit. The arguments after `time`
+are one value per group. Invalid fixes are skipped, and a group's fixes are held in memory.
+
+```sql
+-- Hours and transits per cell, from sparse AIS fixes
+SELECT v.cell, sum(v.duration) / 3600 AS hours, count(*) FILTER (v.entered) AS transits
+FROM (SELECT mmsi, UNNEST(track_cells(lon, lat, ts, 8, 'h3', 7200)) AS v
+      FROM ais GROUP BY mmsi)
+GROUP BY v.cell;
+```
+
+### Enriching points from cells
+
+A point in one cell needs only a join on the cell id. For a point spread over its accuracy
+radius, these aggregates combine the values of its cells, weighted by its fraction in each, as
+Python's [`enrich_points`](polars-api-reference.md#enrich_points) does:
+
+| Aggregate | Returns |
+| :--- | :--- |
+| `cell_mean(value DOUBLE, fraction)` | Fraction-weighted mean |
+| `cell_mode(value, fraction)` | The `BIGINT`, `VARCHAR` or `BOOLEAN` with the largest total fraction, the smaller of equals |
+| `cell_histogram(histogram VARCHAR, fraction)` | The mixed histogram, as shares in the same JSON layout |
+| `cell_majority(histogram VARCHAR, fraction)` | `STRUCT(majority_class, majority_fraction)` of that mix |
+
+```sql
+SELECT p.id, cell_mean(c.mean, s.fraction) AS elevation, sum(s.fraction) AS coverage
+FROM pings p, UNNEST(point_shares(lon, lat, 9, accuracy_m)) AS u(s)
+JOIN dem_cells c ON c.h3_index = s.cell
+GROUP BY p.id;
+```
+
+NULL values and fractions that are not positive add nothing; points in no cell have no row.
 
 ## Scalar Helper Functions
 

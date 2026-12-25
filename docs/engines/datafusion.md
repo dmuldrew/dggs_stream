@@ -163,6 +163,29 @@ ones the unfiltered table holds. A pushed box that misses every tile counts as t
 `default_scalar_udfs()` lists them all, and `find_scalar_udf(name)` finds one by name or alias
 (ignoring ASCII case). In DataFusion they are registered by `dggs_stream_sedona::scalar_udfs()`.
 
+### Points
+
+`register_all` also adds the functions that aggregate a table of points, with the names,
+arguments and results of the [DuckDB ones](../sql-api-reference.md#points-point_shares-and-the-point-aggregates):
+the scalar `point_shares(lon, lat, resolution [, accuracy [, grid [, model, samples]]])`, a
+`List<Struct<cell, fraction>>`, and the aggregates `point_stats`, `point_class_stats`,
+`point_partial` and `point_class_partial` (`(value [, weight])`). The partial states merge with
+`h3_merge_partials` and `h3_merge_categorical_partials`, whichever engine wrote them.
+
+```sql
+SELECT cell AS h3_index, st['count'] AS pings, st['mean'] AS mean_speed
+FROM (
+    SELECT s['cell'] AS cell, point_stats(speed, s['fraction']) AS st
+    FROM (SELECT speed, unnest(point_shares(lon, lat, 9, accuracy_m)) AS s FROM pings)
+    GROUP BY s['cell']
+);
+```
+
+`s['cell']` needs DataFusion's `nested_expressions` feature, which is on by default. From
+SedonaDB's Python API only `point_shares` is available, since its extension ABI registers
+scalar functions but not these aggregates; `sum(fraction)` and `sum(fraction * value)` give
+counts and sums.
+
 ```rust
 use dggs_stream_sedona::scan::{find_scalar_udf, ColumnArray};
 
