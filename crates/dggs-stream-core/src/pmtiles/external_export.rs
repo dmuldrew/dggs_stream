@@ -14,7 +14,7 @@
 //!    [`PmtilesWriter`]'s disk spill as the merge moves south.
 //!
 //! Peak memory is therefore the buffer budget plus one band of open tiles,
-//! not the whole input. Tiles at zooms between two resolutions are built last,
+//! not the whole input; a band past a fixed limit is sorted on disk as well. Tiles at zooms between two resolutions are built last,
 //! from cells sorted by tile, so a large cell does not hold thousands of them
 //! open. The sort order (latitude descending, then cell ID) is total, so the
 //! archive bytes do not depend on the budget.
@@ -27,11 +27,10 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::grid::GridKind;
+use crate::pmtiles::export_tiles::ExportTiles;
 use crate::pmtiles::features::{
     build_default_pmtiles_fields_for, indexed_metadata, CellFeature, PmtilesExportSummary,
-    TilePyramidAccumulator,
 };
-use crate::pmtiles::gap_tiles::GapTiles;
 use crate::pmtiles::mvt::{MercatorPoint, MvtValue};
 use crate::pmtiles::pyramid::{
     cell_boundary_mercator_for, max_cell_radius_deg, zoom_band_extent,
@@ -382,17 +381,16 @@ impl ExternalFeatureExport {
         } else {
             2.5 * max_cell_radius_deg(grid, self.coarsest_res)
         };
-        let mut accumulator = TilePyramidAccumulator::new(margin);
-        let mut gap_tiles = GapTiles::new(grid, &zoom_bands, writer_dir);
+        let mut tiles = ExportTiles::new(grid, &zoom_bands, margin, None, writer_dir);
         let keys = std::mem::take(&mut self.keys);
         let evict_every = self.evict_every.max(1);
         let mut merged = 0usize;
         let mut add = |record: SortRecord, writer: &mut PmtilesWriter| -> io::Result<()> {
             let lat = record.lat;
-            add_record(&mut accumulator, &mut gap_tiles, grid, &keys, record)?;
+            add_record(&mut tiles, writer, grid, &keys, record)?;
             merged += 1;
             if merged.is_multiple_of(evict_every) {
-                accumulator.evict_and_write_tiles(lat, writer)?;
+                tiles.evict(lat, writer)?;
             }
             Ok(())
         };
@@ -420,9 +418,7 @@ impl ExternalFeatureExport {
                 add(record, &mut writer)?;
             }
         }
-        let capped_cells = accumulator.capped_cells;
-        accumulator.flush_all(&mut writer)?;
-        gap_tiles.write(None, &mut writer)?;
+        let capped_cells = tiles.finish(&mut writer)?;
         let metadata = indexed_metadata(
             grid,
             min_zoom,
@@ -449,8 +445,8 @@ impl ExternalFeatureExport {
 /// Add one sorted record to the accumulator, with the default index,
 /// hex and `resolution` properties unless the caller supplied them.
 fn add_record(
-    acc: &mut TilePyramidAccumulator,
-    gap_tiles: &mut GapTiles,
+    tiles: &mut ExportTiles,
+    writer: &PmtilesWriter,
     grid: GridKind,
     keys: &[Cow<'static, str>],
     record: SortRecord,
@@ -486,19 +482,20 @@ fn add_record(
     if !properties.iter().any(|(k, _)| k == "resolution") {
         properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(u64::from(res))));
     }
-    gap_tiles.add_cell(
-        acc,
+    tiles.add_cell(
         record.cell_id,
         res,
         center_merc,
         &v_merc[..v_count],
         properties,
+        writer,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pmtiles::features::TilePyramidAccumulator;
     use h3o::{CellIndex, LatLng};
 
     fn sample_features() -> Vec<CellFeature> {

@@ -349,6 +349,13 @@ impl PmtilesWriter {
         self.entries.len()
     }
 
+    /// The tiles written so far, by ID.
+    pub(crate) fn sorted_tile_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.entries.iter().map(|e| e.tile_id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Finalize and write the complete PMTiles v3 single-file archive to disk.
     /// The archive is written to a temporary file next to `path` and renamed
     /// into place, so readers never see a partial file.

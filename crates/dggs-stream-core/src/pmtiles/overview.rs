@@ -60,11 +60,6 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn runs_written(&self) -> u64 {
-        self.runs.runs_written
-    }
-
     pub(super) fn finish(
         mut self,
         mut consume: impl FnMut(u64, A) -> io::Result<()>,

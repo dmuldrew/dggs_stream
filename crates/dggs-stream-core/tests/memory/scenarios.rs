@@ -100,6 +100,14 @@ pub fn all() -> Vec<Scenario> {
             run: pmtiles_zoom_gap,
             check: check_pmtiles_zoom_gap,
         },
+        Scenario {
+            name: "pmtiles_dense_cells",
+            about: "PMTiles export of H3 resolutions 5 and 10 over 1 by 1.5 degrees of 0.05 degree pixels, with overlay: about 900,000 cells whose tiles stay open until the end. Past 256 MiB of open tiles their cells are sorted on disk.",
+            variants: &["raster"],
+            columns: &["cells"],
+            run: pmtiles_dense_cells,
+            check: check_pmtiles_dense_cells,
+        },
     ]
 }
 
@@ -945,4 +953,38 @@ fn check_pmtiles_zoom_gap(r: &Results) -> Vec<Check> {
             ]
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// pmtiles_dense_cells
+// ---------------------------------------------------------------------------
+
+fn pmtiles_dense_cells(_variant: &str) -> Metrics {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bytes =
+        tiff_bytes::<colortype::Gray32Float, f32>((30, 20), 20, (-110.0, 40.0, 0.05), |c, r| {
+            (mix(c, r) % 1000) as f32
+        });
+    let input = write_file(dir.path(), "in.tif", &bytes);
+    let mut config = pinned_config(5).with_transfer(dggs_stream_core::transfer::TransferMode::Auto);
+    config.resolutions = vec![5, 10];
+    let mut m = Metrics::new();
+    let probe = Probe::start();
+    let cells =
+        PmtilesTiler::process_geotiff_to_pmtiles(&input, dir.path().join("out.pmtiles"), config)
+            .expect("export");
+    probe.finish(&mut m);
+    set(&mut m, "cells", cells as f64);
+    m
+}
+
+fn check_pmtiles_dense_cells(r: &Results) -> Vec<Check> {
+    vec![
+        Check::at_least("cells", metric(r, "raster", "cells"), 800_000.0),
+        Check::at_most(
+            "peak heap",
+            metric(r, "raster", "peak_live_bytes"),
+            448.0 * MIB,
+        ),
+    ]
 }
