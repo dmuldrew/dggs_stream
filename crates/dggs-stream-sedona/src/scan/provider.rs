@@ -11,6 +11,9 @@ use dggs_stream_core::aggregator::multi_horizon::{
 use dggs_stream_core::aggregator::remap::CategoryRemapper;
 use dggs_stream_core::aggregator::sampling::SamplingPattern;
 use dggs_stream_core::aggregator::{NodataPolicy, OutputPolicy};
+use dggs_stream_core::columnar::ground_area::{
+    categorical_ground_area_schema, ground_area_schema_with_quantiles, GroundAreaBatchReader,
+};
 use dggs_stream_core::columnar::multiband::{resolve_bands, wide_schema, MultiBandBatchReader};
 use dggs_stream_core::columnar::{
     with_partial_state_field, ArrowArrayStream, CategoricalBatchReader, CategoricalFormat,
@@ -154,10 +157,18 @@ fn resolve_auto(
         config.remote_source_factory.as_ref(),
     )?;
     Ok(match kind {
-        BatchReaderKind::Continuous { bands: Some(_) } => {
+        BatchReaderKind::Continuous {
+            ground_area: true, ..
+        } => config.transfer.resolve_for_ground_area(&mosaic, config),
+        BatchReaderKind::Categorical {
+            ground_area: true, ..
+        } => config
+            .transfer
+            .resolve_for_ground_area_categorical(&mosaic, config),
+        BatchReaderKind::Continuous { bands: Some(_), .. } => {
             config.transfer.resolve_for_multiband(&mosaic, config)
         }
-        BatchReaderKind::Continuous { bands: None } => {
+        BatchReaderKind::Continuous { bands: None, .. } => {
             config.transfer.resolve_for_mosaic(&mosaic, config, false)
         }
         BatchReaderKind::Categorical { .. } => {
@@ -427,7 +438,10 @@ mod bbox_tests {
             panic!("planning opened the raster without a bbox or resolution predicate")
         }));
         let paths = [PathBuf::from("https://example.invalid/raster.tif")];
-        let kind = BatchReaderKind::Continuous { bands: None };
+        let kind = BatchReaderKind::Continuous {
+            bands: None,
+            ground_area: false,
+        };
         for filters in [&[][..], &[FilterPredicate::MinCount(2.0)][..]] {
             assert!(pin_auto(&paths, &config, filters, &kind).transfer.is_auto());
         }
@@ -611,7 +625,7 @@ fn scan_pushdown(
     // Unsupported predicates must not alter child aggregation or resolution selection.
     let pushed_filters = if compacts(&config) { &[][..] } else { filters };
     for f in pushed_filters {
-        if matches!(kind, BatchReaderKind::Continuous { bands: Some(_) })
+        if matches!(kind, BatchReaderKind::Continuous { bands: Some(_), .. })
             && !matches!(f, FilterPredicate::Bbox(_) | FilterPredicate::Resolution(_))
         {
             limit = None;
@@ -687,6 +701,7 @@ mod pushdown_tests {
             paths: Vec::new(),
             config: MultiResolutionConfig::new(vec![8]).with_transfer(TransferMode::AssignCenters),
             bands: Some(vec![1]),
+            ground_area: false,
             batch_size: 2048,
         };
         let statuses = provider.supports_filters_pushdown(&[
@@ -721,15 +736,17 @@ fn scan_exec(
     schema: Arc<ColumnSchema>,
     kind: BatchReaderKind,
 ) -> Result<Box<dyn RasterScanExec>> {
+    kind.check_ground_area(paths)?;
     if config.partition.is_some() {
         match &kind {
-            BatchReaderKind::Continuous { bands: Some(_) } => {
+            BatchReaderKind::Continuous { bands: Some(_), .. } => {
                 return Err(DggsStreamError::InvalidParameter(
                     "bands cannot be combined with partition".into(),
                 ));
             }
             BatchReaderKind::Categorical {
                 format: CategoricalFormat::Long,
+                ..
             } => {
                 return Err(DggsStreamError::InvalidParameter(
                     "partitioned scans support the wide categorical format only".into(),
@@ -737,8 +754,13 @@ fn scan_exec(
             }
             _ => {}
         }
-        let categorical = matches!(kind, BatchReaderKind::Categorical { .. });
         let base = match &kind {
+            BatchReaderKind::Continuous {
+                ground_area: true, ..
+            } => ground_area_schema_with_quantiles(config.grid, &config.quantiles),
+            BatchReaderKind::Categorical {
+                ground_area: true, ..
+            } => categorical_ground_area_schema(config.grid, true),
             BatchReaderKind::Continuous { .. } => {
                 ColumnSchema::continuous_for(config.grid, &config.quantiles)
             }
@@ -746,14 +768,7 @@ fn scan_exec(
         }
         .with_output_policy(&config.output_policy());
         return partitioned_scan(
-            paths,
-            config,
-            categorical,
-            &base,
-            schema,
-            projection,
-            filters,
-            batch_size,
+            paths, config, kind, &base, schema, projection, filters, batch_size,
         );
     }
 
@@ -852,7 +867,7 @@ fn partitioned_projection(
 pub struct PartitionedRasterExec {
     paths: Vec<PathBuf>,
     config: MultiResolutionConfig,
-    categorical: bool,
+    kind: BatchReaderKind,
     reader_projection: Vec<usize>,
     output_columns: Vec<usize>,
     schema: Arc<ColumnSchema>,
@@ -869,8 +884,21 @@ impl RasterScanExec for PartitionedRasterExec {
         if self.empty {
             return Ok(Box::new(std::iter::empty()));
         }
+        let columns = self.output_columns.clone();
+        if self.kind.ground_area() {
+            // The projection keeps the cell index and resolution, as merging needs.
+            let reader = open_ground_area(
+                &self.kind,
+                &self.paths,
+                &self.config,
+                self.reader_projection.clone(),
+                self.batch_size,
+                None,
+            )?;
+            return Ok(Box::new(reader.map(move |batch| batch?.project(&columns))));
+        }
         let projection = Some(self.reader_projection.clone());
-        let reader = if self.categorical {
+        let reader = if matches!(self.kind, BatchReaderKind::Categorical { .. }) {
             PartitionedBatchReader::open_categorical(
                 &self.paths,
                 &self.config,
@@ -885,7 +913,6 @@ impl RasterScanExec for PartitionedRasterExec {
                 self.batch_size,
             )?
         };
-        let columns = self.output_columns.clone();
         Ok(Box::new(reader.map(move |batch| batch?.project(&columns))))
     }
 }
@@ -896,7 +923,7 @@ impl RasterScanExec for PartitionedRasterExec {
 fn partitioned_scan(
     paths: &[PathBuf],
     config: &MultiResolutionConfig,
-    categorical: bool,
+    kind: BatchReaderKind,
     base: &ColumnSchema,
     full: Arc<ColumnSchema>,
     projection: Option<&[usize]>,
@@ -926,7 +953,7 @@ fn partitioned_scan(
     Ok(Box::new(PartitionedRasterExec {
         paths: paths.to_vec(),
         config,
-        categorical,
+        kind,
         reader_projection,
         output_columns,
         schema,
@@ -937,11 +964,66 @@ fn partitioned_scan(
 
 /// Which core batch reader a shared raster execution plan opens.
 enum BatchReaderKind {
-    Continuous { bands: Option<Vec<usize>> },
-    Categorical { format: CategoricalFormat },
+    Continuous {
+        bands: Option<Vec<usize>>,
+        ground_area: bool,
+    },
+    Categorical {
+        format: CategoricalFormat,
+        ground_area: bool,
+    },
+}
+
+/// Open the ground-area reader of `kind` over the single raster in `paths`.
+fn open_ground_area(
+    kind: &BatchReaderKind,
+    paths: &[PathBuf],
+    config: &MultiResolutionConfig,
+    projection: Vec<usize>,
+    batch_size: usize,
+    limit: Option<usize>,
+) -> Result<GroundAreaBatchReader> {
+    let mosaic = Arc::new(MosaicReader::open_with_remote_source_factory(
+        paths,
+        config.bbox,
+        config.custom_crs.as_deref(),
+        config.overlap_rule,
+        config.remote_source_factory.as_ref(),
+    )?);
+    let open = match kind {
+        BatchReaderKind::Continuous { .. } => GroundAreaBatchReader::open_mosaic,
+        BatchReaderKind::Categorical { .. } => GroundAreaBatchReader::open_mosaic_categorical,
+    };
+    open(mosaic, config, projection, batch_size, limit)
 }
 
 impl BatchReaderKind {
+    /// Whether cells are weighed by the ground area of their pixels.
+    fn ground_area(&self) -> bool {
+        match self {
+            Self::Continuous { ground_area, .. } | Self::Categorical { ground_area, .. } => {
+                *ground_area
+            }
+        }
+    }
+
+    /// Refuse options a ground-area scan has no columns for, and mosaics.
+    fn check_ground_area(&self, paths: &[PathBuf]) -> Result<()> {
+        if !self.ground_area() {
+            return Ok(());
+        }
+        let refused = match self {
+            Self::Continuous { bands: Some(_), .. } => "ground_area cannot be combined with bands",
+            Self::Categorical {
+                format: CategoricalFormat::Long,
+                ..
+            } => "ground_area scans support the wide categorical format only",
+            _ if paths.len() != 1 => "ground_area requires one raster",
+            _ => return Ok(()),
+        };
+        Err(DggsStreamError::InvalidParameter(refused.into()))
+    }
+
     /// Apply this reader's value filter to `config`, returning whether the filter was handled.
     fn apply_value_filter(
         &self,
@@ -980,7 +1062,7 @@ impl BatchReaderKind {
         matches!(
             (self, f),
             (
-                Self::Continuous { bands: Some(_) },
+                Self::Continuous { bands: Some(_), .. },
                 FilterPredicate::MinCount(_)
                     | FilterPredicate::MinMean(_)
                     | FilterPredicate::MaxMean(_),
@@ -1066,8 +1148,27 @@ impl BatchReaderRasterExec {
         if self.empty {
             return Ok(Box::new(std::iter::empty()));
         }
+        if self.kind.ground_area() {
+            let projection = self
+                .projection
+                .clone()
+                .unwrap_or_else(|| (0..self.schema.fields.len()).collect());
+            let reader = open_or_empty(self.bbox_pushed, || {
+                open_ground_area(
+                    &self.kind,
+                    &self.paths,
+                    &self.config,
+                    projection,
+                    self.batch_size,
+                    self.limit,
+                )
+            })?;
+            return Ok(boxed_reader_or_empty(reader));
+        }
         match &self.kind {
-            BatchReaderKind::Continuous { bands: Some(bands) } => {
+            BatchReaderKind::Continuous {
+                bands: Some(bands), ..
+            } => {
                 let [path] = self.paths.as_slice() else {
                     return Err(DggsStreamError::InvalidParameter(
                         "bands requires one input raster".into(),
@@ -1083,7 +1184,7 @@ impl BatchReaderRasterExec {
                     self.limit,
                 )?))
             }
-            BatchReaderKind::Continuous { bands: None } => {
+            BatchReaderKind::Continuous { bands: None, .. } => {
                 let reader = open_or_empty(self.bbox_pushed, || {
                     ContinuousBatchReader::open(
                         &self.paths,
@@ -1095,7 +1196,7 @@ impl BatchReaderRasterExec {
                 })?;
                 Ok(boxed_reader_or_empty(reader))
             }
-            BatchReaderKind::Categorical { format } => {
+            BatchReaderKind::Categorical { format, .. } => {
                 let format = *format;
                 let reader = open_or_empty(self.bbox_pushed, || {
                     CategoricalBatchReader::open(
@@ -1161,6 +1262,7 @@ macro_rules! impl_raster_table_provider {
                     paths,
                     config: MultiResolutionConfig::new_or_default(resolutions),
                     batch_size: 2048,
+                    ground_area: false,
                     vrt_bands: vrt_bands(source)?,
                     $($extra_init)*
                 })
@@ -1199,6 +1301,14 @@ macro_rules! impl_raster_table_provider {
             /// Set how pixels map onto cells.
             pub fn with_transfer(mut self, transfer: TransferMode) -> Self {
                 self.config.transfer = transfer;
+                self
+            }
+
+            /// Weigh each pixel by its ground area in m²: the table then has the columns of
+            /// [`ground_area_schema_with_quantiles`] or [`categorical_ground_area_schema`].
+            /// Needs one single-band raster with a known CRS.
+            pub fn with_ground_area(mut self, ground_area: bool) -> Self {
+                self.ground_area = ground_area;
                 self
             }
 
@@ -1275,6 +1385,7 @@ macro_rules! impl_raster_table_provider {
 #[derive(Clone)]
 pub struct ContinuousRasterTableProvider {
     bands: Option<Vec<usize>>,
+    ground_area: bool,
     pub paths: Vec<PathBuf>,
     pub config: MultiResolutionConfig,
     pub batch_size: usize,
@@ -1364,8 +1475,12 @@ impl RasterScan for ContinuousRasterTableProvider {
         if let Some(bands) = &self.bands {
             return Arc::new(wide_schema(self.config.grid, bands, &self.config.quantiles));
         }
-        let base = ColumnSchema::continuous_for(self.config.grid, &self.config.quantiles)
-            .with_output_policy(&self.config.output_policy());
+        let base = if self.ground_area {
+            ground_area_schema_with_quantiles(self.config.grid, &self.config.quantiles)
+        } else {
+            ColumnSchema::continuous_for(self.config.grid, &self.config.quantiles)
+                .with_output_policy(&self.config.output_policy())
+        };
         match self.config.partition {
             Some(_) => Arc::new(with_partial_state_field(&base)),
             None => Arc::new(base),
@@ -1387,6 +1502,7 @@ impl RasterScan for ContinuousRasterTableProvider {
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
         let kind = BatchReaderKind::Continuous {
             bands: self.bands.clone(),
+            ground_area: self.ground_area,
         };
         let config = pin_auto(&self.paths, &self.config, filters, &kind);
         filter_pushdown_statuses(&config, filters, &kind)
@@ -1400,6 +1516,7 @@ impl RasterScan for ContinuousRasterTableProvider {
     ) -> Result<Box<dyn RasterScanExec>> {
         let kind = BatchReaderKind::Continuous {
             bands: self.bands.clone(),
+            ground_area: self.ground_area,
         };
         match &self.bands {
             Some(bands) => check_exposed_bands(self.vrt_bands.as_deref(), bands)?,
@@ -1422,6 +1539,7 @@ impl RasterScan for ContinuousRasterTableProvider {
 /// `RasterScan` for `h3_raster_categorical_aggregate`.
 #[derive(Clone)]
 pub struct CategoricalRasterTableProvider {
+    ground_area: bool,
     pub paths: Vec<PathBuf>,
     pub config: MultiResolutionConfig,
     pub format: CategoricalFormat,
@@ -1460,12 +1578,16 @@ impl_raster_table_provider!(CategoricalRasterTableProvider, { format: Categorica
 
 impl RasterScan for CategoricalRasterTableProvider {
     fn schema(&self) -> Arc<ColumnSchema> {
-        let base = match self.format {
-            CategoricalFormat::Wide => ColumnSchema::categorical_wide_for(self.config.grid),
-            CategoricalFormat::Long => ColumnSchema::categorical_long_for(self.config.grid),
-        }
-        .with_output_policy(&self.config.output_policy())
-        .with_histogram(self.config.histogram.as_ref());
+        let base = if self.ground_area {
+            categorical_ground_area_schema(self.config.grid, true)
+        } else {
+            match self.format {
+                CategoricalFormat::Wide => ColumnSchema::categorical_wide_for(self.config.grid),
+                CategoricalFormat::Long => ColumnSchema::categorical_long_for(self.config.grid),
+            }
+            .with_output_policy(&self.config.output_policy())
+            .with_histogram(self.config.histogram.as_ref())
+        };
         match self.config.partition {
             Some(_) => Arc::new(with_partial_state_field(&base)),
             None => Arc::new(base),
@@ -1487,6 +1609,7 @@ impl RasterScan for CategoricalRasterTableProvider {
     fn supports_filters_pushdown(&self, filters: &[FilterPredicate]) -> Vec<FilterPushdownStatus> {
         let kind = BatchReaderKind::Categorical {
             format: self.format,
+            ground_area: self.ground_area,
         };
         let config = pin_auto(&self.paths, &self.config, filters, &kind);
         filter_pushdown_statuses(&config, filters, &kind)
@@ -1500,6 +1623,7 @@ impl RasterScan for CategoricalRasterTableProvider {
     ) -> Result<Box<dyn RasterScanExec>> {
         let kind = BatchReaderKind::Categorical {
             format: self.format,
+            ground_area: self.ground_area,
         };
         check_exposed_bands(self.vrt_bands.as_deref(), &self.config.input_bands())?;
         let config = pin_auto(&self.paths, &self.config, filters, &kind);

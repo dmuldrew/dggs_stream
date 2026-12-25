@@ -633,6 +633,8 @@ pub fn write_geotiff<T: Sample>(
     let keys_at = blob(geokeys.iter().flat_map(|x| x.to_le_bytes()).collect());
     let mut nodata_ascii = nodata.as_bytes().to_vec();
     nodata_ascii.push(0);
+    // Values of up to 4 bytes would have to sit in the tag itself; pad to use an offset.
+    nodata_ascii.resize(nodata_ascii.len().max(5), 0);
     let nodata_len = nodata_ascii.len() as u32;
     let nodata_at = blob(nodata_ascii);
 

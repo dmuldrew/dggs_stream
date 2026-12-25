@@ -1,6 +1,7 @@
 use super::*;
+use crate::crs::transformer::CrsTransformer;
 use crate::raster::ground_area::reference::clipped_pixel_area;
-use crate::raster::ground_area::wgs84_pixel_area;
+use crate::raster::ground_area::{wgs84_pixel_area, PixelAreaWindow};
 use proptest::prelude::*;
 
 fn clip_half_plane_ref(
@@ -416,6 +417,21 @@ fn large_coordinate_cell_and_vertex_rows_match_reference() {
     assert_matches_reference(&reversed, (100_000, 100_020), 150_025, 1e-10);
 }
 
+/// Area and first moments of `polygon` about `center`, from a fan of triangles.
+fn reference_moments(polygon: &[(f64, f64)], center: (f64, f64)) -> OverlapMoments {
+    let at = |i: usize| (polygon[i].0 - center.0, polygon[i].1 - center.1);
+    let mut sum = (0.0, 0.0, 0.0);
+    for i in 1..polygon.len().saturating_sub(1) {
+        let (a, b, c) = (at(0), at(i), at(i + 1));
+        let area = 0.5 * ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1));
+        sum.0 += area;
+        sum.1 += area * (a.0 + b.0 + c.0) / 3.0;
+        sum.2 += area * (a.1 + b.1 + c.1) / 3.0;
+    }
+    let sign = sum.0.signum();
+    (sum.0 * sign, sum.1 * sign, sum.2 * sign)
+}
+
 #[test]
 fn ground_area_spans_match_sutherland_hodgman_at_low_and_high_latitudes() {
     let polygons = [
@@ -437,6 +453,12 @@ fn ground_area_spans_match_sutherland_hodgman_at_low_and_high_latitudes() {
         let row_areas: Vec<_> = (0..height as usize)
             .map(|r| wgs84_pixel_area(&gt, 0, r).unwrap())
             .collect();
+        let areas = PixelAreaWindow::new(
+            &gt,
+            &CrsTransformer::Wgs84Identity,
+            0..height as u32,
+            0..width as u32,
+        );
         let mut scratch = ClipScratch::default();
         for mut poly in polygons.clone() {
             for _ in 0..2 {
@@ -475,6 +497,30 @@ fn ground_area_spans_match_sutherland_hodgman_at_low_and_high_latitudes() {
                     );
                 }
                 assert_eq!(actual, split_actual);
+
+                // The moments any other raster uses, and the areas they give here.
+                let mut moments = std::collections::BTreeMap::new();
+                visit_moment_spans_into(&poly, (0, height), width, &mut scratch, |r, c0, c1, m| {
+                    for c in c0..c1 {
+                        assert!(moments.insert((c, r), m).is_none());
+                    }
+                    true
+                });
+                reference_pixel_shapes(&poly, (0, height), width, |c, r, cell| {
+                    let got = moments.get(&(c, r)).copied().unwrap_or_default();
+                    let want = reference_moments(cell, (c as f64 + 0.5, r as f64 + 0.5));
+                    for (got, want) in [(got.0, want.0), (got.1, want.1), (got.2, want.2)] {
+                        assert!((got - want).abs() < 1e-12, "({c},{r}): {got} vs {want}");
+                    }
+                });
+                for (&(c, r), &m) in &moments {
+                    let want = actual.get(&(c, r)).map_or(0.0, |a| a.1);
+                    let got = areas.part(c, r, m);
+                    assert!(
+                        (got - want).abs() < 1e-5 * row_areas[r as usize],
+                        "({c},{r}): {got} vs {want}"
+                    );
+                }
 
                 let mut expected = std::collections::BTreeMap::new();
                 reference_pixel_shapes(&poly, (0, height), width, |c, r, cell| {

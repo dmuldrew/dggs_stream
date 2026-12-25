@@ -108,7 +108,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | `interpolation` | `str \| None` | `"bilinear"` | With `"interpolate"`: `"nearest"`, `"bilinear"`, `"bicubic"`, `"lanczos"`. |
 | `overlay_weighted` | `bool \| None` | `True` | With `"overlay"`: `False` counts every touched pixel once. |
 | `mass_preserve` | `bool \| None` | `False` | With `"overlay"`: normalize each pixel's weights so `sum` adds up to the raster's total. |
-| `ground_area` | `bool` | Off | For one north-up, single-band EPSG:4326 raster, weight valid values by ellipsoidal area. Center assignment uses whole pixels. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square meters, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `kind="categorical"` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
+| `ground_area` | `bool` | Off | For one raster with a single band (and optionally an alpha band) in any supported CRS, weight valid values by ellipsoidal area. Center assignment uses whole pixels, or shares of them with `sampling` (not `gaussian`). `quantiles` are weighted by area. With `transfer="overlay"`, partial pixels contribute their intersection area, `valid_coverage_threshold` compares square meters, and `decimals` preserves fractional pixel counts. Returns `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²), and `area_weighted_mean`. `min_count` filters by pixel count. With `kind="categorical"` (wide format, no histogram), classes are weighted instead: `pixel_count`, `retained_area_m2`, `majority_class`, `majority_area_m2`, `majority_fraction` (share of retained area), `unique_classes` and `class_areas_m2` (JSON of each class's m²); `min_majority_fraction` applies to the area share. |
 | `aggregation_budget_mb` | `int` | `None` (64 MiB) | Center-assignment aggregation budget in MiB. Partial cell states spill to disk under memory pressure. Refused with any other transfer mode, including when `transfer="auto"` resolves to one for the raster and resolution, rather than silently ignored. |
 | `decode_budget_mb` | `int` | `None` (256 MiB) | Decoded buffer budget in MiB, in every transfer mode. A single oversized chunk can proceed alone. |
 | `workers` | `int \| None` | `None` (ambient pool) | Aggregation threads, on a dedicated pool of this size. |
@@ -1174,7 +1174,9 @@ whenever any non-empty child is below `k`, avoiding differencing leaks across si
 `mode="preserve_dense"` keeps dense (`>= k`) children at fine resolution and suppresses
 sparse siblings next to dense ones, while rolling up sparse-only parents. In both modes
 cells are index-disjoint; polygons are disjoint on `s2` and `healpix`, while on `h3` and
-`a5` cross-resolution polygons can overlap geometrically.
+`a5` cross-resolution polygons can overlap geometrically. No point is counted twice, but the
+overlap matters for maps and area sums, so a `UserWarning` says so when an `h3` or `a5` result
+mixes resolutions.
 
 `table.schema.metadata` records only the non-sensitive release policy (`k_anonymity`,
 `min_resolution`, `rollup_mode`) so suppressed counts cannot leak in published tables. Pass

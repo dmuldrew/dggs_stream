@@ -65,6 +65,17 @@ struct GroundCellEvent {
     carry_m2: f64,
 }
 
+/// Overlap of one pixel as planar moments: its fraction of the pixel, and the integrals of
+/// the column and row offsets from the pixel's center.
+pub(super) type OverlapMoments = (f64, f64, f64);
+
+#[derive(Clone, Copy)]
+struct MomentEvent {
+    key: u64,
+    local: OverlapMoments,
+    carry: OverlapMoments,
+}
+
 /// Reusable scratch buffers for Edge-DDA polygon clipping across cells.
 #[derive(Default)]
 pub(super) struct ClipScratch {
@@ -72,9 +83,12 @@ pub(super) struct ClipScratch {
     row_carry: Vec<f64>,
     ground_events: Vec<GroundCellEvent>,
     ground_row_carry: Vec<(f64, f64)>,
+    moment_events: Vec<MomentEvent>,
+    moment_row_carry: Vec<OverlapMoments>,
     /// Destination of the row-bucketing pass; swapped with the event buffer.
     sorted_events: Vec<CellEvent>,
     sorted_ground_events: Vec<GroundCellEvent>,
+    sorted_moment_events: Vec<MomentEvent>,
     row_offsets: Vec<usize>,
     /// Most edge events one visit may buffer; `None` is unbounded.
     event_limit: Option<usize>,
@@ -193,6 +207,26 @@ impl DdaEvent for GroundCellEvent {
     #[inline(always)]
     fn add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
         (a.0 + b.0, a.1 + b.1)
+    }
+}
+
+impl DdaEvent for MomentEvent {
+    type Acc = OverlapMoments;
+    #[inline(always)]
+    fn key(self) -> u64 {
+        self.key
+    }
+    #[inline(always)]
+    fn local(self) -> OverlapMoments {
+        self.local
+    }
+    #[inline(always)]
+    fn carry(self) -> OverlapMoments {
+        self.carry
+    }
+    #[inline(always)]
+    fn add(a: OverlapMoments, b: OverlapMoments) -> OverlapMoments {
+        (a.0 + b.0, a.1 + b.1, a.2 + b.2)
     }
 }
 
@@ -1202,6 +1236,99 @@ pub(super) fn visit_ground_area_spans_into(
     debug_assert_eq!(row_areas.len(), (rows.1 - rows.0) as usize);
     for_each_packed_chunk(&prep, |chunk| {
         visit_ground_area_spans_chunk(polygon, chunk, rows.0, gt, row_areas, scratch, &mut visit)
+    })
+}
+
+/// Moments of the part of a pixel right of an edge running from `(rx_a, ry_a)` to
+/// `(rx_b, ry_b)` (offsets in the pixel, `ry_a < ry_b`), between those rows.
+fn moments_right_of_edge(rx_a: f64, ry_a: f64, rx_b: f64, ry_b: f64) -> OverlapMoments {
+    let dh = ry_b - ry_a;
+    let (mut mx, mut my) = (0.0, 0.0);
+    // Two-point Gauss-Legendre quadrature, exact for these quadratics.
+    for t in [0.211_324_865_405_187_1, 0.788_675_134_594_812_9] {
+        let rx = (rx_b - rx_a).mul_add(t, rx_a);
+        let ry = dh.mul_add(t, ry_a);
+        mx += 0.25 * dh * rx * (1.0 - rx);
+        my += 0.5 * dh * (1.0 - rx) * (ry - 0.5);
+    }
+    ((1.0 - 0.5 * (rx_a + rx_b)) * dh, mx, my)
+}
+
+fn visit_moment_spans_chunk(
+    polygon: &[(f64, f64)],
+    prep: &PreparedClip,
+    scratch: &mut ClipScratch,
+    visit_span: &mut impl FnMut(i64, i64, i64, OverlapMoments) -> bool,
+) -> bool {
+    let num_rows = (prep.last_row - prep.first_row) as usize;
+    scratch.moment_events.clear();
+    if prep.has_left_clip() {
+        scratch.moment_row_carry.clear();
+        scratch
+            .moment_row_carry
+            .resize(num_rows, OverlapMoments::default());
+    }
+    let row_carry = &mut scratch.moment_row_carry;
+    let events = &mut scratch.moment_events;
+    let event_limit = scratch.event_limit.unwrap_or(usize::MAX);
+    // Each edge takes or gives everything to its right, by its direction.
+    let signed = |dir: f64, m: OverlapMoments| (-dir * m.0, -dir * m.1, -dir * m.2);
+    let walked = walk_polygon_dda(
+        polygon,
+        prep,
+        |left| {
+            let full = moments_right_of_edge(0.0, left.ry_a, 0.0, left.ry_b);
+            let entry = &mut row_carry[left.rel_row];
+            *entry = MomentEvent::add(*entry, signed(left.dir, full));
+        },
+        |col| {
+            events.push(MomentEvent {
+                key: make_key(col.rel_row, col.rel_col),
+                local: signed(
+                    col.dir,
+                    moments_right_of_edge(col.rx_a, col.ry_a, col.rx_b, col.ry_b),
+                ),
+                carry: signed(col.dir, moments_right_of_edge(0.0, col.ry_a, 0.0, col.ry_b)),
+            });
+            events.len() <= event_limit
+        },
+    );
+    if !walked {
+        return false;
+    }
+    sort_events_by_key(
+        &mut scratch.moment_events,
+        &mut scratch.sorted_moment_events,
+        &mut scratch.row_offsets,
+        num_rows,
+    );
+    sweep_dda_events(
+        prep,
+        &scratch.moment_events,
+        &scratch.moment_row_carry,
+        |r, c0, c1, moments| {
+            if moments.0 >= 1.0 - AREA_EPS {
+                visit_span(r, c0, c1, (1.0, 0.0, 0.0))
+            } else {
+                moments.0 <= AREA_EPS || visit_span(r, c0, c1, moments)
+            }
+        },
+    )
+}
+
+/// [`visit_overlap_spans_into`] with the moments of every overlap.
+pub(super) fn visit_moment_spans_into(
+    polygon: &[(f64, f64)],
+    rows: (i64, i64),
+    width: i64,
+    scratch: &mut ClipScratch,
+    mut visit: impl FnMut(i64, i64, i64, OverlapMoments) -> bool,
+) -> bool {
+    let Some(prep) = prepare_clip(polygon, rows, width) else {
+        return true;
+    };
+    for_each_packed_chunk(&prep, |chunk| {
+        visit_moment_spans_chunk(polygon, chunk, scratch, &mut visit)
     })
 }
 

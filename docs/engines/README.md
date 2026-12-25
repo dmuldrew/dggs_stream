@@ -63,12 +63,12 @@ keep working. `cargo build --release` at the root still produces
 | Parquet / GeoParquet export | ✅ | — | ✅ | — | ✅ |
 | PMTiles v3 export | ✅ | ✅ (SedonaDB / DataFusion `COPY ... TO '*.pmtiles'` from any query) | ✅ | — | ✅ |
 | Partitioned scans (plan, scan, merge) | ✅ | ✅ (and SedonaDB SQL) | ✅ | — | ✅ (`plan`, `--partition`, `merge`) |
-| Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`; categorical: `h3_merge_categorical_ground_area_partials`) | — (no ground-area scans; Rust `merge_partial_batches_for` re-exported) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`, with `categorical=True` too) | — | ✅ (`--ground-area [-c] --partition`, `merge`) |
+| Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`; categorical: `h3_merge_categorical_ground_area_partials`) | ✅ (`ground_area=true`, `h3_merge_ground_area_partials`) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`, with `categorical=True` too) | — | ✅ (`--ground-area [-c] --partition`, `merge`) |
 | Parquet → PMTiles transcoding | ✅ | — | ✅ (`parquet_to_pmtiles`) | — | ✅ (`parquet-to-pmtiles`) |
 | Grids (`h3`, `a5`, `s2`, `healpix`) ([Grids](../grids.md)) | ✅ | ✅ | ✅ | ✅ | ✅ (`--grid`) |
 | `auto` resolution | ✅ | ✅ | ✅ | ✅ (`{grid}_auto_resolution`) | ✅ (`-r auto`) |
 | Transfer modes (`interpolate`, `overlay`, `auto`) ([Transfer Modes](../transfer-modes.md)) | ✅ | ✅ | ✅ | — | ✅ |
-| Ground-area overlay on EPSG:4326 rasters ([`ground_area`](../transfer-modes.md#ground-area-overlay-ground_area)) | ✅ | — (Rust core only) | ✅ | — | ✅ (`ipc`, `jsonl`) |
+| Ground-area weighting ([`ground_area`](../transfer-modes.md#ground-area-overlay-ground_area)) | ✅ | ✅ | ✅ | ✅ (`{grid}_raster_ground_area`) | ✅ |
 | Structured histograms | ✅ (JSON text) | ✅ (`List<Struct>`) | ✅ (`List(Struct)`) | — | ✅ (`ipc`, `jsonl`) |
 | NoData policy (`emit`) and `decimals` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Runtime profile | ✅ (`profile := true`) | ✅ (`with_profile`) | ✅ (`profile_raster`) | — | ✅ (`--profile`) |

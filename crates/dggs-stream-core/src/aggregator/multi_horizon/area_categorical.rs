@@ -13,16 +13,18 @@ use crate::aggregator::nodata::PixelValidity;
 use crate::aggregator::remap::CategoryRemapper;
 use crate::error::{DggsStreamError, Result};
 use crate::raster::geotiff::GeoTiffStreamReader;
-use crate::raster::ground_area::wgs84_pixel_area;
+use crate::raster::ground_area::PixelAreas;
 
-use super::area_continuous::{validate_area_window, validate_ground_area_raster};
+use super::area_continuous::{
+    validate_area_sampling, validate_area_window, validate_ground_area_raster, walk_area_window,
+};
 use super::borrowed::BorrowedSamples;
 use super::partial::PartialMerger;
-use super::walker::{is_slice_all_native_nodata, walk_direct, ScanlineEngine, WalkContext};
+use super::walker::{ScanlineEngine, WalkContext};
 use super::{HorizonStreamKernel, MultiHorizonStreamer, MultiResolutionConfig};
 
 struct CategoricalAreaEngine<'a, T> {
-    ctx: &'a WalkContext<'a>,
+    areas: PixelAreas<'a>,
     nodata: Option<T>,
     remapper: Option<&'a CategoryRemapper>,
     error: RefCell<Option<DggsStreamError>>,
@@ -89,7 +91,9 @@ impl<T: CategoricalUniformity> ScanlineEngine<T, CategoricalAreaAccumulator>
         } else {
             fraction
         };
-        let result = wgs84_pixel_area(self.ctx.gt, col, row)
+        let result = self
+            .areas
+            .pixel_area(col, row)
             .and_then(|area| acc.update_pixel(class, fraction, area));
         if let Err(error) = result {
             *self.error.borrow_mut() = Some(error);
@@ -97,27 +101,21 @@ impl<T: CategoricalUniformity> ScanlineEngine<T, CategoricalAreaAccumulator>
     }
 }
 
-fn aggregate_into<T: CategoricalUniformity>(
+fn aggregate_into<T: CategoricalUniformity + Default>(
     ctx: &WalkContext<'_>,
     values: &[T],
     nodata: Option<T>,
     remapper: Option<&CategoryRemapper>,
     maps: &mut [HashMap<u64, CategoricalAreaAccumulator, CellIdBuildHasher>],
 ) -> Result<()> {
-    validate_area_window(ctx, values.len(), 4326, maps.len())?;
+    validate_area_window(ctx, values.len(), maps.len())?;
     let engine = CategoricalAreaEngine {
-        ctx,
+        areas: PixelAreas::new(ctx.gt, ctx.crs),
         nodata,
         remapper,
         error: RefCell::new(None),
     };
-    walk_direct(
-        ctx,
-        values,
-        |s| is_slice_all_native_nodata(s, nodata),
-        &engine,
-        maps,
-    );
+    walk_area_window(ctx, values, nodata, &engine, maps);
     match engine.error.into_inner() {
         Some(error) => Err(error),
         None => Ok(()),
@@ -256,12 +254,11 @@ impl GroundAreaCategoricalKernel {
     ) -> Result<Self> {
         config.validate()?;
         validate_ground_area_raster(reader, config)?;
-        if !matches!(config.sampling.points.as_slice(), [p] if p.dx == 0.5 && p.dy == 0.5 && p.weight == 1.0)
-            || !matches!(
-                config.transfer,
-                crate::transfer::TransferMode::AssignCenters | crate::transfer::TransferMode::Auto
-            )
-            || config.track_quantiles()
+        validate_area_sampling(&config.sampling)?;
+        if !matches!(
+            config.transfer,
+            crate::transfer::TransferMode::AssignCenters | crate::transfer::TransferMode::Auto
+        ) || config.track_quantiles()
             || config.histogram.is_some()
             || config.spectral_formula.is_some()
             || config.min_mean.is_some()
@@ -294,7 +291,8 @@ impl GroundAreaCategoricalKernel {
 /// Stream categorical statistics weighted by the ellipsoidal area of each valid source
 /// pixel: per cell, the pixel count and the retained area of each class in m², so class
 /// fractions are shares of retained ground area rather than of pixels. Supports center
-/// assignment on one north-up EPSG:4326 band, with an optional class remap.
+/// assignment on one band in any supported CRS, with an optional class remap and the
+/// sub-pixel sampling of [`scan_ground_area`](super::area_continuous::scan_ground_area).
 ///
 /// Partitions work as in [`scan_ground_area`](super::area_continuous::scan_ground_area);
 /// merge boundary cells with [`GroundAreaCategoricalKernel::partial_merger`].

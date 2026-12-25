@@ -11,8 +11,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use dggs_stream::core::grid::GridKind;
 use dggs_stream::core::scalar_ops;
-use dggs_stream_pg::{PgCategoricalRow, PgCategoricalSrf, PgContinuousRow, PgContinuousSrf};
+use dggs_stream_pg::{
+    PgCategoricalRow, PgCategoricalSrf, PgContinuousRow, PgContinuousSrf, PgGroundAreaOptions,
+    PgGroundAreaSrf, PgValue,
+};
 
 const CELL: u64 = 0x8828308281fffff;
 const CRS: &str = "EPSG:4326";
@@ -316,6 +320,62 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
         assert_eq!(f[10], hex(&e.wkb));
     }
 
+    // Ground area: SQL columns, defaults and options against the in-process iterator.
+    for grid in GridKind::ALL {
+        let res = if grid == GridKind::H3 { 8 } else { 13 };
+        for (categorical, tif, uploaded) in [(false, cont_tif, &cont), (true, cat_tif, &cat)] {
+            let options = PgGroundAreaOptions {
+                source_crs: Some(CRS.into()),
+                ..Default::default()
+            };
+            let mut expected: Vec<_> = PgGroundAreaSrf::open(
+                grid,
+                categorical,
+                &tif.to_string_lossy(),
+                vec![res],
+                options,
+            )
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+            expected.sort_by_key(|row| match row[0] {
+                PgValue::Int(id) => id,
+                _ => unreachable!(),
+            });
+            let prefix = if categorical { "categorical_" } else { "" };
+            let lines = server.query(&format!(
+                "SELECT * FROM {grid}_raster_{prefix}ground_area({uploaded}, {res}, '{CRS}')
+                 ORDER BY 1;"
+            ));
+            assert!(!expected.is_empty());
+            assert_eq!(lines.len(), expected.len(), "{grid} ground area");
+            for (line, row) in lines.iter().zip(&expected) {
+                let fields: Vec<&str> = line.split('|').collect();
+                assert_eq!(fields.len(), row.len(), "{line}");
+                for (i, (got, want)) in fields.iter().zip(row).enumerate() {
+                    match want {
+                        PgValue::Int(v) => assert_eq!(*got, v.to_string()),
+                        PgValue::Float(v) => assert_float(got, *v, "ground area"),
+                        PgValue::Text(v) if i == 1 => assert_eq!(got, v),
+                        PgValue::Text(v) => {
+                            assert_eq!(got.matches(':').count(), v.matches(':').count())
+                        }
+                        PgValue::Bytes(v) => assert_eq!(*got, format!("\\x{}", hex(v))),
+                    }
+                }
+            }
+        }
+    }
+    let public = server.query(
+        "CREATE ROLE reader;
+         SELECT count(*) FROM pg_proc
+         WHERE proname LIKE '%ground_area' AND has_function_privilege('reader', oid, 'EXECUTE');
+         SELECT count(*) FROM pg_proc
+         WHERE proname LIKE '%ground_area'
+           AND has_function_privilege('pg_read_server_files', oid, 'EXECUTE');",
+    );
+    assert_eq!(public, ["0", "8"]);
+
     // Early termination: the executor abandons the SRF mid-stream, so the Rust state must
     // be released by the memory-context callback. Repeat to surface crashes or leaks.
     let mut sql = String::new();
@@ -350,6 +410,10 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
         (
             "h3_raster_categorical_aggregate('/nonexistent.tif')".to_string(),
             "ERROR",
+        ),
+        (
+            format!("h3_raster_ground_area({cont}, 8, transfer => 'interpolate')"),
+            "ground-area scans require",
         ),
     ] {
         let out = server.psql(

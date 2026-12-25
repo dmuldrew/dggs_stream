@@ -11,6 +11,7 @@ use parquet::schema::parser::parse_message_type;
 use super::{
     build_geoparquet_metadata, column_order::restore_type_defined_float_orders, ParquetExportConfig,
 };
+use crate::columnar::ground_area::{ground_area_metadata, GroundAreaBatchReader};
 use crate::columnar::multiband::MultiBandBatchReader;
 use crate::columnar::{ArrowDataType, ColumnArray};
 use crate::encoding::extend_wkb_bounds;
@@ -25,7 +26,7 @@ pub const MULTIBAND_ROW_GROUP_BUDGET_BYTES: usize = 64 << 20;
 fn buffered_bytes(data_type: &ArrowDataType, nullable: bool) -> usize {
     match data_type {
         ArrowDataType::Float64 => 8 + 2 * usize::from(nullable),
-        ArrowDataType::UInt64 => 8,
+        ArrowDataType::UInt64 | ArrowDataType::Int64 => 8,
         ArrowDataType::UInt8 => 4,
         // `ByteArray` handle plus a hex string or a WKB polygon.
         ArrowDataType::Utf8 => 64,
@@ -79,7 +80,7 @@ enum ColumnBuffer {
 impl ColumnBuffer {
     fn new(data_type: &ArrowDataType, nullable: bool) -> Option<Self> {
         Some(match data_type {
-            ArrowDataType::UInt64 => Self::Int64(Vec::new()),
+            ArrowDataType::UInt64 | ArrowDataType::Int64 => Self::Int64(Vec::new()),
             ArrowDataType::UInt8 => Self::Int32(Vec::new()),
             ArrowDataType::Utf8 | ArrowDataType::Binary => Self::Bytes(Vec::new()),
             ArrowDataType::Float64 => Self::Double {
@@ -100,6 +101,7 @@ impl ColumnBuffer {
             (Self::Int64(out), ColumnArray::UInt64 { values, .. }) => {
                 out.extend(values.into_iter().map(|v| v as i64));
             }
+            (Self::Int64(out), ColumnArray::Int64 { values, .. }) => out.extend(values),
             (Self::Int32(out), ColumnArray::UInt8 { values, .. }) => {
                 out.extend(values.into_iter().map(i32::from));
             }
@@ -206,6 +208,44 @@ pub fn write_multiband_parquet_with_config(
     write_batches(schema, reader, path, config)
 }
 
+/// Footer key naming the weighting and area units of a ground-area scan's columns (see
+/// [`ground_area_metadata`]).
+pub const GROUND_AREA_METADATA_KEY: &str = "dggs_stream:ground_area";
+
+/// Write a ground-area scan to `path`. The footer records the weighting and the unit of each
+/// area column under [`GROUND_AREA_METADATA_KEY`]. GeoParquet needs the `wkb` column.
+pub fn write_ground_area_parquet(
+    reader: &mut GroundAreaBatchReader,
+    path: &Path,
+    config: &ParquetExportConfig,
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let mut schema = reader.schema().as_ref().clone();
+    if schema
+        .index_of(crate::columnar::PARTIAL_STATE_COLUMN)
+        .is_some()
+    {
+        return Err("a partitioned scan holds parts of cells: merge the partitions first".into());
+    }
+    // Every cell a scan returns has a boundary, so the column is written as required.
+    if let Some(wkb) = schema.index_of("wkb") {
+        schema.fields[wkb].nullable = false;
+    }
+    check_unique_names(&schema)?;
+    let batches = reader.map(|batch| {
+        let batch = batch?;
+        let null_boundary = batch.columns.iter().any(
+            |c| matches!(c, ColumnArray::Binary { validity: Some(v), .. } if v.contains(&false)),
+        );
+        if null_boundary {
+            return Err(crate::error::DggsStreamError::StreamFailed(
+                "a cell of the ground-area scan has no boundary".into(),
+            ));
+        }
+        Ok(batch)
+    });
+    write_batches(Arc::new(schema), batches, path, config)
+}
+
 /// Write `batches` to one file. The caller has checked the schema's column
 /// names with [`check_unique_names`].
 pub(super) fn write_batches(
@@ -217,13 +257,14 @@ pub(super) fn write_batches(
     let geo = config.geoparquet;
     let row_group_size = config.row_group_size;
     if geo && schema.index_of("wkb").is_none() {
-        return Err("multi-band GeoParquet requires the wkb column".into());
+        return Err("GeoParquet requires the wkb column".into());
     }
     let mut message = String::from("message cells {");
     let mut buffers = Vec::with_capacity(schema.fields.len());
     for f in &schema.fields {
         let (physical, annotation) = match f.data_type {
             ArrowDataType::UInt64 => ("INT64", " (UINT_64)"),
+            ArrowDataType::Int64 => ("INT64", ""),
             ArrowDataType::UInt8 => ("INT32", " (UINT_8)"),
             ArrowDataType::Float64 => ("DOUBLE", ""),
             ArrowDataType::Utf8 => ("BYTE_ARRAY", " (UTF8)"),
@@ -286,6 +327,12 @@ pub(super) fn write_batches(
         writer.append_key_value_metadata(KeyValue::new(
             "geo".into(),
             build_geoparquet_metadata("wkb", bounds),
+        ));
+    }
+    if let Some(units) = ground_area_metadata(schema.fields.iter().map(|f| f.name.as_str())) {
+        writer.append_key_value_metadata(KeyValue::new(
+            GROUND_AREA_METADATA_KEY.into(),
+            units.to_string(),
         ));
     }
     let metadata = writer.close()?;

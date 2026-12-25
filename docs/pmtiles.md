@@ -245,6 +245,11 @@ dggs_stream automatically embeds rich statistical envelopes across all pyramid l
 * The header bounds cover the parents too, so map clients that skip tiles outside the source bounds, as MapLibre does, still load every overview tile.
 * `data_bounds` in the metadata, `[min_lon, min_lat, max_lon, max_lat]`, covers the requested-resolution cells only (`min_lon > max_lon` when it crosses the antimeridian). The header center is its midpoint. The viewer fits its camera to `data_bounds`, and to the header bounds when an archive has none.
 
+Archives with ground-area statistics (`retained_area_m2` and the columns beside it) also carry a
+`ground_area` object, `{"weighting": "ground_area", "units": {"retained_area_m2": "m2",
+"area_weighted_sum": "value*m2", ...}}`. GeoParquet files written by `parquet --ground-area`
+hold the same object under the footer key `dggs_stream:ground_area`.
+
 This enables client applications to adaptively normalize color ramps, configure dynamic slider bounds, and inspect cross-resolution aggregation metrics without downloading raw feature data.
 
 ## What Can You Do With a `.pmtiles` File?

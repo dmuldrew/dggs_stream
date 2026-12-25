@@ -33,7 +33,7 @@ Options (all optional except the path), with the names and meanings of
     target_chunks        TIFF tiles or strips per partition (default 256)
     categorical          "true" for categorical aggregation (wide format)
     ground_area          "true" for ground-area-weighted center scans of one single-band
-                         EPSG:4326 raster (`pixel_count`, `retained_area_m2`,
+                         raster (`pixel_count`, `retained_area_m2`,
                          `area_weighted_sum`, `area_weighted_mean`); with categorical,
                          class areas (`majority_class`, `majority_area_m2`,
                          `majority_fraction`, `unique_classes`, `class_areas_m2`)

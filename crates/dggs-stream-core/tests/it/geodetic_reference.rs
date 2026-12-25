@@ -1797,12 +1797,13 @@ fn ground_area_scan_reads_crs_overrides_like_the_resolver() {
         config.custom_crs = Some(crs.into());
         assert!(scan_ground_area(open(), &config).is_ok(), "{crs}");
     }
-    // NAD83 resolves to the same identity transform but is not EPSG:4326.
-    for crs in ["EPSG:4269", "+proj=longlat +datum=WGS84"] {
+    // Any other CRS the resolver reads weighs its pixels too; without one there is none.
+    for crs in ["EPSG:4269", "+proj=longlat +datum=WGS84", "EPSG:32632"] {
         let mut config = MultiResolutionConfig::single(3);
         config.custom_crs = Some(crs.into());
-        assert!(scan_ground_area(open(), &config).is_err(), "{crs}");
+        assert!(scan_ground_area(open(), &config).is_ok(), "{crs}");
     }
+    assert!(scan_ground_area(open(), &MultiResolutionConfig::single(3)).is_err());
 
     // Partitioned center scans open (boundary cells merge with
     // `GroundAreaKernel::partial_merger`), also through the batch reader, which then

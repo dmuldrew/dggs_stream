@@ -1329,11 +1329,18 @@ fn real_sql_multiband_parquet_selectors() {
 #[ignore = "requires DuckDB CLI and a built extension"]
 fn real_sql_ground_area_matches_core_on_all_grids() {
     use dggs_stream_core::aggregator::multi_horizon::{
-        area_continuous::scan_ground_area, MultiResolutionConfig,
+        area_continuous::scan_ground_area, MultiResolutionConfig, QuantileTarget,
     };
+    use dggs_stream_core::columnar::ground_area::{
+        GroundAreaBatchReader, GROUND_AREA_QUANTILE_OFFSET,
+    };
+    use dggs_stream_core::columnar::ColumnArray;
     use dggs_stream_core::grid::GridKind;
     use dggs_stream_core::raster::geotiff::GeoTiffStreamReader;
+    use dggs_stream_core::raster::mosaic::MosaicReader;
+    use dggs_stream_core::transfer::TransferMode;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     let engine = DuckDbHarness::new();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1349,7 +1356,7 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
             let raster = GeoTiffStreamReader::open(&path).unwrap();
             let mut expected = HashMap::new();
             let mode = if overlay {
-                config.transfer = dggs_stream_core::transfer::TransferMode::OVERLAY;
+                config.transfer = TransferMode::OVERLAY;
                 config.valid_coverage_threshold = Some(0.5);
                 for row in
                     dggs_stream_core::transfer::scan_ground_area_overlay(raster, &config).unwrap()
@@ -1432,9 +1439,56 @@ fn real_sql_ground_area_matches_core_on_all_grids() {
             assert!(expected.is_empty());
         }
     }
+    // Area-weighted medians agree with core for both assignments.
+    for (transfer, mode) in [
+        ("assign_centers", TransferMode::AssignCenters),
+        ("overlay", TransferMode::OVERLAY),
+    ] {
+        let mut config = MultiResolutionConfig::single(10);
+        config.transfer = mode;
+        config.quantiles = QuantileTarget::parse_list("p50").unwrap();
+        let mut expected = HashMap::new();
+        let raster = GeoTiffStreamReader::open(&path).unwrap();
+        let mosaic = MosaicReader::from_single_reader(raster, None, None).unwrap();
+        for batch in GroundAreaBatchReader::open_mosaic(
+            Arc::new(mosaic),
+            &config,
+            vec![0, GROUND_AREA_QUANTILE_OFFSET],
+            256,
+            None,
+        )
+        .unwrap()
+        {
+            let batch = batch.unwrap();
+            let (
+                ColumnArray::UInt64 { values: ids, .. },
+                ColumnArray::Float64 {
+                    values: medians, ..
+                },
+            ) = (&batch.columns[0], &batch.columns[1])
+            else {
+                panic!("unexpected column types");
+            };
+            expected.extend(ids.iter().copied().zip(medians.iter().copied()));
+        }
+        let rows = engine.query(&format!(
+            "SELECT h3_index, p50 FROM h3_raster_continuous_aggregate({}, resolution := 10, ground_area := true, transfer := '{transfer}', quantiles := 'p50')",
+            quoted(&path)
+        ));
+        assert!(expected.len() > 1);
+        assert_eq!(rows.lines().count(), expected.len());
+        for line in rows.lines() {
+            let (id, median) = line.split_once(',').unwrap();
+            let want = expected[&id.parse::<u64>().unwrap()];
+            let got = median.parse::<f64>().unwrap();
+            assert!(
+                (got - want).abs() <= 1e-9 * want.abs().max(1.0),
+                "{transfer} {id} {got} vs {want}"
+            );
+        }
+    }
     for options in [
         "bands := '1'",
-        "quantiles := 'p50'",
         "transfer := 'overlay', mass_preserve := true",
         "transfer := 'overlay', overlay_weighted := false",
         "transfer := 'interpolate'",

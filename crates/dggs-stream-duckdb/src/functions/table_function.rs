@@ -243,9 +243,10 @@ impl RasterTable for ContinuousTable {
             if common.resolved_paths.len() != 1
                 || bind.get_named_string("bands").is_some()
                 || bind.get_named_string("formula").is_some()
-                || !quantiles.is_empty()
             {
-                bind.set_error("ground_area requires one single-band raster without bands, formulas or quantiles");
+                bind.set_error(
+                    "ground_area requires one single-band raster without bands or formulas",
+                );
                 return None;
             }
             if partition.is_some()
@@ -262,6 +263,9 @@ impl RasterTable for ContinuousTable {
                 ground_area_schema(common.grid, true),
                 common.emit_geom,
             );
+            for target in &quantiles {
+                bind.add_result_column(target.column_name(), DuckDBType::Double);
+            }
             if partition.is_some() {
                 bind.add_result_column(PARTIAL_STATE_COLUMN, DuckDBType::Blob);
             }
@@ -353,6 +357,7 @@ impl RasterTable for ContinuousTable {
         config.min_mean = bind.min_mean;
         config.max_mean = bind.max_mean;
         if bind.ground_area {
+            config.quantiles = bind.quantiles.clone();
             if bind.partition.is_some() {
                 config.partition = bind.partition.clone();
             }
@@ -620,7 +625,9 @@ impl RasterTable for ContinuousTable {
 /// scan, the reader's batch column behind each output column.
 ///
 /// The bound columns are the schema with WKB at `wkb`, then the optional DuckDB geometry
-/// (the same bytes as WKB), then `partial_state` for a partition. The reader needs the
+/// (the same bytes as WKB), then any quantiles or `partial_state` for a partition (the two
+/// are never combined). The reader has no geometry column, so quantiles sit one lower
+/// there. It needs the
 /// merge keys (index 0 and resolution 2) and appends `partial_state` itself.
 pub(crate) fn ground_area_projection(
     projected_columns: Vec<usize>,
@@ -657,8 +664,10 @@ pub(crate) fn ground_area_projection(
         columns = Some(order);
     }
     for col in &mut projection {
-        if Some(*col) == geom {
-            *col = wkb;
+        match geom {
+            Some(geom) if *col == geom => *col = wkb,
+            Some(geom) if *col > geom => *col -= 1,
+            _ => {}
         }
     }
     (projection, columns)

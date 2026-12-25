@@ -38,12 +38,14 @@ dggs-stream-core = { path = "crates/dggs-stream-core" }
 
 ## Ground-area-weighted center scans
 
-Use `scan_ground_area` for a single-band, north-up EPSG:4326 GeoTIFF. Each valid
+Use `scan_ground_area` for a single-band GeoTIFF, optionally with an alpha band, in any
+supported CRS and orientation. Each valid
 pixel contributes its ellipsoidal footprint to the grid cell containing its center.
 The scan supports H3, A5, S2 and HEALPix. It uses the configured aggregation and
 decode budgets. Stored NoData is omitted before calibration, and `min_count`
-counts valid pixels. The mean filters apply to the area-weighted mean. A CRS
-override must name EPSG:4326 itself. Weighted statistics that overflow f64,
+counts valid pixels. The mean filters apply to the area-weighted mean. With a
+`sampling` pattern other than `gaussian`, each point carries an equal share of its pixel's
+area, and `config.quantiles` are weighted by area. Weighted statistics that overflow f64,
 within a window or once cells merge, fail the stream.
 
 Partitioned center scans work as described in [Partitioned scans](#partitioned-scans):
@@ -105,7 +107,7 @@ on the traced cell polygons of weighted overlay, rounding stored values to class
 ## Ground-area-weighted overlay
 
 Use the Rust core iterator to integrate a density across the cells that overlap
-each pixel of one north-up, single-band EPSG:4326 raster.
+each pixel of one single-band raster in any supported CRS.
 
 ```rust
 use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
