@@ -116,7 +116,9 @@ class CellStore:
     keeps each partition's order, so which records are late does not depend on how polls
     split or interleave the partitions. Windows close when the lowest partition watermark
     passes them; an idle partition therefore holds windows open, as in Flink without an
-    idleness timeout. Register partitions with `add_partitions` before reading them: a
+    idleness timeout. So does a partition between two owners during a rebalance: its unread
+    records are not late, and its next owner reads them from the stored offset. Consumers of
+    one group must therefore share one store. Register partitions with `add_partitions` before reading them: a
     partition first seen after windows closed has its records in those windows counted as
     late.
 
@@ -201,8 +203,10 @@ class CellStore:
 
     def remove_partitions(self, partitions: Iterable[int]) -> None:
         """
-        Mark revoked or lost partitions inactive while keeping their stored offsets, so an
-        unassigned partition does not stall watermarks while awaiting reassignment.
+        Stop waiting for partitions that will get no more records, and close the windows only
+        they held open. Their offsets are kept, and records that do arrive later in a closed
+        window are dropped as late. This is an operator's decision: do not call it when a
+        rebalance revokes a partition, which may still hold unread, on-time records.
         """
         parts = list(partitions)
         if not parts:
@@ -429,6 +433,9 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
     default), which would also skip records Kafka still holds. To resume, decide how to
     account for the gap, then set that partition's `next_offset` in the store to the first
     retained offset.
+
+    A revoked partition needs no callback: `run` stores each batch before it polls again, and
+    the partition holds windows open until its next owner has read on.
     """
     from confluent_kafka import OFFSET_BEGINNING, Consumer  # type: ignore
 
@@ -448,12 +455,7 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
             p.offset = OFFSET_BEGINNING if stored is None else stored
         c.assign(partitions)
 
-    def on_revoke(c: Any, partitions: list) -> None:
-        store.remove_partitions(p.partition for p in partitions)
-
-    consumer.subscribe(
-        [store.config.topic], on_assign=on_assign, on_revoke=on_revoke, on_lost=on_revoke
-    )
+    consumer.subscribe([store.config.topic], on_assign=on_assign)
     return consumer
 
 

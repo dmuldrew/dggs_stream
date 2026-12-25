@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+import types
 from collections import defaultdict
 from pathlib import Path
 
@@ -295,12 +296,54 @@ def test_run_stops_on_consumer_errors(tmp_path):
     assert store.next_offset(messages[0].partition) is None  # nothing of the poll kept
 
 
-def test_partition_revocation_flush_reuse_and_input_guards(tmp_path):
+class FakeGroupConsumer:
+    """A confluent_kafka.Consumer that keeps the callbacks a rebalance would call."""
+
+    def __init__(self, config):
+        self.callbacks = {}
+        self.assigned = []
+
+    def subscribe(self, topics, **callbacks):
+        self.callbacks = callbacks
+
+    def assign(self, partitions):
+        self.assigned = [(p.partition, p.offset) for p in partitions]
+
+    def rebalance(self, event, *partitions):
+        parts = [types.SimpleNamespace(partition=p, offset=None) for p in partitions]
+        if event in self.callbacks:
+            self.callbacks[event](self, parts)
+
+
+@pytest.mark.parametrize("event", ["on_revoke", "on_lost"])
+def test_a_rebalance_drops_no_on_time_records(tmp_path, monkeypatch, event):
+    fake = types.SimpleNamespace(Consumer=FakeGroupConsumer, OFFSET_BEGINNING=-2)
+    monkeypatch.setitem(sys.modules, "confluent_kafka", fake)
+    path = str(tmp_path / "cells.sqlite")
+    with km.CellStore(path, CONFIG) as first, km.CellStore(path, CONFIG) as second:
+        consumer = km.kafka_consumer("broker", first)
+        consumer.rebalance("on_assign", 0, 1)
+        # Partition 0 reaches 75 s; partition 1's ping at 30 s is still unread.
+        first.process([message(0, 0, ping(1)), message(0, 1, ping(75)), message(1, 0, ping(2))])
+        consumer.rebalance(event, 0, 1)
+        consumer.rebalance("on_assign", 0)
+        first.process([message(0, 2, ping(80))])
+        assert first.cells(T0).num_rows == 0
+
+        joined = km.kafka_consumer("broker", second)
+        joined.rebalance("on_assign", 1)
+        assert joined.assigned == [(1, 1)]
+        second.process([message(1, 1, ping(30)), message(1, 2, ping(76))])
+        assert second.late_records == 0
+        assert first.cells(T0).column("count").to_pylist() == [3.0, 3.0]
+
+
+def test_partition_removal_flush_reuse_and_input_guards(tmp_path):
     with pytest.raises(ValueError, match="window_ms"):
         km.WindowConfig(window_ms=0)
-    with km.CellStore(str(tmp_path / "revoked.sqlite"), CONFIG) as store:
+    with km.CellStore(str(tmp_path / "removed.sqlite"), CONFIG) as store:
         store.add_partitions([0, 1])
-        # Partition 1 stays idle; revoking it lets partition 0 close window 0.
+        # Partition 1 stays idle; removing it lets partition 0 close window 0.
         store.process([message(0, 0, ping(1)), message(0, 1, ping(75))])
         assert store.cells(T0).num_rows == 0
         store.remove_partitions([1])

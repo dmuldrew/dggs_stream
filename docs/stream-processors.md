@@ -673,9 +673,11 @@ Deciding what is late must not depend on how polls happen to split the stream, o
 after a crash could count differently. Each record is therefore judged in order against
 its **own partition's** watermark, which depends only on the partition's order, which Kafka
 keeps; a window closes only when the lowest active partition watermark passes it. Partitions
-are registered when Kafka assigns them (so a window waits for partitions not read yet) and
-marked inactive on revocation/loss (preserving their stored offsets without stalling watermarks
-while unassigned). The SQLite store enables WAL mode and a busy timeout.
+are registered when Kafka assigns them, so a window waits for partitions not read yet. A
+partition that a rebalance revokes keeps holding windows open until its next owner has read
+on from the stored offset, because its unread records are not late; the consumers of a group
+must therefore share one store. If a partition will get no more records, `remove_partitions`
+stops waiting for it. The SQLite store enables WAL mode and a busy timeout.
 
 The remaining failure cases are handled explicitly:
 
