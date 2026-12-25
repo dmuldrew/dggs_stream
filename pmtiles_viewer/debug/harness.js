@@ -35,6 +35,20 @@ function freePort() {
   });
 }
 
+// The URL path of `file`, a path under the repository root with or without its leading slash.
+// Names are literal, so `%`, `#`, `?` and the like are escaped.
+function urlPath(file) {
+  return file.replace(/^\/*/, '/').split('/').map(encodeURIComponent).join('/');
+}
+
+// The viewer opened on `file` (as for urlPath). The viewer fetches its `file` parameter as a
+// URL, so the escaped path is escaped again as a parameter.
+function viewerUrl(port, file) {
+  const url = new URL(`http://127.0.0.1:${port}/pmtiles_viewer/`);
+  url.searchParams.set('file', urlPath(file));
+  return url.href;
+}
+
 // Starts server.py and waits until `probe` (a repository path) answers.
 async function startServer(port, probe) {
   const python = process.env.PYTHON || 'python3';
@@ -47,7 +61,7 @@ async function startServer(port, probe) {
   const deadline = Date.now() + 15000;
   for (;;) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}${probe}`, { method: 'HEAD' });
+      const response = await fetch(`http://127.0.0.1:${port}${urlPath(probe)}`, { method: 'HEAD' });
       if (response.ok) return server;
     } catch (_) {
       // not listening yet
@@ -89,4 +103,4 @@ function routeOffline(page) {
   });
 }
 
-module.exports = { REPO, freePort, startServer, launchBrowser, routeOffline };
+module.exports = { REPO, freePort, startServer, viewerUrl, launchBrowser, routeOffline };
