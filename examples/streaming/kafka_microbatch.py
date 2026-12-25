@@ -139,7 +139,7 @@ class CellStore:
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
                     partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER,
-                    active INTEGER NOT NULL DEFAULT 1);
+                    retired INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
                 CREATE TABLE IF NOT EXISTS quarantine (
                     partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
@@ -153,8 +153,9 @@ class CellStore:
                 """
             )
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(offsets)").fetchall()}
-            if "active" not in cols:
-                self.db.execute("ALTER TABLE offsets ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+            if "retired" not in cols:
+                # Older stores have an `active` column that also marked revoked partitions.
+                self.db.execute("ALTER TABLE offsets ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
             # A store belongs to one topic and one window definition: offsets, windows and
             # partial states mean nothing under another.
             settings = json.dumps(
@@ -193,19 +194,20 @@ class CellStore:
     def add_partitions(self, partitions: Iterable[int]) -> None:
         """
         Register partitions before reading them, so that windows wait for their records
-        (`kafka_consumer` does this on assignment).
+        (`kafka_consumer` does this on assignment). Known partitions keep their state, so one
+        that `remove_partitions` retired stays retired.
         """
         with self.db:
             self.db.executemany(
-                "INSERT INTO offsets VALUES (?, NULL, ?, 1) ON CONFLICT(partition) DO UPDATE SET active = 1",
+                "INSERT OR IGNORE INTO offsets (partition, watermark) VALUES (?, ?)",
                 ((p, _MIN) for p in partitions),
             )
 
     def remove_partitions(self, partitions: Iterable[int]) -> None:
         """
         Stop waiting for partitions that will get no more records, and close the windows only
-        they held open. Their offsets are kept, and records that do arrive later in a closed
-        window are dropped as late. This is an operator's decision: do not call it when a
+        they held open. This outlasts restarts and rebalances, until a record of the partition
+        arrives. Offsets are kept, and records that arrive in a closed window are late. This is an operator's decision: do not call it when a
         rebalance revokes a partition, which may still hold unread, on-time records.
         """
         parts = list(partitions)
@@ -213,11 +215,11 @@ class CellStore:
             return
         with self.db:
             self.db.executemany(
-                "UPDATE offsets SET active = 0 WHERE partition = ?",
+                "UPDATE offsets SET retired = 1 WHERE partition = ?",
                 ((p,) for p in parts),
             )
             remaining = self.db.execute(
-                "SELECT COUNT(*) FROM offsets WHERE active = 1"
+                "SELECT COUNT(*) FROM offsets WHERE retired = 0"
             ).fetchone()[0]
             if remaining > 0:
                 self._close_windows(self.watermark)
@@ -240,8 +242,8 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """The lowest active partition watermark (ms): windows ending at or before it close."""
-        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE active = 1").fetchone()
+        """The lowest watermark (ms) of the partitions not retired: windows ending at or before it close."""
+        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE retired = 0").fetchone()
         return _MIN if row[0] is None else row[0]
 
     @property
@@ -295,8 +297,8 @@ class CellStore:
             for start, records in windows.items():
                 self._add_partials(start, records)
             self.db.executemany(
-                "INSERT INTO offsets VALUES (?, ?, ?, 1) ON CONFLICT(partition) DO UPDATE SET "
-                "next_offset = excluded.next_offset, watermark = excluded.watermark, active = 1",
+                "INSERT INTO offsets (partition, next_offset, watermark) VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
+                "next_offset = excluded.next_offset, watermark = excluded.watermark, retired = 0",
                 ((p, offset, mark) for p, (offset, mark) in partitions.items()),
             )
             if late:

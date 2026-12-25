@@ -338,6 +338,23 @@ def test_a_rebalance_drops_no_on_time_records(tmp_path, monkeypatch, event):
         assert first.cells(T0).column("count").to_pylist() == [3.0, 3.0]
 
 
+def test_stores_with_an_active_column_wait_for_revoked_partitions(tmp_path):
+    path = str(tmp_path / "cells.sqlite")
+    with km.CellStore(path, CONFIG) as store:
+        store.add_partitions([0, 1])
+        with store.db:
+            store.db.execute("ALTER TABLE offsets DROP COLUMN retired")
+            store.db.execute("ALTER TABLE offsets ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+            store.db.execute("UPDATE offsets SET active = 0")
+    with km.CellStore(path, CONFIG) as store:
+        store.add_partitions([0, 1])
+        store.process([message(0, 0, ping(1)), message(0, 1, ping(75))])
+        assert store.cells(T0).num_rows == 0
+        store.process([message(1, 0, ping(30)), message(1, 1, ping(75))])
+        assert store.late_records == 0
+        assert store.cells(T0).column("count").to_pylist() == [2.0, 2.0]
+
+
 def test_partition_removal_flush_reuse_and_input_guards(tmp_path):
     with pytest.raises(ValueError, match="window_ms"):
         km.WindowConfig(window_ms=0)
@@ -349,6 +366,11 @@ def test_partition_removal_flush_reuse_and_input_guards(tmp_path):
         store.remove_partitions([1])
         assert store.cells(T0).num_rows == 2
         assert store.cells(T0).column("count").to_pylist() == [1.0, 1.0]
+        # Kafka assigns a retired partition again; it is waited for once it has a record.
+        store.add_partitions([0, 1])
+        assert store.watermark == T0 + 65_000
+        store.process([message(1, 0, ping(70))])
+        assert store.watermark == T0 + 60_000
         # Flushing does not seal _MAX, so later windows still process cleanly.
         store.flush()
         assert store.cells(T0 + 60_000).num_rows == 2

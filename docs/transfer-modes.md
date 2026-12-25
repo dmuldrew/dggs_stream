@@ -116,8 +116,8 @@ Scan options take precedence over the ratio:
   than the pixels has 4 times as many rows as the one before (7 on H3): a 64×48 raster has
   3,072 pixels, but 242,788 cells at A5 resolution 20 and 15.5 million at 23. They process the
   raster in blocks of at least one pixel (`interpolate`) or usually one row (`overlay`), and
-  refuse a block of more than 10 million cells. Where a block would exceed that (or half of it
-  on H3 and S2, whose cells vary in size), `auto` runs `assign_centers`, which returns at most
+  refuse a block of more than 10 million cells. Where a block could come close to that,
+  `auto` runs `assign_centers`, which returns at most
   one row per pixel and leaves the cells between pixel centers out. Ask for `assign_centers`
   explicitly to get that at any resolution.
 - Engines that push filters into the scan (Polars `scan_raster`, SedonaDB/DataFusion) push a
