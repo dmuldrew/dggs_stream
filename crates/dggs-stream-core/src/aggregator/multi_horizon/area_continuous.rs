@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use crate::aggregator::area_accumulator::AreaAccumulator;
 use crate::aggregator::cell_hash::CellIdBuildHasher;
+use crate::aggregator::sampling::SamplingPattern;
 use crate::aggregator::simd::SimdSpanAccumulate;
 use crate::crs::transformer::CrsTransformer;
 use crate::error::{DggsStreamError, Result};
@@ -30,6 +31,7 @@ struct AreaEngine<'a, T> {
     ctx: &'a WalkContext<'a>,
     nodata: Option<T>,
     scaling: BandScaling,
+    track_quantiles: bool,
     error: RefCell<Option<DggsStreamError>>,
 }
 
@@ -43,10 +45,10 @@ impl<T: SimdSpanAccumulate> ScanlineEngine<T, AreaAccumulator> for AreaEngine<'_
         true
     }
     fn new_acc(&self) -> AreaAccumulator {
-        AreaAccumulator::default()
+        AreaAccumulator::empty(self.track_quantiles)
     }
     fn clear_acc(&self, acc: &mut AreaAccumulator) {
-        *acc = AreaAccumulator::default();
+        acc.clear();
     }
     fn has_samples(&self, acc: &AreaAccumulator) -> bool {
         acc.pixel_count() > 0.0
@@ -111,7 +113,7 @@ pub fn aggregate_wgs84_area_window<T: SimdSpanAccumulate + Default>(
     let mut maps: AreaWindowMaps = (0..resolution_count(ctx))
         .map(|_| HashMap::default())
         .collect();
-    aggregate_into(ctx, values, nodata, source_epsg, &mut maps)?;
+    aggregate_into(ctx, values, nodata, source_epsg, false, &mut maps)?;
     Ok(maps)
 }
 
@@ -166,26 +168,11 @@ pub(super) fn walk_area_window<T, Acc, E>(
     );
 }
 
-/// Check that a window can be area-weighted: EPSG:4326, one band (optionally with an
-/// alpha sample), a uniform sampling pattern, and a non-empty window of `len` samples
-/// whose pixels have a valid WGS84 area. Shared by the continuous and categorical kernels.
-pub(super) fn validate_area_window(
-    ctx: &WalkContext<'_>,
-    len: usize,
-    source_epsg: u32,
-    resolutions: usize,
-) -> Result<()> {
-    if source_epsg != 4326 || !matches!(ctx.crs, CrsTransformer::Wgs84Identity) {
-        return Err(DggsStreamError::InvalidParameter(
-            "area weighting requires EPSG:4326".into(),
-        ));
-    }
-    if !single_band_layout(ctx.samples_per_pixel, ctx.alpha_sample) {
-        return Err(DggsStreamError::InvalidParameter(
-            "area window kernel requires a single band, optionally with alpha".into(),
-        ));
-    }
-    let points = &ctx.sampling.points;
+/// Check that `sampling` gives every point inside the pixel an equal share of it, the
+/// patterns area weighting accepts: a point then stands for that share of the pixel's
+/// ellipsoidal area.
+pub(super) fn validate_area_sampling(sampling: &SamplingPattern) -> Result<()> {
+    let points = &sampling.points;
     if points.is_empty()
         || points.iter().any(|p| {
             !p.weight.is_finite()
@@ -207,6 +194,29 @@ pub(super) fn validate_area_window(
             "area weighting requires uniform sample weights summing to one".into(),
         ));
     }
+    Ok(())
+}
+
+/// Check that a window can be area-weighted: EPSG:4326, one band (optionally with an
+/// alpha sample), a uniform sampling pattern, and a non-empty window of `len` samples
+/// whose pixels have a valid WGS84 area. Shared by the continuous and categorical kernels.
+pub(super) fn validate_area_window(
+    ctx: &WalkContext<'_>,
+    len: usize,
+    source_epsg: u32,
+    resolutions: usize,
+) -> Result<()> {
+    if source_epsg != 4326 || !matches!(ctx.crs, CrsTransformer::Wgs84Identity) {
+        return Err(DggsStreamError::InvalidParameter(
+            "area weighting requires EPSG:4326".into(),
+        ));
+    }
+    if !single_band_layout(ctx.samples_per_pixel, ctx.alpha_sample) {
+        return Err(DggsStreamError::InvalidParameter(
+            "area window kernel requires a single band, optionally with alpha".into(),
+        ));
+    }
+    validate_area_sampling(ctx.sampling)?;
     let width = ctx.chunk.width as usize;
     let height = ctx.chunk.height as usize;
     if width == 0 || height == 0 || resolutions == 0 {
@@ -250,6 +260,7 @@ fn aggregate_into<T: SimdSpanAccumulate + Default>(
     values: &[T],
     nodata: Option<T>,
     source_epsg: u32,
+    track_quantiles: bool,
     maps: &mut [HashMap<u64, AreaAccumulator, CellIdBuildHasher>],
 ) -> Result<()> {
     validate_area_window(ctx, values.len(), source_epsg, maps.len())?;
@@ -257,6 +268,7 @@ fn aggregate_into<T: SimdSpanAccumulate + Default>(
         ctx,
         nodata,
         scaling: ctx.scaling(1),
+        track_quantiles,
         error: RefCell::new(None),
     };
     walk_area_window(ctx, values, nodata, &engine, maps);
@@ -279,6 +291,7 @@ pub struct GroundAreaKernel {
     min_count: Option<f64>,
     min_mean: Option<f64>,
     max_mean: Option<f64>,
+    track_quantiles: bool,
     error: std::sync::Mutex<Option<DggsStreamError>>,
 }
 
@@ -287,7 +300,7 @@ impl HorizonStreamKernel for GroundAreaKernel {
     type Record = GroundAreaRecord;
 
     fn new_parent_accumulator(&self) -> AreaAccumulator {
-        AreaAccumulator::default()
+        AreaAccumulator::empty(self.track_quantiles)
     }
 
     fn passes_filter(&self, acc: &AreaAccumulator) -> bool {
@@ -347,7 +360,12 @@ impl HorizonStreamKernel for GroundAreaKernel {
         maps: &mut [HashMap<u64, AreaAccumulator, CellIdBuildHasher>],
     ) -> bool {
         let result = crate::dispatch_samples!(data, nodata, |values, nd| aggregate_into(
-            ctx, values, nd, 4326, maps
+            ctx,
+            values,
+            nd,
+            4326,
+            self.track_quantiles,
+            maps
         ));
         if let Err(err) = result {
             self.error.lock().unwrap().get_or_insert(err);
@@ -385,6 +403,12 @@ impl GroundAreaKernel {
 /// source pixel. Supports center assignment on one north-up EPSG:4326 band, optionally
 /// followed by an alpha sample; pixels with zero alpha are NoData.
 ///
+/// With a sub-pixel [`SamplingPattern`] each of the `n` points carries `1/n` of its
+/// pixel's ellipsoidal area and of its pixel count, so every pattern keeps the exact
+/// total area and denser ones split it between cells more finely. The share ignores how
+/// the area density varies inside one pixel. Patterns must weigh their points equally,
+/// so `gaussian` is refused. Quantiles are weighted by the same areas.
+///
 /// With [`MultiResolutionConfig::partition`] set, drain the stream with
 /// `drain_partitioned_into`: interior cells arrive as filtered records and boundary
 /// cells as unfiltered partial states. Merge every partition's partials with
@@ -414,17 +438,15 @@ impl GroundAreaKernel {
     ) -> Result<Self> {
         config.validate()?;
         validate_ground_area_raster(reader, config)?;
-        if !matches!(config.sampling.points.as_slice(), [p] if p.dx == 0.5 && p.dy == 0.5 && p.weight == 1.0)
-            || !matches!(
-                config.transfer,
-                crate::transfer::TransferMode::AssignCenters | crate::transfer::TransferMode::Auto
-            )
-            || config.track_quantiles()
-            || config.histogram.is_some()
+        validate_area_sampling(&config.sampling)?;
+        if !matches!(
+            config.transfer,
+            crate::transfer::TransferMode::AssignCenters | crate::transfer::TransferMode::Auto
+        ) || config.histogram.is_some()
             || config.spectral_formula.is_some()
             || config.nodata_policy != crate::aggregator::output_policy::NodataPolicy::Omit
         {
-            return Err(DggsStreamError::InvalidParameter("ground-area scans require center assignment and omitted NoData, with no spectral formula, quantiles or histogram".into()));
+            return Err(DggsStreamError::InvalidParameter("ground-area scans require center assignment and omitted NoData, with no spectral formula or histogram".into()));
         }
         Ok(Self::filters_from(config))
     }
@@ -434,6 +456,7 @@ impl GroundAreaKernel {
             min_count: config.min_count,
             min_mean: config.min_mean,
             max_mean: config.max_mean,
+            track_quantiles: config.track_quantiles(),
             error: Default::default(),
         }
     }
@@ -483,7 +506,6 @@ pub(crate) fn validate_ground_area_raster(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aggregator::sampling::SamplingPattern;
     use crate::raster::{GeoTransform, RasterChunk};
     use h3o::Resolution;
 

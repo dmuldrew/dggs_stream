@@ -115,12 +115,11 @@ fn validate(
     if config.transfer != TransferMode::OVERLAY
         || config.nodata_policy != NodataPolicy::Omit
         || config.sampling != SamplingPattern::center()
-        || config.track_quantiles()
         || config.histogram.is_some()
         || config.spectral_formula.is_some()
         || config.should_compact_children()
     {
-        return Err(DggsStreamError::InvalidParameter("ground-area overlay requires weighted overlay with omitted NoData and no mass normalization, supersampling, compaction, quantiles, histogram or formula".into()));
+        return Err(DggsStreamError::InvalidParameter("ground-area overlay requires weighted overlay with omitted NoData and no mass normalization, sub-pixel sampling, compaction, histogram or formula".into()));
     }
     check_options(config)?;
     for &res in &config.resolutions {
@@ -213,9 +212,9 @@ fn refuse_categorical_options(config: &MultiResolutionConfig) -> Result<()> {
 }
 
 fn refuse_continuous_options(config: &MultiResolutionConfig) -> Result<()> {
-    if config.min_mean.is_some() || config.max_mean.is_some() {
+    if config.min_mean.is_some() || config.max_mean.is_some() || config.track_quantiles() {
         return Err(DggsStreamError::InvalidParameter(
-            "min_mean and max_mean apply to continuous scans only".into(),
+            "min_mean, max_mean and quantiles apply to continuous scans only".into(),
         ));
     }
     Ok(())
@@ -226,8 +225,8 @@ impl TransferAccumulator for AreaAccumulator {
     const SUPPORTS_MERGE: bool = true;
     const GROUND_AREA: bool = true;
 
-    fn empty(_track_quantiles: bool) -> Self {
-        Self::default()
+    fn empty(track_quantiles: bool) -> Self {
+        AreaAccumulator::empty(track_quantiles)
     }
     fn add(&mut self, _value: f64, _weight: f64) {
         unreachable!("ground-area accumulators take spans with their area")
@@ -270,6 +269,10 @@ impl TransferAccumulator for AreaAccumulator {
         cols: Range<usize>,
         m2: f64,
     ) -> Result<bool> {
+        if self.area_stats().quantiles.is_some() {
+            // A reduced span has no values left to feed the sketch.
+            return Ok(false);
+        }
         let mut unit = ContinuousAccumulator::default();
         if window.accumulate_unit_span(0, row_off, cols.start, cols.end, &mut unit) > 0 {
             self.merge_unit_span(&unit, m2)?;
@@ -391,7 +394,7 @@ pub(super) fn clip_and_accumulate_ground_cell<A: TransferAccumulator>(
         };
 
     let gt = &ctx.tile.reader.metadata.geotransform;
-    let mut acc = A::empty(false);
+    let mut acc = A::empty(ctx.track_quantiles);
     let mut covered_m2 = 0.0f64;
     let mut touched = false;
     let mut span_error: Option<DggsStreamError> = None;

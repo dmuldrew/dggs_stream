@@ -1009,7 +1009,8 @@ def test_ground_area_overlay_mask_coverage_and_rounding(dggs_stream, grid, cell_
 
 
 @pytest.mark.parametrize("options", [
-    {"categorical": True, "format": "long"}, {"bands": [1]}, {"quantiles": ["p50"]},
+    {"categorical": True, "format": "long"}, {"bands": [1]},
+    {"transfer": "overlay", "sampling": "rgss"},
     {"transfer": "interpolate"}, {"transfer": "overlay", "overlay_weighted": False},
     {"transfer": "overlay", "mass_preserve": True}, {"nodata_policy": "emit"},
     {"transfer": "assign_centers", "valid_coverage_threshold": 0.5},
@@ -1029,6 +1030,52 @@ def test_ground_area_scan_raster_validates_when_called(dggs_stream, gradient_tif
     # its options and projection are checked by `scan_raster` itself, not at collect.
     with pytest.raises(RuntimeError):
         dggs_stream.scan_raster(gradient_tif, ground_area=True, **options)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"transfer": "assign_centers"},
+        {"transfer": "assign_centers", "sampling": "rgss"},
+        {"transfer": "overlay"},
+    ],
+)
+def test_ground_area_quantiles_and_sampling(dggs_stream, gradient_tif, options):
+    lazy = dggs_stream.scan_raster(
+        gradient_tif, 9, ground_area=True, quantiles="p25,p75", **options
+    )
+    full = lazy.collect().sort("h3_index")
+    assert full.columns[-3:] == ["wkb", "p25", "p75"]
+    assert full.height > 1
+    assert full.filter((pl.col("p25") <= pl.col("p75") + 1e-9)).height == full.height
+    # A frame projection reaches the scan and keeps the values.
+    some = lazy.select("h3_index", "p75", "pixel_count").collect().sort("h3_index")
+    assert some.rows() == full.select("h3_index", "p75", "pixel_count").rows()
+    plain = dggs_stream.read_raster(gradient_tif, 9, ground_area=True, **options)
+    plain = plain.sort("h3_index")
+    assert plain["h3_index"].to_list() == full["h3_index"].to_list()
+    # Overlay sums whole-pixel runs at once unless a sketch needs their values.
+    for name in ("pixel_count", "retained_area_m2", "area_weighted_mean"):
+        assert full[name].to_list() == pytest.approx(plain[name].to_list(), rel=1e-12)
+
+
+def test_ground_area_partitioned_quantiles_merge(dggs_stream, gradient_tif):
+    opts = dict(ground_area=True, quantiles="p50", sampling="rgss", transfer="assign_centers")
+    single = dggs_stream.read_raster(gradient_tif, 9, **opts).sort("h3_index")
+    parts = pl.concat(
+        [
+            dggs_stream.read_raster(gradient_tif, 9, partition=p, **opts)
+            for p in dggs_stream.plan_partitions(gradient_tif, target_chunks=2)
+        ]
+    )
+    merged = dggs_stream.merge_partials(
+        parts.filter(pl.col("partial_state").is_not_null()), quantiles="p50"
+    )
+    final = parts.filter(pl.col("partial_state").is_null()).drop("partial_state")
+    both = pl.concat([final, frame(pa.table(merged)).select(final.columns)]).sort("h3_index")
+    assert both["h3_index"].to_list() == single["h3_index"].to_list()
+    for name in ("pixel_count", "retained_area_m2", "p50"):
+        assert both[name].to_list() == pytest.approx(single[name].to_list(), rel=1e-9)
 
 
 def test_ground_area_partitions_need_center_assignment(dggs_stream, gradient_tif):

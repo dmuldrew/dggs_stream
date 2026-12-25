@@ -15,7 +15,7 @@
 //! those cells.
 //!
 //! Ground-area center scans ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader))
-//! produce the same layout over [`ground_area_schema`] (merge them with
+//! produce the same layout over [`ground_area_schema_with_quantiles`] (merge them with
 //! [`PartialScanKind::GroundArea`]) or, categorical, over
 //! [`categorical_ground_area_schema`] (merge with [`PartialScanKind::GroundAreaCategorical`]).
 
@@ -41,7 +41,7 @@ use crate::transfer::{Filters, OverlayPartial, TransferAccumulator, TransferMode
 
 use super::ground_area::{
     categorical_ground_area_columns, categorical_ground_area_schema, ground_area_columns,
-    ground_area_schema,
+    ground_area_schema_with_quantiles,
 };
 use super::{
     quantiles_projected, ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch,
@@ -517,7 +517,8 @@ pub enum PartialScanKind {
     Categorical,
     /// A partitioned ground-area center scan
     /// ([`GroundAreaBatchReader`](super::ground_area::GroundAreaBatchReader)); base schema
-    /// [`ground_area_schema`]`(grid, true)`, whose index 7 is WKB.
+    /// [`ground_area_schema_with_quantiles`]`(grid, &config.quantiles)`, whose index 7 is
+    /// WKB.
     GroundArea,
     /// A partitioned categorical ground-area center scan
     /// ([`GroundAreaBatchReader::open_categorical`](super::ground_area::GroundAreaBatchReader::open_categorical));
@@ -681,7 +682,7 @@ pub fn merge_partial_stream<B: Borrow<RecordBatch>>(
             .collect();
         (schema, out)
     } else if kind == PartialScanKind::GroundArea {
-        let full = ground_area_schema(config.grid, true);
+        let full = ground_area_schema_with_quantiles(config.grid, &config.quantiles);
         let projection: Vec<usize> = match projection {
             Some(p) => p.to_vec(),
             None => (0..full.fields.len()).collect(),
@@ -695,7 +696,13 @@ pub fn merge_partial_stream<B: Borrow<RecordBatch>>(
             // Built directly so that an empty projection still carries row counts.
             .map(|chunk| RecordBatch {
                 schema: Arc::clone(&schema),
-                columns: ground_area_columns(config.grid, &policy, &projection, chunk),
+                columns: ground_area_columns(
+                    config.grid,
+                    &policy,
+                    &config.quantiles,
+                    &projection,
+                    chunk,
+                ),
                 num_rows: chunk.len(),
             })
             .collect();
