@@ -2144,11 +2144,12 @@ fn real_sql_tracks_and_stays_match_the_core() {
                 )
             })
             .collect();
+        // By position in the list: several visits can begin and end within one microsecond.
         let query = |time: &str| {
             format!(
-                "SELECT track, v.* FROM (SELECT track, UNNEST(track_cells(lon, lat, {time}, \
-                 {resolution}, '{}', 90.0)) v FROM {source} GROUP BY track) ORDER BY track, \
-                 v.enter, v.exit",
+                "SELECT track, v.* FROM (SELECT track, UNNEST(l) v, generate_subscripts(l, 1) i \
+                 FROM (SELECT track, track_cells(lon, lat, {time}, {resolution}, '{}', 90.0) l \
+                 FROM {source} GROUP BY track)) ORDER BY track, i",
                 grid.label().to_lowercase()
             )
         };
