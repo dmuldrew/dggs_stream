@@ -85,23 +85,41 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
     }
 }
 
+/// The cells of one tile, in the order in which they were added.
 #[derive(Clone)]
-pub(super) struct TileCells<A>(pub(super) Vec<(u64, A)>);
+pub(super) struct TileCells<A> {
+    pub(super) cells: Vec<(u64, A)>,
+    /// Heap bytes of the values, kept up to date because the buffer asks for the size
+    /// around every insertion: counting them each time is quadratic for a crowded tile.
+    value_bytes: usize,
+}
+
+impl<A: SpillAccumulator> TileCells<A> {
+    pub(super) fn new(id: u64, value: A) -> Self {
+        Self {
+            value_bytes: value.heap_bytes(),
+            cells: vec![(id, value)],
+        }
+    }
+}
 
 impl<A: SpillAccumulator> AccumulatorMerge for TileCells<A> {
     fn merge(&mut self, other: &Self) {
-        self.0.extend(other.0.iter().cloned());
+        for (id, value) in &other.cells {
+            let value = value.clone();
+            self.value_bytes += value.heap_bytes();
+            self.cells.push((*id, value));
+        }
     }
     fn heap_bytes(&self) -> usize {
-        self.0.capacity() * size_of::<(u64, A)>()
-            + self.0.iter().map(|(_, a)| a.heap_bytes()).sum::<usize>()
+        self.cells.capacity() * size_of::<(u64, A)>() + self.value_bytes
     }
 }
 
 impl<A: SpillAccumulator> SpillAccumulator for TileCells<A> {
     fn write_state(&self, out: &mut impl Write) -> io::Result<()> {
-        out.write_all(&(self.0.len() as u64).to_le_bytes())?;
-        for (id, acc) in &self.0 {
+        out.write_all(&(self.cells.len() as u64).to_le_bytes())?;
+        for (id, acc) in &self.cells {
             out.write_all(&id.to_le_bytes())?;
             acc.write_state(out)?;
         }
@@ -120,11 +138,14 @@ impl<A: SpillAccumulator> SpillAccumulator for TileCells<A> {
             ));
         }
         let mut cells = Vec::new();
+        let mut value_bytes = 0;
         for _ in 0..count {
             input.read_exact(&mut bytes)?;
-            cells.push((u64::from_le_bytes(bytes), A::read_state(input, limit)?));
+            let value = A::read_state(input, limit)?;
+            value_bytes += value.heap_bytes();
+            cells.push((u64::from_le_bytes(bytes), value));
         }
-        Ok(Self(cells))
+        Ok(Self { cells, value_bytes })
     }
 }
 
@@ -230,7 +251,7 @@ impl<A: SpillAccumulator> Overview<A> {
                             .expect("overview accumulator already moved")
                             .clone()
                     };
-                    tiles.push_owned(zxy_to_tile_id(z, x, y), TileCells(vec![(id, cell_acc)]))?;
+                    tiles.push_owned(zxy_to_tile_id(z, x, y), TileCells::new(id, cell_acc))?;
                 }
                 Ok(())
             })?;
@@ -240,7 +261,7 @@ impl<A: SpillAccumulator> Overview<A> {
         tiles.finish(|tile_id, cells| {
             let (z, x, y) = tile_id_to_zxy(tile_id);
             let mut layer = MvtLayer::with_filter(crate::pmtiles::CELL_LAYER_ID, filter.clone());
-            for (id, acc) in cells.0 {
+            for (id, acc) in cells.cells {
                 let (vertices, len) =
                     cell_boundary_mercator_for(grid, id).expect("validated parent");
                 let cell_res = grid.resolution(id).expect("validated parent");
@@ -292,6 +313,29 @@ mod tests {
     }
 
     #[test]
+    fn tile_cells_keep_their_size_up_to_date() {
+        use crate::pmtiles::mvt::MvtValue;
+        let row = |i: u64| {
+            let name = MvtValue::String("x".repeat(i as usize));
+            FeatureProperties::Generic(vec![("name".to_string().into(), name)])
+        };
+        let counted = |tile: &TileCells<FeatureProperties>| {
+            let values: usize = tile.cells.iter().map(|(_, v)| v.heap_bytes()).sum();
+            tile.cells.capacity() * size_of::<(u64, FeatureProperties)>() + values
+        };
+        let mut tile = TileCells::new(0, row(0));
+        for i in 1..20 {
+            tile.merge(&TileCells::new(i, row(i)));
+            assert_eq!(tile.heap_bytes(), counted(&tile));
+        }
+        let mut bytes = Vec::new();
+        tile.write_state(&mut bytes).unwrap();
+        let back = TileCells::read_state(&mut &bytes[..], usize::MAX).unwrap();
+        assert_eq!(back.cells.len(), 20);
+        assert_eq!(back.heap_bytes(), counted(&back));
+    }
+
+    #[test]
     fn tile_spills_preserve_ids_and_categorical_histograms() {
         use crate::aggregator::categorical::CategoricalAccumulator;
         let mut buffer = BufferedMerge::new(2048);
@@ -299,15 +343,15 @@ mod tests {
             let mut acc = CategoricalAccumulator::new();
             acc.update_weighted((id % 3) as i64, 2.5);
             acc.update_weighted(99, 1.0);
-            buffer.push(id % 4, &TileCells(vec![(id, acc)])).unwrap();
+            buffer.push(id % 4, &TileCells::new(id, acc)).unwrap();
             assert!(buffer.map.estimated_bytes() < 2048);
         }
         assert!(buffer.runs.runs_written > 1);
         let mut seen = std::collections::HashSet::new();
         buffer
             .finish(|tile, cells| {
-                assert_eq!(cells.0.len(), 50);
-                for (id, acc) in cells.0 {
+                assert_eq!(cells.cells.len(), 50);
+                for (id, acc) in cells.cells {
                     assert_eq!(id % 4, tile);
                     assert!(seen.insert(id));
                     assert_eq!(acc.total_count, 3.5);

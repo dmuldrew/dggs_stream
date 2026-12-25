@@ -144,10 +144,10 @@ impl GapTiles {
         };
         for tile_id in ids {
             self.cells
-                .push_owned(tile_id, TileCells(vec![(cell_id, properties.clone())]))?;
+                .push_owned(tile_id, TileCells::new(cell_id, properties.clone()))?;
         }
         self.cells
-            .push_owned(last, TileCells(vec![(cell_id, properties)]))
+            .push_owned(last, TileCells::new(cell_id, properties))
     }
 
     /// Add a table's cell to every zoom of its resolution: to `accumulator` for the zooms
@@ -188,7 +188,7 @@ impl GapTiles {
             let base = tile_id_to_zxy(tile_id);
             let mut last_zoom = base.0;
             let cells: Vec<Cell> = stored
-                .0
+                .cells
                 .into_iter()
                 .map(|(id, properties)| {
                     let (vertices, len) =
