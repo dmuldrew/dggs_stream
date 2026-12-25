@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Ground area in more engines and files.** DataFusion/SedonaDB tables take
   `'ground_area=true'` (`with_ground_area`, `RasterTable(ground_area=True)`) with
   `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`. PostgreSQL
-  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; a database
-  created from the released 0.9.0 scripts gets them with the next release's
+  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; upgrading
+  from 0.8.0 adds them, and a database created from the released 0.9.0 scripts gets them with the next release's
   `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
   `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
   (#338).

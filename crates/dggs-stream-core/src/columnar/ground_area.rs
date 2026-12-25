@@ -439,18 +439,22 @@ impl GroundAreaBatchReader {
         } else {
             full.project(&projection)?
         };
-        // A sketch per cell is costly; keep one only for a projected quantile.
+        // A sketch per cell is costly; keep one only for a projected quantile, or in the
+        // partial states of a partition, whose merge may ask for quantiles.
         let without_sketches;
-        let scan_config =
-            if !categorical && config.track_quantiles() && !projects_quantiles(&projection) {
-                without_sketches = MultiResolutionConfig {
-                    quantiles: Vec::new(),
-                    ..config.clone()
-                };
-                &without_sketches
-            } else {
-                config
+        let scan_config = if !partitioned
+            && !categorical
+            && config.track_quantiles()
+            && !projects_quantiles(&projection)
+        {
+            without_sketches = MultiResolutionConfig {
+                quantiles: Vec::new(),
+                ..config.clone()
             };
+            &without_sketches
+        } else {
+            config
+        };
         Ok(Self {
             scan: open_scan(scan_config)?,
             quantiles: config.quantiles.clone(),

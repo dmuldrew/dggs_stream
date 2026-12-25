@@ -231,7 +231,7 @@ extension holds no data, only function definitions, so nothing is lost.
 
 A database at 0.8.0 moves to 0.9.0 with `ALTER EXTENSION dggs_stream UPDATE;` once the new
 library and the SQL scripts (including `dggs_stream--0.8.0--0.9.0.sql`) are installed; 0.9.0
-declares the same functions as 0.8.0.
+adds the ground-area functions.
 
 ## Recipes
 

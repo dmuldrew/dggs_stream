@@ -384,6 +384,13 @@ fn partitioned_ground_area_quantiles_and_samples_merge_to_the_single_scan() {
             &single,
             &names,
         );
+        // The states of a projection without quantile columns still merge into quantiles.
+        let boundary = merge_boundary_cells(&path, &config, 6, 8, &names, &mut Rows::new());
+        assert!(!boundary.is_empty());
+        for (key, values) in &boundary {
+            let want = Rows::from([(*key, single[key].clone())]);
+            assert_same(&Rows::from([(*key, values.clone())]), &want, &names);
+        }
     }
 }
 
@@ -394,15 +401,32 @@ fn scan_partitioned(
     target_chunks: usize,
     names: &[&str],
 ) -> Rows {
-    let mosaic = Arc::new(
-        MosaicReader::open(&[path.to_path_buf()], None, None, OverlapRule::Cutline).unwrap(),
-    );
     let columns = ground_area_schema_with_quantiles(config.grid, &config.quantiles)
         .fields
         .len();
+    let mut rows = Rows::new();
+    let boundary = merge_boundary_cells(path, config, target_chunks, columns, names, &mut rows);
+    assert!(!rows.is_empty());
+    rows.extend(boundary);
+    rows
+}
+
+/// Scan `path` in partitions, projecting the first `columns` columns, and return its merged
+/// boundary cells. The cells a partition completes go to `complete` when their `names` are
+/// among the columns.
+fn merge_boundary_cells(
+    path: &std::path::Path,
+    config: &MultiResolutionConfig,
+    target_chunks: usize,
+    columns: usize,
+    names: &[&str],
+    complete: &mut Rows,
+) -> Rows {
+    let mosaic = Arc::new(
+        MosaicReader::open(&[path.to_path_buf()], None, None, OverlapRule::Cutline).unwrap(),
+    );
     let plan = plan_partitions(&mosaic, target_chunks).unwrap();
     assert!(plan.len() > 1);
-    let mut rows = Rows::new();
     let mut partials = Vec::new();
     for partition in plan {
         let mut part = config.clone();
@@ -423,7 +447,12 @@ fn scan_partitioned(
                 panic!("no partial states");
             };
             let is_final = |i: usize| validity.as_ref().is_some_and(|v| !v[i]);
-            collect(&mut rows, &batch, names, is_final);
+            if names
+                .iter()
+                .all(|name| batch.column_by_name(name).is_some())
+            {
+                collect(complete, &batch, names, is_final);
+            }
             for (i, state) in values.iter().enumerate() {
                 if !is_final(i) {
                     partials.push(one_partial(&batch, i, state));
@@ -431,7 +460,8 @@ fn scan_partitioned(
             }
         }
     }
-    assert!(!partials.is_empty() && !rows.is_empty());
+    assert!(!partials.is_empty());
+    let mut rows = Rows::new();
     let (_, merged) =
         merge_partial_batches_for(PartialScanKind::GroundArea, &partials, config, None, 64)
             .unwrap();
