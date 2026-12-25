@@ -132,6 +132,38 @@ fn polar_overlay_counts_every_pixel_once_at_its_own_pole() {
 }
 
 #[test]
+fn cells_with_a_corner_at_the_pole_take_every_sub_cell_sample() {
+    use dggs_stream_core::aggregator::SamplingPattern;
+    // A polar projection maps the pole's two longitudes in such a cell's outline to one pixel.
+    let (_tmp, path) = TestGeoTiffBuilder::new(60, 50)
+        .origin(-60_000.0, 50_000.0)
+        .pixel_size(2000.0)
+        .create_f32_tempfile(|c, r| (c + 3 * r) as f32);
+    for (crs, pole) in [("EPSG:3413", 90.0), ("EPSG:3031", -90.0)] {
+        for (grid, res) in [
+            (GridKind::H3, 5),
+            (GridKind::S2, 9),
+            (GridKind::A5, 8),
+            (GridKind::Healpix, 8),
+        ] {
+            let mut cfg = config(
+                grid,
+                res,
+                TransferMode::Interpolate(Interpolation::Bilinear),
+            );
+            cfg.custom_crs = Some(crs.into());
+            cfg.sampling = SamplingPattern::sixteen_point();
+            let cells = scan(&path, &cfg);
+            for lon in [-179.0, -134.0, -89.0, -44.0, 1.0, 46.0, 91.0, 136.0] {
+                let cell = grid.cell_at(pole * 0.999_999, lon, res).unwrap();
+                let a = &cells[&cell];
+                assert!(a.max > a.min, "{crs} {grid} {cell:x}: one value, {}", a.min);
+            }
+        }
+    }
+}
+
+#[test]
 fn oversized_parallel_overlay_cells_retry_without_losing_or_repeating_pixels() {
     // Narrow columns and tall rows: the mean cell area fits the worker gate,
     // yet one cell can intersect over 1,024 columns within a single row.
