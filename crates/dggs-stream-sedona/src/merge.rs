@@ -67,7 +67,7 @@ pub fn merge_udafs() -> Vec<AggregateUDF> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Kind {
+pub(crate) enum Kind {
     Continuous,
     Categorical,
 }
@@ -100,7 +100,7 @@ impl Kind {
             .collect()
     }
 
-    fn struct_fields(self) -> Fields {
+    pub(crate) fn struct_fields(self) -> Fields {
         let schema = self.schema();
         self.projection()
             .into_iter()
@@ -167,18 +167,11 @@ impl AggregateUDFImpl for MergePartials {
     }
 
     fn accumulator(&self, _args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
-        Ok(Box::new(MergeAccumulator {
-            kind: self.kind,
-            state: State::Empty,
-        }))
+        Ok(Box::new(MergeAccumulator::new(self.kind)))
     }
 
     fn state_fields(&self, args: StateFieldsArgs) -> Result<Vec<FieldRef>> {
-        Ok(vec![Arc::new(Field::new(
-            format!("{}[partial_state]", args.name),
-            DataType::Binary,
-            true,
-        ))])
+        Ok(vec![partial_state_field(args.name)])
     }
 }
 
@@ -190,12 +183,59 @@ enum State {
 }
 
 #[derive(Debug)]
-struct MergeAccumulator {
+pub(crate) struct MergeAccumulator {
     kind: Kind,
     state: State,
 }
 
+/// The intermediate state of the aggregates here: one encoded partial state.
+pub(crate) fn partial_state_field(name: &str) -> FieldRef {
+    Arc::new(Field::new(
+        format!("{name}[partial_state]"),
+        DataType::Binary,
+        true,
+    ))
+}
+
 impl MergeAccumulator {
+    pub(crate) fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            state: State::Empty,
+        }
+    }
+
+    /// The state of a continuous aggregate, to add values to.
+    pub(crate) fn continuous(&mut self) -> &mut ContinuousAccumulator {
+        if !matches!(self.state, State::Continuous(_)) {
+            self.state = State::Continuous(ContinuousAccumulator::default());
+        }
+        match &mut self.state {
+            State::Continuous(acc) => acc,
+            _ => unreachable!("set above"),
+        }
+    }
+
+    /// The state of a categorical aggregate, to add classes to.
+    pub(crate) fn categorical(&mut self) -> &mut CategoricalAccumulator {
+        if !matches!(self.state, State::Categorical(_)) {
+            self.state = State::Categorical(Box::default());
+        }
+        match &mut self.state {
+            State::Categorical(acc) => acc,
+            _ => unreachable!("set above"),
+        }
+    }
+
+    /// The encoded state, NULL when nothing was merged.
+    pub(crate) fn encoded(&self) -> ScalarValue {
+        ScalarValue::Binary(match &self.state {
+            State::Empty => None,
+            State::Continuous(acc) => Some(encode_partial_state(acc)),
+            State::Categorical(acc) => Some(encode_partial_state(acc.as_ref())),
+        })
+    }
+
     /// Merge every non-null encoded state of `array` (any binary type).
     fn merge_states(&mut self, array: &ArrayRef) -> Result<()> {
         let array = cast(array, &DataType::Binary)?;
@@ -245,12 +285,7 @@ impl Accumulator for MergeAccumulator {
     }
 
     fn state(&mut self) -> Result<Vec<ScalarValue>> {
-        let bytes = match &self.state {
-            State::Empty => None,
-            State::Continuous(acc) => Some(encode_partial_state(acc)),
-            State::Categorical(acc) => Some(encode_partial_state(acc.as_ref())),
-        };
-        Ok(vec![ScalarValue::Binary(bytes)])
+        Ok(vec![self.encoded()])
     }
 
     fn evaluate(&mut self) -> Result<ScalarValue> {

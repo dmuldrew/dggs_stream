@@ -18,7 +18,8 @@ use crate::convert::{from_column_array, geometry_field, to_arrow_type, to_column
 
 /// All `dggs_stream` scalar functions, ready for `SessionContext::register_udf`: the
 /// [`scan`](crate::scan) cell functions of every grid, plus
-/// [`PolygonToCells`](crate::PolygonToCells) and [`LonLatToCell`] for each grid.
+/// [`PolygonToCells`](crate::PolygonToCells) and [`LonLatToCell`] for each grid, and
+/// [`PointSharesUdf`](crate::PointSharesUdf).
 pub fn scalar_udfs() -> Vec<ScalarUDF> {
     default_scalar_udfs()
         .into_iter()
@@ -29,6 +30,9 @@ pub fn scalar_udfs() -> Vec<ScalarUDF> {
                 ScalarUDF::new_from_impl(LonLatToCell::for_grid(grid)),
             ]
         }))
+        .chain([ScalarUDF::new_from_impl(
+            crate::points::PointSharesUdf::default(),
+        )])
         .collect()
 }
 
