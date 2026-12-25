@@ -12,9 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Exact accuracy circles.** `accuracy_model="exact"` (`--accuracy-model exact`, and the
   `model` argument of SQL's `point_shares`) gives each cell its share of the area of a
   point's accuracy circle instead of counting samples in it. Shares sum to 1 everywhere,
-  the poles and the antimeridian included. It costs about 4-7 times the default 32 samples
-  for circles over up to a dozen cells, and the default stays: 32 samples put 2% of a
-  100 m circle in the wrong resolution-9 H3 cell, and 8% of a 400 m one.
+  the poles and the antimeridian included. The time grows
+  with the cells a circle covers and depends on the grid: for circles of 100-900 m over cells
+  of a few hundred meters, 5-14 times the default 32 samples on H3, about 16 on S2, 20-40 on
+  HEALPix, and 40-70 on A5, whose finer cells cost more still (over 800 times for a hundred
+  cells). The default stays: 32 samples put 2% of a 100 m circle in the wrong resolution-9 H3
+  cell, and 8% of a 400 m one.
 - **Tracks, stay points and enrichment outside Python.** DuckDB has the aggregates
   `track_cells` and `stay_points`, and `cell_mean`, `cell_mode`, `cell_histogram` and
   `cell_majority` to combine a cell table over a point's shares. The command line has
