@@ -90,8 +90,10 @@ pub trait RasterScan: Send + Sync {
     ) -> Result<Box<dyn RasterScanExec>>;
 }
 
-/// Whether the scan outputs all-NoData cells. Their count is 0, so a count bound cannot
-/// be pushed into the scan (core refuses the combination); the caller filters the rows.
+/// Whether the scan outputs all-NoData cells. A value filter cannot be pushed into such a
+/// scan: core refuses a count bound, and it keeps empty cells whatever bound is set on the
+/// mean or majority fraction, while in SQL their NULL statistic fails the predicate. The
+/// caller filters the rows.
 fn emits_nodata(config: &MultiResolutionConfig) -> bool {
     config.nodata_policy == NodataPolicy::Emit
 }
@@ -647,7 +649,7 @@ fn filter_pushdown_statuses(
         .map(|f| {
             if kind.unsupported_filter(f)
                 || matches!(f, FilterPredicate::MinCount(_)) && emits_nodata(config)
-                || kind.rounding_blocks(f) && rounds(config)
+                || kind.filters_statistic(f) && (rounds(config) || emits_nodata(config))
             {
                 FilterPushdownStatus::Unsupported
             } else if kind.exact_filter(f) {
@@ -943,6 +945,10 @@ impl BatchReaderKind {
         f: &FilterPredicate,
         categorical_rolls: bool,
     ) -> bool {
+        // Not pushed under `emit` (see `emits_nodata`): the caller re-applies it.
+        if emits_nodata(config) && self.filters_statistic(f) {
+            return true;
+        }
         match (self, f) {
             (Self::Continuous { .. }, FilterPredicate::MinMean(v)) => {
                 let v = *v;
@@ -996,8 +1002,9 @@ impl BatchReaderKind {
         )
     }
 
-    /// Whether rounded output makes this value filter unsafe to push down.
-    fn rounding_blocks(&self, f: &FilterPredicate) -> bool {
+    /// Whether this filter bounds a statistic that `decimals` rounds and that is NULL in an
+    /// emitted all-NoData cell; either makes it unsafe to push down.
+    fn filters_statistic(&self, f: &FilterPredicate) -> bool {
         matches!(
             (self, f),
             (
