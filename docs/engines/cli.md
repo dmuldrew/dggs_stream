@@ -248,7 +248,8 @@ dggs-stream-cli points kafka://broker-1:9092,broker-2:9092/pings -r 9 --value sp
 
 Each message's value is one JSON object. Every partition is read, or those listed in
 `--kafka-partitions`, each with its own watermark. `--kafka-from earliest|latest` says where
-to start (default `latest`), `--kafka-until-end` stops at the end of the topic, and
+to start (default `latest`), `--kafka-until-end` stops at the end of the topic (its
+`-o` file is replaced only once the replay succeeds), and
 `--kafka-config FILE` passes librdkafka settings, one `key=value` per line. The features build
 librdkafka (and OpenSSL) from C source, so they are off by default.
 

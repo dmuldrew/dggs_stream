@@ -107,6 +107,17 @@ pub struct Options {
     pub format: StreamOutputFormat,
 }
 
+impl Options {
+    /// Whether the input may never end: stdin, or a topic not read to its end only.
+    pub fn is_live(&self) -> bool {
+        #[cfg(feature = "kafka")]
+        if let Some(kafka) = &self.kafka {
+            return !kafka.until_end;
+        }
+        self.input == "-" && self.command != PointCommand::Geometries
+    }
+}
+
 /// What the input of a topic starts with.
 const KAFKA_SCHEME: &str = "kafka://";
 

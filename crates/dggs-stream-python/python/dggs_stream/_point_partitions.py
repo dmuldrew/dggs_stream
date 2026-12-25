@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import bisect
 import hashlib
 import json
@@ -31,13 +32,21 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
-def _signature(path: str, metadata: Any) -> str:
-    """A digest of what a Parquet file's name, size and footer say about its contents."""
-    groups = [
-        [metadata.row_group(i).num_rows, metadata.row_group(i).total_byte_size]
-        for i in range(metadata.num_row_groups)
-    ]
-    return _digest([os.path.basename(path), os.path.getsize(path), groups])
+def _signature(path: str) -> str:
+    """A digest of a Parquet file's name, size, modification time and footer (which holds the
+    columns' statistics), so that a rewritten file differs without its data being read."""
+    with open(path, "rb") as file:
+        status = os.fstat(file.fileno())
+        file.seek(max(status.st_size - 8, 0))
+        length = int.from_bytes(file.read(4), "little")
+        file.seek(max(status.st_size - 8 - length, 0))
+        footer = hashlib.sha256(file.read(length)).hexdigest()
+    return _digest([os.path.basename(path), status.st_size, status.st_mtime_ns, footer])
+
+
+def _check_unchanged(entry: Dict[str, Any]) -> None:
+    if _signature(entry["path"]) != entry["file"]:
+        raise ValueError(f"{entry['path']} changed since the partitions were planned")
 
 
 def plan_point_partitions(points: Any, *, target_rows: int = 20_000_000) -> List[str]:
@@ -48,9 +57,11 @@ def plan_point_partitions(points: Any, *, target_rows: int = 20_000_000) -> List
     `points` is a file, a directory of `*.parquet` files or a list of files; only their
     footers are read. A part is a run of whole row groups, so files with small row groups
     split more evenly. Returns one JSON string per part, for `write_point_partition`: every
-    row belongs to exactly one part. Each holds a fingerprint of the files and of the split,
+    row belongs to exactly one part. A column has the type of the first file that has it, as
+    in `points_to_cells`, and is null in files without it. Each string holds a fingerprint of the files and of the split,
     which `merge_point_partitions` uses to refuse parts of different plans.
     """
+    import pyarrow as pa  # type: ignore
     import pyarrow.parquet as pq  # type: ignore
 
     if isinstance(target_rows, bool) or not isinstance(target_rows, int) or target_rows <= 0:
@@ -59,12 +70,17 @@ def plan_point_partitions(points: Any, *, target_rows: int = 20_000_000) -> List
     if not paths:
         raise ValueError("points must be Parquet: a file, a directory of files or a list of files")
     signatures = []
+    fields: Dict[str, Any] = {}
     parts: List[List[Dict[str, Any]]] = [[]]
     rows = 0
     for path in paths:
-        metadata = pq.read_metadata(path)
-        signature = _signature(path, metadata)
+        # Before the footer is parsed, so that a file replaced in between is refused later.
+        signature = _signature(path)
         signatures.append(signature)
+        with pq.ParquetFile(path) as file:
+            metadata = file.metadata
+            for field in file.schema_arrow:
+                fields.setdefault(field.name, field.with_nullable(True))
         for group in range(metadata.num_row_groups):
             n = metadata.row_group(group).num_rows
             if rows and rows + n > target_rows:
@@ -77,44 +93,61 @@ def plan_point_partitions(points: Any, *, target_rows: int = 20_000_000) -> List
             else:
                 files.append({"path": path, "file": signature, "row_groups": [group, group + 1]})
     cuts = [[[f["file"], f["row_groups"]] for f in files] for files in parts]
-    fingerprint = _digest([signatures, cuts])
+    schema = base64.b64encode(pa.schema(list(fields.values())).serialize()).decode("ascii")
+    fingerprint = _digest([signatures, cuts, schema])
     return [
         json.dumps(
-            {"index": i, "count": len(parts), "fingerprint": fingerprint, "files": files},
+            {
+                "index": i,
+                "count": len(parts),
+                "fingerprint": fingerprint,
+                "schema": schema,
+                "files": files,
+            },
             separators=(",", ":"),
         )
         for i, files in enumerate(parts)
     ]
 
 
-def _part_reader(files: Sequence[Dict[str, Any]], columns: Sequence[str], batch_size: int) -> Any:
-    """The rows of a part's row groups, in order, as a RecordBatchReader."""
+def _part_reader(spec: Dict[str, Any], columns: Sequence[str], batch_size: int) -> Any:
+    """The rows of a part's row groups, in order, as a RecordBatchReader with the types of the
+    whole plan, so that a part reads as it would in one scan of all the files."""
     import pyarrow as pa  # type: ignore
     import pyarrow.parquet as pq  # type: ignore
 
-    opened = []
-    for entry in files:
-        file = pq.ParquetFile(entry["path"])
-        if _signature(entry["path"], file.metadata) != entry["file"]:
-            raise ValueError(f"{entry['path']} changed since the partitions were planned")
-        missing = [c for c in columns if c not in file.schema_arrow.names]
-        if missing:
-            raise ValueError(f"{entry['path']} has no column(s) {missing}")
-        opened.append((file, entry["row_groups"]))
-    if not opened:
+    planned = pa.ipc.read_schema(pa.py_buffer(base64.b64decode(spec["schema"])))
+    missing = [c for c in columns if c not in planned.names]
+    if missing:
+        raise ValueError(f"the points have no column(s) {missing}")
+    schema = pa.schema([planned.field(c) for c in columns])
+    entries = spec["files"]
+    for entry in entries:
+        _check_unchanged(entry)
+    if not entries:
         return None
-    schema = pa.schema([opened[0][0].schema_arrow.field(c) for c in columns])
 
     def batches() -> Iterator[Any]:
-        for file, (start, end) in opened:
-            for batch in file.iter_batches(
-                batch_size=batch_size, row_groups=list(range(start, end)), columns=list(columns)
-            ):
-                yield pa.RecordBatch.from_arrays(
-                    [batch.column(batch.schema.get_field_index(f.name)).cast(f.type)
-                     for f in schema],
-                    schema=schema,
-                )
+        for entry in entries:
+            with pq.ParquetFile(entry["path"]) as file:
+                names = [c for c in columns if c in file.schema_arrow.names]
+                # A file with none of the columns holds no valid point, but its rows count.
+                for batch in file.iter_batches(
+                    batch_size=batch_size,
+                    row_groups=list(range(*entry["row_groups"])),
+                    columns=names or file.schema_arrow.names[:1],
+                ):
+                    yield pa.RecordBatch.from_arrays(
+                        [
+                            batch.column(field.name).cast(field.type)
+                            if field.name in names
+                            else pa.nulls(batch.num_rows, field.type)
+                            for field in schema
+                        ],
+                        schema=schema,
+                    )
+            # Again, for a file changed while it was read.
+            _check_unchanged(entry)
 
     return pa.RecordBatchReader.from_batches(schema, batches())
 
@@ -227,7 +260,7 @@ def write_point_partition(
 
     index_column = f"{grid}_index"
     columns = list(dict.fromkeys(c for c in (lon, lat, value, weight, accuracy) if c))
-    reader = _part_reader(spec["files"], columns, batch_size)
+    reader = _part_reader(spec, columns, batch_size)
     files: List[Dict[str, Any]] = []
 
     def flush(batches: List[Any], number: int) -> None:

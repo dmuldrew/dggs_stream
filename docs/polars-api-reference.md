@@ -826,9 +826,11 @@ partitioned by parent cell.
 
 The result is what one scan of all the points gives, up to floating-point summation order.
 Nothing is merged unless every part is there exactly once: the plan's fingerprint covers the
-files' sizes and row groups and how they were split, so a missing or repeated part, a part of
+files' sizes, modification times and footers and how they were split, so a missing or repeated part, a part of
 another plan or of other options, a lost file, and an input file changed since the plan are
-all refused. Paths are local or mounted. `parent_resolution` may not be finer than any of
+all refused. The data itself is not hashed, and a copy with a new modification time counts
+as changed. Column types are those of `points_to_cells` over all the files. Paths are local or
+mounted. `parent_resolution` may not be finer than any of
 `resolutions`.
 
 ```python

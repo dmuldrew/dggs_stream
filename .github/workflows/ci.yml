@@ -632,6 +632,7 @@ jobs:
         run: |
           cargo clippy -p dggs-stream-cli --features kafka --all-targets --locked -- -D warnings
           cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --lib
+          cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --test it kafka
 
       - name: Run pg-extension tests
         run: cargo test --locked --profile ci-test --no-fail-fast -p dggs-stream-pg --features pg-extension --lib --tests

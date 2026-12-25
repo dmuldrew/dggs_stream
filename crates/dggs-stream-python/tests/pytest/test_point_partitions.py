@@ -4,6 +4,7 @@ points, and incomplete or mixed sets of parts must be refused."""
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
 
@@ -173,6 +174,55 @@ def test_changed_files_and_bad_arguments_are_refused(backfill, tmp_path):
             plan_point_partitions(backfill, target_rows=bad)
     with pytest.raises(ValueError, match="must be Parquet"):
         plan_point_partitions(pa.table({"lon": [0.0], "lat": [0.0]}))
+
+
+def test_a_rewrite_of_equal_size_is_refused(tmp_path):
+    source = tmp_path / "points.parquet"
+
+    def write(speed):
+        pq.write_table(pa.table({"lon": [1.0], "lat": [1.0], "speed": [speed]}), source)
+        return source.stat()
+
+    before = write(1.5)
+    (spec,) = plan_point_partitions(source)
+    after = write(2.5)
+    assert after.st_size == before.st_size
+    # Even with the time stamp restored, the footer's statistics differ.
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="changed since the partitions were planned"):
+        write_point_partition(spec, tmp_path / "p", 5, parent_resolution=3, value="speed")
+    # The same bytes written again later: only the time stamp differs.
+    write(1.5)
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+    with pytest.raises(ValueError, match="changed since the partitions were planned"):
+        write_point_partition(spec, tmp_path / "p", 5, parent_resolution=3, value="speed")
+
+
+def test_parts_read_columns_as_one_scan_of_all_the_files_does(tmp_path):
+    """Single precision in the first file, double in the second, integers in the third, and
+    no such column in the fourth: every split gives what the one scan gives."""
+    source = tmp_path / "points"
+    source.mkdir()
+    speeds = [
+        pa.array([1.1, 2.2], pa.float32()),
+        pa.array([1.123456789, 7.7], pa.float64()),
+        pa.array([3, 4], pa.int64()),
+        None,
+    ]
+    for i, speed in enumerate(speeds):
+        columns = {"lon": [1.0, 40.0 + i], "lat": [1.0, 2.0]}
+        if speed is not None:
+            columns["speed"] = speed
+        pq.write_table(pa.table(columns), source / f"{i}.parquet")
+    expected = rows(points_to_cells(source, 5, value="speed"), "h3")
+    for target_rows in (2, 4, 100):
+        plan = plan_point_partitions(source, target_rows=target_rows)
+        parts, output = tmp_path / f"parts-{target_rows}", tmp_path / f"cells-{target_rows}"
+        for spec in plan:
+            write_point_partition(spec, parts, 5, parent_resolution=2, value="speed")
+        merge_point_partitions(parts, output)
+        merged = pa.concat_tables(pq.ParquetFile(f).read() for f in output.glob("*/*.parquet"))
+        assert rows(merged, "h3") == expected, target_rows
 
 
 def test_points_without_cells_leave_a_readable_dataset(tmp_path):
