@@ -712,6 +712,69 @@ impl GridKind {
         }
     }
 
+    /// The boundary of `cell` as `(lng, lat)` degrees into `out` (cleared first), unclosed,
+    /// with `segments` points per edge, spaced along the edge as the grid defines it.
+    /// Empty for an invalid cell.
+    pub(crate) fn dense_boundary_lng_lat(
+        self,
+        cell: u64,
+        segments: usize,
+        out: &mut Vec<(f64, f64)>,
+    ) {
+        out.clear();
+        let segments = segments.max(1);
+        match self {
+            Self::H3 | Self::S2 => {
+                let mut ring = [(0.0, 0.0); 10];
+                let n = self.boundary_lng_lat(cell, &mut ring);
+                let unit = |(lng, lat): (f64, f64)| {
+                    let (sp, cp) = lat.to_radians().sin_cos();
+                    let (sl, cl) = lng.to_radians().sin_cos();
+                    [cp * cl, cp * sl, sp]
+                };
+                for i in 0..n {
+                    out.push(ring[i]);
+                    let (a, b) = (unit(ring[i]), unit(ring[(i + 1) % n]));
+                    for k in 1..segments {
+                        // Points on the chord, seen from the center of the sphere, lie on
+                        // the great-circle arc.
+                        let t = k as f64 / segments as f64;
+                        let p: [f64; 3] = std::array::from_fn(|j| a[j] + t * (b[j] - a[j]));
+                        out.push((
+                            p[1].atan2(p[0]).to_degrees(),
+                            p[2].atan2(p[0].hypot(p[1])).to_degrees(),
+                        ));
+                    }
+                }
+            }
+            Self::A5 => {
+                if let Ok(ring) = a5::cell_to_boundary(
+                    cell,
+                    Some(a5::CellToBoundaryOptions {
+                        closed_ring: false,
+                        segments: Some(segments as i32),
+                    }),
+                ) {
+                    out.extend(ring.iter().map(|v| (v.longitude(), v.latitude())));
+                }
+            }
+            Self::Healpix => {
+                if let Some((depth, pixel)) = healpix_decode(cell) {
+                    let path = healpix::get(depth).path_along_cell_edge(
+                        pixel,
+                        healpix::dir::Cardinal::S,
+                        false,
+                        segments as u32,
+                    );
+                    out.extend(
+                        path.iter()
+                            .map(|v| (v.lon.to_degrees(), v.lat.to_degrees())),
+                    );
+                }
+            }
+        }
+    }
+
     /// Whether cell edges are great-circle arcs, which lets latitude bounds assume an
     /// edge stays on its endpoints' side of the equator-ward bulge.
     #[inline]

@@ -28,8 +28,9 @@ import argparse
 import json
 import math
 import sqlite3
+import time
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 import pyarrow as pa
 
@@ -58,6 +59,9 @@ class WindowConfig:
     quantiles: str = "p50,p90"
     grid: str = "h3"
     topic: str = "pings"
+    # A partition its consumer has polled this long without a record holds no window open.
+    # None: every partition does, however quiet. Can be changed between runs.
+    idle_timeout_ms: Optional[int] = None
 
     def __post_init__(self) -> None:
         if isinstance(self.window_ms, bool) or self.window_ms <= 0:
@@ -66,6 +70,9 @@ class WindowConfig:
             raise ValueError(
                 f"allowed_lateness_ms must be non-negative, got {self.allowed_lateness_ms!r}"
             )
+        idle = self.idle_timeout_ms
+        if idle is not None and (isinstance(idle, bool) or idle <= 0):
+            raise ValueError(f"idle_timeout_ms must be a positive integer, got {idle!r}")
 
     @property
     def stats(self) -> list:
@@ -116,19 +123,37 @@ class CellStore:
     keeps each partition's order, so which records are late does not depend on how polls
     split or interleave the partitions. Windows close when the lowest partition watermark
     passes them; an idle partition therefore holds windows open, as in Flink without an
-    idleness timeout. So does a partition between two owners during a rebalance: its unread
-    records are not late, and its next owner reads them from the stored offset. Consumers of
-    one group must therefore share one store. Register partitions with `add_partitions` before reading them: a
-    partition first seen after windows closed has its records in those windows counted as
-    late.
+    idleness timeout, unless `idle_timeout_ms` is set: `expire_idle`, which `run` calls after
+    every poll, then leaves out a partition whose consumer has polled it that long without a
+    record. It counts again from its next record, which is late if its window has closed.
+    Only the consumer that owns a partition can call it idle, and it has to keep doing so: a
+    partition between two owners during a rebalance holds windows open again, and so does one
+    whose consumer died, once the last word on it is `idle_timeout_ms` old. Its unread records
+    are then not late, and its next owner reads them from the stored offset; only what
+    arrives in an idle partition within that time of its consumer's death can be late.
+    Consumers of one group must therefore share one store. Choose a timeout longer than a
+    partition can go unread while others are, on a backlog say. Register partitions with
+    `add_partitions` before reading them: a partition first seen after windows closed has its
+    records in those windows counted as late.
 
     Records that cannot be used (tombstones, invalid JSON, missing or non-numeric fields)
     go to the `quarantine` table with their offsets, in the same transaction, so they
     neither block the partition nor vanish.
     """
 
-    def __init__(self, path: str, config: Optional[WindowConfig] = None):
+    def __init__(
+        self,
+        path: str,
+        config: Optional[WindowConfig] = None,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+    ):
         self.config = config = config or WindowConfig()
+        self._clock = clock
+        # Dates `idle_at` in the store, which other processes and later runs read.
+        self._wall_clock = wall_clock
+        # When each partition this process owns was assigned or last had a record.
+        self._active: "dict[int, float]" = {}
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL;")
         self.db.execute("PRAGMA busy_timeout=5000;")
@@ -139,7 +164,7 @@ class CellStore:
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS offsets (
                     partition INTEGER PRIMARY KEY, next_offset INTEGER, watermark INTEGER,
-                    retired INTEGER NOT NULL DEFAULT 0);
+                    retired INTEGER NOT NULL DEFAULT 0, idle_at REAL);
                 CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value INTEGER);
                 CREATE TABLE IF NOT EXISTS quarantine (
                     partition INTEGER, offset INTEGER, payload BLOB, reason TEXT,
@@ -156,6 +181,8 @@ class CellStore:
             if "retired" not in cols:
                 # Older stores have an `active` column that also marked revoked partitions.
                 self.db.execute("ALTER TABLE offsets ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
+            if "idle_at" not in cols:
+                self.db.execute("ALTER TABLE offsets ADD COLUMN idle_at REAL")
             # A store belongs to one topic and one window definition: offsets, windows and
             # partial states mean nothing under another.
             settings = json.dumps(
@@ -197,11 +224,48 @@ class CellStore:
         (`kafka_consumer` does this on assignment). Known partitions keep their state, so one
         that `remove_partitions` retired stays retired.
         """
+        parts = list(partitions)
         with self.db:
             self.db.executemany(
-                "INSERT OR IGNORE INTO offsets (partition, watermark) VALUES (?, ?)",
-                ((p, _MIN) for p in partitions),
+                "INSERT INTO offsets (partition, watermark) VALUES (?, ?) "
+                "ON CONFLICT(partition) DO UPDATE SET idle_at = NULL",
+                ((p, _MIN) for p in parts),
             )
+        self._active.update(dict.fromkeys(parts, self._clock()))
+
+    def release_partitions(self, partitions: Iterable[int]) -> None:
+        """Another consumer takes these partitions over. Until it has, they hold windows open."""
+        parts = list(partitions)
+        for p in parts:
+            self._active.pop(p, None)
+        with self.db:
+            self.db.executemany(
+                "UPDATE offsets SET idle_at = NULL WHERE partition = ?", ((p,) for p in parts)
+            )
+
+    def expire_idle(self) -> None:
+        """
+        With `idle_timeout_ms`, stop waiting for the partitions of this process that had no
+        record for that long, and close the windows only they held open. With every partition
+        idle the watermark stays where it is.
+        """
+        if self.config.idle_timeout_ms is None:
+            return
+        timeout = self.config.idle_timeout_ms / 1000
+        cutoff = self._clock() - timeout
+        idle = [p for p, at in self._active.items() if at <= cutoff]
+        if not idle:
+            return
+        now = self._wall_clock()
+        with self.db:
+            # Said again well before it lapses, but not after every poll.
+            changed = self.db.executemany(
+                "UPDATE offsets SET idle_at = ? WHERE partition = ? "
+                "AND (idle_at IS NULL OR idle_at NOT BETWEEN ? AND ?)",
+                ((now, p, now - timeout / 4, now) for p in idle),
+            ).rowcount
+            if changed > 0:
+                self._close_windows(self.watermark)
 
     def remove_partitions(self, partitions: Iterable[int]) -> None:
         """
@@ -242,8 +306,18 @@ class CellStore:
 
     @property
     def watermark(self) -> int:
-        """The lowest watermark (ms) of the partitions not retired: windows ending at or before it close."""
-        row = self.db.execute("SELECT MIN(watermark) FROM offsets WHERE retired = 0").fetchone()
+        """
+        The lowest watermark (ms) of the partitions neither retired nor idle: windows ending
+        at or before it close.
+        """
+        now = self._wall_clock()
+        # Without a timeout no partition is idle: the range is empty.
+        since = now - self.config.idle_timeout_ms / 1000 if self.config.idle_timeout_ms else now + 1
+        row = self.db.execute(
+            "SELECT MIN(watermark) FROM offsets WHERE retired = 0 "
+            "AND (idle_at IS NULL OR idle_at NOT BETWEEN ? AND ?)",
+            (since, now),
+        ).fetchone()
         return _MIN if row[0] is None else row[0]
 
     @property
@@ -298,12 +372,14 @@ class CellStore:
                 self._add_partials(start, records)
             self.db.executemany(
                 "INSERT INTO offsets (partition, next_offset, watermark) VALUES (?, ?, ?) ON CONFLICT(partition) DO UPDATE SET "
-                "next_offset = excluded.next_offset, watermark = excluded.watermark, retired = 0",
+                "next_offset = excluded.next_offset, watermark = excluded.watermark, retired = 0, "
+                "idle_at = NULL",
                 ((p, offset, mark) for p, (offset, mark) in partitions.items()),
             )
             if late:
                 self._set_progress("late_records", self.late_records + late)
             self._close_windows(self.watermark)
+        self._active.update(dict.fromkeys(partitions, self._clock()))
 
     def flush(self) -> None:
         """Close every open window, e.g. at the end of a bounded replay."""
@@ -418,10 +494,12 @@ def run(consumer: Any, store: CellStore, batch_size: int = 10_000, timeout: floa
                 raise RuntimeError(f"Kafka error: {r.error()}")
         batch = [Message(r.partition(), r.offset(), r.value()) for r in records]
         if not batch:
+            store.expire_idle()
             idle += 1
             continue
         idle = 0
         store.process(batch)
+        store.expire_idle()
         # Only for lag monitoring: the store's own offsets decide where a restart resumes.
         consumer.commit(asynchronous=True)
 
@@ -436,8 +514,8 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
     account for the gap, then set that partition's `next_offset` in the store to the first
     retained offset.
 
-    A revoked partition needs no callback: `run` stores each batch before it polls again, and
-    the partition holds windows open until its next owner has read on.
+    `run` stores each batch before it polls again, so a revoked partition only has to leave
+    the idleness clock; it holds windows open until its next owner has read on.
     """
     from confluent_kafka import OFFSET_BEGINNING, Consumer  # type: ignore
 
@@ -457,7 +535,10 @@ def kafka_consumer(bootstrap: str, store: CellStore, group: str = "dggs-cells") 
             p.offset = OFFSET_BEGINNING if stored is None else stored
         c.assign(partitions)
 
-    consumer.subscribe([store.config.topic], on_assign=on_assign)
+    def on_revoke(_: Any, partitions: list) -> None:
+        store.release_partitions(p.partition for p in partitions)
+
+    consumer.subscribe([store.config.topic], on_assign=on_assign, on_revoke=on_revoke)
     return consumer
 
 
@@ -467,8 +548,17 @@ def main() -> None:
     parser.add_argument("--topic", default="pings")
     parser.add_argument("--db", default="cells.sqlite")
     parser.add_argument("--window-seconds", type=int, default=60)
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        help="seconds without a record after which a partition holds no window open",
+    )
     args = parser.parse_args()
-    config = WindowConfig(window_ms=args.window_seconds * 1000, topic=args.topic)
+    config = WindowConfig(
+        window_ms=args.window_seconds * 1000,
+        topic=args.topic,
+        idle_timeout_ms=None if args.idle_timeout is None else int(args.idle_timeout * 1000),
+    )
     with CellStore(args.db, config) as store:
         consumer = kafka_consumer(args.bootstrap, store)
         try:

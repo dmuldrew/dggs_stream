@@ -12,7 +12,12 @@ import pytest
 pa = pytest.importorskip("pyarrow")
 
 import dggs_stream  # noqa: E402
-from dggs_stream import lonlat_to_cell, points_to_cells  # noqa: E402
+from dggs_stream import (  # noqa: E402
+    cell_to_parent,
+    lonlat_to_cell,
+    point_shares,
+    points_to_cells,
+)
 
 GRIDS = {"h3": [5, 8], "a5": [9, 13], "s2": [10, 14], "healpix": [9, 13]}
 
@@ -519,3 +524,86 @@ def test_points_validation_rejects_bad_batch_size_and_non_finite_limits():
             points_to_cells(table, 5, max_accuracy=bad)
         with pytest.raises(ValueError, match="max_accuracy"):
             dggs_stream.point_shares(table, 5, max_accuracy=bad)
+
+
+def test_exact_spreads_give_each_cell_its_share_of_the_disk():
+    table = pa.table(
+        {
+            "lon": [2.3522, 179.9999, 45.0, -45.0],
+            "lat": [48.8566, 0.01, 89.9995, -90.0],
+            "acc": [250.0, 400.0, 300.0, 300.0],
+        }
+    )
+    exact = point_shares(table, [6, 9], accuracy="acc", accuracy_model="exact")
+    dense = point_shares(table, [6, 9], accuracy="acc", accuracy_samples=1024)
+
+    def shares(out):
+        keys = zip(*(out.column(c).to_pylist() for c in ("point", "resolution", "h3_index")))
+        return dict(zip(keys, out.column("fraction").to_pylist()))
+
+    exact, dense = shares(exact), shares(dense)
+    for point in range(4):
+        for res in (6, 9):
+            total = sum(v for k, v in exact.items() if k[:2] == (point, res))
+            assert total == pytest.approx(1.0, abs=1e-12)
+    assert max(len([k for k in exact if k[0] == p and k[1] == 9]) for p in range(4)) > 3
+    for key in exact.keys() | dense.keys():
+        assert exact.get(key, 0.0) == pytest.approx(dense.get(key, 0.0), abs=0.01), key
+    # The aggregation adds the same shares.
+    cells = points_to_cells(table, 9, accuracy="acc", accuracy_model="exact")
+    assert sum(cells.column("count").to_pylist()) == pytest.approx(4.0, abs=1e-12)
+
+
+def test_compaction_merges_complete_sets_of_cells():
+    """Against a roll-up of the plain scan's cells in Python."""
+    rng = random.Random(8)
+    n = 30_000
+    lat = sorted((48.0 + rng.random() * 0.5 for _ in range(n)), reverse=True)
+    table = pa.table(
+        {
+            "lon": [2.0 + rng.random() * 0.5 for _ in range(n)],
+            "lat": lat,
+            "v": [7.0 if y > 48.25 else float(rng.randint(0, 9)) for y in lat],
+        }
+    )
+    plain = points_to_cells(table, [5, 7], value="v").to_pylist()
+
+    def rolled_up(accept):
+        sets = {}
+        for row in plain:
+            res = row["resolution"]
+            sets.setdefault((res - 1, cell_to_parent(row["h3_index"], res - 1)), []).append(row)
+        out = {}
+        for key, rows in sets.items():
+            if len(rows) == 7 and accept(rows):
+                out[key] = (sum(r["count"] for r in rows), min(r["min"] for r in rows))
+            else:
+                out.update({(r["resolution"], r["h3_index"]): (r["count"], r["min"])
+                            for r in rows})
+        return out
+
+    whole = rolled_up(lambda rows: True)
+    same = rolled_up(lambda rows: all(r["min"] == r["max"] == 7.0 for r in rows))
+    assert len(whole) < len(same) < len(plain)
+    for options, want in [
+        ({"compact": True}, whole),
+        ({"compact": True, "order": "north_to_south"}, whole),
+        ({"compact": "identical"}, same),
+        ({"compact": "identical", "order": "north_to_south", "batch_size": 500}, same),
+        ({"compact": "identical", "compaction_tolerance": 9}, whole),
+    ]:
+        got = points_to_cells(table, [5, 7], value="v", **options).to_pylist()
+        assert len(got) == len(want)
+        assert {(r["resolution"], r["h3_index"]): (r["count"], r["min"]) for r in got} == want
+
+    for options in (
+        {"compact": "some"},
+        {"compact": True, "partial": True},
+        {"compact": True, "compaction_tolerance": 1.0},
+        {"compaction_tolerance": 1.0},
+        {"compact": "identical", "compaction_tolerance": float("nan")},
+    ):
+        with pytest.raises((ValueError, RuntimeError)):
+            points_to_cells(table, 5, value="v", **options)
+    with pytest.raises((ValueError, RuntimeError), match="adjacent"):
+        points_to_cells(table, [5, 6], value="v", compact=True)

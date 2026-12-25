@@ -11,6 +11,8 @@
 //! - The `dggs_stream` scalar functions of every grid as DataFusion `ScalarUDF`s
 //!   (`h3_to_string`, `a5_to_wkb`, `s2_cell_to_parent`, `healpix_lonlat_to_cell`, ...),
 //!   including `{grid}_polygon_to_cells(geometry, resolution [, containment])`
+//! - `point_shares`, `point_stats`, `point_class_stats` and their partial forms, which
+//!   aggregate a table of points onto cells ([`points`])
 //! - A `pmtiles` output format: `COPY (query) TO 'cells.pmtiles'` writes any query's rows as
 //!   cell features of any of the grids in a PMTiles v3 archive ([`pmtiles`])
 //!
@@ -34,6 +36,7 @@ mod convert;
 mod filters;
 pub mod merge;
 pub mod pmtiles;
+pub mod points;
 mod polyfill;
 pub mod scan;
 mod spatial;
@@ -56,6 +59,7 @@ pub use pmtiles::{
     register_pmtiles_format, write_pmtiles, write_record_batches, PmtilesFormatFactory,
     PmtilesWriteOptions,
 };
+pub use points::{point_udafs, PointAggregate, PointSharesUdf};
 pub use polyfill::PolygonToCells;
 pub use table::{RasterTable, TableKind};
 pub use udf::{scalar_udfs, CellScalarUdf, LonLatToCell};
@@ -64,7 +68,7 @@ pub use udtf::{
     GridContinuousAggregateFunction, PlanPartitionsFunction,
 };
 
-/// Register the `dggs_stream` table functions, scalar UDFs, merge aggregates and the
+/// Register the `dggs_stream` table functions, scalar UDFs, merge and point aggregates and the
 /// `pmtiles` output format (`COPY ... TO 'cells.pmtiles'`, see [`pmtiles`]) into `ctx`.
 ///
 /// For SedonaDB, pass `&sedona_context.ctx`.
@@ -94,7 +98,7 @@ pub fn register_all(ctx: &SessionContext) {
     for udf in scalar_udfs() {
         ctx.register_udf(udf);
     }
-    for udaf in merge_udafs() {
+    for udaf in merge_udafs().into_iter().chain(point_udafs()) {
         ctx.register_udaf(udaf);
     }
     // Replacing an existing `pmtiles` registration cannot fail.

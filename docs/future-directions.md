@@ -24,12 +24,12 @@ Most of what a new input needs is already independent of the input. After the sa
 
 * `BoundedBatches` reads GeoParquet lines and polygons in descending order of the row groups' north bounds (from the GeoParquet 1.1 bbox covering), checks that order as it reads, and bounds the unread batches by the northernmost latitude still to come, so `geometries_to_cells(..., stream=True)` completes cells as it goes.
 
-Still to do: compaction and partitioned output for points. Swath scans use `EvictionKey::Scanline` through `SwathBatchReader`.
+Points also compact complete sets of cells (`compact=`) and split a backfill between workers into Parquet partitioned by parent cell (`plan_point_partitions`). Swath scans use `EvictionKey::Scanline` through `SwathBatchReader`.
 
 | Source | Chunk | Certified bound from | Eviction key | Sample → cell | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Sorted point Parquet | Row group / batch | Latitude order, checked while reading | Latitude | Point, accuracy spread | **Shipped** (Python, CLI) |
-| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python, Spark Structured Streaming; CLI and DuckDB for point aggregation): tumbling, sliding and per-cell session windows in core |
+| Real-time feeds (AIS, GPS, IoT) | Batch of records | Event-time watermark | Event time | Point, track segment, stay | **Shipped** (Python, Spark Structured Streaming, CLI, DuckDB; point aggregation in DataFusion): tumbling, sliding and per-cell session windows in core |
 | Climate/weather cubes (Zarr, NetCDF, GRIB) | Array chunk | Array metadata | Latitude (per time step) | `assign_centers`, `interpolate` or `overlay` | Zarr & Kerchunk implemented; NetCDF/GRIB not started |
 | Point clouds (COPC) | Octree node | Node cube in the hierarchy | Latitude | Point | Available in core, Python and the CLI |
 | Spatially sorted GeoParquet lines and polygons | Row group | bbox covering-column statistics | Latitude | Line length, polygon area share, dasymetric | **Shipped** (Python, core, CLI `geometries`): exact line clipping (`length`), `sort_geometries`, footer order warning, bounded streaming eviction (`BoundedBatches`), and `dasymetric_weights`; not yet in DuckDB or SedonaDB |
@@ -50,7 +50,7 @@ Still to do: compaction and partitioned output for points. Swath scans use `Evic
 
 **In Spark.** `dggs_stream.spark` runs points through Structured Streaming: `cell_udf`, SQL tumbling windows (`plain_windowed_points`), and a two-stage merge of partial states (`points_to_partials`, `merge_windowed_partials`) for batch jobs and `foreachBatch` sinks.
 
-**Still to do.** A per-partition watermark for multi-partition topics (the [micro-batch consumer](stream-processors.md#a-micro-batch-kafka-consumer-without-flink) does this today); Arrow IPC on stdin for the CLI; and tracks, stay points and enrichment in DuckDB and the CLI, plus SedonaDB bindings. Kafka clients are C-backed, so native Kafka support belongs behind a feature flag.
+**Since added.** A watermark per feed partition with an idleness timeout, in core, Python and the CLI; Arrow IPC and, behind the `kafka` feature, Kafka input for the CLI; tracks, stay points and enrichment in DuckDB and the CLI; and `point_shares` with the point aggregates in DataFusion. **Still to do:** offsets committed with the output for the CLI's Kafka input, which today starts over after a restart.
 
 ### 2. Climate and Weather Cubes (Zarr, NetCDF, GRIB)
 
@@ -92,7 +92,7 @@ Canopy mode tracks ground elevation and canopy top in one pass. The reader repor
 
 Directions that are not new sources, roughly in order of reach per unit of work:
 
-* **Engine parity.** Transfer modes and histograms in PostgreSQL (its ordinary scans still assign pixels by center only; its ground-area scans can overlay); partitioned weighted overlay finalized per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment outside Python; the line and polygon functions in DuckDB and SedonaDB.
+* **Engine parity.** Transfer modes and histograms in PostgreSQL (its ordinary scans still assign pixels by center only; its ground-area scans can overlay); partitioned weighted overlay finalized per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment in DataFusion; point aggregates in SedonaDB's Python API; the line and polygon functions in DuckDB and SedonaDB.
 * **Distribution.** Wheels on PyPI and the extension in DuckDB's community repository, so the first run needs no build. CI already builds the wheels and runs the community-extension build (`make release`); neither is published yet.
 * **More codecs in pure Rust.** LERC (Esri elevation services), WebP and JPEG 2000 are the formats users most often have to convert with `gdal_translate` first.
 * **Collections, not just files.** Scan a STAC search result as one mosaic per date, so the time-binned accumulators above serve Sentinel-2 and Landsat stacks as well as climate cubes; change detection then becomes a join of two cell tables.
@@ -105,7 +105,7 @@ Directions that are not new sources, roughly in order of reach per unit of work:
 
 Done since this list was first written: the point aggregation functions in DuckDB and the CLI, tumbling, sliding and session windows in core, Python and the CLI, and GeoParquet lines and polygons with dasymetric weighting (formerly step 3). COPC scans and canopy height are also implemented.
 
-1. **The rest of the point and geometry functions in DuckDB and the CLI** (tracks, stay points, enrichment; area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
+1. **The rest of the geometry functions in DuckDB** (area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
 3. **Swaths.** Implemented in core, CLI and Python (unreleased) with `EvictionKey::Scanline`, 4-corner footprint clipping, quality masks, overlap rules, and UTC composites (`swath_to_cells`).
 

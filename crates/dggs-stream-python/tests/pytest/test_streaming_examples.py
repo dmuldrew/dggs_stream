@@ -5,6 +5,7 @@ window's points, and a replay after a crash must not change them.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import random
 import sys
@@ -385,3 +386,80 @@ def test_partition_removal_flush_reuse_and_input_guards(tmp_path):
         ]
         store.process(bad)
         assert store.quarantined == 2
+
+
+def test_idle_partitions_hold_no_window_open(tmp_path):
+    now = [100.0]
+    config = dataclasses.replace(CONFIG, idle_timeout_ms=30_000)
+    path = str(tmp_path / "idle.sqlite")
+    with km.CellStore(path, config, clock=lambda: now[0],
+                      wall_clock=lambda: now[0]) as store:
+        store.add_partitions([0, 1])
+        store.process([message(0, 0, ping(1)), message(1, 0, ping(2))])
+        now[0] += 20
+        store.process([message(0, 1, ping(75))])
+        store.expire_idle()
+        assert store.cells(T0).num_rows == 0
+        now[0] += 10
+        # `run` checks after empty polls too.
+        km.run(FakeConsumer([]), store, max_idle_polls=1)
+        assert store.cells(T0).column("count").to_pylist() == [2.0, 2.0]
+        # A record of the quiet partition counts again: on time in an open window, late in
+        # a closed one.
+        store.process([message(1, 1, ping(3)), message(1, 2, ping(70))])
+        assert store.late_records == 1
+        assert store.watermark == T0 + 60_000
+        # With every partition idle, the watermark stays and open windows stay open.
+        now[0] += 60
+        store.expire_idle()
+        assert store.cells(T0 + 60_000).num_rows == 0
+
+    # The setting may change between runs, and the clock starts with the assignment.
+    with km.CellStore(path, dataclasses.replace(config, idle_timeout_ms=50_000),
+                      clock=lambda: now[0],
+                      wall_clock=lambda: now[0]) as store:
+        store.add_partitions([0, 1])
+        store.process([message(0, 2, ping(140))])
+        store.release_partitions([1])
+        now[0] += 60
+        store.process([message(0, 3, ping(141))])
+        store.expire_idle()  # partition 1 is no longer this consumer's to call idle
+        assert store.cells(T0 + 60_000).num_rows == 0
+    with pytest.raises(ValueError, match="idle_timeout_ms"):
+        km.WindowConfig(idle_timeout_ms=0)
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_partition_that_changes_owner_while_idle_holds_windows_open(tmp_path, killed):
+    """Whether its consumer releases it or dies, the records the next owner finds unread in
+    an idle partition are on time."""
+    now = [100.0]
+    config = dataclasses.replace(CONFIG, idle_timeout_ms=30_000)
+    path = str(tmp_path / "handover.sqlite")
+
+    def store():
+        return km.CellStore(path, config, clock=lambda: now[0], wall_clock=lambda: now[0])
+
+    with store() as old, store() as new:
+        old.add_partitions([1])
+        new.add_partitions([0])
+        old.process([message(1, 0, ping(1))])
+        new.process([message(0, 0, ping(2))])
+        now[0] += 30
+        old.expire_idle()
+        new.process([message(0, 1, ping(70))])
+        assert new.cells(T0).num_rows == 2  # idle: partition 0 alone closes the window
+        # Saying so again keeps it idle for longer than one timeout.
+        for _ in range(4):
+            now[0] += 10
+            old.expire_idle()
+        new.process([message(0, 2, ping(130))])
+        assert new.cells(T0 + 60_000).num_rows == 2
+        if killed:
+            now[0] += 31
+        else:
+            old.release_partitions([1])
+        new.process([message(0, 3, ping(400))])
+        new.add_partitions([1])
+        new.process([message(1, 1, ping(125)), message(1, 2, ping(200))])
+        assert new.late_records == 0

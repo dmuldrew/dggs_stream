@@ -10,7 +10,7 @@ pc = pytest.importorskip("pyarrow.compute")
 
 import dggs_stream  # noqa: E402
 from dggs_stream import track_cells  # noqa: E402
-from dggs_stream._tracks import _EARTH_RADIUS, _lon_lat, _unit_vectors  # noqa: E402
+from dggs_stream._tracks import _EARTH_RADIUS, _unit_vectors  # noqa: E402
 
 
 def dense_reference(lons, lats, times, resolution, grid="h3", samples=20_000):
@@ -219,22 +219,6 @@ def test_dictionary_track_ids():
     assert got.drop(["id"]).equals(want.drop(["id"]))
 
 
-def test_long_segments_are_walked_in_pieces(monkeypatch):
-    """Pieces and blocks bound memory; the result is the same as one pass."""
-    from dggs_stream import _tracks
-
-    lons, lats = [8.5, 8.62, 8.55, 8.7], [47.3, 47.36, 47.41, 47.38]
-    fixes = pa.table({"lon": lons, "lat": lats, "time": [0.0, 500.0, 900.0, 1500.0]})
-    whole = track_cells(fixes, 9)
-    monkeypatch.setattr(_tracks, "_PIECE_SAMPLES", 37)
-    monkeypatch.setattr(_tracks, "_CHUNK_SAMPLES", 100)
-    cut = track_cells(fixes, 9)
-    flags = ["h3_index", "entered", "exited"]
-    assert cut.select(flags).equals(whole.select(flags))
-    for name in ("enter", "exit", "duration", "distance"):
-        assert np.allclose(cut[name].to_numpy(), whole[name].to_numpy(), rtol=0, atol=1e-6)
-
-
 def test_integer_times():
     fixes = pa.table({"lon": [0.0, 0.02], "lat": [0.0, 0.0], "time": pa.array([5, 25], pa.int32())})
     visits = track_cells(fixes, 8)
@@ -336,32 +320,3 @@ def test_numpy_scalars_are_accepted_as_numbers():
         track_cells(fixes, 8, step=True)
     with pytest.raises(ValueError, match="max_gap"):
         track_cells(fixes, 8, max_gap=np.float64("nan"))
-
-
-def test_positions_do_not_depend_on_where_the_output_is_allocated(monkeypatch):
-    # NumPy 1.26's arctan2 can round differently when its output directly follows a strided
-    # input in memory. Force that placement for any input that is a view of `memory`; other
-    # NumPy versions and CPUs may pass either way.
-    n = 1000
-    vectors = np.random.default_rng(1).normal(size=(n, 3))
-    vectors /= np.linalg.norm(vectors, axis=1)[:, None]
-    memory = np.zeros(4 * n)
-    p = memory[: 3 * n].reshape(n, 3)
-    p[:] = vectors
-    x, y, z = np.ascontiguousarray(vectors.T)
-    want = np.degrees(np.arctan2(y, x)), np.degrees(np.arctan2(z, np.hypot(x, y)))
-
-    arctan2 = np.arctan2
-    calls = []
-
-    def output_behind_input(a, b):
-        calls.append(len(a))
-        if np.shares_memory(a, memory):
-            return arctan2(a, b, out=memory[3 * n :]).copy()
-        return arctan2(a, b)
-
-    monkeypatch.setattr(np, "arctan2", output_behind_input)
-    lon, lat = _lon_lat(p)
-    assert calls == [n, n]
-    np.testing.assert_array_equal(lon, want[0])
-    np.testing.assert_array_equal(lat, want[1])

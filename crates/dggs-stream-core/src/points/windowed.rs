@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use super::session::{new_store, SessionStore};
 use super::{
-    placed_points, read_batch, Indexer, PointAggregator, Points, PointsConfig, Share, EMIT_ROWS,
-    TIME_COLUMN, WINDOW_COLUMN, WINDOW_END_COLUMN, WINDOW_SHARES,
+    placed_points, read_batch, AccuracyModel, Indexer, PointAggregator, Points, PointsConfig,
+    Share, EMIT_ROWS, TIME_COLUMN, WINDOW_COLUMN, WINDOW_END_COLUMN, WINDOW_SHARES,
 };
 use crate::columnar::{ArrowDataType, ColumnArray, ColumnField, ColumnSchema, RecordBatch};
 use crate::error::{DggsStreamError, Result};
@@ -86,6 +86,11 @@ impl WindowedPointAggregator {
     /// spilling: one accumulator per open session of each cell.
     pub fn new(config: PointsConfig, windows: EventTimeWindows) -> Result<Self> {
         config.validate()?;
+        if config.compact.is_some() {
+            return Err(DggsStreamError::InvalidParameter(
+                "compact does not apply to event-time windows".into(),
+            ));
+        }
         let sessions = if windows.is_session() {
             Some(new_store(&config, windows)?)
         } else {
@@ -386,23 +391,21 @@ impl WindowedPointAggregator {
         let (size, slide) = self.windows.span();
         // Shares are held once per window they go to, so index fewer points at a time.
         let fan = usize::try_from((size - 1) / slide + 1).unwrap_or(usize::MAX);
-        let spread = points.accuracy.is_some();
         let parallel = rayon::current_thread_index().is_none();
-        let window = self
-            .indexer()
-            .window_points((WINDOW_SHARES / fan).max(1), spread);
         let n = points.lons.len();
         let mut start = 0;
         while start < n {
-            let end = (start + window).min(n);
-            let chunks = self.indexer().shares_in(
+            let indexer = self.indexer();
+            let budget = (WINDOW_SHARES / fan).max(1);
+            let end = indexer.window_end(start, n, points.accuracy, budget, &valid);
+            let chunks = indexer.shares_in(
                 points.lons,
                 points.lats,
                 points.accuracy,
                 start..end,
                 &valid,
                 parallel,
-            );
+            )?;
             let placed = placed_points(&points, &chunks);
             self.points += placed;
             self.skipped += (end - start) as u64 - placed;
@@ -454,6 +457,7 @@ impl WindowedPointAggregator {
             grid: self.config.grid,
             resolutions: &self.resolutions,
             pattern: &self.pattern,
+            exact: self.config.accuracy.model == AccuracyModel::Exact,
         }
     }
 

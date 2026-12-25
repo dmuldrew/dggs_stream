@@ -32,6 +32,8 @@ pub mod config;
 /// `COPY ... TO (FORMAT pmtiles)` streaming PMTiles export (v1.5.6 build).
 #[cfg(feature = "duckdb-api-v1_5_6")]
 pub mod copy_function;
+/// Combining cell statistics over a point's shares (`cell_mean`, ...).
+pub mod enrich_functions;
 /// Fast zero-allocation hexadecimal formatting and parsing for 64-bit H3 cell indices (re-exported from crate::encoding).
 pub use crate::encoding::fast_hex;
 /// Registers the `pmtiles` COPY format function (v1.5.6 build).
@@ -52,10 +54,14 @@ pub mod point_functions;
 pub(crate) mod raster_table;
 /// `raster_to_cells`: the grid- and kind-generic raster aggregation table function.
 pub mod raster_to_cells;
+/// Aggregates with a Rust state per group.
+pub(crate) mod row_aggregate;
 /// Helper scalar functions such as `h3_to_string` and coordinate extractors.
 pub mod scalar;
 /// Continuous raster aggregation table function (`h3_raster_continuous_aggregate`, alias `h3_raster_continuous`).
 pub mod table_function;
+/// Track functions: `track_cells` and `stay_points`.
+pub mod track_functions;
 /// Well-Known Binary (WKB) geometry serialization for H3 cells (re-exported from crate::encoding).
 pub use crate::encoding::wkb;
 
@@ -71,6 +77,8 @@ pub use bind_utils::{
 };
 /// Registers the `h3_raster_categorical_aggregate` DuckDB table function for categorical raster aggregation.
 pub use categorical_table_function::register_categorical_table_function;
+/// Registers the aggregates that combine cell statistics over a point's shares.
+pub use enrich_functions::register_enrich_functions;
 /// Registers the `h3_raster_to_parquet` DuckDB table function for direct Parquet export.
 pub use parquet_table_function::register_parquet_table_function;
 /// Registers `h3_raster_plan_partitions` and the partial-state merge aggregates.
@@ -83,3 +91,5 @@ pub use point_functions::register_point_functions;
 pub use scalar::register_scalar_functions;
 /// Registers the `dggs_stream` DuckDB table function for continuous raster aggregation.
 pub use table_function::register_table_function;
+/// Registers `track_cells` and `stay_points`.
+pub use track_functions::register_track_functions;

@@ -17,6 +17,8 @@ from ._options import _normalize_grid, _validate_batch_size
 from ._partitions import _as_pyarrow_table
 from ._sorting import _parquet_paths, _parquet_reader, parquet_point_order
 
+_ACCURACY_MODELS = ("disk", "gaussian", "exact")
+
 
 def _as_batch_reader(data: Any, batch_size: int,
                      columns: Optional[Sequence[str]] = None) -> Any:
@@ -293,6 +295,11 @@ def points_to_cells(
     slide: Optional[float] = None,
     session_gap: Optional[float] = None,
     max_late_fraction: Optional[float] = None,
+    partition: Optional[str] = None,
+    partitions: Optional[int] = None,
+    idle_timeout: Optional[float] = None,
+    compact: Union[bool, str] = False,
+    compaction_tolerance: Optional[float] = None,
 ) -> Any:
     """
     Aggregate points onto the cells of `grid` at each of `resolutions`.
@@ -319,7 +326,9 @@ def points_to_cells(
     the share of the point that falls inside it and `count` holds expected numbers of
     points. `accuracy_model="disk"` spreads a point uniformly over its radius;
     `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
-    and iOS report), so about a third of the point lies beyond it. A null, zero or
+    and iOS report), so about a third of the point lies beyond it. `"exact"` spreads it
+    uniformly over its radius like `"disk"`, but computes each cell's share of the disk's
+    area instead of sampling it, so `accuracy_samples` does not apply. A null, zero or
     negative accuracy places the point at its coordinate. `max_accuracy` (meters) skips
     points whose radius is larger.
 
@@ -386,6 +395,23 @@ def points_to_cells(
     point earlier than the watermark is late, since its session may already have closed.
     Open sessions are held in memory, without spilling.
 
+    `partition` names an integer column holding the feed partition (the Kafka partition,
+    say) each point came from, for a feed whose partitions run ahead of each other. Each
+    partition then has its own latest time, and the watermark follows the slowest, so
+    points of a partition catching up on a backlog are not late. `partitions` is how many
+    there are: until every one has sent a point, no window closes (without it, only the
+    partitions seen so far count). A partition that sent nothing for `idle_timeout`
+    seconds, by the clock on the wall, is left out until it sends again, so a quiet one
+    does not hold every window open; this is noticed when a batch arrives, so pass an empty
+    batch now and then when the whole feed is quiet.
+
+    `compact=True` merges every complete set of sibling cells into their parent, one level
+    up, as `scan_raster` does, so rows of two resolutions come out for each requested one.
+    `compact="identical"` merges only sets whose points all hold one value (or class), and
+    `compaction_tolerance` widens that to values within it of each other. It does not
+    combine with `partial`, windows, or adjacent `resolutions`. Rows are then sorted within
+    each record batch only.
+
     Requires pyarrow.
     """
     import pyarrow as pa  # type: ignore
@@ -437,6 +463,22 @@ def points_to_cells(
         if order not in (None, "none"):
             raise ValueError("windowed points are read in arrival order: leave order unset")
         sources["time"] = time
+    if partition is not None:
+        if not windowed:
+            raise ValueError("partition needs windows (time and window or session_gap)")
+        sources["partition"] = partition
+    elif partitions is not None or idle_timeout is not None:
+        raise ValueError("partitions and idle_timeout need partition, the feed partition column")
+    if partitions is not None and (
+        isinstance(partitions, bool) or not isinstance(partitions, int) or partitions <= 0
+    ):
+        raise ValueError(f"partitions must be a positive integer, got {partitions!r}")
+    if idle_timeout is not None and (
+        isinstance(idle_timeout, bool)
+        or not isinstance(idle_timeout, numbers.Real)
+        or not (math.isfinite(idle_timeout) and idle_timeout > 0)
+    ):
+        raise ValueError(f"idle_timeout must be a positive number of seconds, got {idle_timeout!r}")
     source = _as_batch_reader(points, batch_size, columns=list(sources.values()))
     if source is None:
         source = pa.table({src: pa.array([], type=pa.float64()) for src in sources.values()})
@@ -469,6 +511,13 @@ def points_to_cells(
     if windowed:
         time_type = source.schema.field(time).type
         types["time"] = pa.int64()
+    if partition is not None:
+        if not pa.types.is_integer(source.schema.field(partition).type):
+            raise ValueError(
+                f"the partition column must be an integer column, got "
+                f"{source.schema.field(partition).type}"
+            )
+        types["partition"] = pa.int64()
     schema = pa.schema(list(types.items()))
 
     def narrowed() -> Any:
@@ -492,9 +541,9 @@ def points_to_cells(
     if min_count is not None:
         options["min_count"] = float(min_count)
     if accuracy is not None:
-        if accuracy_model not in ("disk", "gaussian"):
+        if accuracy_model not in _ACCURACY_MODELS:
             raise ValueError(
-                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+                f"accuracy_model must be 'disk', 'gaussian' or 'exact', got {accuracy_model!r}"
             )
         options["accuracy_model"] = accuracy_model
         options["accuracy_samples"] = int(accuracy_samples)
@@ -514,6 +563,24 @@ def points_to_cells(
         options["columns"] = list(columns)
     if partial:
         options["partial"] = True
+    if compact is not False and compact is not None:
+        options["compact"] = "true" if compact is True else str(compact)
+    if compaction_tolerance is not None:
+        if (
+            isinstance(compaction_tolerance, bool)
+            or not isinstance(compaction_tolerance, numbers.Real)
+            or not math.isfinite(compaction_tolerance)
+        ):
+            raise ValueError(
+                f"compaction_tolerance must be a finite number, got {compaction_tolerance!r}"
+            )
+        options["compaction_tolerance"] = float(compaction_tolerance)
+    if partition is not None:
+        options["partitioned"] = True
+        if partitions is not None:
+            options["partitions"] = partitions
+        if idle_timeout is not None:
+            options["idle_timeout"] = float(idle_timeout)
     if windowed:
         if window is not None:
             options["window"] = _ticks(window, time_type, "window", whole=True)
@@ -610,9 +677,9 @@ def point_shares(
         resolutions = ",".join(str(int(r)) for r in resolutions)
     options: dict = {"grid": grid, "resolutions": str(resolutions)}
     if accuracy is not None:
-        if accuracy_model not in ("disk", "gaussian"):
+        if accuracy_model not in _ACCURACY_MODELS:
             raise ValueError(
-                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+                f"accuracy_model must be 'disk', 'gaussian' or 'exact', got {accuracy_model!r}"
             )
         options["accuracy_model"] = accuracy_model
         options["accuracy_samples"] = int(accuracy_samples)

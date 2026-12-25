@@ -186,6 +186,12 @@ impl<A: SpillAccumulator> CellStore<A> {
                 .sum::<u64>()
     }
 
+    /// Whether resolution slot `res` of `bin` has cells on disk.
+    pub(crate) fn has_spilled(&self, bin: Bin, res: usize) -> bool {
+        let slot = self.slots.get(&bin).and_then(|slots| slots.get(res));
+        slot.is_some_and(|s| s.spills.has_spilled())
+    }
+
     /// Bytes written to spill runs, merges included.
     pub(crate) fn spill_bytes(&self) -> u64 {
         self.retired_bytes
