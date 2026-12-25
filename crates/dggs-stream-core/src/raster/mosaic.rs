@@ -551,11 +551,13 @@ fn parse_vrt_sources(
                 if let Some(value) = band.nodata.as_ref().filter(|v| !header.has_nodata(v)) {
                     let hidden = value.parse().ok().and_then(|v| header.marker(Some(v)));
                     if let Some(hidden) = hidden {
-                        return Err(unsupported(format!(
-                            "its band {number} has NoData value {value}, which also hides the \
-                             pixels of {path:?} that equal {hidden}, a valid value there (its own \
-                             NoData value is {}). To mask each file by its own value only, pass \
-                             the files as a list, folder or glob instead of the VRT",
+                        return Err(DggsStreamError::InvalidParameter(format!(
+                            "Unsupported VRT {vrt_path:?}: its band {number} has NoData value \
+                             {value}, which also hides the pixels of {path:?} that equal \
+                             {hidden}, a valid value there (its own NoData value is {}). Pass \
+                             the files as a list, folder or glob to mask each by its own value \
+                             only, or convert the VRT with gdal_translate to hide those pixels \
+                             too",
                             header
                                 .metadata
                                 .nodata
