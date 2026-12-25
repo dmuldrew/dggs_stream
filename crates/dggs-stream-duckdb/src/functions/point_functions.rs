@@ -36,6 +36,7 @@ use crate::functions::partition_functions::{
     agg_guard, state_combine, state_destroy, state_finalize, state_init, state_size, MergeState,
     Merged, Slot,
 };
+use crate::functions::row_aggregate::Column;
 use crate::grid::GridKind;
 use crate::points::{
     point_shares, AccuracyModel, AccuracySpread, PointsConfig, MAX_ACCURACY_SAMPLES,
@@ -53,57 +54,15 @@ fn model_index(model: AccuracyModel) -> u8 {
     match model {
         AccuracyModel::Disk => 0,
         AccuracyModel::Gaussian => 1,
+        AccuracyModel::Exact => 2,
     }
 }
 
 fn model_from_index(index: u8) -> AccuracyModel {
-    if index == 0 {
-        AccuracyModel::Disk
-    } else {
-        AccuracyModel::Gaussian
-    }
-}
-
-/// A flat input column's data and validity.
-struct Column {
-    data: *const std::ffi::c_void,
-    validity: *mut u64,
-}
-
-impl Column {
-    /// # Safety
-    /// `input` must be a live, flat data chunk with a column `k`.
-    unsafe fn of(input: duckdb_data_chunk, k: usize) -> Self {
-        // SAFETY: caller contract.
-        unsafe {
-            let v = duckdb_data_chunk_get_vector(input, k as idx_t);
-            Self {
-                data: duckdb_vector_get_data(v),
-                validity: duckdb_vector_get_validity(v),
-            }
-        }
-    }
-
-    /// # Safety
-    /// `row` must be below the chunk's size.
-    unsafe fn valid(&self, row: usize) -> bool {
-        // SAFETY: caller contract; a null validity mask means every row is valid.
-        unsafe { duckdb_validity_is_valid(self.validity, row as idx_t) }
-    }
-
-    /// # Safety
-    /// The column must hold `T`s and `row` be below the chunk's size.
-    unsafe fn get<T: Copy>(&self, row: usize) -> T {
-        // SAFETY: caller contract.
-        unsafe { *(self.data as *const T).add(row) }
-    }
-
-    /// # Safety
-    /// The column must be VARCHAR and `row` below the chunk's size; the string borrows
-    /// the chunk.
-    unsafe fn str<'a>(&self, row: usize) -> &'a str {
-        // SAFETY: caller contract.
-        unsafe { (*(self.data as *const duckdb_string_t).add(row)).as_str() }
+    match index {
+        0 => AccuracyModel::Disk,
+        1 => AccuracyModel::Gaussian,
+        _ => AccuracyModel::Exact,
     }
 }
 
@@ -164,7 +123,10 @@ unsafe fn point_shares_kernel(
                 Some(c) => {
                     let name = c.str(row);
                     AccuracyModel::parse(name).ok_or_else(|| {
-                        format!("unknown accuracy model '{name}': expected 'disk' or 'gaussian'")
+                        format!(
+                            "unknown accuracy model '{name}': expected {}",
+                            AccuracyModel::EXPECTED
+                        )
                     })?
                 }
                 None => defaults.model,

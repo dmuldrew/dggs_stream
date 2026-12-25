@@ -2061,6 +2061,297 @@ fn real_sql_point_functions_match_points_to_cells() {
     }
 }
 
+/// Fixes of 40 tracks: `(track, lon, lat, epoch microseconds)`, in no order, with lingering
+/// stretches and pairs at one time.
+fn track_fixes() -> Vec<(i64, f64, f64, i64)> {
+    let mut fixes: Vec<_> = (0..4000i64)
+        .map(|i| {
+            let (track, k) = (i % 40, i / 40);
+            let slow = k % 25 < 10;
+            let along = (k / 25 * 25 + if slow { 0 } else { k % 25 }) as f64;
+            let jitter = ((i * 7919) % 101) as f64 * 1e-6;
+            let lon = 179.9 + 0.001 * along * (1 + track % 3) as f64 + jitter;
+            let lon = if lon > 180.0 { lon - 360.0 } else { lon };
+            let lat = -30.0 + 1.5 * track as f64 + 0.0004 * along;
+            (
+                track,
+                lon,
+                lat,
+                1_767_225_600_000_000 + (k - k % 2) * 30_000_001,
+            )
+        })
+        .collect();
+    fixes.sort_by_key(|f| (f.3 * 31 + f.0 * 17) % 1009);
+    fixes
+}
+
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_tracks_and_stays_match_the_core() {
+    use dggs_stream::core::fixes::{Fixes, Times};
+    use dggs_stream::core::stays::{find_stays, stay_centers, StayParams};
+    use dggs_stream::core::tracks::{track_visits, TrackParams};
+    use dggs_stream::core::GridKind;
+
+    let duckdb = DuckDbHarness::new();
+    let rows = track_fixes();
+    let csv: String = std::iter::once("track,lon,lat,us\n".to_owned())
+        .chain(
+            rows.iter()
+                .map(|(t, x, y, us)| format!("{t},{x:?},{y:?},{us}\n")),
+        )
+        .collect();
+    let path = duckdb.path("fixes.csv");
+    std::fs::write(&path, csv).unwrap();
+    let source = format!(
+        "(SELECT track, lon, lat, make_timestamp(us) ts, us / 1e6 AS s FROM read_csv({}, \
+         header = true, columns = {{'track': 'BIGINT', 'lon': 'DOUBLE', 'lat': 'DOUBLE', \
+         'us': 'BIGINT'}}))",
+        quoted(&path)
+    );
+
+    // The core takes ties of time in input order; DuckDB by position, so give it that.
+    let mut ordered = rows.clone();
+    ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+    let column = |f: fn(&(i64, f64, f64, i64)) -> f64| ordered.iter().map(f).collect::<Vec<_>>();
+    let (lon, lat) = (column(|r| r.1), column(|r| r.2));
+    let time: Vec<i64> = ordered.iter().map(|r| r.3).collect();
+    let track = |i: usize| ordered[i].0;
+    let fixes = Fixes::sorted(&lon, &lat, Times::Int(&time), track, |_| true).unwrap();
+    let times = fixes.time.as_times();
+    let of = |fix: usize| ordered[fixes.rows[fix]].0;
+
+    for (grid, resolution) in [(GridKind::H3, 8), (GridKind::S2, 13)] {
+        let params = TrackParams {
+            grid,
+            resolution,
+            max_gap: Some(90e6),
+            step: None,
+        };
+        let visits =
+            track_visits(&fixes.lon, &fixes.lat, times, &fixes.track_start, &params).unwrap();
+        let expected: Vec<String> = visits
+            .iter()
+            .map(|v| {
+                format!(
+                    "{},{},{},{},{},{}",
+                    of(v.enter.fix),
+                    v.cell,
+                    v.enter.tick(times).unwrap(),
+                    v.exit.tick(times).unwrap(),
+                    v.entered,
+                    v.exited,
+                )
+            })
+            .collect();
+        let query = |time: &str| {
+            format!(
+                "SELECT track, v.* FROM (SELECT track, UNNEST(track_cells(lon, lat, {time}, \
+                 {resolution}, '{}', 90.0)) v FROM {source} GROUP BY track) ORDER BY track, \
+                 v.enter, v.exit",
+                grid.label().to_lowercase()
+            )
+        };
+        let out = duckdb.query(&format!(
+            "SELECT track, cell, epoch_us(enter), epoch_us(exit), entered, exited FROM ({})",
+            query("ts")
+        ));
+        let got: Vec<&str> = out.lines().map(str::trim).collect();
+        assert!(got.len() > 1000);
+        assert_eq!(got, expected);
+        let distance: f64 = visits.iter().map(|v| v.distance_m).sum();
+        // Seconds as DOUBLE give the same visits.
+        let sums = duckdb.query(&format!(
+            "SELECT count(*), abs(sum(distance) - {distance:?}) < 1e-3, \
+                    abs(sum(duration) - sum(epoch_us(exit) - epoch_us(enter)) / 1e6) < 1e-3 \
+             FROM ({}); SELECT count(*), abs(sum(distance) - {distance:?}) < 1e-3 FROM ({})",
+            query("ts"),
+            query("s")
+        ));
+        let n = visits.len();
+        assert_eq!(
+            sums.lines().map(str::trim).collect::<Vec<_>>(),
+            [format!("{n},true,true"), format!("{n},true")]
+        );
+    }
+
+    let params = StayParams {
+        radius_m: 60.0,
+        min_duration: 180e6,
+        max_gap: None,
+    };
+    let stays = find_stays(
+        &fixes.lon,
+        &fixes.lat,
+        times,
+        &fixes.track_start,
+        params,
+        false,
+    )
+    .unwrap()
+    .ranges;
+    let centers = stay_centers(&fixes.lon, &fixes.lat, &stays).unwrap();
+    let out = duckdb.query(&format!(
+        "SELECT track, epoch_us(v.arrive), epoch_us(v.depart), v.duration, v.fixes, v.lon, v.lat \
+         FROM (SELECT track, UNNEST(stay_points(lon, lat, ts, 60, 180)) v FROM {source} \
+         GROUP BY track) ORDER BY track, v.arrive"
+    ));
+    assert_eq!(out.lines().count(), stays.len());
+    assert!(stays.len() > 100);
+    for ((line, &(first, last)), center) in out.lines().zip(&stays).zip(&centers) {
+        let got: Vec<f64> = line.split(',').map(|v| v.trim().parse().unwrap()).collect();
+        let (from, to) = (
+            ordered[fixes.rows[first]].3 as f64,
+            ordered[fixes.rows[last]].3 as f64,
+        );
+        assert_eq!(got[..3], [of(first) as f64, from, to]);
+        assert!((got[3] - (to - from) / 1e6).abs() < 1e-9);
+        assert_eq!(got[4], (last - first + 1) as f64);
+        assert!((got[5] - center.0).abs() < 1e-12 && (got[6] - center.1).abs() < 1e-12);
+    }
+
+    // Skipped rows, empty results, and a running window over the aggregate.
+    let out = duckdb.query(
+        "SELECT track_cells(1.0, NULL::DOUBLE, 1.0, 5) IS NULL, len(track_cells(1.0, 95.0, 1.0, 5)), \
+                len(track_cells(1.0, 1.0, TIMESTAMP 'infinity', 5)); \
+         SELECT list(n) FROM (SELECT len(track_cells(i * 0.01, 0.0, i, 5) OVER (ORDER BY i)) > 0 n \
+                              FROM range(4) t(i))",
+    );
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["true,0,0", "\"[false, true, true, true]\""]
+    );
+    let ext = quoted(&duckdb.extension);
+    for (sql, expected) in [
+        (
+            "track_cells(0.0, 0.0, 1.0, 16)",
+            "resolution 16 is outside H3's range",
+        ),
+        ("track_cells(0.0, 0.0, 1.0, NULL)", "resolution is NULL"),
+        ("track_cells(0.0, 0.0, 1.0, 5, 'hex')", "unknown grid 'hex'"),
+        (
+            "track_cells(0.0, 0.0, 1.0, 5, 'h3', -1.0)",
+            "max_gap must be non-negative",
+        ),
+        (
+            "track_cells(0.0, 0.0, 1.0, 5, 'h3', NULL, 0.0)",
+            "step must be a positive",
+        ),
+        (
+            "stay_points(0.0, 0.0, 1.0, -1.0, 1.0)",
+            "radius must be non-negative",
+        ),
+        (
+            "stay_points(0.0, 0.0, 1.0, i, 1.0)",
+            "the same for every row of a group",
+        ),
+    ] {
+        let sql = format!("LOAD {ext}; SELECT {sql} FROM range(2) t(i)");
+        let err = try_query_cli(&duckdb.cli, &sql).unwrap_err();
+        assert!(err.contains(expected), "expected {expected:?} in: {err}");
+    }
+}
+
+/// The example `enrich_points` in Python and the command line's `enrich` are checked with.
+#[test]
+#[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
+fn real_sql_enrichment_matches_python_on_the_shared_example() {
+    use serde_json::Value;
+
+    let duckdb = DuckDbHarness::new();
+    let text = include_str!("../../crates/dggs-stream-core/tests/fixtures/enrich_parity.json");
+    let example: Value = serde_json::from_str(text).unwrap();
+    let table = |key: &str, columns: &str| {
+        let path = duckdb.path(&format!("{key}.ndjson"));
+        let rows = example[key].as_array().unwrap();
+        let lines: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(&path, lines).unwrap();
+        format!(
+            "read_json({}, format = 'newline_delimited', columns = {{{columns}}})",
+            quoted(&path)
+        )
+    };
+    let points = table(
+        "points",
+        "id: 'BIGINT', lon: 'DOUBLE', lat: 'DOUBLE', acc: 'DOUBLE'",
+    );
+    let cells = table(
+        "cells",
+        "h3_index: 'UBIGINT', mean: 'DOUBLE', people: 'BIGINT', zone: 'VARCHAR', \
+         histogram: 'VARCHAR'",
+    );
+    for case in example["cases"].as_array().unwrap() {
+        let python = &case["python"];
+        let radius = match (python.get("accuracy"), python.get("max_accuracy")) {
+            (None, _) => "NULL::DOUBLE".to_owned(),
+            (_, None) => "acc".to_owned(),
+            (_, Some(limit)) => format!("CASE WHEN acc > {limit} THEN NULL ELSE acc END"),
+        };
+        let keep = python
+            .get("max_accuracy")
+            .map_or("true".to_owned(), |limit| {
+                format!("coalesce(acc, 0) <= {limit}")
+            });
+        let model = python["accuracy_model"].as_str().unwrap_or("disk");
+        let samples = python["accuracy_samples"].as_i64().unwrap_or(32);
+        let out = duckdb.query(&format!(
+            "SELECT json_object('id', p.id, 'mean', cell_mean(c.mean, s.fraction), \
+                    'people', cell_mode(c.people, s.fraction), \
+                    'zone', cell_mode(c.zone, s.fraction), \
+                    'histogram', cell_histogram(c.histogram, s.fraction)) j \
+             FROM {points} p, UNNEST(point_shares(lon, lat, 8, {radius}, 'h3', '{model}', \
+                  {samples})) AS t(s) JOIN {cells} c ON c.h3_index = s.cell \
+             WHERE {keep} GROUP BY p.id ORDER BY p.id"
+        ));
+        // CSV doubles the quotes of the JSON.
+        let got: Vec<Value> = out
+            .lines()
+            .map(|l| {
+                let json = l.trim().trim_matches('"').replace("\"\"", "\"");
+                serde_json::from_str(&json).unwrap()
+            })
+            .collect();
+        // A join drops the points in none of the cells.
+        let expected: Vec<&Value> = case["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["coverage"].as_f64().is_some_and(|c| c > 0.0))
+            .collect();
+        assert_eq!(got.len(), expected.len());
+        for (got, want) in got.iter().zip(expected) {
+            for name in ["id", "people", "zone", "histogram"] {
+                assert_eq!(got[name], want[name], "{name} of {want}");
+            }
+            match (got["mean"].as_f64(), want["mean"].as_f64()) {
+                (Some(a), Some(b)) => assert!((a - b).abs() < 1e-9, "{a} is not {b}"),
+                (a, b) => assert_eq!(a, b),
+            }
+        }
+    }
+
+    let out = duckdb.query(
+        "SELECT cell_majority(h, f) FROM (VALUES ('{\"3\": 1}', 0.4), ('{\"5\": 9}', 0.6), \
+         ('{}', 5.0), (NULL, 1.0), ('{\"7\": 1}', 0.0)) t(h, f)",
+    );
+    assert_eq!(
+        out.trim(),
+        "\"{'majority_class': 5, 'majority_fraction': 0.6}\""
+    );
+    let ext = quoted(&duckdb.extension);
+    for (sql, expected) in [
+        ("cell_histogram('oops', 1.0)", "histogram is not valid JSON"),
+        ("cell_majority('[[0, 1, 2]]', 1.0)", "no majority class"),
+        (
+            "cell_majority('{\"sea\": 1}', 1.0)",
+            "'sea' is not an integer",
+        ),
+    ] {
+        let err = try_query_cli(&duckdb.cli, &format!("LOAD {ext}; SELECT {sql}")).unwrap_err();
+        assert!(err.contains(expected), "expected {expected:?} in: {err}");
+    }
+}
+
 #[test]
 #[ignore = "requires DuckDB CLI and a built cdylib (cargo build --lib)"]
 fn real_sql_compact_accepts_true_false_and_identical() {

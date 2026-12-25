@@ -12,8 +12,9 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use super::{
-    cell_batches, read_batch, CategoricalAccumulator, ContinuousAccumulator, Indexer, PointAcc,
-    PointKind, Points, PointsConfig, EMIT_ROWS, PARTIAL_BATCH_BYTES, TIME_COLUMN, WINDOW_SHARES,
+    cell_batches, read_batch, AccuracyModel, CategoricalAccumulator, ContinuousAccumulator,
+    Indexer, PointAcc, PointKind, Points, PointsConfig, EMIT_ROWS, PARTIAL_BATCH_BYTES,
+    TIME_COLUMN, WINDOW_SHARES,
 };
 use crate::columnar::{ColumnArray, RecordBatch};
 use crate::error::{DggsStreamError, Result};
@@ -200,16 +201,15 @@ impl<A: PointAcc> Sessions<A> {
             grid: self.config.grid,
             resolutions: &self.resolutions,
             pattern: &self.pattern,
+            exact: self.config.accuracy.model == AccuracyModel::Exact,
         };
-        let spread = points.accuracy.is_some();
-        let window = indexer.window_points(WINDOW_SHARES, spread);
         let parallel = rayon::current_thread_index().is_none();
         let config = &self.config;
         let n = points.lons.len();
         let mut placed = 0u64;
         let mut start = 0;
         while start < n {
-            let end = (start + window).min(n);
+            let end = indexer.window_end(start, n, points.accuracy, WINDOW_SHARES, &valid);
             let chunks = indexer.shares_in(
                 points.lons,
                 points.lats,
@@ -217,7 +217,7 @@ impl<A: PointAcc> Sessions<A> {
                 start..end,
                 &valid,
                 parallel,
-            );
+            )?;
             let mut last_point = None;
             for share in chunks.iter().flatten() {
                 let i = share.point;

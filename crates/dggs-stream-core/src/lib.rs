@@ -20,10 +20,14 @@ pub mod copc;
 pub mod crs;
 /// Shared zero-allocation hexadecimal formatting and WKB geometry encoding utilities.
 pub mod encoding;
+/// Tagging points with the statistics of the cells they fall in.
+pub mod enrich;
 /// Environment variables under the `DGGS_STREAM_` prefix.
 pub mod env;
 /// Crate-wide error handling types and result alias.
 pub mod error;
+/// Position fixes in track and time order.
+pub mod fixes;
 /// Polygons to cells by area share, the footprint step of polygon aggregation.
 pub mod geometries;
 /// Configurable DGGS grid backends (H3, A5, S2 and HEALPix).
@@ -55,8 +59,11 @@ pub mod scan_options;
 pub mod source;
 /// Stay-point detection: where tracks of fixes stopped.
 pub mod stays;
+
 /// Satellite swath ingestion (Sentinel-5P, MODIS, VIIRS) with scanline eviction and pixel footprints.
 pub mod swath;
+/// Track interpolation: the cells a track passes through between its fixes.
+pub mod tracks;
 /// Cross-format dataset transcoding pipelines (e.g. Parquet to PMTiles).
 pub mod transcode;
 /// Transfer modes: how pixels map onto cells (`assign_centers`, `interpolate`, `overlay`).

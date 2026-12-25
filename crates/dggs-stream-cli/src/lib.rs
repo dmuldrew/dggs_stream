@@ -5,20 +5,28 @@
 //! - Newline-delimited JSON (`JSONEachRow` / NDJSON) streaming to `stdout` for ClickHouse
 //!   executable table functions and shell pipelines
 //! - Native Parquet / GeoParquet and PMTiles v3 exports
+//! - Points to cells, tracks to cell visits and stays, and points tagged with cell
+//!   statistics ([`points`], [`tracks`], [`enrich`])
 //! - Transcoding any cell-indexed Parquet file to PMTiles v3 ([`transcode_parquet_to_pmtiles`])
 //! - Partitioned scans for shell fan-outs: [`plan_raster_partitions`], a partition per
 //!   [`CliStreamOptions::partition`] scan, and [`merge_partition_files`]
 
 mod args;
+mod arrow_input;
 pub mod copc;
+pub mod enrich;
 mod export;
 mod ground_area;
+mod input;
+#[cfg(feature = "kafka")]
+pub mod kafka;
 mod merge;
 mod partition;
 pub mod points;
 pub mod polyfill;
 mod stream;
 pub mod swath;
+pub mod tracks;
 pub mod zarr;
 
 use std::sync::Arc;

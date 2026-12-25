@@ -18,85 +18,15 @@
 //! whole track.
 
 use crate::error::{DggsStreamError, Result};
+use crate::fixes::check_fixes;
+pub use crate::fixes::Times;
 
 /// Mean Earth radius (IUGG), meters.
 pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
-/// The fixes' times: integers (epoch ticks of a timestamp, or plain integers) or floats.
-#[derive(Clone, Copy, Debug)]
-pub enum Times<'a> {
-    Int(&'a [i64]),
-    Float(&'a [f64]),
-}
-
-impl Times<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Times::Int(t) => t.len(),
-            Times::Float(t) => t.len(),
-        }
-    }
-
-    fn is_finite(&self, i: usize) -> bool {
-        match self {
-            Times::Int(_) => true,
-            Times::Float(t) => t[i].is_finite(),
-        }
-    }
-
-    /// Whether `t[b] < t[a]` (out of order).
-    fn is_earlier(&self, a: usize, b: usize) -> bool {
-        match self {
-            Times::Int(t) => t[b] < t[a],
-            Times::Float(t) => t[b] < t[a],
-        }
-    }
-
-    /// `t[b] - t[a] >= bound`. Integer times compare exactly: a whole number of ticks is
-    /// at least `bound` when it is at least `bound`'s ceiling.
-    fn spans(&self, a: usize, b: usize, bound: f64) -> bool {
-        match self {
-            Times::Int(t) => {
-                let delta = i128::from(t[b]) - i128::from(t[a]);
-                if bound <= 0.0 {
-                    delta >= 0
-                } else {
-                    let ceil = bound.ceil();
-                    if ceil >= (1u128 << 64) as f64 {
-                        false
-                    } else {
-                        delta >= ceil as i128
-                    }
-                }
-            }
-            Times::Float(t) => t[b] - t[a] >= bound,
-        }
-    }
-
-    /// `t[b] - t[a] <= bound`, exactly for integer times (against `bound`'s floor).
-    fn within(&self, a: usize, b: usize, bound: f64) -> bool {
-        match self {
-            Times::Int(t) => {
-                let delta = i128::from(t[b]) - i128::from(t[a]);
-                if bound < 0.0 {
-                    false
-                } else {
-                    let floor = bound.floor();
-                    if floor >= (1u128 << 64) as f64 {
-                        true
-                    } else {
-                        delta <= floor as i128
-                    }
-                }
-            }
-            Times::Float(t) => t[b] - t[a] <= bound,
-        }
-    }
-}
-
 /// What makes a stay. Durations and gaps are in the times' units; with integer times a
 /// fractional bound is met by the whole numbers of ticks beyond it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StayParams {
     /// Meters: every fix of a stay lies within this great-circle distance of its first.
     pub radius_m: f64,
@@ -177,11 +107,7 @@ pub fn find_stays(
     keep_pending: bool,
 ) -> Result<Stays> {
     let n = lon.len();
-    if lat.len() != n || time.len() != n || track_start.len() != n {
-        return Err(DggsStreamError::InvalidParameter(
-            "stays: lon, lat, time and track_start differ in length".into(),
-        ));
-    }
+    check_fixes("stays", lon, lat, time, track_start)?;
     let StayParams {
         radius_m,
         min_duration,
@@ -206,24 +132,8 @@ pub fn find_stays(
     }
     let mut unit = Vec::with_capacity(n);
     for i in 0..n {
-        if !(lon[i].is_finite() && lat[i].is_finite() && lat[i].abs() <= 90.0) {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "stays: fix {i} has no valid position ({}, {})",
-                lon[i], lat[i]
-            )));
-        }
         let (lam, phi) = (lon[i].to_radians(), lat[i].to_radians());
         unit.push([phi.cos() * lam.cos(), phi.cos() * lam.sin(), phi.sin()]);
-        if !time.is_finite(i) {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "stays: fix {i} has no valid time"
-            )));
-        }
-        if i > 0 && !track_start[i] && time.is_earlier(i - 1, i) {
-            return Err(DggsStreamError::InvalidParameter(format!(
-                "stays: fix {i} is earlier than the fix before it in its track"
-            )));
-        }
     }
     // Within the radius ⟺ the chord is at most 2 sin(radius / 2R); beyond half the
     // circumference every point is within.

@@ -42,9 +42,11 @@ use crate::error::{DggsStreamError, Result};
 use crate::grid::GridKind;
 use crate::source::{ChunkSource, EvictionKey};
 
+mod footprint;
 mod geometry;
 mod session;
 mod windowed;
+use footprint::{disk_shares, FootprintScratch};
 pub use geometry::{
     CellWeights, DasymetricFallback, GeometryAggregator, GeometryValues, GeometryWeight,
     GEOMETRY_COLUMN,
@@ -80,6 +82,9 @@ pub const WEIGHT_COLUMN: &str = "weight";
 pub const ACCURACY_COLUMN: &str = "accuracy";
 /// Event times of a windowed scan: Int64 ticks of any unit ([`crate::source::EventTimeBatches`]).
 pub const TIME_COLUMN: &str = "time";
+/// The feed partition of each point (Int64), for a watermark per partition
+/// ([`crate::source::EventTimeBatches::with_partitions`]).
+pub const PARTITION_COLUMN: &str = "partition";
 /// The start of each point's (and output cell's) event-time window.
 pub const WINDOW_COLUMN: &str = "window_start";
 /// The end (exclusive) of each output cell's event-time window.
@@ -110,13 +115,23 @@ pub enum AccuracyModel {
     /// A circular normal distribution with 68% of its mass within `R`, the convention of
     /// the horizontal accuracy that Android and iOS report (sigma = R / 1.5096).
     Gaussian,
+    /// Uniform over the disk of radius `R`, like [`Self::Disk`], with each cell's share of
+    /// the disk's area computed exactly instead of sampled: a cell the disk only grazes
+    /// gets its sliver. [`AccuracySpread::samples`] does not apply. A disk that reaches
+    /// more than a million cells at a resolution is an error, and one with a radius near
+    /// the size of the globe is sampled at [`MAX_ACCURACY_SAMPLES`] points.
+    Exact,
 }
 
 impl AccuracyModel {
+    /// The accepted names, for error messages.
+    pub const EXPECTED: &'static str = "'disk', 'gaussian' or 'exact'";
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "disk" => Some(Self::Disk),
             "gaussian" | "normal" => Some(Self::Gaussian),
+            "exact" => Some(Self::Exact),
             _ => None,
         }
     }
@@ -126,7 +141,8 @@ impl AccuracyModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccuracySpread {
     pub model: AccuracyModel,
-    /// Samples a point is split into, each carrying an equal share of its weight.
+    /// Samples a point is split into, each carrying an equal share of its weight (not
+    /// used by [`AccuracyModel::Exact`]).
     pub samples: u16,
 }
 
@@ -143,16 +159,23 @@ impl AccuracySpread {
     /// The sample offsets as (distance as a fraction of `R`, bearing in radians): a
     /// sunflower pattern whose `samples` rings each hold an equal share of the model's
     /// mass, so every sample carries the same weight.
+    ///
+    /// For [`AccuracyModel::Exact`], the densest disk: it stands in where a radius is too
+    /// large to intersect with cells.
     fn pattern(&self) -> Vec<(f64, f64)> {
-        let n = f64::from(self.samples);
+        let samples = match self.model {
+            AccuracyModel::Exact => MAX_ACCURACY_SAMPLES,
+            _ => self.samples,
+        };
+        let n = f64::from(samples);
         // 1 / sqrt(2 ln(1 / 0.32)): the sigma of a circular normal with 68% within 1.
         let sigma = 1.0 / (2.0 * (1.0f64 / 0.32).ln()).sqrt();
         let golden_angle = std::f64::consts::PI * (3.0 - 5.0f64.sqrt());
-        (0..self.samples)
+        (0..samples)
             .map(|k| {
                 let q = (f64::from(k) + 0.5) / n;
                 let distance = match self.model {
-                    AccuracyModel::Disk => q.sqrt(),
+                    AccuracyModel::Disk | AccuracyModel::Exact => q.sqrt(),
                     // The Rayleigh quantile: the radius within which a share `q` lies.
                     AccuracyModel::Gaussian => sigma * (-2.0 * (1.0 - q).ln()).sqrt(),
                 };
@@ -674,7 +697,11 @@ impl PointAggregator {
         };
         let pattern = config.accuracy.pattern();
         // The farthest sample, in degrees of arc, padded for rounding in `destination_radians`.
-        let farthest = pattern.iter().map(|&(d, _)| d).fold(0.0, f64::max);
+        let nearest = match config.accuracy.model {
+            AccuracyModel::Exact => 1.0,
+            _ => 0.0,
+        };
+        let farthest = pattern.iter().map(|&(d, _)| d).fold(nearest, f64::max);
         let margin_deg = config.max_accuracy.map_or(0.0, |r| {
             (((r / EARTH_RADIUS_M) * farthest).to_degrees() * (1.0 + 1e-9) + 1e-9).min(360.0)
         });
@@ -785,17 +812,13 @@ impl PointAggregator {
         // bounded. Within a window indexing runs in parallel, since it dominates; the cell
         // maps are then updated in input order, which keeps every sum's order (and result)
         // independent of threads and of the window size.
-        let window = self
-            .indexer()
-            .window_points(self.window_shares, accuracy.is_some());
         let parallel = rayon::current_thread_index().is_none();
         let mut placed = 0u64;
         let mut start = 0;
         while start < n {
-            let end = (start + window).min(n);
-            let chunks =
-                self.indexer()
-                    .shares_in(lons, lats, accuracy, start..end, &valid, parallel);
+            let indexer = self.indexer();
+            let end = indexer.window_end(start, n, accuracy, self.window_shares, &valid);
+            let chunks = indexer.shares_in(lons, lats, accuracy, start..end, &valid, parallel)?;
             placed += placed_points(&points, &chunks);
             self.apply_shares(&points, chunks.iter().flatten())?;
             start = end;
@@ -811,6 +834,7 @@ impl PointAggregator {
             grid: self.config.grid,
             resolutions: &self.resolutions,
             pattern: &self.pattern,
+            exact: self.config.accuracy.model == AccuracyModel::Exact,
         }
     }
 
@@ -1244,13 +1268,40 @@ struct Indexer<'a> {
     grid: GridKind,
     resolutions: &'a [u8],
     pattern: &'a [(f64, f64)],
+    /// Intersect each disk with the cells ([`AccuracyModel::Exact`]) rather than sample it.
+    exact: bool,
 }
 
 impl Indexer<'_> {
-    /// Points indexed per window so a window holds about `window_shares` shares.
-    fn window_points(&self, window_shares: usize, spread: bool) -> usize {
-        let per_point = self.resolutions.len() * if spread { self.pattern.len() } else { 1 };
-        (window_shares / per_point.max(1)).max(1)
+    /// The end of the window of points from `start` (of `n`) that holds about
+    /// `window_shares` shares, and at least one point.
+    fn window_end(
+        &self,
+        start: usize,
+        n: usize,
+        accuracy: Option<&[f64]>,
+        window_shares: usize,
+        valid: &impl Fn(usize) -> bool,
+    ) -> usize {
+        let Some(accuracy) = accuracy.filter(|_| self.exact) else {
+            let samples = accuracy.map_or(1, |_| self.pattern.len());
+            let window = window_shares / (self.resolutions.len() * samples).max(1);
+            return start.saturating_add(window.max(1)).min(n);
+        };
+        let mut held = 0.0;
+        for (point, &radius) in accuracy.iter().enumerate().take(n).skip(start) {
+            for &res in self.resolutions.iter().filter(|_| valid(point)) {
+                held += if radius.is_finite() && radius > 0.0 {
+                    footprint::estimated_cells(self.grid, res, radius)
+                } else {
+                    1.0
+                };
+            }
+            if held > window_shares as f64 {
+                return point.max(start + 1);
+            }
+        }
+        n
     }
 
     /// The shares of points `range` passing `valid`, in point then resolution order, in
@@ -1263,7 +1314,7 @@ impl Indexer<'_> {
         range: std::ops::Range<usize>,
         valid: &(impl Fn(usize) -> bool + Sync),
         parallel: bool,
-    ) -> Vec<Vec<Share>> {
+    ) -> Result<Vec<Vec<Share>>> {
         let (start, end) = (range.start, range.end);
         let work = (end - start)
             * if accuracy.is_some() {
@@ -1280,7 +1331,13 @@ impl Indexer<'_> {
                 .map(|c| self.shares(lons, lats, accuracy, c..(c + chunk).min(end), valid))
                 .collect()
         } else {
-            vec![self.shares(lons, lats, accuracy, start..end, valid)]
+            Ok(vec![self.shares(
+                lons,
+                lats,
+                accuracy,
+                start..end,
+                valid,
+            )?])
         }
     }
 
@@ -1292,12 +1349,15 @@ impl Indexer<'_> {
         accuracy: Option<&[f64]>,
         range: std::ops::Range<usize>,
         valid: &impl Fn(usize) -> bool,
-    ) -> Vec<Share> {
+    ) -> Result<Vec<Share>> {
         let Self {
             grid,
             resolutions,
             pattern,
+            exact,
         } = *self;
+        let mut footprint = FootprintScratch::default();
+        let mut found: Vec<(u64, f64)> = Vec::new();
         let mut shares = Vec::with_capacity(range.len() * resolutions.len());
         let mut samples: Vec<(f64, f64)> = Vec::new();
         let mut sample_cells: Vec<u64> = Vec::new();
@@ -1331,6 +1391,16 @@ impl Indexer<'_> {
             );
             let total = samples.len() as f64;
             for (slot, &res) in resolutions.iter().enumerate() {
+                if exact && disk_shares(grid, res, (lat, lon), radius, &mut footprint, &mut found)?
+                {
+                    shares.extend(found.iter().map(|&(cell, fraction)| Share {
+                        point,
+                        slot,
+                        cell,
+                        fraction,
+                    }));
+                    continue;
+                }
                 sample_cells.clear();
                 sample_cells.extend(
                     samples
@@ -1350,7 +1420,7 @@ impl Indexer<'_> {
                 }
             }
         }
-        shares
+        Ok(shares)
     }
 }
 
@@ -1453,6 +1523,7 @@ pub fn point_shares(
         grid: config.grid,
         resolutions: &resolutions,
         pattern: &pattern,
+        exact: config.accuracy.model == AccuracyModel::Exact,
     };
     let chunk = if accuracy.is_some() { 64 } else { 1024 };
     let work = n * if accuracy.is_some() { pattern.len() } else { 1 };
@@ -1463,9 +1534,9 @@ pub fn point_shares(
                 .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|c| indexer.shares(lons, lats, accuracy, c..(c + chunk).min(n), &valid))
-                .collect()
+                .collect::<Result<_>>()?
         } else {
-            vec![indexer.shares(lons, lats, accuracy, 0..n, &valid)]
+            vec![indexer.shares(lons, lats, accuracy, 0..n, &valid)?]
         };
     let total = chunks.iter().map(Vec::len).sum();
     let mut out = PointShares {

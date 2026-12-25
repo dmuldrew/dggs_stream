@@ -16,6 +16,7 @@ mod points;
 mod scalars;
 mod stays;
 mod swath;
+mod tracks;
 mod v2;
 mod zarr;
 
@@ -32,6 +33,7 @@ pub use points::*;
 pub use scalars::*;
 pub use stays::*;
 pub use swath::*;
+pub use tracks::*;
 pub use v2::*;
 pub use zarr::*;
 

@@ -34,8 +34,10 @@
 use crate::columnar::{ArrowDataType, ColumnField, ColumnSchema};
 use crate::columnar::{ColumnArray, RecordBatch};
 use crate::error::{DggsStreamError, Result};
-use crate::points::{LAT_COLUMN, TIME_COLUMN, WINDOW_COLUMN};
+use crate::points::{LAT_COLUMN, PARTITION_COLUMN, TIME_COLUMN, WINDOW_COLUMN};
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use crate::aggregator::multi_horizon::raster_source::RasterChunks;
 pub use crate::transfer::{TransferBlocks, TransferChunk};
@@ -418,6 +420,69 @@ impl EventTimeWindows {
 /// going to more windows than this is a chunk of its own.
 pub const MAX_CHUNK_ROWS: usize = 1 << 20;
 
+/// How a feed read from several partitions (of a Kafka topic, say) keeps its watermark: see
+/// [`EventTimeBatches::with_partitions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PartitionWatermarks {
+    /// How many partitions the feed has. No window closes until each has sent a point or
+    /// been idle for `idle_timeout`. `None`: only the partitions seen so far count, so
+    /// points of one first seen after others have moved on may be late.
+    pub expected: Option<usize>,
+    /// Leave a partition out of the watermark while it has sent nothing for this long
+    /// (wall clock), so a quiet one does not keep every window open. `None`: wait for it.
+    pub idle_timeout: Option<Duration>,
+}
+
+/// The latest time of each partition, and the watermark they allow.
+#[derive(Debug)]
+struct PartitionClocks {
+    options: PartitionWatermarks,
+    /// Each partition's latest time and when it last sent a point.
+    seen: FxHashMap<i64, (i64, Instant)>,
+    started: Instant,
+    /// The least of the partitions' latest times; never moves back.
+    low: Option<i64>,
+    /// Added to the wall clock.
+    #[cfg(test)]
+    skipped: Duration,
+}
+
+impl PartitionClocks {
+    fn now(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = now + self.skipped;
+        now
+    }
+
+    /// Bring `low` up to date with the partitions heard from by `now`.
+    fn update(&mut self, now: Instant) {
+        let PartitionWatermarks {
+            expected,
+            idle_timeout,
+        } = self.options;
+        let idle = |since: Instant| idle_timeout.is_some_and(|d| now.duration_since(since) >= d);
+        if self.seen.len() < expected.unwrap_or(0) && !idle(self.started) {
+            return;
+        }
+        let active = self.seen.values().filter(|(_, at)| !idle(*at));
+        self.low = self.low.max(active.map(|(latest, _)| *latest).min());
+    }
+
+    /// Record a point of `partition` at time `t`, read at `now`.
+    fn observe(&mut self, partition: i64, t: i64, now: Instant) {
+        let known = self.seen.len();
+        let clock = self.seen.entry(partition).or_insert((t, now));
+        let before = clock.0;
+        *clock = (before.max(t), now);
+        // The least latest time only changes with the partition that holds it, or with the
+        // set of partitions.
+        if self.seen.len() != known || (t > before && self.low.is_none_or(|low| before <= low)) {
+            self.update(now);
+        }
+    }
+}
+
 /// The point batches of a live feed (see [`crate::points::PointAggregator::push_batch`]),
 /// in arrival order, as a [`ChunkSource`] in event time. Each batch carries an Int64
 /// `time` column, in ticks of any unit (epoch milliseconds, say).
@@ -457,6 +522,7 @@ pub struct EventTimeBatches<I> {
     /// Points with a time judged so far, late ones included.
     timed: u64,
     max_late_fraction: f64,
+    partitions: Option<PartitionClocks>,
 }
 
 impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
@@ -473,6 +539,42 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
             untimed: 0,
             timed: 0,
             max_late_fraction: DEFAULT_MAX_LATE_FRACTION,
+            partitions: None,
+        }
+    }
+
+    /// Keep a watermark per partition of the feed, named by the batches' Int64 `partition`
+    /// column, and follow the slowest: the watermark is the least of the partitions' latest
+    /// times, minus the allowed lateness. Reading one partition faster than another (a
+    /// consumer catching up on a backlog) then makes no point late. Partitions idle for
+    /// [`PartitionWatermarks::idle_timeout`] are left out until they send a point again;
+    /// the watermark never moves back, so that point may be late. While every partition is
+    /// idle the watermark stays where it is.
+    ///
+    /// Idleness is noticed when a batch arrives: a feed that has nothing to send can pass
+    /// on an empty batch now and then, so windows close without waiting for a point.
+    pub fn with_partitions(mut self, options: PartitionWatermarks) -> Result<Self> {
+        if options.expected == Some(0) || options.idle_timeout == Some(Duration::ZERO) {
+            return Err(DggsStreamError::InvalidParameter(
+                "the number of partitions and the idle timeout must be positive".into(),
+            ));
+        }
+        self.partitions = Some(PartitionClocks {
+            options,
+            seen: FxHashMap::default(),
+            started: Instant::now(),
+            low: None,
+            #[cfg(test)]
+            skipped: Duration::ZERO,
+        });
+        Ok(self)
+    }
+
+    /// Let `by` pass on the clock that decides which partitions are idle.
+    #[cfg(test)]
+    pub(crate) fn skip_time(&mut self, by: Duration) {
+        if let Some(partitions) = &mut self.partitions {
+            partitions.skipped += by;
         }
     }
 
@@ -512,7 +614,8 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
         self.windows
     }
 
-    /// The latest time read minus the allowed lateness; `None` before any point, and
+    /// The latest time read (with [`Self::with_partitions`], by the slowest partition)
+    /// minus the allowed lateness; `None` before any point, and
     /// always with [`UNBOUNDED_LATENESS`]: no window then closes before the input ends,
     /// however far apart the times are (`latest - i64::MAX` would still be a finite time,
     /// some 292 years back at nanosecond ticks).
@@ -520,8 +623,11 @@ impl<I: Iterator<Item = Result<RecordBatch>>> EventTimeBatches<I> {
         if self.windows.allowed_lateness == UNBOUNDED_LATENESS {
             return None;
         }
-        self.latest
-            .map(|t| t.saturating_sub(self.windows.allowed_lateness))
+        let latest = match &self.partitions {
+            Some(partitions) => partitions.low,
+            None => self.latest,
+        };
+        latest.map(|t| t.saturating_sub(self.windows.allowed_lateness))
     }
 
     /// Whether the input has ended: every point has been returned.
@@ -584,6 +690,26 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
                 batch.columns[time_index].data_type()
             )));
         };
+        let partition = match &self.partitions {
+            None => None,
+            Some(_) => match batch.column_by_name(PARTITION_COLUMN) {
+                Some(ColumnArray::Int64 {
+                    values,
+                    validity: None,
+                }) => Some(values),
+                _ => {
+                    return Err(DggsStreamError::InvalidParameter(format!(
+                        "watermarks per partition need an Int64 '{PARTITION_COLUMN}' column \
+                         without nulls"
+                    )))
+                }
+            },
+        };
+        let now = self.partitions.as_mut().map(|p| {
+            let now = p.now();
+            p.update(now);
+            now
+        });
         let session = self.windows.is_session();
         let rows = values.len();
         let capacity = (rows - from).min(self.chunk_rows);
@@ -650,6 +776,11 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
             }
             // Judged now: a point deferred to the next chunk above is counted there.
             self.timed += 1;
+            if let (Some(clocks), Some(partition), Some(now)) =
+                (&mut self.partitions, partition, now)
+            {
+                clocks.observe(partition[i], t, now);
+            }
             if keep.len() == before {
                 self.late += 1;
                 continue;
@@ -660,7 +791,8 @@ impl<I: Iterator<Item = Result<RecordBatch>>> ChunkSource for EventTimeBatches<I
         let mut fields = Vec::with_capacity(batch.schema.fields.len());
         let mut columns = Vec::with_capacity(batch.columns.len());
         for (index, (field, column)) in batch.schema.fields.iter().zip(&batch.columns).enumerate() {
-            if index != time_index && field.name == WINDOW_COLUMN {
+            let replaced = field.name == WINDOW_COLUMN || field.name == PARTITION_COLUMN;
+            if index != time_index && replaced {
                 continue;
             }
             fields.push(field.clone());
@@ -782,5 +914,121 @@ mod tests {
         assert_eq!(source.unread_bound(), f64::INFINITY);
         source.next_chunk().unwrap();
         assert_eq!(source.unread_bound(), f64::NEG_INFINITY);
+    }
+
+    /// Points of `(partition, time)` as one batch.
+    fn feed(rows: &[(i64, i64)]) -> RecordBatch {
+        let schema = ColumnSchema::new(vec![
+            ColumnField::new(TIME_COLUMN, ArrowDataType::Int64, false),
+            ColumnField::new(PARTITION_COLUMN, ArrowDataType::Int64, false),
+        ]);
+        let column = |f: fn(&(i64, i64)) -> i64| ColumnArray::Int64 {
+            values: rows.iter().map(f).collect(),
+            validity: None,
+        };
+        RecordBatch::try_new(Arc::new(schema), vec![column(|r| r.1), column(|r| r.0)]).unwrap()
+    }
+
+    #[test]
+    fn the_slowest_partition_holds_the_watermark() {
+        let windows = EventTimeWindows::new(10, 0).unwrap();
+        // Partition 0 is read far ahead of partition 1, as when catching up on a backlog.
+        let rows = [(0, 5), (0, 95), (1, 3), (1, 12), (0, 97), (1, 40)];
+        let drain = |options: Option<PartitionWatermarks>, size: usize| {
+            let batches: Vec<_> = rows.chunks(size).map(|r| Ok(feed(r))).collect();
+            let mut source = EventTimeBatches::new(batches.into_iter(), windows)
+                .with_max_late_fraction(1.0)
+                .unwrap();
+            if let Some(options) = options {
+                source = source.with_partitions(options).unwrap();
+            }
+            let mut last = None;
+            while let Some(chunk) = source.next_chunk().unwrap() {
+                assert!(chunk.schema.index_of(PARTITION_COLUMN).is_none() || options.is_none());
+                last = source.watermark();
+            }
+            (source.late(), last)
+        };
+        let expected = |n| {
+            Some(PartitionWatermarks {
+                expected: Some(n),
+                idle_timeout: None,
+            })
+        };
+        for size in 1..=rows.len() {
+            assert_eq!(drain(None, size), (3, Some(97)));
+            assert_eq!(drain(expected(2), size), (0, Some(40)));
+            // A third partition that never sends holds every window open.
+            assert_eq!(drain(expected(3), size), (0, None));
+            // Not told of partition 1, partition 0 alone moves the watermark first.
+            assert_eq!(drain(Some(PartitionWatermarks::default()), size).0, 3);
+        }
+    }
+
+    #[test]
+    fn an_idle_partition_is_left_out_until_it_sends_again() {
+        let windows = EventTimeWindows::new(10, 0).unwrap();
+        let batches = vec![
+            feed(&[(0, 50), (1, 20)]),
+            feed(&[(0, 60)]),
+            feed(&[]),
+            feed(&[(1, 70), (0, 65)]),
+            feed(&[]),
+        ];
+        let options = PartitionWatermarks {
+            expected: Some(3),
+            idle_timeout: Some(Duration::from_secs(30)),
+        };
+        let mut source = EventTimeBatches::new(batches.into_iter().map(Ok), windows)
+            .with_partitions(options)
+            .unwrap();
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), None, "partition 2 may still send");
+        source.skip_time(Duration::from_secs(20));
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), None);
+        source.skip_time(Duration::from_secs(15));
+        // An empty batch is enough to notice that 1 and 2 have gone quiet.
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), Some(60));
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), Some(65), "partition 1 counts again");
+        source.skip_time(Duration::from_secs(100));
+        source.next_chunk().unwrap();
+        assert_eq!(source.watermark(), Some(65), "all idle: it stays");
+        assert_eq!(source.late(), 0);
+    }
+
+    #[test]
+    fn partition_watermarks_need_their_column_and_positive_options() {
+        let windows = EventTimeWindows::new(10, 0).unwrap();
+        let source = || EventTimeBatches::new(vec![batch(&[1.0])].into_iter(), windows);
+        for options in [
+            PartitionWatermarks {
+                expected: Some(0),
+                idle_timeout: None,
+            },
+            PartitionWatermarks {
+                expected: None,
+                idle_timeout: Some(Duration::ZERO),
+            },
+        ] {
+            assert!(source().with_partitions(options).is_err());
+        }
+        let bare = ColumnSchema::new(vec![ColumnField::new(
+            TIME_COLUMN,
+            ArrowDataType::Int64,
+            false,
+        )]);
+        let times = ColumnArray::Int64 {
+            values: vec![1],
+            validity: None,
+        };
+        let batch = RecordBatch::try_new(Arc::new(bare), vec![times]).unwrap();
+        let mut source = EventTimeBatches::new(std::iter::once(Ok(batch)), windows)
+            .with_partitions(PartitionWatermarks::default())
+            .unwrap();
+        let err = source.next_chunk().unwrap_err().to_string();
+        assert!(err.contains("'partition' column"), "{err}");
     }
 }

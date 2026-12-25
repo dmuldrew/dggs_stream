@@ -136,7 +136,8 @@ fn parse_options_for(json: Option<&str>, known: &[&str], what: &str) -> Result<P
     if let Some(model) = text("accuracy_model")? {
         config.accuracy.model = AccuracyModel::parse(&model).ok_or_else(|| {
             invalid(format!(
-                "accuracy_model must be 'disk' or 'gaussian', got '{model}'"
+                "accuracy_model must be {}, got '{model}'",
+                AccuracyModel::EXPECTED
             ))
         })?;
     }
@@ -320,7 +321,7 @@ impl Scan {
 /// meters). It is moved: on return the caller's struct is marked released, whatever the
 /// outcome. `options` is a JSON object with `resolutions` (required), `grid`, `kind`
 /// (`continuous` or `categorical`), `quantiles`, `min_count`, `columns`, `accuracy_model`
-/// (`disk` or `gaussian`), `accuracy_samples`, `max_accuracy` (meters), `order` (`none`
+/// (`disk`, `gaussian` or `exact`), `accuracy_samples`, `max_accuracy` (meters), `order` (`none`
 /// or `north_to_south`), `partial`, `aggregation_budget_mb`, and `window`, `slide`,
 /// `session_gap` and `allowed_lateness` (integer time units): with `window` or
 /// `session_gap`, `input` also has an Int64 `time` column, read in arrival order, and cells

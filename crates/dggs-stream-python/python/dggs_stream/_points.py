@@ -17,6 +17,8 @@ from ._options import _normalize_grid, _validate_batch_size
 from ._partitions import _as_pyarrow_table
 from ._sorting import _parquet_paths, _parquet_reader, parquet_point_order
 
+_ACCURACY_MODELS = ("disk", "gaussian", "exact")
+
 
 def _as_batch_reader(data: Any, batch_size: int,
                      columns: Optional[Sequence[str]] = None) -> Any:
@@ -319,7 +321,9 @@ def points_to_cells(
     the share of the point that falls inside it and `count` holds expected numbers of
     points. `accuracy_model="disk"` spreads a point uniformly over its radius;
     `"gaussian"` treats the radius as the 68% circle (the horizontal accuracy Android
-    and iOS report), so about a third of the point lies beyond it. A null, zero or
+    and iOS report), so about a third of the point lies beyond it. `"exact"` spreads it
+    uniformly over its radius like `"disk"`, but computes each cell's share of the disk's
+    area instead of sampling it, so `accuracy_samples` does not apply. A null, zero or
     negative accuracy places the point at its coordinate. `max_accuracy` (meters) skips
     points whose radius is larger.
 
@@ -492,9 +496,9 @@ def points_to_cells(
     if min_count is not None:
         options["min_count"] = float(min_count)
     if accuracy is not None:
-        if accuracy_model not in ("disk", "gaussian"):
+        if accuracy_model not in _ACCURACY_MODELS:
             raise ValueError(
-                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+                f"accuracy_model must be 'disk', 'gaussian' or 'exact', got {accuracy_model!r}"
             )
         options["accuracy_model"] = accuracy_model
         options["accuracy_samples"] = int(accuracy_samples)
@@ -610,9 +614,9 @@ def point_shares(
         resolutions = ",".join(str(int(r)) for r in resolutions)
     options: dict = {"grid": grid, "resolutions": str(resolutions)}
     if accuracy is not None:
-        if accuracy_model not in ("disk", "gaussian"):
+        if accuracy_model not in _ACCURACY_MODELS:
             raise ValueError(
-                f"accuracy_model must be 'disk' or 'gaussian', got {accuracy_model!r}"
+                f"accuracy_model must be 'disk', 'gaussian' or 'exact', got {accuracy_model!r}"
             )
         options["accuracy_model"] = accuracy_model
         options["accuracy_samples"] = int(accuracy_samples)
