@@ -77,7 +77,7 @@ means the raster commands.
 | `--profile` | all | Print a runtime profile on stderr ([Scan Options](../scan-options.md#runtime-profile)) |
 | `--raw-values` | all | Aggregate stored values without GDAL band scale/offset calibration |
 | `--bbox <min_lon,min_lat,max_lon,max_lat>` | all | WGS84 bounding box |
-| `--ground-area` | `ipc`, `jsonl` | Compute area-weighted statistics for one single-band, north-up EPSG:4326 raster: continuous, or with `--categorical` the retained area of each class. With `--transfer overlay`, integrate over partial pixels. |
+| `--ground-area` | `ipc`, `jsonl`, `parquet`, `pmtiles` | Compute area-weighted statistics for one raster with a single band (and optionally an alpha band) in any supported CRS: continuous, or with `--categorical` the retained area of each class. With `--transfer overlay`, integrate over partial pixels. Parquet and PMTiles files record the weighting and units in their metadata. A PMTiles file holds only the resolutions given, without coarser overview cells, so add coarse ones for low zooms (`-r 4-8`). Both formats take no partitions, `--columns`, `--limit` or `--bands`. |
 | `--compression <codec>` | `parquet` | snappy (default), zstd, lz4 (raw), gzip, brotli or none. Applies to each file in a parent-partitioned dataset and to multiband output. |
 | `--bands <list or all>` | `ipc`, `jsonl`, `parquet` | Select one-based bands of an interleaved or band-separated raster with center assignment or `--transfer overlay`, e.g. `--bands 3,1 --columns h3_hex,wkb,band_3_mean,band_1_count`. |
 | `--columns <c1,c2,…>` | `ipc`, `jsonl`, multi-band `parquet` | Column projection, in the given order. Include `wkb` when projecting GeoParquet. |

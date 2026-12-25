@@ -248,6 +248,16 @@ fn pruning(c: &mut Criterion) {
                 })
             });
         }
+        // What `auto` costs a scan before it starts: choosing a mode for an open mosaic.
+        let mosaic = MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap();
+        let config = MultiResolutionConfig::single(7);
+        group.bench_function(BenchmarkId::new("resolve_auto", epsg), |b| {
+            b.iter(|| {
+                black_box(&config)
+                    .transfer
+                    .resolve_for_mosaic(&mosaic, &config, false)
+            })
+        });
     }
     group.finish();
 }
@@ -474,6 +484,62 @@ fn transfer(c: &mut Criterion) {
             });
         },
     );
+    // Ground-area center assignment: one area per pixel and resolution.
+    let mut config =
+        MultiResolutionConfig::new(vec![7, 8, 9]).with_transfer(TransferMode::AssignCenters);
+    config.aggregation_workers = Some(1);
+    config.decode_workers = 1;
+    group.bench_with_input(
+        BenchmarkId::new("ground_area_centers", "512x512"),
+        &config,
+        |b, config| {
+            use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
+            b.iter(|| {
+                let reader = GeoTiffStreamReader::open(&tiled).unwrap();
+                let mut scan = scan_ground_area(reader, config).unwrap();
+                let mut area = 0.0;
+                loop {
+                    let rows = scan.fetch_next_batch(1024).unwrap();
+                    if rows.is_empty() {
+                        break black_box(area);
+                    }
+                    area += rows
+                        .iter()
+                        .map(|r| r.accumulator.retained_area_m2())
+                        .sum::<f64>();
+                }
+            });
+        },
+    );
+    // Overlay of one partition, a few chunks wide, of a wide two-band raster.
+    {
+        use dggs_stream_core::aggregator::multi_horizon::plan_partitions;
+        use dggs_stream_core::columnar::PartitionedBatchReader;
+        use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
+        let (_wide, wide) =
+            support::write_tiled_multiband_u16_tempfile(8192, 128, 64, 64, 2, false);
+        let paths = vec![wide];
+        let mosaic = MosaicReader::open(&paths, None, None, OverlapRule::Cutline).unwrap();
+        let partitions = plan_partitions(&mosaic, 4).unwrap();
+        let mut config = MultiResolutionConfig::single(9).with_transfer(TransferMode::OVERLAY);
+        config.aggregation_workers = Some(1);
+        config.decode_workers = 1;
+        config.partition = Some(partitions[partitions.len() / 2].clone());
+        group.throughput(Throughput::Elements(4 * 64 * 64));
+        group.bench_with_input(
+            BenchmarkId::new("overlay_narrow_partition", "8192x128"),
+            &config,
+            |b, config| {
+                b.iter(|| {
+                    let reader =
+                        PartitionedBatchReader::open_continuous(&paths, config, None, 1024)
+                            .unwrap();
+                    let rows: usize = reader.map(|batch| batch.unwrap().num_rows).sum();
+                    assert!(black_box(rows) > 0);
+                });
+            },
+        );
+    }
     // Supersampled interpolation over two such files side by side, under the same
     // budget: the outer samples of cells near the shared edge lie in the other file,
     // and are read through on-demand windows.
@@ -498,27 +564,57 @@ fn transfer(c: &mut Criterion) {
     config.decode_budget_bytes = budget;
     config.sampling = SamplingPattern::rgss();
     config.transfer = TransferMode::Interpolate(Interpolation::Bilinear);
-    let drain_mosaic = |config: &MultiResolutionConfig| {
-        use dggs_stream_core::raster::mosaic::{MosaicReader, OverlapRule};
-        let mosaic = std::sync::Arc::new(
-            MosaicReader::open(&paths, None, None, OverlapRule::First).unwrap(),
-        );
-        let mut stream = MultiScanHorizonStreamer::new_mosaic(mosaic, config).unwrap();
-        let mut cells = 0usize;
-        loop {
-            let batch = stream.fetch_next_batch(1024).unwrap();
-            if batch.is_empty() {
-                break cells;
+    use dggs_stream_core::raster::mosaic::OverlapRule;
+    let drain_mosaic =
+        |paths: &[std::path::PathBuf], rule: OverlapRule, config: &MultiResolutionConfig| {
+            use dggs_stream_core::raster::mosaic::MosaicReader;
+            let mosaic = std::sync::Arc::new(MosaicReader::open(paths, None, None, rule).unwrap());
+            let mut stream = MultiScanHorizonStreamer::new_mosaic(mosaic, config).unwrap();
+            let mut cells = 0usize;
+            loop {
+                let batch = stream.fetch_next_batch(1024).unwrap();
+                if batch.is_empty() {
+                    break cells;
+                }
+                cells += batch.len();
             }
-            cells += batch.len();
-        }
-    };
-    assert!(drain_mosaic(&config) > 0);
+        };
+    assert!(drain_mosaic(&paths, OverlapRule::First, &config) > 0);
     group.throughput(Throughput::Elements(2 * 512 * 512));
+    // Overlay of the same two files: each pixel's owner is decided at its center.
+    let mut overlay = MultiResolutionConfig::single(9).with_transfer(TransferMode::OVERLAY);
+    overlay.aggregation_workers = Some(1);
+    overlay.decode_workers = 1;
+    assert!(drain_mosaic(&paths, OverlapRule::Cutline, &overlay) > 0);
+    group.bench_with_input(
+        BenchmarkId::new("overlay_mosaic", "2x512x512"),
+        &overlay,
+        |b, config| b.iter(|| black_box(drain_mosaic(&paths, OverlapRule::Cutline, config))),
+    );
+    // The same overlay when the second file covers half of the first.
+    let over = tiled_dir.path().join("over.tif");
+    helpers::write_tiled(
+        &over,
+        (512, 512),
+        (64, 64),
+        helpers::Crs::Geographic {
+            lon: -122.45 + 0.256,
+            lat: 37.80,
+            pixel_deg: 0.001,
+        },
+        "-9999",
+        |col, row| ((col * 5 + row * 3) % 4096) as f32,
+    );
+    let overlapping = vec![tiled.clone(), over];
+    group.bench_with_input(
+        BenchmarkId::new("overlay_mosaic_cutline", "2x512x512"),
+        &overlay,
+        |b, config| b.iter(|| black_box(drain_mosaic(&overlapping, OverlapRule::Cutline, config))),
+    );
     group.bench_with_input(
         BenchmarkId::new("interpolate_supersampled_mosaic_small_budget", "2x512x512"),
         &config,
-        |b, config| b.iter(|| black_box(drain_mosaic(config))),
+        |b, config| b.iter(|| black_box(drain_mosaic(&paths, OverlapRule::First, config))),
     );
     group.finish();
 }

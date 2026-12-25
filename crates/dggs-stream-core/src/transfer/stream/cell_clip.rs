@@ -5,7 +5,9 @@
 use super::geometry::{project_cell_polygons_with_hint, ProjectedCell, ProjectedRings};
 use super::*;
 use crate::raster::geotransform::GeoTransform;
-use crate::transfer::clip::visit_ground_area_spans_into;
+use crate::transfer::clip::{
+    visit_ground_area_spans_into, visit_moment_spans_into, OverlapMoments,
+};
 
 /// The row window a cell is clipped against.
 pub(super) struct CellView<'a> {
@@ -149,6 +151,14 @@ impl SpanPayload for (f64, f64) {
     }
 }
 
+/// Planar overlap and its moments about the pixel's center.
+impl SpanPayload for OverlapMoments {
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        (self.0 + other.0, self.1 + other.1, self.2 + other.2)
+    }
+}
+
 /// Clips one ring against the window, visiting `(row, col_start, col_end, payload)`
 /// spans of pixels with the same per-pixel payload. Returns `false` when the
 /// visitor stops or the ring cannot be clipped.
@@ -213,6 +223,28 @@ impl SpanClipper for GroundAreaClipper<'_> {
             self.scratch,
             |r, c0, c1, fraction, m2| visit(r, c0, c1, (fraction, m2)),
         )
+    }
+}
+
+/// Ground-area overlay on any other raster: each span's planar overlap and moments, which
+/// weigh the pixels' own areas.
+pub(super) struct MomentClipper<'a> {
+    pub(super) rows: (i64, i64),
+    pub(super) width: i64,
+    pub(super) scratch: &'a mut ClipScratch,
+}
+
+impl SpanClipper for MomentClipper<'_> {
+    type Payload = OverlapMoments;
+    #[inline]
+    fn clip(
+        &mut self,
+        ring: &[(f64, f64)],
+        mut visit: impl FnMut(i64, i64, i64, OverlapMoments) -> bool,
+    ) -> bool {
+        visit_moment_spans_into(ring, self.rows, self.width, self.scratch, |r, c0, c1, m| {
+            m.0 <= MIN_OVERLAP || visit(r, c0, c1, m)
+        })
     }
 }
 

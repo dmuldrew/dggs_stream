@@ -1005,3 +1005,136 @@ fn multiband_overlay_matches_masked_single_band_scans() {
         }
     }
 }
+
+/// Cells of every ground-area scan of `path` (continuous, then categorical; by centers,
+/// then by overlay) as `(cell, [pixel count, area, area-weighted sum or class-1 area])`.
+fn ground_area_cells(
+    path: &Path,
+    valid_coverage_threshold: Option<f64>,
+) -> Vec<std::collections::BTreeMap<u64, [f64; 3]>> {
+    use dggs_stream_core::aggregator::multi_horizon::{
+        area_categorical::scan_ground_area_categorical, area_continuous::scan_ground_area,
+    };
+    use dggs_stream_core::transfer::{
+        scan_ground_area_categorical_overlay, scan_ground_area_overlay,
+    };
+
+    let open = || GeoTiffStreamReader::open(path).unwrap();
+    let mut centers = MultiResolutionConfig::single(9);
+    centers.transfer = TransferMode::AssignCenters;
+    let mut overlay = MultiResolutionConfig::single(9);
+    overlay.transfer = TransferMode::OVERLAY;
+    overlay.valid_coverage_threshold = valid_coverage_threshold;
+    let mut out = vec![std::collections::BTreeMap::new(); 4];
+    let mut stream = scan_ground_area(open(), &centers).unwrap();
+    while !stream.is_finished() {
+        for r in stream.fetch_next_batch(64).unwrap() {
+            let a = &r.accumulator;
+            let row = [a.pixel_count(), a.retained_area_m2(), a.area_weighted_sum()];
+            out[0].insert(r.cell_id, row);
+        }
+    }
+    let mut stream = scan_ground_area_categorical(open(), &centers).unwrap();
+    while !stream.is_finished() {
+        for r in stream.fetch_next_batch(64).unwrap() {
+            let a = &r.accumulator;
+            let class = a.class_areas().get_class_count(1);
+            out[1].insert(r.cell_id, [a.pixel_count(), a.retained_area_m2(), class]);
+        }
+    }
+    for row in scan_ground_area_overlay(open(), &overlay).unwrap() {
+        let (_, id, a) = row.unwrap();
+        let row = [a.pixel_count(), a.retained_area_m2(), a.area_weighted_sum()];
+        out[2].insert(id, row);
+    }
+    for row in scan_ground_area_categorical_overlay(open(), &overlay).unwrap() {
+        let (_, id, a) = row.unwrap();
+        let class = a.class_areas().get_class_count(1);
+        out[3].insert(id, [a.pixel_count(), a.retained_area_m2(), class]);
+    }
+    out
+}
+
+#[test]
+fn ground_area_scans_treat_zero_alpha_as_nodata() {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, h) = (40u32, 30u32);
+    let hidden = |c: u32, r: u32| c < 9 || (c + 3 * r).is_multiple_of(7);
+    let class = |c: u32, r: u32| 1 + ((c / 4 + r / 3) % 3) as u8;
+    let pixels = || (0..h).flat_map(|r| (0..w).map(move |c| (c, r)));
+    // Transparent pixels hold a value no visible pixel has, so counting one shows.
+    let with_alpha: Vec<u8> = pixels()
+        .flat_map(|(c, r)| {
+            if hidden(c, r) {
+                [200, 0]
+            } else {
+                [class(c, r), 255]
+            }
+        })
+        .collect();
+    let with_nodata: Vec<u8> = pixels()
+        .map(|(c, r)| if hidden(c, r) { 0 } else { class(c, r) })
+        .collect();
+    let (alpha, nodata) = (dir.path().join("alpha.tif"), dir.path().join("nodata.tif"));
+    let origin = (-122.45, 37.80);
+    let tags = Tags {
+        extra_samples: Some(&[2]),
+        ..Default::default()
+    };
+    write_tiff!(
+        colortype::Gray8,
+        &alpha,
+        w,
+        h,
+        origin,
+        &with_alpha[..],
+        &tags
+    );
+    let tags = Tags {
+        gdal_nodata: Some("0"),
+        ..Default::default()
+    };
+    write_tiff!(
+        colortype::Gray8,
+        &nodata,
+        w,
+        h,
+        origin,
+        &with_nodata[..],
+        &tags
+    );
+    let meta = GeoTiffStreamReader::open(&alpha).unwrap().metadata;
+    assert_eq!((meta.samples_per_pixel, meta.alpha_sample), (2, Some(1)));
+
+    // A threshold compares valid area with covered area, which includes hidden pixels.
+    let mut kept = Vec::new();
+    for threshold in [None, Some(0.8)] {
+        let actual = ground_area_cells(&alpha, threshold);
+        let expected = ground_area_cells(&nodata, threshold);
+        for (scan, (a, b)) in actual.iter().zip(&expected).enumerate() {
+            assert!(!b.is_empty(), "scan {scan}");
+            assert!(a.keys().eq(b.keys()), "scan {scan}, {threshold:?}");
+            for (id, row) in a {
+                for (x, y) in row.iter().zip(&b[id]) {
+                    assert!((x - y).abs() <= 1e-9 * y.abs(), "scan {scan} {id:x}");
+                }
+            }
+        }
+        kept.push(actual[2].len());
+    }
+    assert!(kept[1] < kept[0], "the threshold dropped no cell: {kept:?}");
+}
+
+#[test]
+fn ground_area_scans_refuse_several_bands_with_alpha() {
+    use dggs_stream_core::aggregator::multi_horizon::area_continuous::scan_ground_area;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rgba.tif");
+    write_alpha_tiff(&path, &[2]);
+    let config = MultiResolutionConfig::single(9);
+    let err = scan_ground_area(GeoTiffStreamReader::open(&path).unwrap(), &config)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("single-band"), "{err}");
+}

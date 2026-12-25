@@ -73,6 +73,7 @@ pub(super) struct CellWorkerScratch {
     pub(super) rings: ProjectedRings,
     seam_runs: Vec<SeamRun<f64>>,
     pub(super) ground_seam_runs: Vec<SeamRun<(f64, f64)>>,
+    pub(super) moment_seam_runs: Vec<SeamRun<(f64, f64, f64)>>,
 }
 
 #[derive(Default)]
@@ -796,7 +797,11 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) mosaic: &'a MosaicReader,
     pub(super) tile: &'a TileDescriptor,
     pub(super) tile_idx: usize,
-    pub(super) several_tiles: bool,
+    /// Whether another tile may own some of the block's pixels.
+    pub(super) contested: bool,
+    /// Per pixel of the block, whether it was found selected (2) or not (1), or 0 before the
+    /// first cell asks: the cells sharing a pixel then decide it once.
+    pub(super) selection: Option<Vec<AtomicU8>>,
     pub(super) window: &'a RowWindow,
     pub(super) longitude_bounds: Option<(f64, f64)>,
     pub(super) corners_always_suffice: bool,
@@ -813,16 +818,35 @@ pub(super) struct OverlayBlockCtx<'a> {
     pub(super) remapper: Option<&'a CategoryRemapper>,
     pub(super) mean_filtered: bool,
     pub(super) skip_variance: bool,
-    /// Ground-area overlay: the full pixel area of each window row, in m².
-    pub(super) ground_row_areas: &'a [f64],
+    /// Ground-area overlay: the areas of the window's pixels.
+    pub(super) ground_areas: Option<&'a ground_area::WindowAreas>,
 }
 
 impl OverlayBlockCtx<'_> {
     #[inline]
     fn is_pixel_selected(&self, col: i64, row: i64) -> bool {
-        if self.bbox.is_none() && !self.several_tiles {
+        if self.bbox.is_none() && !self.contested {
             return true;
         }
+        let entry = self.selection.as_ref().map(|selection| {
+            let first_col = i64::from(self.cols.start);
+            let offset =
+                (row - self.rows.0) as usize * self.cols.len() + (col - first_col) as usize;
+            &selection[offset]
+        });
+        // Concurrent misses compute the same value, so nothing else needs synchronizing.
+        match entry.map(|e| e.load(Ordering::Relaxed)) {
+            None | Some(0) => {}
+            Some(known) => return known == 2,
+        }
+        let selected = self.select_pixel(col, row);
+        if let Some(entry) = entry {
+            entry.store(if selected { 2 } else { 1 }, Ordering::Relaxed);
+        }
+        selected
+    }
+
+    fn select_pixel(&self, col: i64, row: i64) -> bool {
         let gt = &self.tile.reader.metadata.geotransform;
         let (x, y) = gt.pixel_to_coord(col as f64 + 0.5, row as f64 + 0.5);
         self.tile
@@ -830,8 +854,7 @@ impl OverlayBlockCtx<'_> {
             .transform_point(x, y)
             .is_ok_and(|(lon, lat)| {
                 is_point_in_bbox(wrap_lon_180(lon), lat, self.bbox)
-                    && (!self.several_tiles
-                        || self.mosaic.is_point_owned_by(self.tile_idx, lon, lat))
+                    && (!self.contested || self.mosaic.is_point_owned_by(self.tile_idx, lon, lat))
             })
     }
 }
@@ -856,7 +879,7 @@ fn accumulate_span_direct<A: TransferAccumulator>(
         && !ctx.mean_filtered
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none());
-    let filter_pixels = ctx.bbox.is_some() || ctx.several_tiles;
+    let filter_pixels = ctx.bbox.is_some() || ctx.contested;
     let mut col = clipped_c0;
     while col < clipped_c1 {
         if filter_pixels && !ctx.is_pixel_selected(col as i64, row) {
@@ -1047,7 +1070,7 @@ fn accumulate_cell_spans<A: TransferAccumulator>(
         && !ctx.mean_filtered
         && !ctx.track_quantiles
         && ctx.bbox.is_none()
-        && !ctx.several_tiles
+        && !ctx.contested
         && ctx.histogram_bins.is_none()
         && (!A::CATEGORICAL || ctx.remapper.is_none())
         && (!A::NEEDS_COVER || matches!(source, SpanSource::Replay(_))))

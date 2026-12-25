@@ -19,7 +19,7 @@ mode in depth; in short:
 
 The [overlay modes](transfer-modes.md#the-overlay-modes) refine `overlay`:
 `overlay_weighted = false` counts every touched pixel once, `mass_preserve` makes the cells'
-`sum` add up to the raster's total, `ground_area` (on EPSG:4326 rasters) weights by true m², and
+`sum` add up to the raster's total, `ground_area` weights by true m², and
 `valid_coverage_threshold` drops cells with too little valid data. Categorical scans accept
 `overlay` (class areas) and `interpolate` with `nearest` only.
 

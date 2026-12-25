@@ -46,6 +46,7 @@ pub use export::{
     export_raster_to_pmtiles_with_policy, export_raster_to_pmtiles_with_transfer,
     transcode_parquet_to_pmtiles, transcode_parquet_to_pmtiles_for, RasterExportOptions,
 };
+pub use ground_area::export_ground_area_pmtiles;
 pub use merge::{merge_partition_files, CliMergeOptions};
 pub use partition::{plan_raster_partitions, read_partition_spec, write_plan};
 pub use stream::{export_parquet, stream_raster_to_writer, CliStreamOptions, StreamOutputFormat};

@@ -98,13 +98,15 @@ fn comparison(col: &str, op: Operator, lit: &ScalarValue, kind: TableKind) -> Op
         _ => None,
     };
     match (kind, col) {
-        (TableKind::Continuous, "count") | (TableKind::Categorical, "total_count") => {
+        // `pixel_count` and `area_weighted_mean` are the ground-area tables' columns.
+        (TableKind::Continuous, "count" | "pixel_count")
+        | (TableKind::Categorical, "total_count" | "pixel_count") => {
             lower(FilterPredicate::MinCount)
         }
         (TableKind::Categorical, "majority_fraction") => {
             lower(FilterPredicate::MinMajorityFraction)
         }
-        (TableKind::Continuous, "mean") => match op {
+        (TableKind::Continuous, "mean" | "area_weighted_mean") => match op {
             Operator::LtEq => single(FilterPredicate::MaxMean(v), Exact),
             Operator::Lt => single(FilterPredicate::MaxMean(v), Inexact),
             _ => lower(FilterPredicate::MinMean),

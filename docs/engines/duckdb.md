@@ -890,7 +890,7 @@ README's [Troubleshooting](../../README.md#troubleshooting--common-pitfalls) sec
 
 ### Ground-area-weighted center scans
 
-For one north-up, single-band EPSG:4326 raster, `ground_area := true` assigns each valid pixel to the cell containing its center and weights its value by its ellipsoidal footprint. The four statistics are `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²) and `area_weighted_mean` (original units). `min_count` filters by pixel count. NoData is omitted. Cell IDs, resolution and WKB are available on all four grids.
+For one raster with a single band (and optionally an alpha band) in any supported CRS, `ground_area := true` assigns each valid pixel to the cell containing its center and weights its value by its ellipsoidal footprint. The four statistics are `pixel_count`, `retained_area_m2`, `area_weighted_sum` (value × m²) and `area_weighted_mean` (original units). `min_count` filters by pixel count. `quantiles` are weighted by area, and a `sampling` pattern other than `gaussian` splits each pixel's area between its sample points. NoData is omitted. Cell IDs, resolution and WKB are available on all four grids.
 
 ```sql
 SELECT h3_hex, pixel_count, retained_area_m2, area_weighted_mean

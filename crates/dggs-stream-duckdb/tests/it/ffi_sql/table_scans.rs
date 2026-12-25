@@ -1756,6 +1756,94 @@ fn bands_a_vrt_leaves_out_are_refused() {
 }
 
 #[test]
+fn ground_area_quantiles_follow_the_optional_geometry_column() {
+    install_mock_api();
+    let (_tmp, path) = TestGeoTiffBuilder::new(32, 32)
+        .origin(-122.45, 37.80)
+        .pixel_size(0.001)
+        .epsg(4326)
+        .create_f32_tempfile(|c, r| (c + r + 10) as f32);
+    // `h3_index`, `area_weighted_mean`, `p05` and `p95` of every cell.
+    let scan = |geom: bool| -> std::collections::BTreeMap<u64, [f64; 3]> {
+        let named = HashMap::from([
+            ("resolution".to_string(), MockVal::Int(8)),
+            ("ground_area".to_string(), MockVal::Bool(true)),
+            ("geom".to_string(), MockVal::Bool(geom)),
+            ("sampling".to_string(), MockVal::Str("rgss".into())),
+            (
+                "transfer".to_string(),
+                MockVal::Str("assign_centers".into()),
+            ),
+            ("quantiles".to_string(), MockVal::Str("p05,p95".into())),
+        ]);
+        let mut bind = MockBindContext::new(
+            vec![MockVal::Str(path.to_string_lossy().into_owned())],
+            named,
+        );
+        // SAFETY: the context is a live `MockBindContext`, which the installed mock C API
+        // treats as the bind info.
+        unsafe { h3_continuous_bind(&mut bind as *mut MockBindContext as duckdb_bind_info) };
+        assert!(bind.error.is_none(), "{:?}", bind.error);
+        let at = |name: &str| {
+            bind.result_columns
+                .iter()
+                .position(|c| c.0 == name)
+                .unwrap()
+        };
+        assert_eq!(at("p05"), if geom { 9 } else { 8 });
+        let projection = vec![0, at("area_weighted_mean"), at("p05"), at("p95")];
+        let mut init = MockInitContext::new(bind.bind_data, projection);
+        let mut local = MockInitContext::new(bind.bind_data, Vec::new());
+        // SAFETY: the contexts are live `MockInitContext`s carrying the bind data installed
+        // by the bind callback, which is still owned by its bind context.
+        unsafe {
+            h3_continuous_init(&mut init as *mut MockInitContext as duckdb_init_info);
+            h3_continuous_init_local(&mut local as *mut MockInitContext as duckdb_init_info);
+        }
+        assert!(init.error.is_none(), "{:?}", init.error);
+        let mut func = MockFuncContext {
+            bind_data: bind.bind_data,
+            init_data: init.init_data,
+            local_init_data: local.init_data,
+            error: None,
+        };
+        let mut rows = std::collections::BTreeMap::new();
+        loop {
+            let mut chunk = MockDataChunk::new(4, 2048);
+            // SAFETY: the function context carries the data installed above and the chunk
+            // has one 2048-row mock vector per projected column.
+            unsafe {
+                h3_continuous_scan(
+                    &mut func as *mut MockFuncContext as duckdb_function_info,
+                    &mut chunk as *mut MockDataChunk as duckdb_data_chunk,
+                );
+            }
+            assert!(func.error.is_none(), "{:?}", func.error);
+            if chunk.size == 0 {
+                return rows;
+            }
+            for r in 0..chunk.size {
+                // SAFETY: column 0 holds UBIGINT and the rest DOUBLEs, written for rows
+                // `0..size` into 8-aligned buffers with room for 2048 rows.
+                let (id, values) = unsafe {
+                    let id = *chunk.vectors[0].data.as_ptr().add(r);
+                    let f = |c: usize| *(chunk.vectors[c].data.as_ptr() as *const f64).add(r);
+                    (id, [f(1), f(2), f(3)])
+                };
+                assert!(rows.insert(id, values).is_none(), "duplicate cell");
+            }
+        }
+    };
+    let rows = scan(false);
+    assert!(rows.len() > 3);
+    assert_eq!(rows, scan(true));
+    for [mean, p05, p95] in rows.values() {
+        assert!(p05 <= mean && mean <= p95, "{p05} {mean} {p95}");
+    }
+    assert!(rows.values().any(|r| r[2] > r[1] * 1.2));
+}
+
+#[test]
 fn categorical_ground_area_scans_match_the_core_reader() {
     use dggs_stream_core::aggregator::multi_horizon::MultiResolutionConfig;
     use dggs_stream_core::aggregator::remap::CategoryRemapper;

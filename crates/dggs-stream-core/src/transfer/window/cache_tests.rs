@@ -44,7 +44,7 @@ fn dense_single_band_window_matches_native() {
 
     let mut dense = ChunkCache::dense_only();
     let actual = RowWindow::load(&tile, selection, 0..8, &mut dense).unwrap();
-    assert!(matches!(actual.storage, WindowStorage::DenseF64(_)));
+    assert!(matches!(actual.storage, WindowStorage::DenseF64 { .. }));
     assert_eq!(dense.chunks.len(), 4);
     for r in 0..8i64 {
         for c in 0..8i64 {
@@ -153,7 +153,7 @@ fn native_window_matches_dense_across_types_nodata_and_scaling() {
     let mut dense_cache = ChunkCache::dense_only();
     let dense_win = RowWindow::load(&t_u8, sel, 0..h, &mut dense_cache).unwrap();
     assert!(matches!(native_win.storage, WindowStorage::TiledNative(_)));
-    assert!(matches!(dense_win.storage, WindowStorage::DenseF64(_)));
+    assert!(matches!(dense_win.storage, WindowStorage::DenseF64 { .. }));
 
     let mut nat_cont = ContinuousAccumulator::default();
     let mut den_cont = ContinuousAccumulator::default();
@@ -393,7 +393,36 @@ fn all_nodata_native_chunks_are_skipped_recycled_and_match_dense() {
 
     let mut dense_cache = ChunkCache::dense_only();
     let dense_win = RowWindow::load(&t_f32, sel, 0..h, &mut dense_cache).unwrap();
-    assert!(matches!(dense_win.storage, WindowStorage::DenseF64(_)));
+    assert!(matches!(dense_win.storage, WindowStorage::DenseF64 { .. }));
+    // A window of the right tile's columns allocates those alone; the rest read as missing.
+    let part = RowWindow::load_bands(
+        &t_f32,
+        &[1],
+        sel,
+        0..h,
+        18..20,
+        &mut dense_cache,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(part.dense_bytes() * 2, dense_win.dense_bytes());
+    assert!(part.dense_planes().is_none() && dense_win.dense_planes().is_some());
+    for r in 0..h as usize {
+        for c in 0..w as usize {
+            let expected = dense_win
+                .band_value_at(0, r, c)
+                .filter(|_| c >= tw as usize);
+            assert_eq!(part.get(c as i64, r as i64), expected);
+            assert_eq!(part.band_value_at(0, r, c), expected);
+        }
+        let mut part_sum = ContinuousAccumulator::default();
+        let mut full_sum = part_sum.clone();
+        let from_part = part.accumulate_unit_span(0, r, 3, w as usize, &mut part_sum);
+        let from_full =
+            dense_win.accumulate_unit_span(0, r, tw as usize, w as usize, &mut full_sum);
+        assert_eq!((from_part, part_sum.sum), (from_full, full_sum.sum));
+    }
     for r in 0..h as usize {
         for c in 0..w as i64 {
             assert_eq!(native_win.get(c, r as i64), dense_win.get(c, r as i64));

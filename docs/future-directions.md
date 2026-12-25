@@ -92,7 +92,7 @@ Canopy mode tracks ground elevation and canopy top in one pass. The reader repor
 
 Directions that are not new sources, roughly in order of reach per unit of work:
 
-* **Engine parity.** Transfer modes and histograms in PostgreSQL (it still assigns pixels by center only); ground-area scans in SedonaDB; partitioned weighted overlay finalized per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment in DataFusion; point aggregates in SedonaDB's Python API; the line and polygon functions in DuckDB and SedonaDB.
+* **Engine parity.** Transfer modes and histograms in PostgreSQL (its ordinary scans still assign pixels by center only; its ground-area scans can overlay); partitioned weighted overlay finalized per worker on projected rasters, not only H3 and WGS84 tiles; tracks, stay points and enrichment in DataFusion; point aggregates in SedonaDB's Python API; the line and polygon functions in DuckDB and SedonaDB.
 * **Distribution.** Wheels on PyPI and the extension in DuckDB's community repository, so the first run needs no build. CI already builds the wheels and runs the community-extension build (`make release`); neither is published yet.
 * **More codecs in pure Rust.** LERC (Esri elevation services), WebP and JPEG 2000 are the formats users most often have to convert with `gdal_translate` first.
 * **Collections, not just files.** Scan a STAC search result as one mosaic per date, so the time-binned accumulators above serve Sentinel-2 and Landsat stacks as well as climate cubes; change detection then becomes a join of two cell tables.

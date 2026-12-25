@@ -39,7 +39,9 @@ use crate::scalar_ops::{
     POLYGON_TO_CELLS_MAX_CELLS,
 };
 use crate::source::ChunkSource;
-use cell_clip::{project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, SeamRun};
+use cell_clip::{
+    project_cell, visit_cell_spans, CellRings, CellView, GroundAreaClipper, MomentClipper, SeamRun,
+};
 #[cfg(test)]
 use geometry::cells_in_bbox;
 use geometry::{
@@ -1189,6 +1191,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         // Cells this large are assigned whole pixels by center (see below).
         let coarse = self.grid.spec().max_cell_diameter_km(resolution) > COARSE_CELL_DIAMETER_KM;
         let several_tiles = mosaic.tiles.len() > 1;
+        let contested = mosaic.block_is_contested(block.tile, &block.cols, &block.rows);
         // Overlaps kept from an earlier scan of this geometry replace clipping, and for
         // coarse cells the pixel centers each holds. The cache covers the direct overlay
         // path of a single tile.
@@ -1282,7 +1285,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
         let remapper = remapper_arc.as_deref();
         let emit_nodata = self.emit_nodata;
         let selected = (!(!mass_preserve && !coarse && A::SUPPORTS_MERGE)
-            && (bbox_filter.is_some() || several_tiles))
+            && (bbox_filter.is_some() || contested))
             .then(|| {
                 (0..band_width * block.rows.len())
                     .map(|_| AtomicU8::new(0))
@@ -1324,12 +1327,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                     .transform_point(x, y)
                     .is_ok_and(|(lon, lat)| {
                         is_point_in_bbox(wrap_lon_180(lon), lat, bbox_filter)
-                            && (!several_tiles || mosaic.is_point_owned_by(block.tile, lon, lat))
+                            && (!contested || mosaic.is_point_owned_by(block.tile, lon, lat))
                     })
             };
             // The direct parallel path keeps no cache (its polygon spans select pixels
             // themselves), but this center-assignment fallback must still filter.
-            let filtered = bbox_filter.is_some() || several_tiles;
+            let filtered = bbox_filter.is_some() || contested;
             let is_selected = |offset: usize| match selected.as_ref() {
                 Some(cache) => {
                     // Each byte caches only this predicate. Concurrent misses compute the
@@ -1405,15 +1408,9 @@ impl<A: TransferAccumulator> TransferStream<A> {
         };
 
         if !mass_preserve && (!coarse || overlap_cache.is_some()) && A::SUPPORTS_MERGE {
-            let ground_row_areas: Vec<f64> = if A::GROUND_AREA {
-                block
-                    .rows
-                    .clone()
-                    .map(|r| crate::raster::ground_area::wgs84_pixel_area(gt, 0, r as usize))
-                    .collect::<Result<_>>()?
-            } else {
-                Vec::new()
-            };
+            let ground_areas = A::GROUND_AREA
+                .then(|| ground_area::WindowAreas::new(tile, block))
+                .transpose()?;
             let corners_always_suffice =
                 edges::window_corners_suffice(grid, resolution, tile, bbox);
             // When the block's exact WGS84 extent lies wholly inside the query bbox,
@@ -1468,7 +1465,12 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 mosaic: &mosaic,
                 tile,
                 tile_idx: block.tile,
-                several_tiles,
+                contested,
+                selection: contested.then(|| {
+                    (0..block.cols.len() * block.rows.len())
+                        .map(|_| AtomicU8::new(0))
+                        .collect()
+                }),
                 window,
                 longitude_bounds,
                 corners_always_suffice,
@@ -1485,7 +1487,7 @@ impl<A: TransferAccumulator> TransferStream<A> {
                 remapper,
                 mean_filtered,
                 skip_variance: self.skip_variance,
-                ground_row_areas: &ground_row_areas,
+                ground_areas: ground_areas.as_ref(),
             };
             let block_overlaps = overlap_cache.map(|cache| {
                 cached.unwrap_or_else(|| {

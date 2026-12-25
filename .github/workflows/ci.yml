@@ -706,7 +706,9 @@ jobs:
               ".venv-$name/bin/python" -m pytest crates/dggs-stream-python/tests/spark_streaming -ra -p no:cacheprovider
             echo "::endgroup::"
           }
-          run_suite spark35 "pyspark==3.5.*"
+          # PySpark 3.5 imports pandas.api.types.is_categorical_dtype
+          # (pyspark/sql/pandas/serializers.py), which pandas 3 deprecates for removal in 4.
+          run_suite spark35 "pyspark==3.5.*" "pandas<4"
           run_suite spark-latest "pyspark>=4.2,<5"
 
       # examples/streaming on a local PyFlink mini-cluster, with the runner's Java 17. The

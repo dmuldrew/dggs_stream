@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 
 pa = pytest.importorskip("pyarrow")
@@ -290,6 +292,35 @@ def test_collapse_vs_preserve_dense_and_polars_input() -> None:
     _assert_disjoint(
         "s2", list(zip(p_out["resolution"].to_pylist(), p_out["s2_index"].to_pylist()))
     )
+
+
+@pytest.mark.parametrize("grid", ["h3", "a5", "s2", "healpix"])
+def test_mixed_resolutions_warn_where_cells_can_overlap(grid: str) -> None:
+    dense = [(10.0, 45.0, f"d{i}") for i in range(6)]
+    # Eight entities, each in a fine cell of its own, far from the dense place.
+    sparse = [(20.0 + 0.5 * i, 45.0, f"s{i}") for i in range(8)]
+
+    def roll(rows):
+        lon, lat, entity = zip(*rows)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = dggs_stream.rollup_k_anonymous(
+                pa.table({"lon": lon, "lat": lat, "entity": entity}),
+                k=5,
+                min_resolution=2,
+                resolution=8,
+                grid=grid,
+            )
+        return set(out["resolution"].to_pylist()), [str(w.message) for w in caught]
+
+    levels, messages = roll(dense + sparse)
+    assert len(levels) > 1 and 8 in levels
+    if grid in ("h3", "a5"):
+        assert len(messages) == 1 and "can overlap" in messages[0]
+        assert str(sorted(levels)) in messages[0]
+    else:
+        assert messages == []
+    assert roll(dense) == ({8}, [])
 
 
 def test_partial_limit_below_target_k_raises_and_empty_input() -> None:

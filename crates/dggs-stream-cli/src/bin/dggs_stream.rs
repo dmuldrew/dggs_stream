@@ -8,10 +8,10 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use dggs_stream_cli::{
-    export_parquet, export_raster_to_pmtiles_with_options, merge_partition_files, parse_merge_args,
-    parse_parquet_args, parse_parquet_to_pmtiles_args, parse_plan_args, parse_stream_args,
-    plan_raster_partitions, stream_raster_to_writer, transcode_parquet_to_pmtiles_for, write_plan,
-    RasterExportOptions, StreamOutputFormat,
+    export_ground_area_pmtiles, export_parquet, export_raster_to_pmtiles_with_options,
+    merge_partition_files, parse_merge_args, parse_parquet_args, parse_parquet_to_pmtiles_args,
+    parse_plan_args, parse_stream_args, plan_raster_partitions, stream_raster_to_writer,
+    transcode_parquet_to_pmtiles_for, write_plan, RasterExportOptions, StreamOutputFormat,
 };
 use dggs_stream_core::error::Result;
 use dggs_stream_core::io::output::{link_target, OutputFile};
@@ -77,7 +77,7 @@ fn print_help() {
           --emit-nodata-value <NUM>  Value of an all-NoData cell's statistics under\n                                     \
                                      `--nodata-policy emit` (default: null)\n  \
           --decimals <N>             Round output statistics to N decimals (0..=15)\n  \
-          --ground-area              Weight center or overlay stats by pixel area in square meters; with -c, class areas (ipc/jsonl)\n  \
+          --ground-area              Weight center or overlay stats by pixel area in square meters; with -c, class areas\n  \
           --bands <LIST|all>         Wide continuous IPC/JSONL/Parquet statistics, e.g. --bands 3,1\n  \
           --transfer <MODE>          How pixels map onto cells: auto (default, pick from\n                                     \
                                      cell-to-pixel area ratio and options), assign_centers\n                                     \
@@ -236,11 +236,6 @@ fn reject_stream_only_options(
     opts: &dggs_stream_cli::CliStreamOptions,
     subcmd: &str,
 ) -> Result<()> {
-    if opts.ground_area {
-        return Err(dggs_stream_core::error::DggsStreamError::InvalidParameter(
-            format!("--ground-area supports ipc and jsonl output; got {subcmd}"),
-        ));
-    }
     if opts.bands.is_some() && subcmd != "parquet" {
         return Err(dggs_stream_core::error::DggsStreamError::InvalidParameter(
             format!("--bands supports ipc, jsonl and parquet, not {subcmd}"),
@@ -414,6 +409,9 @@ fn main() {
                     "Missing -o / --output path for pmtiles export".into(),
                 )
             })?;
+            if opts.ground_area {
+                return export_ground_area_pmtiles(&opts, Path::new(&out_path));
+            }
             export_raster_to_pmtiles_with_options(
                 &opts.input_path,
                 Path::new(&out_path),

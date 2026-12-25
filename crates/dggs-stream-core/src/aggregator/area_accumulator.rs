@@ -20,6 +20,24 @@ pub struct AreaAccumulator {
 }
 
 impl AreaAccumulator {
+    /// An empty state, with a quantile sketch fed m² weights when `track_quantiles`.
+    pub fn empty(track_quantiles: bool) -> Self {
+        Self {
+            pixel_count: 0.0,
+            area_stats: if track_quantiles {
+                ContinuousAccumulator::with_quantiles()
+            } else {
+                ContinuousAccumulator::default()
+            },
+        }
+    }
+
+    /// Drop every contribution, keeping whether quantiles are tracked.
+    pub fn clear(&mut self) {
+        self.pixel_count = 0.0;
+        self.area_stats.clear();
+    }
+
     /// Add one pixel's total retained fraction in a cell and its full area in m².
     ///
     /// All samples of one pixel assigned to this cell must be combined before
