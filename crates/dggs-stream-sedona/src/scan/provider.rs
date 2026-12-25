@@ -371,18 +371,22 @@ fn intersect_bbox(current: [f64; 4], other: [f64; 4]) -> Option<[f64; 4]> {
 /// The row limit a scan may hand its batch reader. A pushed `Bbox` is `Inexact`: the scan
 /// also emits cells near the widened edge that the caller's re-applied predicate drops, so
 /// a reader-level limit could be spent on them before every matching cell is produced.
-/// Compacted scans likewise defer every predicate to the caller, so their limits must
-/// remain above those residual filters.
+/// Compacted scans likewise defer every predicate to the caller, and scans that emit NoData
+/// cells their value filters, so their limits must remain above those residual filters.
 fn reader_limit(
     config: &MultiResolutionConfig,
     filters: &[FilterPredicate],
     limit: Option<usize>,
 ) -> Option<usize> {
-    if (compacts(config) && !filters.is_empty())
-        || filters
-            .iter()
-            .any(|f| matches!(f, FilterPredicate::Bbox(_)))
-    {
+    let deferred = |f: &FilterPredicate| match f {
+        FilterPredicate::Bbox(_) => true,
+        FilterPredicate::MinCount(_)
+        | FilterPredicate::MinMean(_)
+        | FilterPredicate::MaxMean(_)
+        | FilterPredicate::MinMajorityFraction(_) => emits_nodata(config),
+        _ => false,
+    };
+    if (compacts(config) && !filters.is_empty()) || filters.iter().any(deferred) {
         None
     } else {
         limit

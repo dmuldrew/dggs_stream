@@ -134,7 +134,8 @@ ones the unfiltered table holds. A pushed box that misses every tile counts as t
 - **Projection**: `Some(&[indices])` projects the schema; only those columns are built.
 - **Limit**: passed to the batch reader, which stops draining once the limit is reached.
   It is dropped when a `Bbox` is pushed, since that scan also emits cells the caller filters out,
-  and on compacted scans whenever predicates are present, since the caller re-applies them after
+  on scans with `nodata_policy = emit` when a value filter is present, and on compacted scans
+  whenever predicates are present, since the caller re-applies them after
   the limit would have been spent.
 - **Statistics**: `statistics()` returns `TableStatistics { num_rows, is_exact: false }`
   from `estimate_raster_cardinality`.
