@@ -599,4 +599,51 @@ mod tests {
         let error = run(&opts, &mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains("name of an output column"), "{error}");
     }
+
+    #[test]
+    fn a_long_result_keeps_every_visit_in_order() {
+        // Back and forth between two cells, so every fix enters one of them.
+        let fixes = OUTPUT_ROWS + 1000;
+        let input: String = (0..fixes)
+            .map(|i| {
+                format!(
+                    "{{\"lon\": {}, \"lat\": 0, \"time\": {i}}}\n",
+                    (i % 2) as f64 * 0.2
+                )
+            })
+            .collect();
+        let (rows, summary) = run_text(TrackCommand::Cells, &input, &["-r", "4"]);
+        assert_eq!((summary.fixes, summary.skipped), (fixes, 0));
+        assert_eq!(rows.len(), summary.rows);
+        assert!(rows.len() >= fixes, "{} visits", rows.len());
+        assert_eq!(rows[0]["enter"], 0);
+        assert_eq!(rows[rows.len() - 1]["exit"], (fixes as i64 - 1) * 1000);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0]["exit"], pair[1]["enter"]);
+            assert_ne!(pair[0]["h3_index"], pair[1]["h3_index"]);
+        }
+    }
+
+    #[test]
+    fn a_track_without_a_name_has_a_null_one() {
+        let input = r#"
+            {"v": 2, "lon": 0, "lat": 0, "time": 0}
+            {"lon": 1, "lat": 0, "time": 0}
+            {"v": 2, "lon": 0, "lat": 0, "time": 9}
+            {"v": null, "lon": 1, "lat": 0, "time": 9}
+        "#;
+        let list = ["--track", "v", "--radius", "1", "--min-duration", "0"];
+        for (input, name) in [
+            (input.to_owned(), Value::from(2)),
+            (input.replace("2", "\"a\""), Value::from("a")),
+        ] {
+            let (rows, _) = run_text(TrackCommand::Stays, &input, &list);
+            let mut found: Vec<_> = rows
+                .iter()
+                .map(|r| (r["lon"].as_f64().unwrap(), r["v"].clone()))
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(found, [(0.0, name), (1.0, Value::Null)]);
+        }
+    }
 }

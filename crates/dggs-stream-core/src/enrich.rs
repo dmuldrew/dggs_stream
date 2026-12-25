@@ -837,4 +837,114 @@ mod tests {
         assert_eq!(mode.finish(), Some(&"a"));
         assert!(CellLookup::new(GridKind::H3, 1, &[1, 1], vec![], None).is_err());
     }
+
+    #[test]
+    fn histogram_mixes_merge_like_one_pass() {
+        let histograms = [
+            r#"{"1": 0.5, "2": 0.5}"#,
+            r#"{"2": 1.0}"#,
+            r#"{"2": 0.25, "3": 0.75}"#,
+        ]
+        .map(|text| Histogram::parse(text).unwrap());
+        let fractions = [0.5, 0.25, 0.25];
+        let mut whole = HistogramMix::default();
+        let (mut a, mut b) = (HistogramMix::default(), HistogramMix::default());
+        for (i, (h, f)) in histograms.iter().zip(fractions).enumerate() {
+            whole.add(h, f).unwrap();
+            if i == 0 { &mut a } else { &mut b }.add(h, f).unwrap();
+        }
+        // An empty mix changes nothing, on either side.
+        a.merge(&HistogramMix::default()).unwrap();
+        let mut merged = HistogramMix::default();
+        merged.merge(&a).unwrap();
+        merged.merge(&b).unwrap();
+        assert_eq!(merged, whole);
+        assert_eq!(
+            merged.to_json(),
+            json!({"1": 0.25, "2": 0.5625, "3": 0.1875})
+        );
+        assert_eq!(merged.majority(), Some(("2", 0.5625)));
+        // A share of nothing is not counted.
+        merged.add(&histograms[2], 0.0).unwrap();
+        merged.add(&histograms[2], f64::NAN).unwrap();
+        assert_eq!(merged, whole);
+
+        let mut bins = HistogramMix::default();
+        assert!(bins.is_empty() && bins.to_json().is_null());
+        for text in ["[[0, 1, 1]]", "[[0, 1, 1], [1, 2, 3]]"] {
+            bins.add(&Histogram::parse(text).unwrap(), 0.5).unwrap();
+        }
+        assert_eq!(
+            bins.to_json(),
+            json!([[0.0, 1.0, 0.625], [1.0, 2.0, 0.375]])
+        );
+        assert_eq!(bins.majority(), None);
+        assert!(merged.merge(&bins).is_err());
+        assert_eq!(merged, whole);
+        let records = json!([{"lower": 0, "upper": 1, "weight": 4}]);
+        let mut mix = HistogramMix::default();
+        mix.add(&Histogram::from_json(&records).unwrap(), 0.5)
+            .unwrap();
+        assert_eq!(
+            mix.to_json(),
+            json!([{"lower": 0.0, "upper": 1.0, "weight": 1.0}])
+        );
+    }
+
+    #[test]
+    fn a_histogram_without_weight_counts_for_nothing() {
+        let empty = Histogram::parse(r#"{"1": 0, "2": 0}"#).unwrap();
+        assert!(empty.shares.is_empty());
+        let mut mix = HistogramMix::default();
+        mix.add(&empty, 1.0).unwrap();
+        assert!(mix.is_empty());
+        // Shares written with four decimals still sum to one.
+        for (text, normalized) in [
+            (r#"{"1": 0.3333, "2": 0.3333, "3": 0.3333}"#, true),
+            (r#"{"1": 0.3, "2": 0.3}"#, false),
+            (r#"{"1": 1.2}"#, false),
+            ("{}", true),
+        ] {
+            let read = Histogram::parse(text).unwrap();
+            assert_eq!(read.normalized, normalized, "{text}");
+        }
+    }
+
+    #[test]
+    fn majorities_come_from_a_histogram_that_is_not_a_column() {
+        // Class 2 holds most of neither cell's own majority, but most of the two together.
+        let histogram = json!([
+            {"1": 0.55, "2": 0.45},
+            {"3": 0.55, "2": 0.45}
+        ]);
+        let histogram = histogram.as_array().unwrap().clone();
+        for (name, kind, own, mixed) in [
+            ("majority_class", StatKind::Mode, json!([1, 3]), json!(2)),
+            (
+                "majority_fraction",
+                StatKind::Mean,
+                json!([0.55, 0.55]),
+                json!(0.45),
+            ),
+        ] {
+            let columns = || vec![column(name, kind, own.clone())];
+            let with = |histogram| CellLookup::new(GridKind::H3, 5, &[1, 2], columns(), histogram);
+            let both = [(1, 0.5), (2, 0.5)];
+            let found = with(Some(histogram.clone())).unwrap();
+            assert_eq!(
+                found.enrich(&both).unwrap().0,
+                vec![mixed.clone()],
+                "{name}"
+            );
+            assert_eq!(found.enrich(&[(2, 1.0)]).unwrap().0, vec![own[1].clone()]);
+            // Without it, the cells' own values are all there is.
+            let plain = with(None).unwrap();
+            assert_eq!(
+                plain.enrich(&both).unwrap().0,
+                vec![own[0].clone()],
+                "{name}"
+            );
+            assert!(with(Some(histogram[1..].to_vec())).is_err());
+        }
+    }
 }

@@ -576,4 +576,106 @@ mod tests {
         let back = track_visits(&lon, &lat, Times::Int(&[5, 1]), &starts(2), &params(8));
         assert!(back.unwrap_err().to_string().contains("earlier"));
     }
+
+    #[test]
+    fn times_between_fixes_round_to_the_nearest_tick() {
+        let time = [10, 20, 23];
+        let t = Times::Int(&time);
+        let at = |fix: usize, fraction: f64| TrackPosition { fix, fraction };
+        for (position, tick, float) in [
+            (at(0, 0.0), 10, 10.0),
+            (at(0, 0.24), 12, 12.4),
+            // A tie goes to the even offset from the fix.
+            (at(0, 0.25), 12, 12.5),
+            (at(0, 0.75), 18, 17.5),
+            (at(0, 1.0), 20, 20.0),
+            (at(1, 0.5), 22, 21.5),
+            (at(1, 1.0), 23, 23.0),
+        ] {
+            assert_eq!(position.tick(t), Some(tick), "{position:?}");
+            assert_eq!(position.time(t), float, "{position:?}");
+        }
+        assert_eq!(at(1, 0.5).since(&at(0, 0.5), t), 6.5);
+        // Fixes further apart than an Int64 holds.
+        let ends = [i64::MIN, i64::MAX];
+        let t = Times::Int(&ends);
+        assert_eq!(at(0, 0.5).tick(t), Some(0));
+        assert_eq!(
+            at(0, 1.0 - f64::EPSILON / 2.0).tick(t),
+            Some(i64::MAX - 2047)
+        );
+        let floats = [1.0, 2.0];
+        assert_eq!(at(0, 0.25).time(Times::Float(&floats)), 1.25);
+    }
+
+    #[test]
+    fn antipodal_fixes_are_joined_by_half_a_great_circle() {
+        let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let unit = |(lat, lon): (f64, f64)| -> V3 {
+            let (lat, lon) = (lat.to_radians(), lon.to_radians());
+            [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
+        };
+        // At the equator, in between, and at a pole.
+        for (lat, lon) in [(0.0, 20.0), (35.0, -70.0), (80.0, 10.0), (90.0, 0.0)] {
+            let a = unit((lat, lon));
+            let segment = Segment::new(a, a.map(|v| -v));
+            assert!((segment.angle - std::f64::consts::PI).abs() < 1e-12);
+            let middle = unit(segment.at(0.5));
+            for k in 0..=16 {
+                let f = f64::from(k) / 16.0;
+                let p = unit(segment.at(f));
+                let (sin, cos) = (f * std::f64::consts::PI).sin_cos();
+                // On the circle through the fix and the middle, `f` of the way along.
+                assert!((dot(p, a) - cos).abs() < 1e-12, "{lat} {f}");
+                assert!((dot(p, middle) - sin).abs() < 1e-12, "{lat} {f}");
+            }
+        }
+        let t = Times::Int(&[0, 1000]);
+        let visits =
+            track_visits(&[20.0, -160.0], &[35.0, -35.0], t, &starts(2), &params(1)).unwrap();
+        let length: f64 = visits.iter().map(|v| v.distance_m).sum();
+        assert!((length / (std::f64::consts::PI * EARTH_RADIUS_M) - 1.0).abs() < 1e-9);
+        assert_eq!(visits[visits.len() - 1].exit.tick(t), Some(1000));
+    }
+
+    #[test]
+    fn visits_begin_and_end_where_the_path_crosses_the_cell() {
+        let (lon, lat) = ([8.0, 9.0], [47.0, 47.6]);
+        let time = [0.0, 1.0];
+        for (grid, res) in [
+            (GridKind::H3, 7),
+            (GridKind::A5, 11),
+            (GridKind::S2, 12),
+            (GridKind::Healpix, 12),
+        ] {
+            let p = TrackParams {
+                grid,
+                ..params(res)
+            };
+            // The default step is a sixteenth of the side of a cell.
+            let step = default_step(grid, res);
+            let side = grid.area_m2(res).sqrt();
+            assert!((step * 16.0 / side - 1.0).abs() < 0.2, "{grid:?}: {step}");
+            let visits = track_visits(&lon, &lat, Times::Float(&time), &starts(2), &p).unwrap();
+            let unit = |i: usize| {
+                let (lon, lat) = (lon[i].to_radians(), lat[i].to_radians());
+                [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
+            };
+            let segment = Segment::new(unit(0), unit(1));
+            let length = segment.angle * EARTH_RADIUS_M;
+            let slack = step * REFINE / length;
+            for v in &visits {
+                let (enter, exit) = (v.enter.fraction, v.exit.fraction);
+                assert!((v.distance_m - (exit - enter) * length).abs() < 1e-6);
+                // A crossing is found to within a 256th of a step.
+                for f in [enter + slack, exit - slack] {
+                    if (enter..=exit).contains(&f) {
+                        let (lat, lon) = segment.at(f);
+                        assert_eq!(grid.cell_at(lat, lon, res), Some(v.cell), "{grid:?} {f}");
+                    }
+                }
+            }
+        }
+        assert!(default_step(GridKind::A5, 0) > default_step(GridKind::A5, 1));
+    }
 }

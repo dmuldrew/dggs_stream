@@ -84,3 +84,30 @@ fn property(column: &ColumnArray, row: usize) -> Option<MvtValue> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_values_are_left_out_of_a_feature() {
+        let column = ColumnArray::Float64 {
+            values: vec![1.5, 0.0, 2.5],
+            validity: Some(vec![true, false, true]),
+        };
+        let found: Vec<_> = (0..3).map(|row| property(&column, row)).collect();
+        assert_eq!(
+            found,
+            [
+                Some(MvtValue::Double(1.5)),
+                None,
+                Some(MvtValue::Double(2.5))
+            ]
+        );
+        let whole = ColumnArray::Float64 {
+            values: vec![1.5],
+            validity: None,
+        };
+        assert_eq!(property(&whole, 0), Some(MvtValue::Double(1.5)));
+    }
+}

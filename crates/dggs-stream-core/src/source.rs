@@ -1039,4 +1039,57 @@ mod tests {
         let err = source.next_chunk().unwrap_err().to_string();
         assert!(err.contains("'partition' column"), "{err}");
     }
+
+    #[test]
+    fn the_watermark_is_the_slowest_partition_heard_from() {
+        let clocks = |expected, idle_timeout| PartitionClocks {
+            options: PartitionWatermarks {
+                expected,
+                idle_timeout,
+            },
+            seen: FxHashMap::default(),
+            started: Instant::now(),
+            low: None,
+            skipped: Duration::ZERO,
+        };
+        let mut c = clocks(Some(2), None);
+        let start = c.started;
+        c.observe(0, 50, start);
+        assert_eq!(c.low, None, "a partition is still to be heard from");
+        // The partition that completes the set decides, though it is not later than itself.
+        c.observe(1, 20, start);
+        assert_eq!(c.low, Some(20));
+        c.observe(0, 90, start);
+        assert_eq!(c.low, Some(20), "the other partition did not move");
+        c.observe(1, 10, start);
+        assert_eq!(c.low, Some(20), "an earlier point moves nothing");
+        c.observe(1, 60, start);
+        assert_eq!(c.low, Some(60));
+
+        // A partition is idle once it has sent nothing for exactly the timeout.
+        let timeout = Duration::from_secs(10);
+        let mut c = clocks(None, Some(timeout));
+        c.observe(0, 50, start);
+        c.observe(1, 20, start);
+        assert_eq!(
+            c.low,
+            Some(50),
+            "without a number, each new partition may be behind"
+        );
+        c.observe(0, 90, start + timeout - Duration::from_nanos(1));
+        c.update(start + timeout - Duration::from_nanos(1));
+        assert_eq!(c.low, Some(50));
+        c.update(start + timeout);
+        assert_eq!(c.low, Some(90));
+        // With every partition idle the watermark stays.
+        c.update(start + 3 * timeout);
+        assert_eq!(c.low, Some(90));
+        // A silent partition is waited for only until the timeout.
+        let mut c = clocks(Some(2), Some(timeout));
+        let start = c.started;
+        c.observe(0, 50, start + timeout / 2);
+        assert_eq!(c.low, None);
+        c.observe(0, 70, start + timeout);
+        assert_eq!(c.low, Some(70));
+    }
 }

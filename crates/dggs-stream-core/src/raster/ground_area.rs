@@ -666,4 +666,42 @@ mod tests {
             assert!(((sub_strip - sub_local) / expected_left - 1.0).abs() < 1e-13);
         }
     }
+
+    #[test]
+    fn parts_of_a_pixel_weigh_its_ground_by_the_slope_of_its_neighbors() {
+        // The pixel (5, 7) and the eight around it.
+        let window = |areas: [f64; 9]| PixelAreaWindow {
+            first_col: 4,
+            first_row: 6,
+            stride: 3,
+            areas: areas.to_vec(),
+        };
+        // Areas grow by 10 a column and 20 a row.
+        let plane: [f64; 9] =
+            std::array::from_fn(|i| 100.0 + 10.0 * (i % 3) as f64 + 20.0 * (i / 3) as f64);
+        let nan = |holes: &[usize]| {
+            let mut areas = plane;
+            holes.iter().for_each(|&i| areas[i] = f64::NAN);
+            window(areas)
+        };
+        // The right half: a half of the pixel, whose center lies a quarter pixel right.
+        let (right, left) = ((0.5, 0.125, 0.0), (0.5, -0.125, 0.0));
+        let (lower, upper) = ((0.5, 0.0, 0.125), (0.5, 0.0, -0.125));
+        // A neighbor whose area is undefined leaves the slope to the other one.
+        for holes in [&[][..], &[3], &[5], &[1], &[7], &[3, 7]] {
+            let window = nan(holes);
+            assert_eq!(window.part(5, 7, right), 66.25, "{holes:?}");
+            assert_eq!(window.part(5, 7, left), 63.75, "{holes:?}");
+            assert_eq!(window.part(5, 7, lower), 67.5, "{holes:?}");
+            assert_eq!(window.part(5, 7, upper), 62.5, "{holes:?}");
+            assert_eq!(window.part(5, 7, (1.0, 0.0, 0.0)), 130.0);
+        }
+        let alone = nan(&[0, 1, 2, 3, 5, 6, 7, 8]);
+        assert_eq!(alone.part(5, 7, right), 65.0);
+        assert!(nan(&[4]).part(5, 7, right).is_nan());
+        assert!(nan(&[4]).part(5, 7, (1.0, 0.0, 0.0)).is_nan());
+        // A sliver never has less than nothing, nor more than the pixel.
+        assert_eq!(nan(&[]).part(5, 7, (0.001, -0.125, 0.0)), 0.0);
+        assert_eq!(nan(&[]).part(5, 7, (0.999, 0.125, 0.0)), 130.0);
+    }
 }
