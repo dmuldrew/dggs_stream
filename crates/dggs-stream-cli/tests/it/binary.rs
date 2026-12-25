@@ -769,7 +769,7 @@ fn ground_area_file_output_is_committed_only_after_success() {
     let corrupt = corrupt_strip_geotiff();
     for sub in ["jsonl", "ipc"] {
         std::fs::write(&output, b"previous result").unwrap();
-        for (input, crs) in [(&*raster, "EPSG:3857"), (corrupt.path(), "EPSG:4326")] {
+        for (input, crs) in [(&*raster, "EPSG:999999"), (corrupt.path(), "EPSG:4326")] {
             run_err(
                 &[
                     sub,
@@ -1486,4 +1486,135 @@ fn polyfill_fully_contains_a_cell_across_the_antimeridian() {
     let cell = grid.cell_at(0.0, 180.0, 0).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][grid.index_column_name()], cell);
+}
+
+/// The JSON metadata of a PMTiles archive.
+fn pmtiles_metadata(path: &Path) -> serde_json::Value {
+    use std::io::Read;
+    let archive = std::fs::read(path).unwrap();
+    let word = |at: usize| u64::from_le_bytes(archive[at..at + 8].try_into().unwrap()) as usize;
+    let (offset, len) = (word(24), word(32));
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(&archive[offset..offset + len])
+        .read_to_string(&mut json)
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn ground_area_exports_hold_the_streamed_cells_and_name_their_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_values, values) = gradient_tif();
+    let (_classes, classes) = classes_tif();
+    let continuous_units = serde_json::json!({
+        "weighting": "ground_area",
+        "units": {"retained_area_m2": "m2", "area_weighted_sum": "value*m2"}
+    });
+    let categorical_units = serde_json::json!({
+        "weighting": "ground_area",
+        "units": {"retained_area_m2": "m2", "majority_area_m2": "m2", "class_areas_m2": "m2"}
+    });
+    for grid in ["h3", "a5", "s2", "healpix"] {
+        let (coarse, fine) = if grid == "h3" { (7, 8) } else { (12, 13) };
+        let levels = format!("{coarse},{fine}");
+        for (path, flags, units) in [
+            (&values, &[][..], &continuous_units),
+            (&classes, &["-c"][..], &categorical_units),
+        ] {
+            let scan = |sub: &str, out: &Path| {
+                let mut args = vec![sub, s(path), "--ground-area", "--grid", grid, "-r"];
+                args.extend([levels.as_str(), "-o", s(out)]);
+                args.extend(flags);
+                run_ok(&args);
+            };
+            let jsonl = dir.path().join("cells.jsonl");
+            let parquet = dir.path().join("cells.parquet");
+            let pmtiles = dir.path().join("cells.pmtiles");
+            scan("jsonl", &jsonl);
+            scan("parquet", &parquet);
+            scan("pmtiles", &pmtiles);
+
+            let index = format!("{grid}_index");
+            let mut expected: BTreeMap<u64, serde_json::Value> =
+                jsonl_rows(&std::fs::read(&jsonl).unwrap())
+                    .into_iter()
+                    .map(|row| (row[&index].as_u64().unwrap(), row))
+                    .collect();
+            assert!(expected.len() > 5);
+
+            let file = SerializedFileReader::new(File::open(&parquet).unwrap()).unwrap();
+            let footer = file
+                .metadata()
+                .file_metadata()
+                .key_value_metadata()
+                .unwrap();
+            let value = |key: &str| {
+                let entry = footer.iter().find(|kv| kv.key == key);
+                serde_json::from_str::<serde_json::Value>(entry.unwrap().value.as_ref().unwrap())
+                    .unwrap()
+            };
+            assert_eq!(&value("dggs_stream:ground_area"), units);
+            assert_eq!(value("geo")["primary_column"], "wkb");
+            for row in file.get_row_iter(None).unwrap() {
+                let row: BTreeMap<String, Field> = row
+                    .unwrap()
+                    .get_column_iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let Field::ULong(cell) = row[&index] else {
+                    panic!("{:?}", row[&index]);
+                };
+                let want = expected.remove(&cell).unwrap();
+                let want = want.as_object().unwrap();
+                assert_eq!(row.len(), want.len() + 1, "every column and wkb");
+                for (name, want) in want {
+                    if name == &index {
+                        continue;
+                    }
+                    match &row[name] {
+                        Field::Str(text) => assert_eq!(text, want.as_str().unwrap()),
+                        Field::UByte(v) => assert_eq!(u64::from(*v), want.as_u64().unwrap()),
+                        field => {
+                            let (got, want) = (number(field).unwrap(), want.as_f64().unwrap());
+                            assert!((got - want).abs() <= 1e-12 * want.abs(), "{name}");
+                        }
+                    }
+                }
+            }
+            assert!(expected.is_empty(), "{} cells missing", expected.len());
+
+            let metadata = pmtiles_metadata(&pmtiles);
+            assert_eq!(&metadata["ground_area"], units);
+            assert_eq!(metadata["grid"], grid);
+            let fields = &metadata["vector_layers"][0]["fields"];
+            assert_eq!(fields["retained_area_m2"], "Number");
+            assert!(fields.get("wkb").is_none());
+
+            // The transcoder keeps the description.
+            let transcoded = dir.path().join("transcoded.pmtiles");
+            run_ok(&["parquet-to-pmtiles", s(&parquet), "-o", s(&transcoded)]);
+            assert_eq!(&pmtiles_metadata(&transcoded)["ground_area"], units);
+        }
+    }
+    // An ordinary export has no such entry.
+    let plain = dir.path().join("plain.pmtiles");
+    run_ok(&["pmtiles", s(&values), "-r", "8", "-o", s(&plain)]);
+    assert!(pmtiles_metadata(&plain).get("ground_area").is_none());
+
+    for (sub, extra, needle) in [
+        ("parquet", &["--limit", "1"][..], "--limit"),
+        ("pmtiles", &["--columns", "resolution"][..], "--columns"),
+        ("parquet", &["--bands", "1"][..], "single-band scan"),
+        (
+            "parquet",
+            &["--partition-by-parent-res", "5"][..],
+            "do not take --partition-by-parent-res",
+        ),
+    ] {
+        let out = dir.path().join("refused");
+        let mut args = vec![sub, s(&values), "--ground-area", "-o", s(&out)];
+        args.extend(extra);
+        run_err(&args, needle);
+        assert!(!out.exists());
+    }
 }

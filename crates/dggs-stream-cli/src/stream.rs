@@ -222,11 +222,6 @@ fn open_multiband(
 
 /// Export from the CLI scan options, preserving wide column order for selected bands.
 pub fn export_parquet(opts: &CliStreamOptions, path: &Path) -> Result<usize> {
-    if opts.ground_area {
-        return Err(DggsStreamError::InvalidParameter(
-            "--ground-area supports ipc and jsonl output".into(),
-        ));
-    }
     if let Some(parent) = opts.partition_by_parent_res {
         if opts.grid != GridKind::H3 || parent > 15 || opts.resolutions.iter().any(|&r| r < parent)
         {
@@ -240,6 +235,9 @@ pub fn export_parquet(opts: &CliStreamOptions, path: &Path) -> Result<usize> {
         compression: opts.compression,
         ..Default::default()
     };
+    if opts.ground_area {
+        return ground_area::export_parquet(opts, path, &parquet);
+    }
     let Some(selector) = &opts.bands else {
         return export_parquet_layout(
             &opts.input_path,

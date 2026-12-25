@@ -4,6 +4,9 @@
 //! into Mapbox Vector Tile (MVT) format and single-file PMTiles v3 archives.
 
 pub(crate) const CELL_LAYER_ID: &str = "dggs_cells";
+/// Metadata key describing the area columns of ground-area scans (see
+/// [`ground_area_metadata`](crate::columnar::ground_area::ground_area_metadata)).
+pub(crate) const GROUND_AREA: &str = "ground_area";
 pub(crate) const CELLS_OVER_TILE_CAP: &str = "cells_over_tile_cap";
 /// Metadata key of the raster tilers' data extent, `[min_lon, min_lat, max_lon,
 /// max_lat]` over the requested-resolution cells (`min_lon > max_lon` across the
@@ -13,6 +16,7 @@ pub(crate) const DATA_BOUNDS: &str = "data_bounds";
 pub mod external_export;
 pub mod features;
 pub(crate) mod gap_tiles;
+mod ground_area;
 pub mod mvt;
 mod overview;
 mod spill_state;
@@ -27,6 +31,7 @@ pub use features::{
     build_default_h3_pmtiles_fields, build_pmtiles_metadata, CellFeature, PmtilesExportSummary,
     ResolutionAccumulatorStats, TileEvictionEntry, TilePyramidAccumulator,
 };
+pub use ground_area::write_ground_area_pmtiles;
 pub use mvt::{FeatureProperties, MercatorPoint, MvtFeature, MvtLayer, MvtValue};
 pub use pyramid::{
     cell_boundary_mercator, cell_boundary_mercator_for, cell_tile_range, cell_tile_range_mercator,

@@ -58,6 +58,30 @@ pub fn ground_area_schema_with_quantiles(
     ColumnSchema::new(fields)
 }
 
+/// Description of the ground-area columns among `columns`, for the metadata of files that
+/// hold a scan's rows: the weighting and each area column's unit. `None` without a
+/// `retained_area_m2` column, which every ground-area scan has.
+///
+/// ```json
+/// {"weighting": "ground_area", "units": {"retained_area_m2": "m2", "area_weighted_sum": "value*m2"}}
+/// ```
+pub fn ground_area_metadata<'a>(
+    columns: impl IntoIterator<Item = &'a str>,
+) -> Option<serde_json::Value> {
+    let mut units = serde_json::Map::new();
+    for column in columns {
+        let unit = match column {
+            "retained_area_m2" | "majority_area_m2" | "class_areas_m2" => "m2",
+            "area_weighted_sum" => "value*m2",
+            _ => continue,
+        };
+        units.insert(column.into(), unit.into());
+    }
+    units
+        .contains_key("retained_area_m2")
+        .then(|| serde_json::json!({ "weighting": "ground_area", "units": units }))
+}
+
 /// Whether `projection` selects a quantile column of [`ground_area_schema_with_quantiles`].
 fn projects_quantiles(projection: &[usize]) -> bool {
     projection.iter().any(|&c| c >= GROUND_AREA_QUANTILE_OFFSET)
