@@ -1,7 +1,7 @@
 //! The `interpolate` and `overlay` transfer modes against analytic rasters, on every grid.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dggs_stream_core::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiResolutionConfig, MultiScanHorizonStreamer,
@@ -479,6 +479,168 @@ fn projected_mosaic_keeps_cells_across_uncertified_tile_bounds() {
         assert_eq!((a.min, a.max), (reference.min, reference.max));
         assert!((a.count - reference.count).abs() < 1e-8, "count for {id}");
         assert!((a.sum - reference.sum).abs() < 1e-7, "sum for {id}");
+    }
+}
+
+/// A float32 GeoTIFF of `cols` x `rows` pixels in strips of 16 rows, placed by the affine
+/// `[x0, dx/dcol, dx/drow, y0, dy/dcol, dy/drow]`.
+fn write_affine_f32(
+    path: &Path,
+    (cols, rows): (u32, u32),
+    epsg: u16,
+    [x0, a, b, y0, d, e]: [f64; 6],
+    value: impl Fn(u32, u32) -> f32,
+) {
+    use tiff::encoder::{colortype::Gray32Float, TiffEncoder};
+    use tiff::tags::Tag;
+    let matrix = [
+        a, b, 0.0, x0, d, e, 0.0, y0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let (model, key) = if epsg == 4326 { (2, 2048) } else { (1, 3072) };
+    let geokeys = [1, 1, 0, 2, 1024, 0, 1, model, key, 0, 1, epsg];
+    let mut encoder = TiffEncoder::new(std::fs::File::create(path).unwrap()).unwrap();
+    let mut image = encoder.new_image::<Gray32Float>(cols, rows).unwrap();
+    image.rows_per_strip(16).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(Tag::Unknown(34264), &matrix[..]).unwrap();
+    tags.write_tag(Tag::Unknown(34735), &geokeys[..]).unwrap();
+    let data: Vec<f32> = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .map(|(c, r)| value(c, r))
+        .collect();
+    image.write_data(&data).unwrap();
+}
+
+/// Overlapping files in several projections, some rotated, give each cell what the files give
+/// it one by one after every pixel another file owns is blanked. The owner of a pixel is
+/// worked out here from the files' affines, not with the reader's own ownership test.
+#[test]
+fn mosaics_of_rotated_files_in_mixed_projections_match_their_masked_files() {
+    use dggs_stream_core::crs::transformer::CrsTransformer;
+
+    struct File {
+        size: (u32, u32),
+        epsg: u16,
+        affine: [f64; 6],
+        crs: CrsTransformer,
+    }
+    impl File {
+        fn lonlat(&self, col: f64, row: f64) -> (f64, f64) {
+            let [x0, a, b, y0, d, e] = self.affine;
+            let (x, y) = (x0 + a * col + b * row, y0 + d * col + e * row);
+            self.crs.transform_point(x, y).unwrap()
+        }
+        fn holds(&self, (lon, lat): (f64, f64)) -> bool {
+            let [x0, a, b, y0, d, e] = self.affine;
+            let (x, y) = self.crs.wgs84_to_source(lon, lat).unwrap();
+            let (x, y, det) = (x - x0, y - y0, a * e - b * d);
+            let (col, row) = ((e * x - b * y) / det, (a * y - d * x) / det);
+            (0.0..f64::from(self.size.0)).contains(&col)
+                && (0.0..f64::from(self.size.1)).contains(&row)
+        }
+    }
+    /// The haversine of the angle between two positions, which grows with their distance.
+    fn haversine(p: (f64, f64), q: (f64, f64)) -> f64 {
+        let half = |a: f64, b: f64| ((a - b).to_radians() / 2.0).sin().powi(2);
+        half(p.1, q.1) + p.1.to_radians().cos() * q.1.to_radians().cos() * half(p.0, q.0)
+    }
+
+    // Position of the north-west corner, pixel size in CRS units and clockwise rotation.
+    let files: Vec<File> = [
+        ((130, 90), 32632, (11.70, 48.08), 150.0, 0.0),
+        ((110, 120), 3035, (11.82, 48.10), 150.0, 20.0),
+        ((100, 100), 4326, (11.60, 48.03), 0.0018, 0.0),
+        ((90, 120), 32633, (11.75, 48.02), 200.0, -35.0),
+    ]
+    .into_iter()
+    .map(
+        |(size, epsg, (lon, lat), pixel, turn): (_, u16, _, f64, f64)| {
+            let crs = CrsTransformer::from_epsg_code(u32::from(epsg)).unwrap();
+            let (x, y) = crs.wgs84_to_source(lon, lat).unwrap();
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let affine = [x, pixel * cos, -pixel * sin, y, -pixel * sin, -pixel * cos];
+            File {
+                size,
+                epsg,
+                affine,
+                crs,
+            }
+        },
+    )
+    .collect();
+    let centers: Vec<_> = files
+        .iter()
+        .map(|f| f.lonlat(f64::from(f.size.0) / 2.0, f64::from(f.size.1) / 2.0))
+        .collect();
+    // Each file has values of its own, so a pixel taken from the wrong one shows.
+    let value = |i: usize, c: u32, r: u32| (100 * (i + 1)) as f32 + ((7 * c + 3 * r) % 50) as f32;
+
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, i: usize, keep: &dyn Fn(u32, u32) -> bool| {
+        let path = dir.path().join(format!("{name}_{i}.tif"));
+        let f = &files[i];
+        write_affine_f32(&path, f.size, f.epsg, f.affine, |c, r| {
+            if keep(c, r) {
+                value(i, c, r)
+            } else {
+                f32::NAN
+            }
+        });
+        path
+    };
+    let paths: Vec<PathBuf> = (0..files.len())
+        .map(|i| write("whole", i, &|_, _| true))
+        .collect();
+    for rule in [OverlapRule::First, OverlapRule::Cutline] {
+        let mut blanked = vec![0; files.len()];
+        let masked: Vec<PathBuf> = (0..files.len())
+            .map(|i| {
+                let owns = |c: u32, r: u32| {
+                    let p = files[i].lonlat(f64::from(c) + 0.5, f64::from(r) + 0.5);
+                    !files.iter().enumerate().any(|(j, other)| {
+                        let before = match rule {
+                            OverlapRule::First => j < i,
+                            _ => haversine(p, centers[j]) < haversine(p, centers[i]),
+                        };
+                        j != i && before && other.holds(p)
+                    })
+                };
+                let pixels = |c| (0..files[i].size.1).filter(move |&r| !owns(c, r)).count();
+                blanked[i] = (0..files[i].size.0).map(pixels).sum::<usize>();
+                write(&format!("{rule:?}"), i, &owns)
+            })
+            .collect();
+        assert!(
+            blanked.iter().filter(|&&n| n > 500).count() >= 3,
+            "the files hardly overlap: {blanked:?}"
+        );
+
+        for grid in GridKind::ALL {
+            for transfer in [TransferMode::AssignCenters, TransferMode::OVERLAY] {
+                let config = config(grid, area_matched_resolution(grid, 2e6), transfer);
+                let mut expected: BTreeMap<u64, (f64, f64, f64, f64)> = BTreeMap::new();
+                for (cell, a) in masked.iter().flat_map(|path| scan(path, &config)) {
+                    let e = expected.entry(cell).or_insert((0.0, 0.0, a.min, a.max));
+                    *e = (e.0 + a.count, e.1 + a.sum, e.2.min(a.min), e.3.max(a.max));
+                }
+                let mosaic = MosaicReader::open(&paths, None, None, rule).unwrap();
+                let cells = collect_cells(
+                    MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &config).unwrap(),
+                );
+                let what = format!("{grid} {rule:?} {transfer:?}");
+                assert!(expected.keys().eq(cells.keys()), "{what}");
+                for (cell, a) in cells {
+                    let (count, sum, min, max) = expected[&cell];
+                    assert!(
+                        (a.count - count).abs() < 1e-6 && (a.sum / sum - 1.0).abs() < 1e-9,
+                        "{what} {cell:x}: {} {} not {count} {sum}",
+                        a.count,
+                        a.sum
+                    );
+                    assert_eq!((a.min, a.max), (min, max), "{what} {cell:x}");
+                }
+            }
+        }
     }
 }
 
