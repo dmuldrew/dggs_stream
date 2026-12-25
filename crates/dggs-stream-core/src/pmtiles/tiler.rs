@@ -9,7 +9,6 @@ use rustc_hash::FxBuildHasher;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::aggregator::accumulator::ContinuousAccumulator;
 use crate::aggregator::categorical::CategoricalAccumulator;
@@ -17,12 +16,12 @@ use crate::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiCategoricalRecord, MultiContinuousRecord,
     MultiResolutionConfig, MultiScanHorizonStreamer, RecordStreamer,
 };
+use crate::pmtiles::export_tiles::{ExportTiles, PreparedCell};
 use crate::pmtiles::mvt::{
-    FeatureProperties, MercatorPoint, MvtFeature, PropertyFilter, PROP_CAT_CELL_HEX,
-    PROP_CAT_CELL_INDEX, PROP_CAT_COUNT, PROP_CAT_DISTINCT_CLASSES, PROP_CAT_ENTROPY,
-    PROP_CAT_MAJORITY, PROP_CAT_MAJORITY_FRACTION, PROP_CAT_RESOLUTION, PROP_CELL_HEX,
-    PROP_CELL_INDEX, PROP_COUNT, PROP_MAX, PROP_MEAN, PROP_MIN, PROP_RESOLUTION, PROP_STDDEV,
-    PROP_SUM,
+    FeatureProperties, MercatorPoint, PropertyFilter, PROP_CAT_CELL_HEX, PROP_CAT_CELL_INDEX,
+    PROP_CAT_COUNT, PROP_CAT_DISTINCT_CLASSES, PROP_CAT_ENTROPY, PROP_CAT_MAJORITY,
+    PROP_CAT_MAJORITY_FRACTION, PROP_CAT_RESOLUTION, PROP_CELL_HEX, PROP_CELL_INDEX, PROP_COUNT,
+    PROP_MAX, PROP_MEAN, PROP_MIN, PROP_RESOLUTION, PROP_STDDEV, PROP_SUM,
 };
 use crate::pmtiles::overview::Overview;
 use crate::pmtiles::pyramid::{zoom_band_extent, zoom_bands_for_grid_resolutions};
@@ -44,20 +43,13 @@ pub use crate::pmtiles::features::{
     ResolutionAccumulatorStats, TilePyramidAccumulator,
 };
 
-/// Intermediate prepared tile operation generated across Rayon worker threads
-struct PreparedTileOp {
-    tile_key: (u8, u32, u32),
-    feature: MvtFeature,
-    is_parent: bool,
-}
-
 /// Precomputed cell ready for thread-safe insertion into tile buckets
 struct PreparedHex<K: TileKind> {
     cell_u64: u64,
     resolution: u8,
     summary: K::Summary,
     accumulator: K::Acc,
-    ops: Vec<PreparedTileOp>,
+    tiles: PreparedCell,
 }
 
 /// Batch of records transferred from the background scanline producer thread
@@ -670,8 +662,21 @@ impl PmtilesTiler {
             .fold(0.0f64, f64::max);
         let safety_margin = 2.5 * max_cell_radius;
 
-        let mut accumulator =
-            TilePyramidAccumulator::new(safety_margin).with_filter(property_filter.clone());
+        // The coarsest resolution's low zooms hold its aggregated parents instead.
+        let served: Vec<Option<(u8, u8)>> = (0u8..)
+            .zip(&bands.bands)
+            .map(|(res, _)| {
+                let zooms = bands.served(res);
+                Some((*zooms.first()?, *zooms.last()?))
+            })
+            .collect();
+        let mut tiles = ExportTiles::new(
+            grid,
+            &served,
+            safety_margin,
+            Some(property_filter.clone()),
+            None,
+        );
 
         let mut total_cells = 0usize;
         // The requested-resolution cells: the data's extent, which sets the
@@ -679,9 +684,6 @@ impl PmtilesTiler {
         let mut data_bounds = Wgs84BoundsAccumulator::new();
 
         let mut stats = K::Stats::default();
-        // Cells whose per-zoom tile range exceeded the enumeration cap
-        // (polar-cap cells at fine zooms); surfaced in the archive metadata.
-        let capped_cells = AtomicUsize::new(0);
         let min_res_zooms: Vec<u8> = bands.zooms(min_res).collect();
         let mut coarse_res_list: Vec<u8> = min_res_zooms
             .iter()
@@ -742,53 +744,20 @@ impl PmtilesTiler {
 
                     let properties = kind.properties(cell_id, resolution, &accumulator, &summary);
 
-                    let zooms = bands.zooms(resolution);
-                    let mut ops = Vec::with_capacity(zooms.len());
-
-                    for zoom in zooms {
-                        let optimal_res = grid_res_for_zoom(grid, zoom);
-                        if optimal_res < resolution {
-                            // Coarse overview parents are aggregated across all
-                            // contributing children using bounded spill buffers.
-                            continue;
-                        }
-
-                        if for_each_cell_tile_mercator(
-                            center_merc,
-                            vertices_merc,
-                            zoom,
-                            |tx, ty| {
-                                let feature = MvtFeature::from_mercator(
-                                    cell_id,
-                                    vertices_merc,
-                                    zoom,
-                                    tx,
-                                    ty,
-                                    4096,
-                                    properties.clone(),
-                                );
-                                ops.push(PreparedTileOp {
-                                    tile_key: (zoom, tx, ty),
-                                    feature,
-                                    is_parent: false,
-                                });
-                            },
-                        ) == 0
-                        {
-                            capped_cells.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
+                    let tiles =
+                        tiles.prepare(cell_id, resolution, center_merc, vertices_merc, properties);
 
                     Some(PreparedHex {
                         cell_u64: cell_id,
                         resolution,
                         summary,
                         accumulator,
-                        ops,
+                        tiles,
                     })
                 })
                 .collect();
 
+            let mut prepared_cells = Vec::with_capacity(prepared_batch.len());
             for hex in prepared_batch {
                 K::record(&mut stats, hex.resolution, &hex.accumulator, &hex.summary);
 
@@ -798,14 +767,12 @@ impl PmtilesTiler {
 
                 data_bounds.record_cell_for(grid, hex.cell_u64);
 
-                for op in hex.ops {
-                    accumulator.add_op(op.tile_key, op.feature, op.is_parent);
-                }
-
+                prepared_cells.push(hex.tiles);
                 total_cells += 1;
             }
 
-            accumulator.evict_and_write_tiles(batch.lat_horizon, &mut writer)?;
+            tiles.add(prepared_cells, &writer)?;
+            tiles.evict(batch.lat_horizon, &mut writer)?;
         }
 
         match producer_channel.join_producer() {
@@ -827,9 +794,9 @@ impl PmtilesTiler {
                 kind.properties(id, res, acc, &s)
             },
         )?;
-        capped_cells.fetch_add(overview_capped, Ordering::Relaxed);
-
-        accumulator.flush_all(&mut writer)?;
+        // Cells whose per-zoom tile range exceeded the enumeration cap
+        // (polar-cap cells at fine zooms); surfaced in the archive metadata.
+        let skipped = overview_capped + tiles.finish(&mut writer)?;
 
         if total_cells == 0 {
             min_zoom = 0;
@@ -854,7 +821,6 @@ impl PmtilesTiler {
                 if let Some(b) = data_bbox {
                     extras.insert(crate::pmtiles::DATA_BOUNDS.to_string(), json!(b));
                 }
-                let skipped = capped_cells.load(Ordering::Relaxed);
                 if skipped > 0 {
                     extras.insert(
                         crate::pmtiles::CELLS_OVER_TILE_CAP.to_string(),

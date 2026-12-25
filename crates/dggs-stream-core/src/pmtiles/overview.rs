@@ -2,6 +2,7 @@
 //! tile grouping spill, so neither retains a whole dataset in memory. Overview
 //! zooms are disjoint from detail zooms and are written exactly once per tile.
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 use super::{
     mvt::{FeatureProperties, MercatorPoint, MvtLayer, PropertyFilter},
@@ -18,22 +19,31 @@ use crate::aggregator::multi_horizon::{
 use crate::grid::GridKind;
 
 // Each phase holds a bounded map plus merge readers and one accumulator/tile.
-const BUFFER_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
-struct BufferedMerge<A: SpillAccumulator> {
+pub(super) struct BufferedMerge<A: SpillAccumulator> {
     map: ShardedResolutionMap<A>,
     runs: SpillRuns<A>,
     budget: usize,
+    /// Where to spill, created with the first run.
+    directory: Option<PathBuf>,
 }
 
 impl<A: SpillAccumulator> BufferedMerge<A> {
     fn new(budget: usize) -> Self {
+        Self::new_in(budget, None)
+    }
+
+    /// Spill to `directory`, created when the first run is written (the system temp
+    /// directory when `None` or if it cannot be created).
+    pub(super) fn new_in(budget: usize, directory: Option<&Path>) -> Self {
         let mut map = ShardedResolutionMap::new();
         map.set_eviction_enabled(false);
         Self {
             map,
             runs: SpillRuns::new(usize::MAX, None),
             budget,
+            directory: directory.map(Path::to_owned),
         }
     }
 
@@ -42,19 +52,27 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
         self.spill_if_full()
     }
 
-    fn push_owned(&mut self, key: u64, value: A) -> io::Result<()> {
+    pub(super) fn push_owned(&mut self, key: u64, value: A) -> io::Result<()> {
         self.map.merge_owned_without_eviction(key, value);
         self.spill_if_full()
     }
 
     fn spill_if_full(&mut self) -> io::Result<()> {
         if self.map.estimated_bytes() >= self.budget {
+            if let Some(dir) = self.directory.take() {
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    self.runs = SpillRuns::new(usize::MAX, Some(&dir));
+                }
+            }
             self.runs.push_sorted(self.map.take_sorted())?;
         }
         Ok(())
     }
 
-    fn finish(mut self, mut consume: impl FnMut(u64, A) -> io::Result<()>) -> io::Result<()> {
+    pub(super) fn finish(
+        mut self,
+        mut consume: impl FnMut(u64, A) -> io::Result<()>,
+    ) -> io::Result<()> {
         if !self.runs.has_spilled() {
             for (key, acc) in self.map.take_sorted() {
                 consume(key, acc)?;
@@ -71,23 +89,45 @@ impl<A: SpillAccumulator> BufferedMerge<A> {
     }
 }
 
+/// The cells of one tile, in the order in which they were added.
 #[derive(Clone)]
-struct TileCells<A>(Vec<(u64, A)>);
+pub(super) struct TileCells<A> {
+    pub(super) cells: Vec<(u64, A)>,
+    /// Heap bytes of the values, kept up to date because the buffer asks for the size
+    /// around every insertion: counting them each time is quadratic for a crowded tile.
+    value_bytes: usize,
+}
+
+impl<A: SpillAccumulator> TileCells<A> {
+    pub(super) fn new(id: u64, value: A) -> Self {
+        Self {
+            value_bytes: value.heap_bytes(),
+            cells: vec![(id, value)],
+        }
+    }
+}
 
 impl<A: SpillAccumulator> AccumulatorMerge for TileCells<A> {
     fn merge(&mut self, other: &Self) {
-        self.0.extend(other.0.iter().cloned());
+        for (id, value) in &other.cells {
+            let value = value.clone();
+            self.value_bytes += value.heap_bytes();
+            self.cells.push((*id, value));
+        }
+    }
+    fn merge_owned(&mut self, mut other: Self) {
+        self.value_bytes += other.value_bytes;
+        self.cells.append(&mut other.cells);
     }
     fn heap_bytes(&self) -> usize {
-        self.0.capacity() * size_of::<(u64, A)>()
-            + self.0.iter().map(|(_, a)| a.heap_bytes()).sum::<usize>()
+        self.cells.capacity() * size_of::<(u64, A)>() + self.value_bytes
     }
 }
 
 impl<A: SpillAccumulator> SpillAccumulator for TileCells<A> {
     fn write_state(&self, out: &mut impl Write) -> io::Result<()> {
-        out.write_all(&(self.0.len() as u64).to_le_bytes())?;
-        for (id, acc) in &self.0 {
+        out.write_all(&(self.cells.len() as u64).to_le_bytes())?;
+        for (id, acc) in &self.cells {
             out.write_all(&id.to_le_bytes())?;
             acc.write_state(out)?;
         }
@@ -106,11 +146,14 @@ impl<A: SpillAccumulator> SpillAccumulator for TileCells<A> {
             ));
         }
         let mut cells = Vec::new();
+        let mut value_bytes = 0;
         for _ in 0..count {
             input.read_exact(&mut bytes)?;
-            cells.push((u64::from_le_bytes(bytes), A::read_state(input, limit)?));
+            let value = A::read_state(input, limit)?;
+            value_bytes += value.heap_bytes();
+            cells.push((u64::from_le_bytes(bytes), value));
         }
-        Ok(Self(cells))
+        Ok(Self { cells, value_bytes })
     }
 }
 
@@ -216,7 +259,7 @@ impl<A: SpillAccumulator> Overview<A> {
                             .expect("overview accumulator already moved")
                             .clone()
                     };
-                    tiles.push_owned(zxy_to_tile_id(z, x, y), TileCells(vec![(id, cell_acc)]))?;
+                    tiles.push_owned(zxy_to_tile_id(z, x, y), TileCells::new(id, cell_acc))?;
                 }
                 Ok(())
             })?;
@@ -226,7 +269,7 @@ impl<A: SpillAccumulator> Overview<A> {
         tiles.finish(|tile_id, cells| {
             let (z, x, y) = tile_id_to_zxy(tile_id);
             let mut layer = MvtLayer::with_filter(crate::pmtiles::CELL_LAYER_ID, filter.clone());
-            for (id, acc) in cells.0 {
+            for (id, acc) in cells.cells {
                 let (vertices, len) =
                     cell_boundary_mercator_for(grid, id).expect("validated parent");
                 let cell_res = grid.resolution(id).expect("validated parent");
@@ -278,6 +321,33 @@ mod tests {
     }
 
     #[test]
+    fn tile_cells_keep_their_size_up_to_date() {
+        use crate::pmtiles::mvt::MvtValue;
+        let row = |i: u64| {
+            let name = MvtValue::String("x".repeat(i as usize));
+            FeatureProperties::Generic(vec![("name".to_string().into(), name)])
+        };
+        let counted = |tile: &TileCells<FeatureProperties>| {
+            let values: usize = tile.cells.iter().map(|(_, v)| v.heap_bytes()).sum();
+            tile.cells.capacity() * size_of::<(u64, FeatureProperties)>() + values
+        };
+        let mut tile = TileCells::new(0, row(0));
+        for i in 1..20 {
+            tile.merge(&TileCells::new(i, row(i)));
+            assert_eq!(tile.heap_bytes(), counted(&tile));
+        }
+        for i in 20..30 {
+            tile.merge_owned(TileCells::new(i, row(i)));
+            assert_eq!(tile.heap_bytes(), counted(&tile));
+        }
+        let mut bytes = Vec::new();
+        tile.write_state(&mut bytes).unwrap();
+        let back = TileCells::read_state(&mut &bytes[..], usize::MAX).unwrap();
+        assert_eq!(back.cells.len(), 30);
+        assert_eq!(back.heap_bytes(), counted(&back));
+    }
+
+    #[test]
     fn tile_spills_preserve_ids_and_categorical_histograms() {
         use crate::aggregator::categorical::CategoricalAccumulator;
         let mut buffer = BufferedMerge::new(2048);
@@ -285,15 +355,15 @@ mod tests {
             let mut acc = CategoricalAccumulator::new();
             acc.update_weighted((id % 3) as i64, 2.5);
             acc.update_weighted(99, 1.0);
-            buffer.push(id % 4, &TileCells(vec![(id, acc)])).unwrap();
+            buffer.push(id % 4, &TileCells::new(id, acc)).unwrap();
             assert!(buffer.map.estimated_bytes() < 2048);
         }
         assert!(buffer.runs.runs_written > 1);
         let mut seen = std::collections::HashSet::new();
         buffer
             .finish(|tile, cells| {
-                assert_eq!(cells.0.len(), 50);
-                for (id, acc) in cells.0 {
+                assert_eq!(cells.cells.len(), 50);
+                for (id, acc) in cells.cells {
                     assert_eq!(id % 4, tile);
                     assert!(seen.insert(id));
                     assert_eq!(acc.total_count, 3.5);

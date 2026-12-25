@@ -28,6 +28,11 @@ pub fn get_shard(cell_u64: u64) -> usize {
 /// Trait defining an accumulator that can be merged into another
 pub trait AccumulatorMerge: Clone + Send + Sync + 'static {
     fn merge(&mut self, other: &Self);
+    /// [`Self::merge`] of a value that is no longer needed, for implementations that can
+    /// move its parts instead of cloning them.
+    fn merge_owned(&mut self, other: Self) {
+        self.merge(&other);
+    }
     /// Owned dynamic state used by the aggregation budget. Inline-only custom
     /// accumulators can use the default; heap-owning implementations must override.
     fn heap_bytes(&self) -> usize {
@@ -384,7 +389,7 @@ impl<A: super::spill::SpillAccumulator> ShardedResolutionMap<A> {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
                 self.dynamic_bytes -= existing.heap_bytes();
-                existing.merge(&acc);
+                existing.merge_owned(acc);
                 self.dynamic_bytes += existing.heap_bytes();
                 existing.memory_bytes()
             }

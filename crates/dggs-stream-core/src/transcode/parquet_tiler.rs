@@ -13,7 +13,8 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::grid::GridKind;
-use crate::pmtiles::features::{indexed_metadata, PmtilesExportSummary, TilePyramidAccumulator};
+use crate::pmtiles::export_tiles::ExportTiles;
+use crate::pmtiles::features::{indexed_metadata, PmtilesExportSummary};
 use crate::pmtiles::mvt::{MercatorPoint, MvtValue};
 use crate::pmtiles::pyramid::{
     cell_boundary_mercator_for, max_cell_radius_deg, zoom_band_extent,
@@ -359,7 +360,7 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
 
     let mut writer = PmtilesWriter::new(min_zoom, max_zoom, global_bbox, String::new())?;
 
-    let mut accumulator = TilePyramidAccumulator::new(safety_margin);
+    let mut tiles = ExportTiles::new(grid, &zoom_bands, safety_margin, None, None);
 
     let mut total_features = rows_without_cells;
     let mut valid_features = 0usize;
@@ -401,11 +402,6 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
             let center_merc = MercatorPoint::from_lat_lng(c_lat, c_lon);
             let vertices_merc = &v_merc[..v_count];
 
-            // Present in the prescan, so the band exists.
-            let Some(zooms) = zoom_bands[usize::from(res_u8)] else {
-                continue;
-            };
-
             let mut properties = Vec::with_capacity(columns.properties.len() + 3);
             for (column, field) in columns.properties.iter().zip(row_fields) {
                 if let Some(value) = column.value(field) {
@@ -428,22 +424,22 @@ pub fn process_parquet_to_pmtiles_for<P1: AsRef<Path>, P2: AsRef<Path>>(
                 properties.push((Cow::Borrowed("resolution"), MvtValue::UInt(res_u8 as u64)));
             }
 
-            accumulator.add_cell_mercator_zooms(
+            tiles.add_cell(
                 cell_id,
+                res_u8,
                 center_merc,
                 vertices_merc,
-                zooms,
                 properties,
-            );
+                &writer,
+            )?;
         }
 
         // Streaming Horizon Eviction: Evict and compress all tiles completed prior to the remaining horizon
         let lat_horizon = future_horizons[k];
-        accumulator.evict_and_write_tiles(lat_horizon, &mut writer)?;
+        tiles.evict(lat_horizon, &mut writer)?;
     }
 
-    let capped_cells = accumulator.capped_cells;
-    accumulator.flush_all(&mut writer)?;
+    let capped_cells = tiles.finish(&mut writer)?;
     let mut metadata = indexed_metadata(
         grid,
         min_zoom,

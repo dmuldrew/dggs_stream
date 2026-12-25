@@ -7,7 +7,9 @@ use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::aggregator::accumulator::ContinuousAccumulator;
-use crate::pmtiles::mvt::{MercatorPoint, MvtFeature, MvtLayer, MvtValue, PropertyFilter};
+use crate::pmtiles::mvt::{
+    FeatureProperties, MercatorPoint, MvtFeature, MvtLayer, MvtValue, PropertyFilter,
+};
 use crate::pmtiles::pyramid::{for_each_cell_tile_mercator, tile_xy_to_bbox};
 use crate::pmtiles::writer::PmtilesWriter;
 
@@ -251,7 +253,36 @@ pub struct TilePyramidAccumulator {
     /// Features skipped because their per-zoom tile range exceeded
     /// [`crate::pmtiles::pyramid::MAX_TILE_OPS_PER_CELL_ZOOM`].
     pub capped_cells: usize,
+    /// Estimated heap bytes of the features added and not yet evicted.
+    feature_bytes: usize,
 }
+
+/// A feature's share of its tile's memory, allowing for the spare capacity of the list.
+/// Counts the lengths of strings, not capacities, which cloning changes, so that evicting
+/// a feature takes off exactly what adding it put on.
+fn feature_bytes(properties: &FeatureProperties) -> usize {
+    let heap = match properties {
+        FeatureProperties::Generic(properties) => properties
+            .iter()
+            .map(|(key, value)| {
+                let text = match value {
+                    MvtValue::String(s) => s.len(),
+                    _ => 0,
+                };
+                let key = match key {
+                    Cow::Owned(key) => key.len(),
+                    Cow::Borrowed(_) => 0,
+                };
+                size_of::<(Cow<'static, str>, MvtValue)>() + key + text
+            })
+            .sum(),
+        _ => 0,
+    };
+    size_of::<MvtFeature>() * 3 / 2 + heap
+}
+
+/// Map and queue entries, the layer's name and set of IDs.
+const OPEN_TILE_OVERHEAD: usize = 512;
 
 impl TilePyramidAccumulator {
     /// Create a new tile pyramid accumulator with a safety margin (in degrees)
@@ -268,6 +299,7 @@ impl TilePyramidAccumulator {
             layer_name: layer_name.into(),
             property_filter: None,
             capped_cells: 0,
+            feature_bytes: 0,
         }
     }
 
@@ -303,6 +335,7 @@ impl TilePyramidAccumulator {
     /// Add an MVT feature operation directly into a target tile layer, merging if parent
     #[inline]
     pub fn add_op(&mut self, tile_key: (u8, u32, u32), feature: MvtFeature, is_parent: bool) {
+        self.feature_bytes += feature_bytes(&feature.properties);
         let layer = self.get_or_create_layer(tile_key);
         if is_parent {
             layer.add_or_merge_feature(feature);
@@ -320,6 +353,9 @@ impl TilePyramidAccumulator {
         zoom: u8,
         properties: Vec<(Cow<'static, str>, MvtValue)>,
     ) {
+        let properties = FeatureProperties::from(properties);
+        let bytes = feature_bytes(&properties);
+        let mut tiles = 0;
         // Delay one tile so the final insertion can take ownership of properties.
         // This keeps the common single-tile path allocation- and clone-free.
         let mut last_tile = None;
@@ -334,10 +370,12 @@ impl TilePyramidAccumulator {
                     properties.clone(),
                 );
             }
+            tiles += 1;
         }) == 0
         {
             self.capped_cells += 1;
         }
+        self.feature_bytes += tiles * bytes;
         if let Some((tx, ty)) = last_tile {
             self.get_or_create_layer((zoom, tx, ty)).add_cell_mercator(
                 cell_u64,
@@ -393,6 +431,12 @@ impl TilePyramidAccumulator {
             if top.safe_evict_lat > lat_horizon {
                 let entry = self.tile_eviction_queue.pop().unwrap();
                 if let Some(layer) = self.tile_buckets.remove(&entry.tile_key) {
+                    let bytes: usize = layer
+                        .features
+                        .iter()
+                        .map(|f| feature_bytes(&f.properties))
+                        .sum();
+                    self.feature_bytes = self.feature_bytes.saturating_sub(bytes);
                     ready_tiles.push((entry.tile_key, layer));
                 }
             } else {
@@ -443,6 +487,11 @@ impl TilePyramidAccumulator {
         }
 
         Ok(count)
+    }
+
+    /// Estimated memory of the open tiles.
+    pub(crate) fn open_bytes(&self) -> usize {
+        self.feature_bytes + self.tile_buckets.len() * OPEN_TILE_OVERHEAD
     }
 
     /// Returns the number of currently active tiles buffered in memory

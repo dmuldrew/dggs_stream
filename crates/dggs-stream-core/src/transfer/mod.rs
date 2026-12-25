@@ -195,7 +195,7 @@ impl TransferMode {
         config: &MultiResolutionConfig,
         categorical: bool,
     ) -> Self {
-        self.resolve_for_mosaic_with(mosaic, config, categorical, true)
+        self.resolve_for_mosaic_with(mosaic, config, categorical, true, 1, false)
     }
 
     /// Resolve `Self::Auto` for a continuous `ground_area` scan (`Interpolate` is
@@ -233,7 +233,7 @@ impl TransferMode {
         if config.should_compact_children() {
             return Self::AssignCenters;
         }
-        let resolved = self.resolve_for_mosaic_with(mosaic, config, categorical, false);
+        let resolved = self.resolve_for_mosaic_with(mosaic, config, categorical, false, 1, true);
         if matches!(resolved, Self::Overlay { .. })
             && config.valid_coverage_threshold.is_none()
             && ground_area_needs_center_fallback(mosaic, config)
@@ -251,7 +251,8 @@ impl TransferMode {
         mosaic: &MosaicReader,
         config: &MultiResolutionConfig,
     ) -> Self {
-        self.resolve_for_mosaic_with(mosaic, config, false, false)
+        // The number of bands matters only for whether there is more than one.
+        self.resolve_for_mosaic_with(mosaic, config, false, false, 2, false)
     }
 
     fn resolve_for_mosaic_with(
@@ -260,10 +261,30 @@ impl TransferMode {
         config: &MultiResolutionConfig,
         categorical: bool,
         allow_interpolate: bool,
+        band_count: usize,
+        ground_area: bool,
     ) -> Self {
         if !self.is_auto() {
             return *self;
         }
+        let mode = Self::choose_for_mosaic(mosaic, config, categorical, allow_interpolate);
+        // Options that need overlap areas have no other mode to fall back to.
+        if mode.is_assign_centers()
+            || needs_overlap_areas(config)
+            || stream::cell_lists_fit(mosaic, config, mode, band_count, ground_area)
+        {
+            mode
+        } else {
+            Self::AssignCenters
+        }
+    }
+
+    fn choose_for_mosaic(
+        mosaic: &MosaicReader,
+        config: &MultiResolutionConfig,
+        categorical: bool,
+        allow_interpolate: bool,
+    ) -> Self {
         if config.spectral_formula.is_some()
             || config.strict_transforms
             || (config.should_compact_children()
@@ -276,12 +297,7 @@ impl TransferMode {
         if categorical && categorical_needs_exact_i64(mosaic, config) {
             return Self::AssignCenters;
         }
-        if config.valid_coverage_threshold.is_some()
-            || config
-                .histogram
-                .as_ref()
-                .is_some_and(|h| h.weight == HistogramWeight::Area)
-        {
+        if needs_overlap_areas(config) {
             return Self::OVERLAY;
         }
         if config
@@ -435,6 +451,15 @@ pub fn resolve_auto_transfer(
     } else {
         TransferMode::OVERLAY
     }
+}
+
+/// Whether options of `config` work only with `Overlay`.
+fn needs_overlap_areas(config: &MultiResolutionConfig) -> bool {
+    config.valid_coverage_threshold.is_some()
+        || config
+            .histogram
+            .as_ref()
+            .is_some_and(|h| h.weight == HistogramWeight::Area)
 }
 
 /// Whether `ground_area` overlay would hit a coarse resolution (> 500 km) or an

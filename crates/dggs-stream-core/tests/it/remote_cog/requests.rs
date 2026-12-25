@@ -60,6 +60,8 @@ fn s3_keys_are_literal_and_schemes_ignore_case() {
         ("dir/a b.tif", "dir/a%20b.tif"),
         ("a%20b.tif", "a%2520b.tif"),
         ("a+b.tif", "a%2Bb.tif"),
+        ("east,west.tif", "east,west.tif"),
+        ("a.tif ", "a.tif%20"),
         ("\u{e9}.tif", "%C3%A9.tif"),
         ("year=2024/a-b_c~d.tif", "year=2024/a-b_c~d.tif"),
     ] {

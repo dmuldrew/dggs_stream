@@ -163,13 +163,14 @@ pub(crate) fn encode_key(key: &str) -> String {
 
 /// Normalize input URL, resolving `s3://bucket/key` into an HTTPS URL with region and endpoint support
 pub fn normalize_url(raw_url: &str) -> Result<String> {
-    let trimmed = raw_url.trim();
+    let trimmed = raw_url.trim_start();
     // Schemes are case-insensitive.
     let (scheme, after_scheme) = trimmed
         .split_once("://")
         .map_or((String::new(), trimmed), |(scheme, rest)| {
             (scheme.to_ascii_lowercase(), rest)
         });
+    // An S3 key may end in a space.
     if scheme == "s3" {
         let mut parts = after_scheme.splitn(2, '/');
         let bucket = parts.next().unwrap_or("");
@@ -224,7 +225,7 @@ pub fn normalize_url(raw_url: &str) -> Result<String> {
             }
         }
     } else if scheme == "http" || scheme == "https" {
-        let url = format!("{scheme}://{after_scheme}");
+        let url = format!("{scheme}://{}", after_scheme.trim_end());
         Url::parse(&url).map_err(|e| {
             DggsStreamError::InvalidParameter(format!("Invalid remote URL '{}': {}", raw_url, e))
         })?;

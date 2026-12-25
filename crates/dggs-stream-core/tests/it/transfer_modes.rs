@@ -73,6 +73,57 @@ fn matched(grid: GridKind, offset: i32) -> u8 {
 }
 
 #[test]
+fn auto_assigns_centers_where_a_block_would_hold_too_many_cells() {
+    let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
+        .origin(ORIGIN.0, ORIGIN.1)
+        .pixel_size(PIXEL)
+        .create_f32_tempfile(|c, r| ((3 * c + r) % 23) as f32);
+    let paths = [path.clone()];
+    let bilinear = TransferMode::Interpolate(Interpolation::Bilinear);
+    let (overlay, centers) = (TransferMode::OVERLAY, TransferMode::AssignCenters);
+    // A pixel measures about 9800 m2. An interpolated block can be one pixel, an overlay block
+    // is a row of 60: too many cells for neither, for the row only, and for both.
+    for (grid, res, continuous, other) in [
+        (GridKind::H3, 15, bilinear, overlay),
+        (GridKind::S2, 20, bilinear, overlay),
+        (GridKind::S2, 26, bilinear, centers),
+        (GridKind::S2, 30, centers, centers),
+        (GridKind::A5, 26, bilinear, centers),
+        (GridKind::A5, 30, centers, centers),
+        (GridKind::Healpix, 19, bilinear, overlay),
+        (GridKind::Healpix, 25, bilinear, centers),
+        (GridKind::Healpix, 29, centers, centers),
+    ] {
+        let mosaic = MosaicReader::open(&paths, None, None, OverlapRule::default()).unwrap();
+        let cfg = config(grid, res, TransferMode::Auto);
+        let auto = TransferMode::Auto;
+        let resolved = [
+            auto.resolve_for_mosaic(&mosaic, &cfg, false),
+            auto.resolve_for_mosaic(&mosaic, &cfg, true),
+            auto.resolve_for_multiband(&mosaic, &cfg),
+            auto.resolve_for_ground_area(&mosaic, &cfg),
+        ];
+        assert_eq!(resolved, [continuous, other, other, other], "{grid} {res}");
+        // Only overlay can apply a coverage threshold.
+        let mut covered = cfg.clone();
+        covered.valid_coverage_threshold = Some(0.5);
+        let covered = auto.resolve_for_mosaic(&mosaic, &covered, false);
+        assert_eq!(covered, overlay, "{grid} {res}");
+
+        if continuous == centers {
+            let cells = scan(&path, &cfg);
+            assert_eq!(cells.len(), (W * H) as usize, "{grid} {res}");
+            // The mode that `auto` avoids is refused.
+            let reader = GeoTiffStreamReader::open(&path).unwrap();
+            let error = MultiScanHorizonStreamer::new(reader, &config(grid, res, bilinear))
+                .and_then(|mut s| s.drain_completed_into(1, |_, _| {}))
+                .unwrap_err();
+            assert!(error.to_string().contains("coarser resolution"), "{error}");
+        }
+    }
+}
+
+#[test]
 fn parallel_overlay_matches_serial_on_all_grids() {
     let (_tmp, path) = TestGeoTiffBuilder::new(W, H)
         .origin(ORIGIN.0, ORIGIN.1)
