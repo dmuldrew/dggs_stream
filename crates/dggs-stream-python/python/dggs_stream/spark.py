@@ -66,6 +66,7 @@ path: a shared file system or an `http(s)://` / `s3://` URL.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 import pyarrow as pa
@@ -810,6 +811,11 @@ def plain_windowed_points(
     )
 
 
+# The `merge_shard` under which `stream_points_to_cells` saves its `merge_shards` and
+# `window_ms`, to compare them when a query restarts from a checkpoint.
+_LAYOUT_SHARD = -1
+
+
 def points_to_partials(
     df,
     resolutions: Union[int, str, Sequence[int]],
@@ -829,6 +835,7 @@ def points_to_partials(
     window_ms: int = 60_000,
     merge_shards: int = 32,
     emit_progress: bool = False,
+    _layout_row: bool = False,
 ):
     """Stage 1 via `mapInArrow`: aggregate each micro-batch slice into sharded `partial_state` rows.
 
@@ -964,13 +971,15 @@ def points_to_partials(
                     schema=arrow_out,
                 )
 
-        if emit_progress and max_seen_us > max_emitted_us:
-            max_win = int((ts_ms.max() // win_ms) * win_ms)
+        # `stream_points_to_cells` gets its row from every partition, at the latest timestamp:
+        # if Spark drops the row as late, it drops all others of the partition too.
+        if _layout_row or (emit_progress and max_seen_us > max_emitted_us):
+            max_win = 0 if _layout_row else int((ts_ms.max() // win_ms) * win_ms)
             yield pa.RecordBatch.from_arrays(
                 [
                     pa.array([max_win], type=pa.int64()),
                     pa.array([max_seen_us], type=arrow_out.field("event_time").type),
-                    pa.array([0], type=pa.int32()),
+                    pa.array([_LAYOUT_SHARD if _layout_row else 0], type=pa.int32()),
                     pa.nulls(1, type=pa.int16()),
                     pa.nulls(1, type=pa.int64()),
                     pa.nulls(1, type=pa.binary()),
@@ -1120,6 +1129,19 @@ def _saved_partials(blobs: Sequence[Any], index_col: str, schema: "pa.Schema") -
     return tables
 
 
+def _check_layout(saved: bytes, layout: Dict[str, int]) -> None:
+    """Refuse to continue a checkpoint written with other `merge_shards` or `window_ms`."""
+    before = json.loads(saved)
+    changed = [name for name in layout if before[name] != layout[name]]
+    if changed:
+        was, now = (", ".join(f"{name}={values[name]}" for name in changed) for values in (before, layout))
+        raise ValueError(
+            f"this query's checkpoint was written with {was}, not {now}: cells of its open windows "
+            "would be split into partial rows. Restart with the earlier setting, or use a new "
+            "checkpoint location"
+        )
+
+
 def stream_points_to_cells(
     df,
     resolutions: Union[int, str, Sequence[int]],
@@ -1157,6 +1179,11 @@ def stream_points_to_cells(
     3.5's `applyInPandasWithState` reads a micro-batch's row offsets as floats once a key
     has more than one row in it, and fails. The other point functions work on Spark 3.5.
     Call `dggs_stream.spark.configure_streaming(spark)` for RocksDB-backed state.
+
+    Keep `merge_shards` and `window_ms` when a query restarts from its checkpoint: open
+    windows are saved per window start and shard, so another value would return some cells
+    in two partial rows. The query fails with a `ValueError` if they changed, and can then
+    be restarted with the earlier values.
     """
     _require_pyspark_sql()
     _require_stateful_streaming()
@@ -1189,6 +1216,7 @@ def stream_points_to_cells(
         window_ms=window_ms,
         merge_shards=merge_shards,
         emit_progress=True,
+        _layout_row=True,
     )
 
     categorical = kind == "categorical"
@@ -1230,6 +1258,8 @@ def stream_points_to_cells(
         ]
     )
 
+    layout = {"merge_shards": int(merge_shards), "window_ms": win_ms}
+
     def _saved(state) -> List[pa.Table]:
         saved = state.get[0] if state.exists else []
         return _saved_partials(list(saved) if state_is_list or not state.exists else [saved], index_col, compact_schema)
@@ -1240,6 +1270,18 @@ def stream_points_to_cells(
         import pyarrow.ipc as ipc
 
         w_start = int(key[0])
+        if int(key[1]) == _LAYOUT_SHARD:
+            # Every batch with points reaches this key, so a changed layout fails the first
+            # batch after the restart, before anything of it is committed.
+            for _ in pdfs:
+                pass
+            if state.exists:
+                saved = state.get[0]
+                _check_layout(bytes(saved[0] if state_is_list else saved), layout)
+            else:
+                blob = json.dumps(layout).encode()
+                state.update(([blob] if state_is_list else blob,))
+            return
         if state.hasTimedOut:
             saved = _saved(state)
             if state.exists:

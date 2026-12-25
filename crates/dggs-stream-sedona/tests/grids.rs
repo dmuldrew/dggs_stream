@@ -787,6 +787,30 @@ async fn nodata_policy_and_decimals_on_every_grid() {
             .unwrap();
         assert_eq!(pushdown, vec![TableProviderFilterPushDown::Unsupported]);
 
+        // A cell without a mean passes no filter on it, unless it shows a NoData value.
+        let valued = OutputPolicy {
+            nodata_value: Some(-1.25),
+            ..emit_policy
+        };
+        let means = || want.values().filter(|v| v.0 > 0.0).map(|v| v.1 / v.0);
+        let mid = means().sum::<f64>() / means().count() as f64;
+        let above = means().filter(|&m| m >= mid).count();
+        let below = means().filter(|&m| m <= mid).count();
+        for (policy, filter, expected) in [
+            (emit_policy, format!("mean >= {mid}"), above),
+            (emit_policy, format!("mean <= {mid}"), below),
+            (emit_policy, format!("mean <= {mid} AND mean IS NULL"), 0),
+            (valued, format!("mean >= {mid}"), above),
+            (valued, format!("mean <= {mid}"), below + empty),
+        ] {
+            let kept = query(policy, format!("SELECT 1 FROM cells WHERE {filter}")).await;
+            assert_eq!(rows(&kept), expected, "{grid}: {filter}");
+        }
+        let pushdown = table(emit_policy)
+            .supports_filters_pushdown(&[&col("mean").gt_eq(lit(mid))])
+            .unwrap();
+        assert_eq!(pushdown, vec![TableProviderFilterPushDown::Unsupported]);
+
         // A NoData value and decimals.
         let filled = query(
             OutputPolicy {
@@ -887,6 +911,16 @@ async fn nodata_policy_and_decimals_on_every_grid() {
             ctx.register_table("classes", Arc::new(RasterTable::categorical(provider)))
                 .unwrap();
             let out = collect(&ctx, "SELECT majority_class, total_count FROM classes").await;
+            let filtered = collect(
+                &ctx,
+                "SELECT total_count FROM classes WHERE majority_fraction >= 0.01",
+            )
+            .await;
+            assert!(rows(&filtered) > 0, "{grid}");
+            for b in &filtered {
+                let totals = b.column(0).as_primitive::<Float64Type>();
+                assert!(totals.values().iter().all(|&t| t > 0.0), "{grid}");
+            }
             let field = out[0]
                 .schema()
                 .field_with_name("majority_class")

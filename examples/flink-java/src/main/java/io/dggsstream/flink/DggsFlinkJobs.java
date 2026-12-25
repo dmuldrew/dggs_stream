@@ -43,7 +43,9 @@ public final class DggsFlinkJobs {
     /**
      * Level 1: per-window cell count and mean speed via an in-JVM scalar UDF. Pings without
      * a speed are left out, as in {@code pyflink_cells.plain_sql}, so {@code points} counts
-     * the observations {@code mean_speed} averages.
+     * the observations {@code mean_speed} averages. A missing speed is NULL in a SQL table
+     * and NaN in a {@link Ping}; neither passes the bound on {@code ABS(speed)}, nor does an
+     * infinite speed, which the native operators leave out as well.
      */
     public static Table plainSql(StreamTableEnvironment tEnv, int resolution) {
         return plainSql(tEnv, "pings", resolution);
@@ -62,7 +64,7 @@ public final class DggsFlinkJobs {
                 "SELECT window_start, cell, COUNT(*) AS points, AVG(speed) AS mean_speed "
                         + "FROM TABLE(TUMBLE(TABLE " + celledView + ", "
                         + "DESCRIPTOR(rowtime), INTERVAL '1' MINUTE)) "
-                        + "WHERE cell IS NOT NULL AND speed IS NOT NULL "
+                        + "WHERE cell IS NOT NULL AND ABS(speed) <= 1.7976931348623157E308 "
                         + "GROUP BY window_start, window_end, cell");
     }
 
