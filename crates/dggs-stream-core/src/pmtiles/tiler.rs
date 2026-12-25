@@ -17,6 +17,7 @@ use crate::aggregator::multi_horizon::{
     MultiCategoricalHorizonStreamer, MultiCategoricalRecord, MultiContinuousRecord,
     MultiResolutionConfig, MultiScanHorizonStreamer, RecordStreamer,
 };
+use crate::pmtiles::gap_tiles::{BaseTiles, GapTiles};
 use crate::pmtiles::mvt::{
     FeatureProperties, MercatorPoint, MvtFeature, PropertyFilter, PROP_CAT_CELL_HEX,
     PROP_CAT_CELL_INDEX, PROP_CAT_COUNT, PROP_CAT_DISTINCT_CLASSES, PROP_CAT_ENTROPY,
@@ -58,6 +59,8 @@ struct PreparedHex<K: TileKind> {
     summary: K::Summary,
     accumulator: K::Acc,
     ops: Vec<PreparedTileOp>,
+    /// Where the cell is stored for the zooms between its resolution and the next finer one.
+    gap: (BaseTiles, FeatureProperties),
 }
 
 /// Batch of records transferred from the background scanline producer thread
@@ -692,6 +695,9 @@ impl PmtilesTiler {
         coarse_res_list.dedup();
         let mut coarse_parents = Overview::<K::Acc>::new(grid, &coarse_res_list);
 
+        // Zooms between two resolutions: their tiles are built once the scan is done.
+        let mut gap_tiles = GapTiles::new(grid, &bands.bands, None);
+
         let mut writer = PmtilesWriter::new(
             min_zoom,
             max_zoom,
@@ -742,10 +748,10 @@ impl PmtilesTiler {
 
                     let properties = kind.properties(cell_id, resolution, &accumulator, &summary);
 
-                    let zooms = bands.zooms(resolution);
-                    let mut ops = Vec::with_capacity(zooms.len());
+                    let mut ops = Vec::new();
 
-                    for zoom in zooms {
+                    let own_zooms = gap_tiles.own_zooms(resolution);
+                    for zoom in own_zooms.into_iter().flat_map(|(lo, hi)| lo..=hi) {
                         let optimal_res = grid_res_for_zoom(grid, zoom);
                         if optimal_res < resolution {
                             // Coarse overview parents are aggregated across all
@@ -779,12 +785,16 @@ impl PmtilesTiler {
                         }
                     }
 
+                    let base_tiles = gap_tiles.base_tiles(resolution, center_merc, vertices_merc);
+                    capped_cells.fetch_add(base_tiles.capped, Ordering::Relaxed);
+
                     Some(PreparedHex {
                         cell_u64: cell_id,
                         resolution,
                         summary,
                         accumulator,
                         ops,
+                        gap: (base_tiles, properties),
                     })
                 })
                 .collect();
@@ -801,6 +811,9 @@ impl PmtilesTiler {
                 for op in hex.ops {
                     accumulator.add_op(op.tile_key, op.feature, op.is_parent);
                 }
+
+                let (base_tiles, properties) = hex.gap;
+                gap_tiles.push(hex.cell_u64, base_tiles, properties)?;
 
                 total_cells += 1;
             }
@@ -830,6 +843,7 @@ impl PmtilesTiler {
         capped_cells.fetch_add(overview_capped, Ordering::Relaxed);
 
         accumulator.flush_all(&mut writer)?;
+        gap_tiles.write(Some(&property_filter), &mut writer)?;
 
         if total_cells == 0 {
             min_zoom = 0;

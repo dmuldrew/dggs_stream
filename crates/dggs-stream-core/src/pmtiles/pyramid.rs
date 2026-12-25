@@ -93,6 +93,110 @@ pub fn cell_tile_range_mercator(
 /// returned.
 pub const MAX_TILE_OPS_PER_CELL_ZOOM: u64 = 65_536;
 
+/// The tiles of one zoom that a cell touches (see [`cell_tile_span`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TileSpan {
+    /// First column, and how many columns follow it eastwards (wrapping at the antimeridian).
+    x: u32,
+    columns: u32,
+    min_y: u32,
+    max_y: u32,
+    z: u8,
+}
+
+impl TileSpan {
+    fn count(&self) -> u64 {
+        u64::from(self.columns) * u64::from(self.max_y - self.min_y + 1)
+    }
+
+    /// `x` wrapped to the columns of this zoom.
+    fn wrap(&self, x: u32) -> u32 {
+        x & ((1u32 << self.z) - 1)
+    }
+
+    pub(crate) fn contains(&self, tx: u32, ty: u32) -> bool {
+        (self.min_y..=self.max_y).contains(&ty) && self.wrap(tx.wrapping_sub(self.x)) < self.columns
+    }
+
+    #[inline]
+    pub(crate) fn for_each(&self, mut f: impl FnMut(u32, u32)) {
+        for column in 0..self.columns {
+            let tx = self.wrap(self.x + column);
+            for ty in self.min_y..=self.max_y {
+                f(tx, ty);
+            }
+        }
+    }
+}
+
+/// The tiles at zoom `z` intersected by a cell, or `None` when there are more than
+/// [`MAX_TILE_OPS_PER_CELL_ZOOM`] (polar-cap cells at fine zooms). Properly wraps across the
+/// antimeridian (`tx = 2^z - 1` to `tx = 0`) without covering the columns in between.
+#[inline]
+pub(crate) fn cell_tile_span(
+    center: MercatorPoint,
+    vertices: &[MercatorPoint],
+    z: u8,
+) -> Option<TileSpan> {
+    let (min_tx, max_tx, min_ty, max_ty) = cell_tile_range_mercator(center, vertices, z);
+    let mut span = TileSpan {
+        x: min_tx,
+        columns: max_tx - min_tx + 1,
+        min_y: min_ty,
+        max_y: max_ty,
+        z,
+    };
+    if min_tx != max_tx {
+        if let Some((x, columns)) = wrapped_columns(center, vertices, z) {
+            (span.x, span.columns) = (x, columns);
+        }
+    }
+    (span.count() <= MAX_TILE_OPS_PER_CELL_ZOOM).then_some(span)
+}
+
+/// First column and number of columns of a cell that crosses the antimeridian; `None` for a
+/// cell that does not, or that surrounds a pole.
+fn wrapped_columns(center: MercatorPoint, vertices: &[MercatorPoint], z: u8) -> Option<(u32, u32)> {
+    let mut min_raw_x = center.x;
+    let mut max_raw_x = center.x;
+    for &v in vertices {
+        min_raw_x = min_raw_x.min(v.x);
+        max_raw_x = max_raw_x.max(v.x);
+    }
+    if vertices.is_empty() || max_raw_x - min_raw_x <= 0.5 {
+        return None;
+    }
+
+    let unwrap = |mut x: f64, previous: f64| {
+        while x - previous > 0.5 {
+            x -= 1.0;
+        }
+        while x - previous < -0.5 {
+            x += 1.0;
+        }
+        x
+    };
+    let mut ux0 = vertices[0].x;
+    let mut min_ux = ux0;
+    let mut max_ux = ux0;
+    for v in vertices.iter().take(10).skip(1) {
+        ux0 = unwrap(v.x, ux0);
+        min_ux = min_ux.min(ux0);
+        max_ux = max_ux.max(ux0);
+    }
+    let cx = unwrap(center.x, ux0);
+    min_ux = min_ux.min(cx);
+    max_ux = max_ux.max(cx);
+    if max_ux - min_ux >= 0.5 {
+        return None;
+    }
+    let n_i = 1i64 << z;
+    let n_f = n_i as f64;
+    let t_min = (min_ux * n_f).floor() as i64;
+    let t_max = (max_ux * n_f).floor() as i64;
+    (t_max - t_min < n_i).then(|| (t_min.rem_euclid(n_i) as u32, (t_max - t_min + 1) as u32))
+}
+
 /// Invoke `f(tx, ty)` for every tile at zoom `z` intersected by an H3 cell.
 /// Properly wraps across the antimeridian (`tx = 2^z - 1` to `tx = 0`) without
 /// enumerating every intermediate tile across the globe.
@@ -104,89 +208,18 @@ pub fn for_each_cell_tile_mercator<F>(
     center: MercatorPoint,
     vertices: &[MercatorPoint],
     z: u8,
-    mut f: F,
+    f: F,
 ) -> usize
 where
     F: FnMut(u32, u32),
 {
-    let (min_tx, max_tx, min_ty, max_ty) = cell_tile_range_mercator(center, vertices, z);
-    let ty_count = u64::from(max_ty - min_ty + 1);
-    if min_tx == max_tx {
-        if ty_count > MAX_TILE_OPS_PER_CELL_ZOOM {
-            return 0;
+    match cell_tile_span(center, vertices, z) {
+        Some(span) => {
+            span.for_each(f);
+            span.count() as usize
         }
-        for ty in min_ty..=max_ty {
-            f(min_tx, ty);
-        }
-        return ty_count as usize;
+        None => 0,
     }
-
-    let mut min_raw_x = center.x;
-    let mut max_raw_x = center.x;
-    for &v in vertices {
-        min_raw_x = min_raw_x.min(v.x);
-        max_raw_x = max_raw_x.max(v.x);
-    }
-
-    if !vertices.is_empty() && max_raw_x - min_raw_x > 0.5 {
-        let count = vertices.len().min(10);
-        let mut ux0 = vertices[0].x;
-        let mut min_ux = ux0;
-        let mut max_ux = ux0;
-        for v in vertices.iter().take(count).skip(1) {
-            let mut x = v.x;
-            while x - ux0 > 0.5 {
-                x -= 1.0;
-            }
-            while x - ux0 < -0.5 {
-                x += 1.0;
-            }
-            ux0 = x;
-            min_ux = min_ux.min(x);
-            max_ux = max_ux.max(x);
-        }
-        let mut cx = center.x;
-        while cx - ux0 > 0.5 {
-            cx -= 1.0;
-        }
-        while cx - ux0 < -0.5 {
-            cx += 1.0;
-        }
-        min_ux = min_ux.min(cx);
-        max_ux = max_ux.max(cx);
-        if max_ux - min_ux < 0.5 {
-            let n_i = 1i64 << z;
-            let n_f = n_i as f64;
-            let t_min = (min_ux * n_f).floor() as i64;
-            let t_max = (max_ux * n_f).floor() as i64;
-            if t_max - t_min < n_i {
-                // The unwrapped range is the narrower of the two tile spans;
-                // if it exceeds the cap the full range would too.
-                let count = (t_max - t_min + 1) as u64 * ty_count;
-                if count > MAX_TILE_OPS_PER_CELL_ZOOM {
-                    return 0;
-                }
-                for t in t_min..=t_max {
-                    let tx = t.rem_euclid(n_i) as u32;
-                    for ty in min_ty..=max_ty {
-                        f(tx, ty);
-                    }
-                }
-                return count as usize;
-            }
-        }
-    }
-
-    let tx_count = u64::from(max_tx - min_tx + 1);
-    if tx_count * ty_count > MAX_TILE_OPS_PER_CELL_ZOOM {
-        return 0;
-    }
-    for tx in min_tx..=max_tx {
-        for ty in min_ty..=max_ty {
-            f(tx, ty);
-        }
-    }
-    (tx_count * ty_count) as usize
 }
 
 /// Compute boundary vertices for an H3 cell directly into a stack-allocated array (zero heap allocations)

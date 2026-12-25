@@ -12,8 +12,10 @@ pub(crate) const DATA_BOUNDS: &str = "data_bounds";
 
 pub mod external_export;
 pub mod features;
+pub(crate) mod gap_tiles;
 pub mod mvt;
 mod overview;
+mod spill_state;
 pub use crate::transcode::parquet_tiler;
 pub mod pyramid;
 pub mod tiler;

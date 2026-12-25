@@ -147,6 +147,11 @@ skipped, each one also serves the zooms up to the start of the next finer one: w
 resolution 5 covers Z8 – Z12 and resolution 8 starts at Z13. Tables exported to PMTiles fill
 those gaps in the same way, but have no tiles below the coarsest resolution's zooms.
 
+A large cell covers many small tiles at those zooms, so widely spaced resolutions make large
+archives: `-r 5,11` over 1 by 20 degrees writes about 1.9 million tiles. The export holds only
+the cells for them, in buffers that spill to temporary files, and builds the tiles in small
+batches at the end, so memory does not grow with their number.
+
 ## Exporting Any H3 Table
 
 Rasters stream into tiles north to south, so a tile can be written as soon as the scan passes

@@ -95,6 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Blank zooms in raster PMTiles.** Resolutions that skip some, such as `-r 5,8`, left zooms
   10-12 without tiles. Each resolution now serves the zooms up to the start of the next finer
   one, as table exports already did.
+- **Memory of PMTiles exports with widely spaced resolutions** (#478). An export with
+  `-r 5,11` held a feature for every small tile that a large cell covers: 2.2 GB for a raster
+  of 1 by 20 degrees, and 3.3 GB for a table of the same cells. The tiles between two
+  resolutions are now built in batches from cells sorted by tile, with buffers that spill to
+  disk, in 81 and 90 MB and about half the time. The archives are unchanged.
 - **Permissions of exported files.** Parquet and PMTiles files were readable by their owner
   only, also when they replaced a shared file, and a symbolic link given as the output was
   replaced by the file. New files now get the default permissions, existing ones keep theirs
