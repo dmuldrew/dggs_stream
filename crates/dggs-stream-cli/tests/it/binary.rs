@@ -1488,6 +1488,27 @@ fn polyfill_fully_contains_a_cell_across_the_antimeridian() {
     assert_eq!(rows[0][grid.index_column_name()], cell);
 }
 
+/// A replay to the end of a topic is published whole: a failed one keeps the previous file.
+#[test]
+#[cfg(feature = "kafka")]
+fn a_failed_kafka_replay_keeps_the_previous_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("cells.jsonl");
+    std::fs::write(&out, "previous\n").unwrap();
+    // Port 1 has no broker.
+    let args = [
+        "points",
+        "kafka://127.0.0.1:1/pings",
+        "-r",
+        "5",
+        "-o",
+        s(&out),
+    ];
+    let result = run(&[&args[..], &["--kafka-until-end"]].concat());
+    assert!(!result.status.success());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "previous\n");
+}
+
 /// The JSON metadata of a PMTiles archive.
 fn pmtiles_metadata(path: &Path) -> serde_json::Value {
     use std::io::Read;
@@ -1617,25 +1638,4 @@ fn ground_area_exports_hold_the_streamed_cells_and_name_their_units() {
         run_err(&args, needle);
         assert!(!out.exists());
     }
-}
-
-/// A replay to the end of a topic is published whole: a failed one keeps the previous file.
-#[test]
-#[cfg(feature = "kafka")]
-fn a_failed_kafka_replay_keeps_the_previous_output() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("cells.jsonl");
-    std::fs::write(&out, "previous\n").unwrap();
-    // Port 1 has no broker.
-    let args = [
-        "points",
-        "kafka://127.0.0.1:1/pings",
-        "-r",
-        "5",
-        "-o",
-        s(&out),
-    ];
-    let result = run(&[&args[..], &["--kafka-until-end"]].concat());
-    assert!(!result.status.success());
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "previous\n");
 }

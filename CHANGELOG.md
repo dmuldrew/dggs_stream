@@ -9,19 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Ground area for any raster.** `ground_area` scans accept every supported CRS (UTM, Albers,
-  Web Mercator, polar stereographic, PROJ strings) and rotated, sheared or south-up rasters.
-  Pixel areas match PROJ and GeographicLib to about 1e-9, or a few 1e-8 for pixels of a meter
-  (#341). They also accept an alpha band (#340), sub-pixel `sampling` other than `gaussian`,
-  and `quantiles` weighted by area (#339).
-- **Ground area in more engines and files.** DataFusion/SedonaDB tables take
-  `'ground_area=true'` (`with_ground_area`, `RasterTable(ground_area=True)`) with
-  `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`. PostgreSQL
-  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; upgrading
-  from 0.8.0 adds them, and a database created from the released 0.9.0 scripts gets them with the next release's
-  `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
-  `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
-  (#338).
 - **Exact accuracy circles.** `accuracy_model="exact"` (`--accuracy-model exact`, and the
   `model` argument of SQL's `point_shares`) gives each cell its share of the area of a
   point's accuracy circle instead of counting samples in it. Shares sum to 1 everywhere,
@@ -57,6 +44,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minimum count. Hours are local to the time zone you name, one for all points or one each.
 - **Two worked examples:** `site_fingerprints.py` and `request_origins.py`, which maps
   requests from IP geolocation without keeping an address.
+- **Ground area for any raster.** `ground_area` scans accept every supported CRS (UTM, Albers,
+  Web Mercator, polar stereographic, PROJ strings) and rotated, sheared or south-up rasters.
+  Pixel areas match PROJ and GeographicLib to about 1e-9, or a few 1e-8 for pixels of a meter
+  (#341). They also accept an alpha band (#340), sub-pixel `sampling` other than `gaussian`,
+  and `quantiles` weighted by area (#339).
+- **Ground area in more engines and files.** DataFusion/SedonaDB tables take
+  `'ground_area=true'` (`with_ground_area`, `RasterTable(ground_area=True)`) with
+  `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`. PostgreSQL
+  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; upgrading
+  from 0.8.0 adds them, and a database created from the released 0.9.0 scripts gets them with the next release's
+  `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
+  `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
+  (#338).
 - **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
   time series to HEALPix and writes one Zarr v2 store per level, `level_<n>.zarr`, with every
   cell in nested order: the layout of DKRZ's WaterPark, which xarray and xdggs open. Coarser
