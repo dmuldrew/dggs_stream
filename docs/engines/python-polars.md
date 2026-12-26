@@ -30,7 +30,7 @@ Because the library never links against `libpython`, one wheel per platform
 
 The package is not on PyPI yet. Install the wheel for your platform from the
 [latest release](https://github.com/dmuldrew/dggs_stream/releases/latest), for example
-`pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.9.0/dggs_stream-0.9.0-py3-none-manylinux_2_28_x86_64.whl"`
+`pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.10.0/dggs_stream-0.10.0-py3-none-manylinux_2_28_x86_64.whl"`
 on Linux x86_64, or build from a checkout (needs a Rust toolchain):
 
 ```bash
