@@ -67,7 +67,9 @@ class Pipeline:
         )
         self.workers = []
         self.admin = AdminClient(KAFKA)
-        self.producer = Producer(KAFKA)
+        # Idempotence keeps a partition's order when a batch is retried, as the first ones to a
+        # new topic can be. Pings out of order would be late, rightly.
+        self.producer = Producer({**KAFKA, "enable.idempotence": True})
         topics = [NewTopic(self.topic, PARTITIONS, 1),
                   NewTopic(self.config.partials_topic, SHARDS, 1)]
         for future in self.admin.create_topics(topics).values():

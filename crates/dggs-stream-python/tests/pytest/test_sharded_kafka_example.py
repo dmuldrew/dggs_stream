@@ -493,7 +493,7 @@ def test_kafka_transaction_restores_watermark_after_handoff(tmp_path):
     for future in admin.create_topics([NewTopic(t, 1, 1) for t in topics]).values():
         future.result(20)
 
-    producer = Producer(kafka)
+    producer = Producer({**kafka, "enable.idempotence": True})
     observer = Consumer({**kafka, "group.id": prefix, "enable.auto.commit": False})
     try:
         for offset, ts in enumerate([T0 + cfg.window_ms, T0]):
@@ -623,7 +623,7 @@ def test_kafka_ingest_quarantines_and_splits_records(tmp_path):
     for future in admin.create_topics([NewTopic(t, 1, 1) for t in topics]).values():
         future.result(20)
     msgs = [m for m in make_messages(n=600, minutes=1, partitions=1, seed=3)]
-    producer = Producer(kafka)
+    producer = Producer({**kafka, "enable.idempotence": True})
     reader = Consumer({**kafka, "group.id": prefix + "-reader", "auto.offset.reset": "earliest",
                        "isolation.level": "read_committed"})
     try:
@@ -670,7 +670,7 @@ def test_kafka_merge_refuses_a_shard_without_its_history(tmp_path):
     for future in admin.create_topics([NewTopic(prefix, 1, 1)]).values():
         future.result(20)
     try:
-        producer = Producer(kafka)
+        producer = Producer({**kafka, "enable.idempotence": True})
         frame = ks.encode_envelope(ks.WatermarkEnvelope(0, 1, T0))
         for _ in range(3):
             producer.produce(prefix, frame, partition=0)
