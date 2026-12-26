@@ -22,9 +22,13 @@ use datafusion::logical_expr::{
 };
 use datafusion::prelude::{col, lit, SessionContext};
 use dggs_stream_sedona::scan::{CategoricalRasterTableProvider, ContinuousRasterTableProvider};
-use dggs_stream_sedona::{RasterTable, GEOARROW_WKB_EXTENSION, GEOARROW_WKB_METADATA};
+use dggs_stream_sedona::{
+    register_all, RasterTable, GEOARROW_WKB_EXTENSION, GEOARROW_WKB_METADATA,
+};
 
 use common::write_tif_grid;
+use dggs_stream_test_support::{write_geotiff, Crs, Layout};
+use tempfile::NamedTempFile;
 
 /// Envelope `[min_x, min_y, max_x, max_y]` of little-endian 2D WKB (points, polygons, multis).
 fn envelope(wkb: &[u8]) -> [f64; 4] {
@@ -444,4 +448,139 @@ async fn auto_pushes_resolution_predicates_that_keep_its_mode() {
             "resolution {resolution}: the filtered scan differs from the unpruned one"
         );
     }
+}
+
+/// Random filters on the statistics, some with a limit, return the rows the same filter keeps
+/// of an unfiltered scan, whatever changes the values after the scan aggregates them: rounding,
+/// emitted cells without data and ground-area weights.
+#[tokio::test(flavor = "multi_thread")]
+async fn random_value_filters_match_an_unfiltered_scan() {
+    // The eastern third has no data, so emitting scans return cells without a value.
+    let tif = NamedTempFile::with_suffix(".tif").unwrap();
+    let crs = Crs::Geographic {
+        lon: -122.45,
+        lat: 37.80,
+        pixel_deg: 0.001,
+    };
+    write_geotiff(
+        tif.path(),
+        (120, 100),
+        Layout::Strips(16),
+        crs,
+        "-1",
+        |x, y| if x < 80 { value(x, y) } else { -1.0 },
+    );
+    let src = common::source(&tif);
+    let ctx = SessionContext::new();
+    register_all(&ctx);
+
+    let plain = ["count", "mean", "min", "max", "sum", "stddev"];
+    let classes = [
+        "total_count",
+        "majority_class",
+        "majority_fraction",
+        "unique_classes",
+    ];
+    let area = [
+        "pixel_count",
+        "retained_area_m2",
+        "area_weighted_sum",
+        "area_weighted_mean",
+    ];
+    let mut rng = Lcg(11);
+    let (mut limited, mut kept_some) = (0, 0);
+    for (kind, columns, options) in [
+        ("continuous", &plain[..], ""),
+        ("continuous", &plain[..], ", 'decimals=1'"),
+        ("continuous", &plain[..], ", 'nodata_policy=emit'"),
+        (
+            "continuous",
+            &plain[..],
+            ", 'nodata_policy=emit', 'emit_nodata_value=-5', 'decimals=1'",
+        ),
+        ("continuous", &area[..], ", 'ground_area=true'"),
+        (
+            "continuous",
+            &area[..],
+            ", 'ground_area=true', 'decimals=1'",
+        ),
+        ("categorical", &classes[..], ""),
+        ("categorical", &classes[..], ", 'decimals=1'"),
+        ("categorical", &classes[..], ", 'nodata_policy=emit'"),
+    ] {
+        for transfer in ["assign_centers", "overlay"] {
+            let scan = format!(
+                "h3_raster_{kind}_aggregate('{src}', 7, 8, 'transfer={transfer}'{options})"
+            );
+            let select = format!("SELECT h3_index, resolution, {} FROM", columns.join(", "));
+            let full = common::collect(&ctx, &format!("{select} {scan}")).await;
+            let full =
+                datafusion::arrow::compute::concat_batches(&full[0].schema(), &full).unwrap();
+            ctx.deregister_table("full").unwrap();
+            ctx.register_batch("full", full.clone()).unwrap();
+            for _ in 0..12 {
+                let mut pick = |n: usize| (rng.next() * n as f64) as usize;
+                let mut predicate = String::new();
+                for i in 0..=pick(3) {
+                    // Bounds are values of the table, so that rows lie exactly on them. A pushed
+                    // filter can change the order a cell is summed in, so a value that this
+                    // may round differently gets a bound just above it.
+                    let column = 1 + pick(columns.len() + 1);
+                    let name = full.schema().field(column).name().clone();
+                    let bound =
+                        ScalarValue::try_from_array(full.column(column), pick(full.num_rows()))
+                            .unwrap();
+                    let bound = match bound {
+                        ScalarValue::Float64(Some(v))
+                            if !options.contains("decimals")
+                                && (transfer == "overlay" || v.fract() != 0.0) =>
+                        {
+                            ScalarValue::from(v + v.abs().max(1.0) * 1e-9)
+                        }
+                        exact => exact,
+                    };
+                    let term = if bound.is_null() || pick(8) == 0 {
+                        format!("{name} IS NOT NULL")
+                    } else {
+                        let op = [">", ">=", "<", "<=", "=", "<>"][pick(6)];
+                        format!("{name} {op} {bound}")
+                    };
+                    predicate = match i {
+                        0 => term,
+                        _ if pick(4) == 0 => format!("({predicate}) OR {term}"),
+                        _ => format!("({predicate}) AND {term}"),
+                    };
+                }
+                let expected = format!("{select} full WHERE {predicate}");
+                let expected = rows_as_strings(&common::collect(&ctx, &expected).await);
+                kept_some += usize::from(!expected.is_empty() && expected.len() < full.num_rows());
+                let what = format!("{scan} WHERE {predicate}");
+                let live = format!("{select} {what}");
+                if pick(3) == 0 {
+                    let limit = 1 + pick(10);
+                    let live = common::collect(&ctx, &format!("{live} LIMIT {limit}")).await;
+                    let live = rows_as_strings(&live);
+                    assert_eq!(
+                        live.len(),
+                        limit.min(expected.len()),
+                        "{what} LIMIT {limit}"
+                    );
+                    assert!(
+                        live.iter()
+                            .all(|row| expected.iter().any(|e| rows_close(row, e))),
+                        "{what} LIMIT {limit}: {live:?}"
+                    );
+                    limited += 1;
+                    continue;
+                }
+                let live = rows_as_strings(&common::collect(&ctx, &live).await);
+                assert!(
+                    live.len() == expected.len()
+                        && live.iter().zip(&expected).all(|(a, b)| rows_close(a, b)),
+                    "{what}:\n{live:?}\n{expected:?}"
+                );
+            }
+        }
+    }
+    assert!(limited > 40 && kept_some > 100, "{limited} {kept_some}");
 }
