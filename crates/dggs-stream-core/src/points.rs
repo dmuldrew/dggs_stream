@@ -2113,6 +2113,36 @@ mod tests {
     }
 
     #[test]
+    fn a_window_of_exact_circles_ends_with_the_share_budget() {
+        let indexer = |exact| Indexer {
+            grid: GridKind::H3,
+            resolutions: &[5, 7],
+            pattern: &[(0.0, 0.0); 4],
+            exact,
+        };
+        let all = |_: usize| true;
+        // Without a radius a point has one share a resolution.
+        let none = [0.0; 100];
+        let end = |exact, start, accuracy: Option<&[f64]>, budget| {
+            indexer(exact).window_end(start, 100, accuracy, budget, &all)
+        };
+        assert_eq!(end(true, 0, Some(&none), 20), 10);
+        assert_eq!(end(true, 95, Some(&none), 20), 100);
+        assert_eq!(end(true, 0, Some(&none), 200), 100);
+        assert_eq!(end(true, 0, None, 20), 10);
+        assert_eq!(end(false, 0, Some(&none), 80), 10);
+        // Circles wider than the budget still go one point at a time.
+        let wide = [50_000.0; 100];
+        for start in [0, 7, 99] {
+            assert_eq!(end(true, start, Some(&wide), 20), start + 1);
+        }
+        // Points left out take no share.
+        let odd = |i: usize| i % 2 == 1;
+        let end = indexer(true).window_end(0, 100, Some(&none), 20, &odd);
+        assert_eq!(end, 21);
+    }
+
+    #[test]
     fn sorted_points_complete_cells_while_streaming() {
         let config = PointsConfig::new(GridKind::H3, vec![4, 8]);
         let batches = sorted_batches(40_000, 500, false);
@@ -2248,6 +2278,8 @@ mod tests {
         assert!(refused(&|c| c.compact = Some(CompactionRule::Merge)));
         assert!(refused(&|c| c.compaction_tolerance = f64::NAN));
         assert!(refused(&|c| c.resolutions = vec![6, 7]));
+        assert!(refused(&|c| c.resolutions = vec![0, 1]));
+        assert!(!refused(&|c| c.resolutions = vec![0, 2, 5]));
         assert!(refused(&|c| (c.partial, c.min_count) = (true, None)));
         let windows = crate::source::EventTimeWindows::new(60, 0).unwrap();
         assert!(WindowedPointAggregator::new(config, windows).is_err());

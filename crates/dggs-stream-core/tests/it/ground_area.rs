@@ -776,3 +776,87 @@ fn ground_area_scans_refuse_rasters_without_a_crs() {
     .to_string();
     assert!(err.contains("CRS"), "{err}");
 }
+
+#[test]
+fn cells_across_the_antimeridian_keep_their_area_in_any_row_order() {
+    // Pixels all the way round the globe, so a cell across the antimeridian reaches the same
+    // pixel from both sides. Listed north to south the overlaps are exact; south to north
+    // they go the way of projected rasters, by the moments of each part.
+    let dir = TempDir::new().unwrap();
+    let (down, up) = (dir.path().join("down.tif"), dir.path().join("up.tif"));
+    let (rows, step) = (120u32, 1.0);
+    let value = |r: u32| (1 + r % 7) as f32;
+    let north_up = [-180.0, 360.0, 0.0, 60.0, 0.0, -step];
+    write_affine(&down, (1, rows), north_up, |_, r| value(r));
+    let south_up = [-180.0, 360.0, 0.0, -60.0, 0.0, step];
+    write_affine(&up, (1, rows), south_up, |_, r| value(rows - 1 - r));
+    let gt = GeoTransform::from_gdal_array(north_up);
+    let areas = PixelAreas::new(&gt, &CrsTransformer::Wgs84Identity);
+    let band: f64 = (0..rows as usize)
+        .map(|r| areas.pixel_area(0, r).unwrap())
+        .sum();
+    let names = ["retained_area_m2", "area_weighted_sum"];
+    for grid in GridKind::ALL {
+        let res = if grid == GridKind::H3 { 3 } else { 6 };
+        let mut config = MultiResolutionConfig::single(res).with_grid(grid);
+        config.custom_crs = Some("EPSG:4326".into());
+        config.transfer = TransferMode::OVERLAY;
+        let up = scan_mosaic(&up, &config, &names);
+        let down = scan_mosaic(&down, &config, &names);
+        for rows in [&up, &down] {
+            let total = sum(rows, 0);
+            assert!((total / band - 1.0).abs() < 1e-6, "{grid:?}: {total}");
+        }
+        assert_eq!(up.len(), down.len());
+        for (key, want) in &down {
+            for (got, want) in up[key].iter().zip(want) {
+                let (got, want) = (got.unwrap(), want.unwrap());
+                assert!(
+                    (got / want - 1.0).abs() < 1e-3,
+                    "{grid:?} {key:?}: {got} vs {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ground_area_overlays_refuse_the_options_of_the_other_kind() {
+    use dggs_stream_core::aggregator::remap::CategoryRemapper;
+    use dggs_stream_core::transfer::{
+        scan_ground_area_categorical_overlay, scan_ground_area_overlay,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let path = latitude_raster(&dir, 10.0, 0.1);
+    let mut plain = MultiResolutionConfig::single(3);
+    plain.transfer = TransferMode::OVERLAY;
+    let with = |change: &dyn Fn(&mut MultiResolutionConfig)| {
+        let mut config = plain.clone();
+        change(&mut config);
+        config
+    };
+    let open = || GeoTiffStreamReader::open(&path).unwrap();
+    assert!(scan_ground_area_overlay(open(), &plain).is_ok());
+    assert!(scan_ground_area_categorical_overlay(open(), &plain).is_ok());
+    // Each is refused alone, not only together with the others.
+    for config in [
+        with(&|c| c.min_mean = Some(1.0)),
+        with(&|c| c.max_mean = Some(1.0)),
+        with(&|c| c.quantiles = QuantileTarget::parse_list("p50").unwrap()),
+    ] {
+        let error = scan_ground_area_categorical_overlay(open(), &config);
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("continuous scans only"), "{error}");
+        assert!(scan_ground_area_overlay(open(), &config).is_ok());
+    }
+    for config in [
+        with(&|c| c.min_majority_fraction = Some(0.5)),
+        with(&|c| c.remapper = Some(Arc::new(CategoryRemapper::parse("1:2").unwrap()))),
+    ] {
+        let error = scan_ground_area_overlay(open(), &config);
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("categorical"), "{error}");
+        assert!(scan_ground_area_categorical_overlay(open(), &config).is_ok());
+    }
+}

@@ -1230,4 +1230,230 @@ mod tests {
             assert!(error.contains(message), "{error}");
         }
     }
+
+    /// Write a Parquet file of one row group: `fields` are its columns, and `write` fills
+    /// the column of each index.
+    fn write_parquet(
+        path: &std::path::Path,
+        fields: &str,
+        write: impl Fn(usize, &mut parquet::file::writer::SerializedColumnWriter<'_>),
+    ) {
+        let schema = format!("message points {{ {fields} }}");
+        let schema = parquet::schema::parser::parse_message_type(&schema).unwrap();
+        let file = File::create(path).unwrap();
+        let mut writer = parquet::file::writer::SerializedFileWriter::new(
+            file,
+            schema.into(),
+            Default::default(),
+        )
+        .unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut index = 0;
+        while let Some(mut column) = group.next_column().unwrap() {
+            write(index, &mut column);
+            column.close().unwrap();
+            index += 1;
+        }
+        group.close().unwrap();
+        writer.close().unwrap();
+    }
+
+    fn wanted_column(source: &str, name: &'static str, target: Target) -> Wanted {
+        Wanted {
+            source: source.into(),
+            name,
+            target,
+        }
+    }
+
+    /// The column `wanted` of the one batch of the Parquet file at `path`.
+    fn read_parquet_column(path: &std::path::Path, wanted: Wanted) -> Result<ColumnArray> {
+        let mut points = ParquetPoints::open(path.to_str().unwrap(), vec![wanted])?;
+        let batch = points.next_batch()?.unwrap();
+        assert!(points.next_batch()?.is_none());
+        Ok(batch.columns[0].clone())
+    }
+
+    #[test]
+    fn parquet_times_of_every_type_become_milliseconds() {
+        use parquet::data_type::{DoubleType, FloatType, Int32Type, Int64Type};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("times.parquet");
+        let fields = "REQUIRED INT32 days (DATE); REQUIRED INT32 s32; REQUIRED INT64 s64; \
+                      REQUIRED FLOAT f32; OPTIONAL DOUBLE f64; \
+                      REQUIRED INT64 ms (TIMESTAMP_MILLIS); \
+                      REQUIRED INT64 us (TIMESTAMP_MICROS); \
+                      REQUIRED INT64 ns (TIMESTAMP(NANOS,true));";
+        write_parquet(&path, fields, |index, column| {
+            let longs = |column: &mut parquet::file::writer::SerializedColumnWriter<'_>,
+                         v: &[i64]| {
+                let column = column.typed::<Int64Type>();
+                column.write_batch(v, None, None).unwrap();
+            };
+            match index {
+                0 | 1 => {
+                    let column = column.typed::<Int32Type>();
+                    column.write_batch(&[2, -1, 0, 3], None, None).unwrap();
+                }
+                2 => longs(column, &[2, -1, i64::MAX, 1_700_000_000]),
+                3 => {
+                    let column = column.typed::<FloatType>();
+                    let values = [1.5, -0.25, f32::INFINITY, f32::NAN];
+                    column.write_batch(&values, None, None).unwrap();
+                }
+                4 => {
+                    let column = column.typed::<DoubleType>();
+                    // The second row is null, and the third too large for a time.
+                    let values = [1.0625, 1e13, -1.0001];
+                    column
+                        .write_batch(&values, Some(&[1, 0, 1, 1]), None)
+                        .unwrap();
+                }
+                5 => longs(column, &[1500, -1, 0, 3]),
+                6 => longs(column, &[1_500_999, -1, 0, 3_000]),
+                _ => longs(column, &[1_500_999_999, -1, 0, 3_000_000]),
+            }
+        });
+        const DAY: i64 = 86_400_000;
+        for (source, expected) in [
+            ("days", [Some(2 * DAY), Some(-DAY), Some(0), Some(3 * DAY)]),
+            ("s32", [Some(2000), Some(-1000), Some(0), Some(3000)]),
+            (
+                "s64",
+                [Some(2000), Some(-1000), None, Some(1_700_000_000_000)],
+            ),
+            ("f32", [Some(1500), Some(-250), None, None]),
+            ("f64", [Some(1062), None, None, Some(-1001)]),
+            ("ms", [Some(1500), Some(-1), Some(0), Some(3)]),
+            ("us", [Some(1500), Some(-1), Some(0), Some(3)]),
+            ("ns", [Some(1500), Some(-1), Some(0), Some(3)]),
+        ] {
+            let wanted = wanted_column(source, TIME_COLUMN, Target::Time);
+            let ColumnArray::Int64 { values, validity } =
+                read_parquet_column(&path, wanted).unwrap()
+            else {
+                panic!("{source}: times are Int64");
+            };
+            let got: Vec<Option<i64>> = (0..values.len())
+                .map(|i| validity.as_ref().is_none_or(|v| v[i]).then(|| values[i]))
+                .collect();
+            assert_eq!(got, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn parquet_columns_that_cannot_be_read_are_refused() {
+        use parquet::data_type::{ByteArray, ByteArrayType, Int32Type, Int96, Int96Type};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odd.parquet");
+        let fields = "REQUIRED INT96 legacy; REQUIRED BINARY text (UTF8); \
+                      REQUIRED INT32 price (DECIMAL(9,2)); \
+                      REQUIRED INT32 day (DATE); REQUIRED INT32 whole; \
+                      OPTIONAL group at { REQUIRED INT32 x; OPTIONAL INT32 y; } \
+                      REPEATED INT32 many;";
+        write_parquet(&path, fields, |index, column| match index {
+            0 => {
+                let column = column.typed::<Int96Type>();
+                column.write_batch(&[Int96::new()], None, None).unwrap();
+            }
+            1 => {
+                let column = column.typed::<ByteArrayType>();
+                let text = [ByteArray::from("7")];
+                column.write_batch(&text, None, None).unwrap();
+            }
+            2..=4 => {
+                let column = column.typed::<Int32Type>();
+                column.write_batch(&[1], None, None).unwrap();
+            }
+            5 => {
+                let column = column.typed::<Int32Type>();
+                column.write_batch(&[1], Some(&[1]), None).unwrap();
+            }
+            6 => {
+                let column = column.typed::<Int32Type>();
+                column.write_batch(&[1], Some(&[2]), None).unwrap();
+            }
+            _ => {
+                let column = column.typed::<Int32Type>();
+                column.write_batch(&[1], Some(&[1]), Some(&[0])).unwrap();
+            }
+        });
+        for (source, target, message) in [
+            ("legacy", Target::Float, "must be numeric"),
+            ("legacy", Target::Key, "must be numeric"),
+            ("text", Target::Float, "must be numeric"),
+            ("text", Target::Time, "must be numeric"),
+            ("price", Target::Float, "is DECIMAL"),
+            ("price", Target::Time, "is DECIMAL"),
+            ("day", Target::Float, "only --time may be one"),
+            ("day", Target::Class, "only --time may be one"),
+            ("whole", Target::Wkb, "must be binary WKB"),
+            ("at.y", Target::Float, "is nested"),
+            ("many", Target::Float, "is nested"),
+            ("none", Target::Float, "no column 'none'"),
+        ] {
+            let wanted = wanted_column(source, VALUE_COLUMN, target);
+            let error = read_parquet_column(&path, wanted).unwrap_err().to_string();
+            assert!(error.contains(message), "{source} {target:?}: {error}");
+        }
+        // A text column is a track's name, held as JSON.
+        let name = wanted_column("text", "track", Target::Key);
+        let ColumnArray::Utf8 { values, .. } = read_parquet_column(&path, name).unwrap() else {
+            panic!("names are text");
+        };
+        assert_eq!(values, ["\"7\""]);
+    }
+
+    #[test]
+    fn a_large_parquet_row_group_is_cut_into_batches() {
+        use parquet::data_type::{DoubleType, Int64Type};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.parquet");
+        for rows in [BATCH_ROWS, BATCH_ROWS + 1, 2 * BATCH_ROWS + 1234] {
+            // Every seventh value is null.
+            let known = |i: &usize| !i.is_multiple_of(7);
+            write_parquet(
+                &path,
+                "OPTIONAL DOUBLE v; REQUIRED INT64 t;",
+                |index, column| {
+                    if index == 0 {
+                        let levels: Vec<i16> = (0..rows).map(|i| known(&i).into()).collect();
+                        let values: Vec<f64> = (0..rows).filter(known).map(|i| i as f64).collect();
+                        let column = column.typed::<DoubleType>();
+                        column.write_batch(&values, Some(&levels), None).unwrap();
+                    } else {
+                        let values: Vec<i64> = (0..rows as i64).collect();
+                        let column = column.typed::<Int64Type>();
+                        column.write_batch(&values, None, None).unwrap();
+                    }
+                },
+            );
+            let wanted = vec![
+                wanted_column("v", VALUE_COLUMN, Target::Float),
+                wanted_column("t", TIME_COLUMN, Target::Time),
+            ];
+            let mut points = ParquetPoints::open(path.to_str().unwrap(), wanted).unwrap();
+            let mut next = 0;
+            while let Some(batch) = points.next_batch().unwrap() {
+                assert_eq!(batch.num_rows, BATCH_ROWS.min(rows - next));
+                let [ColumnArray::Float64 { values, validity }, ColumnArray::Int64 { values: times, .. }] =
+                    &batch.columns[..]
+                else {
+                    panic!("one float and one time column");
+                };
+                let validity = validity.as_ref().unwrap();
+                for i in 0..batch.num_rows {
+                    let row = next + i;
+                    assert_eq!(times[i], row as i64 * 1000);
+                    assert_eq!(validity[i], known(&row));
+                    assert!(!validity[i] || values[i] == row as f64);
+                }
+                next += batch.num_rows;
+            }
+            assert_eq!(next, rows);
+        }
+    }
 }

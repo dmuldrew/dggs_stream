@@ -288,4 +288,65 @@ mod tests {
         assert_eq!(zeros.unwrap().rows, [0, 1]);
         assert!(Fixes::sorted(&lon, &lat[1..], Times::Int(&time), |_| (), |_| true).is_err());
     }
+
+    #[test]
+    fn whole_ticks_compare_exactly_with_fractional_bounds() {
+        let time = [0, 3, i64::MIN, i64::MAX];
+        let t = Times::Int(&time);
+        for (bound, spans, within) in [
+            (2.5, true, false),
+            (3.0, true, true),
+            (3.5, false, true),
+            (-1.0, true, false),
+            (f64::INFINITY, false, true),
+        ] {
+            assert_eq!(t.spans(0, 1, bound), spans, "{bound}");
+            assert_eq!(t.within(0, 1, bound), within, "{bound}");
+        }
+        assert!(t.spans(0, 0, 0.0) && t.within(0, 0, 0.0));
+        assert!(!t.spans(1, 0, 0.0));
+        // The whole range of the clock, which no Int64 difference holds.
+        assert!(t.spans(2, 3, 1.8e19) && !t.within(2, 3, 1.8e19));
+        assert!(!t.spans(2, 3, 2f64.powi(64)) && t.within(2, 3, 2f64.powi(64)));
+        let time = [0.5, 3.0];
+        let t = Times::Float(&time);
+        assert!(t.spans(0, 1, 2.5) && t.within(0, 1, 2.5));
+        assert!(!t.spans(0, 1, 2.75) && t.within(0, 1, 2.75));
+        assert!(t.spans(0, 1, 2.25) && !t.within(0, 1, 2.25));
+    }
+
+    #[test]
+    fn fixes_that_cannot_be_used_are_named() {
+        let check = |lon: &[f64], lat: &[f64], time: Times<'_>, starts: &[bool]| {
+            check_fixes("t", lon, lat, time, starts).map_err(|e| e.to_string())
+        };
+        let (two, int) = ([1.0, 2.0], [5, 5]);
+        let int = Times::Int(&int);
+        let starts = [true, false];
+        assert_eq!(check(&two, &[90.0, -90.0], int, &starts), Ok(()));
+        for error in [
+            check(&two, &two[1..], int, &starts),
+            check(&two, &two, Times::Int(&[5]), &starts),
+            check(&two, &two, int, &starts[1..]),
+        ] {
+            assert!(error.unwrap_err().contains("differ in length"));
+        }
+        for (lon, lat) in [
+            (1.0, 90.000_001),
+            (1.0, -91.0),
+            (1.0, f64::NAN),
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+        ] {
+            let error = check(&[1.0, lon], &[1.0, lat], int, &starts).unwrap_err();
+            assert!(error.contains("fix 1 has no valid position"), "{error}");
+        }
+        let nan = [1.0, f64::NAN];
+        let error = check(&two, &two, Times::Float(&nan), &starts).unwrap_err();
+        assert!(error.contains("fix 1 has no valid time"), "{error}");
+        let back = Times::Int(&[5, 4]);
+        let error = check(&two, &two, back, &starts).unwrap_err();
+        assert!(error.contains("fix 1 is earlier"), "{error}");
+        assert_eq!(check(&two, &two, back, &[true, true]), Ok(()));
+    }
 }

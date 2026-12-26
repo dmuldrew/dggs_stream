@@ -913,132 +913,55 @@ fn cropped_edge_tiles_match_reference_in_both_streaming_paths() {
 // Validates bitwise equivalence against the standard TIFF decoder on real-world and synthetic datasets,
 // horizontal differencing predictors, edge padding, buffer recycling, and corrupted or truncated payloads.
 
-#[test]
-#[ignore = "requires external dataset data/CFL_HI.tif"]
-fn test_lzw_hawaii_cfl_exact_bitwise_parity() {
-    let path = &*crate::helpers::data_path("CFL_HI.tif");
-    assert!(
-        path.exists(),
-        "Required external dataset missing: {}",
-        path.display()
-    );
+/// Holds the samples `scripts/make_hawaii_samples.py` writes: like the Hawaii datasets in
+/// projection, tiling, NoData and encoder, with made-up values.
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
-    let reader = GeoTiffStreamReader::open(path).expect("Failed to open CFL_HI.tif");
+/// Compares tiles of a single-band LZW GeoTIFF, sampled across the file, with the standard
+/// TIFF decoder's.
+fn assert_lzw_matches_standard_decoder(path: &Path) {
+    let reader = GeoTiffStreamReader::open(path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()));
     let mmap = reader.mmap().expect("Failed to get mmap");
     let mut std_decoder = Decoder::new(Cursor::new(&mmap[..])).unwrap();
     let mut fast_decoder = reader.open_decoder().unwrap();
 
     let total_chunks = reader.chunk_layout.total_chunks;
-    // Test a representative sample of chunks across beginning, middle, and end of the raster
-    let test_indices = [
-        0,
-        1,
-        2,
-        50,
-        100,
-        500,
-        1000,
-        2500,
-        5000,
-        7500,
-        10000,
-        12500,
-        15000,
-        total_chunks - 1,
-    ];
-
-    for &chunk_idx in &test_indices {
-        if chunk_idx >= total_chunks {
-            continue;
-        }
+    let step = (total_chunks / 16).max(1) as usize;
+    for chunk_idx in (0..total_chunks).step_by(step).chain([total_chunks - 1]) {
         let std_chunk = std_decoder.read_chunk(chunk_idx).unwrap();
         let (_bounds, fast_chunk) = fast_decoder.read_chunk(chunk_idx).unwrap();
-
         match (std_chunk, fast_chunk) {
             (DecodingResult::F32(v_std), DecodingResult::F32(v_fast)) => {
-                assert_eq!(
-                    v_std.len(),
-                    v_fast.len(),
-                    "Sample count mismatch on chunk {}",
-                    chunk_idx
-                );
-                for (i, (s, f)) in v_std.iter().zip(v_fast.iter()).enumerate() {
-                    if s.is_nan() && f.is_nan() {
-                        continue;
-                    }
-                    assert_eq!(
-                        s.to_bits(),
-                        f.to_bits(),
-                        "Bitwise mismatch on chunk {} sample {}: std={} vs fast={}",
-                        chunk_idx,
-                        i,
-                        s,
-                        f
-                    );
-                }
+                // Bits, so that NaN payloads count too.
+                let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert!(bits(&v_std) == bits(&v_fast), "chunk {chunk_idx} differs");
             }
-            _ => panic!("Expected F32 DecodingResult for CFL_HI.tif"),
+            (DecodingResult::I16(v_std), DecodingResult::I16(v_fast)) => {
+                assert!(v_std == v_fast, "chunk {chunk_idx} differs");
+            }
+            _ => panic!("Expected F32 or I16 samples in {}", path.display()),
         }
     }
 }
 
 #[test]
+fn test_lzw_hawaii_sample_exact_bitwise_parity() {
+    for name in ["hawaii-continuous.tif", "hawaii-classes.tif"] {
+        assert_lzw_matches_standard_decoder(&Path::new(FIXTURES).join(name));
+    }
+}
+
+#[test]
+#[ignore = "requires external dataset data/CFL_HI.tif"]
+fn test_lzw_hawaii_cfl_exact_bitwise_parity() {
+    assert_lzw_matches_standard_decoder(&crate::helpers::data_path("CFL_HI.tif"));
+}
+
+#[test]
 #[ignore = "requires external dataset data/LF2024_FBFM40_HI.tif"]
 fn test_lzw_hawaii_landfire_exact_bitwise_parity() {
-    let path = &*crate::helpers::data_path("LF2024_FBFM40_HI.tif");
-    assert!(
-        path.exists(),
-        "Required external dataset missing: {}",
-        path.display()
-    );
-
-    let reader = GeoTiffStreamReader::open(path).expect("Failed to open LF2024_FBFM40_HI.tif");
-    let mmap = reader.mmap().expect("Failed to get mmap");
-    let mut std_decoder = Decoder::new(Cursor::new(&mmap[..])).unwrap();
-    let mut fast_decoder = reader.open_decoder().unwrap();
-
-    let total_chunks = reader.chunk_layout.total_chunks;
-    let test_indices = [
-        0,
-        1,
-        2,
-        50,
-        100,
-        500,
-        1000,
-        2500,
-        5000,
-        7500,
-        10000,
-        12500,
-        15000,
-        total_chunks - 1,
-    ];
-
-    for &chunk_idx in &test_indices {
-        if chunk_idx >= total_chunks {
-            continue;
-        }
-        let std_chunk = std_decoder.read_chunk(chunk_idx).unwrap();
-        let (_bounds, fast_chunk) = fast_decoder.read_chunk(chunk_idx).unwrap();
-
-        match (std_chunk, fast_chunk) {
-            (DecodingResult::I16(v_std), DecodingResult::I16(v_fast)) => {
-                assert_eq!(
-                    v_std.len(),
-                    v_fast.len(),
-                    "Sample count mismatch on chunk {}",
-                    chunk_idx
-                );
-                assert_eq!(
-                    v_std, v_fast,
-                    "Pixel mismatch on chunk {}: std != fast",
-                    chunk_idx
-                );
-            }
-            _ => panic!("Expected I16 DecodingResult for LF2024_FBFM40_HI.tif"),
-        }
-    }
+    assert_lzw_matches_standard_decoder(&crate::helpers::data_path("LF2024_FBFM40_HI.tif"));
 }
 
 #[test]
@@ -1076,32 +999,34 @@ fn test_lzw_read_chunk_into_buffer_recycling() {
     }
 }
 
+/// Reads tiles from `first` on into one recycled buffer, and compares each with a fresh read.
+fn assert_recycled_buffer_is_overwritten(path: &Path, first: u32) {
+    let reader = GeoTiffStreamReader::open(path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()));
+    let mut fast_decoder = reader.open_decoder().unwrap();
+    let last = reader.chunk_layout.total_chunks.min(first + 16);
+    let (_bounds, mut recycled) = fast_decoder.read_chunk(first).unwrap();
+    for chunk_idx in first + 1..last {
+        let (_bounds, direct) = fast_decoder.read_chunk(chunk_idx).unwrap();
+        (_, recycled) = fast_decoder.read_chunk_into(chunk_idx, recycled).unwrap();
+        match (&recycled, &direct) {
+            (DecodingResult::I16(v_rec), DecodingResult::I16(v_dir)) => {
+                assert!(v_rec == v_dir, "chunk {chunk_idx} differs");
+            }
+            _ => panic!("Expected I16"),
+        }
+    }
+}
+
+#[test]
+fn test_lzw_hawaii_sample_read_chunk_into_buffer_recycling() {
+    assert_recycled_buffer_is_overwritten(&Path::new(FIXTURES).join("hawaii-classes.tif"), 0);
+}
+
 #[test]
 #[ignore = "requires external dataset data/LF2024_FBFM40_HI.tif"]
 fn test_lzw_hawaii_landfire_read_chunk_into_buffer_recycling() {
-    let path = &*crate::helpers::data_path("LF2024_FBFM40_HI.tif");
-    assert!(
-        path.exists(),
-        "Required external dataset missing: {}",
-        path.display()
-    );
-
-    let reader = GeoTiffStreamReader::open(path).unwrap();
-    let mut fast_decoder = reader.open_decoder().unwrap();
-
-    // Read first chunk to establish baseline and recycled buffer
-    let (_bounds0, buf) = fast_decoder.read_chunk(500).unwrap();
-
-    // Verify read_chunk_into populates the recycled buffer
-    let (_bounds1, buf_recycled) = fast_decoder.read_chunk_into(501, buf).unwrap();
-    let (_bounds_direct, buf_direct) = fast_decoder.read_chunk(501).unwrap();
-
-    match (buf_recycled, buf_direct) {
-        (DecodingResult::I16(v_rec), DecodingResult::I16(v_dir)) => {
-            assert_eq!(v_rec, v_dir);
-        }
-        _ => panic!("Expected I16"),
-    }
+    assert_recycled_buffer_is_overwritten(&crate::helpers::data_path("LF2024_FBFM40_HI.tif"), 500);
 }
 
 /// Helper to write a custom synthetic LZW GeoTIFF with optional horizontal predictor

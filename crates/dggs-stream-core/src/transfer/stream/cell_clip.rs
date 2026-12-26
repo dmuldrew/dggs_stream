@@ -420,4 +420,21 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn moments_of_shared_pixels_sum_part_by_part() {
+        let mut runs = vec![
+            SeamRun::new(0, 2, 4, (0.5, 0.125, -0.25)),
+            SeamRun::new(0, 3, 4, (0.25, 0.5, 0.75)),
+        ];
+        merge_overlapping_runs(&mut runs, 0);
+        let spans: Vec<_> = runs.iter().map(|r| (r.span(), r.payload)).collect();
+        assert_eq!(
+            spans,
+            vec![
+                ((0, 2, 3), (0.5, 0.125, -0.25)),
+                ((0, 3, 4), (0.75, 0.625, 0.5)),
+            ]
+        );
+    }
 }

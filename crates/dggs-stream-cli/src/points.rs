@@ -871,6 +871,18 @@ mod tests {
         assert_eq!(opts.columns.value.as_deref(), Some("speed"));
         assert_eq!(opts.config.accuracy.model, AccuracyModel::Gaussian);
         assert_eq!(opts.format, StreamOutputFormat::Jsonl);
+        assert!(!opts.is_live(), "a file ends");
+        // Stdin may never end.
+        for (command, input, output, live) in [
+            (PointCommand::Cells, "-", "-", true),
+            (PointCommand::Shares, "-", "out", true),
+            (PointCommand::Geometries, "a.parquet", "-", false),
+        ] {
+            let (opts, out) =
+                parse_args(command, &args(&[input, "-r", "8", "-o", output])).unwrap();
+            assert_eq!(opts.is_live(), live, "{command:?} {input}");
+            assert_eq!(out.as_deref(), (output != "-").then_some(output));
+        }
     }
 
     #[test]
@@ -990,7 +1002,31 @@ mod tests {
             parse_rfc3339_ms("2000-02-29T00:00:00Z"),
             Some(951_782_400_000)
         );
+        // Offsets on both sides of UTC, with minutes, up to the largest one.
+        for (text, ms) in [
+            ("1970-01-01T05:30:00+05:30", 0),
+            ("1969-12-31T18:30:00-05:30", 0),
+            ("1970-01-01T00:00:00-00:01", 60_000),
+            ("1970-01-01T23:59:00+23:59", 0),
+            ("1970-01-01T23:59:60z", 86_400_000),
+            ("1970-01-01t00:00:00.007", 7),
+        ] {
+            assert_eq!(parse_rfc3339_ms(text), Some(ms), "{text}");
+        }
         for bad in [
+            "2024-01-01T24:00:00Z",
+            "2024-01-01T00:60:00Z",
+            "2024-01-01T00:00:61Z",
+            "2024-01-00T00:00:00Z",
+            "2024/01-01T00:00:00Z",
+            "2024-01/01T00:00:00Z",
+            "2024-01-01_00:00:00Z",
+            "2024-01-01T00.00:00Z",
+            "2024-01-01T00:00.00Z",
+            "2024-01-01T00:00:00.Z",
+            "2024-01-01T00:00:00+02.00",
+            "2024-01-01T00:00:00Zulu",
+            "2024-01-01T00:00:00+02:00Z",
             "2024-02-30T00:00:00Z",
             "2023-02-29T00:00:00Z",
             "2100-02-29T00:00:00Z",

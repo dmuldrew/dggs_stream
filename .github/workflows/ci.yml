@@ -39,6 +39,7 @@ jobs:
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
       pg_server: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.pg_server == 'true' }}
+      kafka: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.kafka == 'true' }}
       flink_java: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.flink_java == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +91,23 @@ jobs:
               - 'crates/dggs-stream-pg/**'
               - 'tests/it/pg_extension_e2e.rs'
               - 'scripts/pg_e2e.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+            # The Kafka input of the command line, the Kafka workers in examples/streaming, and
+            # the point aggregation they run.
+            kafka:
+              - 'crates/dggs-stream-cli/**'
+              - 'crates/dggs-stream-core/src/points.rs'
+              - 'crates/dggs-stream-core/src/points/**'
+              - 'crates/dggs-stream-core/src/source.rs'
+              - 'crates/dggs-stream-python/python/dggs_stream/_points.py'
+              - 'crates/dggs-stream-python/python/dggs_stream/_partitions.py'
+              - 'crates/dggs-stream-python/src/ffi/partitions.rs'
+              - 'crates/dggs-stream-python/src/ffi/points.rs'
+              - 'crates/dggs-stream-python/tests/pytest/*kafka*'
+              - 'examples/streaming/kafka_*.py'
+              - 'scripts/kafka_test_broker.sh'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.github/workflows/ci.yml'
@@ -790,6 +808,64 @@ jobs:
           cargo test --locked --profile ci-test -p dggs_stream --test it pg_extension_e2e \
             -- --ignored --nocapture
 
+  # The Kafka input of the command line and the Kafka workers of examples/streaming, against a
+  # broker in Docker: kills, rebalances, transactions, retention and a broker restart. The
+  # other jobs test them with stand-ins only.
+  kafka-broker:
+    name: Kafka against a real broker
+    needs: [changes]
+    if: needs.changes.outputs.kafka == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DGGS_TEST_KAFKA_BOOTSTRAP: localhost:9092
+      DGGS_TEST_KAFKA_CONTAINER: kafka
+      DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: kafka-broker
+
+      - name: Build the Python cdylib and the command line's tests
+        run: |
+          cargo build --locked --profile ci-test -p dggs-stream-python --lib
+          cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --test it --no-run
+
+      - name: Start Kafka
+        run: scripts/kafka_test_broker.sh "$DGGS_TEST_KAFKA_CONTAINER"
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Test the Kafka workers of examples/streaming
+        run: |
+          python -m pip install pytest h3 polars pyarrow numpy "confluent-kafka>=2.16,<3"
+          python -m pytest crates/dggs-stream-python/tests/pytest/test_kafka_live.py \
+            crates/dggs-stream-python/tests/pytest/test_sharded_kafka_example.py -ra -p no:cacheprovider
+
+      # The broker restart runs last and alone: it cuts off every other test's connection.
+      - name: Test the command line's Kafka input
+        run: |
+          test_it() {
+            cargo test --locked --profile ci-test -p dggs-stream-cli --features kafka --test it -- --ignored "$@"
+          }
+          test_it kafka_live --skip restarts
+          test_it kafka_live::reads_on_after_the_broker_restarts --exact
+
+      - name: Broker log
+        if: failure()
+        run: docker logs --tail 200 "$DGGS_TEST_KAFKA_CONTAINER"
+
   # Builds the C11 JNI bridge against the freshly compiled libdggs_stream_python.so
   # and runs the Flink Java operator unit tests on a local mini-cluster so C ABI
   # changes cannot silently break examples/flink-java.
@@ -996,7 +1072,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, pg-server, flink-java, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
+    needs: [rename-guard, build, lint, msrv, community-build, test-crates, python-pytest, pg-server, kafka-broker, flink-java, sedona-adapter, sedona-spark, deny, metadata, package-check, wheel-validation, safety]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

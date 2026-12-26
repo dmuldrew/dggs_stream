@@ -607,4 +607,62 @@ mod tests {
             assert!(error.contains(message), "{list:?}: {error}");
         }
     }
+
+    #[test]
+    fn points_in_no_cell_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = (dir.path().join("p.ndjson"), dir.path().join("c.ndjson"));
+        let cell = GridKind::H3.cell_at(0.0, 0.0, 5).unwrap();
+        std::fs::write(&c, format!("{{\"h3_index\": {cell}, \"n\": 3}}\n")).unwrap();
+        // Two in the cell, one far from it and two without a position.
+        let points = "{\"lon\": 0, \"lat\": 0}\n{\"lon\": 9, \"lat\": 9}\n\
+                      {\"lon\": 0, \"lat\": 0}\n{\"lat\": 0}\n{}\n";
+        std::fs::write(&p, points).unwrap();
+        let files = [p.to_str().unwrap(), "--cells", c.to_str().unwrap()];
+        let (opts, _) = parse_args(&args(&[&files[..], &["-r", "5"]].concat())).unwrap();
+        let summary = run(&opts, &mut Vec::new()).unwrap();
+        assert_eq!((summary.points, summary.unmatched), (5, 3));
+    }
+
+    #[test]
+    fn single_precision_cells_give_single_precision_means() {
+        use parquet::data_type::{FloatType, Int64Type};
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = (dir.path().join("p.ndjson"), dir.path().join("c.parquet"));
+        std::fs::write(&p, "{\"lon\": 0, \"lat\": 0, \"acc\": 3000}\n").unwrap();
+        let here = GridKind::H3.cell_at(0.0, 0.0, 7).unwrap();
+        let near = GridKind::H3.cell_at(0.02, 0.02, 7).unwrap();
+        let schema = "message cells { REQUIRED INT64 h3_index; REQUIRED FLOAT mean; }";
+        let schema = parse_message_type(schema).unwrap().into();
+        let file = File::create(&c).unwrap();
+        let mut writer = SerializedFileWriter::new(file, schema, Default::default()).unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        let typed = column.typed::<Int64Type>();
+        typed
+            .write_batch(&[here as i64, near as i64], None, None)
+            .unwrap();
+        column.close().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        let typed = column.typed::<FloatType>();
+        typed.write_batch(&[0.1, 0.7], None, None).unwrap();
+        column.close().unwrap();
+        group.close().unwrap();
+        writer.close().unwrap();
+
+        let files = [p.to_str().unwrap(), "--cells", c.to_str().unwrap()];
+        let flags = ["-r", "7", "--accuracy", "acc", "-o", "-"];
+        let (opts, out) = parse_args(&args(&[&files[..], &flags].concat())).unwrap();
+        assert_eq!(out, None, "- is stdout");
+        let mut out = Vec::new();
+        run(&opts, &mut out).unwrap();
+        let mean = serde_json::from_slice::<Value>(&out).unwrap()["mean"]
+            .as_f64()
+            .unwrap();
+        assert!(mean > 0.1 && mean < 0.7, "a mean of both cells: {mean}");
+        assert_eq!(mean, f64::from(mean as f32));
+    }
 }

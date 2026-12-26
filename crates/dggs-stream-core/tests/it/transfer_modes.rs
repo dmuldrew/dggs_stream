@@ -4373,6 +4373,56 @@ fn interpolate_subcell_samples_follow_the_overlap_rule() {
 }
 
 #[test]
+fn overlay_of_overlapping_files_matches_their_composite_in_every_block() {
+    // Enough cells for several blocks a file, so most blocks start away from the file's
+    // corner. The files overlap by 60 columns, which one of them owns.
+    const SIZE: u32 = 320;
+    let left = |c: u32, r: u32| (10.0 + f64::from((c + 3 * r) % 11)) as f32;
+    let right = |c: u32, r: u32| (50.0 + f64::from((2 * c + r) % 9)) as f32;
+    let raster = |cols: std::ops::Range<u32>, value: &dyn Fn(u32, u32) -> f32| {
+        TestGeoTiffBuilder::new(cols.end - cols.start, SIZE)
+            .origin(ORIGIN.0 + PIXEL * f64::from(cols.start), ORIGIN.1)
+            .pixel_size(PIXEL)
+            .create_f32_tempfile(|c, r| value(c + cols.start, r))
+    };
+    let (_l, l) = raster(0..190, &left);
+    let (_r, r) = raster(130..SIZE, &right);
+    let mut cfg = config(
+        GridKind::S2,
+        matched(GridKind::S2, 1),
+        TransferMode::OVERLAY,
+    );
+    let west = ORIGIN.0 + PIXEL * 100.0;
+    let south = ORIGIN.1 - PIXEL * 260.0;
+    // Both files span the same rows, so the cutline is halfway between their centers.
+    for (rule, split) in [(OverlapRule::First, 190), (OverlapRule::Cutline, 160)] {
+        let composite = |c: u32, r: u32| if c < split { left(c, r) } else { right(c, r) };
+        let (_c, composite) = raster(0..SIZE, &composite);
+        for bbox in [
+            None,
+            Some([west, south, ORIGIN.0 + PIXEL * 260.0, ORIGIN.1]),
+        ] {
+            cfg.bbox = bbox;
+            let expected = scan(&composite, &cfg);
+            assert!(expected.len() > 100_000, "{}", expected.len());
+            let mosaic = MosaicReader::open(&[l.clone(), r.clone()], bbox, None, rule).unwrap();
+            let got =
+                collect_cells(MultiScanHorizonStreamer::new_mosaic(mosaic.into(), &cfg).unwrap());
+            assert!(expected.keys().eq(got.keys()), "{rule:?}");
+            let mut mixed = 0;
+            for (cell, a) in &got {
+                let b = &expected[cell];
+                assert!((a.count - b.count).abs() < 1e-9, "{rule:?} {cell:x}");
+                assert!((a.mean() - b.mean()).abs() < 1e-6, "{rule:?} {cell:x}");
+                assert_eq!((a.min, a.max), (b.min, b.max), "{rule:?} {cell:x}");
+                mixed += usize::from(a.min < 50.0 && a.max >= 50.0);
+            }
+            assert!(mixed > 0, "{rule:?}: no cell drew from both files");
+        }
+    }
+}
+
+#[test]
 fn mass_preserving_overlay_conserves_selected_pixels_across_workers() {
     // NoData rows span whole strips, and the bbox selects only part of the
     // raster. Each cell's observations arrive in the same order for any worker
