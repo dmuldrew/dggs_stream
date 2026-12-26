@@ -14,7 +14,7 @@ Most of what a new input needs is already independent of the input. After the sa
 * **A bound for the chunks still unread**, the suffix bound the horizon already uses.
 * **The samples in each chunk:** a location *or* a footprint polygon, one or more values, and optionally a timestamp.
 
-**Status (unreleased).** The trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey`. Every raster scan and point scan reads through it:
+**Status (since `v0.9.0`).** The trait exists as `dggs_stream_core::source::ChunkSource`, with an `EvictionKey`. Every raster scan and point scan reads through it:
 
 * `PointBatches` reads point batches sorted north to south, checks the order as it reads, and bounds the unread batches by the southernmost latitude read so far. `PointAggregator` (Python `points_to_cells(order="north_to_south")`, lazily with `stream=True`) completes cells as that bound passes them, keeps open cells in the raster engine's horizon maps and spill runs within `aggregation_budget_bytes`, and treats a new cell above the bound as an error, so a source that breaks its bound fails instead of emitting a cell twice. `sort_points` sorts Parquet into that order out of core.
 * `RasterChunks` wraps the prefetcher of the center-assignment controller and bounds the unread chunks in the mosaic's eviction space (`Latitude`, `RasterRows` for Albers reference rows, or `ColumnBands`). The controller reads its chunks and its horizon from the source alone.
@@ -83,7 +83,7 @@ Canopy mode tracks ground elevation and canopy top in one pass. The reader repor
 
 **Why it fits:** the data arrives in scanlines with per-pixel latitude/longitude arrays and optional pixel corner bounds, so each scanline block's 3D footprint can be bounded before pixels are gridded.
 
-**Status (unreleased).** Implemented in `dggs-stream-core::swath`, `dggs-stream-cli swath`, and Python (`swath_to_cells`, `SwathCellsReader`):
+**Status (since `v0.9.0`).** Implemented in `dggs-stream-core::swath`, `dggs-stream-cli swath`, and Python (`swath_to_cells`, `SwathCellsReader`):
 * **`EvictionKey::Scanline` & `SwathScanlineSource`:** Keys each `(bin, res, cell)` by the negated index of the last scanline block whose 3D unit-sphere AABB intersects the cell's bounding sphere. Polar-turning orbits (`60°N -> 88°N -> 60°N`) evict finished cells mid-orbit without assuming monotonic latitude.
 * **Footprints:** `footprint="polygon"` clips explicit 4-corner pixel bounds (or neighbor-synthesized quads respecting `detector_rows` scan breaks) against DGGS cells via `polygon_shares`, unwrapping longitudes continuously across ±180°, with `footprint_weight="area"` (area-weighted mean) or `"fraction"` (mass conservation).
 * **Overlap, quality & composites:** Enforces `OverlapRule::{Average, First, Cutline}` (with `view_zenith` / across-track nadir cutlines for MODIS/VIIRS bow-tie overlap), `QualityFilter` (`qa_min`, `qa_max`, `qa_mask_zero`, `qa_mask_one`, `nodata`), and UTC `CompositePeriod` (`hourly`, `daily`, `monthly`, fixed durations). See [worked example 7](worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3) and [`examples/streaming/swath_sentinel5p_no2.py`](../examples/streaming/swath_sentinel5p_no2.py).
@@ -107,7 +107,7 @@ Done since this list was first written: the point aggregation functions in DuckD
 
 1. **The rest of the geometry functions in DuckDB** (area shares, line lengths and dasymetric weights in DuckDB). The core functions exist; what is left is bindings.
 2. ~~**Zarr with a time axis.**~~ Implemented (`zarrs`-backed Zarr v2/v3 with `sharding_indexed` + Kerchunk v1, `ob_tran` rotated-pole grids, `time_major`/`space_major` traversals, and temporal folding via `scan_zarr`, `zarr_info`, `dggs-stream-cli zarr`, [`zarr_climate_cube.py`](../examples/streaming/zarr_climate_cube.py)); native NetCDF4/HDF5 and GRIB2 remain future work.
-3. **Swaths.** Implemented in core, CLI and Python (unreleased) with `EvictionKey::Scanline`, 4-corner footprint clipping, quality masks, overlap rules, and UTC composites (`swath_to_cells`).
+3. **Swaths.** Implemented in core, CLI and Python (since `v0.9.0`) with `EvictionKey::Scanline`, 4-corner footprint clipping, quality masks, overlap rules, and UTC composites (`swath_to_cells`).
 
 ---
 

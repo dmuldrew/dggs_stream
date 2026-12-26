@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
+**In short.** The detailed entries below are written for developers; this is what they mean
+if you use dggs_stream.
+
+- **New: more for points and tracks.** Accuracy circles can be split over cells exactly, not
+  only by samples. Track cells, stay points and enrichment work in DuckDB and on the command
+  line as well as in Python, and point statistics in DataFusion and SedonaDB. Point scans can
+  follow each partition of a feed, compact their cells, be split between workers, and, in
+  command-line builds with the `kafka` feature, read from Kafka.
+- **New: ground area for any raster.** Projected, rotated and south-up rasters can be weighted
+  by the true area of their pixels, now also in PostgreSQL, DataFusion, SedonaDB and in Parquet
+  and PMTiles exports.
+- **New: HEALPix pyramids from climate cubes.** `write_zarr_pyramid` writes one Zarr store per
+  level, and `scan_zarr(rollup=True)` builds coarse levels from the finest.
+- **Your results may change.**
+  - Under the default `transfer="auto"`, a scan that mixes resolutions over 500 km across with
+    finer ones now weighs the finer ones by overlap instead of by pixel centers, as do HEALPix
+    level 5 scans. Set `transfer="assign_centers"` for the old behavior.
+  - `tiles/*.tif` reads only the files in `tiles`, no longer those in its subfolders.
+  - Pixels very close to the NoData value, but not equal to it, are now counted.
+  - Zarr scans apply fill values, unsigned types, coordinate units, ellipsoids and old calendar
+    dates that they ignored, so affected cells get other values, places or times.
+  - Overlay scans of polar rasters that contain the pole no longer count pixels twice, and
+    sub-cell sampling is complete for cells with a corner at the pole.
+  - In DataFusion and SedonaDB, filters now also apply to the empty cells of
+    `nodata_policy=emit`. DuckDB returns NULL instead of NaN for the statistics of such cells.
+  - PMTiles built from Parquet no longer mix up columns after a nested one, and hold decimal,
+    date and time columns that were left out. `resolution_stats` in PMTiles metadata is corrected.
+- **Now an error, where a setting was ignored or data was lost without a message.**
+  - VRT files that change values, NoData, CRS or position, show part of a file, or select or
+    reorder bands. Pass the source files instead, or write the result to a GeoTIFF first.
+  - DuckDB scan parameters that are malformed or out of range, and unknown `overlap_rule` names.
+  - `--limit` and `--columns` on the command line's `pmtiles`, and on `parquet` without `--bands`.
+  - Parquet files whose cells cannot be read, when building PMTiles, and remote Zarr chunks that
+    fail to load for any reason but a 404.
+- **Action needed.**
+  - PostgreSQL: install the new library and scripts, then run
+    `ALTER EXTENSION dggs_stream UPDATE;` in each database to get the ground-area functions.
+  - S3 keys are now percent-encoded for you. Write them as S3 lists them; a key that is already
+    encoded, or has a `?versionId=` query, no longer works.
+  - Spark: `stream_points_to_cells` needs a new checkpoint when a query moves to PySpark 4.2, and
+    refuses to restart with another `merge_shards` or `window_ms`.
+  - Rust users: `OverlapRule::parse` returns a `Result`, `ColumnArray` has a `CellHex` variant,
+    and public configuration structs have new fields.
+- **Faster, with less memory.** Overlay of hourly climate data is about twice as fast on HEALPix
+  and more on H3, and PMTiles exports that needed gigabytes now take a few hundred megabytes.
+
 ### Added
 
 - **Exact accuracy circles.** `accuracy_model="exact"` (`--accuracy-model exact`, and the
@@ -52,9 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Ground area in more engines and files.** DataFusion/SedonaDB tables take
   `'ground_area=true'` (`with_ground_area`, `RasterTable(ground_area=True)`) with
   `h3_merge_ground_area_partials` and `h3_merge_categorical_ground_area_partials`. PostgreSQL
-  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`; upgrading
-  from 0.8.0 adds them, and a database created from the released 0.9.0 scripts gets them with the next release's
-  `ALTER EXTENSION dggs_stream UPDATE`. The CLI's `parquet` and `pmtiles` take
+  has `{grid}_raster_ground_area` and `{grid}_raster_categorical_ground_area`, which
+  `ALTER EXTENSION dggs_stream UPDATE` adds to databases created at 0.8.0 or 0.9.0. The CLI's `parquet` and `pmtiles` take
   `--ground-area`. Parquet and PMTiles files name the weighting and units in their metadata
   (#338).
 - **`write_zarr_pyramid`** (`zarr::ZarrPyramidWriter` in Rust) regrids variables of a Zarr
@@ -984,7 +1031,8 @@ if you use dggs_stream.
 - **Docker container** with multi-stage build, bundled DuckDB CLI, and demo script
 - **Query planner integration**: cardinality estimation and parallel `init_local` distribution
 
-[Unreleased]: https://github.com/dmuldrew/dggs_stream/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/dmuldrew/dggs_stream/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.6.0...v0.7.0

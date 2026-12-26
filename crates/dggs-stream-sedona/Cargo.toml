@@ -1,7 +1,7 @@
 [package]
 name = "dggs-stream-sedona"
 publish = false
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.94"
 authors = ["dggs_stream contributors"]
@@ -19,7 +19,7 @@ members = [".", "python"]
 name = "dggs_stream_sedona"
 
 [dependencies]
-dggs-stream-core = { version = "0.9.0", path = "../dggs-stream-core" }
+dggs-stream-core = { version = "0.10.0", path = "../dggs-stream-core" }
 # Cell geometry for bbox pushdown in `scan::provider`; same version as dggs-stream-core.
 h3o = "0.11.1"
 # Must match the DataFusion / arrow versions pinned by apache/sedona-db.
@@ -43,14 +43,14 @@ sedona-e2e = ["dep:sedona"]
 [dev-dependencies]
 # `s['cell']` and the list functions in the SQL of the point tests.
 datafusion = { version = "=54.1.0", default-features = false, features = ["nested_expressions"] }
-dggs-stream-test-support = { version = "0.9.0", path = "../dggs-stream-test-support" }
+dggs-stream-test-support = { version = "0.10.0", path = "../dggs-stream-test-support" }
 # Reads the gzipped JSON metadata of PMTiles archives in the `pmtiles` tests.
 flate2 = "1"
 # SedonaDB's extension ABI, for the `extension_abi` round-trip tests (same revision as `sedona`).
 sedona-extension = { git = "https://github.com/apache/sedona-db", rev = "55da508d9f5297bc06fae0ff5662e99608d7e8b1" }
 # The CLI and the Python bindings' scanner, for the cross-engine consistency test.
-dggs-stream-cli = { version = "0.9.0", path = "../dggs-stream-cli" }
-dggs-stream-python = { version = "0.9.0", path = "../dggs-stream-python" }
+dggs-stream-cli = { version = "0.10.0", path = "../dggs-stream-cli" }
+dggs-stream-python = { version = "0.10.0", path = "../dggs-stream-python" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tempfile = "3.10"
 tiff = "0.11"

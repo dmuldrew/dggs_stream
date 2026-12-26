@@ -174,7 +174,7 @@ macOS, Linux and Windows:
   line, `dggs-stream-cli`. For example, on Linux x86_64:
 
   ```bash
-  pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.9.0/dggs_stream-0.9.0-py3-none-manylinux_2_28_x86_64.whl"
+  pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.10.0/dggs_stream-0.10.0-py3-none-manylinux_2_28_x86_64.whl"
   ```
 
 [Engines](#engines) covers PostgreSQL, Spark, DataFusion and building from source.

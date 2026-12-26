@@ -29,7 +29,7 @@ name = "dggs-stream-cli"
 path = "src/bin/dggs_stream.rs"
 
 [dependencies]
-dggs-stream-core = { version = "0.9.0", path = "../dggs-stream-core" }
+dggs-stream-core = { version = "0.10.0", path = "../dggs-stream-core" }
 h3o.workspace = true
 flate2.workspace = true
 serde.workspace = true
@@ -48,6 +48,6 @@ arrow-schema.workspace = true
 rdkafka = { version = "0.40", default-features = false, features = ["libz", "zstd"], optional = true }
 
 [dev-dependencies]
-dggs-stream-test-support = { version = "0.9.0", path = "../dggs-stream-test-support" }
+dggs-stream-test-support = { version = "0.10.0", path = "../dggs-stream-test-support" }
 laz.workspace = true
 tiff.workspace = true

@@ -218,6 +218,46 @@ fn check_continuous(lines: &[String], expected: &[PgContinuousRow], label: &str)
     }
 }
 
+/// Databases created at 0.8.0 and 0.9.0 end up with the functions, definitions and grants of a
+/// fresh installation. Both versions declared what the install script holds before its
+/// ground-area section, which 0.10.0 added.
+fn check_upgrades(server: &Server) {
+    let functions = "SELECT p.oid::regprocedure, pg_get_functiondef(p.oid), p.proacl
+         FROM pg_proc p JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass
+         JOIN pg_extension e ON d.refobjid = e.oid AND d.refclassid = 'pg_extension'::regclass
+         WHERE d.deptype = 'e' AND e.extname = 'dggs_stream' ORDER BY p.oid::regprocedure::text;";
+    let fresh = server.query(functions);
+    assert!(fresh.iter().any(|line| line.contains("_ground_area(")));
+
+    let install = include_str!("../../crates/dggs-stream-pg/sql/dggs_stream--0.10.0.sql");
+    let (old, _) = install.split_once("-- Ground area: every pixel").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for version in ["0.8.0", "0.9.0"] {
+        let name = format!("dggs_stream--{version}.sql");
+        std::fs::write(dir.path().join(&name), old).unwrap();
+        let uploaded = server.upload(&dir.path().join(&name), &name);
+        run_ok(Command::new("docker").args([
+            "exec",
+            &server.container,
+            "sh",
+            "-c",
+            &format!("cp {uploaded} \"$(pg_config --sharedir)/extension/\""),
+        ]));
+        let database = format!("from_{}", version.replace('.', "_"));
+        let lines = server.query(&format!(
+            "CREATE DATABASE {database};
+             \\c {database}
+             CREATE EXTENSION dggs_stream VERSION '{version}';
+             SELECT count(*) FROM pg_proc WHERE proname LIKE '%ground_area';
+             ALTER EXTENSION dggs_stream UPDATE;
+             SELECT extversion FROM pg_extension WHERE extname = 'dggs_stream';
+             {functions}"
+        ));
+        assert_eq!(lines[..2], ["0", "0.10.0"], "from {version}");
+        assert_eq!(lines[2..], fresh, "from {version}");
+    }
+}
+
 fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
     let server = Server::start(major);
     let cont = sql_text(&server.upload(cont_tif, "continuous.tif"));
@@ -230,8 +270,10 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
             "CREATE EXTENSION dggs_stream;
              SELECT extversion FROM pg_extension WHERE extname = 'dggs_stream';"
         ),
-        ["0.9.0"]
+        ["0.10.0"]
     );
+
+    check_upgrades(&server);
 
     // Scalar functions on a known cell.
     let cell = CELL as i64;

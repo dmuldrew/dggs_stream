@@ -820,7 +820,7 @@ jobs:
     permissions:
       contents: read
     env:
-      DGGS_TEST_KAFKA_BOOTSTRAP: localhost:9092
+      DGGS_TEST_KAFKA_BOOTSTRAP: 127.0.0.1:9092
       DGGS_TEST_KAFKA_CONTAINER: kafka
       DGGS_STREAM_PYTHON_LIB: ${{ github.workspace }}/target/ci-test/libdggs_stream_python.so
     steps:

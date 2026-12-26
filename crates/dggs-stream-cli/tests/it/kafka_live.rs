@@ -70,6 +70,8 @@ impl Topic {
     fn producer(&self, settings: &[(&str, &str)]) -> BaseProducer {
         let mut config = ClientConfig::new();
         config.set("bootstrap.servers", &self.brokers);
+        // Keeps a partition's order when a batch is retried: points out of order would be late.
+        config.set("enable.idempotence", "true");
         for (key, value) in settings {
             config.set(*key, *value);
         }
