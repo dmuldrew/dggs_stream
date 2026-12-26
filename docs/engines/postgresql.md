@@ -59,7 +59,7 @@ them. Migrate to `dggs_stream` before taking the backups you intend to keep, or
 keep a copy of those legacy artifacts until every such dump has been restored
 and migrated.
 
-[`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.9.0`,
+[`dggs_stream.control`](../../crates/dggs-stream-pg/dggs_stream.control) declares version `0.10.0`,
 `module_pathname = '$libdir/dggs_stream_pg'`, `relocatable = true` and `superuser = true`.
 
 The raster aggregation functions read files with the server's OS privileges, so `EXECUTE` on
@@ -75,7 +75,7 @@ other targets fail to compile.
 
 ## SQL API
 
-All definitions are in [`sql/dggs_stream--0.9.0.sql`](../../crates/dggs-stream-pg/sql/dggs_stream--0.9.0.sql).
+All definitions are in [`sql/dggs_stream--0.10.0.sql`](../../crates/dggs-stream-pg/sql/dggs_stream--0.10.0.sql).
 
 ### Raster aggregation
 
@@ -138,8 +138,8 @@ SELECT h3_index, area_weighted_sum / 1e6 AS population
 FROM h3_raster_ground_area('/data/population_per_km2.tif', 8, transfer => 'overlay');
 ```
 
-A database that created the extension from the released 0.9.0 scripts does not have these
-functions. It gets them from the next release's `ALTER EXTENSION dggs_stream UPDATE`.
+These functions are new in 0.10.0. A database that created the extension at 0.8.0 or 0.9.0
+gets them from `ALTER EXTENSION dggs_stream UPDATE` (see [below](#upgrading)).
 
 `raster_path` is opened **by the server process**, so it must be readable by the
 PostgreSQL OS user on the database host (or be an HTTP(S)/S3 URL the server can reach).
@@ -229,9 +229,13 @@ its former name), and its install script defines every function above. A databas
 `DROP EXTENSION dggs_stream; CREATE EXTENSION dggs_stream;` re-creates it at 0.8.0. The
 extension holds no data, only function definitions, so nothing is lost.
 
-A database at 0.8.0 moves to 0.9.0 with `ALTER EXTENSION dggs_stream UPDATE;` once the new
-library and the SQL scripts (including `dggs_stream--0.8.0--0.9.0.sql`) are installed; 0.9.0
-adds the ground-area functions.
+### Upgrading
+
+A database at 0.8.0 or 0.9.0 moves to 0.10.0 with `ALTER EXTENSION dggs_stream UPDATE;` once
+the new library, the control file and every script in
+[`sql/`](../../crates/dggs-stream-pg/sql) are installed: PostgreSQL runs
+`dggs_stream--0.8.0--0.9.0.sql` and `dggs_stream--0.9.0--0.10.0.sql` in turn. 0.9.0 declares
+the same functions as 0.8.0, and 0.10.0 adds the ground-area functions.
 
 ## Recipes
 

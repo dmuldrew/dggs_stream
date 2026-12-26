@@ -179,12 +179,12 @@ fn ground_area_options_reach_the_scan() {
     assert!(error(&glob, Default::default()).contains("one raster"));
 }
 
-/// A database upgraded from 0.8.0 must get the functions a fresh installation has.
+/// A database upgraded from 0.8.0 or 0.9.0 must get the functions a fresh installation has.
 #[test]
 fn the_upgrade_script_declares_the_ground_area_functions() {
     let marker = "CREATE OR REPLACE FUNCTION h3_raster_ground_area(";
-    let install = include_str!("../../sql/dggs_stream--0.9.0.sql");
-    let upgrade = include_str!("../../sql/dggs_stream--0.8.0--0.9.0.sql");
+    let install = include_str!("../../sql/dggs_stream--0.10.0.sql");
+    let upgrade = include_str!("../../sql/dggs_stream--0.9.0--0.10.0.sql");
     let tail = |script: &'static str| &script[script.find(marker).unwrap()..];
     assert_eq!(tail(upgrade), tail(install));
 }
