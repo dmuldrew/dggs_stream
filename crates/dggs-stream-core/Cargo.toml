@@ -8,7 +8,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Core pure-Rust engine for GeoTIFF/COG to H3 hexagonal aggregation, Arrow C stream export, Parquet, and PMTiles"
+description = "Pure-Rust engine that aggregates rasters, points and other geospatial data onto discrete global grids (H3, A5, S2, HEALPix), with Arrow, Parquet and PMTiles output"
 
 [lints]
 workspace = true

@@ -18,22 +18,22 @@ repo:
 
 docs:
   hello_world: |
-    -- 1. Continuous Surface Aggregation (elevation, temperature, NDVI)
-    SELECT h3_to_string(h3_index) AS hex, count, mean, min, max
-    FROM h3_raster_continuous_aggregate('elevation.tif', h3_res := 9)
+    -- 1. Measurements (elevation, temperature, NDVI): statistics of each cell
+    SELECT h3_hex, count, mean, min, max
+    FROM raster_to_cells('elevation.tif', resolution := 9)
     LIMIT 10;
 
-    -- 2. Categorical Aggregation (land cover, zoning)
-    SELECT h3_to_string(h3_index) AS hex, majority_class, majority_fraction
-    FROM h3_raster_categorical_aggregate('landcover.tif', h3_res := 8)
+    -- 2. Classes (land cover, zoning): the main class of each cell
+    SELECT h3_hex, majority_class, majority_fraction
+    FROM raster_to_cells('landcover.tif', resolution := 8, kind := 'categorical')
     LIMIT 10;
 
-    -- 3. Export directly to PMTiles v3 Vector Pyramid for WebGL Visualization
+    -- 3. A zoomable web map in one PMTiles file
     SELECT * FROM h3_raster_to_pmtiles(
       'elevation.tif',
       'elevation.pmtiles',
-      min_res := 4,
-      max_res := 9
+      min_resolution := 4,
+      max_resolution := 9
     );
 
   extended_description: |

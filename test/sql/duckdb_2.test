@@ -1,0 +1,16 @@
+# name: test/sql/duckdb_2.test
+# description: features that only the DuckDB 2.0 build of dggs_stream has
+# group: [dggs_stream]
+
+require dggs_stream
+
+statement ok
+SET dggs_stream_workers = 2;
+
+query I
+COPY (
+    SELECT h3_index, mean
+    FROM raster_to_cells('examples/sample-data/kauai_dem.tif', resolution := 6)
+) TO '__TEST_DIR__/cells.pmtiles' (FORMAT pmtiles);
+----
+52

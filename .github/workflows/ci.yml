@@ -619,6 +619,11 @@ jobs:
       - name: Run test/sql
         run: ./configure/venv/bin/python3 -m duckdb_sqllogictest --test-dir test/sql --external-extension build/release/dggs_stream.duckdb_extension
 
+      - name: Run the manifest's example SQL
+        run: |
+          ./configure/venv/bin/python3 -m pip install pyyaml==6.0.3
+          ./configure/venv/bin/python3 scripts/check_community_manifest.py build/release/dggs_stream.duckdb_extension
+
   # The build matrix tests the root, core and DuckDB crates; this covers the remaining
   # workspace crates on Linux, including the pg fmgr suites behind `pg-extension`.
   test-crates:

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A **Publish to PyPI** workflow, started by hand, that uploads a GitHub release's wheels to
+  TestPyPI or PyPI after checking their platforms, checksums and build attestations
+  ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)). Nothing is on PyPI yet.
+
+### Changed
+
+- The DuckDB community-extension build is now the DuckDB 2.0 build, with
+  `COPY ... (FORMAT pmtiles)`, session options and DuckDB's file system and secrets. DuckDB 1.2
+  to 1.5 keep the build from the GitHub release.
+
+### Fixed
+
+- The example SQL in the DuckDB community-extension manifest used option names that no longer
+  exist (`h3_res`, `min_res`, `max_res`). CI now runs it.
+
 ## [0.10.0] - 2026-12-26
 
 **In short.** The detailed entries below are written for developers; this is what they mean
