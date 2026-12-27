@@ -13,7 +13,7 @@ stream processors (Kafka consumers, Flink, Spark Structured Streaming) call it p
 
 ```mermaid
 flowchart TD
-    CORE["dggs-stream-core<br/>GeoTIFF/COG I/O · CRS · scanline aggregation on H3 / A5 / S2 / HEALPix<br/>points · lines · polygons<br/>RecordBatch · Arrow C Stream · IPC/JSONL · Parquet · PMTiles"]
+    CORE["dggs-stream-core<br/>GeoTIFF/COG I/O · CRS · scanline aggregation on H3 / A5 / S2 / HEALPix<br/>points · lines · polygons<br/>RecordBatch · Arrow C Stream · IPC/JSONL · Parquet · PMTiles · Zarr"]
     DUCK["dggs-stream-duckdb<br/>DuckDB C-API extension"]
     SED["dggs-stream-sedona (standalone workspace)<br/>Apache DataFusion / SedonaDB adapter + scan layer"]
     PY["dggs-stream-python<br/>ctypes C-ABI + Arrow PyCapsules + Polars IO source<br/>Spark data source · Flink via JNI"]
@@ -62,6 +62,8 @@ keep working. `cargo build --release` at the root still produces
 | Filter pushdown | named params | `FilterPredicate` | Polars predicates on `count`, `mean`, `majority_fraction`, `resolution` | — | — |
 | Parquet / GeoParquet export | ✅ | — | ✅ | — | ✅ |
 | PMTiles v3 export | ✅ | ✅ (SedonaDB / DataFusion `COPY ... TO '*.pmtiles'` from any query) | ✅ | — | ✅ |
+| Zarr climate cubes onto cells | — | — | ✅ (`scan_zarr`) | — | ✅ ([`zarr`](cli.md#climate-cubes-zarr)) |
+| Zarr climate cube → HEALPix [Zarr pyramid](../../README.md#climate-cubes-to-zarr-pyramids) | — | — | ✅ (`write_zarr_pyramid`) | — | — |
 | Partitioned scans (plan, scan, merge) | ✅ | ✅ (and SedonaDB SQL) | ✅ | — | ✅ (`plan`, `--partition`, `merge`) |
 | Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`; categorical: `h3_merge_categorical_ground_area_partials`) | ✅ (`ground_area=true`, `h3_merge_ground_area_partials`) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`, with `categorical=True` too) | — | ✅ (`--ground-area [-c] --partition`, `merge`) |
 | Parquet → PMTiles transcoding | ✅ | — | ✅ (`parquet_to_pmtiles`) | — | ✅ (`parquet-to-pmtiles`) |
@@ -104,6 +106,8 @@ Each deep dive has a recipes section covering the same tasks. The core calls, si
 | GeoParquet export | `h3_raster_to_parquet(...)` | `raster_to_parquet(...)` | — (`COPY` to CSV) | `dggs-stream-cli parquet ... -o` | — (core `ParquetWriter`) |
 | PMTiles export | `h3_raster_to_pmtiles(...)` | `raster_to_pmtiles(...)` | — | `dggs-stream-cli pmtiles ... -o` | `COPY (query) TO 'out.pmtiles'` (`dggs-stream-sedona`) |
 | Parquet → PMTiles | `h3_parquet_to_pmtiles(...)` | `parquet_to_pmtiles(...)` | — | `dggs-stream-cli parquet-to-pmtiles ... -o` | — (core `process_parquet_to_pmtiles`) |
+| Zarr cube onto cells | — | `scan_zarr("era5.zarr", "auto", variable="t2m")` | — | `dggs-stream-cli zarr era5.zarr -v t2m -r auto` | — (core `zarr::scan_zarr`) |
+| Zarr cube → Zarr pyramid | — | `write_zarr_pyramid("era5.zarr", "era5_healpix", 7)` | — | — | — (core `ZarrPyramidWriter`) |
 | Points per cell | `point_stats(v, s.fraction)` over `UNNEST(point_shares(lon, lat, 9))` | `points_to_cells("pings.parquet", 9, value="v")` | — | `dggs-stream-cli points pings.parquet -r 9 --value v` | — |
 | Lines and polygons | — | `geometries_to_cells("tracts.parquet", 8, value="population")` | — | `dggs-stream-cli geometries tracts.parquet -r 8 --value population` | — |
 | Recipes | [DuckDB](duckdb.md#sql-usage--recipes) | [Python](python-polars.md#recipes) | [PostgreSQL](postgresql.md#recipes) | [CLI](cli.md#recipes) | [DataFusion](datafusion.md#recipes) |
@@ -182,6 +186,7 @@ For the full test inventory, see [Test Coverage](../testing.md).
 | SQL joins against other tables, Parquet/PMTiles export from SQL | [DuckDB](duckdb.md) |
 | A Rust query engine or service that consumes Arrow batches | [DataFusion](datafusion.md) or the [Core Engine](core.md) directly |
 | Notebooks, Polars `LazyFrame`s, PyArrow, GeoPandas/Lonboard | [Python & Polars](python-polars.md) |
+| Climate cubes regridded to HEALPix and saved as Zarr for xarray | [Python & Polars](python-polars.md#write-a-climate-cube-as-a-zarr-pyramid) |
 | Rasters aggregated inside an existing PostgreSQL / PostGIS database | [PostgreSQL](postgresql.md) |
 | Shell pipelines, ClickHouse executable table functions, batch jobs | [CLI](cli.md) |
 | Many large rasters across a cluster, or spatial SQL with Apache Sedona | [Spark & Apache Sedona](spark.md) |

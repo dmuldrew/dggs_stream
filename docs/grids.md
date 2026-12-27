@@ -55,6 +55,9 @@ that form back.
 - **PostgreSQL:** there is no unsigned 64-bit type, so ids are `bigint`, the signed reading of
   the same 64 bits. S2 ids on faces 4 and 5, and about half of A5's, are negative there. The
   conversion is lossless, and the hex text is always the unsigned id.
+- **[Zarr pyramids](../README.md#climate-cubes-to-zarr-pyramids):** `cell` is the plain nested
+  HEALPix index within its level, from 0, as xarray and xdggs expect. Add `4 * 4^level` to get
+  the `healpix_index` of the other outputs.
 
 ## `GridSpec`: one table of grid properties
 

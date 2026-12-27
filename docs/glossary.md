@@ -169,6 +169,16 @@ or object store, with no tile server. dggs_stream writes several resolutions int
 map shows large cells zoomed out and small ones zoomed in.
 [PMTiles & Multi-Resolution](pmtiles.md)
 
+**Zarr.** A format for large arrays with named dimensions, such as temperature by time and place.
+An array is kept as many small compressed chunks with JSON metadata beside them, so a program can
+read one region or period from a disk or cloud storage without the rest. dggs_stream reads
+climate cubes from it, and can write them back regridded to cells.
+[Climate cubes to Zarr pyramids](../README.md#climate-cubes-to-zarr-pyramids)
+
+**Pyramid.** The same data at several resolutions, so a program can read coarse cells for an
+overview and fine ones for detail. A PMTiles file holds one in a single file; a Zarr pyramid is
+one Zarr store per level.
+
 **MVT (Mapbox Vector Tiles).** The format of the map tiles inside a PMTiles file.
 
 **PMTiles Grid Studio.** The map viewer in this repository for looking at PMTiles files of
