@@ -12,6 +12,9 @@ DuckDB 2.0 build. The release files still cover DuckDB 1.2 and later.
 
 ### Added
 
+- **Ready-built SedonaDB bindings.** Releases now include `dggs-stream-sedona` wheels for Linux
+  and macOS (x86_64 and ARM), for Python 3.10 and later. They install `sedonadb` 0.5.0, the
+  version they are built for.
 - **Workflow for publishing to PyPI.** Started by hand, it uploads a GitHub release's wheels to
   TestPyPI or PyPI after checking their platforms, checksums and build attestations
   ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)).

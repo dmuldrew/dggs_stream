@@ -37,6 +37,7 @@ jobs:
       code: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' || steps.filter.outputs.checked_readme == 'true' || steps.filter.outputs.checked_getting_started == 'true' }}
       wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
+      sedona_wheels: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.sedona_wheels == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
       pg_server: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.pg_server == 'true' }}
       kafka: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.kafka == 'true' }}
@@ -80,6 +81,11 @@ jobs:
               - 'crates/dggs-stream-python/**'
               - 'crates/dggs-stream-cli/src/**'
               - 'Cargo.lock'
+              - '.github/workflows/wheels.yml'
+            # The SedonaDB bindings' wheels. The sedona-adapter job builds and tests them on
+            # Linux x86_64 for every code change.
+            sedona_wheels:
+              - 'crates/dggs-stream-sedona/**'
               - '.github/workflows/wheels.yml'
             # The PMTiles viewer and its browser test.
             viewer:
@@ -961,7 +967,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip maturin
           .venv/bin/maturin build --release --locked --out dist
-          .venv/bin/pip install dist/*.whl pytest pandas geoarrow-pyarrow "sedonadb==0.5.0"
+          .venv/bin/pip install dist/*.whl pytest pandas geoarrow-pyarrow
           .venv/bin/pytest -v
 
   # Apache Sedona (Spark): build the `sedona` image users run (Dockerfile.sedona) and run the
@@ -1066,6 +1072,7 @@ jobs:
     with:
       skip_changes_check: true
       all_platforms: ${{ needs.changes.outputs.wheel_packaging == 'true' }}
+      sedona: ${{ needs.changes.outputs.sedona_wheels == 'true' }}
     permissions:
       contents: read
       pull-requests: read
