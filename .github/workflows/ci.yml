@@ -35,7 +35,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' || steps.filter.outputs.checked_readme == 'true' || steps.filter.outputs.checked_getting_started == 'true' }}
-      wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' }}
+      wheels: ${{ startsWith(github.ref, 'refs/tags/') || steps.filter.outputs.code == 'true' || steps.filter.outputs.wheel_readme == 'true' || steps.filter.outputs.sedona_wheel_readme == 'true' }}
       wheel_packaging: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.wheel_packaging == 'true' }}
       sedona_wheels: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.sedona_wheels == 'true' }}
       viewer: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-full-ci') || steps.wheel_filter.outputs.viewer == 'true' }}
@@ -61,6 +61,8 @@ jobs:
               - '!LICENSE'
             wheel_readme:
               - 'crates/dggs-stream-python/README.md'
+            sedona_wheel_readme:
+              - 'crates/dggs-stream-sedona/python/README.md'
             # Pages whose <!-- check --> code blocks CI runs (scripts/check_doc_snippets.py).
             # One filter each, because a file must match every pattern of a filter here.
             checked_readme:
