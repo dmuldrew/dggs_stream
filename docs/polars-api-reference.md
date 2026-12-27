@@ -39,6 +39,7 @@ Polars and PyArrow are optional dependencies. Without Polars, the scan functions
 | [`read_raster(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | Eager scan |
 | [`scan_zarr(path, resolutions="auto", **opts)`](#scan_zarr) | `pa.Table` or `ZarrCellsReader` | Stream a Zarr v2/v3 cube or Kerchunk v1 JSON (with optional time axis, `time_agg`, `ground_area`, and rotated-pole CRS) onto DGGS cells |
 | [`zarr_info(path, **opts)`](#scan_zarr) | `dict` | Inspect Zarr / Kerchunk variables, shapes, chunking, CRS, bounds, and CF time units without decoding data chunks |
+| [`write_zarr_pyramid(source, output, max_level, **opts)`](#write_zarr_pyramid) | `dict[int, Path]` | Regrid a Zarr cube to HEALPix and write it as Zarr, one store per level |
 | [`raster_to_cells(path, resolutions=8, **opts)`](#read_raster) | `pl.DataFrame` | `read_raster` under the name of DuckDB's `raster_to_cells` |
 | [`RasterArrowStream(path, resolutions=8, **opts)`](#rasterarrowstream) | stream object | Arrow PyCapsule producer, batch iterator, PyArrow / dict conversion |
 | [`raster_to_parquet(input_path, output_path, resolutions=8, ...)`](#raster_to_parquet) | `int` | Stream a raster straight to Parquet / GeoParquet 1.1 |
@@ -1572,7 +1573,7 @@ write_zarr_pyramid(
 
 ### `write_zarr_pyramid`
 
-Regrids variables of a Zarr cube to HEALPix and writes them as a Zarr pyramid, the layout of DKRZ's WaterPark and grid_doctor. No Python `zarr` or `xarray` is needed to write it.
+Regrids variables of a Zarr cube to HEALPix and writes them as a Zarr pyramid (one [Zarr](../README.md#climate-cubes-to-zarr-pyramids) store per level), the layout of DKRZ's WaterPark and grid_doctor. No Python `zarr` or `xarray` is needed to write it.
 
 ```python
 levels = dggs_stream.write_zarr_pyramid(
@@ -1581,7 +1582,7 @@ xarray.open_zarr(levels[7])["2m_temperature"]  # (time, cell)
 ```
 
 * `output` is a local directory with one Zarr v2 store per level from `min_level` to `max_level` (12 at most): `level_0.zarr`, `level_1.zarr` and so on. The function returns their paths by level. To put a pyramid on S3, copy the finished directory.
-* Each store holds `time`, `cell`, `latitude`, `longitude`, `crs` (CF grid mapping `healpix`) and one array over `(time, cell)` per variable. `cell` is every nested index of the level in order, so a cell's index is its position. Cells without data are NaN, and chunks without any data are not stored. For xdggs, use `xdggs.decode(ds, name="cell")`.
+* Each store holds `time`, `cell`, `latitude`, `longitude`, `crs` (CF grid mapping `healpix`) and one array over `(time, cell)` per variable. `cell` is every nested index of the level in order, so a cell's index is its position. The `healpix_index` of cell tables is another number for the same cell: `healpix_index = cell + 4 * 4**level`. Cells without data are NaN, and chunks without any data are not stored. For xdggs, use `xdggs.decode(ds, name="cell")`.
 * `variables` must share one time axis. `None` takes the store's only data variable. A variable without a time dimension is refused.
 * `statistics` are those of `scan_zarr`. The mean keeps the variable's name; the others are added to it, such as `2m_temperature_max`. Units, names and other attributes are copied from the source where they still hold.
 * `rollup` is that of `scan_zarr`, but `"equal_area"` by default: the finest level is overlaid and the coarser ones are area means of it. Use `rollup=False` for statistics that do not merge, such as `stddev`.

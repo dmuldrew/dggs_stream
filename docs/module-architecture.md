@@ -334,6 +334,15 @@ Points, the pings of live feeds, and lines and polygons, aggregated onto cells. 
 
 ---
 
+### [`dggs-stream-core/src/zarr/`](../crates/dggs-stream-core/src/zarr) — Zarr Climate Cubes In, HEALPix Zarr Pyramids Out
+
+| File | Responsibility |
+| :--- | :--- |
+| [`mod.rs`](../crates/dggs-stream-core/src/zarr/mod.rs) | Module declarations and public re-exports (`scan_zarr`, `inspect_zarr_cube`, `ZarrPyramidWriter`, etc.). |
+| [`store.rs`](../crates/dggs-stream-core/src/zarr/store.rs), [`metadata.rs`](../crates/dggs-stream-core/src/zarr/metadata.rs), [`codecs.rs`](../crates/dggs-stream-core/src/zarr/codecs.rs), [`decode_guard.rs`](../crates/dggs-stream-core/src/zarr/decode_guard.rs) | Reading: local, HTTP/S3 and Kerchunk stores, array and CF metadata (axes, time, CRS, NoData), and chunk decoding. |
+| [`scan.rs`](../crates/dggs-stream-core/src/zarr/scan.rs), [`statistics.rs`](../crates/dggs-stream-core/src/zarr/statistics.rs), [`fold.rs`](../crates/dggs-stream-core/src/zarr/fold.rs), [`rollup.rs`](../crates/dggs-stream-core/src/zarr/rollup.rs) | `scan_zarr`: time steps onto cells as record batches, with chosen statistics, folding over time, and coarse levels merged from the finest. |
+| [`pyramid.rs`](../crates/dggs-stream-core/src/zarr/pyramid.rs) | Writing: `ZarrPyramidWriter` scans each variable onto HEALPix and writes one Zarr v2 store per level, chunk by chunk, with coordinates, CF and xdggs attributes and consolidated metadata. It builds the pyramid under a temporary name, or in `<output>.partial` when it can be resumed. |
+
 ### [`dggs-stream-core/src/transcode/`](../crates/dggs-stream-core/src/transcode) — Cross-Format Dataset Transcoding
 
 | File | Responsibility |

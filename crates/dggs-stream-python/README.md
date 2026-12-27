@@ -29,6 +29,21 @@ dggs_stream.raster_to_parquet("dem.tif", "dem.parquet", resolutions=8)
 dggs_stream.raster_to_pmtiles("dem.tif", "dem.pmtiles", resolutions=8)
 ```
 
+## Climate cubes as Zarr
+
+[Zarr](https://zarr.dev/) stores large arrays, such as temperature by time and place, as small
+compressed chunks that can be read separately. `scan_zarr` turns such a cube into a table of cells;
+`write_zarr_pyramid` regrids it to HEALPix and writes it back as Zarr, one store per level, for
+xarray:
+
+```python
+import dggs_stream
+import xarray
+
+levels = dggs_stream.write_zarr_pyramid("era5.zarr", "era5_healpix", 7, variables=["2m_temperature"])
+xarray.open_zarr(levels[7])["2m_temperature"]        # (time, cell)
+```
+
 ## Same calls as the DuckDB extension
 
 The Python functions use the DuckDB extension's names and options, so a query moves between

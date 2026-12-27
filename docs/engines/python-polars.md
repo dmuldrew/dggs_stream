@@ -7,7 +7,7 @@
 > - Install: [Install](#install).
 > - First scan: [Basic continuous aggregation](#basic-continuous-aggregation), with every parameter in [Scan parameters](#scan-parameters).
 > - Join cells to your data: [Joins](#joins).
-> - Save results: [Export to Parquet / GeoParquet](#export-to-parquet--geoparquet) and [PMTiles v3 export](#pmtiles-v3-export).
+> - Save results: [Export to Parquet / GeoParquet](#export-to-parquet--geoparquet), [PMTiles v3 export](#pmtiles-v3-export) and [Zarr pyramids](#write-a-climate-cube-as-a-zarr-pyramid).
 > - It won't load: [Troubleshooting](#troubleshooting). Every function is in the [Polars API Reference](../polars-api-reference.md).
 
 **Partial-state migration:** regenerate saved Python and Spark overlay partials from source rasters before merging with this release. The outer overlay header is unchanged, but the embedded accumulator header is incompatible with older releases. All workers must use matching releases.
@@ -67,6 +67,7 @@ for batch in stream.iter_batches(batch_size=50_000):
 # Exports
 dggs_stream.raster_to_parquet("dem.tif", "dem.parquet", resolutions="7,8")
 dggs_stream.raster_to_pmtiles("dem.tif", "dem.pmtiles", resolutions=[6, 7, 8])
+dggs_stream.write_zarr_pyramid("era5.zarr", "era5_healpix", 7)   # a Zarr climate cube, not a raster
 ```
 
 ### Scan parameters
@@ -192,6 +193,7 @@ values; for whole columns use the Arrow stream or a Polars expression such as
 | `raster_to_parquet(input, output, resolutions=8, *, kind=None, crs=None, geoparquet=True, bands=None, grid=None, ...)` | Parquet or GeoParquet 1.1 | Number of cells written |
 | `raster_to_pmtiles(input, output, resolutions=8, *, kind=None, crs=None, grid=None, ...)` | PMTiles v3 archive | Count reported by the tiler |
 | `parquet_to_pmtiles(parquet, output, *, cell_column=None, grid=None, h3_column=None)` | PMTiles v3 archive from any cell-indexed Parquet file; the grid comes from `grid` or the column's name (`s2_index`, ...) | Number of cell features written |
+| `write_zarr_pyramid(source, output, max_level, *, min_level=0, variables=None, statistics=("mean",), resume=False, ...)` | HEALPix Zarr v2 stores, one per level, from a Zarr or Kerchunk cube ([all options](../polars-api-reference.md#write_zarr_pyramid)) | Path of each level's store, by level |
 
 The raster exporters also take `nodata_policy`, `emit_nodata_value`, `decimals`, `transfer`,
 `interpolation`, `overlay_weighted`, `mass_preserve` and `valid_coverage_threshold`. Histograms are not available in the
@@ -504,6 +506,38 @@ dggs_stream.raster_to_pmtiles("worldcover_2021.tif", "worldcover.pmtiles", [5, 6
 dggs_stream.parquet_to_pmtiles("elevation_h3.parquet", "elevation.pmtiles", h3_column="h3_index")
 ```
 
+### Write a climate cube as a Zarr pyramid
+
+[Zarr](../../README.md#climate-cubes-to-zarr-pyramids) stores large arrays as small compressed
+chunks that can be read separately. `write_zarr_pyramid` reads a cube in that format, regrids it
+to HEALPix and writes one Zarr store per level. Writing needs neither `zarr` nor `xarray`;
+opening the result as below needs both.
+
+```python
+import dggs_stream
+import xarray
+
+levels = dggs_stream.write_zarr_pyramid(
+    "era5.zarr", "era5_healpix", 5,
+    variables=["2m_temperature"],
+    statistics=["mean", "max"],
+    resume=True,                       # after an interruption, the same call continues
+)
+
+ds = xarray.open_zarr(levels[5])       # era5_healpix/level_5.zarr
+ds["2m_temperature"]                   # area mean of each cell, over (time, cell)
+ds["2m_temperature_max"]
+
+# The time series of the cell that holds London. Zarr numbers a level's cells from 0;
+# the ids elsewhere in dggs_stream add 4 * 4**level.
+cell = dggs_stream.lonlat_to_cell(-0.13, 51.5, 5, grid="healpix")
+london = ds["2m_temperature"].sel(cell=cell - 4 * 4**5)
+```
+
+`output` must be a local directory that does not exist yet. To put a pyramid on S3, copy the
+finished directory. For plots and cell geometry with
+[xdggs](https://github.com/xarray-contrib/xdggs), use `xdggs.decode(ds, name="cell")`.
+
 ### PyArrow, DuckDB and GeoPandas interop
 
 ```python
@@ -561,6 +595,7 @@ return errors through an out-parameter string freed with `dggs_stream_py_free_st
 | `dggs_stream_py_parquet_to_pmtiles` | Parquet → PMTiles transcoding (returns `-1` on error) |
 | `dggs_stream_py_h3_*` | Scalar helpers |
 | `dggs_stream_py_export_parquet`, `dggs_stream_py_export_pmtiles` | File exporters (return `-1` on error) |
+| `dggs_stream_py_zarr_pyramid_open` / `_advance` / `_free` | Zarr pyramid writer (`write_zarr_pyramid`): each `advance` writes some more and reports the time steps done and in total. It returns 1 once the pyramid is complete, 0 before that and `-1` on error |
 
 PyCapsule destructors free the native struct. A consumer that imports the stream moves it
 out and clears `release`; otherwise dropping the struct calls `release`, so an unconsumed

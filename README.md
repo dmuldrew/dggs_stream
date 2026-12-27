@@ -10,7 +10,7 @@
 
 A pure-Rust engine that streams geospatial data in a single pass and aggregates it into the cells of a **Discrete Global Grid System (DGGS)**: [Uber H3](https://h3geo.org/) hexagons, [A5](https://a5geo.org/) pentagons, [Google S2](https://s2geometry.io/) cells or [HEALPix](https://healpix.sourceforge.io/) cells. It started with multi-gigabyte rasters (GeoTIFFs and Cloud-Optimized GeoTIFFs) and now also takes points and live feeds, lines and polygons, Zarr climate cubes, LiDAR point clouds and satellite swaths ([what goes in](#what-data-goes-in-what-comes-out)). Aggregation runs in a [bounded memory budget](docs/engineering.md#1-southernmost-scan-line-horizon-eviction) and spills to disk when needed, so large files don't run out of memory.
 
-No GDAL. No intermediate files. The data becomes a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question. Results can also be saved as a zoomable web map in a single [PMTiles](#web-maps-at-scale-with-pmtiles) file that a browser shows straight from cloud storage.
+No GDAL. No intermediate files. The data becomes a table you can query: a SQL table function in DuckDB, a `LazyFrame` in Polars, a table provider in SedonaDB, or a file in one command from the CLI, on whichever grid fits the question. Results can also be saved as a zoomable web map in a single [PMTiles](#web-maps-at-scale-with-pmtiles) file that a browser shows straight from cloud storage, and climate cubes as a [Zarr pyramid](#climate-cubes-to-zarr-pyramids) for xarray.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/global-grid-comparison-dark.svg">
@@ -62,7 +62,8 @@ are in the [Glossary](docs/glossary.md).
     and keeps memory within a budget
 - **Beyond rasters**
   - [Beyond rasters](#beyond-rasters): points, GPS tracks, live feeds, lines and polygons on
-    the same grids, plus climate cubes, lidar point clouds and satellite swaths
+    the same grids, plus climate cubes ([written back out as Zarr](#climate-cubes-to-zarr-pyramids)),
+    lidar point clouds and satellite swaths
 - **Help and plans**
   - [Troubleshooting](#troubleshooting--common-pitfalls): what you see, what it means and the
     fix, from a missing CRS to fractional counts
@@ -93,7 +94,7 @@ GitHub's outline button, at the top right of this file, lists every heading.
 - **Rasters:** GeoTIFFs and Cloud-Optimized GeoTIFFs, including files over 4 GB, read from a local disk, a web server or S3. A raster can be one file or many tiles read as one (a folder, a wildcard pattern or a VRT). Each pixel holds either a measurement (elevation, temperature, rainfall) or a class code (land cover, zoning, soil type); the `kind` option says which, or `'auto'` works it out from the file. Several bands can be read in one pass, and rasters in most map projections are converted to latitude and longitude for you. For the fastest reads, see [Optimal Raster Format & Projection](docs/optimal-raster-format.md).
 - **Points:** locations such as GPS fixes or ship positions, from Parquet or NDJSON files or a live feed ([Points, tracks and live feeds](#points-tracks-and-live-feeds)).
 - **Lines and polygons:** roads, rivers, or boundaries such as census tracts, from Parquet or GeoParquet ([Lines and polygons](#lines-and-polygons)).
-- **Climate and weather cubes:** grids that change over time, such as daily temperature, in Zarr v2 or v3 stores or Kerchunk references, from a local disk, a web server or S3. Each time step can be kept, or the steps can be folded into one mean, minimum, maximum or sum ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), including rotated-pole regional climate grids. From Python, [`write_zarr_pyramid`](docs/polars-api-reference.md#write_zarr_pyramid) writes a cube back out as a HEALPix Zarr pyramid for xarray. NetCDF and GRIB files are not read directly yet.
+- **Climate and weather cubes:** grids that change over time, such as daily temperature, in Zarr v2 or v3 stores or Kerchunk references, from a local disk, a web server or S3. Each time step can be kept, or the steps can be folded into one mean, minimum, maximum or sum ([`zarr_climate_cube.py`](examples/streaming/zarr_climate_cube.py)), including rotated-pole regional climate grids. Python can also write a cube back out as Zarr ([Climate cubes to Zarr pyramids](#climate-cubes-to-zarr-pyramids)). NetCDF and GRIB files are not read directly yet.
 - **LiDAR point clouds:** COPC, LAZ and LAS files, local or over HTTP and S3. Each cell can get canopy height and the share of ground, vegetation and buildings. A COPC file can be previewed at a coarse level of detail without downloading every point ([canopy height per cell](docs/worked-examples.md#6-canopy-height-and-forest-structure-from-airborne-lidar--python-and-cli-on-h3)).
 - **Satellite swaths:** images taken along a satellite's path rather than on a map grid, such as Sentinel-5P, MODIS or VIIRS granules, as arrays or Parquet. Pixel footprints, quality masks, overlapping orbits and hourly, daily or monthly composites are handled ([worked example 7](docs/worked-examples.md#7-sentinel-5p-no2-composites-and-modis-bow-tie-overlap--python-and-cli-on-h3)).
 
@@ -101,10 +102,11 @@ Climate cubes, point clouds and swaths are read from Python and the command line
 
 #### Out: one table, one row per cell
 
-A table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved as a file (DuckDB, Python and the CLI):
+A table with one row per cell: the cell's ID and its statistics. Measurements get the mean, minimum, maximum and more; classes get each cell's main class and the share of every class. You can query it and join it with other data straight away, in SQL or a DataFrame, in every engine. It can also be saved:
 
-- **PMTiles**: a zoomable web map in a single file, every resolution from one read, which a browser can display straight from cloud storage, with no map server ([Web maps at scale](#web-maps-at-scale-with-pmtiles))
-- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery
+- **PMTiles**: a zoomable web map in a single file, every resolution from one read, which a browser can display straight from cloud storage, with no map server ([Web maps at scale](#web-maps-at-scale-with-pmtiles)). From DuckDB, Python and the CLI.
+- **GeoParquet**: the cell shapes with their statistics, for GIS tools such as QGIS, GeoPandas or BigQuery. From DuckDB, Python and the CLI.
+- **Zarr**: a climate cube regridded to HEALPix, with every time step and one store per level, for xarray and xdggs ([Climate cubes to Zarr pyramids](#climate-cubes-to-zarr-pyramids)). From Python and Rust, with a Zarr cube or Kerchunk reference as input.
 
 ### How pixels become cells
 
@@ -670,7 +672,7 @@ cell table, in a database or a Parquet file, pays off:
 | **Reads from the cloud** | Cloud-Optimized GeoTIFFs are read over HTTP or S3 a piece at a time, with no download first |
 | **Your choice of transfer** | Assign pixels by center, interpolate for small cells, or overlay for exact edges ([Transfer Modes](docs/transfer-modes.md)), plus options such as class histograms and rounding ([Scan Options](docs/scan-options.md)) |
 | **Optional sampling** | Several sample points per pixel or per cell in place of one, so a pixel on a cell edge can be split between cells ([Sampling](docs/super-sampling.md)) |
-| **Maps and files built in** | Writes PMTiles web maps and GeoParquet files directly, with no Tippecanoe or tile server |
+| **Maps and files built in** | Writes PMTiles web maps, GeoParquet files and HEALPix Zarr pyramids directly, with no Tippecanoe or tile server |
 
 Remote reads are safe against files changing mid-scan: if the object at a URL is replaced during
 a scan, the scan stops with an error rather than mixing two versions. Servers that don't support
@@ -809,6 +811,35 @@ dggs-stream-cli geometries roads.parquet -r 9 --weight-by length -o road_cells.j
 The command line reads shapes from Parquet or GeoParquet ([CLI guide](docs/engines/cli.md#lines-and-polygons)),
 Python has [`geometries_to_cells`](docs/polars-api-reference.md#geometries_to_cells), and Rust
 has `GeometryAggregator`, `geometries::polygon_shares` and `geometries::line_shares`.
+
+### Climate cubes to Zarr pyramids
+
+[Zarr](https://zarr.dev/) is a format for large arrays with named dimensions, such as
+temperature by time and place. It keeps an array as many small compressed chunks with JSON
+metadata beside them, usually in a folder or an S3 bucket, so a program can read one region or
+period without downloading the rest. Climate and weather data is often published this way, and
+Python users open it with [xarray](https://docs.xarray.dev/).
+
+`write_zarr_pyramid` regrids a Zarr climate cube from its own grid to equal-area HEALPix
+cells, and writes a *pyramid*: one Zarr store per level, from 12 cells for the whole
+Earth down to the finest level you ask for, each holding every time step.
+
+```python
+import dggs_stream
+import xarray
+
+levels = dggs_stream.write_zarr_pyramid(
+    "era5.zarr", "era5_healpix", 7, variables=["2m_temperature"])
+
+xarray.open_zarr(levels[3])["2m_temperature"]  # (time, cell): 768 cells, a quick global view
+xarray.open_zarr(levels[7])["2m_temperature"]  # 196,608 cells of about 50 km
+```
+
+The pyramid is written to a local folder; copy it to cloud storage to share it. With
+`resume=True`, a long run that is interrupted can continue. Python and Rust can write one,
+always on HEALPix. See the
+[recipe](docs/engines/python-polars.md#write-a-climate-cube-as-a-zarr-pyramid) and
+[every option](docs/polars-api-reference.md#write_zarr_pyramid).
 
 ---
 
