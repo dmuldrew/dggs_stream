@@ -62,6 +62,7 @@ keep working. `cargo build --release` at the root still produces
 | Filter pushdown | named params | `FilterPredicate` | Polars predicates on `count`, `mean`, `majority_fraction`, `resolution` | — | — |
 | Parquet / GeoParquet export | ✅ | — | ✅ | — | ✅ |
 | PMTiles v3 export | ✅ | ✅ (SedonaDB / DataFusion `COPY ... TO '*.pmtiles'` from any query) | ✅ | — | ✅ |
+| Zarr climate cubes onto cells | — | — | ✅ (`scan_zarr`) | — | ✅ ([`zarr`](cli.md#climate-cubes-zarr)) |
 | Zarr climate cube → HEALPix [Zarr pyramid](../../README.md#climate-cubes-to-zarr-pyramids) | — | — | ✅ (`write_zarr_pyramid`) | — | — |
 | Partitioned scans (plan, scan, merge) | ✅ | ✅ (and SedonaDB SQL) | ✅ | — | ✅ (`plan`, `--partition`, `merge`) |
 | Partitioned ground-area center scans | ✅ (`ground_area := true, partition := ...`, `h3_merge_ground_area_partials`; categorical: `h3_merge_categorical_ground_area_partials`) | ✅ (`ground_area=true`, `h3_merge_ground_area_partials`) | ✅ (`ground_area=True, partition=...`, `merge_partials(ground_area=True)`, with `categorical=True` too) | — | ✅ (`--ground-area [-c] --partition`, `merge`) |
@@ -105,6 +106,7 @@ Each deep dive has a recipes section covering the same tasks. The core calls, si
 | GeoParquet export | `h3_raster_to_parquet(...)` | `raster_to_parquet(...)` | — (`COPY` to CSV) | `dggs-stream-cli parquet ... -o` | — (core `ParquetWriter`) |
 | PMTiles export | `h3_raster_to_pmtiles(...)` | `raster_to_pmtiles(...)` | — | `dggs-stream-cli pmtiles ... -o` | `COPY (query) TO 'out.pmtiles'` (`dggs-stream-sedona`) |
 | Parquet → PMTiles | `h3_parquet_to_pmtiles(...)` | `parquet_to_pmtiles(...)` | — | `dggs-stream-cli parquet-to-pmtiles ... -o` | — (core `process_parquet_to_pmtiles`) |
+| Zarr cube onto cells | — | `scan_zarr("era5.zarr", "auto", variable="t2m")` | — | `dggs-stream-cli zarr era5.zarr -v t2m -r auto` | — (core `zarr::scan_zarr`) |
 | Zarr cube → Zarr pyramid | — | `write_zarr_pyramid("era5.zarr", "era5_healpix", 7)` | — | — | — (core `ZarrPyramidWriter`) |
 | Points per cell | `point_stats(v, s.fraction)` over `UNNEST(point_shares(lon, lat, 9))` | `points_to_cells("pings.parquet", 9, value="v")` | — | `dggs-stream-cli points pings.parquet -r 9 --value v` | — |
 | Lines and polygons | — | `geometries_to_cells("tracts.parquet", 8, value="population")` | — | `dggs-stream-cli geometries tracts.parquet -r 8 --value population` | — |

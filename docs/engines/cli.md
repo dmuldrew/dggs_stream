@@ -8,6 +8,7 @@
 > - First run: [Basic continuous aggregation](#basic-continuous-aggregation) and [Categorical aggregation](#categorical-aggregation).
 > - What each output looks like: [Output Formats](#output-formats).
 > - Files for other tools and web maps: [Export to GeoParquet and PMTiles](#export-to-geoparquet-and-pmtiles).
+> - Climate and weather data in Zarr: [Climate cubes](#climate-cubes-zarr).
 > - Many machines or a shell pipeline: [Partitioned scans](#partitioned-scans) and [Shell pipelines](#shell-pipelines).
 
 **Environment migration:** rename any `RASTER_H3_*` variables in shell scripts or job configuration to `DGGS_STREAM_*`, preserving suffixes and values. The old names are ignored. See the [core guide](core.md) for remote raster settings.
@@ -35,6 +36,7 @@ builds two binaries:
 dggs-stream-cli ipc     <input> [options]        Stream DGGSIPC1 batches to stdout or -o <file>
 dggs-stream-cli jsonl   <input> [options]        Stream JSONEachRow (NDJSON) to stdout or -o <file>
 dggs-stream-cli polyfill <input.geojson|-> [options]  Write feature-to-cell rows as JSON Lines
+dggs-stream-cli zarr    <store|kerchunk.json> [options]  Zarr climate cube to cells, see Climate cubes
 dggs-stream-cli parquet <input> -o <out> [opts]  Write GeoParquet
 dggs-stream-cli pmtiles <input> -o <out> [opts]  Write a PMTiles v3 archive
 dggs-stream-cli parquet-to-pmtiles <in.parquet> -o <out> [--cell-column NAME] [--grid GRID]
@@ -331,6 +333,51 @@ limit at a resolution fails the run. Every cell completes at the end of the inpu
 to disk past `--aggregation-budget-mb`. `--value`, `--weight`, `--kind`, `--quantiles`,
 `--min-count`, `--partial`, `--grid` and `--format` work as for `points`; the point-only
 options (`--lon`, `--lat`, `--accuracy*`, `--time`, windows and `--order`) are refused.
+
+## Climate cubes (Zarr)
+
+`zarr` puts a climate or weather cube, a variable over time, latitude and longitude, onto cells,
+as Python's [`scan_zarr`](../polars-api-reference.md#scan_zarr) does. It reads Zarr v2 and v3
+stores from a local directory, HTTP or S3, and Kerchunk JSON references. [What Zarr
+is](../../README.md#climate-cubes-to-zarr-pyramids)
+
+```sh
+# Every time step: one row per cell and hour
+dggs-stream-cli zarr era5.zarr -v 2m_temperature -r 2 -o hourly.jsonl
+
+# The mean over time of each cell, with cells about the size of the cube's pixels
+dggs-stream-cli zarr era5.zarr -v 2m_temperature -r auto --time-agg mean
+
+# The highest of the first 3 steps, on HEALPix, pixels split between the cells they overlap
+dggs-stream-cli zarr era5.zarr -v 2m_temperature --grid healpix -r 2 \
+    --time-slice 0:3 --time-agg max --transfer overlay
+
+# One pressure level of a cube that has several
+dggs-stream-cli zarr levels.zarr -v t -r 1 --sel level=1 --time-agg mean
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `-v, --variable <NAME>` | Variable to read; may be left out when the store has only one |
+| `-r, --resolutions <LIST>` | As for rasters, but `auto` by default |
+| `--time-agg <none\|mean\|min\|max\|sum\|pool>` | `none` (default) writes a row per cell and time step. `mean`, `min`, `max` and `sum` fold each cell's step values into one; `pool` merges the statistics of all steps |
+| `--time-slice <START:END>` | Time steps to read, counted from 0, without `END` |
+| `--sel <DIM=INDEX>` | Position, counted from 0, on a dimension other than time and space; repeat for each. Needed when that dimension is longer than 1 |
+| `--x-dim`, `--y-dim`, `--time-dim <NAME>` | Names of the dimensions, if they are not recognized |
+| `--traversal <auto\|time_major\|space_major>` | Order in which chunks are read; affects speed, not values |
+| `--grid`, `--transfer`, `--interpolation`, `--overlay-weighted`, `--mass-preserve`, `--ground-area`, `--crs`, `--nodata`, `--raw-values`, `--bbox` | As for [rasters](#usage). `--ground-area` refuses a grid whose outer pixels reach past the poles, such as one with pixel centers at 90° |
+| `--kind <auto\|continuous\|categorical>` | Cubes with a time axis must be continuous |
+| `--format <jsonl\|ipc>`, `-o, --output <FILE>` | JSON Lines (default) or `DGGSIPC1`, to stdout unless `-o` is given |
+
+**Output.** Without folding, rows have the cell, `resolution`, `time` and the usual statistics
+(with `--ground-area`, the area and area-weighted ones).
+`time` is in microseconds since 1970-01-01 UTC, or the cube's own numbers for calendars that have
+no such date, such as `360_day`. With `--time-agg mean`, `min`, `max` or `sum`, rows have `value`
+and `time_count`, the number of steps with data. `pool` gives the usual statistics.
+
+The command takes no other raster options, such as `--columns`, `--limit` or `--decimals`, and it
+does not write Zarr. Choosing statistics, rollups and writing a
+[Zarr pyramid](python-polars.md#write-a-climate-cube-as-a-zarr-pyramid) are in Python.
 
 ## Output Formats
 
