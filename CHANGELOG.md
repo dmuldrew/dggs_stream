@@ -368,6 +368,7 @@ if you use dggs_stream.
   observed, but a sample almost exactly on a cell boundary could have changed cell.
 - **Example SQL in the DuckDB community-extension manifest.** It used option names that no
   longer exist (`h3_res`, `min_res`, `max_res`). CI now runs it.
+
 ## [0.9.0] - 2026-12-18
 
 **In short.** The detailed entries below are written for developers; this is what they mean
