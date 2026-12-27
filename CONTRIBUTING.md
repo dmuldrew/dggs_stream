@@ -366,7 +366,8 @@ date.
   and database/Python adapters are `publish = false`; distribute them through GitHub
   release assets and Python wheels, not independent crates.io packages.
 - Package verification does **not** publish anything: run `cargo package --locked -p dggs-stream-core`.
-  Publishing the core is a separate maintainer decision; no workflow publishes to crates.io or PyPI.
+  Publishing the core is a separate maintainer decision; no workflow publishes to crates.io.
+  [`publish-pypi.yml`](.github/workflows/publish-pypi.yml) uploads wheels to PyPI, only when started by hand.
 - Workspace path dependencies also carry the workspace version. Run
   `python3 scripts/check_versions.py` before a version bump PR.
 - Dependency policy is enforced by `deny.toml`. Do not blanket-ignore advisories or
@@ -395,11 +396,38 @@ date.
    gh attestation verify <downloaded-asset> --repo dmuldrew/dggs_stream
    ```
    Checksums detect corruption; attestations establish the publishing workflow's identity,
-   not a guarantee of correctness. PyPI/crates.io publication remains a separate decision.
+   not a guarantee of correctness. PyPI/crates.io publication remains a separate decision
+   (see [Publishing to PyPI](#publishing-to-pypi)).
 5. Before submitting the DuckDB community-extension manifest upstream, set `repo.ref` in
    `packaging/duckdb-community/description.yml` to the release tag's commit (a release PR
    cannot name its own merge commit), commit that change, and build and load-test that
    exact revision (`make release && make test_release`).
+
+### Publishing to PyPI
+
+The **Publish to PyPI** workflow uploads the wheels of a finished GitHub release. It does not
+rebuild them. It checks that all five platforms are there, that they match `SHA256SUMS` and
+that this repository's CI built them from the tag. Only wheels are uploaded, because building
+from source needs the whole repository.
+
+Set this up once, on both [TestPyPI](https://test.pypi.org) and [PyPI](https://pypi.org),
+which have separate accounts:
+
+1. Add a pending trusted publisher for the project `dggs-stream`: owner `dmuldrew`, repository
+   `dggs_stream`, workflow `publish-pypi.yml`, environment `testpypi` on TestPyPI and `pypi` on
+   PyPI. This does not reserve the name until the first upload.
+2. In the repository's settings, create the environments `testpypi` and `pypi`. Add yourself as
+   a required reviewer of `pypi`, so that an upload waits for your approval.
+
+For each release, from the `main` branch in GitHub Actions:
+
+1. Run the workflow with the tag and `testpypi`, then install the result in a new environment:
+   ```bash
+   pip install --index-url https://test.pypi.org/simple/ --no-deps dggs-stream==<version>
+   dggs-stream-cli --help
+   ```
+2. Run it again with `pypi`. A version on PyPI can be yanked but never replaced, so fix a bad
+   release with a new version.
 
 ## Architecture Notes
 
