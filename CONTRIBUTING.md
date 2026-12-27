@@ -416,8 +416,10 @@ which have separate accounts:
 1. Add a pending trusted publisher for the project `dggs-stream`: owner `dmuldrew`, repository
    `dggs_stream`, workflow `publish-pypi.yml`, environment `testpypi` on TestPyPI and `pypi` on
    PyPI. This does not reserve the name until the first upload.
-2. In the repository's settings, create the environments `testpypi` and `pypi`. Add yourself as
-   a required reviewer of `pypi`, so that an upload waits for your approval.
+2. In the repository's settings, create the environments `testpypi` and `pypi`. In both, set
+   **Deployment branches and tags** to selected branches and allow only `main`: the workflow's
+   own check for `main` could be edited out on another branch. Add yourself as a required
+   reviewer of `pypi`, so that an upload waits for your approval.
 
 For each release, from the `main` branch in GitHub Actions:
 
