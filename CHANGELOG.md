@@ -7,23 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- A **Publish to PyPI** workflow, started by hand, that uploads a GitHub release's wheels to
-  TestPyPI or PyPI after checking their platforms, checksums and build attestations
-  ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)). Nothing is on PyPI yet.
-
-### Changed
-
-- The DuckDB community-extension build is now the DuckDB 2.0 build, with
-  `COPY ... (FORMAT pmtiles)`, session options and DuckDB's file system and secrets. DuckDB 1.2
-  to 1.5 keep the build from the GitHub release.
-
-### Fixed
-
-- The example SQL in the DuckDB community-extension manifest used option names that no longer
-  exist (`h3_res`, `min_res`, `max_res`). CI now runs it.
-
 ## [0.10.0] - 2026-12-26
 
 **In short.** The detailed entries below are written for developers; this is what they mean
@@ -71,6 +54,8 @@ if you use dggs_stream.
     and public configuration structs have new fields.
 - **Faster, with less memory.** Overlay of hourly climate data is about twice as fast on HEALPix
   and more on H3, and PMTiles exports that needed gigabytes now take a few hundred megabytes.
+- **For anyone building the extension with `make release`:** it now makes the DuckDB 2.0 build.
+  The release files still cover DuckDB 1.2 and later.
 
 ### Added
 
@@ -140,6 +125,9 @@ if you use dggs_stream.
   pixels, which on longitude-latitude grids pull coarse means towards the poles. On ERA5 the
   mean error falls from 0.0084 K to 0.0003 K at level 5 and from 0.029 K to 0.0002 K at
   level 4, at the same speed. It offers `mean`, `min`, `max`, `rms` and `coverage`.
+- **Workflow for publishing to PyPI.** Started by hand, it uploads a GitHub release's wheels to
+  TestPyPI or PyPI after checking their platforms, checksums and build attestations
+  ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)).
 
 ### Changed
 
@@ -191,6 +179,9 @@ if you use dggs_stream.
   several steps cache them with the other overlaps. On 48 hourly ERA5 steps, HEALPix levels
   0-7 take 9.9 s instead of 26.0 s, with levels 5-7 now area-weighted; a single step takes
   0.49 s instead of 0.27 s.
+- **The DuckDB community-extension build is the DuckDB 2.0 build**, with
+  `COPY ... (FORMAT pmtiles)`, session options and DuckDB's file system and secrets. DuckDB 1.2
+  to 1.5 keep the build from the GitHub release.
 
 ### Fixed
 
@@ -375,7 +366,8 @@ if you use dggs_stream.
   `arctan2` can switch between its SIMD and scalar loops depending on where the arrays sit in
   memory. They are now computed from contiguous copies. No change in the returned cells was
   observed, but a sample almost exactly on a cell boundary could have changed cell.
-
+- **Example SQL in the DuckDB community-extension manifest.** It used option names that no
+  longer exist (`h3_res`, `min_res`, `max_res`). CI now runs it.
 ## [0.9.0] - 2026-12-18
 
 **In short.** The detailed entries below are written for developers; this is what they mean
