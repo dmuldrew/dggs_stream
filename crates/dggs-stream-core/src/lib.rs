@@ -70,6 +70,11 @@ pub mod transfer;
 /// Pure-Rust Zarr (v2, v3, Kerchunk v1) climate & weather cubes with a time axis.
 pub mod zarr;
 
+/// Compiles the example in the README, which is the crate's page on crates.io.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub use a5;
 pub use grid::{GridBackend, GridKind, GridSpec, MAX_GRID_RESOLUTIONS};
 pub use h3o;

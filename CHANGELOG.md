@@ -128,6 +128,9 @@ if you use dggs_stream.
 - **Workflow for publishing to PyPI.** Started by hand, it uploads a GitHub release's wheels to
   TestPyPI or PyPI after checking their platforms, checksums and build attestations
   ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)).
+- **Workflow for publishing `dggs-stream-core` to crates.io**, also started by hand, for the
+  versions after the first ([Publishing to crates.io](CONTRIBUTING.md#publishing-to-cratesio)).
+  The crate has its own README, with an example that CI compiles.
 
 ### Changed
 

@@ -1,6 +1,8 @@
 [package]
 name = "dggs-stream-core"
-readme = "../../README.md"
+readme = "README.md"
+keywords = ["geospatial", "dggs", "h3", "geotiff", "pmtiles"]
+categories = ["science::geo"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
