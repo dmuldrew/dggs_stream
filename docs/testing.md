@@ -642,7 +642,7 @@ Its Python bindings are tested with a built wheel, as CI does:
 ```bash
 cd crates/dggs-stream-sedona/python
 maturin build --release
-python -m pip install target/wheels/*.whl pytest pandas geoarrow-pyarrow "sedonadb==0.5.0"
+python -m pip install target/wheels/*.whl pytest pandas geoarrow-pyarrow
 python -m pytest
 ```
 
@@ -698,7 +698,7 @@ Use `--release` for anything that streams real data; debug builds are much slowe
 | [`profile.yml`](../.github/workflows/profile.yml) (optional, manual-only) | `cargo run --release -p dggs-stream-core --example worker_scaling -- --json worker-scaling.json` | Informational: wall time, kernel and serial-merge time per workload at 1/2/4/8 aggregation workers; see [Worker Scaling](worker-scaling.md). Hosted runners have few cores, so high worker counts oversubscribe them |
 | [`profile.yml`](../.github/workflows/profile.yml) (optional, manual-only) | `cargo run --release -p dggs-stream-core --example profile_hotspots -- --json profile.json` | Informational: mosaic planning/ownership scaling with tile count, end-to-end cost per overlap rule, and nested-Rayon wave dispatch (waves, helper-thread hand-offs, allocations). Prefer [local profiling](engines/core.md#profiling-and-wave-dispatch) for comparisons. Optional hosted results appear in the job summary, `::notice` annotations and a JSON artifact |
 | `ci.yml` | `duckdb -unsigned -c "LOAD …; SELECT h3_to_string(…)"` | Packaged extension loads |
-| [`wheels.yml`](../.github/workflows/wheels.yml) | `cibuildwheel` + `wheel_smoke.py` | Each built wheel installs and works |
+| [`wheels.yml`](../.github/workflows/wheels.yml) | `cibuildwheel` + `wheel_smoke.py`; for `dggs-stream-sedona`, `cibuildwheel` + its `pytest` suite on Linux and macOS when that crate changes, on main and for releases | Each built wheel installs and works |
 | [`manual-tests.yml`](../.github/workflows/manual-tests.yml) (manual) | `cargo test --locked [--release] --no-fail-fast -p <engine>` plus `--features pg-extension` for `pg`/`all` (not on Windows) | Any engine (`all`, `core`, `duckdb`, `datafusion`, `cli`, `python`, `pg`, `root`) on one or all of Linux amd64/arm64, macOS arm64 and Windows, for any branch, tag or SHA, with optional libtest arguments |
 | `manual-tests.yml`, engine `python-polars` | `cargo build --locked [--release] -p dggs-stream-python --lib` then `pytest crates/dggs-stream-python/tests/pytest` | The pytest suite on platforms other than Linux amd64 (which `ci.yml` covers), or for any ref, with three dependency sets: `polars==1.0.*` + `pyarrow==14.*` (Python 3.11, `numpy<2`), `polars==1.4.*` + `pyarrow==14.*` (first Polars with `register_io_source`) and the latest of both (Python 3.13); `test_args` are passed to pytest |
 

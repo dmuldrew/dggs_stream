@@ -30,7 +30,7 @@ class CheckReleaseWheels(unittest.TestCase):
         return self.root / f"dggs_stream-{version}-py3-none-{tag}.whl"
 
     def check(self):
-        return check_release_wheels.check(self.root, "1.2.3")
+        return check_release_wheels.check(self.root, "dggs-stream", "1.2.3")
 
     def test_complete_release_passes(self):
         self.assertEqual(self.check(), [])
@@ -55,6 +55,22 @@ class CheckReleaseWheels(unittest.TestCase):
         self.assertIn("dggs_stream-1.2.4-py3-none-win_amd64.whl: expected", errors)
         self.assertIn("linux_x86_64.whl: unknown or repeated platform", errors)
         self.assertIn("no wheel for Windows x86_64", errors)
+
+    def test_sedona_package_has_no_windows_wheel(self):
+        def errors():
+            return check_release_wheels.check(self.root, "dggs-stream-sedona", "1.2.3")
+
+        for path in self.root.iterdir():
+            path.unlink()
+        lines = []
+        for tag in TAGS[:-1]:
+            wheel = self.root / f"dggs_stream_sedona-1.2.3-cp310-abi3-{tag}.whl"
+            wheel.write_bytes(b"")
+            lines.append(f"{hashlib.sha256(b'').hexdigest()}  {wheel.name}\n")
+        (self.root / "SHA256SUMS").write_text("".join(lines))
+        self.assertEqual(errors(), [])
+        wheel.unlink()
+        self.assertEqual(errors(), ["no wheel for Linux x86_64"])
 
 
 if __name__ == "__main__":

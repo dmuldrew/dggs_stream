@@ -408,29 +408,32 @@ date.
 
 ### Publishing to PyPI
 
-The **Publish to PyPI** workflow uploads the wheels of a finished GitHub release. It does not
-rebuild them. It checks that all five platforms are there, that they match `SHA256SUMS` and
+The **Publish to PyPI** workflow uploads the wheels of a finished GitHub release, one package at
+a time: `dggs-stream` or `dggs-stream-sedona`. It does not rebuild them. It checks that all of
+the package's platforms are there, that they match `SHA256SUMS` and
 that this repository's CI built them from the tag. Only wheels are uploaded, because building
 from source needs the whole repository.
 
 Set this up once, on both [TestPyPI](https://test.pypi.org) and [PyPI](https://pypi.org),
 which have separate accounts:
 
-1. Add a pending trusted publisher for the project `dggs-stream`: owner `dmuldrew`, repository
+1. Add a pending trusted publisher for each project, `dggs-stream` and `dggs-stream-sedona`: owner `dmuldrew`, repository
    `dggs_stream`, workflow `publish-pypi.yml`, environment `testpypi` on TestPyPI and `pypi` on
-   PyPI. This does not reserve the name until the first upload.
+   PyPI. This does not reserve a name until the first upload.
 2. In the repository's settings, create the environments `testpypi` and `pypi`. In both, set
    **Deployment branches and tags** to selected branches and allow only `main`: the workflow's
    own check for `main` could be edited out on another branch. Add yourself as a required
    reviewer of `pypi`, so that an upload waits for your approval.
 
-For each release, from the `main` branch in GitHub Actions:
+For each release and package, from the `main` branch in GitHub Actions:
 
-1. Run the workflow with the tag and `testpypi`, then install the result in a new environment:
+1. Run the workflow with the tag, the package and `testpypi`, then install the result in a new environment:
    ```bash
    pip install --index-url https://test.pypi.org/simple/ --no-deps dggs-stream==<version>
    dggs-stream-cli --help
    ```
+   For `dggs-stream-sedona`, install `sedonadb` at the version in its `pyproject.toml` first,
+   then run `python -c "import dggs_stream_sedona"`.
 2. Run it again with `pypi`. A version on PyPI can be yanked but never replaced, so fix a bad
    release with a new version.
 

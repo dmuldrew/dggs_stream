@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check downloaded release wheels before they are uploaded to PyPI.
 
-Usage: scripts/check_release_wheels.py <directory> <version>
+Usage: scripts/check_release_wheels.py <directory> <package> <version>
 
-The directory holds a release's wheels and its SHA256SUMS. A version on PyPI cannot be
+The directory holds one package's wheels from a release and its SHA256SUMS. A version on PyPI cannot be
 replaced, so an upload that lacks a platform, or holds another version, must not start.
 """
 
@@ -20,16 +20,24 @@ PLATFORMS = {
     "Windows x86_64": ("win_amd64", "win_amd64"),
 }
 
+# Package name: the wheels' Python and ABI tags, and the platforms. sedonadb, which
+# dggs-stream-sedona needs, has no Windows wheels.
+PACKAGES = {
+    "dggs-stream": ("py3-none", list(PLATFORMS)),
+    "dggs-stream-sedona": ("cp310-abi3", [p for p in PLATFORMS if not p.startswith("Windows")]),
+}
 
-def check(directory, version):
+
+def check(directory, package, version):
     errors = []
     sums = {}
     for line in (directory / "SHA256SUMS").read_text().splitlines():
         digest, _, name = line.partition(" ")
         sums[name.strip().lstrip("*")] = digest
 
-    prefix = f"dggs_stream-{version}-py3-none-"
-    missing = dict(PLATFORMS)
+    python_tag, platforms = PACKAGES[package]
+    prefix = f"{package.replace('-', '_')}-{version}-{python_tag}-"
+    missing = {name: PLATFORMS[name] for name in platforms}
     for wheel in sorted(directory.glob("*.whl")):
         if not wheel.name.startswith(prefix):
             errors.append(f"{wheel.name}: expected {prefix}<platform>.whl")
@@ -47,14 +55,15 @@ def check(directory, version):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 4 or sys.argv[2] not in PACKAGES:
         print(__doc__, file=sys.stderr)
         return 2
-    errors = check(Path(sys.argv[1]), sys.argv[2])
+    directory, package, version = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    errors = check(directory, package, version)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print(f"{len(PLATFORMS)} wheels of {sys.argv[2]} match SHA256SUMS.")
+    print(f"{len(PACKAGES[package][1])} wheels of {package} {version} match SHA256SUMS.")
     return 0
 
 

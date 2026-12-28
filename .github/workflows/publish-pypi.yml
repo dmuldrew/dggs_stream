@@ -15,6 +15,12 @@ on:
         description: Release tag to publish, such as v0.10.0
         required: true
         type: string
+      package:
+        description: Package to publish
+        required: true
+        type: choice
+        options: [dggs-stream, dggs-stream-sedona]
+        default: dggs-stream
       index:
         description: Where to upload
         required: true
@@ -40,6 +46,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
+      PACKAGE: ${{ inputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,10 +57,10 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
           [[ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" == false ]] \
             || { echo "::error::$TAG is a draft or a prerelease"; exit 1; }
-          gh release download "$TAG" --dir wheels --pattern '*.whl' --pattern SHA256SUMS
+          gh release download "$TAG" --dir wheels --pattern "${PACKAGE//-/_}-*.whl" --pattern SHA256SUMS
 
       - name: Check names, versions and checksums
-        run: python3 scripts/check_release_wheels.py wheels "${TAG#v}"
+        run: python3 scripts/check_release_wheels.py wheels "$PACKAGE" "${TAG#v}"
 
       - name: Verify that this repository's CI built them
         run: |
@@ -72,7 +79,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Upload to ${{ inputs.index }}
+    name: Upload ${{ inputs.package }} to ${{ inputs.index }}
     needs: [collect]
     runs-on: ubuntu-24.04
     environment: ${{ inputs.index }}
