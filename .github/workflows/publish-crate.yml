@@ -1,0 +1,92 @@
+name: Publish to crates.io
+
+# Publishes `dggs-stream-core`, the only crate meant for crates.io, from a release tag. Started
+# by hand from main: a published version can be yanked but never replaced or deleted.
+#
+# Uses trusted publishing, so there is no token to store. crates.io matches this file's name
+# and the environment name. It cannot create a crate this way, so the first version is
+# published from a computer. Setup is in CONTRIBUTING.md ("Publishing to crates.io").
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, such as v0.11.0
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-crate
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Compiles the packaged crate without access to a publishing token, because this runs the
+  # build scripts of every dependency.
+  check:
+    name: Check the packaged crate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check that the tag has a finished release
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          [[ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" == false ]] \
+            || { echo "::error::$TAG is a draft or a prerelease"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Record the tagged commit
+        id: release
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.97.1'
+
+      - name: Check that the tag matches the crate's version
+        run: GITHUB_REF="refs/tags/$TAG" python3 scripts/check_versions.py
+
+      - run: cargo publish --dry-run --locked -p dggs-stream-core
+
+  publish:
+    name: Upload to crates.io
+    needs: [check]
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The commit that was checked, in case the tag has moved since.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.97.1'
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
+      # `--no-verify`: the crate was compiled above, and no build script should see the token.
+      - run: cargo publish --locked --no-verify -p dggs-stream-core
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
