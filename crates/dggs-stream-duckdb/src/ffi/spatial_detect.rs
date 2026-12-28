@@ -23,84 +23,22 @@ pub fn parse_version_string(ver_str: &str, req_major: u32, req_minor: u32) -> bo
     false
 }
 
-#[cfg(all(unix, target_os = "macos"))]
-const RTLD_DEFAULT: *mut std::ffi::c_void = -2isize as *mut std::ffi::c_void;
-#[cfg(all(unix, not(target_os = "macos")))]
-const RTLD_DEFAULT: *mut std::ffi::c_void = std::ptr::null_mut();
-
-#[cfg(unix)]
-extern "C" {
-    fn dlsym(
-        handle: *mut std::ffi::c_void,
-        symbol: *const std::os::raw::c_char,
-    ) -> *mut std::ffi::c_void;
-}
-
-#[cfg(windows)]
-extern "system" {
-    fn GetModuleHandleA(lpModuleName: *const std::os::raw::c_char) -> *mut std::ffi::c_void;
-    fn GetProcAddress(
-        hModule: *mut std::ffi::c_void,
-        lpProcName: *const std::os::raw::c_char,
-    ) -> *mut std::ffi::c_void;
-}
-
-/// Dynamically looks up a symbol from DuckDB's runtime environment
-///
-/// # Safety
-/// `symbol` must be NUL-terminated. Transmuting the returned pointer to a
-/// function type is only sound if it matches the symbol's C signature.
-pub unsafe fn dlsym_duckdb_symbol(symbol: &[u8]) -> *mut std::ffi::c_void {
-    debug_assert_eq!(symbol.last(), Some(&0), "symbol must be NUL-terminated");
-    #[cfg(unix)]
-    // SAFETY: `symbol` is NUL-terminated (caller contract) and `RTLD_DEFAULT` is
-    // the platform's pseudo-handle for the global symbol scope; `dlsym` only
-    // reads the name and returns null when the symbol is absent.
-    unsafe {
-        dlsym(RTLD_DEFAULT, symbol.as_ptr() as *const _)
-    }
-    #[cfg(windows)]
-    // SAFETY: `symbol` is NUL-terminated (caller contract), as is the
-    // "duckdb.dll" literal; `GetModuleHandleA(NULL)` returns the host executable
-    // and neither call takes ownership of anything; both return null on failure.
-    unsafe {
-        let mut handle = GetModuleHandleA(std::ptr::null());
-        let mut sym = if !handle.is_null() {
-            GetProcAddress(handle, symbol.as_ptr() as *const _)
-        } else {
-            std::ptr::null_mut()
-        };
-        if sym.is_null() {
-            handle = GetModuleHandleA(b"duckdb.dll\0".as_ptr() as *const _);
-            if !handle.is_null() {
-                sym = GetProcAddress(handle, symbol.as_ptr() as *const _);
-            }
-        }
-        sym
-    }
-}
-
 /// Checks if the runtime DuckDB library version is at least (req_major, req_minor)
 pub fn is_duckdb_version_at_least(req_major: u32, req_minor: u32) -> bool {
-    // SAFETY: the name is NUL-terminated and matches its table index, and
-    // `duckdb_library_version` has signature `const char *(void)`, returning a
-    // static NUL-terminated string (or null, which is checked).
-    unsafe {
-        let sym = lookup_api_fn(
-            api_index::duckdb_library_version,
-            "duckdb_library_version\0",
-        );
-        if !sym.is_null() {
-            let func: unsafe extern "C" fn() -> *const std::os::raw::c_char =
-                std::mem::transmute(sym);
-            let ptr = func();
-            if !ptr.is_null() {
-                let ver_str = std::ffi::CStr::from_ptr(ptr).to_string_lossy();
-                return parse_version_string(&ver_str, req_major, req_minor);
-            }
-        }
+    if !is_api_installed() {
+        return false;
     }
-    false
+    // SAFETY: the table is installed; the call has no preconditions and returns a static
+    // NUL-terminated string (or null, which is checked).
+    unsafe {
+        let version = duckdb_library_version();
+        !version.is_null()
+            && parse_version_string(
+                &std::ffi::CStr::from_ptr(version).to_string_lossy(),
+                req_major,
+                req_minor,
+            )
+    }
 }
 
 /// Checks if DuckDB has spatial capabilities or native GEOMETRY type available
@@ -118,7 +56,7 @@ pub fn is_geometry_available() -> bool {
 /// # Safety
 /// `con` must be a valid, open DuckDB connection.
 pub unsafe fn is_spatial_loaded_query(con: duckdb_connection) -> bool {
-    let mut result = duckdb_result::default();
+    let mut result = empty_result();
     let query = to_c_string(
         "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'spatial' AND loaded = true \
          UNION SELECT 1 FROM duckdb_types() WHERE type_name = 'GEOMETRY' LIMIT 1;",

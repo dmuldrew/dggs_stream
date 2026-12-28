@@ -330,9 +330,9 @@ pub unsafe fn register_plan_partitions_function(
         add_positional_parameter(tf, DuckDBType::Varchar);
         register_common_raster_named_parameters(tf);
         add_named_parameter(tf, "target_chunks", DuckDBType::BigInt);
-        duckdb_table_function_set_bind(tf, plan_bind);
-        duckdb_table_function_set_init(tf, plan_init);
-        duckdb_table_function_set_function(tf, plan_scan);
+        duckdb_table_function_set_bind(tf, Some(plan_bind));
+        duckdb_table_function_set_init(tf, Some(plan_init));
+        duckdb_table_function_set_function(tf, Some(plan_scan));
         let state = duckdb_register_table_function(con, tf);
         let mut tf = tf;
         duckdb_destroy_table_function(&mut tf);
@@ -348,7 +348,7 @@ pub unsafe fn register_plan_partitions_function(
 // -----------------------------------------------------------------------------------------
 
 /// Columns of the returned STRUCT: name, type.
-const CONTINUOUS_FIELDS: &[(&str, DuckDBType)] = &[
+const CONTINUOUS_FIELDS: &[(&str, duckdb_type)] = &[
     ("mean", DuckDBType::Double),
     ("stddev", DuckDBType::Double),
     ("count", DuckDBType::Double),
@@ -357,7 +357,7 @@ const CONTINUOUS_FIELDS: &[(&str, DuckDBType)] = &[
     ("sum", DuckDBType::Double),
 ];
 
-const CATEGORICAL_FIELDS: &[(&str, DuckDBType)] = &[
+const CATEGORICAL_FIELDS: &[(&str, duckdb_type)] = &[
     ("majority_class", DuckDBType::BigInt),
     ("majority_fraction", DuckDBType::Double),
     ("majority_count", DuckDBType::Double),
@@ -369,14 +369,14 @@ const CATEGORICAL_FIELDS: &[(&str, DuckDBType)] = &[
     ("distinct_classes", DuckDBType::BigInt),
 ];
 
-const GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
+const GROUND_AREA_FIELDS: &[(&str, duckdb_type)] = &[
     ("pixel_count", DuckDBType::Double),
     ("retained_area_m2", DuckDBType::Double),
     ("area_weighted_sum", DuckDBType::Double),
     ("area_weighted_mean", DuckDBType::Double),
 ];
 
-const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
+const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, duckdb_type)] = &[
     ("pixel_count", DuckDBType::Double),
     ("retained_area_m2", DuckDBType::Double),
     ("majority_class", DuckDBType::BigInt),
@@ -388,7 +388,7 @@ const CATEGORICAL_GROUND_AREA_FIELDS: &[(&str, DuckDBType)] = &[
 
 /// A merged cell, boxed behind the pointer stored in DuckDB's aggregate state.
 pub(super) trait MergeState: Sized + Clone {
-    const FIELDS: &'static [(&'static str, DuckDBType)];
+    const FIELDS: &'static [(&'static str, duckdb_type)];
     fn decode(bytes: &[u8]) -> Result<Self>;
     fn merge(&mut self, other: &Self);
     /// Fail for a merged cell the scan would have rejected.
@@ -455,7 +455,7 @@ pub(super) unsafe fn put<T>(v: duckdb_vector, row: usize, value: T) {
 }
 
 impl MergeState for ContinuousAccumulator {
-    const FIELDS: &'static [(&'static str, DuckDBType)] = CONTINUOUS_FIELDS;
+    const FIELDS: &'static [(&'static str, duckdb_type)] = CONTINUOUS_FIELDS;
 
     fn decode(bytes: &[u8]) -> Result<Self> {
         decode_partial_state(bytes, STATE_LIMIT)
@@ -481,7 +481,7 @@ impl MergeState for ContinuousAccumulator {
 }
 
 impl MergeState for CategoricalAccumulator {
-    const FIELDS: &'static [(&'static str, DuckDBType)] = CATEGORICAL_FIELDS;
+    const FIELDS: &'static [(&'static str, duckdb_type)] = CATEGORICAL_FIELDS;
 
     fn decode(bytes: &[u8]) -> Result<Self> {
         decode_partial_state(bytes, STATE_LIMIT)
@@ -521,7 +521,7 @@ impl MergeState for CategoricalAccumulator {
 }
 
 impl MergeState for AreaAccumulator {
-    const FIELDS: &'static [(&'static str, DuckDBType)] = GROUND_AREA_FIELDS;
+    const FIELDS: &'static [(&'static str, duckdb_type)] = GROUND_AREA_FIELDS;
 
     fn decode(bytes: &[u8]) -> Result<Self> {
         decode_partial_state(bytes, STATE_LIMIT)
@@ -554,7 +554,7 @@ impl MergeState for AreaAccumulator {
 }
 
 impl MergeState for CategoricalAreaAccumulator {
-    const FIELDS: &'static [(&'static str, DuckDBType)] = CATEGORICAL_GROUND_AREA_FIELDS;
+    const FIELDS: &'static [(&'static str, duckdb_type)] = CATEGORICAL_GROUND_AREA_FIELDS;
 
     fn decode(bytes: &[u8]) -> Result<Self> {
         decode_partial_state(bytes, STATE_LIMIT)
@@ -804,20 +804,20 @@ unsafe fn register_merge<S: MergeState>(
             duckdb_aggregate_function_add_parameter(agg, blob);
             let update: duckdb_aggregate_update_t = if rounded {
                 duckdb_aggregate_function_add_parameter(agg, bigint);
-                state_update::<S, true>
+                Some(state_update::<S, true>)
             } else {
-                state_update::<S, false>
+                Some(state_update::<S, false>)
             };
             duckdb_aggregate_function_set_return_type(agg, return_type);
             duckdb_aggregate_function_set_functions(
                 agg,
-                state_size,
-                state_init::<S>,
+                Some(state_size),
+                Some(state_init::<S>),
                 update,
-                state_combine::<S>,
-                state_finalize::<S>,
+                Some(state_combine::<S>),
+                Some(state_finalize::<S>),
             );
-            duckdb_aggregate_function_set_destructor(agg, state_destroy::<S>);
+            duckdb_aggregate_function_set_destructor(agg, Some(state_destroy::<S>));
             added &= duckdb_add_aggregate_function_to_set(set, agg) == DuckDBState::Success;
             duckdb_destroy_aggregate_function(&mut agg);
         }

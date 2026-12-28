@@ -120,10 +120,9 @@ Grid-independent options a scan can add to the default pixel-center kernel. See 
 
 | File | Responsibility |
 | :--- | :--- |
-| [`duckdb_c.rs`](../crates/dggs-stream-duckdb/src/ffi/duckdb_c.rs) | Low-level `extern "C"` declarations and type definitions for the DuckDB C API (database, connection, table functions, scalar functions, bind/init/function info, vectors, data chunks, logical types). Includes inline/pointer string layout handling (`duckdb_string_t`). |
-| [`duckdb_c_v156.rs`](../crates/dggs-stream-duckdb/src/ffi/duckdb_c_v156.rs) | DuckDB 2.0 build only (`duckdb-api-v1_5_6`): wrappers for the v1.5.6 entries of `duckdb_ext_api_v1` (config options, copy functions, client contexts, file system, expression folding, scalar bind/init, error data), resolved by table index like `duckdb_c.rs`. |
+| [`duckdb_c.rs`](../crates/dggs-stream-duckdb/src/ffi/duckdb_c.rs) | Re-exports the C API bindings that [`libduckdb-sys`](https://crates.io/crates/libduckdb-sys) (duckdb-rs) generates from DuckDB's `duckdb_extension.h`. Adds the requested C API version of each build, installing DuckDB's function table (also from versions older than the bindings), short names for type and state constants, and string and validity helpers. |
 | [`duckdb_fs.rs`](../crates/dggs-stream-duckdb/src/ffi/duckdb_fs.rs) | DuckDB 2.0 build only: RAII wrappers over DuckDB's file system (`DuckDbFileSystem`, `DuckDbFileHandle`, `ErrorData`), the `DuckDbFileTransport` raster byte source (a pool of file handles so range reads run in parallel), and the `DuckDbFileWriter` used by `COPY ... (FORMAT pmtiles)`. |
-| [`spatial_detect.rs`](../crates/dggs-stream-duckdb/src/ffi/spatial_detect.rs) | Dynamic runtime detection via `dlsym` (POSIX) / `GetProcAddress` (Windows) of the host DuckDB library version and whether DuckDB ≥ v1.5 (built-in `GEOMETRY` type) or the `spatial` extension is loaded. Creates the `GEOMETRY` logical type (always native on the DuckDB 2.0 build). |
+| [`spatial_detect.rs`](../crates/dggs-stream-duckdb/src/ffi/spatial_detect.rs) | Runtime detection of the host DuckDB library version and whether DuckDB ≥ v1.5 (built-in `GEOMETRY` type) or the `spatial` extension is loaded. Creates the `GEOMETRY` logical type (always native on the DuckDB 2.0 build). |
 
 ---
 

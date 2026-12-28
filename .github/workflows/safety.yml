@@ -125,7 +125,7 @@ jobs:
           MIRIFLAGS: -Zmiri-deterministic-floats
         run: |
           cargo miri test --locked --target x86_64-unknown-linux-gnu -p dggs-stream-core --lib -- columnar:: aggregator::categorical:: raster::predictor::
-      # The hand-written FFI layers: DuckDB C-API structs, chunk writer, boxed lifecycles and
+      # The FFI layers: DuckDB function table and strings, chunk writer, boxed lifecycles and
       # panic containment; the Python C ABI, its PyCapsule destructors and string helpers;
       # PostgreSQL fmgr entry points against in-process server stand-ins. Tests that read a
       # memory-mapped raster (Miri cannot follow file mappings) or that need real elapsed

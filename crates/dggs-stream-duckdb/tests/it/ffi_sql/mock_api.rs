@@ -17,7 +17,7 @@ use super::{
 pub unsafe extern "C" fn duckdb_connect(
     database: duckdb_database,
     out_connection: *mut duckdb_connection,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `out_connection` is a writable out-parameter.
     unsafe {
@@ -44,7 +44,7 @@ pub unsafe extern "C" fn duckdb_disconnect(connection: *mut duckdb_connection) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn duckdb_create_logical_type(type_: DuckDBType) -> duckdb_logical_type {
+pub unsafe extern "C" fn duckdb_create_logical_type(type_: duckdb_type) -> duckdb_logical_type {
     Box::into_raw(Box::new(MockLogicalType {
         ty: type_,
         alias: None,
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn duckdb_aggregate_function_set_destructor(
 pub unsafe extern "C" fn duckdb_register_aggregate_function(
     con: duckdb_connection,
     aggregate_function: duckdb_aggregate_function,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock; `con` is a live `MockConnection` and the function a live mock.
     unsafe {
         let c = &mut *(con as *mut MockConnection);
@@ -200,7 +200,7 @@ pub unsafe extern "C" fn duckdb_destroy_aggregate_function_set(
 pub unsafe extern "C" fn duckdb_add_aggregate_function_to_set(
     set: duckdb_aggregate_function_set,
     function: duckdb_aggregate_function,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock: `set` is a live `MockAggregateFunctionSet` and `function` a live
     // mock aggregate, neither otherwise referenced during the call.
     unsafe {
@@ -221,7 +221,7 @@ pub unsafe extern "C" fn duckdb_add_aggregate_function_to_set(
 pub unsafe extern "C" fn duckdb_register_aggregate_function_set(
     con: duckdb_connection,
     set: duckdb_aggregate_function_set,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock: `con` is a live `MockConnection` and `set` a live
     // `MockAggregateFunctionSet`.
     unsafe {
@@ -418,7 +418,7 @@ pub unsafe extern "C" fn duckdb_table_function_supports_projection_pushdown(
 pub unsafe extern "C" fn duckdb_register_table_function(
     con: duckdb_connection,
     table_function: duckdb_table_function,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `con` points to a live `MockConnection`, `table_function` points to a
     // live `MockTableFunction` created by this mock or by the test, and no other reference
@@ -509,7 +509,7 @@ pub unsafe extern "C" fn duckdb_bind_add_result_column(
 pub unsafe extern "C" fn duckdb_bind_set_bind_data(
     info: duckdb_bind_info,
     extra_data: *mut c_void,
-    destroy: Option<duckdb_delete_callback_t>,
+    destroy: duckdb_delete_callback_t,
 ) {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `info` points to a live `MockBindContext` created by this mock or by the
@@ -563,7 +563,7 @@ pub unsafe extern "C" fn duckdb_init_get_bind_data(info: duckdb_init_info) -> *m
 pub unsafe extern "C" fn duckdb_init_set_init_data(
     info: duckdb_init_info,
     extra_data: *mut c_void,
-    destroy: Option<duckdb_delete_callback_t>,
+    destroy: duckdb_delete_callback_t,
 ) {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `info` points to a live `MockInitContext` created by this mock or by the
@@ -1057,7 +1057,7 @@ pub unsafe extern "C" fn duckdb_scalar_function_set_function(
 pub unsafe extern "C" fn duckdb_register_scalar_function(
     con: duckdb_connection,
     scalar_function: duckdb_scalar_function,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `con` points to a live `MockConnection`, `scalar_function` points to a
     // live `MockScalarFunction` created by this mock or by the test, and no other reference
@@ -1110,7 +1110,7 @@ pub unsafe extern "C" fn duckdb_destroy_scalar_function_set(set: *mut duckdb_sca
 pub unsafe extern "C" fn duckdb_add_scalar_function_to_set(
     set: duckdb_scalar_function_set,
     function: duckdb_scalar_function,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `function` points to a live `MockScalarFunction`, `set` points to a live
     // `MockScalarFunctionSet` created by this mock or by the test, and no other reference
@@ -1131,7 +1131,7 @@ pub unsafe extern "C" fn duckdb_add_scalar_function_to_set(
 pub unsafe extern "C" fn duckdb_register_scalar_function_set(
     con: duckdb_connection,
     set: duckdb_scalar_function_set,
-) -> DuckDBState {
+) -> duckdb_state {
     // SAFETY: test mock of the DuckDB C API, driven single-threaded by the extension code
     // under test: `con` points to a live `MockConnection`, `set` points to a live
     // `MockScalarFunctionSet` created by this mock or by the test, and no other reference
@@ -1163,7 +1163,7 @@ pub unsafe extern "C" fn duckdb_query(
     _connection: duckdb_connection,
     _query: *const c_char,
     _out_result: *mut duckdb_result,
-) -> DuckDBState {
+) -> duckdb_state {
     DuckDBState::Success
 }
 
@@ -1202,110 +1202,112 @@ pub(super) fn install_mock_api() {
 
 /// [`install_mock_api`] for a caller already holding `API_INSTALL_LOCK`.
 fn install_mock_api_locked() {
-    static TABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let table = *TABLE.get_or_init(|| {
-        let mut table = vec![ptr::null::<c_void>(); API_TABLE_LEN];
-        macro_rules! mock {
-            ($($name:ident,)*) => {
-                $(table[api_index::$name] = $name as *const c_void;)*
-            };
-        }
-        mock! {
-        duckdb_bind_add_result_column,
-        duckdb_bind_get_named_parameter,
-        duckdb_bind_get_parameter,
-        duckdb_bind_get_parameter_count,
-        duckdb_bind_set_bind_data,
-        duckdb_bind_set_cardinality,
-        duckdb_bind_set_error,
-        duckdb_column_count,
-        duckdb_connect,
-        duckdb_create_list_type,
-        duckdb_create_logical_type,
-        duckdb_create_struct_type,
-        duckdb_create_aggregate_function,
-        duckdb_destroy_aggregate_function,
-        duckdb_aggregate_function_set_name,
-        duckdb_aggregate_function_add_parameter,
-        duckdb_aggregate_function_set_return_type,
-        duckdb_aggregate_function_set_functions,
-        duckdb_aggregate_function_set_destructor,
-        duckdb_register_aggregate_function,
-        duckdb_create_aggregate_function_set,
-        duckdb_destroy_aggregate_function_set,
-        duckdb_add_aggregate_function_to_set,
-        duckdb_register_aggregate_function_set,
-        duckdb_add_scalar_function_to_set,
-        duckdb_create_scalar_function,
-        duckdb_create_scalar_function_set,
-        duckdb_create_table_function,
-        duckdb_data_chunk_get_column_count,
-        duckdb_data_chunk_get_size,
-        duckdb_data_chunk_get_vector,
-        duckdb_data_chunk_set_size,
-        duckdb_destroy_data_chunk,
-        duckdb_destroy_logical_type,
-        duckdb_destroy_result,
-        duckdb_destroy_scalar_function,
-        duckdb_destroy_scalar_function_set,
-        duckdb_destroy_table_function,
-        duckdb_destroy_value,
-        duckdb_disconnect,
-        duckdb_fetch_chunk,
-        duckdb_free,
-        duckdb_function_get_bind_data,
-        duckdb_function_get_init_data,
-        duckdb_function_get_local_init_data,
-        duckdb_function_set_error,
-        duckdb_get_bool,
-        duckdb_get_double,
-        duckdb_get_int64,
-        duckdb_get_uint64,
-        duckdb_get_varchar,
-        duckdb_init_get_bind_data,
-        duckdb_init_get_column_count,
-        duckdb_init_get_column_index,
-        duckdb_init_set_error,
-        duckdb_init_set_init_data,
-        duckdb_is_null_value,
-        duckdb_library_version,
-        duckdb_logical_type_get_alias,
-        duckdb_logical_type_set_alias,
-        duckdb_query,
-        duckdb_register_scalar_function,
-        duckdb_register_scalar_function_set,
-        duckdb_register_table_function,
-        duckdb_result_error,
-        duckdb_scalar_function_add_parameter,
-        duckdb_scalar_function_set_error,
-        duckdb_scalar_function_set_function,
-        duckdb_scalar_function_set_name,
-        duckdb_scalar_function_set_special_handling,
-        duckdb_scalar_function_set_return_type,
-        duckdb_table_function_add_named_parameter,
-        duckdb_table_function_add_parameter,
-        duckdb_table_function_set_bind,
-        duckdb_table_function_set_function,
-        duckdb_table_function_set_init,
-        duckdb_table_function_set_local_init,
-        duckdb_table_function_set_name,
-        duckdb_table_function_supports_projection_pushdown,
-        duckdb_validity_row_is_valid,
-        duckdb_validity_set_row_invalid,
-        duckdb_validity_set_row_valid,
-        duckdb_validity_set_row_validity,
-        duckdb_vector_assign_string_element,
-        duckdb_vector_assign_string_element_len,
-        duckdb_vector_ensure_validity_writable,
-        duckdb_vector_get_data,
-        duckdb_vector_get_validity,
-        duckdb_vector_size,
-        }
-        Box::leak(table.into_boxed_slice()).as_ptr() as usize
-    });
-    // SAFETY: `table` is a leaked (never freed) array of `API_TABLE_LEN` pointers whose
-    // filled slots hold mocks with exactly the signatures of those slots.
-    unsafe { install_api_table(table as *const c_void) };
+    let table = mock_api_table();
+    // SAFETY: `table` is a complete `duckdb_ext_api_v1` holding only mocks.
+    unsafe { install_api_table(ptr::from_ref(&table).cast()) };
+}
+
+/// A table with every mock above in its slot; the bindings type-check their signatures.
+pub(super) fn mock_api_table() -> duckdb_ext_api_v1 {
+    // SAFETY: the table is only nullable function pointers, for which zero is valid.
+    let mut table: duckdb_ext_api_v1 = unsafe { std::mem::zeroed() };
+    macro_rules! mock {
+        ($($name:ident,)*) => {
+            $(table.$name = Some($name);)*
+        };
+    }
+    mock! {
+    duckdb_bind_add_result_column,
+    duckdb_bind_get_named_parameter,
+    duckdb_bind_get_parameter,
+    duckdb_bind_get_parameter_count,
+    duckdb_bind_set_bind_data,
+    duckdb_bind_set_cardinality,
+    duckdb_bind_set_error,
+    duckdb_column_count,
+    duckdb_connect,
+    duckdb_create_list_type,
+    duckdb_create_logical_type,
+    duckdb_create_struct_type,
+    duckdb_create_aggregate_function,
+    duckdb_destroy_aggregate_function,
+    duckdb_aggregate_function_set_name,
+    duckdb_aggregate_function_add_parameter,
+    duckdb_aggregate_function_set_return_type,
+    duckdb_aggregate_function_set_functions,
+    duckdb_aggregate_function_set_destructor,
+    duckdb_register_aggregate_function,
+    duckdb_create_aggregate_function_set,
+    duckdb_destroy_aggregate_function_set,
+    duckdb_add_aggregate_function_to_set,
+    duckdb_register_aggregate_function_set,
+    duckdb_add_scalar_function_to_set,
+    duckdb_create_scalar_function,
+    duckdb_create_scalar_function_set,
+    duckdb_create_table_function,
+    duckdb_data_chunk_get_column_count,
+    duckdb_data_chunk_get_size,
+    duckdb_data_chunk_get_vector,
+    duckdb_data_chunk_set_size,
+    duckdb_destroy_data_chunk,
+    duckdb_destroy_logical_type,
+    duckdb_destroy_result,
+    duckdb_destroy_scalar_function,
+    duckdb_destroy_scalar_function_set,
+    duckdb_destroy_table_function,
+    duckdb_destroy_value,
+    duckdb_disconnect,
+    duckdb_fetch_chunk,
+    duckdb_free,
+    duckdb_function_get_bind_data,
+    duckdb_function_get_init_data,
+    duckdb_function_get_local_init_data,
+    duckdb_function_set_error,
+    duckdb_get_bool,
+    duckdb_get_double,
+    duckdb_get_int64,
+    duckdb_get_uint64,
+    duckdb_get_varchar,
+    duckdb_init_get_bind_data,
+    duckdb_init_get_column_count,
+    duckdb_init_get_column_index,
+    duckdb_init_set_error,
+    duckdb_init_set_init_data,
+    duckdb_is_null_value,
+    duckdb_library_version,
+    duckdb_logical_type_get_alias,
+    duckdb_logical_type_set_alias,
+    duckdb_query,
+    duckdb_register_scalar_function,
+    duckdb_register_scalar_function_set,
+    duckdb_register_table_function,
+    duckdb_result_error,
+    duckdb_scalar_function_add_parameter,
+    duckdb_scalar_function_set_error,
+    duckdb_scalar_function_set_function,
+    duckdb_scalar_function_set_name,
+    duckdb_scalar_function_set_special_handling,
+    duckdb_scalar_function_set_return_type,
+    duckdb_table_function_add_named_parameter,
+    duckdb_table_function_add_parameter,
+    duckdb_table_function_set_bind,
+    duckdb_table_function_set_function,
+    duckdb_table_function_set_init,
+    duckdb_table_function_set_local_init,
+    duckdb_table_function_set_name,
+    duckdb_table_function_supports_projection_pushdown,
+    duckdb_validity_row_is_valid,
+    duckdb_validity_set_row_invalid,
+    duckdb_validity_set_row_valid,
+    duckdb_validity_set_row_validity,
+    duckdb_vector_assign_string_element,
+    duckdb_vector_assign_string_element_len,
+    duckdb_vector_ensure_validity_writable,
+    duckdb_vector_get_data,
+    duckdb_vector_get_validity,
+    duckdb_vector_size,
+    }
+    table
 }
 
 /// Repeated extension loads overwrite the process-wide API table in place:
@@ -1318,37 +1320,32 @@ fn repeated_api_table_installs_copy_the_latest_table() {
     let _guard = API_INSTALL_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    install_mock_api_locked();
-    let mock = |index: usize| {
-        // SAFETY: an index within `API_TABLE_LEN`; nothing is called.
-        unsafe { lookup_api_fn(index, "unused\0") }
-    };
-    let vector_size = api_index::duckdb_vector_size;
-    let expected = mock(vector_size);
-    assert!(!expected.is_null());
-
-    // The last slot is not one the extension wraps, so swapping it does not
-    // disturb tests running concurrently against the mock table.
-    let spare = API_TABLE_LEN - 1;
-    let original_spare = mock(spare);
-    let mut table: Vec<*mut c_void> = (0..API_TABLE_LEN).map(mock).collect();
-    for round in 0..1000usize {
-        let sentinel = (0x1000 + round * 8) as *mut c_void;
-        table[spare] = sentinel;
-        // SAFETY: `table` holds `API_TABLE_LEN` slots; every slot the extension
-        // calls keeps its mock, and the spare slot is never called.
-        unsafe { install_api_table(table.as_ptr() as *const c_void) };
-        assert_eq!(mock(spare), sentinel, "round {round}");
-        assert_eq!(mock(vector_size), expected, "round {round}");
+    unsafe extern "C" fn first(_: duckdb_value) -> i32 {
+        1
     }
-    // Scribbling over the caller's copy after install (DuckDB frees it)
-    // leaves the installed table untouched.
-    table[spare] = ptr::null_mut();
-    table[vector_size] = ptr::null_mut();
-    assert_eq!(mock(vector_size), expected);
-    assert!(!mock(spare).is_null());
-    drop(table);
+    unsafe extern "C" fn second(_: duckdb_value) -> i32 {
+        2
+    }
 
+    // The extension does not call `duckdb_get_int32`, so swapping it does not disturb tests
+    // running concurrently against the mock table.
+    for round in 0..1000 {
+        let (function, expected) = if round % 2 == 0 {
+            (first as unsafe extern "C" fn(_) -> _, 1)
+        } else {
+            (second as unsafe extern "C" fn(_) -> _, 2)
+        };
+        let mut table = Box::new(mock_api_table());
+        table.duckdb_get_int32 = Some(function);
+        // SAFETY: a complete table; every function the extension calls keeps its mock. The
+        // installed `duckdb_get_int32` ignores its argument.
+        unsafe {
+            install_api_table(ptr::from_ref(&*table).cast());
+            // DuckDB frees its table right after init.
+            drop(table);
+            assert_eq!(duckdb_get_int32(ptr::null_mut()), expected, "round {round}");
+            assert_eq!(duckdb_vector_size(), 2048, "round {round}");
+        }
+    }
     install_mock_api_locked();
-    assert_eq!(mock(spare), original_spare);
 }

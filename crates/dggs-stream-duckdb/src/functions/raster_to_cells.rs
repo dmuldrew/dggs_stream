@@ -40,7 +40,7 @@ pub enum RasterToCellsGlobal {
 
 /// Every named parameter of `raster_to_cells` beyond the common raster parameters: the union
 /// of the continuous and categorical parameters, plus `kind`.
-pub(crate) fn raster_to_cells_params() -> Vec<(&'static str, DuckDBType)> {
+pub(crate) fn raster_to_cells_params() -> Vec<(&'static str, duckdb_type)> {
     let mut seen = HashSet::new();
     CONTINUOUS_PARAMS
         .iter()

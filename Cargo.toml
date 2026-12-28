@@ -66,6 +66,8 @@ weezl = "0.2"
 zstd = { version = "0.14", default-features = false }
 zarrs = { version = "0.23", default-features = false, features = ["sharding", "blosc", "gzip", "zlib", "zstd", "bz2", "crc32c", "transpose", "bitround", "fletcher32", "adler32"] }
 libc = "0.2"
+# DuckDB's generated C API bindings. The version names the DuckDB release (1.20001 is 2.0.1).
+libduckdb-sys = { version = "~1.20001.0", default-features = false, features = ["capi-v1", "loadable-extension"] }
 crossbeam-deque = "0.8"
 laz = "0.14"
 

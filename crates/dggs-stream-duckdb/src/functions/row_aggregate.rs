@@ -195,9 +195,9 @@ unsafe extern "C" fn finalize<S: RowState>(
 
 /// A result type to build: a scalar, or structs in a list.
 pub(super) enum ResultType<'a> {
-    Scalar(DuckDBType),
-    Struct(&'a [(&'a str, DuckDBType)]),
-    StructList(&'a [(&'a str, DuckDBType)]),
+    Scalar(duckdb_type),
+    Struct(&'a [(&'a str, duckdb_type)]),
+    StructList(&'a [(&'a str, duckdb_type)]),
 }
 
 impl ResultType<'_> {
@@ -236,14 +236,14 @@ impl ResultType<'_> {
 
 /// One signature of an aggregate function.
 pub(super) struct Overload {
-    parameters: Vec<DuckDBType>,
+    parameters: Vec<duckdb_type>,
     add: unsafe fn(duckdb_aggregate_function),
     result: duckdb_logical_type,
 }
 
 impl Overload {
     /// An overload taking `parameters` whose state is `S`.
-    pub(super) fn new<S: RowState>(parameters: &[DuckDBType], result: &ResultType<'_>) -> Self {
+    pub(super) fn new<S: RowState>(parameters: &[duckdb_type], result: &ResultType<'_>) -> Self {
         /// # Safety
         /// `f` must be a live aggregate function.
         unsafe fn add<S: RowState>(f: duckdb_aggregate_function) {
@@ -251,13 +251,13 @@ impl Overload {
             unsafe {
                 duckdb_aggregate_function_set_functions(
                     f,
-                    state_size,
-                    init,
-                    update::<S>,
-                    combine::<S>,
-                    finalize::<S>,
+                    Some(state_size),
+                    Some(init),
+                    Some(update::<S>),
+                    Some(combine::<S>),
+                    Some(finalize::<S>),
                 );
-                duckdb_aggregate_function_set_destructor(f, destroy::<S>);
+                duckdb_aggregate_function_set_destructor(f, Some(destroy::<S>));
             }
         }
         Self {

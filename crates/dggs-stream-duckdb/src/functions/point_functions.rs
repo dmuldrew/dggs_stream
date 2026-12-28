@@ -237,14 +237,14 @@ unsafe extern "C" fn scalar_point_shares(
 pub(super) trait PointState: MergeState + PartialState + Default {
     /// The value column's element: DOUBLE or BIGINT.
     type Value: Copy;
-    const VALUE_TYPE: DuckDBType;
+    const VALUE_TYPE: duckdb_type;
     fn usable(value: Self::Value) -> bool;
     fn add(&mut self, value: Self::Value, weight: f64);
 }
 
 impl PointState for ContinuousAccumulator {
     type Value = f64;
-    const VALUE_TYPE: DuckDBType = DuckDBType::Double;
+    const VALUE_TYPE: duckdb_type = DuckDBType::Double;
 
     fn usable(value: f64) -> bool {
         value.is_finite()
@@ -257,7 +257,7 @@ impl PointState for ContinuousAccumulator {
 
 impl PointState for CategoricalAccumulator {
     type Value = i64;
-    const VALUE_TYPE: DuckDBType = DuckDBType::BigInt;
+    const VALUE_TYPE: duckdb_type = DuckDBType::BigInt;
 
     fn usable(_: i64) -> bool {
         true
@@ -395,25 +395,25 @@ unsafe fn register_point_aggregate<S: PointState>(
             duckdb_aggregate_function_add_parameter(agg, value);
             let update: duckdb_aggregate_update_t = if weighted {
                 duckdb_aggregate_function_add_parameter(agg, double);
-                point_update::<S, true>
+                Some(point_update::<S, true>)
             } else {
-                point_update::<S, false>
+                Some(point_update::<S, false>)
             };
             let finalize: duckdb_aggregate_finalize_t = if partial {
-                partial_finalize::<S>
+                Some(partial_finalize::<S>)
             } else {
-                state_finalize::<S>
+                Some(state_finalize::<S>)
             };
             duckdb_aggregate_function_set_return_type(agg, return_type);
             duckdb_aggregate_function_set_functions(
                 agg,
-                state_size,
-                state_init::<S>,
+                Some(state_size),
+                Some(state_init::<S>),
                 update,
-                state_combine::<S>,
+                Some(state_combine::<S>),
                 finalize,
             );
-            duckdb_aggregate_function_set_destructor(agg, state_destroy::<S>);
+            duckdb_aggregate_function_set_destructor(agg, Some(state_destroy::<S>));
             added &= duckdb_add_aggregate_function_to_set(set, agg) == DuckDBState::Success;
             duckdb_destroy_aggregate_function(&mut agg);
         }
@@ -471,7 +471,7 @@ pub unsafe fn register_point_functions(con: duckdb_connection) -> Result<(), Str
                 duckdb_scalar_function_add_parameter(f, p);
             }
             duckdb_scalar_function_set_return_type(f, shares);
-            duckdb_scalar_function_set_function(f, scalar_point_shares);
+            duckdb_scalar_function_set_function(f, Some(scalar_point_shares));
             // The kernel handles NULLs itself: a NULL accuracy places the point at its
             // coordinate rather than making the row NULL.
             duckdb_scalar_function_set_special_handling(f);

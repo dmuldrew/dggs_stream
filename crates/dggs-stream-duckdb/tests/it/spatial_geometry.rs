@@ -22,7 +22,7 @@ fn test_duckdb_version_parsing_logic() {
     assert!(!parse_version_string("v0.10.0", 1, 5));
     assert!(!parse_version_string("dev-build", 1, 5));
 
-    // Dynamic library check safely runs via dlsym (returns false outside duckdb)
+    // No DuckDB is loaded here, or only a mock of v1.2.0
     assert!(!is_duckdb_version_at_least(99, 0));
 }
 

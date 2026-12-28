@@ -34,7 +34,7 @@ use crate::functions::bind_utils::delete_boxed;
 use crate::functions::fast_hex::parse_hex_u64;
 
 /// One sink column's logical type, resolved at bind time.
-type CopyColumns = Vec<DuckDBType>;
+type CopyColumns = Vec<duckdb_type>;
 
 /// Largest accepted `MEMORY_BUDGET_MB` (1 TiB), so the byte count cannot
 /// overflow.
@@ -348,7 +348,7 @@ unsafe extern "C" fn pmtiles_copy_global_init(info: duckdb_copy_function_global_
 unsafe fn cell_mvt_value(
     vector: duckdb_vector,
     validity: *mut u64,
-    ty: DuckDBType,
+    ty: duckdb_type,
     row: u64,
 ) -> Option<MvtValue> {
     // SAFETY: `vector`/`validity` are live DuckDB vector internals supplied by
@@ -604,10 +604,10 @@ pub unsafe fn register_copy_functions(con: duckdb_connection) -> Result<(), ()> 
             return Err(());
         }
         duckdb_copy_function_set_name(func, c"pmtiles".as_ptr());
-        duckdb_copy_function_set_bind(func, pmtiles_copy_bind);
-        duckdb_copy_function_set_global_init(func, pmtiles_copy_global_init);
-        duckdb_copy_function_set_sink(func, pmtiles_copy_sink);
-        duckdb_copy_function_set_finalize(func, pmtiles_copy_finalize);
+        duckdb_copy_function_set_bind(func, Some(pmtiles_copy_bind));
+        duckdb_copy_function_set_global_init(func, Some(pmtiles_copy_global_init));
+        duckdb_copy_function_set_sink(func, Some(pmtiles_copy_sink));
+        duckdb_copy_function_set_finalize(func, Some(pmtiles_copy_finalize));
         let ok = duckdb_register_copy_function(con, func) == DuckDBState::Success;
         duckdb_destroy_copy_function(&mut func);
         if ok {

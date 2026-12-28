@@ -377,24 +377,19 @@ pub unsafe fn register_parquet_table_function(con: duckdb_connection) -> Result<
     // is destroyed exactly once after `duckdb_register_table_function` has copied it into
     // the catalog.
     unsafe {
-        for (name, bind_fn) in [
-            (
-                "h3_raster_to_parquet",
-                parquet_bind as duckdb_table_function_bind_t,
-            ),
-            (
-                "a5_raster_to_parquet",
-                a5_parquet_bind as duckdb_table_function_bind_t,
-            ),
+        let functions: [(&str, duckdb_table_function_bind_t); 4] = [
+            ("h3_raster_to_parquet", Some(parquet_bind)),
+            ("a5_raster_to_parquet", Some(a5_parquet_bind)),
             (
                 "s2_raster_to_parquet",
-                grid_parquet_bind::<{ GridKind::S2 as u8 }> as duckdb_table_function_bind_t,
+                Some(grid_parquet_bind::<{ GridKind::S2 as u8 }>),
             ),
             (
                 "healpix_raster_to_parquet",
-                grid_parquet_bind::<{ GridKind::Healpix as u8 }> as duckdb_table_function_bind_t,
+                Some(grid_parquet_bind::<{ GridKind::Healpix as u8 }>),
             ),
-        ] {
+        ];
+        for (name, bind_fn) in functions {
             let fn_name = to_c_string(name);
             let tf = duckdb_create_table_function();
             duckdb_table_function_set_name(tf, fn_name.as_ptr());
@@ -415,8 +410,8 @@ pub unsafe fn register_parquet_table_function(con: duckdb_connection) -> Result<
 
             // Set callbacks
             duckdb_table_function_set_bind(tf, bind_fn);
-            duckdb_table_function_set_init(tf, parquet_init);
-            duckdb_table_function_set_function(tf, parquet_scan);
+            duckdb_table_function_set_init(tf, Some(parquet_init));
+            duckdb_table_function_set_function(tf, Some(parquet_scan));
 
             let state = duckdb_register_table_function(con, tf);
 

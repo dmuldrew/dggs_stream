@@ -76,7 +76,7 @@ pub struct CategoricalHorizonGlobal {
 pub type CategoricalRasterLocalData = TableFunctionLocalData;
 
 /// Named parameters of the categorical scans beyond the common raster parameters.
-pub(crate) const CATEGORICAL_PARAMS: &[(&str, DuckDBType)] = &[
+pub(crate) const CATEGORICAL_PARAMS: &[(&str, duckdb_type)] = &[
     // Accepted and ignored, as for the continuous scans.
     ("chunk_size", DuckDBType::BigInt),
     ("format", DuckDBType::Varchar),

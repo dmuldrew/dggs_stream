@@ -811,8 +811,8 @@ sequenceDiagram
 
 ## Geometry Output
 
-[`spatial_detect.rs`](../../crates/dggs-stream-duckdb/src/ffi/spatial_detect.rs) looks up the
-host DuckDB version at runtime (`dlsym` / `GetProcAddress`) and can probe whether the
+[`spatial_detect.rs`](../../crates/dggs-stream-duckdb/src/ffi/spatial_detect.rs) asks the
+host DuckDB for its version at runtime and can probe whether the
 `spatial` extension is loaded. `h3_to_geometry` / `h3_cell_to_geometry` return the native
 `GEOMETRY` type on DuckDB ≥ 1.5; on older versions they return a WKB `BLOB` aliased as
 `GEOMETRY`, the convention the `spatial` extension uses. The DuckDB 2.0 build always uses
@@ -823,6 +823,10 @@ are polar-cap polygons; see [cell geometry](../sql-api-reference.md#cell-geometr
 
 ## FFI Safety
 
+- Function signatures, handles and constants of the C API come from `libduckdb-sys` (duckdb-rs),
+  which generates them from DuckDB's own header, so the compiler checks every callback and call
+  against it. Its version names a DuckDB release (`1.20001` is 2.0.1), but both builds only use
+  functions of the stable C API version they request.
 - Every callback (bind, init, init_local, scan, scalar, destructors) runs inside
   `ffi_*_guard` wrappers that catch panics and convert them to DuckDB errors; secondary
   panics during error reporting are contained as well.

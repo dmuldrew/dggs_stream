@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The DuckDB extension uses DuckDB's generated C API bindings** (`libduckdb-sys`, from
+  duckdb-rs) in place of declarations copied by hand. SQL functions, results and supported
+  DuckDB versions stay the same. The extension now refuses to load when DuckDB hands it no
+  function table, where it used to look the functions up in the running process.
+
 ## [0.10.0] - 2026-12-26
 
 **In short.** The detailed entries below are written for developers; this is what they mean
