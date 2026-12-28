@@ -27,6 +27,10 @@ DuckDB 2.0 build. The release files still cover DuckDB 1.2 and later.
 - **The DuckDB community-extension build is the DuckDB 2.0 build**, with
   `COPY ... (FORMAT pmtiles)`, session options and DuckDB's file system and secrets. DuckDB 1.2
   to 1.5 keep the build from the GitHub release.
+- **The DuckDB extension uses DuckDB's generated C API bindings** (`libduckdb-sys`, from
+  duckdb-rs) in place of declarations copied by hand. SQL functions, results and supported
+  DuckDB versions stay the same. The extension now refuses to load when DuckDB hands it no
+  function table, where it used to look the functions up in the running process.
 
 ### Fixed
 

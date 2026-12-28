@@ -146,18 +146,24 @@ pub unsafe extern "C" fn dggs_stream_init_c_api(
         // pinned by the const assertions in `duckdb_c`; `info` is the matching
         // extension handle each callback expects.
         let access = unsafe { &*access };
-        if let Some(get_api) = access.get_api {
-            // SAFETY: see above; the version string is a NUL-terminated literal.
-            let api = unsafe { get_api(info, DUCKDB_C_API_VERSION.as_ptr()) };
-            if api.is_null() {
-                // DuckDB has already reported the version mismatch via set_error.
-                return false;
+        let Some(get_api) = access.get_api else {
+            if let Some(set_error) = access.set_error {
+                // SAFETY: DuckDB's own callback with its own `info`; it copies the literal.
+                unsafe { set_error(info, c"DuckDB provided no C API function table".as_ptr()) };
             }
-            // SAFETY: a non-null result of `get_api` for `DUCKDB_C_API_VERSION` is a
-            // `duckdb_ext_api_v1` of at least that version, i.e. `API_TABLE_LEN`
-            // slots; it is copied before init returns.
-            unsafe { install_api_table(api) };
+            return false;
+        };
+        let version = to_c_string(DUCKDB_C_API_VERSION);
+        // SAFETY: see above; the version string is NUL-terminated and outlives the call.
+        let api = unsafe { get_api(info, version.as_ptr()) };
+        if api.is_null() {
+            // DuckDB has already reported the version mismatch via set_error.
+            return false;
         }
+        // SAFETY: a non-null result of `get_api` for `DUCKDB_C_API_VERSION` is a
+        // `duckdb_ext_api_v1` of at least that version, i.e. `API_TABLE_LEN`
+        // slots; it is copied before init returns.
+        unsafe { install_api_table(api) };
         let get_db = match access.get_database {
             Some(f) => f,
             None => return false,

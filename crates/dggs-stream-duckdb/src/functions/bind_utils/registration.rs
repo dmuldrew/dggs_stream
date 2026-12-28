@@ -1,7 +1,7 @@
 use crate::ffi::{
     duckdb_create_logical_type, duckdb_destroy_logical_type, duckdb_table_function,
-    duckdb_table_function_add_named_parameter, duckdb_table_function_add_parameter, to_c_string,
-    DuckDBType,
+    duckdb_table_function_add_named_parameter, duckdb_table_function_add_parameter, duckdb_type,
+    to_c_string, DuckDBType,
 };
 
 /// Add a positional parameter with automated logical type lifecycle management
@@ -9,7 +9,7 @@ use crate::ffi::{
 /// # Safety
 /// `func` must be a valid table function handle that has not yet been
 /// registered.
-pub unsafe fn add_positional_parameter(func: duckdb_table_function, duckdb_type: DuckDBType) {
+pub unsafe fn add_positional_parameter(func: duckdb_table_function, duckdb_type: duckdb_type) {
     // SAFETY: `func` is a live, unregistered table function (caller contract).
     // DuckDB copies the logical type when adding the parameter, so destroying
     // our handle right after is the required single release.
@@ -28,7 +28,7 @@ pub unsafe fn add_positional_parameter(func: duckdb_table_function, duckdb_type:
 pub unsafe fn add_named_parameter(
     func: duckdb_table_function,
     name: &str,
-    duckdb_type: DuckDBType,
+    duckdb_type: duckdb_type,
 ) {
     let param_name = to_c_string(name);
     // SAFETY: `func` is a live, unregistered table function (caller contract);
@@ -45,7 +45,7 @@ pub unsafe fn add_named_parameter(
 ///
 /// # Safety
 /// `func` must be a valid table function handle that has not yet been registered.
-pub unsafe fn add_named_parameters(func: duckdb_table_function, params: &[(&str, DuckDBType)]) {
+pub unsafe fn add_named_parameters(func: duckdb_table_function, params: &[(&str, duckdb_type)]) {
     for &(name, duckdb_type) in params {
         // SAFETY: forwarded with the same contract.
         unsafe { add_named_parameter(func, name, duckdb_type) };

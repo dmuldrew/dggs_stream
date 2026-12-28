@@ -14,7 +14,7 @@ mod strict_transforms;
 mod table_scans;
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::ptr;
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
@@ -25,7 +25,7 @@ use dggs_stream_duckdb::ffi::duckdb_c::*;
 
 #[derive(Clone, Debug)]
 struct MockLogicalType {
-    ty: DuckDBType,
+    ty: duckdb_type,
     alias: Option<String>,
 }
 
@@ -40,15 +40,15 @@ enum MockVal {
 
 struct RegisteredTableFn {
     name: String,
-    positional_params: Vec<DuckDBType>,
-    named_params: HashMap<String, DuckDBType>,
+    positional_params: Vec<duckdb_type>,
+    named_params: HashMap<String, duckdb_type>,
     projection_pushdown: bool,
 }
 
 struct RegisteredScalarFn {
     name: String,
-    params: Vec<DuckDBType>,
-    ret: DuckDBType,
+    params: Vec<duckdb_type>,
+    ret: duckdb_type,
 }
 
 #[derive(Default)]
@@ -60,8 +60,8 @@ struct MockConnection {
 
 struct RegisteredAggregateFn {
     name: String,
-    params: Vec<DuckDBType>,
-    ret: DuckDBType,
+    params: Vec<duckdb_type>,
+    ret: duckdb_type,
     has_functions: bool,
     has_destructor: bool,
 }
@@ -69,31 +69,31 @@ struct RegisteredAggregateFn {
 #[derive(Default)]
 struct MockAggregateFunction {
     name: String,
-    params: Vec<DuckDBType>,
-    ret: Option<DuckDBType>,
+    params: Vec<duckdb_type>,
+    ret: Option<duckdb_type>,
     has_functions: bool,
     has_destructor: bool,
 }
 
 struct MockTableFunction {
     name: String,
-    positional_params: Vec<DuckDBType>,
-    named_params: HashMap<String, DuckDBType>,
+    positional_params: Vec<duckdb_type>,
+    named_params: HashMap<String, duckdb_type>,
     projection_pushdown: bool,
 }
 
 struct MockScalarFunction {
     name: String,
-    params: Vec<DuckDBType>,
-    ret: DuckDBType,
+    params: Vec<duckdb_type>,
+    ret: duckdb_type,
 }
 
 struct MockBindContext {
     positional: Vec<MockVal>,
     named: HashMap<String, MockVal>,
-    result_columns: Vec<(String, DuckDBType, Option<String>)>,
+    result_columns: Vec<(String, duckdb_type, Option<String>)>,
     bind_data: *mut c_void,
-    bind_destroy: Option<duckdb_delete_callback_t>,
+    bind_destroy: duckdb_delete_callback_t,
     cardinality: (idx_t, bool),
     error: Option<String>,
 }
@@ -129,7 +129,7 @@ impl Drop for MockBindContext {
 struct MockInitContext {
     bind_data: *mut c_void,
     init_data: *mut c_void,
-    init_destroy: Option<duckdb_delete_callback_t>,
+    init_destroy: duckdb_delete_callback_t,
     projected_columns: Vec<usize>,
     error: Option<String>,
 }
@@ -191,22 +191,7 @@ impl MockVector {
         // `row < capacity`, so slot `row` of the 16-byte, 8-aligned `duckdb_string_t` is in
         // bounds; `&mut self` makes the borrow exclusive.
         let slot = unsafe { &mut *(self.data.as_mut_ptr() as *mut duckdb_string_t).add(row) };
-        if bytes.len() <= 12 {
-            let mut inlined = [0u8; 12];
-            inlined[..bytes.len()].copy_from_slice(bytes);
-            slot.inlined = DuckDbStringInlined {
-                length: bytes.len() as u32,
-                inlined,
-            };
-        } else {
-            let mut prefix = [0u8; 4];
-            prefix.copy_from_slice(&bytes[..4]);
-            slot.pointer = DuckDbStringPointer {
-                length: bytes.len() as u32,
-                prefix,
-                ptr: self.strings[row].as_ptr() as *const c_char,
-            };
-        }
+        *slot = duckdb_string_from(&self.strings[row]);
     }
 
     fn is_valid(&self, row: usize) -> bool {

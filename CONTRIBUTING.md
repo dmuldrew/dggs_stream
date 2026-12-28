@@ -198,7 +198,7 @@ crates/dggs-stream-core/src/
 
 crates/dggs-stream-duckdb/src/
 ├── ffi/                     # DuckDB C-FFI bindings
-│   ├── duckdb_c.rs          # Low-level DuckDB C API types & function pointers
+│   ├── duckdb_c.rs          # DuckDB C API bindings (generated, from libduckdb-sys) & helpers
 │   ├── spatial_detect.rs    # DuckDB Spatial extension detection & geometry interop
 │   └── mod.rs
 ├── functions/               # DuckDB table & scalar function registrations

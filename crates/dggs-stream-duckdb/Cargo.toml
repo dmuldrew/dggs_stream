@@ -26,6 +26,7 @@ stream-profile = ["dggs-stream-core/stream-profile"]
 dggs-stream-core = { version = "0.10.0", path = "../dggs-stream-core" }
 h3o.workspace = true
 libc.workspace = true
+libduckdb-sys.workspace = true
 parquet.workspace = true
 crossbeam-deque.workspace = true
 

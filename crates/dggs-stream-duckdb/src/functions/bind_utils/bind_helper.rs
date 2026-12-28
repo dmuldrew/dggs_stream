@@ -13,8 +13,8 @@ use crate::ffi::{
     duckdb_bind_get_parameter_count, duckdb_bind_info, duckdb_bind_set_error,
     duckdb_create_logical_type, duckdb_destroy_logical_type, duckdb_destroy_value, duckdb_get_bool,
     duckdb_get_double, duckdb_get_int64, duckdb_get_uint64, duckdb_get_varchar,
-    duckdb_is_null_value, duckdb_logical_type, duckdb_value, from_duckdb_string, to_c_string,
-    DuckDBType,
+    duckdb_is_null_value, duckdb_logical_type, duckdb_type, duckdb_value, from_duckdb_string,
+    to_c_string,
 };
 use crate::grid::GridKind;
 use crate::raster::mosaic::OverlapRule;
@@ -232,7 +232,7 @@ impl BindHelper {
     }
 
     /// Add a result column to the output schema with automated logical type lifecycle management
-    pub fn add_result_column(&self, name: &str, duckdb_type: DuckDBType) {
+    pub fn add_result_column(&self, name: &str, duckdb_type: duckdb_type) {
         // SAFETY: `self.info` is the live bind handle (struct invariant). DuckDB copies the
         // name and logical type, so the type we created is destroyed once here.
         unsafe {

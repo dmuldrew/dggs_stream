@@ -447,24 +447,19 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
     // has copied it into the catalog.
     unsafe {
         // 1. Register h3_raster_to_pmtiles and a5_raster_to_pmtiles
-        for (name, bind_fn) in [
-            (
-                "h3_raster_to_pmtiles",
-                pmtiles_bind as duckdb_table_function_bind_t,
-            ),
-            (
-                "a5_raster_to_pmtiles",
-                a5_pmtiles_bind as duckdb_table_function_bind_t,
-            ),
+        let functions: [(&str, duckdb_table_function_bind_t); 4] = [
+            ("h3_raster_to_pmtiles", Some(pmtiles_bind)),
+            ("a5_raster_to_pmtiles", Some(a5_pmtiles_bind)),
             (
                 "s2_raster_to_pmtiles",
-                grid_pmtiles_bind::<{ GridKind::S2 as u8 }> as duckdb_table_function_bind_t,
+                Some(grid_pmtiles_bind::<{ GridKind::S2 as u8 }>),
             ),
             (
                 "healpix_raster_to_pmtiles",
-                grid_pmtiles_bind::<{ GridKind::Healpix as u8 }> as duckdb_table_function_bind_t,
+                Some(grid_pmtiles_bind::<{ GridKind::Healpix as u8 }>),
             ),
-        ] {
+        ];
+        for (name, bind_fn) in functions {
             let fn_name = to_c_string(name);
             let tf = duckdb_create_table_function();
             duckdb_table_function_set_name(tf, fn_name.as_ptr());
@@ -481,8 +476,8 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
 
             // Set callbacks
             duckdb_table_function_set_bind(tf, bind_fn);
-            duckdb_table_function_set_init(tf, pmtiles_init);
-            duckdb_table_function_set_function(tf, pmtiles_scan);
+            duckdb_table_function_set_init(tf, Some(pmtiles_init));
+            duckdb_table_function_set_function(tf, Some(pmtiles_scan));
 
             let state = duckdb_register_table_function(con, tf);
 
@@ -509,9 +504,9 @@ pub unsafe fn register_pmtiles_table_function(con: duckdb_connection) -> Result<
         add_named_parameter(tf_parquet, "properties", DuckDBType::Varchar);
 
         // Set callbacks
-        duckdb_table_function_set_bind(tf_parquet, parquet_pmtiles_bind);
-        duckdb_table_function_set_init(tf_parquet, parquet_pmtiles_init);
-        duckdb_table_function_set_function(tf_parquet, parquet_pmtiles_scan);
+        duckdb_table_function_set_bind(tf_parquet, Some(parquet_pmtiles_bind));
+        duckdb_table_function_set_init(tf_parquet, Some(parquet_pmtiles_init));
+        duckdb_table_function_set_function(tf_parquet, Some(parquet_pmtiles_scan));
 
         let state2 = duckdb_register_table_function(con, tf_parquet);
 

@@ -129,7 +129,7 @@ fn quantile_start_column(emit_geom: bool) -> usize {
 }
 
 /// Named parameters of the continuous scans beyond the common raster parameters.
-pub(crate) const CONTINUOUS_PARAMS: &[(&str, DuckDBType)] = &[
+pub(crate) const CONTINUOUS_PARAMS: &[(&str, duckdb_type)] = &[
     ("ground_area", DuckDBType::Boolean),
     ("bands", DuckDBType::Varchar),
     // Accepted and ignored: older queries pass it, and the scan sizes its own windows.

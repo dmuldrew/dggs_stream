@@ -305,10 +305,10 @@ pub(crate) unsafe fn register<K: RasterTable>(con: duckdb_connection) -> Result<
             register_common_raster_named_parameters(tf);
             K::register_named_parameters(tf);
 
-            duckdb_table_function_set_bind(tf, bind::<K>);
-            duckdb_table_function_set_init(tf, init::<K>);
-            duckdb_table_function_set_local_init(tf, init_local);
-            duckdb_table_function_set_function(tf, scan::<K>);
+            duckdb_table_function_set_bind(tf, Some(bind::<K>));
+            duckdb_table_function_set_init(tf, Some(init::<K>));
+            duckdb_table_function_set_local_init(tf, Some(init_local));
+            duckdb_table_function_set_function(tf, Some(scan::<K>));
             duckdb_table_function_supports_projection_pushdown(tf, true);
 
             let state = duckdb_register_table_function(con, tf);

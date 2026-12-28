@@ -237,7 +237,7 @@ impl TrackQuery for TrackParams {
     }
 }
 
-fn visit_fields(time: DuckDBType) -> [(&'static str, DuckDBType); 7] {
+fn visit_fields(time: duckdb_type) -> [(&'static str, duckdb_type); 7] {
     [
         ("cell", DuckDBType::UBigInt),
         ("enter", time),
@@ -300,7 +300,7 @@ impl TrackQuery for StayParams {
     }
 }
 
-fn stay_fields(time: DuckDBType) -> [(&'static str, DuckDBType); 6] {
+fn stay_fields(time: duckdb_type) -> [(&'static str, duckdb_type); 6] {
     [
         ("arrive", time),
         ("depart", time),
@@ -314,8 +314,8 @@ fn stay_fields(time: DuckDBType) -> [(&'static str, DuckDBType); 6] {
 /// The overloads of a track function for one time type: every length of `parameters` from
 /// `required`.
 fn overloads<Q: TrackQuery>(
-    time: DuckDBType,
-    parameters: &[DuckDBType],
+    time: duckdb_type,
+    parameters: &[duckdb_type],
     required: usize,
     result: &ResultType<'_>,
 ) -> Vec<Overload> {

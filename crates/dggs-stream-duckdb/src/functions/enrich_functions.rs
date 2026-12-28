@@ -73,7 +73,7 @@ impl RowState for MeanMix {
 
 /// A category `cell_mode` takes.
 trait Mode: Ord + Clone {
-    const TYPE: DuckDBType;
+    const TYPE: duckdb_type;
     /// # Safety
     /// `row` must be a valid row of a column of [`Mode::TYPE`].
     unsafe fn get(column: &Column, row: usize) -> Self;
@@ -83,7 +83,7 @@ trait Mode: Ord + Clone {
 }
 
 impl Mode for i64 {
-    const TYPE: DuckDBType = DuckDBType::BigInt;
+    const TYPE: duckdb_type = DuckDBType::BigInt;
 
     unsafe fn get(column: &Column, row: usize) -> Self {
         // SAFETY: caller contract.
@@ -97,7 +97,7 @@ impl Mode for i64 {
 }
 
 impl Mode for bool {
-    const TYPE: DuckDBType = DuckDBType::Boolean;
+    const TYPE: duckdb_type = DuckDBType::Boolean;
 
     unsafe fn get(column: &Column, row: usize) -> Self {
         // SAFETY: caller contract; read as a byte, which holds any bit pattern.
@@ -111,7 +111,7 @@ impl Mode for bool {
 }
 
 impl Mode for String {
-    const TYPE: DuckDBType = DuckDBType::Varchar;
+    const TYPE: duckdb_type = DuckDBType::Varchar;
 
     unsafe fn get(column: &Column, row: usize) -> Self {
         // SAFETY: caller contract.
@@ -226,7 +226,7 @@ impl<const MAJORITY: bool> RowState for HistogramState<MAJORITY> {
     }
 }
 
-const MAJORITY_FIELDS: &[(&str, DuckDBType)] = &[
+const MAJORITY_FIELDS: &[(&str, duckdb_type)] = &[
     ("majority_class", DuckDBType::BigInt),
     ("majority_fraction", DuckDBType::Double),
 ];
@@ -237,7 +237,7 @@ const MAJORITY_FIELDS: &[(&str, DuckDBType)] = &[
 /// `con` must be a valid, open DuckDB connection.
 pub unsafe fn register_enrich_functions(con: duckdb_connection) -> std::result::Result<(), String> {
     use DuckDBType::{Double, Varchar};
-    fn overload<S: RowState>(value: DuckDBType, result: &ResultType<'_>) -> Overload {
+    fn overload<S: RowState>(value: duckdb_type, result: &ResultType<'_>) -> Overload {
         Overload::new::<S>(&[value, Double], result)
     }
     fn mode<K: Mode>() -> Overload {

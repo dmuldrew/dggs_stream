@@ -13,7 +13,8 @@ use crate::functions::scalar::*;
 use crate::grid::GridKind;
 
 /// A per-grid scalar kernel, as registered for `{grid}_...`.
-pub(crate) type Kernel = duckdb_scalar_function_t;
+pub(crate) type Kernel =
+    unsafe extern "C" fn(duckdb_function_info, duckdb_data_chunk, duckdb_vector);
 
 /// The kernel of each grid, indexed by `GridKind as usize`.
 pub(crate) type PerGrid = [Kernel; 4];

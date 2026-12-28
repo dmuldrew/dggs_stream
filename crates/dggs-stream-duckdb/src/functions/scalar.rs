@@ -4,6 +4,7 @@ use std::ffi::c_char;
 use crate::encoding::WKB_BUF_LEN;
 use crate::encoding::{cell_index_to_wkb, fast_hex_u64, parse_hex_u64, WkbBuf};
 use crate::ffi::*;
+use crate::functions::generic_scalar::Kernel;
 use crate::grid::GridKind;
 use crate::scalar_ops;
 
@@ -962,11 +963,7 @@ unsafe fn polygon_to_cells_kernel_for(
 }
 
 /// One overload of a scalar function: parameter types, return type and callback.
-type ScalarOverload<'a> = (
-    &'a [duckdb_logical_type],
-    duckdb_logical_type,
-    duckdb_scalar_function_t,
-);
+type ScalarOverload<'a> = (&'a [duckdb_logical_type], duckdb_logical_type, Kernel);
 
 /// Register every overload of `name` as one scalar function set. DuckDB before 1.5 rejects a
 /// second `duckdb_register_scalar_function` under an existing name, so overloads must be
@@ -1010,14 +1007,16 @@ unsafe fn register_scalar_fn_set_ex(
                 duckdb_scalar_function_add_parameter(scalar_fn, param_type);
             }
             duckdb_scalar_function_set_return_type(scalar_fn, return_type);
-            duckdb_scalar_function_set_function(scalar_fn, func);
+            duckdb_scalar_function_set_function(scalar_fn, Some(func));
             #[cfg(feature = "duckdb-api-v1_5_6")]
             if let Some(grid) = bind_grid {
                 let bind_cb: duckdb_scalar_function_bind_t = match grid {
-                    GridKind::H3 => grid_polygon_cells_bind::<{ GridKind::H3 as u8 }>,
-                    GridKind::A5 => grid_polygon_cells_bind::<{ GridKind::A5 as u8 }>,
-                    GridKind::S2 => grid_polygon_cells_bind::<{ GridKind::S2 as u8 }>,
-                    GridKind::Healpix => grid_polygon_cells_bind::<{ GridKind::Healpix as u8 }>,
+                    GridKind::H3 => Some(grid_polygon_cells_bind::<{ GridKind::H3 as u8 }>),
+                    GridKind::A5 => Some(grid_polygon_cells_bind::<{ GridKind::A5 as u8 }>),
+                    GridKind::S2 => Some(grid_polygon_cells_bind::<{ GridKind::S2 as u8 }>),
+                    GridKind::Healpix => {
+                        Some(grid_polygon_cells_bind::<{ GridKind::Healpix as u8 }>)
+                    }
                 };
                 duckdb_scalar_function_set_bind(scalar_fn, bind_cb);
             }
@@ -1042,7 +1041,7 @@ unsafe fn register_unary_scalar_fn(
     name: &str,
     param_type: duckdb_logical_type,
     return_type: duckdb_logical_type,
-    func: duckdb_scalar_function_t,
+    func: Kernel,
 ) {
     // SAFETY: `con` and both logical types are live (caller contract); `c_name` outlives
     // the calls that read it, and the scalar function is destroyed exactly once after
@@ -1053,7 +1052,7 @@ unsafe fn register_unary_scalar_fn(
         duckdb_scalar_function_set_name(scalar_fn, c_name.as_ptr());
         duckdb_scalar_function_add_parameter(scalar_fn, param_type);
         duckdb_scalar_function_set_return_type(scalar_fn, return_type);
-        duckdb_scalar_function_set_function(scalar_fn, func);
+        duckdb_scalar_function_set_function(scalar_fn, Some(func));
         duckdb_register_scalar_function(con, scalar_fn);
         let mut scalar_fn_mut = scalar_fn;
         duckdb_destroy_scalar_function(&mut scalar_fn_mut);
@@ -1195,12 +1194,12 @@ pub unsafe fn register_scalar_functions(con: duckdb_connection) -> Result<(), St
                             (
                                 &params[..2],
                                 type_cell_list,
-                                scalar_grid_polygon_to_cells::<G> as duckdb_scalar_function_t,
+                                scalar_grid_polygon_to_cells::<G> as Kernel,
                             ),
                             (
                                 &params[..],
                                 type_cell_list,
-                                scalar_grid_polygon_to_cells_mode::<G> as duckdb_scalar_function_t,
+                                scalar_grid_polygon_to_cells_mode::<G> as Kernel,
                             ),
                         ]
                     })
@@ -1321,17 +1320,17 @@ pub unsafe fn register_scalar_functions(con: duckdb_connection) -> Result<(), St
                         (
                             &params[..2],
                             type_cell_list,
-                            scalar_grid_polygon_to_cells::<H3> as duckdb_scalar_function_t,
+                            scalar_grid_polygon_to_cells::<H3> as Kernel,
                         ),
                         (
                             &params[..3],
                             type_cell_list,
-                            scalar_grid_polygon_to_cells_mode::<H3> as duckdb_scalar_function_t,
+                            scalar_grid_polygon_to_cells_mode::<H3> as Kernel,
                         ),
                         (
                             &params[..],
                             type_cell_list,
-                            generic_polygon_to_cells as duckdb_scalar_function_t,
+                            generic_polygon_to_cells as Kernel,
                         ),
                     ]
                 })
@@ -1417,73 +1416,5 @@ mod tests {
 
         // Child cannot have parent at higher resolution
         assert!(cell.parent(Resolution::Nine).is_none());
-    }
-
-    #[test]
-    fn test_duckdb_string_t_inlined_and_pointer() {
-        use crate::ffi::duckdb_c::*;
-
-        // 1. Empty string (0 bytes)
-        let empty_s = duckdb_string_t {
-            inlined: DuckDbStringInlined {
-                length: 0,
-                inlined: [0u8; 12],
-            },
-        };
-        // SAFETY: built above with the variant matching its length; the pointer
-        // variant references a live local buffer of at least `length` bytes.
-        assert_eq!(unsafe { empty_s.as_str() }, "");
-
-        // 2. Short inline string (4 bytes)
-        let mut inlined4 = [0u8; 12];
-        inlined4[..4].copy_from_slice(b"test");
-        let s4 = duckdb_string_t {
-            inlined: DuckDbStringInlined {
-                length: 4,
-                inlined: inlined4,
-            },
-        };
-        // SAFETY: built above with the variant matching its length; the pointer
-        // variant references a live local buffer of at least `length` bytes.
-        assert_eq!(unsafe { s4.as_str() }, "test");
-
-        // 3. Medium inline string (8 bytes) - previously triggered slice bounds check panic!
-        let mut inlined8 = [0u8; 12];
-        inlined8[..8].copy_from_slice(b"12345678");
-        let s8 = duckdb_string_t {
-            inlined: DuckDbStringInlined {
-                length: 8,
-                inlined: inlined8,
-            },
-        };
-        // SAFETY: built above with the variant matching its length; the pointer
-        // variant references a live local buffer of at least `length` bytes.
-        assert_eq!(unsafe { s8.as_str() }, "12345678");
-
-        // 4. Max inline string (12 bytes)
-        let mut inlined12 = [0u8; 12];
-        inlined12.copy_from_slice(b"123456789012");
-        let s12 = duckdb_string_t {
-            inlined: DuckDbStringInlined {
-                length: 12,
-                inlined: inlined12,
-            },
-        };
-        // SAFETY: built above with the variant matching its length; the pointer
-        // variant references a live local buffer of at least `length` bytes.
-        assert_eq!(unsafe { s12.as_str() }, "123456789012");
-
-        // 5. Pointer string (15 bytes, standard H3 hex index string)
-        let h3_str = b"8828308281fffff\0";
-        let s15 = duckdb_string_t {
-            pointer: DuckDbStringPointer {
-                length: 15,
-                prefix: [h3_str[0], h3_str[1], h3_str[2], h3_str[3]],
-                ptr: h3_str.as_ptr() as *const std::os::raw::c_char,
-            },
-        };
-        // SAFETY: built above with the variant matching its length; the pointer
-        // variant references a live local buffer of at least `length` bytes.
-        assert_eq!(unsafe { s15.as_str() }, "8828308281fffff");
     }
 }

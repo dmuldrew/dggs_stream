@@ -2,12 +2,12 @@
 // 1. Extension Initialization & Function Registration Tests
 // =============================================================================
 
-use std::ffi::CStr;
+use std::ffi::{c_char, c_void, CStr};
 
 use dggs_stream_duckdb::ffi::duckdb_c::*;
 use dggs_stream_duckdb::functions::scalar::*;
 
-use super::mock_api::install_mock_api;
+use super::mock_api::{install_mock_api, mock_api_table};
 use super::MockConnection;
 
 #[test]
@@ -28,15 +28,34 @@ fn test_extension_init_and_registration_completeness() {
     unsafe extern "C" fn get_db(info: duckdb_extension_info) -> *mut duckdb_database {
         info as *mut duckdb_database
     }
+    unsafe extern "C" fn get_api(
+        _info: duckdb_extension_info,
+        version: *const c_char,
+    ) -> *const c_void {
+        // SAFETY: the entrypoint passes a NUL-terminated version.
+        let version = unsafe { CStr::from_ptr(version) };
+        assert_eq!(version.to_str(), Ok(DUCKDB_C_API_VERSION));
+        Box::leak(Box::new(mock_api_table())) as *const duckdb_ext_api_v1 as *const c_void
+    }
     let mut db_handle = db_ptr;
-    let access = duckdb_extension_access {
+    let mut access = duckdb_extension_access {
         set_error: None,
         get_database: Some(get_db),
-        get_api: None,
+        get_api: Some(get_api),
     };
     // SAFETY: `access` is a fully initialized table on the stack and `get_db` returns the
     // extension-info pointer, which points to `db_handle`, a valid `duckdb_database`.
     assert!(unsafe {
+        dggs_stream_duckdb::dggs_stream_init_c_api(
+            &mut db_handle as *mut duckdb_database as duckdb_extension_info,
+            &access,
+        )
+    });
+
+    // Without DuckDB's function table nothing can be called, so the load is refused.
+    access.get_api = None;
+    // SAFETY: as above.
+    assert!(!unsafe {
         dggs_stream_duckdb::dggs_stream_init_c_api(
             &mut db_handle as *mut duckdb_database as duckdb_extension_info,
             &access,

@@ -116,7 +116,7 @@ unsafe fn register_options_impl(con: duckdb_connection) -> Result<(), Vec<&'stat
     fn register_one(
         con: duckdb_connection,
         name: &std::ffi::CStr,
-        ty: DuckDBType,
+        ty: duckdb_type,
         default: duckdb_value,
         description: &std::ffi::CStr,
     ) -> bool {
