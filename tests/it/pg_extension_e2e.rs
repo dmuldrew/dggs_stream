@@ -218,9 +218,9 @@ fn check_continuous(lines: &[String], expected: &[PgContinuousRow], label: &str)
     }
 }
 
-/// Databases created at 0.8.0 and 0.9.0 end up with the functions, definitions and grants of a
-/// fresh installation. Both versions declared what the install script holds before its
-/// ground-area section, which 0.10.0 added.
+/// Databases created at 0.8.0, 0.9.0 and 0.10.0 end up with the functions, definitions and
+/// grants of a fresh installation. 0.8.0 and 0.9.0 declared what the install script holds before
+/// its ground-area section, which 0.10.0 added; 0.10.0 declared all of it.
 fn check_upgrades(server: &Server) {
     let functions = "SELECT p.oid::regprocedure, pg_get_functiondef(p.oid), p.proacl
          FROM pg_proc p JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass
@@ -229,12 +229,16 @@ fn check_upgrades(server: &Server) {
     let fresh = server.query(functions);
     assert!(fresh.iter().any(|line| line.contains("_ground_area(")));
 
-    let install = include_str!("../../crates/dggs-stream-pg/sql/dggs_stream--0.10.0.sql");
+    let install = include_str!("../../crates/dggs-stream-pg/sql/dggs_stream--0.10.1.sql");
     let (old, _) = install.split_once("-- Ground area: every pixel").unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for version in ["0.8.0", "0.9.0"] {
+    for (version, script, ground_area) in [
+        ("0.8.0", old, "0"),
+        ("0.9.0", old, "0"),
+        ("0.10.0", install, "8"),
+    ] {
         let name = format!("dggs_stream--{version}.sql");
-        std::fs::write(dir.path().join(&name), old).unwrap();
+        std::fs::write(dir.path().join(&name), script).unwrap();
         let uploaded = server.upload(&dir.path().join(&name), &name);
         run_ok(Command::new("docker").args([
             "exec",
@@ -253,7 +257,7 @@ fn check_upgrades(server: &Server) {
              SELECT extversion FROM pg_extension WHERE extname = 'dggs_stream';
              {functions}"
         ));
-        assert_eq!(lines[..2], ["0", "0.10.0"], "from {version}");
+        assert_eq!(lines[..2], [ground_area, "0.10.1"], "from {version}");
         assert_eq!(lines[2..], fresh, "from {version}");
     }
 }
@@ -270,7 +274,7 @@ fn check_server(major: &str, cont_tif: &Path, cat_tif: &Path) {
             "CREATE EXTENSION dggs_stream;
              SELECT extversion FROM pg_extension WHERE extname = 'dggs_stream';"
         ),
-        ["0.10.0"]
+        ["0.10.1"]
     );
 
     check_upgrades(&server);
