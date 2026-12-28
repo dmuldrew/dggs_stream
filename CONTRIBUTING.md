@@ -366,7 +366,11 @@ date.
   and database/Python adapters are `publish = false`; distribute them through GitHub
   release assets and Python wheels, not independent crates.io packages.
 - Package verification does **not** publish anything: run `cargo package --locked -p dggs-stream-core`.
-  Publishing the core is a separate maintainer decision; no workflow publishes to crates.io or PyPI.
+  Publishing is a separate maintainer decision:
+  [`publish-crate.yml`](.github/workflows/publish-crate.yml) and
+  [`publish-pypi.yml`](.github/workflows/publish-pypi.yml) run only when started by hand.
+- `crates/dggs-stream-core/README.md` is the crate's page on crates.io. Use full URLs in it,
+  because crates.io does not resolve links to files outside the crate.
 - Workspace path dependencies also carry the workspace version. Run
   `python3 scripts/check_versions.py` before a version bump PR.
 - Dependency policy is enforced by `deny.toml`. Do not blanket-ignore advisories or
@@ -395,11 +399,69 @@ date.
    gh attestation verify <downloaded-asset> --repo dmuldrew/dggs_stream
    ```
    Checksums detect corruption; attestations establish the publishing workflow's identity,
-   not a guarantee of correctness. PyPI/crates.io publication remains a separate decision.
+   not a guarantee of correctness. PyPI/crates.io publication remains a separate decision
+   (see [Publishing to PyPI](#publishing-to-pypi) and [Publishing to crates.io](#publishing-to-cratesio)).
 5. Before submitting the DuckDB community-extension manifest upstream, set `repo.ref` in
    `packaging/duckdb-community/description.yml` to the release tag's commit (a release PR
    cannot name its own merge commit), commit that change, and build and load-test that
    exact revision (`make release && make test_release`).
+
+### Publishing to PyPI
+
+The **Publish to PyPI** workflow uploads the wheels of a finished GitHub release, one package at
+a time: `dggs-stream` or `dggs-stream-sedona`. It does not rebuild them. It checks that all of
+the package's platforms are there, that they match `SHA256SUMS` and
+that this repository's CI built them from the tag. Only wheels are uploaded, because building
+from source needs the whole repository.
+
+Set this up once, on both [TestPyPI](https://test.pypi.org) and [PyPI](https://pypi.org),
+which have separate accounts:
+
+1. Add a pending trusted publisher for each project, `dggs-stream` and `dggs-stream-sedona`: owner `dmuldrew`, repository
+   `dggs_stream`, workflow `publish-pypi.yml`, environment `testpypi` on TestPyPI and `pypi` on
+   PyPI. This does not reserve a name until the first upload.
+2. In the repository's settings, create the environments `testpypi` and `pypi`. In both, set
+   **Deployment branches and tags** to selected branches and allow only `main`: the workflow's
+   own check for `main` could be edited out on another branch. Add yourself as a required
+   reviewer of `pypi`, so that an upload waits for your approval.
+
+For each release and package, from the `main` branch in GitHub Actions:
+
+1. Run the workflow with the tag, the package and `testpypi`, then install the result in a new environment:
+   ```bash
+   pip install --index-url https://test.pypi.org/simple/ --no-deps dggs-stream==<version>
+   dggs-stream-cli --help
+   ```
+   For `dggs-stream-sedona`, install `sedonadb` at the version in its `pyproject.toml` first,
+   then run `python -c "import dggs_stream_sedona"`.
+2. Run it again with `pypi`. A version on PyPI can be yanked but never replaced, so fix a bad
+   release with a new version.
+
+### Publishing to crates.io
+
+Only `dggs-stream-core` is published. crates.io needs the first version to come from a
+maintainer's computer; later ones use the **Publish to crates.io** workflow.
+
+**First version**, once its GitHub release is out:
+
+1. Sign in to [crates.io](https://crates.io) with GitHub, confirm your email address in the
+   account settings, and create an API token that may publish new crates and expires soon.
+2. Publish from a clean copy of the tag:
+   ```bash
+   git fetch origin tag v<version>
+   git worktree add ../dggs-stream-release v<version>
+   cd ../dggs-stream-release
+   cargo login
+   cargo publish --locked -p dggs-stream-core
+   ```
+3. Run `cargo logout` and revoke the token.
+4. In the crate's settings on crates.io, add a trusted publisher: owner `dmuldrew`, repository
+   `dggs_stream`, workflow `publish-crate.yml`, environment `crates-io`.
+5. In the repository's settings, create the environment `crates-io`. Allow only `main` to
+   deploy to it, and add yourself as a required reviewer.
+
+**Later versions:** run the workflow from `main` with the release tag and approve the upload.
+A published version can be yanked but never replaced.
 
 ## Architecture Notes
 

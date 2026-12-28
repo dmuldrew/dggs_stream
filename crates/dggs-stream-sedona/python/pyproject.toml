@@ -8,19 +8,54 @@ description = "dggs_stream rasters as SedonaDB tables (sedonadb_table_provider)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+# The module speaks the C ABI of one SedonaDB release (see Cargo.toml), so it needs exactly that one.
+dependencies = ["sedonadb==0.5.0"]
+keywords = ["geospatial", "dggs", "h3", "sedonadb", "datafusion", "geotiff", "pmtiles"]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: GIS",
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
 ]
 dynamic = ["version"]
 
 [project.optional-dependencies]
-test = ["pytest", "pandas", "geoarrow-pyarrow", "sedonadb==0.5.0"]
+test = ["pytest", "pandas", "geoarrow-pyarrow"]
+
+[project.urls]
+Repository = "https://github.com/dmuldrew/dggs_stream"
+Documentation = "https://github.com/dmuldrew/dggs_stream/blob/main/docs/engines/datafusion.md"
+Changelog = "https://github.com/dmuldrew/dggs_stream/blob/main/CHANGELOG.md"
 
 [tool.maturin]
 features = ["pyo3/extension-module", "pyo3/abi3-py310"]
 module-name = "dggs_stream_sedona"
 strip = true
+
+# One abi3 wheel per platform serves Python 3.10 and later. The platforms are those of
+# sedonadb's own wheels, which has none for Windows or musl.
+[tool.cibuildwheel]
+build = "cp310-*"
+skip = "*-musllinux_*"
+build-verbosity = 1
+test-extras = ["test"]
+test-command = "pytest -v {package}/tests"
+
+[tool.cibuildwheel.linux]
+archs = ["auto64"]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+before-all = "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.97.1"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }
+
+[tool.cibuildwheel.macos]
+archs = ["x86_64", "arm64"]
+# The minimum of sedonadb's wheels.
+environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

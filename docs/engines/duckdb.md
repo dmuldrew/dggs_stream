@@ -698,15 +698,20 @@ The root [`Makefile`](../../Makefile) wraps DuckDB's
 makefiles (git submodule), which is what the
 [DuckDB community-extensions](https://github.com/duckdb/community-extensions) CI runs for
 `build: cargo`. It builds the root crate and appends the footer with DuckDB's own
-`append_extension_metadata.py` (stable `C_STRUCT` ABI, minimum DuckDB `v1.2.0`).
+`append_extension_metadata.py` (stable `C_STRUCT` ABI, C API `v1.5.6`).
 
-The community build above targets the v1.2.0 C API; see [extension builds](#extension-builds) for the DuckDB 2.0 build.
+DuckDB builds community extensions only for its latest stable release, so this is the
+DuckDB 2.0 build of the two [extension builds](#extension-builds). On DuckDB 1.2 to 1.5,
+install the extension from the [GitHub release](#pre-compiled-binaries) instead.
 
 ```bash
 git submodule update --init
 make configure      # Python venv (duckdb + sqllogictest runner), platform and version detection
 make release        # -> build/release/dggs_stream.duckdb_extension
 make test_release   # runs test/sql/*.test (skipped on linux_amd64 by extension-ci-tools)
+
+# The manifest's example SQL, which DuckDB shows on the extension's page (needs pyyaml)
+./configure/venv/bin/python3 scripts/check_community_manifest.py build/release/dggs_stream.duckdb_extension
 ```
 
 The submission manifest is [`packaging/duckdb-community/description.yml`](../../packaging/duckdb-community/description.yml).

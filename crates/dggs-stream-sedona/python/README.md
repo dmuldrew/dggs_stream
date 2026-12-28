@@ -8,6 +8,10 @@ spatial filter pushdown. `scalar_functions()` exports the dggs_stream SQL functi
 `write_pmtiles()` writes query results (or any Arrow stream) as a PMTiles v3 archive of
 H3 hexagons.
 
+```bash
+pip install dggs-stream-sedona
+```
+
 ```python
 import sedonadb
 import dggs_stream_sedona
@@ -56,7 +60,9 @@ dggs_stream_sedona.write_pmtiles(sd.sql("SELECT h3_index, mean FROM dem WHERE co
   Returns the number of features written. In Rust and DataFusion SQL the same writer is
   `COPY (query) TO 'cells.pmtiles'`.
 
-The capsule carries SedonaDB's C extension ABI. This build targets `sedonadb` 0.5.0.
+The capsule carries SedonaDB's C extension ABI. This build targets `sedonadb` 0.5.0
+and installs that version. There are wheels for Python 3.10 and later on Linux (x86_64 and
+aarch64) and macOS 12 or later (arm64 and x86_64), but not for Windows, where SedonaDB has none.
 
 ## Build and test
 

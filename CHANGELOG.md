@@ -7,12 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**In short.** For anyone building the DuckDB extension with `make release`: it now makes the
+DuckDB 2.0 build. The release files still cover DuckDB 1.2 and later.
+
+### Added
+
+- **Ready-built SedonaDB bindings.** Releases now include `dggs-stream-sedona` wheels for Linux
+  and macOS (x86_64 and ARM), for Python 3.10 and later. They install `sedonadb` 0.5.0, the
+  version they are built for.
+- **Workflow for publishing to PyPI.** Started by hand, it uploads a GitHub release's wheels to
+  TestPyPI or PyPI after checking their platforms, checksums and build attestations
+  ([Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi)).
+- **Workflow for publishing `dggs-stream-core` to crates.io**, also started by hand, for the
+  versions after the first ([Publishing to crates.io](CONTRIBUTING.md#publishing-to-cratesio)).
+  The crate has its own README, with an example that CI compiles.
+
 ### Changed
 
+- **The DuckDB community-extension build is the DuckDB 2.0 build**, with
+  `COPY ... (FORMAT pmtiles)`, session options and DuckDB's file system and secrets. DuckDB 1.2
+  to 1.5 keep the build from the GitHub release.
 - **The DuckDB extension uses DuckDB's generated C API bindings** (`libduckdb-sys`, from
   duckdb-rs) in place of declarations copied by hand. SQL functions, results and supported
   DuckDB versions stay the same. The extension now refuses to load when DuckDB hands it no
   function table, where it used to look the functions up in the running process.
+
+### Fixed
+
+- **Example SQL in the DuckDB community-extension manifest.** It used option names that no
+  longer exist (`h3_res`, `min_res`, `max_res`). CI now runs it.
 
 ## [0.10.0] - 2026-12-26
 

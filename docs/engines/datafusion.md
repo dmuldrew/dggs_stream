@@ -449,7 +449,10 @@ into the scan. See [ground-area overlay](../transfer-modes.md#ground-area-overla
 ### From SedonaDB's Python API
 
 [`crates/dggs-stream-sedona/python`](../../crates/dggs-stream-sedona/python) builds the
-`dggs_stream_sedona` Python module (maturin, abi3). Its `RasterTable` implements
+`dggs_stream_sedona` Python module (maturin, abi3). Each
+[release](https://github.com/dmuldrew/dggs_stream/releases) after 0.10.0 has wheels of it, named
+`dggs_stream_sedona-*`, for Python 3.10 and later on Linux and macOS; SedonaDB has none for
+Windows. A wheel installs the one `sedonadb` version it was built for. Its `RasterTable` implements
 `__sedonadb_table_provider__`, returning a `sedonadb_table_provider` capsule that wraps
 `RasterTable` in `sedona_extension::ExportedTableProvider`. Filters reach the scan
 through SedonaDB's extension ABI, so the pushdown above applies unchanged:
