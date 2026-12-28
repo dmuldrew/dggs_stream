@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**In short.** For anyone building the DuckDB extension with `make release`: it now makes the
-DuckDB 2.0 build. The release files still cover DuckDB 1.2 and later.
+## [0.10.1] - 2026-12-28
+
+**In short.** Results, SQL functions and options are the same as in 0.10.0.
+
+- **New: ready-built wheels for SedonaDB** on Linux and macOS, so its Python bindings no longer
+  need a Rust toolchain.
+- **DuckDB:** the release files still cover DuckDB 1.2 and later. If you build the extension
+  yourself with `make release`, it now makes the DuckDB 2.0 build.
+- **PostgreSQL:** the functions have not changed. After installing the new library and scripts,
+  `ALTER EXTENSION dggs_stream UPDATE;` moves a database to 0.10.1.
 
 ### Added
 
@@ -1061,7 +1069,8 @@ if you use dggs_stream.
 - **Docker container** with multi-stage build, bundled DuckDB CLI, and demo script
 - **Query planner integration**: cardinality estimation and parallel `init_local` distribution
 
-[Unreleased]: https://github.com/dmuldrew/dggs_stream/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/dmuldrew/dggs_stream/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/dmuldrew/dggs_stream/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dmuldrew/dggs_stream/compare/v0.7.0...v0.8.0

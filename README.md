@@ -176,7 +176,7 @@ macOS, Linux and Windows:
   line, `dggs-stream-cli`. For example, on Linux x86_64:
 
   ```bash
-  pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.10.0/dggs_stream-0.10.0-py3-none-manylinux_2_28_x86_64.whl"
+  pip install "dggs_stream[polars] @ https://github.com/dmuldrew/dggs_stream/releases/download/v0.10.1/dggs_stream-0.10.1-py3-none-manylinux_2_28_x86_64.whl"
   ```
 
 [Engines](#engines) covers PostgreSQL, Spark, DataFusion and building from source.
@@ -478,7 +478,7 @@ cells and numbers whichever tool you use. Start with the one you already work in
 | **DuckDB** | want SQL on your own machine | Download the extension from [Releases](https://github.com/dmuldrew/dggs_stream/releases), use Docker, or build it with `cargo build --release` | [DuckDB](docs/engines/duckdb.md) · [SQL API Reference](docs/sql-api-reference.md) |
 | **Python / Polars** | work in notebooks or with data frames | Install the wheel from [Releases](https://github.com/dmuldrew/dggs_stream/releases) (not yet on PyPI), or `pip install ./crates/dggs-stream-python` | [Python & Polars](docs/engines/python-polars.md) · [Polars API Reference](docs/polars-api-reference.md) |
 | **PostgreSQL 13–18** | keep your data in a database | `cargo build -p dggs-stream-pg --features pg-extension` | [PostgreSQL](docs/engines/postgresql.md) |
-| **Apache DataFusion / SedonaDB** | build query pipelines in Rust or SedonaDB | Add `dggs-stream-sedona` as a Cargo dependency; for SedonaDB in Python on Linux or macOS, run `maturin build` in `crates/dggs-stream-sedona/python`, or install the `dggs_stream_sedona` wheel from a [release](https://github.com/dmuldrew/dggs_stream/releases) after 0.10.0 | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
+| **Apache DataFusion / SedonaDB** | build query pipelines in Rust or SedonaDB | Add `dggs-stream-sedona` as a Cargo dependency; for SedonaDB in Python on Linux or macOS, run `maturin build` in `crates/dggs-stream-sedona/python`, or install the `dggs_stream_sedona` wheel from a [release](https://github.com/dmuldrew/dggs_stream/releases), 0.10.1 or later | [DataFusion & SedonaDB](docs/engines/datafusion.md#using-with-apache-datafusion-and-sedonadb) |
 | **Apache Spark / Apache Sedona** | process many files across a cluster | Install the `dggs-stream` Python wheel on every worker (Spark 4.0+), or try it with `docker compose up --build sedona` | [Spark & Apache Sedona](docs/engines/spark.md) |
 | **Command line** | want output files without writing code | `cargo build --release -p dggs-stream-cli` (also included in the Python wheel) | [CLI](docs/engines/cli.md) |
 | **Rust library** | want to build it into your own program | Add `dggs-stream-core` as a Cargo dependency | [Core Engine](docs/engines/core.md) |
