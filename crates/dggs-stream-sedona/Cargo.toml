@@ -21,7 +21,7 @@ name = "dggs_stream_sedona"
 [dependencies]
 dggs-stream-core = { version = "0.10.1", path = "../dggs-stream-core" }
 # Cell geometry for bbox pushdown in `scan::provider`; same version as dggs-stream-core.
-h3o = "0.11.1"
+h3o = "0.12.0"
 # Must match the DataFusion / arrow versions pinned by apache/sedona-db.
 datafusion = { version = "=54.1.0", default-features = false, features = ["sql"] }
 arrow = { version = "58.3.0", default-features = false, features = ["ffi"] }
