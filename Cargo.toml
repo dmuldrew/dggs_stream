@@ -40,7 +40,7 @@ broken_intra_doc_links = "warn"
 a5 = "1.0.0"
 healpix = "0.3.3"
 s2 = { version = "0.2.0", default-features = false }
-h3o = "0.11.1"
+h3o = "0.12.0"
 geo = { version = "0.34.0", default-features = false }
 geo-types = "0.7"
 rayon = "1.10"
